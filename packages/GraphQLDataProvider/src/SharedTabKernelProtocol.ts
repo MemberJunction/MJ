@@ -625,10 +625,7 @@ export function WrapGraphQLWsClient(client: Client): KernelWsClientLike {
             );
         },
         Dispose: (): void => {
-            Promise.resolve(client.dispose()).catch(() => {
-                // graphql-ws dispose() awaits any in-flight `connecting` attempt and rejects
-                // with the socket ErrorEvent/CloseEvent if the handshake fails.
-            });
+            void client.dispose();
         },
         Terminate: (): void => {
             client.terminate();

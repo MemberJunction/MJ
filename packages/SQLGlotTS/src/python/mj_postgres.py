@@ -293,7 +293,7 @@ def _unique_constraints_nulls_not_distinct(node: exp.Expression) -> exp.Expressi
 
 
 def _rewrite_insert_booleans(node: exp.Expression) -> exp.Expression:
-    """In `INSERT INTO t (…cols…) VALUES (…)` or `… SELECT <literals>`, coerce 1/0 → TRUE/FALSE for any column
+    """In `INSERT INTO t (…cols…) VALUES (…)`, coerce 1/0 → TRUE/FALSE for any column
     known to be BIT/BOOLEAN (file-level + MJ_EXTRA_BIT_COLS registry). SS seeds bit
     columns with 1/0; PG won't implicitly cast integer → boolean, so the INSERT aborts."""
     if not isinstance(node, exp.Insert) or not isinstance(node.this, exp.Schema):
@@ -306,28 +306,21 @@ def _rewrite_insert_booleans(node: exp.Expression) -> exp.Expression:
     bool_pos = [i for i, c in enumerate(cols) if (tname, c) in _BIT_COLS]
     if not bool_pos:
         return node
-    source = node.expression
-    if isinstance(source, exp.Values):
-        for tup in source.expressions:
-            if isinstance(tup, exp.Tuple):
-                tup.set("expressions", _coerce_bool_positions(tup.expressions, bool_pos))
-    elif isinstance(source, exp.Select):
-        # `INSERT … SELECT '<id>', …, 1, 0 WHERE NOT EXISTS (…)` — CodeGen's EntityIndex sync form.
-        # The projection list lines up with the column list positionally, like a VALUES row; only
-        # bare 0/1 literals are coerced, so a projected column or expression is left alone.
-        source.set("expressions", _coerce_bool_positions(source.expressions, bool_pos))
+    values = node.expression
+    if not isinstance(values, exp.Values):
+        return node
+    for tup in values.expressions:
+        if not isinstance(tup, exp.Tuple):
+            continue
+        for i in bool_pos:
+            if i < len(tup.expressions):
+                v = tup.expressions[i]
+                if isinstance(v, exp.Literal) and not v.is_string and v.name in ("0", "1"):
+                    tup.set("expressions", [
+                        (exp.true() if v.name == "1" else exp.false()) if j == i else e
+                        for j, e in enumerate(tup.expressions)
+                    ])
     return node
-
-
-def _coerce_bool_positions(items: list[exp.Expression], bool_pos: list[int]) -> list[exp.Expression]:
-    """`items` with each bare 0/1 integer literal at a position in `bool_pos` replaced by FALSE/TRUE."""
-    out = list(items)
-    for i in bool_pos:
-        if i < len(out):
-            v = out[i]
-            if isinstance(v, exp.Literal) and not v.is_string and v.name in ("0", "1"):
-                out[i] = exp.true() if v.name == "1" else exp.false()
-    return out
 
 
 def _is_isjson(node: exp.Expression) -> bool:
@@ -1567,47 +1560,6 @@ def _transpile_core_refresh_exec(txt: str) -> str | None:
     )
 
 
-_UUID_LITERAL = _re.compile(r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$")
-
-
-def _transpile_related_name_field_map_exec(txt: str) -> str | None:
-    """`EXEC <core>.spUpdateEntityFieldRelatedEntityNameFieldMap @EntityFieldID='<uuid>',
-    @RelatedEntityNameFieldMap='<name>'` → a DO block that PERFORMs the PG function.
-
-    CodeGen writes this call beside the EntityField registrations it emits above a migration's
-    first banner, so it lands in the transpiled hand region. On PG the routine is a FUNCTION
-    `(p_entityfieldid uuid, p_relatedentitynamefieldmap varchar)` returning void, called with
-    named arguments in the form the ledger's hand-finished migrations use (V202611301240,
-    V202611231000). Before this rule the call was reported as an unhandled EXEC, and every such
-    migration was hand-finished. Returns None for any other statement, for an argument other than
-    the two, a missing argument, or a non-UUID field ID; the caller then reports it.
-    """
-    m = _CORE_EXEC.match(_strip_leading_sql_comments(txt))
-    if not m or m.group("proc").strip('[]"').lower() != "spupdateentityfieldrelatedentitynamefieldmap":
-        return None
-    raw_args = _split_exec_args(m.group("args") or "")
-    if raw_args is None:
-        return None
-    named: dict[str, str] = {}
-    for raw in raw_args:
-        a = _NAMED_ARG.match(raw)
-        if not a or a.group("value").upper() == "NULL":
-            return None
-        named[a.group("name").lower()] = _unquote_tsql_string(a.group("value"))
-    if set(named) != {"entityfieldid", "relatedentitynamefieldmap"} or not _UUID_LITERAL.match(named["entityfieldid"]):
-        return None
-    target = f'{_core_schema_ref(m.group("schema"))}."spUpdateEntityFieldRelatedEntityNameFieldMap"'
-    return (
-        "DO $mj_rnfm$\n"
-        "BEGIN\n"
-        f"  PERFORM {target}(\n"
-        f"    p_entityfieldid := {_pg_string(named['entityfieldid'])}::uuid,\n"
-        f"    p_relatedentitynamefieldmap := {_pg_string(named['relatedentitynamefieldmap'])}\n"
-        "  );\n"
-        "END $mj_rnfm$"
-    )
-
-
 # `EXEC sp_refreshview '<schema>.<view>'` — CodeGen writes one after every column change to a view's
 # table. PostgreSQL has no equivalent (a view's column list is fixed at CREATE), so the converter
 # cannot carry it: it is reported as a named warning so the view is rebuilt by hand (issue #5649,
@@ -1872,78 +1824,6 @@ def _rewrite_delete_from_cte(stmt: exp.Delete, cte: exp.CTE) -> exp.Delete | Non
     return stmt
 
 
-def _update_cte_target(stmt: exp.Update) -> exp.CTE | None:
-    """The CTE a `WITH c AS (…) UPDATE c …` updates through, or None for a plain UPDATE."""
-    target = stmt.this
-    with_ = stmt.args.get("with")
-    if not isinstance(target, exp.Table) or target.args.get("db") or with_ is None:
-        return None
-    for cte in with_.expressions:
-        if (cte.alias or "").lower() == (target.name or "").lower():
-            return cte
-    return None
-
-
-def _cte_passthrough_columns(sel: exp.Select) -> dict[str, str]:
-    """CTE output name (lower-cased) → base-table column name, for every projection that is a plain
-    column of the CTE's one FROM table (`f.Col` or `f.Col AS Name`). Computed projections are absent."""
-    mapping: dict[str, str] = {}
-    for proj in sel.expressions:
-        inner = proj.this if isinstance(proj, exp.Alias) else proj
-        if isinstance(inner, exp.Column) and not isinstance(inner.this, exp.Star):
-            mapping[proj.alias_or_name.lower()] = inner.name
-    return mapping
-
-
-def _qualify_cte_columns(node: exp.Expression, cte_alias: str) -> exp.Expression:
-    """Qualify every unqualified column in `node` with the CTE alias: after the rewrite the base table
-    and the CTE are both in scope, and a column both carry (the SET target) would be ambiguous."""
-    for col in list(node.find_all(exp.Column)):
-        if not col.table:
-            col.set("table", exp.to_identifier(cte_alias, quoted=True))
-    return node
-
-
-def _rewrite_update_through_cte(stmt: exp.Update, cte: exp.CTE) -> exp.Update | None:
-    """T-SQL updates base-table rows through a single-table CTE (e.g. closing each row's range with
-    the LEAD of the next); PostgreSQL cannot UPDATE a CTE. Carry each row's `ctid` out of the CTE and
-    update the base table joined to the CTE by it:
-        WITH c AS (SELECT …, ctid AS mj_ctid FROM t …)
-        UPDATE t AS mj_target SET col = c.expr FROM c WHERE mj_target.ctid = c.mj_ctid AND c.p
-    The CTE is evaluated once before any row changes, as on SQL Server, so window values read the
-    pre-update state on both. Returns None for a CTE whose rows do not map one-to-one onto one table
-    (a join, several FROM tables, DISTINCT, GROUP BY, a set operation) or a SET target that is not a
-    plain column the CTE passes through; the caller reports those as a gap."""
-    sel = cte.this
-    if not isinstance(sel, exp.Select) or sel.args.get("joins") or sel.args.get("distinct") or sel.args.get("group"):
-        return None
-    from_ = sel.args.get("from")
-    base = from_.this if from_ is not None else None
-    if not isinstance(base, exp.Table) or len(from_.expressions or []) > 0:
-        return None
-    passthrough = _cte_passthrough_columns(sel)
-    assignments: list[exp.EQ] = []
-    for eq in stmt.expressions:
-        if not isinstance(eq, exp.EQ) or not isinstance(eq.this, exp.Column):
-            return None
-        base_col = passthrough.get(eq.this.name.lower())
-        if base_col is None:
-            return None
-        rhs = _qualify_cte_columns(eq.expression.copy(), cte.alias)
-        assignments.append(exp.EQ(this=exp.column(base_col, quoted=True), expression=rhs))
-    sel.select(exp.alias_(exp.column("ctid", table=base.alias or None), "mj_ctid"), copy=False)
-    target = base.copy()
-    target.set("alias", exp.TableAlias(this=exp.to_identifier("mj_target", quoted=True)))
-    pin = exp.EQ(this=exp.column("ctid", table="mj_target"), expression=exp.column("mj_ctid", table=cte.alias))
-    where = stmt.args.get("where")
-    cond = pin if where is None else exp.and_(pin, _qualify_cte_columns(where.this, cte.alias))
-    stmt.set("this", target)
-    stmt.set("expressions", assignments)
-    stmt.set("from", exp.From(this=exp.to_table(cte.alias)))
-    stmt.set("where", exp.Where(this=cond))
-    return stmt
-
-
 def _has_computed_column(stmt: exp.Expression) -> bool:
     """True if `stmt` declares a computed/generated column (T-SQL `col AS (expr) [PERSISTED]`).
     Such columns cannot be transpiled mechanically: sqlglot emits `GENERATED ALWAYS AS (...)
@@ -2092,16 +1972,6 @@ def _transpile_plain(sql: str, pretty: bool = False) -> tuple[str, list[dict], l
                 if _rewrite_delete_from_cte(stmt, cte) is None:
                     unhandled.append({"kind": "DELETE-FROM-CTE", "snippet": txt[:80]})
                     continue
-        # `WITH c AS (…) UPDATE c SET …` — PG cannot update through a CTE either (it emitted the
-        # statement unchanged and failed at apply with `relation "c" does not exist`). Same ctid
-        # treatment as the DELETE form; report any other shape.
-        if isinstance(stmt, exp.Update):
-            cte = _update_cte_target(stmt)
-            if cte is not None:
-                txt = stmt.sql(dialect="tsql")
-                if _rewrite_update_through_cte(stmt, cte) is None:
-                    unhandled.append({"kind": "UPDATE-THROUGH-CTE", "snippet": txt[:80]})
-                    continue
         # Computed/generated columns (`col AS (expr) [PERSISTED]`) can't be transpiled — report
         # (would emit a type-less `GENERATED ALWAYS AS (...) STORED`; see _has_computed_column).
         # Only CREATE/ALTER declare columns — gate on type so the subtree walk skips the huge
@@ -2131,10 +2001,6 @@ def _transpile_plain(sql: str, pretty: bool = False) -> tuple[str, list[dict], l
             cr = _transpile_core_refresh_exec(txt)
             if cr is not None:
                 out.append(cr)
-                continue
-            rn = _transpile_related_name_field_map_exec(txt)
-            if rn is not None:
-                out.append(rn)
                 continue
             rv = _refreshview_target(txt)
             if rv is not None:

@@ -1,17 +1,18 @@
 /**
- * @fileoverview The cost estimate of a Feature Pipeline's re-derivation after a version change (PR 5 §5.2.4, F-DOC-10).
+ * @fileoverview The cost estimate of a Feature Pipeline's re-derivation after a version change.
  *
  * After a template, prompt, model, parameter or spec change the pipeline computes under a new version, and every open
  * value written under another version is stale. Before its first prompt call a run estimates what re-deriving them
  * costs: how many values and records are affected, how many distinct inputs are already in the Dedup Cache under the
  * new pin (no call), how many calls remain, and their projected cost at the mean `Cost` of the pipeline prompt's newest
  * {@link RederivationEstimator.COST_SAMPLE_SIZE} priced `MJ: AI Prompt Runs`. Every read runs on the caller's provider as
- * the caller. The estimate is stored once, in the run's own `MJ: Process Runs.ResultSummary` (D5-31).
+ * the caller. The estimate is stored once, in the run's own `MJ: Process Runs.ResultSummary`.
  * @module @memberjunction/feature-pipelines
  */
 import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import type { MJAIPromptRunEntity, MJFeatureValueCacheEntity, MJFeatureValueEntity } from '@memberjunction/core-entities';
 import { EscapeSQLString } from '@memberjunction/global';
+import { RecordIDs } from '@memberjunction/record-set-processor-base';
 
 /** The version a pipeline now computes under, with the Dedup Cache key parts of its pin (what a cache hit must match). */
 export interface RederivationChange {
@@ -27,25 +28,28 @@ export interface RederivationChange {
 /** What re-deriving a pipeline's stale values is projected to cost (stored as JSON in the run's `ResultSummary`). */
 export interface RederivationEstimate {
     /** Open Pipeline Champion values under another version (one per record and feature). */
-    affectedValues: number;  // case-violation-ok-legacy-back-compat: stored ResultSummary JSON key (§5.2.4)
+    affectedValues: number;  // case-violation-ok-legacy-back-compat: stored ResultSummary JSON key
     /** Records holding at least one such value: the units one call re-derives. */
     affectedRecords: number;  // case-violation-ok-legacy-back-compat: stored ResultSummary JSON key
     /** Distinct inputs whose answer under the new pin is already in the Dedup Cache. */
-    expectedCacheHits: number;  // case-violation-ok-legacy-back-compat: stored ResultSummary JSON key (§5.2.4)
+    expectedCacheHits: number;  // case-violation-ok-legacy-back-compat: stored ResultSummary JSON key
     /** Prompt calls the re-derivation needs: one per distinct input not in the cache. */
-    projectedCalls: number;  // case-violation-ok-legacy-back-compat: stored ResultSummary JSON key (§5.2.4)
+    projectedCalls: number;  // case-violation-ok-legacy-back-compat: stored ResultSummary JSON key
     /** `projectedCalls` × `basis.meanCostPerCall`. */
-    projectedUsd: number;  // case-violation-ok-legacy-back-compat: stored ResultSummary JSON key (§5.2.4)
+    projectedUsd: number;  // case-violation-ok-legacy-back-compat: stored ResultSummary JSON key
     /** The prompt runs the mean cost was taken over. */
-    basis: { meanCostPerCall: number; sampleSize: number };  // case-violation-ok-legacy-back-compat: stored ResultSummary JSON key (§5.2.4)
+    basis: { meanCostPerCall: number; sampleSize: number };  // case-violation-ok-legacy-back-compat: stored ResultSummary JSON key
 }
 
+/** A stale value's columns as a read returns them: its record and the fields the caller asked for. */
+export type StaleFeatureValueRow<K extends keyof MJFeatureValueEntity> = Pick<MJFeatureValueEntity, 'RecordID' | K>;
+
 /** One stale value's identity, as the estimate reads it. */
-type StaleValueRow = Pick<MJFeatureValueEntity, 'RecordID' | 'InputHash'>;
+type StaleValueRow = StaleFeatureValueRow<'InputHash'>;
 
 /** Estimates the cost of re-deriving a pipeline's stale values. */
 export class RederivationEstimator {
-    /** How many of the prompt's newest priced runs the mean cost is taken over (§5.2.4: the newest 200). */
+    /** How many of the prompt's newest priced runs the mean cost is taken over (a recent sample that tracks price changes). */
     public static readonly COST_SAMPLE_SIZE = 200;
     /** How many input hashes one Dedup Cache read names (an `IN` list kept well under SQL Server's parameter ceiling). */
     public static readonly CACHE_READ_CHUNK = 500;
@@ -56,7 +60,7 @@ export class RederivationEstimator {
      */
     public static async Estimate(recordProcessId: string, change: RederivationChange, provider: IMetadataProvider, contextUser: UserInfo): Promise<RederivationEstimate> {
         const stale = await RederivationEstimator.readStaleValues(recordProcessId, change.ToVersion, provider, contextUser);
-        const records = new Set(stale.map((v) => v.RecordID.toLowerCase()));
+        const records = new Set(stale.map((v) => RecordIDs.Key(v.RecordID)));
         const inputs = RederivationEstimator.distinctInputs(stale);
         const hits = inputs.Hashes.length === 0 ? 0 : await RederivationEstimator.countCacheHits(recordProcessId, change, inputs.Hashes, provider, contextUser);
         const basis = stale.length === 0 ? { meanCostPerCall: 0, sampleSize: 0 } : await RederivationEstimator.meanCost(change.PromptID, provider, contextUser);
@@ -71,20 +75,42 @@ export class RederivationEstimator {
         };
     }
 
-    /** The open Pipeline Champion values of the process written under another version than `toVersion`. */
+    /**
+     * The stale values of a Record Process: its open Pipeline Champion values written under another version than
+     * `currentVersion`, of records that hold no open value of `currentVersion`. A write under the current version never
+     * closes the record's old-version rows (they are another identity), so a record already re-derived is recognised by
+     * its current-version row, never by its old rows being gone. Records are matched by {@link RecordIDs.Key}. Every
+     * stale value is returned (a record with several features returns several rows), in `orderBy` order when given.
+     * @throws Error when a read fails (a failed read is not an empty one)
+     */
+    public static async ReadStaleValues<K extends keyof MJFeatureValueEntity>(
+        recordProcessId: string, currentVersion: number, fields: readonly K[], provider: IMetadataProvider, contextUser: UserInfo, orderBy?: string,
+    ): Promise<StaleFeatureValueRow<K>[]> {
+        const open = `RecordProcessID='${EscapeSQLString(recordProcessId)}' AND EffectiveTo IS NULL AND Source='Pipeline' AND Role='Champion'`;
+        const version = Math.trunc(currentVersion);
+        const [old, current] = await RunView.FromMetadataProvider(provider).RunViews<StaleFeatureValueRow<K>>([
+            { EntityName: 'MJ: Feature Values', ExtraFilter: `${open} AND (PipelineVersion IS NULL OR PipelineVersion<>${version})`,
+                Fields: ['RecordID', ...fields], OrderBy: orderBy, ResultType: 'simple', IgnoreMaxRows: true, BypassCache: true },
+            { EntityName: 'MJ: Feature Values', ExtraFilter: `${open} AND PipelineVersion=${version}`,
+                Fields: ['RecordID'], ResultType: 'simple', IgnoreMaxRows: true, BypassCache: true },
+        ], contextUser);
+        for (const r of [old, current]) {
+            if (!r?.Success) throw new Error(`RederivationEstimator: reading the stale Feature Values of Record Process '${recordProcessId}' failed: ${r?.ErrorMessage || 'unknown error'}`);
+        }
+        const rederived = new Set<string>((current.Results || []).map((row) => RecordIDs.Key(row.RecordID)));
+        return (old.Results || []).filter((row) => !rederived.has(RecordIDs.Key(row.RecordID)));
+    }
+
+    /** The stale values the estimate counts: each one's record and input hash. */
     private static async readStaleValues(recordProcessId: string, toVersion: number, provider: IMetadataProvider, contextUser: UserInfo): Promise<StaleValueRow[]> {
-        return RederivationEstimator.read<StaleValueRow>(provider, contextUser, {
-            EntityName: 'MJ: Feature Values',
-            ExtraFilter: `RecordProcessID='${EscapeSQLString(recordProcessId)}' AND EffectiveTo IS NULL AND Source='Pipeline' AND Role='Champion' AND (PipelineVersion IS NULL OR PipelineVersion<>${Math.trunc(toVersion)})`,
-            Fields: ['RecordID', 'InputHash'],
-        });
+        return RederivationEstimator.ReadStaleValues(recordProcessId, toVersion, ['InputHash'], provider, contextUser);
     }
 
     /** The distinct input hashes of the stale records (one per record), and the records that carry none (each its own call). */
     private static distinctInputs(stale: readonly StaleValueRow[]): { Hashes: string[]; Unhashed: number } {
         const hashByRecord = new Map<string, string | null>();
         for (const v of stale) {
-            const record = v.RecordID.toLowerCase();
+            const record = RecordIDs.Key(v.RecordID);
             if (!hashByRecord.get(record)) hashByRecord.set(record, v.InputHash || null);
         }
         const hashes = new Set<string>();

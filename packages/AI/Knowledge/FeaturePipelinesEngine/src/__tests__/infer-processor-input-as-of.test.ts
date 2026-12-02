@@ -80,6 +80,11 @@ describe('attack 8: InferProcessor passes the input record\'s __mj_UpdatedAt as 
         expect(await inputAsOfOf({ EntityID: 'ENT-P', RecordID: 'p-4', Record: { ID: 'p-4', Title: 'Manager', __mj_UpdatedAt: 'not a date' } })).toBeNull();
     });
 
+    it('reads the field EntityInfo names as the update timestamp, not a hard-coded column name', () => {
+        vi.spyOn(EntityInfo, 'UpdatedAtFieldName', 'get').mockReturnValue('ModifiedOn');
+        expect(InferProcessor.InputAsOfOf({ EntityID: 'ENT-P', RecordID: 'p-7', Record: { ModifiedOn: EDITED_AT, __mj_UpdatedAt: new Date(0) } })).toEqual(EDITED_AT);
+    });
+
     it('InputAsOfOf reads the record the run loop holds', () => {
         expect(InferProcessor.InputAsOfOf({ EntityID: 'ENT-P', RecordID: 'p-5', Record: { __mj_UpdatedAt: EDITED_AT } })).toEqual(EDITED_AT);
         expect(InferProcessor.InputAsOfOf({ EntityID: 'ENT-P', RecordID: 'p-6' })).toBeNull();

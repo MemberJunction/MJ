@@ -113,16 +113,8 @@ function readEdges(params: RunViewParams, w: World): object[] {
     }
     const entityID = /\[SourceEntityID\] = '([^']+)'/.exec(filter)?.[1] ?? '';
     const ids = inValues(filter, 'SourceRecordID');
-    // Each evidence predicate the retractor puts in the filter is applied here as SQL would apply it.
     const inferredOnly = filter.includes("[Origin] = 'Inferred'");
-    const evidenceTypesOnly = filter.includes("[EdgeType] IN ('SourcedFrom', 'Mentions')");
-    const excludesProposed = filter.includes("[Status] <> 'Proposed'");
-    return w.edges
-        .filter((e) => touches(e, entityID, ids))
-        .filter((e) => !inferredOnly || e.Origin === 'Inferred')
-        .filter((e) => !evidenceTypesOnly || e.EdgeType === 'SourcedFrom' || e.EdgeType === 'Mentions')
-        .filter((e) => !excludesProposed || e.Status !== 'Proposed')
-        .map((e) => edgeObject(e, w));
+    return w.edges.filter((e) => touches(e, entityID, ids) && (!inferredOnly || e.Origin === 'Inferred')).map((e) => edgeObject(e, w));
 }
 
 function readConcepts(params: RunViewParams, w: World): object[] {
@@ -233,25 +225,6 @@ describe('GraphEvidenceRetractor', () => {
         expect(queried).not.toContain('MJ: Graph Types');
         // With no graph to say otherwise, k4 is not Canon, so the orphan goes too.
         expect([...w.deletedConcepts].sort()).toEqual(['k1', 'k4', 'k8']);
-    });
-
-    it('retracts the Proposed evidence edges the Graph stage writes, and the concept they orphan', async () => {
-        // GraphStageConceptWriter writes every concept and evidence edge `Proposed`; a re-index or a
-        // delete must still take them back, or they keep pointing at a chunk that is gone.
-        const w = world();
-        w.concepts.push({ ID: 'k10', GraphID: KNOWLEDGE_GRAPH, Name: 'Extracted from c1', Origin: 'Inferred', Status: 'Proposed', ParentID: null });
-        w.edges.push(
-            edge('e-k10-c1', 'SourcedFrom', [CONCEPTS, 'k10'], [CHUNKS, 'c1'], 'Inferred', 'Proposed'),
-            edge('e-c1-k10', 'Mentions', [CHUNKS, 'c1'], [CONCEPTS, 'k10'], 'Inferred', 'Proposed'),
-            edge('e-k2-c1-p', 'SourcedFrom', [CONCEPTS, 'k2'], [CHUNKS, 'c1'], 'Inferred', 'Proposed'),
-        );
-
-        await new GraphEvidenceRetractor(makeProvider(w), user).RetractChunks(['c1']);
-
-        expect(w.deletedEdges.map((d) => d.ID)).toEqual(expect.arrayContaining(['e-k10-c1', 'e-c1-k10', 'e-k2-c1-p']));
-        expect(w.edges.filter((e) => e.TargetRecordID === 'c1' && e.Origin === 'Inferred')).toEqual([]);
-        expect(w.deletedConcepts).toContain('k10');
-        expect(w.deletedConcepts).not.toContain('k2');
     });
 
     it('is idempotent: a second retraction of the same chunk finds nothing', async () => {

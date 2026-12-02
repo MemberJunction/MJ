@@ -1,5 +1,5 @@
 /**
- * @fileoverview The budgeted re-derivation slice of a Feature Pipeline run (PR 5 §5.2.4, D5-14, D5-28, D5-41).
+ * @fileoverview The budgeted re-derivation slice of a Feature Pipeline run.
  *
  * After a version change a run re-derives at most `maxValuesPerRun` stale values and spends at most `maxUsdPerRun` on
  * them, the values whose open row is oldest (`EffectiveAsOf`) first; each later run continues until none remain. Only
@@ -9,23 +9,22 @@
  * `MaxConcurrency` calls in flight a run overspends only by what those calls cost above their estimate.
  *
  * {@link RederivationRun} is one run's slice: the stale records, the slice it may re-derive, its budget, its lease and
- * the result stored on the run. `InferProcessor` drives it from its run loop (owner-batch item 2, D5-21).
+ * the result stored on the run. `InferProcessor` drives it from its run loop.
  * @module @memberjunction/feature-pipelines
  */
-import { LogError, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
-import type { MJFeatureValueEntity } from '@memberjunction/core-entities';
-import { EscapeSQLString, IsPlainObject, SafeJSONParse } from '@memberjunction/global';
+import { LogError, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { IsPlainObject, SafeJSONParse } from '@memberjunction/global';
 import { RederivationEstimator, type RederivationChange, type RederivationEstimate } from './rederivation-estimator.js';
 import { RederivationLease } from './rederivation-lease.js';
 import { RecordIDs } from '@memberjunction/record-set-processor-base';
 import type { FeaturePipelineRederivationResult } from './feature-pipeline-run-results.js';
 
-/** The per-run budget of a pipeline's re-derivation (`rederivation` in the Record Process configuration, D5-14). */
+/** The per-run budget of a pipeline's re-derivation (`rederivation` in the Record Process configuration). */
 export interface RederivationConfig {
     /** The most a run spends on re-derivation calls, in USD. */
-    maxUsdPerRun: number;  // case-violation-ok-legacy-back-compat: the Record Process configuration's own JSON key (D5-14)
+    maxUsdPerRun: number;  // case-violation-ok-legacy-back-compat: the Record Process configuration's own JSON key
     /** The most stale values a run re-derives. */
-    maxValuesPerRun: number;  // case-violation-ok-legacy-back-compat: the Record Process configuration's own JSON key (D5-14)
+    maxValuesPerRun: number;  // case-violation-ok-legacy-back-compat: the Record Process configuration's own JSON key
 }
 
 /** A run's budget as it reserves and spends it. */
@@ -60,9 +59,9 @@ export interface RederivationRunOptions {
 
 /** The slice's budget, its reservation rule and its reads. */
 export class RederivationSlice {
-    /** The default per-run spend ceiling, USD (D5-14). */
+    /** The default per-run spend ceiling, USD, when the Record Process configuration sets none. */
     public static readonly DEFAULT_MAX_USD_PER_RUN = 5;
-    /** The default per-run value ceiling (D5-14). */
+    /** The default per-run value ceiling when the Record Process configuration sets none. */
     public static readonly DEFAULT_MAX_VALUES_PER_RUN = 10_000;
 
     /** The budget a Record Process's `Configuration` JSON carries (`rederivation`), each member defaulted when absent or invalid. */
@@ -113,27 +112,15 @@ export class RederivationSlice {
     }
 
     /**
-     * The records whose open Pipeline Champion values are under another version than `currentVersion` and that hold no
-     * open value of `currentVersion`, oldest open value first (a record's oldest feature decides). A write under the
-     * current version never closes the record's old-version rows (another identity, D5-27), so a record already
-     * re-derived is recognised by its current-version row, never by its old rows being gone (F-026).
+     * The stale records ({@link RederivationEstimator.ReadStaleValues}), once each, oldest open value first (a record's
+     * oldest feature decides).
      * @throws Error when a read fails
      */
     public static async ReadStale(recordProcessId: string, currentVersion: number, provider: IMetadataProvider, contextUser: UserInfo): Promise<StaleRederivationRecord[]> {
-        const open = `RecordProcessID='${EscapeSQLString(recordProcessId)}' AND EffectiveTo IS NULL AND Source='Pipeline' AND Role='Champion'`;
-        const version = Math.trunc(currentVersion);
-        const [old, current] = await RunView.FromMetadataProvider(provider).RunViews<Pick<MJFeatureValueEntity, 'RecordID' | 'EffectiveAsOf'>>([
-            { EntityName: 'MJ: Feature Values', ExtraFilter: `${open} AND (PipelineVersion IS NULL OR PipelineVersion<>${version})`,
-                Fields: ['RecordID', 'EffectiveAsOf'], OrderBy: 'EffectiveAsOf ASC, RecordID ASC', ResultType: 'simple', IgnoreMaxRows: true, BypassCache: true },
-            { EntityName: 'MJ: Feature Values', ExtraFilter: `${open} AND PipelineVersion=${version}`,
-                Fields: ['RecordID'], ResultType: 'simple', IgnoreMaxRows: true, BypassCache: true },
-        ], contextUser);
-        for (const r of [old, current]) {
-            if (!r?.Success) throw new Error(`RederivationSlice: reading the stale Feature Values of Record Process '${recordProcessId}' failed: ${r?.ErrorMessage || 'unknown error'}`);
-        }
-        const seen = new Set<string>((current.Results || []).map((row) => RecordIDs.Key(row.RecordID)));
+        const values = await RederivationEstimator.ReadStaleValues(recordProcessId, currentVersion, ['EffectiveAsOf'], provider, contextUser, 'EffectiveAsOf ASC, RecordID ASC');
+        const seen = new Set<string>();
         const out: StaleRederivationRecord[] = [];
-        for (const row of old.Results || []) {
+        for (const row of values) {
             const key = RecordIDs.Key(row.RecordID);
             if (seen.has(key)) continue;
             seen.add(key);
@@ -152,7 +139,7 @@ export class RederivationRun {
     private readonly stale = new Set<string>();
     private readonly slice = new Set<string>();
     private readonly budget: RederivationBudgetState;
-    /** The stale records re-derived so far, by record key: a record writing several values counts once (F-035). */
+    /** The stale records re-derived so far, by record key: a record writing several values counts once. */
     private readonly rederived = new Set<string>();
     private leaseLost = false;
     private renewTimer: ReturnType<typeof setInterval> | null = null;

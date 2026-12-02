@@ -131,11 +131,7 @@ export class GraphEvidenceRetractor {
         return platform === 'postgresql' ? `LOWER([${columnName}])` : `[${columnName}]`;
     }
 
-    /**
-     * Edges with any of `recordIDs` (of the entity `entityID`) as an endpoint; `inferredOnly` limits to
-     * `Inferred` `SourcedFrom`/`Mentions` evidence edges of any status. `Proposed` is included: the Graph
-     * stage writes every evidence edge `Proposed`, so excluding it would leave them pointing at deleted chunks.
-     */
+    /** Edges with any of `recordIDs` (of the entity `entityID`) as an endpoint; `inferredOnly` limits to non-`Proposed` `Inferred` `SourcedFrom`/`Mentions` evidence edges. */
     private async loadEdgesTouching(entityID: string, recordIDs: readonly string[], inferredOnly: boolean): Promise<MJGraphEdgeEntity[]> {
         const entity = `'${EscapeSQLString(entityID)}'`;
         const ids = inList(recordIDs);
@@ -143,7 +139,7 @@ export class GraphEvidenceRetractor {
         const tgtExpr = this.endpointRecordColumnExpr('TargetRecordID');
         const filter =
             `(([SourceEntityID] = ${entity} AND ${srcExpr} IN (${ids})) OR ([TargetEntityID] = ${entity} AND ${tgtExpr} IN (${ids})))` +
-            (inferredOnly ? ` AND [Origin] = 'Inferred' AND [EdgeType] IN ('SourcedFrom', 'Mentions')` : '');
+            (inferredOnly ? ` AND [Origin] = 'Inferred' AND [EdgeType] IN ('SourcedFrom', 'Mentions') AND [Status] <> 'Proposed'` : '');
         const result = await RunView.FromMetadataProvider(this.provider).RunView<MJGraphEdgeEntity>(
             { EntityName: EDGES_ENTITY, ExtraFilter: filter, ResultType: 'entity_object', IgnoreMaxRows: true, BypassCache: true },
             this.contextUser,
