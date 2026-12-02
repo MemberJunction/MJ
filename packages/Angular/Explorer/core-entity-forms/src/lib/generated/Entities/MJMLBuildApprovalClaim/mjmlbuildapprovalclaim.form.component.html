@@ -10,11 +10,11 @@
     <!-- ========================================
          FIELD PANELS
          ======================================== -->
-    <!-- Claim Information Section -->
+    <!-- Claim and Request Details Section -->
     <mj-collapsible-panel
-        SectionKey="claimInformation"
-        SectionName="Claim Information"
-        Icon="fa-solid fa-tasks"
+        SectionKey="claimAndRequestDetails"
+        SectionName="Claim and Request Details"
+        Icon="fa-solid fa-file-contract"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -43,9 +43,19 @@
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
+
+    </mj-collapsible-panel>
+
+    <!-- Execution Timeline Section -->
+    <mj-collapsible-panel
+        SectionKey="executionTimeline"
+        SectionName="Execution Timeline"
+        Icon="fa-solid fa-clock"
+        [Form]="this"
+        [FormContext]="formContext">
         <mj-form-field 
             [Record]="record"
-            [ShowLabel]="true"
+            [ShowLabel]="false"
             FieldName="ClaimedAt"
             Type="datepicker"
             [EditMode]="EditMode"
@@ -54,11 +64,11 @@
 
     </mj-collapsible-panel>
 
-    <!-- Build Outcome Section -->
+    <!-- Execution Status and Results Section -->
     <mj-collapsible-panel
-        SectionKey="buildOutcome"
-        SectionName="Build Outcome"
-        Icon="fa-solid fa-poll"
+        SectionKey="executionStatusAndResults"
+        SectionName="Execution Status and Results"
+        Icon="fa-solid fa-tasks"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 

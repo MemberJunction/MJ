@@ -1,4 +1,4 @@
-import { IMetadataProvider, RunView, UserInfo } from '@memberjunction/core';
+import { EmitConsolidatedVisibilityAuditEvent, IMetadataProvider, RunView, UserInfo, type VisibilityDecision } from '@memberjunction/core';
 import { BaseSingleton, EscapeSQLString, IndexByUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type { MJGraphConceptEntity, MJGraphEntity } from '../generated/entity_subclasses';
 import type { MJGraphConceptEntityType } from '../generated/entities/__mj';
@@ -92,6 +92,8 @@ export interface ConceptResolution {
     CoverageScore?: number;
     /** Non-empty explanation when semantic search failed closed (e.g., Canon embedding unconfigured). */
     UnavailableReason?: string;
+    /** True when vector candidate widening hit the safety ceiling with fewer than TopK visible hits (Finding 346 / D38). */
+    CeilingReached?: boolean;
 }
 
 /**
@@ -432,7 +434,9 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         const result: ConceptMatch[] = [];
         for (const s of scored) {
             const view = visible.get(FormatGraphNodeKey(conceptEntity.ID, s.Concept.ID));
-            if (view) {
+            // Finding 392: drop Redacted concepts matched via text fields (name/synonyms) so querying a hidden
+            // name never confirms it by returning a neutralized hit; ID lookup and traversal still keep it.
+            if (view && !view.IsRedacted) {
                 const owningGraph = activeGraphsById.Get(s.Concept.GraphID);
                 result.push({
                     Node: view,
@@ -549,7 +553,7 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
             return { Status: 'InvalidParameter', Path: emptyPath(INVALID_HOPFIRST_MAXPATHS_MESSAGE), Candidates: [] };
         }
         await this.EnsureConfigured(user, provider);
-        const graph = GraphEngine.Instance.GetGraph(graphName);
+        const graph = await GraphEngine.Instance.GetGraphForUser(graphName, user, options.AudienceReaders, provider, 'Read');
         if (!graph) {
             return { Status: 'GraphNotFound', Path: emptyPath(`Graph "${graphName}" was not found or is not active.`), Candidates: [] };
         }
@@ -659,7 +663,7 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
                 return { Status: 'GraphNotFound', Path: emptyPath('No active graph names were provided.'), Candidates: [] };
             }
             for (const name of graphNames) {
-                const graph = GraphEngine.Instance.GetGraph(name);
+                const graph = await GraphEngine.Instance.GetGraphForUser(name, user, options.AudienceReaders, provider, 'Read');
                 if (!graph || graph.Status !== 'Active') {
                     return { Status: 'GraphNotFound', Path: emptyPath(`Graph "${name}" was not found or is not active.`), Candidates: [] };
                 }
@@ -785,7 +789,11 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
     public async ResolveReadableActiveGraphs(
         graphNames: readonly string[] | undefined,
         user: UserInfo,
-        options: { AudienceReaders?: readonly UserInfo[]; Provider?: IMetadataProvider } = {},
+        options: {
+            AudienceReaders?: readonly UserInfo[];
+            Provider?: IMetadataProvider;
+            AuditCollector?: Map<string, VisibilityDecision>;
+        } = {},
     ): Promise<MJGraphEntity[]> {
         if (!user) {
             return [];
@@ -814,7 +822,11 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
     private async filterReadableGraphs(
         graphs: readonly MJGraphEntity[],
         user: UserInfo,
-        options: { AudienceReaders?: readonly UserInfo[]; Provider?: IMetadataProvider },
+        options: {
+            AudienceReaders?: readonly UserInfo[];
+            Provider?: IMetadataProvider;
+            AuditCollector?: Map<string, VisibilityDecision>;
+        },
     ): Promise<MJGraphEntity[]> {
         if (graphs.length === 0) {
             return [];
@@ -835,9 +847,13 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
             return [];
         }
         const refs: GraphNodeRef[] = graphs.map((g) => ({ EntityName: 'MJ: Graphs', RecordID: g.ID }));
-        const visible = await GraphEngine.Instance.FilterNodesForUser(refs, user, options.AudienceReaders, { Provider: provider });
+        const visible = await GraphEngine.Instance.FilterNodesForUser(refs, user, options.AudienceReaders, {
+            Provider: provider,
+            AuditCollector: options.AuditCollector,
+        });
         const visibleGraphIds = new UUIDSet(Array.from(visible.values()).map((v) => v.RecordID));
-        return graphs.filter((g) => visibleGraphIds.Has(g.ID));
+        const visibleGraphs = graphs.filter((g) => visibleGraphIds.Has(g.ID));
+        return GraphEngine.Instance.FilterReadableGraphs(visibleGraphs, user, options.AudienceReaders, provider);
     }
 
     private resolveSearchGraphs(graphNames: readonly string[] | undefined): MJGraphEntity[] {
@@ -989,7 +1005,7 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         provider?: IMetadataProvider,
     ): Promise<DomainProposal[]> {
         await this.EnsureConfigured(user, provider);
-        const graph = GraphEngine.Instance.GetGraph(graphName);
+        const graph = await GraphEngine.Instance.GetGraphForUser(graphName, user, undefined, provider, 'Read');
         if (!graph) {
             return [];
         }
@@ -1188,7 +1204,9 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
                 : GraphEngine.Instance.GetNodeKey({ EntityName: CONCEPT_ENTITY, RecordID: candidate.ID });
             const view = visible.get(nodeKey);
             const owningGraph = activeGraphsById.Get(candidate.GraphID);
-            if (!view || !owningGraph) {
+            const matchedById = UUIDsEqual(candidate.ID, trimmed);
+            // Finding 392: drop Redacted concepts matched via text name (keep when reached by ID).
+            if (!view || !owningGraph || (!matchedById && view.IsRedacted)) {
                 continue;
             }
             const detail = await this.readConceptAsUser(candidate.ID, user, parsed.Provider);
@@ -1321,19 +1339,25 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         if (options.GraphName !== undefined && options.GraphName.trim().length === 0) {
             return '';
         }
+        const auditCollector = options.AuditCollector ?? new Map<string, VisibilityDecision>();
         const readableGraphs = await this.ResolveReadableActiveGraphs(
             options.GraphName ? [options.GraphName.trim()] : undefined,
             user,
-            { AudienceReaders: options.AudienceReaders, Provider: options.Provider },
+            { AudienceReaders: options.AudienceReaders, Provider: options.Provider, AuditCollector: auditCollector },
         );
         if (readableGraphs.length === 0) {
+            const effectiveProvider = options.Provider ?? GraphEngine.Instance.ProviderToUse;
+            if (!options.AuditCollector && effectiveProvider) {
+                const principals = [user, ...(options.AudienceReaders ?? [])];
+                EmitConsolidatedVisibilityAuditEvent('CanonDocumentRenderer', principals, auditCollector, effectiveProvider);
+            }
             return '';
         }
         const graph = options.GraphName
             ? readableGraphs[0]
             : (readableGraphs.find((g) => g.Name.trim().toLowerCase() === PRIMARY_CANON_GRAPH_NAME.toLowerCase()) ?? readableGraphs[0]);
         const effectiveAsOf = ResolveEffectiveAsOfDate(options.AsOfDate);
-        const effectiveOptions: CanonDocumentOptions = { ...options, AsOfDate: effectiveAsOf };
+        const effectiveOptions: CanonDocumentOptions = { ...options, AsOfDate: effectiveAsOf, AuditCollector: auditCollector };
         return RenderCanonDocumentMarkdown(
             graph.Name,
             user,
@@ -1364,6 +1388,7 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
                         StaleMemberPolicy: options.StaleMemberPolicy,
                         AudienceReaders: options.AudienceReaders,
                         AsOfDate: effectiveAsOf,
+                        AuditCollector: auditCollector,
                     },
                     user,
                     options.Provider,
@@ -1685,6 +1710,7 @@ export class CanonGraphExpansionService implements IGraphExpansionService {
             params.GraphNames && params.GraphNames.length > 0
                 ? params.GraphNames
                 : this.resolveDefaultExpansionGraphs(params.Seeds, conceptById, activeGraphsById);
+        const auditCollector = new Map<string, VisibilityDecision>();
         const options: GraphTraversalOptions = {
             Depth: ClampGraphDepth(params.MaxDepth),
             MaxNodes: ClampGraphMaxNodes(params.MaxNodes, 25),
@@ -1692,6 +1718,7 @@ export class CanonGraphExpansionService implements IGraphExpansionService {
             EdgeTypes: params.EdgeTypeFilter ? [...params.EdgeTypeFilter] : undefined,
             Direction: 'Both',
             AudienceReaders: params.AudienceReaders,
+            AuditCollector: auditCollector,
         };
         const seedIndex = new Map(params.Seeds.map((s, i) => [GraphEngine.Instance.GetNodeKey(s), { Seed: s, Rank: i + 1 }]));
         const nodes = new Map<string, GraphExpandedNode>();
@@ -1699,18 +1726,25 @@ export class CanonGraphExpansionService implements IGraphExpansionService {
         const admittedSeeds = new Map<string, GraphSeedNode>();
         const messages: string[] = [];
         for (const graphName of graphNames) {
-            const graph = GraphEngine.Instance.GetGraph(graphName);
-            const graphSeeds = graph
-                ? filterSeedsForGraph(params.Seeds, graph, conceptById)
-                : params.Seeds.map((s) => ({ EntityName: s.EntityName, RecordID: s.RecordID }));
-            if (graph && graphSeeds.length === 0) {
+            const graph = await GraphEngine.Instance.GetGraphForUser(graphName, contextUser, params.AudienceReaders, provider, 'Read');
+            if (!graph) {
+                messages.push(`Graph "${graphName}" was not found or is not active.`);
                 continue;
             }
-            const subgraph = await GraphEngine.Instance.Subgraph(graph ? graph.Name : graphName, graphSeeds, options, contextUser, provider);
+            const graphSeeds = filterSeedsForGraph(params.Seeds, graph, conceptById);
+            if (graphSeeds.length === 0) {
+                continue;
+            }
+            const subgraph = await GraphEngine.Instance.Subgraph(graph.Name, graphSeeds, options, contextUser, provider);
             if (subgraph.Message) {
                 messages.push(subgraph.Message);
             }
-            this.addSubgraph(subgraph, graph ? graph.Name : graphName, seedIndex, nodes, edges, admittedSeeds);
+            this.addSubgraph(subgraph, graph.Name, seedIndex, nodes, edges, admittedSeeds);
+        }
+        const effectiveProvider = provider ?? GraphEngine.Instance.ProviderToUse;
+        if (effectiveProvider) {
+            const principals = [contextUser, ...(params.AudienceReaders ?? [])];
+            EmitConsolidatedVisibilityAuditEvent('CanonGraphExpansionService.Expand', principals, auditCollector, effectiveProvider);
         }
         return {
             Nodes: Array.from(nodes.values()),

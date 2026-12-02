@@ -11605,19 +11605,19 @@ export const MJAgentDecisionLogSchema = z.object({
         * * Default Value: newsequentialid()`),
     SessionRunID: z.string().describe(`
         * * Field Name: SessionRunID
-        * * Display Name: Session Run ID
+        * * Display Name: Session Run
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Agent Runs (vwAIAgentRuns.ID)
         * * Description: The session: the run that wrote its first decision row. A run continues its LastRunID run's session while that session's newest row is not terminal (report, decline-*).`),
     AgentRunID: z.string().describe(`
         * * Field Name: AgentRunID
-        * * Display Name: Agent Run ID
+        * * Display Name: Agent Run
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Agent Runs (vwAIAgentRuns.ID)
         * * Description: The run that took the decision.`),
     AgentRunStepID: z.string().nullable().describe(`
         * * Field Name: AgentRunStepID
-        * * Display Name: Agent Run Step ID
+        * * Display Name: Agent Run Step
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Agent Run Steps (vwAIAgentRunSteps.ID)
         * * Description: The run step the decision was taken in, when the run had stored one.`),
@@ -11644,7 +11644,7 @@ export const MJAgentDecisionLogSchema = z.object({
         * * Description: The transition: profile, draft-unit, draft-protocol, present-plan, request-build, report, decline-no-signal, decline-small-data or decline-unresolved-reference.`),
     PromptRunID: z.string().nullable().describe(`
         * * Field Name: PromptRunID
-        * * Display Name: Prompt Run ID
+        * * Display Name: Prompt Run
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Prompt Runs (vwAIPromptRuns.ID)
         * * Description: The prompt run whose recorded output changed the plan since the previous row; NULL when no prompt changed it (a code-decided step on the previous row's plan).`),
@@ -11675,7 +11675,7 @@ export const MJAgentDecisionLogSchema = z.object({
         * * Description: JSON {promptId, promptVersionHash, parameters}: the prompt and the vendor call parameters of the decision's prompt run (empty for a code step).`),
     BuildApprovalRequestID: z.string().nullable().describe(`
         * * Field Name: BuildApprovalRequestID
-        * * Display Name: Build Approval Request ID
+        * * Display Name: Build Approval Request
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Agent Requests (vwAIAgentRequests.ID)
         * * Description: The approved request a request-build decision claimed.`),
@@ -11691,19 +11691,19 @@ export const MJAgentDecisionLogSchema = z.object({
         * * Default Value: getutcdate()`),
     SessionRun: z.string().nullable().describe(`
         * * Field Name: SessionRun
-        * * Display Name: Session Run
+        * * Display Name: Session Run Text
         * * SQL Data Type: nvarchar(255)`),
     AgentRun: z.string().nullable().describe(`
         * * Field Name: AgentRun
-        * * Display Name: Agent Run
+        * * Display Name: Agent Run Text
         * * SQL Data Type: nvarchar(255)`),
     AgentRunStep: z.string().nullable().describe(`
         * * Field Name: AgentRunStep
-        * * Display Name: Agent Run Step
+        * * Display Name: Agent Run Step Text
         * * SQL Data Type: nvarchar(255)`),
     PromptRun: z.string().nullable().describe(`
         * * Field Name: PromptRun
-        * * Display Name: Prompt Run
+        * * Display Name: Prompt Run Text
         * * SQL Data Type: nvarchar(255)`),
 });
 
@@ -28285,7 +28285,7 @@ export const MJFeatureValueSchema = z.object({
         * * SQL Data Type: nvarchar(255)`),
     SourceUser: z.string().nullable().describe(`
         * * Field Name: SourceUser
-        * * Display Name: Source User Details
+        * * Display Name: Source User Name
         * * SQL Data Type: nvarchar(100)`),
 });
 
@@ -32902,7 +32902,7 @@ export const MJMLBuildApprovalClaimSchema = z.object({
         * * Default Value: newsequentialid()`),
     AgentRequestID: z.string().describe(`
         * * Field Name: AgentRequestID
-        * * Display Name: Agent Request
+        * * Display Name: Agent Request ID
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Agent Requests (vwAIAgentRequests.ID)
         * * Description: The approved build request this claim consumes; unique, so a request is claimed once.`),
@@ -34185,7 +34185,7 @@ export const MJMLSearchStrategyComparisonSchema = z.object({
         * * Description: Guided search method compared against seeded random search: bayesian or successive-halving.`),
     ComputeBudgetSecondsPerArm: z.number().describe(`
         * * Field Name: ComputeBudgetSecondsPerArm
-        * * Display Name: Compute Budget Seconds Per Arm
+        * * Display Name: Compute Budget (Seconds/Arm)
         * * SQL Data Type: decimal(18, 4)
         * * Description: Equal-cost compute budget (seconds per arm) allocated to both the guided method and the seeded random baseline.`),
     Datasets: z.string().describe(`

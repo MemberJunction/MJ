@@ -105,6 +105,8 @@ export function FindPathOutputOf(result: GraphPathRequestResult, provider?: IMet
             Score: c.Score,
         })),
         Message: result.Path.Message,
+        ...(result.Status === 'NodeLimitReached' || result.Path.LimitReached === true ? { LimitReached: true } : {}),
+        ...(result.Status === 'EndpointUnavailable' ? { EndpointUnavailable: true } : {}),
     };
 }
 

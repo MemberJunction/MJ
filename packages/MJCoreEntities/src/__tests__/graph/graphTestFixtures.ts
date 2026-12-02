@@ -566,6 +566,13 @@ export class FakeGraphProvider implements IMetadataProvider, IRunViewProvider, I
             // The provider drops a denied column but still returns the row.
             rows = rows.map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => !denied.has(k.toLowerCase()))));
         }
+        if (params.AfterKey && params.AfterKey.KeyValuePairs.length === 1) {
+            const afterVal = String(params.AfterKey.KeyValuePairs[0].Value ?? '');
+            rows = rows
+                .slice()
+                .sort((a, b) => String(a['ID'] ?? '').localeCompare(String(b['ID'] ?? '')))
+                .filter((r) => String(r['ID'] ?? '') > afterVal);
+        }
         if (params.MaxRows && params.MaxRows > 0) {
             const start = params.StartRow && params.StartRow > 0 ? params.StartRow : 0;
             rows = rows.slice(start, start + params.MaxRows);
@@ -649,12 +656,12 @@ function ApplyKnownFilters(rows: FakeRow[], filter: string): FakeRow[] {
         const ids = ListValues(edgeTypeIn[1]).map((v) => NormalizeUUID(v));
         result = result.filter((r) => ids.includes(NormalizeUUID(String(r['EdgeTypeID']))));
     }
-    const pkIn = /^\[(\w+)\] IN \(([^)]*)\)$/.exec(filter.trim());
+    const pkIn = /^\[?(\w+)\]? IN \(([^)]*)\)$/.exec(filter.trim());
     if (pkIn) {
         const ids = ListValues(pkIn[2]).map((v) => v.toLowerCase());
         result = result.filter((r) => ids.includes(String(r[pkIn[1]]).toLowerCase()));
     }
-    const pkEq = /^\[ID\] = '([^']+)'$/.exec(filter.trim());
+    const pkEq = /^\[?ID\]? = '([^']+)'$/.exec(filter.trim());
     if (pkEq) {
         result = result.filter((r) => String(r['ID']).toLowerCase() === pkEq[1].toLowerCase());
     }

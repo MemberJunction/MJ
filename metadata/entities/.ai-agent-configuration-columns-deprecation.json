@@ -10,55 +10,741 @@
     },
     "relatedEntities": {
       "MJ: Entity Fields": [
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.subAgentExecution.mode. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=ExecutionMode" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.contextWindow.enableCompression. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=EnableContextCompression" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.contextWindow.compressionMessageThreshold. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=ContextCompressionMessageThreshold" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.contextWindow.compressionPromptID. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=ContextCompressionPromptID" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.contextWindow.compressionMessageRetentionCount. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=ContextCompressionMessageRetentionCount" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.execution.modelSelectionMode. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=ModelSelectionMode" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.payload.downstreamPaths. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=PayloadDownstreamPaths" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.payload.upstreamPaths. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=PayloadUpstreamPaths" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.payload.selfReadPaths. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=PayloadSelfReadPaths" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.payload.selfWritePaths. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=PayloadSelfWritePaths" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.payload.scope. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=PayloadScope" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.payload.finalValidationSchema. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=FinalPayloadValidation" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.payload.finalValidationMode. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=FinalPayloadValidationMode" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.payload.finalValidationMaxRetries. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=FinalPayloadValidationMaxRetries" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.subAgentExecution.minExecutionsPerRun. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=MinExecutionsPerRun" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.subAgentExecution.maxExecutionsPerRun. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=MaxExecutionsPerRun" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.payload.startingValidationSchema. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=StartingPayloadValidation" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.payload.startingValidationMode. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=StartingPayloadValidationMode" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.execution.defaultPromptEffortLevel. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=DefaultPromptEffortLevel" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.execution.chatHandlingOption. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=ChatHandlingOption" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.artifacts.creationMode. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=ArtifactCreationMode" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.memory.injectNotes. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=InjectNotes" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.memory.maxNotesToInject. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=MaxNotesToInject" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.memory.noteInjectionStrategy. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=NoteInjectionStrategy" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.memory.injectExamples. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=InjectExamples" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.memory.maxExamplesToInject. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=MaxExamplesToInject" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.memory.exampleInjectionStrategy. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=ExampleInjectionStrategy" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.attachments.messageMode. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=MessageMode" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.attachments.maxMessages. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=MaxMessages" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.attachments.rootPath. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=AttachmentRootPath" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.attachments.inlineStorageThresholdBytes. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=InlineStorageThresholdBytes" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.scope.secondaryScopeConfig. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=ScopeConfig" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.memory.noteRetentionDays. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=NoteRetentionDays" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.memory.exampleRetentionDays. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=ExampleRetentionDays" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.memory.autoArchiveEnabled. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=AutoArchiveEnabled" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.memory.reranker. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=RerankerConfiguration" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.clientTools.allowEphemeral. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=AllowEphemeralClientTools" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.scope.searchScopeAccess. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=SearchScopeAccess" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.attachments.acceptUnregisteredFiles. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=AcceptUnregisteredFiles" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.memory.allowMemoryWrite. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=AllowMemoryWrite" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.recording.defaultMode. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=RecordingDefault" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.execution.supportsPlanMode. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=SupportsPlanMode" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.skills.activationMode. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=SkillActivationMode" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.execution.requirePlanMode. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=RequirePlanMode" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.contextWindow.maxTokens. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=ContextWindowMaxTokens" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.contextWindow.compactionTriggerPercent. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=CompactionTriggerPercent" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.contextWindow.compactionTargetPercent. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=CompactionTargetPercent" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.execution.declareActionsAsNativeTools. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=DeclareActionsAsNativeTools" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.subAgentExecution.maxConsultRounds. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=MaxSubAgentConsultRounds" } }
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.subAgentExecution.mode. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=ExecutionMode"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.251Z",
+            "checksum": "23df05b9be1bb741966774e8b2bc68dc496a5e6b74872d22247eb4d775b7752c"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.contextWindow.enableCompression. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=EnableContextCompression"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.263Z",
+            "checksum": "48e0cda087af41096ea6a3d768e7072ba96aba567321ad629003cda1891d5294"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.contextWindow.compressionMessageThreshold. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=ContextCompressionMessageThreshold"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.275Z",
+            "checksum": "c542227a9ff4221a6bfa7af1d1170f392bf992a357c0dd429fafa6f8f6449ced"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.contextWindow.compressionPromptID. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=ContextCompressionPromptID"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.286Z",
+            "checksum": "09a437bd2e5a7b7b7742e7748c8fab99cd95797e72023d433d5f6fe7bf1bda22"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.contextWindow.compressionMessageRetentionCount. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=ContextCompressionMessageRetentionCount"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.302Z",
+            "checksum": "6f4da5f5eaaa1ea0ef2197ae357c555bc48612ee837a4f7362a32c6623686b41"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.execution.modelSelectionMode. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=ModelSelectionMode"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.313Z",
+            "checksum": "04d6aed01ca0ce9948efec272296b3e539935c64744b06fe6d6f11c1d72f42a6"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.payload.downstreamPaths. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=PayloadDownstreamPaths"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.324Z",
+            "checksum": "91a67353e8b5d534dac427804129cbfd8a6b876c3e61dca8ab8abfe72c2fd051"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.payload.upstreamPaths. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=PayloadUpstreamPaths"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.333Z",
+            "checksum": "4c56cb293bc3f0b527412da665a98bc9b6a922dadbf655f70067fe3edfedf0db"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.payload.selfReadPaths. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=PayloadSelfReadPaths"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.344Z",
+            "checksum": "64d420d27c03284d57b22f59018ff32088ac1ea9954d7f3f2b054656c498bdf7"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.payload.selfWritePaths. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=PayloadSelfWritePaths"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.354Z",
+            "checksum": "66f6350d7c272efd3571810adf6f2dcda24280c921c3749e3ad6d3e1b27ca538"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.payload.scope. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=PayloadScope"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.364Z",
+            "checksum": "69f0fb27d8086c5d012b139cfe7e05f05e6241a6fc47aaef9026905ca18610a1"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.payload.finalValidationSchema. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=FinalPayloadValidation"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.374Z",
+            "checksum": "355d09d1e3fefa0a7688e529b8a93b75f33a924b80a4b67144584bffadf3aec6"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.payload.finalValidationMode. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=FinalPayloadValidationMode"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.383Z",
+            "checksum": "314ada3528ef35929762e710bd6591708df591de7648b844c2f43bdf0f628482"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.payload.finalValidationMaxRetries. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=FinalPayloadValidationMaxRetries"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.393Z",
+            "checksum": "3d8880fa79cd8ea064ce8a7bc7885238cde96ed41a17bd4fade3730852bb2903"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.subAgentExecution.minExecutionsPerRun. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=MinExecutionsPerRun"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.403Z",
+            "checksum": "7b8d9bc19c6675994074158b49b1e85614976a3a837536ce4e64d5cec41d92f5"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.subAgentExecution.maxExecutionsPerRun. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=MaxExecutionsPerRun"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.413Z",
+            "checksum": "22551795b9698153bca450b87540ab5c111789722bdd93705105c930ce0b9e42"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.payload.startingValidationSchema. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=StartingPayloadValidation"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.426Z",
+            "checksum": "a150c58321382960888d9724654b51181ebb585d59ea398c117de942c73da853"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.payload.startingValidationMode. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=StartingPayloadValidationMode"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.436Z",
+            "checksum": "ff251a7e59444dd17bfc9530bc0d640bce1c44252272aa04e420e3307dab4953"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.execution.defaultPromptEffortLevel. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=DefaultPromptEffortLevel"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.445Z",
+            "checksum": "bfbd49a1d167290c8f58b2b0e8a87309f4e561d18742b2a3841dca8d11736d7c"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.execution.chatHandlingOption. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=ChatHandlingOption"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.455Z",
+            "checksum": "9649d5d2a21e93c8fa4ef90befea07bb3c2a5918cf655f9851400a2fb86a4abb"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.artifacts.creationMode. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=ArtifactCreationMode"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.465Z",
+            "checksum": "b549abdcd349e333a52d93359f4612fc2b7d17aaf0963273103904705c3ba33f"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.memory.injectNotes. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=InjectNotes"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.475Z",
+            "checksum": "6b71640a18437818b56c856994c29bb1d0d0a9d9d5b9b7b434d5937968bd8f1f"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.memory.maxNotesToInject. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=MaxNotesToInject"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.483Z",
+            "checksum": "a1274664b0b066f5ebf59a22a77d15d5c32438901f35762f0127810f3d86632f"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.memory.noteInjectionStrategy. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=NoteInjectionStrategy"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.491Z",
+            "checksum": "fd2e3729bf0069e8fb1d9bfbc6d405ee518f0329e63985bc23462a342572a286"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.memory.injectExamples. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=InjectExamples"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.499Z",
+            "checksum": "32e3623affabcb9b69856bc9ea2120ef23dc82d88592536852f71623fc3c43f6"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.memory.maxExamplesToInject. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=MaxExamplesToInject"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.508Z",
+            "checksum": "2944c64e45605bbd2b889f7a54246e77f98246c8d626fa26041ff8bf149aab84"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.memory.exampleInjectionStrategy. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=ExampleInjectionStrategy"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.516Z",
+            "checksum": "c1b76af5ef2f376cc57c62dd540c793785908cc53a5e7a061a51b13c110c3f16"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.attachments.messageMode. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=MessageMode"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.525Z",
+            "checksum": "98d6a62effef6bd1ce8ab301ebcfc26bca99c460172cdae8acf839902c09e38c"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.attachments.maxMessages. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=MaxMessages"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.536Z",
+            "checksum": "25b78698bd4cce74907771355f56e09cd701ebdb346ba99cfed916c24ce23026"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.attachments.rootPath. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=AttachmentRootPath"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.547Z",
+            "checksum": "53a45d402b771e9b4450ca58c816036fbe9fa941a0410bd3e362e140a571c0a3"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.attachments.inlineStorageThresholdBytes. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=InlineStorageThresholdBytes"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.555Z",
+            "checksum": "214c91395a7370fce271f5b6e665dbd19f0b993ab2e042bfa2beb3bdc6d3d67d"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.scope.secondaryScopeConfig. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=ScopeConfig"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.563Z",
+            "checksum": "0e4904961c6884caf6eb35fb6bede2fbf07d076548bdba5369a7253ee5767b2a"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.memory.noteRetentionDays. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=NoteRetentionDays"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.572Z",
+            "checksum": "750d748187fa0441a017df374b5bfeaffb3f1b91724756be5762b7358ae5cc60"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.memory.exampleRetentionDays. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=ExampleRetentionDays"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.580Z",
+            "checksum": "e304a249c7640cd4c37ec722146c007598aeaae8fe4ad31fa7fd287af52dac7d"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.memory.autoArchiveEnabled. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=AutoArchiveEnabled"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.589Z",
+            "checksum": "298bec53f016e6ce4da11f712ee8e3710c415a6e70253615539951d5e626d2ed"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.memory.reranker. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=RerankerConfiguration"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.597Z",
+            "checksum": "0fa87f24b11c066f8d625afc01538bea823ccda9f305c299f4edb11360d6b0d6"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.clientTools.allowEphemeral. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=AllowEphemeralClientTools"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.605Z",
+            "checksum": "8144b3e63f95e94e69e7516762836560769a25f371f745fac919bf2e7d70184a"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.scope.searchScopeAccess. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=SearchScopeAccess"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.613Z",
+            "checksum": "86a36a945d65d1a97d50515eb29b94aa478a498fd0c89809fe206484f0c8764a"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.attachments.acceptUnregisteredFiles. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=AcceptUnregisteredFiles"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.621Z",
+            "checksum": "78e69d37c9e3785ba91c8abea2a0b327f47f30b5a65e3a7730f78fbcd17436e6"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.memory.allowMemoryWrite. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=AllowMemoryWrite"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.630Z",
+            "checksum": "660a2e27dba73c85ba75ed26af532460ffe09b19ddf11c9778b339b44aaa18c2"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.recording.defaultMode. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=RecordingDefault"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.638Z",
+            "checksum": "3e1a2370e9b11354318f0ae5ae82aa3a4be1f07b8ef44201882cb76e096c9c4b"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.execution.supportsPlanMode. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=SupportsPlanMode"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.648Z",
+            "checksum": "04892f43a8e23e0113fac0ee5d243539625f4468d07038750f852c170db92710"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.skills.activationMode. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=SkillActivationMode"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.657Z",
+            "checksum": "53bfc16b5459b8b688f0e6c92152df252a365c6f41a034fcb6b1d05f78b918eb"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.execution.requirePlanMode. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=RequirePlanMode"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.665Z",
+            "checksum": "40380264e2c7e2be8907366742fefd873ac57d07d2ed51856fb940714f901a35"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.contextWindow.maxTokens. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=ContextWindowMaxTokens"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.673Z",
+            "checksum": "661a9f00ed3fefdcca33be93ecac6dcf96e7945888f26d584a17de803fb209fd"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.contextWindow.compactionTriggerPercent. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=CompactionTriggerPercent"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.682Z",
+            "checksum": "dc3c1408ea42a697f661dde54be8f818785e08b34b45474f3882ee4f86383ade"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.contextWindow.compactionTargetPercent. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=CompactionTargetPercent"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.691Z",
+            "checksum": "12cd408b69c372352591311d0e66df79cb21d47a461e13c783394784eda8fff6"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.execution.declareActionsAsNativeTools. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=DeclareActionsAsNativeTools"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.700Z",
+            "checksum": "c70c6d9aa056123d2fb123565a29fdec09a0ef038e8a93ac89a56d970e1eabf0"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by Configuration.subAgentExecution.maxConsultRounds. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=MaxSubAgentConsultRounds"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.709Z",
+            "checksum": "f4ceeaa7b436291a016612b2eafb77c587a91cd416b9970b21cb34fb6e035867"
+          }
+        }
       ]
     },
     "primaryKey": {
@@ -75,13 +761,111 @@
     },
     "relatedEntities": {
       "MJ: Entity Fields": [
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by DefaultAgentConfiguration.contextWindow.compressionMessageThreshold. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Types&Name=ContextCompressionMessageThreshold" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by DefaultAgentConfiguration.contextWindow.compressionPromptID. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Types&Name=ContextCompressionPromptID" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by DefaultAgentConfiguration.contextWindow.compressionMessageRetentionCount. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Types&Name=ContextCompressionMessageRetentionCount" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by DefaultAgentConfiguration.contextWindow.maxTokens. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Types&Name=ContextWindowMaxTokens" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by DefaultAgentConfiguration.contextWindow.compactionTriggerPercent. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Types&Name=CompactionTriggerPercent" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by DefaultAgentConfiguration.contextWindow.compactionTargetPercent. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Types&Name=CompactionTargetPercent" } },
-        { "fields": { "Status": "Deprecated", "IncludeInGeneratedForm": false, "AutoUpdateDescription": false, "Description": "DEPRECATED (slated for removal in v7.0) — superseded by DefaultAgentConfiguration.contextWindow.summaryPromptID. Kept bidirectionally synced during v6.x." }, "primaryKey": { "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Types&Name=ConversationSummaryPromptID" } }
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by DefaultAgentConfiguration.contextWindow.compressionMessageThreshold. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Types&Name=ContextCompressionMessageThreshold"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.781Z",
+            "checksum": "6dda95ff1a7ee224ceccb632b379a830cfa7be306bcf9bb2b9da888fbc419e1b"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by DefaultAgentConfiguration.contextWindow.compressionPromptID. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Types&Name=ContextCompressionPromptID"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.789Z",
+            "checksum": "54c17a5b13a08a131d8a8877c1b0b7ded243d8f0d52e5ecc5e913a53f490793e"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by DefaultAgentConfiguration.contextWindow.compressionMessageRetentionCount. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Types&Name=ContextCompressionMessageRetentionCount"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.797Z",
+            "checksum": "aebd427e89191a7b5ad91905546dc272a9e52a92596cbbb0871141ba81807800"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by DefaultAgentConfiguration.contextWindow.maxTokens. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Types&Name=ContextWindowMaxTokens"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.806Z",
+            "checksum": "38551281e31d860df1ab72bdf4e3c7a8af32a8bb20d08e585fa5422997430de6"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by DefaultAgentConfiguration.contextWindow.compactionTriggerPercent. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Types&Name=CompactionTriggerPercent"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.814Z",
+            "checksum": "72020b2a3c90c7b37a589985d146dde80549e4d3f0996377968fa821868e1d62"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by DefaultAgentConfiguration.contextWindow.compactionTargetPercent. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Types&Name=CompactionTargetPercent"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.822Z",
+            "checksum": "8fa6ea88f6d9fca815431d6031cdde06a8c725579eaebfe6179c11b56743670b"
+          }
+        },
+        {
+          "fields": {
+            "Status": "Deprecated",
+            "IncludeInGeneratedForm": false,
+            "AutoUpdateDescription": false,
+            "Description": "DEPRECATED (slated for removal in v7.0) — superseded by DefaultAgentConfiguration.contextWindow.summaryPromptID. Kept bidirectionally synced during v6.x."
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Types&Name=ConversationSummaryPromptID"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.830Z",
+            "checksum": "d93cf3773c04028eb01520a28bcfa007bd51530a7a840a09771a1e27d5cd6652"
+          }
+        }
       ]
     },
     "primaryKey": {

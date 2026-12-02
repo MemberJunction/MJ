@@ -584,6 +584,10 @@ export interface GraphFindPathOutput {
     Endpoint?: 'From' | 'To';
     Candidates: GraphFindPathCandidate[];
     Message?: string;
+    /** True when the path search hit its bounded node budget before exhausting the graph (Finding 320 / D38). */
+    LimitReached?: boolean;
+    /** True when one or both endpoints could not be traversed (e.g. inactive/deprecated entity under D45, Finding 320). */
+    EndpointUnavailable?: boolean;
 }
 
 /** The control action to apply to a running/paused experiment session. */
@@ -2814,7 +2818,7 @@ export class GraphFindPathOperation extends BaseRemotableOperation<GraphFindPath
     public readonly OperationKey = "Graph.FindPath";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_72f5a5123e7c6025";
+    public readonly ContractFingerprint = "ro_fp_63fd90dbc7130620";
 }
 
 // ============================================================

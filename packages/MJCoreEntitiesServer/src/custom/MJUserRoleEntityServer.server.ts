@@ -15,7 +15,10 @@ import { RegisterClass, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { MJUserRoleEntity } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { IsRestrictingFieldRuleAnyCase } from './fieldPermissionAccess';
-import { InvalidateDependentGraphCaches } from './graphRlsCacheInvalidation';
+import {
+    CaptureGraphCacheInvalidationToken,
+    ScheduleDependentGraphCacheInvalidation,
+} from './graphRlsCacheInvalidation';
 import {
     GuardedTransactionGroupRefusal,
     IsSystemUserID,
@@ -218,6 +221,7 @@ export class MJUserRoleEntityServer extends MJUserRoleEntity {
         }
         // Guard B on the save path. Not only in Validate(): a ReplayOnly save skips Validate(), and
         // an Owner may replay — this check has no Owner exemption, so it must run either way.
+        const postCommitToken = CaptureGraphCacheInvalidationToken(this.ProviderToUse);
         let saved = false;
         try {
             const rejection = await this.systemUserSaveRejection();
@@ -226,7 +230,12 @@ export class MJUserRoleEntityServer extends MJUserRoleEntity {
             }
             saved = await super.Save(options);
             if (saved) {
-                await InvalidateDependentGraphCaches(this.ProviderToUse, 'MJUserRoleEntityServer');
+                await ScheduleDependentGraphCacheInvalidation(
+                    this.ProviderToUse,
+                    'MJUserRoleEntityServer',
+                    postCommitToken,
+                    this.TransactionGroup,
+                );
             }
             return saved;
         } finally {
@@ -386,6 +395,7 @@ export class MJUserRoleEntityServer extends MJUserRoleEntity {
 
         // Judged against the STORED pair: a delete removes the row by ID, whatever unsaved edits
         // this object carries.
+        const postCommitToken = CaptureGraphCacheInvalidationToken(this.ProviderToUse);
         let deleted = false;
         try {
             const rejection = await this.systemUserDeleteRejection();
@@ -394,7 +404,12 @@ export class MJUserRoleEntityServer extends MJUserRoleEntity {
             }
             deleted = await super.Delete(options);
             if (deleted) {
-                await InvalidateDependentGraphCaches(this.ProviderToUse, 'MJUserRoleEntityServer');
+                await ScheduleDependentGraphCacheInvalidation(
+                    this.ProviderToUse,
+                    'MJUserRoleEntityServer',
+                    postCommitToken,
+                    this.TransactionGroup,
+                );
             }
             return deleted;
         } finally {

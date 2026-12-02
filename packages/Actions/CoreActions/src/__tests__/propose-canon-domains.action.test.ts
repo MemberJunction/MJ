@@ -74,6 +74,7 @@ describe('ProposeCanonDomainsAction', () => {
         vi.restoreAllMocks();
         vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue(undefined);
         vi.spyOn(GraphEngine.Instance, 'GetGraph').mockImplementation((name: string) => (name.toLowerCase() === 'mj canon' ? canon : undefined));
+        vi.spyOn(GraphEngine.Instance, 'GetGraphForUser').mockImplementation(async (name: string) => (name.toLowerCase() === 'mj canon' ? canon : undefined));
         proposeSpy = vi.spyOn(CanonGraphEngine.Instance, 'ProposeDomainConcepts').mockResolvedValue([proposal]);
         vi.spyOn(GraphEngine.Instance, 'ConceptTypes', 'get').mockReturnValue([{ ID: 'ct-domain', Name: 'Domain' }] as unknown as MJGraphConceptTypeEntity[]);
         vi.spyOn(GraphEngine.Instance, 'EdgeTypes', 'get').mockReturnValue([{ ID: 'et-describes', Name: 'Describes', GraphID: null, DefaultWeight: 0.7 }] as unknown as MJGraphEdgeTypeEntity[]);

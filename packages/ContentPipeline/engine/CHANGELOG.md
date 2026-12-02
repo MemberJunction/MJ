@@ -1,5 +1,131 @@
 # @memberjunction/content-pipeline
 
+## 6.3.0-edge.3
+
+### Minor Changes
+
+- e7a45da: Wave 0.1 Canon Full-Run Schema: adds `GraphPermission`, `SearchScopeGraph`, `AIAgentNoteSource`, `AIAgentLearningCycleProposal`, `AIAgentLearningCycleProposalSource`, `AIAgentContextItem`, additive Canon/learning/graph columns (`Provisional` status, concept effective dates, edge authority tier override, graph stale/non-human publish policies, `AIAgent.AllowInFlightMemorySearch`), SQL Server and PostgreSQL migrations, `spDeleteEntityWithCoreDependencies` updates, CodeGen entity/GraphQL/Angular artifacts, `IAgentContextItemDetails` JSONType, and polymorphic FK metadata bindings.
+- 082de8a: Replace rule-based concept synthesis in ContentPipeline `GraphStage` with model extraction via the `Graph Concept Extraction` managed prompt (D56): opaque section/item provenance aliases, every extracted concept and edge written `Proposed`, strict output validation that rejects over-length or malformed entries instead of truncating them, and a prompt whose untrusted data (section text, title, heading path, tags, URL, file type, existing concepts) sits in data blocks it cannot close. No model configured means `Outcome.Skipped` with no writes (D58); a provider failure is a failure that carries its spend (`GraphModelExtractionError`); an unparseable or fully rejected response is flagged `ExtractionFailed`; an unknown call cost is reported as `null`, never 0. The AI configuration decides sampling parameters. Removes the unused rule-based clustering (`ConceptSeedClustering`, `SynthesizeCluster`), updates the `IContentSourceGraphOverlayConfig` JSON type (`MaxCostPerRunUSD`, `AIConfigurationID`, `ExtractionPromptName`), adds per-section content-hash caching and per-source cost caps, dual-DBMS deterministic (`IT201`) and live-model (`IT202`) wave 1b checks, and an SG5 replay recorded through the product extractor with its recorder committed.
+- c0a0ef2: Canon Wave 1b (Findings 116–183, Slice 6.1, Slice 1b.2, Slice 1b.3, Slice 1b.4, D68, D69):
+  - Isolated `GraphStage` done/retry/fatal/skipped state (`GraphOverlay:State`, `GraphOverlay:RetryCount`, `GraphOverlay:RetryNotBefore`, `GraphOverlay:RetryDelaySeconds`, `GraphOverlay:FatalReason`, `GraphOverlay:SkipReason`, `GraphFatal:<section>`, `GraphSkipped:<section>` keyed on content hash + full prompt/model/driver-capability fingerprint) with failure-only bounded retries (`canon.graph.maxRetries`, never charging retries on cancellation before section 1 or external batch cap stops while still bounding item-own unknown embedding cost), unified `IsGraphBuildingEnabled` + dirty-only server-side `MJContentSourceEntityServer`/`MJContentSourceTypeEntityServer` validation, non-persisted run-level overrides, PostgreSQL < 16 clear refusal in `GraphStage`, and `ISJSON`-guarded `Content Pipeline — Graph` `ScopeFilter` without touching `ContentItem.RetryAfter`/`RetryCount`.
+  - `@memberjunction/postgresql-dataprovider`: **behavior change for all callers** — `TransformExternalSQLClause` now translates `ISJSON(...)` (using PostgreSQL 16+ `pg_input_is_valid(..., 'jsonb')` with object/array guard, matching SQL Server `ISJSON`), `JSON_VALUE(...)` (using `jsonb_typeof(... #> ARRAY[...])` + `#>> ARRAY[...]` so JSON scalars return text, JSON objects, arrays, and `null` return SQL `NULL`, and malformed text returns `NULL` on PostgreSQL for all callers whereas SQL Server raises without an `ISJSON` guard; note that on SQL Server the `CASE WHEN ISJSON(...) = 1 THEN JSON_VALUE(...)` guarded form requires a column operand and still raises at compile time on a malformed string literal), and ISO-8601 `CONVERT(..., 126|127)` in every `ExtraFilter` and `OrderBy` clause on PostgreSQL (linear-time single-pass quote scanning, zero `TRY_CAST`, zero regex JSON parsing, no version branch in SQL translation); also adds pool- and connection-target-memoized `SHOW server_version_num` detection (`ServerMajorVersion: number | null`, logging at most once per pool/connection target on failure without defaulting unknown to 14). Note also that rejected-concept name trimming in `CanonEmbeddingConfig.LookupRejectedConceptsByNameOrSynonym` uses SQL Server `TRIM(chars FROM [Name])`, which requires SQL Server compatibility level 140+ (SQL Server 2017+).
+  - `@memberjunction/ai-gemini`: expanded `GeminiLLM.GetFileCapabilities()` to declare support for `audio/mpeg`, `audio/flac`, `video/mpeg`, and `video/quicktime` for all callers.
+  - `@memberjunction/ai-core-plus` & `@memberjunction/ai-prompts`: report `StrippedMediaAttachments` on `AIPromptRunResult` when `AIPromptRunner` strips unsupported media blocks, and add opt-in media payload omission in persisted `AIPromptRun.Messages` via `AIPromptParams.OmitMediaPayloadsInRunLog` (opt-in and enabled by Canon only; default `AIPromptRunner` behavior unchanged).
+  - Slice 6.1 (D14, D15, D37, D44, D63–D65): mandatory Canon embedding configuration (`Canon Embedding` prompt + Knowledge Hub settings + fail-closed admin notification via `NotificationEngine`), shared chunk+concept vector space with stored chunk vector reuse, in-run concept vector visibility, single-embed concept sync with full embedding spend tracking, post-extraction `Graph Concept Resolution` model verdicts (`same`/`broader`/`narrower`/`distinct`/`conflicts`, rejected suppression, `proposedSynonym` edge attribute), delete vector cleanup, zero whole-graph loads, and D44 `CoverageScore`.
+  - Slice 1b.2 (D49, D57, D59): configuration-driven `Canon Extraction Strong`, `Canon Extraction Draft`, and cross-vendor `Canon Extraction Judge` tiers, corrected `REAL_DOCS_GOLD_CORPUS` v1.2.0 (29 edits + 15 approved additions), committed baseline/6.1/1b.4 producer rigs, live STRONG/DRAFT baselines, 5-run DRAFT variance, D49 judged precision, and deterministic Finding 20 exact replay verification (`IT202`/`IT203`).
+  - Slice 1b.3 (D60): multi-graph per-source routing with single-extraction fan-out, strict cross-graph reader isolation, Explorer `GraphOverlayConfigurationPanel` admin UI, and dual-DBMS `IT204`.
+  - Slice 1b.4 (D66): multimodal non-text extraction (images, PDFs, audio, video) with metadata-first size gating, single-call-per-media-file grouping, driver capability enforcement, untrusted media boundaries, and dual-DBMS `IT205`.
+  - D68: added `'Rejected'` lifecycle status to `MJ: Graph Concepts` (`GraphConcept.Status`) with end-to-end enforcement across candidate selection, concept matching, vector sync, and reader queries so rejected concepts are never offered for reuse or surfaced as active canon.
+  - D69: added the `Canon Reviewer` agent and blind human spot-audit workflow via `MJ: AI Agent Requests`, wired through `@memberjunction/server`, `@memberjunction/server-bootstrap`, and `@memberjunction/server-bootstrap-lite`.
+- ee1eeae: Canon Wave 2 ("reach"):
+  - **U2 Derived Edge Providers & Derived Tags (Slice 2.1):** Added derived edge providers across MJ metadata (`EntityMetadataEdgeProvider`, `UserViewMetadataEdgeProvider`, `QueryMetadataEdgeProvider`, `ActionMetadataEdgeProvider`, `AgentMetadataEdgeProvider`, `SkillMetadataEdgeProvider`, `TagMetadataEdgeProvider`, `ProvenanceAccessPolicies`) and `DerivedTagProvider`.
+  - **Authority per Concept (Slice 2.2):** Added `AuthoritativeFor` source-to-concept authority resolution (`CanonAuthorityResolver`) and per-concept authority ranking (`CanonGraphEngine.RankSourcesForConcepts`, `Rank Sources for Concepts` action).
+  - **Effective Dates in the Engine (Slice 2.3):** Added point-in-time `EffectiveAsOf` filtering across `GraphEngine`, `CanonGraphEngine`, `Find Graph Path`, `Get Concept Context`, and search/content ranking with supersession awareness.
+  - **Database Index Metadata & Weighted Path Ranking (Slice 2.4):** Added `MJ: Entity Indices` and `MJ: Entity Index Fields` schema + apply-time catalog seeds on SQL Server and PostgreSQL, lazy `ProviderBase.EnsureEntityIndexesLoaded()` hydration (zero eager boot overhead), `IndexProposalPersister` for DBAutoDoc, `WeightedPathFinder` exact A\* path ranking, D45 active-only entity guard, and the non-Canon `"MJ Schema"` graph.
+  - **Graph Links (Slice 2.5):** Added `MJ: Graph Links` polymorphic record-to-graph linking (`EntityIDFieldName: "EntityID"`), D70 read-isolation RLS filter (`UI: Accessible Graph Links`), server-side write gate and target-record readability validation (`MJGraphLinkEntityServer`), and `MJGraphPermissionEntityServer` + `MJUserRoleEntityServer` RLS cache invalidation.
+
+  ### Must-Ship Release Metadata Migration Note
+
+  The release's `Metadata_Sync` migration **must** ship the graph RLS filter rows from `metadata/row-level-security-filters/.graph-rls-filters.json` and the `MJ: Graph Links` permission bindings from `metadata/entity-permissions/.canon-graph-permissions.json`:
+  - `UI: Accessible Graph Links` RLS filter AND its three `MJ: Graph Links` `UI` role permission bindings (`ReadRLSFilterID`, `UpdateRLSFilterID`, `DeleteRLSFilterID`) — required for D70 read isolation on fresh installs and upgrades.
+  - `UI: Accessible Graphs` RLS filter — seeded in the metadata migration and intentionally kept unbound until Wave 3 binds graph, concept, and edge reads together.
+
+  ### Upgrade Note for Open App Authors
+
+  Running `mj codegen` against a database migrated to this release now captures `EntityIndex` and `EntityIndexField` metadata in CodeGen run logs (`WHERE NOT EXISTS` guarded and host-catalog-resolved for system-named constraints). Open Apps that include CodeGen-generated `EntityIndex` / `EntityIndexField` statements in their migrations **must** raise their `mjVersionRange` to require this release or newer so those tables exist on target installations.
+
+- c638ac5: An IS-A extension of Content Items gets its file type and content type at hydration, and a producer adopts the rows it lists that have no parent yet.
+
+  **Lookups on an extension's items.** A `Lookup` field (`FileType`, `ContentType`) hydrates from the view's joined name column. An extension's base view carries the inherited `ContentFileTypeID` / `ContentTypeID` but not those names, so its items reached every stage with no file type or content type: Segment's `Cleaners` map could never match and Extract lost the stored file type. `WorkingRecordHydrator.Hydrate` now fills such a field from its foreign key. The name ↔ ID resolution the committer did privately is `LookupNames` (exported), shared by both: it reads `KnowledgeHubMetadataEngine`'s cached rows, matches a name before any alias (a file type's extension), refreshes the cache on a miss at most once per instance (the hydrator and the committer each hold one), and a new lookup entity is one entry in its table.
+
+  **Adopting an existing child.** A produced child that matches a row already in the database by `(ContentSourceID, URL)` reuses that row. When the row has no `ParentID` yet (it was first written top-level, for example by an import or an older manifest expansion), the committer now links it to the producer, so re-expanding a manifest or archive makes its old rows its children: Sync then leaves them alone and deleting the producer cascades to them. A row that already has a parent is never moved, and a link that would close a loop is never written: not to the row itself, nor to one of its descendants (the would-be parent's `ParentID` chain is walked, up to `WorkingRecordCommitter.AdoptionAncestryDepth`, a protected property defaulting to the hierarchy view's depth of 100 that a subclass may override, and the adoption is skipped when the chain reaches the row, cannot be read, already loops, or is deeper than that). The adoption is a structural write, like an extension-row attachment: it is saved (and listed in `ColumnsWritten`) even when nothing else changed, but it resets no stage and refreshes no vector.
+
+- 09041a8: Two login Access drivers open a cookie session for a members-only site, with the user name and password from MJ: Credentials (mapped by `Configuration.AccessCredentials`, as for `Credential`) and the rest from the source's settings.
+
+  `FormLogin` posts the login form through `network-utils`' `HttpRequest` with the SSRF guard on every hop (`HttpResponse.SetCookies` keeps each `Set-Cookie` header on its own; `SafeFetch` / `HttpRequest` gain an `OnRedirect` hook that sees each redirect and may change the next request), keeping cookies in a `tough-cookie` jar (RFC 6265 matching, public suffixes refused) (optionally after a GET of the login page for its cookies and hidden fields, as a form or JSON, with `LoginUsernameField` / `LoginPasswordField` / `LoginExtraFields`, and `LoginSuccessMarker` / `LoginFailureMarker`), following redirects through the SSRF guard and keeping their cookies. `BrowserLogin` drives the login page in the Headless renderer's browser (pre-click, user name, continue, password, submit, confirm, success selector, cookie marker). Both return the session for `SessionOrigins` (default the source's origin) as one `Cookie` header per origin in the new `AccessArtifact.OriginHeaders` (read with `AccessHeadersFor` in content-pipeline-base; every consumer of a session uses it), so a host-only or `Secure` cookie never reaches another origin and same-named cookies of different origins both survive; it expires with the first cookie or `SessionTtlMinutes`. A FormLogin seed GET that answers an error fails the login before anything is posted; a relative `LoginActionURL` resolves against the seed's final URL; a login that runs out of time reports a timeout. `BrowserLogin` checks every redirect hop against the SSRF guard (a redirected navigation becomes a checked navigation; no request that still carries its body, navigation or script fetch, is followed by a 307/308 to another origin, so credentials are never re-posted to another site; a hop to another origin drops the browser's cookie and authorization headers; other requests' redirects are followed hop by hop) and refuses WebSockets, which request routing does not see. `LoginCookieMarker` is checked against the cookies that go to the session's origins; a login whose session lives only in `localStorage` is accepted; an already-cancelled request starts no browser. It also puts the browser's storage state, cut to the session's origins (their cookies and `localStorage`; an identity provider's own cookies stay behind), in `AccessArtifact.Extensions.StorageState` (`SessionStorageState` in content-pipeline-base), and the `Headless` renderer restores it, cookies and localStorage, into each page on the session's origins: the cookies host-only, for the access hosts only. The renderer also forwards no cookie or authorization header on a subresource redirect to another origin, keeps settling (`WaitSelector`, `ScrollToBottom`) within `TimeoutMs` and the cancel signal (a `WaitSelectorTimeoutMs` of 0 or less means the default), and reads a page with no `<body>`. `SafeFetch` releases a redirect's body before calling `OnRedirect` (no socket is held when the hook refuses), and headers `OnRedirect` returns are kept under `StripHeadersOnCrossOriginRedirect`. The server-bootstrap class manifest registers both drivers.
+
+  The `Headless` renderer loads a frame whose navigation redirects to another origin in that origin (the frame is sent on, never served the other origin's page under its own address). Restored session cookies are matched to hosts without regard to case and kept to the schemes the access origins allow (a host reached only over https gets them `Secure`; a `Secure` cookie is not restored for an http-only host), and the session's `Cookie` header is left to the browser only for the origins (scheme and host) those cookies go to. `SafeFetch` strips headers on a hop away from the origin they were chosen for, so an `OnRedirect` hook's headers for B never return to A on A → B → A.
+
+- 09041a8: A source with a page renderer renders only what is HTML, optionally only when a plain fetch finds the page empty, and can tune how the renderer loads a page.
+
+  When a page is rendered is a `BasePageRenderPolicy`, selected by `PageRenderMode` (`Always` or `WhenEmpty`; anything else is `Always`). Extract and the website crawl ask the same policy, and read every setting from a source's layers in one order (a blank string counts as unset, so a lower layer still decides), implemented once in `ConfigurationLayers.ts` (`ConfiguredValue`, `ConfiguredPath`, `MergedWebsiteConfiguration`, `TuningFor`): run, then source, then its `SourceSpecificConfiguration`, then the source type. Extract's own settings, `AccessResolver`'s driver key and credential mapping, and `Tuning` now use it; **`Tuning` changes order**: a source's own `Configuration.Tuning` now outranks its `SourceSpecificConfiguration.Tuning` (before, the reverse), as every other setting does. Every registered class in content-pipeline-base resolves through one `ResolveRegistered` helper. `DiscoverRequest` gains `RunConfiguration` and `TypeConfiguration` for it. The empty-page threshold is `Tuning.EmptyPageTextChars` (default 200).
+
+  Extract and the website crawl no longer hand every http(s) address to `PageRenderer`: a HEAD (or the plain response) says what the address is, and a document file (`IsDocumentContentType`, in network-utils: PDF, Word, Excel, PowerPoint, OpenDocument, an image...) is fetched plainly; any other answer, `application/octet-stream` included, is rendered as before. `Configuration.PageRenderMode: 'WhenEmpty'` fetches each page plainly first and renders only an empty, script-only page (`LooksLikeEmptyPage`, a scan linear in the page's length; only `<svg/>` is taken as self-closing, so a `<script/>`'s or `<style/>`'s text is never counted) or one the site refused to the plain fetch (`RendersAfterRefusal`: a 401, 403 or 5xx, not a 404, 410 or 429); the default `Always` keeps today's behaviour for HTML. A rendered page reaches the Html extractor labelled UTF-8, so the site's own `<meta charset>` does not mis-decode it. `Configuration.PageRendererOptions` (`WaitUntil`, `WaitSelector`, `WaitSelectorTimeoutMs`, `ScrollToBottom`, `UserAgent`) reaches the renderer as `PageRenderRequest.Options`; the `Headless` renderer honours them, and takes Chromium launch arguments from `HeadlessPageRenderer.LaunchArgs` or `MJ_HEADLESS_CHROMIUM_ARGS` (e.g. `--no-sandbox` in a container). Extract's plain fetch sends `Website.UserAgent` and refuses a body past `Website.MaxResponseBytes` as a lasting error.
+
+- 09041a8: An extractor reading a single document can now set its `Date`, `Decorator` and other well-known fields. Extract proposes a single block's `Fields` on the item itself, each at its own confidence and skipping null values, as the stage's own findings (`Extract.Block`): a re-extraction replaces them and another stage's value competes on confidence. Before, only a container's children received `Fields`, and `Date` and `Decorator` cannot travel through `Columns`. A block's `Title` works as before; a `Title` in `Fields` replaces it only when more confident.
+- 09041a8: The Html extractor decodes a page by its byte-order mark, else the charset it was served with (`ExtractRequest.ContentType`, new), else its own `<meta>` declaration (a declared UTF-16 means UTF-8, per the HTML standard; a declaration in a comment or inside another attribute's text does not count), else UTF-8, so a windows-1252 page keeps its accented letters. `ExtractorOptions.Html.TitleSelector` takes the title from an element instead of `<title>` when the site's `<title>` is the same on every page; a selector that is not valid CSS is reported. `network-utils` gains `KnownCharset` and `CharsetOfContentType`, the one charset reader the HTTP client, the Html extractor and the website crawl share.
+
+  The content-type helpers (`IsImageContentType`, `IsTextContentType`, `IsPdfContentType`, `IsSpreadsheetContentType`, `IsWordContentType`) move from `@memberjunction/document-parsing`, which never used them itself, to `@memberjunction/network-utils` (no dependencies), with a new `IsDocumentContentType` built from them. **document-parsing no longer exports them: code that imported them from `@memberjunction/document-parsing` must import them from `@memberjunction/network-utils`** (Get File Content now does).
+
+  The `<meta>` prescan reads a tag to its first `>` outside a quoted value, drops a self-closing slash from an unquoted value (`charset=iso-8859-1/`), lets a blank `charset=""` defer to the tag's `http-equiv`, and, like `CharsetOfContentType`, takes `charset` only as a parameter of its own (not `x-charset=`).
+
+- 09041a8: The Manifest extractor can now tell manifests from datasets and give rows stable identities. With `ExtractorOptions.Manifest.DetectByHeader`, a CSV whose header names none of the `DetectionColumns` (default: the link, text and fallback link columns) is read as one ordinary document instead of failing, so one source can receive both. `FallbackLinkColumns` give a row without text further columns to fetch from; `KeyColumns` identify a row without a link by the first column, or composite of columns joined by `KeySeparator`, that has a value, instead of its position; and `KeyAsURL` makes that key the child item's URL rather than `<manifest URL>#<key>`. With none of these set, behaviour is unchanged.
+
+### Patch Changes
+
+- f7ed930: Add the D35 per-graph Answer Evaluation Harness (`DeterministicFixtureAnswerDriver`, `LiveModelWeeklyAnswerDriver`, `LiveModelPairwiseJudge`, `AddUserCorrectionCase`, shared deterministic rubric scorer) in `@memberjunction/content-pipeline` with deterministic synthetic unit tests of the harness and the live-model `IT197` evaluation check (`plans/canon-wave0-answer-eval-baseline.json`).
+- b135829: Add deterministic gold-set extraction scorer (`EquivalenceResolver`, `GoldSetScorer`) with gold-first anti-collapse equivalence resolution and undirected edge support, a real 3-stage (`Segment` -> `Tag` -> `Graph`) extraction runner (`RunRealPipelineExtraction`) with Wave 0 baseline (`wave0-real-pipeline-baseline.json`) over 10 real repository guides, a 15-document unit-test suite measuring the rule-based synthesizer on synthetic fixtures (`wave0-baseline.json`), and recorded Wave 0 metrics in `plans/canon-factory-run-log.md`.
+- 7a2f253: Invert MJ: Graph Concepts field governance in MJGraphConceptEntityServer so every dirty updatable non-Status, non-\_\_mj column on Approved, Deprecated, and Provisional concepts is governed by default, and enable pre-validated transactional deletion of pipeline-inferred concepts inside GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION in GraphEvidenceRetractor.
+- Updated dependencies [574531f]
+- Updated dependencies [a7b17a7]
+- Updated dependencies [00cb061]
+- Updated dependencies [746f69d]
+- Updated dependencies [1be3deb]
+- Updated dependencies [f1c190c]
+- Updated dependencies [bed80a1]
+- Updated dependencies [e7a45da]
+- Updated dependencies [0dafd1c]
+- Updated dependencies [3a1d657]
+- Updated dependencies [66c73a9]
+- Updated dependencies [3d45d8d]
+- Updated dependencies [c1bcf3e]
+- Updated dependencies [27fb947]
+- Updated dependencies [082de8a]
+- Updated dependencies [c0a0ef2]
+- Updated dependencies [ee1eeae]
+- Updated dependencies [313d7a2]
+- Updated dependencies [8b16556]
+- Updated dependencies [4a27c7b]
+- Updated dependencies [09041a8]
+- Updated dependencies [09041a8]
+- Updated dependencies [09041a8]
+- Updated dependencies [0c36252]
+- Updated dependencies [290aa17]
+- Updated dependencies [a944b44]
+- Updated dependencies [09041a8]
+- Updated dependencies [77de7d0]
+- Updated dependencies [be86b49]
+- Updated dependencies [f386d68]
+- Updated dependencies [5f12dcd]
+- Updated dependencies [b628e28]
+- Updated dependencies [44fb6a6]
+- Updated dependencies [71817de]
+- Updated dependencies [45773bc]
+- Updated dependencies [497b754]
+- Updated dependencies [619fbbd]
+- Updated dependencies [005b4e6]
+- Updated dependencies [09041a8]
+  - @memberjunction/core-entities@6.3.0-edge.3
+  - @memberjunction/ai-core-plus@6.3.0-edge.3
+  - @memberjunction/aiengine@6.3.0-edge.3
+  - @memberjunction/core@6.3.0-edge.3
+  - @memberjunction/global@6.3.0-edge.3
+  - @memberjunction/content-pipeline-base@6.3.0-edge.3
+  - @memberjunction/ai-prompts@6.3.0-edge.3
+  - @memberjunction/ai-vectordb@6.3.0-edge.3
+  - @memberjunction/content-autotagging@6.3.0-edge.3
+  - @memberjunction/templates@6.3.0-edge.3
+  - @memberjunction/network-utils@6.3.0-edge.3
+  - @memberjunction/document-parsing@6.3.0-edge.3
+  - @memberjunction/tag-engine@6.3.0-edge.3
+  - @memberjunction/ai-segmentation@6.3.0-edge.3
+  - @memberjunction/ai-vectors@6.3.0-edge.3
+  - @memberjunction/notifications@6.3.0-edge.3
+  - @memberjunction/credentials@6.3.0-edge.3
+  - @memberjunction/storage@6.3.0-edge.3
+  - @memberjunction/record-set-processor@6.3.0-edge.3
+  - @memberjunction/record-set-processor-base@6.3.0-edge.3
+
 ## 6.3.0-edge.2
 
 ### Minor Changes

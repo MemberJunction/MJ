@@ -10,11 +10,11 @@
     <!-- ========================================
          FIELD PANELS
          ======================================== -->
-    <!-- Session and Run Info Section -->
+    <!-- Session and Execution Context Section -->
     <mj-collapsible-panel
-        SectionKey="sessionAndRunInfo"
-        SectionName="Session and Run Info"
-        Icon="fa-solid fa-play-circle"
+        SectionKey="sessionAndExecutionContext"
+        SectionName="Session and Execution Context"
+        Icon="fa-solid fa-project-diagram"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -47,21 +47,39 @@
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
+            FieldName="PromptRunID"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+            LinkType="Record"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="BuildApprovalRequestID"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+            LinkType="Record"
+        ></mj-form-field>
+
+    </mj-collapsible-panel>
+
+    <!-- Decision Details Section -->
+    <mj-collapsible-panel
+        SectionKey="decisionDetails"
+        SectionName="Decision Details"
+        Icon="fa-solid fa-gavel"
+        [Form]="this"
+        [FormContext]="formContext">
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
             FieldName="Step"
             Type="number"
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
-
-    </mj-collapsible-panel>
-
-    <!-- Decision and Rationale Section -->
-    <mj-collapsible-panel
-        SectionKey="decisionAndRationale"
-        SectionName="Decision and Rationale"
-        Icon="fa-solid fa-brain"
-        [Form]="this"
-        [FormContext]="formContext">
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
@@ -81,22 +99,13 @@
 
     </mj-collapsible-panel>
 
-    <!-- Execution Details Section -->
+    <!-- Payload and Execution State Section -->
     <mj-collapsible-panel
-        SectionKey="executionDetails"
-        SectionName="Execution Details"
-        Icon="fa-solid fa-cogs"
+        SectionKey="payloadAndExecutionState"
+        SectionName="Payload and Execution State"
+        Icon="fa-solid fa-code"
         [Form]="this"
         [FormContext]="formContext">
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="PromptRunID"
-            Type="textbox"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-            LinkType="Record"
-        ></mj-form-field>
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
@@ -105,33 +114,6 @@
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="Replay"
-            Type="textarea"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="BuildApprovalRequestID"
-            Type="textbox"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-            LinkType="Record"
-        ></mj-form-field>
-
-    </mj-collapsible-panel>
-
-    <!-- Payload and Hashes Section -->
-    <mj-collapsible-panel
-        SectionKey="payloadAndHashes"
-        SectionName="Payload and Hashes"
-        Icon="fa-solid fa-hashtag"
-        [Form]="this"
-        [FormContext]="formContext">
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
@@ -145,6 +127,14 @@
             [ShowLabel]="true"
             FieldName="ResultingPayloadHash"
             Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="Replay"
+            Type="textarea"
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>

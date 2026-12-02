@@ -15,9 +15,9 @@ export class MJMLSearchStrategyComparisonFormComponent extends BaseFormComponent
     override async ngOnInit() {
         await super.ngOnInit();
         this.initSections([
-            { sectionKey: 'strategyConfiguration', sectionName: 'Strategy Configuration', isExpanded: true },
-            { sectionKey: 'comparisonResults', sectionName: 'Comparison Results', isExpanded: true },
-            { sectionKey: 'executionDetails', sectionName: 'Execution Details', isExpanded: true },
+            { sectionKey: 'strategyDetails', sectionName: 'Strategy Details', isExpanded: true },
+            { sectionKey: 'evaluationResults', sectionName: 'Evaluation Results', isExpanded: true },
+            { sectionKey: 'auditInformation', sectionName: 'Audit Information', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false }
         ]);
     }
