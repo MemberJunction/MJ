@@ -41,6 +41,7 @@ import {
     Metadata,
     RunView,
     RunViewParams,
+    GetServerSecurityPredicates,
     RunViewParameters,
     RunViewParameterScalar,
     RunViewParameterValue,
@@ -4182,6 +4183,17 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 bHasWhere = true;
             }
 
+            // 5b. Server-authored PreRunView security predicates (Finding 427): attached via the
+            //     unforgeable AttachServerSecurityPredicate Symbol channel so server security hooks
+            //     (such as PostgreSQL's bounded WITH RECURSIVE artifact delegation walk) are ANDed
+            //     beside Row-Level Security without weakening ValidateUserProvidedSQLClause for
+            //     caller-supplied ExtraFilter.
+            const serverSecurityPredicates = GetServerSecurityPredicates(params);
+            for (const pred of serverSecurityPredicates) {
+                whereSQL = bHasWhere ? `${whereSQL} AND (${pred})` : `(${pred})`;
+                bHasWhere = true;
+            }
+
             // 6. Keyset (AfterKey) seek predicate — only on the data query, NOT the count query.
             //    The count is the total matching the user-visible filters; the seek predicate is
             //    a pagination cursor, conceptually distinct from "how many records match overall".
@@ -5942,6 +5954,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const rlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '');
         if (rlsWhereClause && rlsWhereClause.length > 0) {
             whereSQL = bHasWhere ? `${whereSQL} AND (${rlsWhereClause})` : `(${rlsWhereClause})`;
+            bHasWhere = true;
+        }
+
+        const serverSecurityPredicates = GetServerSecurityPredicates(params);
+        for (const pred of serverSecurityPredicates) {
+            whereSQL = bHasWhere ? `${whereSQL} AND (${pred})` : `(${pred})`;
+            bHasWhere = true;
         }
 
         return whereSQL;
@@ -6175,6 +6194,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         }
         if (params.Parameters && Object.keys(params.Parameters).some((k) => params.Parameters![k] !== undefined)) {
             throw new Error(`Parameterized ExtraFilter (Parameters) is not supported for external-data-source entity '${entityName}'.`);
+        }
+        if (GetServerSecurityPredicates(params).length > 0) {
+            throw new Error(`Server security predicates cannot be enforced on external-data-source entity '${entityName}'.`);
         }
         // Apply the same forbidden-keyword screen the MJ-DB path runs on caller-supplied SQL
         // clauses before they're passed to the remote driver. The driver still parameterizes
