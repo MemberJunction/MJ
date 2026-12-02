@@ -53,8 +53,10 @@ if (existsSync(envPath)) {
 const PRICING_PER_1M = {
     'gpt-4o-mini': { input: 0.15, output: 0.60 },
     'mistral-large-latest': { input: 2.00, output: 6.00 },
-    'gemini-4-neon': { input: 1.25, output: 10.00 },
-    'gemini-4-hydrogen': { input: 0.30, output: 2.50 },
+    'gemini-4-neon': { input: 3.00, output: 15.00 },
+    'google/gemini-4-neon': { input: 3.00, output: 15.00 },
+    'gemini-4-hydrogen': { input: 0.45, output: 1.80 },
+    'google/gemini-4-hydrogen': { input: 0.45, output: 1.80 },
     'text-embedding-3-small': { input: 0.02, output: 0.00 },
 };
 
@@ -616,7 +618,17 @@ async function runEvalV2() {
         //    + live OpenAI vector adapter!
         const chunkVectors = new Map();
         const conceptVectors = new Map(); // conceptIdLower -> { ConceptID, GraphID, Vector, Seed }
-        const realResolutionModel = new ManagedPromptConceptResolutionModel();
+        class TierBoundConceptResolutionModel extends ManagedPromptConceptResolutionModel {
+            BuildPromptParams(prompt, request) {
+                const params = super.BuildPromptParams(prompt, request);
+                params.override = {
+                    modelId: resolvedStrong.PrimaryBinding.ModelID,
+                    ...(resolvedStrong.PrimaryBinding.VendorID ? { vendorId: resolvedStrong.PrimaryBinding.VendorID } : {}),
+                };
+                return params;
+            }
+        }
+        const realResolutionModel = new TierBoundConceptResolutionModel();
 
         const liveVectorAdapter = {
             Settings: { ...DEFAULT_CANON_VECTOR_SETTINGS },
@@ -1307,6 +1319,13 @@ async function runEvalV2() {
             } catch {}
         }
 
+        for (const prId of new Set(createdPromptRunIds)) {
+            try {
+                const prEnt = await ctx.Provider.GetEntityObject('MJ: AI Prompt Runs', ctx.User);
+                if (await prEnt.Load(prId)) await prEnt.Delete();
+            } catch {}
+        }
+
         if (cwrsGraph?.ID) {
             try {
                 const edges = await rv.RunView(
@@ -1345,6 +1364,24 @@ async function runEvalV2() {
                 for (const c of concepts.Results ?? []) await c.Delete();
             } catch (e) {
                 console.error('[Slice 4.4 v2 teardown] graph cleanup warning:', e?.message || e);
+            }
+        }
+
+        // Delete ContentItem child rows (Tags, Attributes, Chunks) before ContentItems/ContentSources
+        for (const ent of created) {
+            if (ent?.EntityInfo?.Name === 'MJ: Content Items' && ent.ID) {
+                try {
+                    const itemTags = await rv.RunView(
+                        { EntityName: 'MJ: Content Item Tags', ExtraFilter: `ItemID = '${EscapeSQLString(ent.ID)}'`, ResultType: 'entity_object' },
+                        ctx.User,
+                    );
+                    for (const t of itemTags.Results ?? []) await t.Delete();
+                    const itemAttrs = await rv.RunView(
+                        { EntityName: 'MJ: Content Item Attributes', ExtraFilter: `ContentItemID = '${EscapeSQLString(ent.ID)}'`, ResultType: 'entity_object' },
+                        ctx.User,
+                    );
+                    for (const a of itemAttrs.Results ?? []) await a.Delete();
+                } catch {}
             }
         }
 
