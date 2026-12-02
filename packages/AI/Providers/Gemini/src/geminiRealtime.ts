@@ -119,6 +119,14 @@ const GEMINI_SHARED_KEYS_APPLIED_AFTER_MERGE: ReadonlyMap<string, GeminiSharedKe
 /** Meeting-mode watchdog: how long to wait for a turn after `activityEnd` before clearing a latched `responseActive` (shorter than the bridge's floor safety timer). */
 const GEMINI_MEETING_RESPONSE_WATCHDOG_MS = 5000;
 
+/**
+ * How long a server-bridged session holds a turn that ended in `turnComplete` + `interactionStatus: IN_PROGRESS` for
+ * the true `IDLE` before it ends the turn anyway, re-armed by each `serverContent` or tool-call frame while it waits.
+ * The same 15 s as the browser client's `ASSISTANT_SAFETY_BACKSTOP_MS`, so both paths give up on a missing IDLE at
+ * one point.
+ */
+export const GEMINI_INTERACTION_IDLE_BACKSTOP_MS = 15000;
+
 /** The most input audio held while a session moves to a new connection: 2 s of 16-bit mono PCM at the 16 kHz input rate. */
 const MAX_HELD_INPUT_AUDIO_BYTES = 16000 * 2 * 2;
 
@@ -1328,16 +1336,22 @@ export class GeminiRealtime extends BaseRealtimeModel {
      * (the SDK's JSON-schema slot) rather than the OpenAPI-style `parameters` slot.
      *
      * In Gemini Live, function calling defaults to asynchronous execution (`Behavior.NON_BLOCKING`).
-     * On models that forbid synchronous blocking execution (e.g. `gemini-3.8-live-extended-thinking`),
-     * `Behavior.BLOCKING` is refused locally and forced to `Behavior.NON_BLOCKING` with a warning,
-     * preventing a hard error from the Live API server.
+     * On models that forbid synchronous blocking execution (e.g. `gemini-3.8-live-extended-thinking`, or
+     * `gemini-4-live` above minimal thinking), `Behavior.BLOCKING` is refused locally and forced to
+     * `Behavior.NON_BLOCKING` with a warning, preventing a hard error from the Live API server. Pass the
+     * thinking level the session sends: on a model with deep-thinking facts it decides the rule.
+     *
+     * Inside {@link BuildConnectConfig} this is not the final word: the thinking level is settled only at the end of
+     * the build, so `applyModelLegality` states every declaration's behavior again at that level. That second pass is
+     * the authority; this one serves callers that map tools on their own.
      */
     public static MapToolsToFunctionDeclarations(
         tools: RealtimeToolDefinition[],
         model?: string,
-        requestedBehavior?: Behavior | string
+        requestedBehavior?: Behavior | string,
+        thinkingLevel?: GeminiThinkingLevel
     ): FunctionDeclaration[] {
-        const profile = ResolveGeminiLiveProfile(model);
+        const profile = ResolveGeminiLiveProfile(model, 'developer', thinkingLevel);
         const normalized = typeof requestedBehavior === 'string' ? requestedBehavior.trim().toUpperCase() : requestedBehavior;
         let behavior: Behavior;
 
@@ -1390,7 +1404,7 @@ export class GeminiRealtime extends BaseRealtimeModel {
         if (!supportsScheduling) {
             console.warn(
                 `[GeminiRealtime] Dropping scheduling hint "${schedStr}" for tool "${toolName}": ` +
-                `function scheduling is only supported on gemini-3.8-live.`
+                `function response scheduling is not supported by this session's model at its thinking level.`
             );
             return undefined;
         }
@@ -1552,6 +1566,13 @@ class GeminiRealtimeSession extends BaseRealtimeSession {
 
     /** Meeting-mode watchdog: clears a latched {@link responseActive} if an `activityEnd` elicits no turn. */
     private meetingResponseWatchdog?: ReturnType<typeof setTimeout>;
+
+    /**
+     * Set while a turn that ended in `turnComplete` waits for `interactionStatus: IDLE` (a profile whose idle signal is
+     * `interactionStatus`): Google is still working, so the turn stays open and sends stay queued. Cleared at the turn
+     * boundary, and by {@link GEMINI_INTERACTION_IDLE_BACKSTOP_MS} when IDLE never comes.
+     */
+    private interactionIdleBackstop?: ReturnType<typeof setTimeout>;
 
     /** Opens this session's Live connections; set by the driver before {@link Open}. */
     private connector: GeminiSessionConnector | null = null;
@@ -2288,6 +2309,7 @@ class GeminiRealtimeSession extends BaseRealtimeSession {
             clearTimeout(this.meetingResponseWatchdog);
             this.meetingResponseWatchdog = undefined;
         }
+        this.clearInteractionIdleBackstop();
         if (this.pendingThoughtText.trim().length > 0) {
             const text = this.pendingThoughtText;
             this.pendingThoughtText = '';
@@ -2391,6 +2413,7 @@ class GeminiRealtimeSession extends BaseRealtimeSession {
     /** @inheritdoc */
     public async Close(): Promise<void> {
         this.DisposeReconnectTimers();
+        this.clearInteractionIdleBackstop();
         this.currentConnection = 0;
         // A closed session's sends fail as before (no live connection), rather than wait for a move.
         this.moving = false;
@@ -2423,6 +2446,9 @@ class GeminiRealtimeSession extends BaseRealtimeSession {
             this.handleServerContent(message.serverContent);
         }
         if (message.toolCall) {
+            if (this.interactionIdleBackstop) {
+                this.armInteractionIdleBackstop(); // a held turn's tool call: the model is still working
+            }
             this.handleToolCall(message.toolCall.functionCalls);
         }
         if (message.usageMetadata) {
@@ -2467,12 +2493,59 @@ class GeminiRealtimeSession extends BaseRealtimeSession {
         if (content.outputTranscription) {
             this.emitTranscript('assistant', content.outputTranscription.text, content.outputTranscription.finished, 'normal');
         }
+        const interactionStatus = GeminiRealtimeSession.interactionStatusOf(content);
         if (content.turnComplete) {
             this.avatarOutput?.TurnComplete();
-            // Before the drain: a queued send that starts a new turn opens it again, and a queued note opens a client turn.
-            this.endTurnUnlessToolCallPending();
-            this.openClientTurn = false; // the model's turn took in any note that left the client turn open
-            this.completeTurn();
+        }
+        if (this.profile.IdleSignal === 'interactionStatus') {
+            // turnComplete is not idle here: above minimal thinking it comes with IN_PROGRESS while Google still works,
+            // and a send now would interrupt it. The turn ends at IDLE, with or without its own turnComplete.
+            if (interactionStatus === 'IDLE' && (content.turnComplete || this.interactionIdleBackstop)) {
+                this.endModelTurn();
+            } else if (content.turnComplete || this.interactionIdleBackstop) {
+                this.armInteractionIdleBackstop();
+            }
+        } else if (content.turnComplete) {
+            this.endModelTurn();
+        }
+    }
+
+    /** The model's turn is over: ends it and releases the queued sends. */
+    private endModelTurn(): void {
+        // Before the drain: a queued send that starts a new turn opens it again, and a queued note opens a client turn.
+        this.endTurnUnlessToolCallPending();
+        this.openClientTurn = false; // the model's turn took in any note that left the client turn open
+        this.completeTurn();
+    }
+
+    /** (Re)starts the wait for IDLE on a held turn; when it runs out the turn ends as if IDLE had come. */
+    private armInteractionIdleBackstop(): void {
+        if (this.interactionIdleBackstop) {
+            clearTimeout(this.interactionIdleBackstop);
+        }
+        this.interactionIdleBackstop = setTimeout(() => {
+            this.interactionIdleBackstop = undefined;
+            console.warn(
+                `[GeminiRealtime] No interactionStatus IDLE ${GEMINI_INTERACTION_IDLE_BACKSTOP_MS} ms after the turn's last frame; ending the turn so queued sends are not held forever.`
+            );
+            this.endModelTurn();
+        }, GEMINI_INTERACTION_IDLE_BACKSTOP_MS);
+    }
+
+    /**
+     * The frame's `interactionStatus`, which the SDK's `LiveServerContent` type does not declare: the Developer API
+     * sends it in `serverContent` (camelCase, observed 2026-12-02), and the SDK copies the raw frame through.
+     */
+    private static interactionStatusOf(content: LiveServerContent): 'IN_PROGRESS' | 'IDLE' | undefined {
+        const raw: unknown = Reflect.get(content, 'interactionStatus') ?? Reflect.get(content, 'interaction_status');
+        const status = typeof raw === 'string' ? raw.trim().toUpperCase() : undefined;
+        return status === 'IN_PROGRESS' || status === 'IDLE' ? status : undefined;
+    }
+
+    private clearInteractionIdleBackstop(): void {
+        if (this.interactionIdleBackstop) {
+            clearTimeout(this.interactionIdleBackstop);
+            this.interactionIdleBackstop = undefined;
         }
     }
 
