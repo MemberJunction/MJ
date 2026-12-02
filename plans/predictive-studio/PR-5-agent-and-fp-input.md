@@ -296,6 +296,7 @@ packages/Angular/Explorer/dashboards/src/__tests__/vector-sensitive-fields.test.
 # Owner-approved non-PS items (§9 owner batch, 2026-11-26)
 packages/AI/Knowledge/FeaturePipelinesEngine/src/processors/InferProcessor.ts  (D-091 item 1)
 packages/AI/Knowledge/FeaturePipelinesEngine/src/__tests__/infer-processor-*.test.ts  (D-091 items 1, 2)
+packages/AI/Knowledge/FeaturePipelinesEngine/src/__tests__/inferCache.test.ts  (D-091 item 1)
 # Owner-batch items 3–21 are reverted (owner ruling D5-69, 2026-12-02: PR 5 makes no framework fixes); their paths
 # match origin/next and they are owner follow-ups (§9 D5-69)
 # PR 5's PostgreSQL migration, produced by pg-migrate-v2 (owner ruling D5-65, 2026-12-01)
@@ -6963,3 +6964,4 @@ SourceAIAgentRunID run tree": 1 failed / 12 passed — `AssertionError: expected
 - **Decisions recorded:** §9 D5-18 (agent JSON one owner per wave), D5-19 (allowlist additions), D5-20 (waves kept);
   the owner batch (2 items, both `FeaturePipelinesEngine/…/InferProcessor.ts`: B1 `inputAsOf`, B3 the budget slice).
 - 2026-12-02 — owner ruling D5-69: no framework fixes. Owner-batch items 3–21 and the scope reworks of them reverted to `origin/next`; the PR keeps PS, Feature Pipelines (items 1, 2), generated files and PS registrations. The lease is released from `InferProcessor.BuildRunSummary`. Tests of the 19 touched packages 350/350 tasks green. Next: merge latest next, push, council round 3.
+- 2026-12-02 — pre-push fixes: `@memberjunction/core` back in the changeset (a migration ships through it); `inferCache.test.ts` (item 1's typed provider double) on the allowlist.
