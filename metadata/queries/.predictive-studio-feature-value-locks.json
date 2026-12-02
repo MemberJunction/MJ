@@ -6,7 +6,7 @@
       "UserQuestion": "Lock the current pipeline values of these features of this record so no other write of them can run until my transaction ends, or tell me at once that another write holds them.",
       "Description": "Takes update and key-range locks on the open Source = Pipeline Champion Feature Values of one record's features (every pipeline version) for the rest of the caller's transaction and returns them. The Feature Pipelines write path runs it before it closes or opens a value, so two writers of one record's value serialise. NOWAIT: when another transaction holds the lock it fails at once, and the write path waits up to 30 s by retrying.",
       "SQL": "@file:SQL/predictive-studio-lock-open-pipeline-feature-values.sql",
-      "TechnicalDescription": "SELECT ID, FeatureName, PipelineVersion FROM FeatureValue WITH (UPDLOCK, HOLDLOCK, NOWAIT) WHERE EffectiveTo IS NULL AND Source = N'Pipeline' AND Role = N'Champion' AND RecordProcessID = RecordProcessID AND EntityID = EntityID AND RecordID = RecordID AND FeatureName IN FeatureNames. The predicate repeats UQ_FeatureValue_OpenPipeline's filter literally so the read seeks that filtered index and the key-range lock covers a feature with no open row. Must run inside the caller's transaction on the caller's provider: the locks are held until commit or rollback. NOWAIT never waits: a held lock raises SQL Server error 1222 immediately, which RunQuery reports as Success: false; FeatureValueLocks.Acquire retries with backoff (250 ms doubling to 4 s) for up to 30 s, then the record fails with FeatureValueLockTimeoutError (D5-40). Taken before the Human lock. Single statement. SQL Server only (D-057).",
+      "TechnicalDescription": "SELECT ID, FeatureName, PipelineVersion FROM FeatureValue WITH (UPDLOCK, HOLDLOCK, NOWAIT) WHERE EffectiveTo IS NULL AND Source = N'Pipeline' AND Role = N'Champion' AND RecordProcessID = RecordProcessID AND EntityID = EntityID AND RecordID = RecordID AND FeatureName IN FeatureNames. The predicate repeats UQ_FeatureValue_OpenPipeline's filter literally so the read seeks that filtered index and the key-range lock covers a feature with no open row. Must run inside the caller's transaction on the caller's provider: the locks are held until commit or rollback. NOWAIT never waits: a held lock raises SQL Server error 1222 immediately, which RunQuery reports as Success: false; FeatureValueLocks.Acquire retries with backoff (250 ms doubling to 4 s) for up to 30 s, then the record fails with FeatureValueLockTimeoutError (D5-40). Taken before the Human lock. Single statement. SQL Server text; PostgreSQL runs the MJ: Query SQLs postgresql variant (D5-65): FOR UPDATE NOWAIT on the rows (SQLSTATE 55P03 when held), after a transaction-scoped advisory lock (pg_try_advisory_xact_lock) on the identity that stands in for the key-range lock and raises at once when held, returned to the caller as Success: false like error 1222.",
       "Status": "Approved",
       "QualityRank": 9,
       "ExecutionCostRank": 1,
@@ -15,6 +15,20 @@
     },
     "primaryKey": {
       "ID": "2BEDE7FD-C341-4DD3-9BEC-73FEC8F50166"
+    },
+    "relatedEntities": {
+      "MJ: Query SQLs": [
+        {
+          "fields": {
+            "QueryID": "@parent:ID",
+            "SQLDialectID": "@lookup:MJ: SQL Dialects.PlatformKey=postgresql",
+            "SQL": "@file:SQL/predictive-studio-lock-open-pipeline-feature-values.pg.sql"
+          },
+          "primaryKey": {
+            "ID": "F122ED89-656E-4485-B803-B7B6DE3613CA"
+          }
+        }
+      ]
     },
     "collections": {
       "Parameters": [
@@ -92,7 +106,7 @@
       "UserQuestion": "Lock the current values people entered for these features of this record so no other write of them can run until my transaction ends, or tell me at once that another write holds them.",
       "Description": "Takes update and key-range locks on the open Source = Human Champion Feature Values of one record's features for the rest of the caller's transaction and returns them. The Feature Pipelines write path runs it after the Pipeline lock and before it records or retires a person's value. NOWAIT: when another transaction holds the lock it fails at once, and the write path waits up to 30 s by retrying.",
       "SQL": "@file:SQL/predictive-studio-lock-open-human-feature-values.sql",
-      "TechnicalDescription": "SELECT ID, FeatureName FROM FeatureValue WITH (UPDLOCK, HOLDLOCK, NOWAIT) WHERE EffectiveTo IS NULL AND Source = N'Human' AND Role = N'Champion' AND (RecordProcessID = RecordProcessID AND MLModelScoringBindingID IS NULL, or with no RecordProcessID: RecordProcessID IS NULL AND MLModelScoringBindingID = MLModelScoringBindingID) AND EntityID = EntityID AND RecordID = RecordID AND FeatureName IN FeatureNames. The predicate repeats UQ_FeatureValue_OpenHuman's filter literally so the read seeks that filtered index and the key-range lock covers a feature with no open row. Must run inside the caller's transaction on the caller's provider, after the Pipeline lock. NOWAIT: a held lock raises error 1222 immediately, reported by RunQuery as Success: false; FeatureValueLocks.Acquire retries for up to 30 s, then fails with FeatureValueLockTimeoutError (D5-40). Single statement. SQL Server only (D-057).",
+      "TechnicalDescription": "SELECT ID, FeatureName FROM FeatureValue WITH (UPDLOCK, HOLDLOCK, NOWAIT) WHERE EffectiveTo IS NULL AND Source = N'Human' AND Role = N'Champion' AND (RecordProcessID = RecordProcessID AND MLModelScoringBindingID IS NULL, or with no RecordProcessID: RecordProcessID IS NULL AND MLModelScoringBindingID = MLModelScoringBindingID) AND EntityID = EntityID AND RecordID = RecordID AND FeatureName IN FeatureNames. The predicate repeats UQ_FeatureValue_OpenHuman's filter literally so the read seeks that filtered index and the key-range lock covers a feature with no open row. Must run inside the caller's transaction on the caller's provider, after the Pipeline lock. NOWAIT: a held lock raises error 1222 immediately, reported by RunQuery as Success: false; FeatureValueLocks.Acquire retries for up to 30 s, then fails with FeatureValueLockTimeoutError (D5-40). Single statement. SQL Server text; PostgreSQL runs the MJ: Query SQLs postgresql variant (D5-65): FOR UPDATE NOWAIT on the rows (SQLSTATE 55P03 when held), after a transaction-scoped advisory lock (pg_try_advisory_xact_lock) on the identity that stands in for the key-range lock and raises at once when held, returned to the caller as Success: false like error 1222.",
       "Status": "Approved",
       "QualityRank": 9,
       "ExecutionCostRank": 1,
@@ -101,6 +115,20 @@
     },
     "primaryKey": {
       "ID": "8EF0A3B9-3CB4-48BF-8E21-C4A8E1B58595"
+    },
+    "relatedEntities": {
+      "MJ: Query SQLs": [
+        {
+          "fields": {
+            "QueryID": "@parent:ID",
+            "SQLDialectID": "@lookup:MJ: SQL Dialects.PlatformKey=postgresql",
+            "SQL": "@file:SQL/predictive-studio-lock-open-human-feature-values.pg.sql"
+          },
+          "primaryKey": {
+            "ID": "2CF37949-438A-4838-B804-2C949DD340CA"
+          }
+        }
+      ]
     },
     "collections": {
       "Parameters": [

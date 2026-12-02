@@ -11,7 +11,7 @@
 -- INDEX([UQ_FeatureValue_OpenPipeline]) pins the read to that filtered index: without it the optimizer may seek another index that
 -- leads with EntityID and FeatureName (measured on SQL Server 2022), and the key-range lock would then not cover the
 -- identity's slot in the filtered index. The hint is valid because the WHERE implies the index's filter.
--- Returns one row per open row (every pipeline version). SQL Server only (D-057).
+-- Returns one row per open row (every pipeline version). SQL Server; PostgreSQL runs predictive-studio-lock-open-pipeline-feature-values.pg.sql (D5-65).
 SELECT ID, FeatureName, PipelineVersion
 FROM [__mj].FeatureValue WITH (UPDLOCK, HOLDLOCK, NOWAIT, INDEX([UQ_FeatureValue_OpenPipeline]))
 WHERE EffectiveTo IS NULL AND Source = N'Pipeline' AND Role = N'Champion'
