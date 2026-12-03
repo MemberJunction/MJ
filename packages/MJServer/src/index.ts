@@ -348,7 +348,7 @@ export * from './generated/generated.js';
 export * from './multiTenancy/index.js';
 export * from './middleware/index.js';
 
-import { RegisterDataHook } from '@memberjunction/core';
+import { RegisterDataHook, RLSSessionContext } from '@memberjunction/core';
 import { SetRestrictedFieldClassifierDecisionMode } from '@memberjunction/core-entities-server';
 import { SetTagMatchDecisionMode } from '@memberjunction/tag-engine';
 import { RegisterArtifactPostRunViewProtectedEntities } from './generic/RegisterArtifactProtectedEntities.js';
@@ -1591,11 +1591,13 @@ const setupComplete$ = new ReplaySubject(1);
         }
       },
       onSubscribe: async (ctx, msg) => {
-        return RunWithImpersonationSession(ctx.extra.userPayload?.impersonationSession, () =>
-          ValidateImpersonationWebSocketSubscribe(
-            ctx.extra.userPayload,
-            msg.payload?.query,
-            msg.payload?.operationName
+        return RLSSessionContext.Instance.RunWithUser(ctx.extra.userPayload?.userRecord ?? null, () =>
+          RunWithImpersonationSession(ctx.extra.userPayload?.impersonationSession, () =>
+            ValidateImpersonationWebSocketSubscribe(
+              ctx.extra.userPayload,
+              msg.payload?.query,
+              msg.payload?.operationName
+            )
           )
         );
       },

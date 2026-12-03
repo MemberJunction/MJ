@@ -113,6 +113,8 @@ import {
     IsPostRunViewProtectedEntity,
     GetRecordChangeQueryRowFilter,
     WellKnownUserSource,
+    RLSSessionContext,
+    RLSSessionStamp,
 } from '@memberjunction/core';
 
 import { BytesToBase64, EscapeSQLString, GroupByUUID, IndexByUUID, IsByteArray, IsValidUUID, MJGlobal, NormalizeUUID, ScanSQLForScreening, SQLExpressionValidator, UnwrapPhraseQuotes, UUIDsEqual, UUIDSet } from '@memberjunction/global';
@@ -178,10 +180,13 @@ import {
     WidenUpdateSnapshots,
 } from './recordChangeSnapshot.js';
 import { NodeAsyncServerOperationScopeTracker } from './NodeAsyncServerOperationScopeTracker.js';
+import { NodeAsyncRLSIdentityTracker } from './NodeAsyncRLSIdentityTracker.js';
 
 // Install Node AsyncLocalStorage-backed authority scope tracker on server startup so concurrent
 // in-flight requests / remote operations maintain isolated ServerOperationScopeFrame stacks.
 ServerOperationScopeManager.Instance.SetTracker(new NodeAsyncServerOperationScopeTracker());
+// Install Node AsyncLocalStorage-backed request identity tracker for per-statement native RLS stamping.
+RLSSessionContext.Instance.SetTracker(new NodeAsyncRLSIdentityTracker());
 import { EncryptionEngine, IsEncryptionKeyUnavailable, ReportEncryptionKeyUnavailable } from '@memberjunction/encryption';
 import { GeoCodeSyncService, GeocodeResult } from '@memberjunction/geo-core';
 
@@ -198,6 +203,8 @@ export interface ExecuteSQLBatchOptions {
     isMutation?: boolean;
     /** Run on the pool even while an ambient transaction is open — see ExecuteSQLOptions.ignoreAmbientTransaction (#4514). */
     ignoreAmbientTransaction?: boolean;
+    /** Skip per-statement native RLS session identity stamping for this batch (low-level bootstrap/DDL only). */
+    skipRLSSessionStamp?: boolean;
 }
 
 /**
@@ -597,6 +604,63 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * legacy full-row parameter binding across all saves.
      */
     public DeltaUpdates: boolean = true;
+
+    /**
+     * Enables per-statement database session identity stamping (`sp_set_session_context` on SQL Server,
+     * `set_config(..., true)` on PostgreSQL) under MJ's shared service login.
+     *
+     * Defaults to `false` — new native RLS behaviour ships switched off until explicitly opted in.
+     * When `false`, database execution incurs zero extra statements or parameter bindings.
+     */
+    public EnableRLSSessionStamping: boolean = false;
+
+    /**
+     * When `true` alongside {@link EnableRLSSessionStamping}, logs the caller label for any SQL
+     * statement that reaches execution with neither an explicit `contextUser` nor an ambient
+     * AsyncLocalStorage request user (causing an unstamped fail-closed stamp).
+     */
+    public LogUnstampedRLSStatements: boolean = false;
+
+    /**
+     * Optional observer invoked whenever a SQL statement resolves an unstamped fail-closed
+     * {@link RLSSessionStamp} while {@link EnableRLSSessionStamping} is enabled. Useful for
+     * tests and telemetry that assert zero missed caller paths.
+     */
+    public OnUnstampedRLSStatement?: (callerLabel: string) => void;
+
+    /**
+     * Public accessor for platform drivers and transaction groups to resolve the normalized
+     * {@link RLSSessionStamp} for an upcoming database execution.
+     */
+    public ResolveRLSSessionStamp(
+        contextUser: UserInfo | null | undefined,
+        callerLabel?: string
+    ): RLSSessionStamp {
+        return this.resolveRLSSessionStamp(contextUser, callerLabel);
+    }
+
+    /**
+     * Resolves the normalized {@link RLSSessionStamp} for an upcoming database execution,
+     * falling back from explicit `contextUser` to the ambient request-scoped `AsyncLocalStorage`
+     * identity and otherwise returning a fail-closed empty stamp (clearing all 8 `mj.*` keys).
+     */
+    protected resolveRLSSessionStamp(
+        contextUser: UserInfo | null | undefined,
+        callerLabel?: string
+    ): RLSSessionStamp {
+        return RLSSessionContext.Instance.ResolveStampForExecution(contextUser, {
+            callerLabel,
+            onUnstamped: (label: string) => {
+                if (this.LogUnstampedRLSStatements) {
+                    LogStatusEx({
+                        message: `[RLS Session Stamp] Unstamped SQL execution (fail-closed): ${label}`,
+                        verboseOnly: false,
+                    });
+                }
+                this.OnUnstampedRLSStatement?.(label);
+            },
+        });
+    }
 
     /**
      * Installs {@link ProviderConfigDataBase.LocalStorageProvider}, when the configuration carries
@@ -11419,7 +11483,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
     /** Savepoint SQL is the provider's own bookkeeping: it must reach the handle whichever scope settles the frame. */
     private async executeTransactionControlSQL(sql: string, description: string): Promise<void> {
-        await this._affinity.RunAsMember(() => this.ExecuteSQL(sql, undefined, { description, ignoreLogging: true }));
+        await this._affinity.RunAsMember(() =>
+            this.ExecuteSQL(sql, undefined, { description, ignoreLogging: true, skipRLSSessionStamp: true })
+        );
     }
 
     private async createSavepoint(savepointName: string): Promise<void> {

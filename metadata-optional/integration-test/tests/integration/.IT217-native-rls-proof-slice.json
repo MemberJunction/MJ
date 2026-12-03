@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT217 - Native RLS Proof Slice",
+    "Description": "Live dual-database (SQL Server and PostgreSQL) proof slice for native database Row-Level Security under MemberJunction's shared service login: connection-pool reuse across 40 interleaved concurrent users, unstamped fail-closed wiping, AsyncLocalStorage fallback, CRUD save readback under simultaneous read and write policies, 6-persona App-vs-DB parity, adversarial caller-SQL identity-tampering refusal, bypass-role and PostgreSQL FORCE ROW LEVEL SECURITY isolation, and live latency benchmarking.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "All 8 NRP1-NRP8 checks pass on SQL Server and PostgreSQL with zero leftover schemas, roles, or logins."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "native-rls-proof-slice"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "4A8F1C3E-9B2D-4E71-A650-8F3C2D1E9B47"
+  }
+}

@@ -3822,4 +3822,10 @@ export interface ExecuteSQLOptions {
    * transaction's own limits.
    */
   timeoutMs?: number;
+  /**
+   * When true, skip per-statement native RLS session identity stamping (`sp_set_session_context` /
+   * `set_config`). Reserved strictly for batch-first DDL or low-level bootstrap probes that cannot
+   * share a batch with session-context statements. Ignored when RLS session stamping is disabled.
+   */
+  skipRLSSessionStamp?: boolean;
 }

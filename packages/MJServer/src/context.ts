@@ -37,7 +37,7 @@ import { RunWithRequestSessionId, StampProviderOriginSessionId } from './request
 import { v4 as uuidv4 } from 'uuid';
 import e from 'express';
 import type { RequestHandler, Request, Response, NextFunction } from 'express';
-import { DatabaseProviderBase, UserInfo, GetDiagnosticContext, type IMetadataProvider, type MagicLinkScope, type ReturningVisitorContext, type WidgetGuestContext } from '@memberjunction/core';
+import { DatabaseProviderBase, UserInfo, GetDiagnosticContext, RLSSessionContext, type IMetadataProvider, type MagicLinkScope, type ReturningVisitorContext, type WidgetGuestContext } from '@memberjunction/core';
 import { SQLServerDataProvider, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
 import { PostgreSQLDataProvider, PostgreSQLProviderConfigData } from '@memberjunction/postgresql-dataprovider';
 import { Metadata, IsValidTimeZone, TIME_ZONE_HEADER } from '@memberjunction/core';
@@ -906,11 +906,14 @@ export function CreateUnifiedAuthMiddleware(
       (req as unknown as Record<string, unknown>)['mjUser'] = userPayload.userRecord;
 
       const proceed = (): void => {
-        if (typeof RunWithRequestSessionId === 'function') {
-          RunWithRequestSessionId(userPayload.sessionId, () => next());
-        } else {
-          next();
-        }
+        const invokeNext = (): void => {
+          if (typeof RunWithRequestSessionId === 'function') {
+            RunWithRequestSessionId(userPayload.sessionId, () => next());
+          } else {
+            next();
+          }
+        };
+        RLSSessionContext.Instance.RunWithUser(userPayload.userRecord, invokeNext);
       };
       RunWithImpersonationSession(userPayload.impersonationSession, proceed);
     } catch (error) {

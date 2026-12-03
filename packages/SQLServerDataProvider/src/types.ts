@@ -7,7 +7,7 @@
  * @module @memberjunction/sqlserver-dataprovider/types
  */
 
-import { ProviderConfigDataBase, UserInfo, DiagnosticContext } from '@memberjunction/core';
+import { ProviderConfigDataBase, UserInfo, DiagnosticContext, RLSSessionStamp } from '@memberjunction/core';
 import sql from 'mssql';
 
 /**
@@ -45,6 +45,11 @@ export interface ExecuteSQLOptions {
    * transaction.
    */
   timeoutMs?: number;
+  /**
+   * When true, skip per-statement native RLS session identity stamping (`sp_set_session_context`).
+   * Reserved for batch-first DDL or low-level bootstrap probes.
+   */
+  skipRLSSessionStamp?: boolean;
 }
 
 /**
@@ -67,6 +72,10 @@ export interface SQLExecutionContext {
   ) => Promise<void>;
   /** Function to clear transaction reference on EREQINPROG */
   clearTransaction?: () => void;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  /** When true, stamps `mj.*` SESSION_CONTEXT keys in the same batch before executing SQL. */
+  EnableRLSSessionStamping?: boolean;
+  /** Resolves the normalized RLS session stamp for the current SQL execution. */
+  ResolveRLSSessionStamp?: (contextUser?: UserInfo | null, callerLabel?: string) => RLSSessionStamp;
 }
 
 /**
@@ -89,6 +98,8 @@ export interface InternalSQLOptions {
   timeoutMs?: number;  // case-violation-ok-legacy-back-compat: matches the lower-case members of this options shape and of ExecuteSQLOptions, which it mirrors
   /** Captured diagnostic context preserved across transaction queues */
   diagnosticContext?: DiagnosticContext;  // case-violation-ok-legacy-back-compat: matches the lower-case members of this options shape
+  /** When true, skip per-statement native RLS session identity stamping for this statement */
+  skipRLSSessionStamp?: boolean;  // case-violation-ok-legacy-back-compat: matches ExecuteSQLOptions which this mirrors
 }
 
 /**

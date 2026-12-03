@@ -59,6 +59,7 @@ import { PGConnectionManager, type PGConnectionConfig } from './pgConnectionMana
 import { PGQueryParameterProcessor } from './queryParameterProcessor.js';
 import { PostgreSQLProviderConfigData } from './types.js';
 import { PostgreSQLTransactionGroup } from './PostgreSQLTransactionGroup.js';
+import { ApplyPostgreSQLSessionStamp } from './rlsSessionStamping.js';
 
 const pgDialect = new PostgreSQLDialect();
 
@@ -428,7 +429,10 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         cfg.DeltaUpdates = this.DeltaUpdates;
         cfg.LoadQueryMetadata = this.LoadsQueryMetadata;
         child._pgServerVersionNum = this._pgServerVersionNum;
-        await child.ConfigWithSharedPool(cfg, this.DatabaseConnection);
+        child.EnableRLSSessionStamping = this.EnableRLSSessionStamping;
+        child.LogUnstampedRLSStatements = this.LogUnstampedRLSStatements;
+        child.OnUnstampedRLSStatement = this.OnUnstampedRLSStatement;
+        await child.ConfigWithSharedPool(cfg, this.DatabaseConnection, this);
         return child;
     }
 
@@ -515,7 +519,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         }
     }
 
-    async Config(configData: PostgreSQLProviderConfigData): Promise<boolean> {
+    async Config(configData: PostgreSQLProviderConfigData, providerToUse?: IMetadataProvider): Promise<boolean> {
         try {
             this._configData = configData;
             this._schemaName = configData.MJCoreSchemaName || '__mj';
@@ -543,7 +547,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             // filters (e.g. boolean true/false instead of SQL Server 1/0)
             RunQuerySQLFilterManager.Instance.SetPlatform('postgresql');
 
-            return await super.Config(configData);
+            return await super.Config(configData, providerToUse);
         } catch (err) {
             LogError(`PostgreSQLDataProvider.Config failed: ${err instanceof Error ? err.message : String(err)}`);
             return false;
@@ -604,7 +608,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
      * Configures this provider to share an existing pool from another PostgreSQLDataProvider.
      * Used for per-request providers that should reuse the primary provider's connection pool.
      */
-    async ConfigWithSharedPool(configData: PostgreSQLProviderConfigData, existingPool: pg.Pool): Promise<boolean> {
+    async ConfigWithSharedPool(configData: PostgreSQLProviderConfigData, existingPool: pg.Pool, providerToUse?: IMetadataProvider): Promise<boolean> {
         try {
             this._configData = configData;
             this._schemaName = configData.MJCoreSchemaName || '__mj';
@@ -613,7 +617,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                 await this.detectServerVersion();
             }
             RunQuerySQLFilterManager.Instance.SetPlatform('postgresql');
-            return await super.Config(configData);
+            return await super.Config(configData, providerToUse);
         } catch (err) {
             LogError(`PostgreSQLDataProvider.ConfigWithSharedPool failed: ${err instanceof Error ? err.message : String(err)}`);
             return false;
@@ -713,10 +717,40 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         // does for codegen-time SQL — runtime gets the same treatment.
         const quotedQuery = this.AutoQuoteIdentifiers(query);
         try {
+            const shouldStampRLS = this.EnableRLSSessionStamping && !options?.skipRLSSessionStamp;
             if (options?.connectionSource) {
                 const bypass = options.connectionSource as {
                     query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[]; rowCount?: number | null }>;
+                    connect?: () => Promise<pg.PoolClient>;
                 };
+                if (shouldStampRLS) {
+                    const stamp = this.resolveRLSSessionStamp(contextUser, options?.description);
+                    if (typeof bypass.connect === 'function') {
+                        const poolClient = await bypass.connect();
+                        let rollbackFailed = false;
+                        try {
+                            await poolClient.query('BEGIN');
+                            try {
+                                await ApplyPostgreSQLSessionStamp(poolClient, stamp, true);
+                                const rows = await this.ExecuteObservedQuery<T>(poolClient, quotedQuery, processedParams, options, contextUser);
+                                await poolClient.query('COMMIT');
+                                return rows;
+                            } catch (err) {
+                                await poolClient.query('ROLLBACK').catch(() => {
+                                    rollbackFailed = true;
+                                });
+                                throw err;
+                            }
+                        } finally {
+                            if (rollbackFailed) {
+                                poolClient.release(new Error('PostgreSQL connectionSource pool ROLLBACK failed; discarding client'));
+                            } else {
+                                poolClient.release();
+                            }
+                        }
+                    }
+                    await ApplyPostgreSQLSessionStamp(bypass, stamp, true);
+                }
                 return await this.ExecuteObservedQuery<T>(bypass, quotedQuery, processedParams, options, contextUser);
             }
             const timeoutMs = this.effectiveTimeoutMs(options?.timeoutMs);
@@ -727,14 +761,27 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             const joinsCallerTransaction = !options?.ignoreAmbientTransaction && this.IsCallerInAmbientTransaction();
             const readOnly = !!options?.readOnlyTransaction && !joinsCallerTransaction;
             const timed = timeoutMs !== undefined && !joinsCallerTransaction;
-            if (readOnly || timed) {
-                return await this.executeOnOwnConnection<T>(quotedQuery, processedParams, readOnly, timeoutMs, options, contextUser);
+            const needsOwnConnection = readOnly || timed || (shouldStampRLS && !joinsCallerTransaction);
+            if (needsOwnConnection) {
+                return await this.executeOnOwnConnection<T>(
+                    quotedQuery,
+                    processedParams,
+                    readOnly,
+                    timeoutMs,
+                    shouldStampRLS,
+                    options,
+                    contextUser
+                );
             }
             if (options?.ignoreAmbientTransaction) {
                 // A read that does not join the ambient transaction: straight to the pool (#4514).
                 return await this.ExecuteObservedQuery<T>(this._connectionManager.Pool, quotedQuery, processedParams, options, contextUser);
             }
             const source = this.resolveQuerySource();
+            if (shouldStampRLS && joinsCallerTransaction) {
+                const stamp = this.resolveRLSSessionStamp(contextUser, options?.description);
+                await ApplyPostgreSQLSessionStamp(source, stamp, true);
+            }
             return await this.ExecuteObservedQuery<T>(source, quotedQuery, processedParams, options, contextUser);
         } catch (err) {
             const desc = options?.description ? ` [${options.description}]` : '';
@@ -788,25 +835,40 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         params: unknown[] | undefined,
         readOnly: boolean,
         timeoutMs: number | undefined,
+        stampRLS: boolean,
         options?: ExecuteSQLOptions,
         contextUser?: UserInfo,
     ): Promise<Array<T>> {
         const client = await this._connectionManager.AcquireClient();
+        const needsAdvisoryCleanup = readOnly || timeoutMs !== undefined;
+        let rollbackFailed = false;
         try {
             await client.query(readOnly ? 'BEGIN READ ONLY' : 'BEGIN');
             try {
                 if (timeoutMs !== undefined) {
                     await client.query(`SET LOCAL statement_timeout = ${timeoutMs}`);
                 }
+                if (stampRLS) {
+                    const stamp = this.resolveRLSSessionStamp(contextUser, options?.description);
+                    await ApplyPostgreSQLSessionStamp(client, stamp, true);
+                }
                 const rows = await this.ExecuteObservedQuery<T>(client, sql, params, options, contextUser);
                 await client.query(readOnly ? 'ROLLBACK' : 'COMMIT');
                 return rows;
             } catch (err) {
-                await client.query('ROLLBACK').catch(() => undefined);
+                await client.query('ROLLBACK').catch(() => {
+                    rollbackFailed = true;
+                });
                 throw err;
             }
         } finally {
-            await this.releaseOwnConnection(client);
+            if (rollbackFailed) {
+                client.release(new Error('PostgreSQL ROLLBACK failed; discarding pooled connection'));
+            } else if (needsAdvisoryCleanup) {
+                await this.releaseOwnConnection(client);
+            } else {
+                client.release();
+            }
         }
     }
 
@@ -857,6 +919,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                 ignoreLogging: actualOptions.ignoreLogging,
                 isMutation: actualOptions.isMutation,
                 ignoreAmbientTransaction: actualOptions.ignoreAmbientTransaction,
+                skipRLSSessionStamp: actualOptions.skipRLSSessionStamp,
             } : undefined;
             const singleParam = actualParams?.[0];
             const singleResult = await this.ExecuteSQL<Record<string, unknown>>(
@@ -870,6 +933,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
 
         const optionsConnectionSource = (actualOptions as ExecuteSQLOptions | undefined)?.connectionSource as {
             query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[]; rowCount?: number | null }>;
+            connect?: () => Promise<pg.PoolClient>;
         } | undefined;
 
         const joinsAmbient = !actualOptions?.ignoreAmbientTransaction && this.IsCallerInAmbientTransaction();
@@ -877,27 +941,60 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             this.AssertAmbientTransactionUsable();
         }
 
+        const shouldStampRLS = this.EnableRLSSessionStamping && !actualOptions?.skipRLSSessionStamp;
+        const connectionSourceIsPool = Boolean(optionsConnectionSource && typeof optionsConnectionSource.connect === 'function');
+        const wrapBatchTransaction = shouldStampRLS && (!joinsAmbient && (!optionsConnectionSource || connectionSourceIsPool));
+
         let client: pg.PoolClient | { query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[]; rowCount?: number | null }> } | null = null;
-        const shouldRelease = !joinsAmbient && !optionsConnectionSource;
+        const shouldRelease = (!joinsAmbient && !optionsConnectionSource) || (shouldStampRLS && connectionSourceIsPool);
+        let rollbackFailed = false;
 
         try {
             if (optionsConnectionSource) {
-                client = optionsConnectionSource;
+                client = shouldStampRLS && typeof optionsConnectionSource.connect === 'function'
+                    ? await optionsConnectionSource.connect()
+                    : optionsConnectionSource;
             } else if (joinsAmbient) {
                 client = this._transaction!;
             } else {
                 client = await this._connectionManager.AcquireClient();
             }
 
-            const hasParams = actualParams !== undefined && actualParams.some((p) => p && p.length > 0);
-            if (hasParams) {
-                return await this.executeSequentialBatchOnClient(client, queries, actualParams, actualOptions, actualUser);
+            if (wrapBatchTransaction) {
+                await client.query('BEGIN');
             }
+            try {
+                if (shouldStampRLS) {
+                    const stamp = this.resolveRLSSessionStamp(actualUser, actualOptions?.description ?? 'ExecuteSQLBatch');
+                    await ApplyPostgreSQLSessionStamp(client, stamp, true);
+                }
 
-            return await this.executeMultiStatementBatchOnClient(client, queries, actualOptions, actualUser);
+                const hasParams = actualParams !== undefined && actualParams.some((p) => p && p.length > 0);
+                const batchResults = hasParams
+                    ? await this.executeSequentialBatchOnClient(client, queries, actualParams, actualOptions, actualUser)
+                    : await this.executeMultiStatementBatchOnClient(client, queries, actualOptions, actualUser);
+
+                if (wrapBatchTransaction) {
+                    await client.query('COMMIT');
+                }
+                return batchResults;
+            } catch (err) {
+                if (wrapBatchTransaction) {
+                    await client.query('ROLLBACK').catch(() => {
+                        rollbackFailed = true;
+                    });
+                }
+                throw err;
+            }
         } finally {
             if (shouldRelease && client) {
-                await this.releaseOwnConnection(client as pg.PoolClient);
+                if (rollbackFailed) {
+                    (client as pg.PoolClient).release(new Error('PostgreSQL batch ROLLBACK failed; discarding pooled connection'));
+                } else if (wrapBatchTransaction) {
+                    (client as pg.PoolClient).release();
+                } else {
+                    await this.releaseOwnConnection(client as pg.PoolClient);
+                }
             }
         }
     }
@@ -1126,11 +1223,11 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
      * come from the row description's table and column numbers. The SQL is auto-quoted as
      * {@link ExecuteSQL} would quote it, so the description is of the statement that would run.
      */
-    public override async DescribeStatement(sqlText: string, _contextUser?: UserInfo): Promise<DescribeStatementResult> {
+    public override async DescribeStatement(sqlText: string, contextUser?: UserInfo): Promise<DescribeStatementResult> {
         let client: pg.PoolClient | null = null;
         try {
             client = await this._connectionManager.AcquireClient();
-            return await this.describeInReadOnlyTransaction(client, DescribeWrapperSQL(this.AutoQuoteIdentifiers(sqlText)));
+            return await this.describeInReadOnlyTransaction(client, DescribeWrapperSQL(this.AutoQuoteIdentifiers(sqlText)), contextUser);
         } catch (e) {
             return DescribeStatementFailure(e instanceof Error ? e.message : String(e));
         } finally {
@@ -1139,11 +1236,19 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
     }
 
     /** Runs the describe wrapper and its catalog lookup in a read-only transaction that is rolled back. */
-    private async describeInReadOnlyTransaction(client: pg.PoolClient, wrapper: string): Promise<DescribeStatementResult> {
+    private async describeInReadOnlyTransaction(
+        client: pg.PoolClient,
+        wrapper: string,
+        contextUser?: UserInfo
+    ): Promise<DescribeStatementResult> {
         await client.query('BEGIN READ ONLY');
         try {
             await client.query('SET LOCAL jit = off');
             await client.query(`SET LOCAL statement_timeout = ${this.effectiveTimeoutMs(POSTGRESQL_DESCRIBE_TIMEOUT_MS) ?? POSTGRESQL_DESCRIBE_TIMEOUT_MS}`);
+            if (this.EnableRLSSessionStamping) {
+                const stamp = this.resolveRLSSessionStamp(contextUser, 'DescribeStatement');
+                await ApplyPostgreSQLSessionStamp(client, stamp, true);
+            }
             const fields = (await client.query(wrapper)).fields.map(FieldDescriptionOf);
             const catalog = fields.length === 0
                 ? { rows: [] as PostgreSQLDescribeCatalogRow[] }
@@ -1176,11 +1281,30 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
      * vector provider emits its own correctly-quoted SQL.
      */
     public async RunColocatedSQL<T = Record<string, unknown>>(sql: string, params?: ReadonlyArray<unknown>): Promise<T[]> {
+        const paramArray = params ? [...params] : undefined;
+        if (this.EnableRLSSessionStamping) {
+            if (this.IsCallerInAmbientTransaction()) {
+                this.AssertAmbientTransactionUsable();
+                const txClient = this._transaction ?? this._connectionManager.Pool;
+                const stamp = this.resolveRLSSessionStamp(undefined, 'RunColocatedSQL');
+                await ApplyPostgreSQLSessionStamp(txClient, stamp, true);
+                return await this.ExecuteObservedQuery<T>(txClient, sql, paramArray, { description: 'RunColocatedSQL' });
+            }
+            return await this.executeOnOwnConnection<T>(
+                sql,
+                paramArray,
+                false,
+                undefined,
+                true,
+                { description: 'RunColocatedSQL' },
+                undefined
+            );
+        }
         const source = this.resolveQuerySource();
         return await this.ExecuteObservedQuery<T>(
             source,
             sql,
-            params ? [...params] : undefined,
+            paramArray,
             { description: 'RunColocatedSQL' },
         );
     }

@@ -62,8 +62,11 @@ import {
   RecordChangePayload,
   EntityDeleteOptions,
   GetDiagnosticContext,
+  EMPTY_RLS_SESSION_STAMP,
+  RLSSessionStamp,
 } from '@memberjunction/core';
 import { NodeFileSystemProvider } from './NodeFileSystemProvider';
+import { ApplySQLServerSessionStamp } from './rlsSessionStamping';
 
 import { EntityAIActionParams } from '@memberjunction/aiengine';
 import { QueueManager } from '@memberjunction/queue';
@@ -325,9 +328,19 @@ async function executeSQLCore(
 
   try {
     const { request, processedQuery } = buildRequest(connectionSource, query, parameters);
+    const finalQuery =
+      context.EnableRLSSessionStamping && !options?.skipRLSSessionStamp
+        ? ApplySQLServerSessionStamp(
+            request,
+            processedQuery,
+            context.ResolveRLSSessionStamp
+              ? context.ResolveRLSSessionStamp(options?.contextUser, options?.description)
+              : EMPTY_RLS_SESSION_STAMP
+          )
+        : processedQuery;
     const queryPromise = options?.timeoutMs
-      ? QueryWithTimeout<SQLCoreResult>(request, processedQuery, options.timeoutMs)
-      : request.query(processedQuery);
+      ? QueryWithTimeout<SQLCoreResult>(request, finalQuery, options.timeoutMs)
+      : request.query(finalQuery);
 
     let result: sql.IResult<any>;
     if (options && !options.ignoreLogging && context.logSqlStatement) {
@@ -794,6 +807,9 @@ export class SQLServerDataProvider
     cfg.ConcurrencyCheck = this.ConcurrencyCheck;
     cfg.DeltaUpdates = this.DeltaUpdates;
     cfg.LoadQueryMetadata = this.LoadsQueryMetadata;
+    child.EnableRLSSessionStamping = this.EnableRLSSessionStamping;
+    child.LogUnstampedRLSStatements = this.LogUnstampedRLSStatements;
+    child.OnUnstampedRLSStatement = this.OnUnstampedRLSStatement;
     await child.Config(cfg, this);
     return child;
   }
@@ -925,6 +941,7 @@ export class SQLServerDataProvider
                  ORDER BY s.name, o.name, c.column_id`;
     const rows: Array<{ SchemaName: string; ViewName: string; ColumnName: string }> = await this.ExecuteSQL(viewOrderSQL, null, {
       ignoreLogging: true,
+      skipRLSSessionStamp: true,
       description: 'load view column order for save-capture @ResultTable alignment',
     });
     const cache = new Map<string, string[]>();
@@ -2897,6 +2914,15 @@ export class SQLServerDataProvider
 
   private _boundLogSqlStatement?: SQLExecutionContext['logSqlStatement'];
   private _boundClearTransaction?: () => void;
+  private _boundResolveRLSSessionStamp?: (contextUser?: UserInfo | null, callerLabel?: string) => RLSSessionStamp;
+
+  private getBoundResolveRLSSessionStamp(): (contextUser?: UserInfo | null, callerLabel?: string) => RLSSessionStamp {
+    if (!this._boundResolveRLSSessionStamp) {
+      this._boundResolveRLSSessionStamp = (contextUser?: UserInfo | null, callerLabel?: string) =>
+        this.resolveRLSSessionStamp(contextUser, callerLabel);
+    }
+    return this._boundResolveRLSSessionStamp;
+  }
 
   /**
    * Internal centralized method for executing SQL queries with consistent transaction and connection handling.
@@ -2934,6 +2960,8 @@ export class SQLServerDataProvider
       ignoreAmbientTransaction?: boolean;
       /** Cancel the statement on the server after this many milliseconds (see ExecuteSQLOptions). */
       timeoutMs?: number;
+      /** Skip per-statement native RLS session stamping (low-level bootstrap/DDL only). */
+      skipRLSSessionStamp?: boolean;
     }
   ): Promise<sql.IResult<any>> {
     // Handle the connectionSource parameter for backwards compatibility
@@ -2968,7 +2996,9 @@ export class SQLServerDataProvider
       pool: this._pool,
       transaction: transaction,
       logSqlStatement: shouldLogSql ? this._boundLogSqlStatement : undefined,
-      clearTransaction: this._boundClearTransaction
+      clearTransaction: this._boundClearTransaction,
+      EnableRLSSessionStamping: this.EnableRLSSessionStamping,
+      ResolveRLSSessionStamp: this.EnableRLSSessionStamping ? this.getBoundResolveRLSSessionStamp() : undefined,
     };
     
     // Convert logging options to internal format
@@ -2984,7 +3014,8 @@ export class SQLServerDataProvider
       },
       contextUser: loggingOptions.contextUser,
       // A statement inside a transaction follows the transaction's limits (see ExecuteSQLOptions).
-      timeoutMs: transaction ? undefined : loggingOptions.timeoutMs
+      timeoutMs: transaction ? undefined : loggingOptions.timeoutMs,
+      skipRLSSessionStamp: loggingOptions.skipRLSSessionStamp,
     } : undefined;
     
     // Delegate to instance method
@@ -3023,6 +3054,7 @@ export class SQLServerDataProvider
         contextUser: contextUser,
         ignoreAmbientTransaction: options?.ignoreAmbientTransaction,
         timeoutMs: options?.timeoutMs,
+        skipRLSSessionStamp: options?.skipRLSSessionStamp,
       });
       
       // Return recordset for consistency with TypeORM behavior
@@ -3426,7 +3458,9 @@ export class SQLServerDataProvider
       logSqlStatement: this._logSqlStatement.bind(this),
       clearTransaction: () => {
         this._transaction = null;
-      }
+      },
+      EnableRLSSessionStamping: this.EnableRLSSessionStamping,
+      ResolveRLSSessionStamp: this.EnableRLSSessionStamping ? this.getBoundResolveRLSSessionStamp() : undefined,
     };
 
     // Execute using instance method (which handles queue for transactions)
@@ -3434,7 +3468,8 @@ export class SQLServerDataProvider
       description: options?.description || 'Batch execution',
       ignoreLogging: options?.ignoreLogging || false,
       isMutation: options?.isMutation || false,
-      contextUser: contextUser
+      contextUser: contextUser,
+      skipRLSSessionStamp: options?.skipRLSSessionStamp,
     });
 
     // Return array of recordsets - one for each query
@@ -3511,7 +3546,10 @@ export class SQLServerDataProvider
         SELECT TestDateTime FROM @TestTable;
       `;
 
-      const result = await this.ExecuteSQL(testQuery, null, { description: 'DatetimeOffset handling test' });
+      const result = await this.ExecuteSQL(testQuery, null, {
+        description: 'DatetimeOffset handling test',
+        skipRLSSessionStamp: true,
+      });
       if (result && result.length > 0) {
         const testDate = result[0].TestDateTime;
 
