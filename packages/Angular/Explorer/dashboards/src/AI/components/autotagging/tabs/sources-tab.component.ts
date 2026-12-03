@@ -20,6 +20,13 @@ import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { MJConfirmService } from '@memberjunction/ng-ui-components';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { KnowledgeHubMetadataEngine, MJScheduledJobEntity, MJContentSourceEntity } from '@memberjunction/core-entities';
+import {
+    GraphQLCanonStewardClient,
+    GraphQLDataProvider,
+    type CanonSoleSourceWarningClientResult,
+} from '@memberjunction/graphql-dataprovider';
+import { NavigationService } from '@memberjunction/ng-shared';
+import { CanonSoleSourceConceptItem } from '../../../../KnowledgeHub/components/visualize/semantic-graph/canon-review-queue.helpers';
 import { BuildSingleStaticParamConfiguration, ResolveActionJobTypeID } from '../../../../shared/action-scheduled-job';
 import {
     SourceCard, SourceDetailInfo, ContentItemDetail, RunHistoryRow, WeightedTag,
@@ -36,6 +43,17 @@ import { formatNumber, FormatDate, ComputeDuration, DisplayStatus, GetSourceType
 export class ClassifySourcesTabComponent extends BaseAngularComponent {
     private cdr = inject(ChangeDetectorRef);
     private confirmService = inject(MJConfirmService);
+    private navigationService = inject(NavigationService, { optional: true });
+
+    /** Optional override for server D43 sole-source pre-delete check in unit tests (Finding 599). */
+    @Input() CheckCanonSoleSourceHandler:
+        | ((entityName: string, recordId: string) => Promise<CanonSoleSourceWarningClientResult>)
+        | null = null;
+
+    /** D43 interactive pre-delete warning state for Content Sources (Finding 599). */
+    public ShowCanonDeleteWarning = false;
+    public PendingDeleteSourceCard: SourceCard | null = null;
+    public PendingDeleteAffectedConcepts: CanonSoleSourceConceptItem[] = [];
 
     // ── Shared raw inputs (host is the data orchestrator) ──
 
@@ -485,8 +503,69 @@ export class ClassifySourcesTabComponent extends BaseAngularComponent {
     // ════════════════════════════════════════════
 
     public async DeleteSource(card: SourceCard): Promise<void> {
+        const warningResult = await this.checkContentSourceCanonWarning(card.ID);
+        if (warningResult && warningResult.Success && warningResult.HasWarnings && warningResult.AffectedConcepts.length > 0) {
+            this.PendingDeleteSourceCard = card;
+            this.PendingDeleteAffectedConcepts = warningResult.AffectedConcepts.map((c) => ({
+                ConceptID: c.ConceptID,
+                ConceptName: c.ConceptName,
+                GraphID: c.GraphID,
+                GraphName: c.GraphName,
+                ApprovalMode: c.ApprovalMode,
+                WarningMessage: c.WarningMessage,
+            }));
+            this.ShowCanonDeleteWarning = true;
+            this.cdr.detectChanges();
+            return;
+        }
         if (!(await this.confirmService.ConfirmDelete({ title: 'Delete Source', message: `Delete source "${card.Name}"?`, detail: 'This action cannot be undone.' }))) return;
+        await this.executeDeleteSource(card);
+    }
 
+    /** Proceeds with deletion after the user acknowledges the D43 sole-source warning (never blocks deletion). */
+    public async ConfirmCanonWarningDelete(): Promise<void> {
+        const card = this.PendingDeleteSourceCard;
+        this.ShowCanonDeleteWarning = false;
+        this.PendingDeleteSourceCard = null;
+        this.PendingDeleteAffectedConcepts = [];
+        this.cdr.detectChanges();
+        if (card) {
+            await this.executeDeleteSource(card);
+        }
+    }
+
+    /** Cancels pending Content Source deletion from the D43 warning dialog. */
+    public CancelCanonWarningDelete(): void {
+        this.ShowCanonDeleteWarning = false;
+        this.PendingDeleteSourceCard = null;
+        this.PendingDeleteAffectedConcepts = [];
+        this.cdr.detectChanges();
+    }
+
+    /** Opens an affected Canon concept from the D43 warning dialog. */
+    public OnOpenCanonConcept(event: { EntityName: string; RecordID: string }): void {
+        if (this.navigationService && event.EntityName && event.RecordID) {
+            this.navigationService.OpenEntityRecord(event.EntityName, CompositeKey.FromID(event.RecordID)); // first-pk-ok: MJ: Graph Concepts single PK ID
+        }
+    }
+
+    private async checkContentSourceCanonWarning(sourceId: string): Promise<CanonSoleSourceWarningClientResult | null> {
+        try {
+            if (this.CheckCanonSoleSourceHandler) {
+                return await this.CheckCanonSoleSourceHandler('MJ: Content Sources', sourceId);
+            }
+            const provider = this.ProviderToUse;
+            if (!provider || typeof (provider as Partial<GraphQLDataProvider>).ExecuteGQL !== 'function') {
+                return null;
+            }
+            const client = new GraphQLCanonStewardClient(provider as GraphQLDataProvider);
+            return await client.CheckDocumentSoleSourceApprovedConcepts('MJ: Content Sources', sourceId);
+        } catch {
+            return null;
+        }
+    }
+
+    private async executeDeleteSource(card: SourceCard): Promise<void> {
         try {
             const p = this.ProviderToUse;
             const entity = await p.GetEntityObject<BaseEntity>('MJ: Content Sources', p.CurrentUser);

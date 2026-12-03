@@ -30,6 +30,7 @@ import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import { EntityViewerModule } from '@memberjunction/ng-entity-viewer';
 import { MJEntityFormComponentExtended } from "./Entities/entity-form.component";
 import { MJFileFormComponentExtended } from "./Files/file-form.component";
+import { MJContentItemFormComponentExtended, LoadMJContentItemFormComponentExtended } from "./ContentItems/content-item-form.component";
 import { MJTabStripModule } from "@memberjunction/ng-tabstrip";
 import { MJEntityActionFormComponentExtended } from "./EntityActions/entityaction.form.component";
 import { MJTemplateFormComponentExtended } from "./Templates/templates-form.component";
@@ -250,6 +251,7 @@ LoadGraphOverlayConfigurationPanel();
         EntityCloneConfigEditorComponent,
         EntityFieldSecurityPanelComponent,
         MJFileFormComponentExtended,
+        MJContentItemFormComponentExtended,
         MLModelFormComponentExtended,
         BrandKitAssetsPanelComponent,
         BrandKitGenerationPolicyPanelComponent,
@@ -343,6 +345,7 @@ LoadGraphOverlayConfigurationPanel();
         ...HIERARCHY_FORM_PANELS,
         MJEntityFormComponentExtended,
         MJFileFormComponentExtended,
+        MJContentItemFormComponentExtended,
         MJEntityActionFormComponentExtended,
         MJTemplateFormComponentExtended,
         TemplateEditorComponent,

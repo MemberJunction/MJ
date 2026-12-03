@@ -122,10 +122,11 @@ import {
     VerifyW5P2D61D28D54,
     VerifyW5P2FrozenTest11D32Blocks,
 } from './canon-wave5-promotion-w5p2-d32-d61.helpers';
+import { VerifyW5P3Slice54RealServerChecks } from './canon-wave5-promotion-w5p3-slice54.helpers';
+import { FixtureQuerySaveOptions } from './query-fixture-save-options';
 
 export const CANON_WAVE5_PROMOTION_BUNDLE = 'canon-wave5-promotion';
 
-const BATCH_SETTLEMENT_PROPOSAL_COUNT = 5; // W5P3 Slice 5.4 batch-settlement count matching prompt spec
 const SWEEP_UNRELATED_CONCEPT_COUNT = 4; // 4 unrelated + 2 conflicting = 6 Approved concepts (15 all-pairs)
 const SWEEP_TOP_K = 2; // Top-K neighbor cap proving O(N*K) << O(N^2) in W5P3 Slice 5.6
 
@@ -534,6 +535,70 @@ async function verifyW5P1OverruleAndCalibration(
     );
 }
 
+async function verifyW5P1SeededRecordChangesAndDatasetRead(
+    ctx: IntegrationCheckContext,
+    rv: RunView,
+    blindEntityId: string,
+    blindRcId: string,
+    graphRcId: string,
+    datasetName: string,
+    steward: UserInfo,
+    ownerProbe: UserInfo,
+): Promise<void> {
+    for (const [label, probeUser] of [
+        ['steward', steward],
+        ['owner', ownerProbe],
+    ] as const) {
+        for (const resultType of ['count_only', 'simple'] as const) {
+            const rcProbe = await rv.RunView(
+                {
+                    EntityName: 'MJ: Record Changes',
+                    ExtraFilter: `[EntityID] = '${EscapeSQLString(blindEntityId)}'`,
+                    ResultType: resultType,
+                    BypassCache: true,
+                },
+                probeUser,
+            );
+            Assert(
+                !rcProbe.Success &&
+                    rcProbe.Results.length === 0 &&
+                    rcProbe.TotalRowCount === 0 &&
+                    Boolean(rcProbe.ErrorMessage?.includes('Decision A50')),
+                `Finding 863 (${label}/${resultType}): Record Changes probe on seeded blind row must fail with Decision A50 and 0 rows, got Success=${String(rcProbe.Success)} Count=${String(rcProbe.TotalRowCount)} Error='${rcProbe.ErrorMessage}'`,
+            );
+        }
+
+        const mixedRc = await rv.RunView<{ ID: string; EntityID: string }>(
+            {
+                EntityName: 'MJ: Record Changes',
+                Fields: ['ID', 'EntityID'],
+                ExtraFilter: `[ID] IN ('${EscapeSQLString(blindRcId)}', '${EscapeSQLString(graphRcId)}')`,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            probeUser,
+        );
+        Assert(mixedRc.Success, `Finding 863 (${label}): mixed Record Changes positive control failed: ${mixedRc.ErrorMessage}`);
+        const mixedRcIds = new UUIDSet(mixedRc.Results.map((r) => r.ID));
+        Assert(!mixedRcIds.Has(blindRcId), `Finding 863 (${label}): mixed Record Changes query MUST strip seeded blind row`);
+        Assert(mixedRcIds.Has(graphRcId), `Finding 863 (${label}): mixed Record Changes positive control MUST return readable Graph row`);
+
+        const dsRes = await ctx.Provider.GetDatasetByName(datasetName, undefined, probeUser, ctx.Provider, true);
+        const blindDsItem = dsRes.Results.find((r) => r.Code === 'BlindItem');
+        Assert(
+            Boolean(blindDsItem && !blindDsItem.Success && blindDsItem.Status?.includes('Decision A50')),
+            `Finding 801/864 (${label}): Dataset item on blind store must fail with Decision A50, got Status='${blindDsItem?.Status ?? dsRes.Status}'`,
+        );
+        if (label === 'owner') {
+            const graphDsItem = dsRes.Results.find((r) => r.Code === 'GraphItem');
+            Assert(
+                Boolean(graphDsItem && graphDsItem.Success && graphDsItem.Results.length === 1),
+                `Finding 864 (owner): Dataset positive control GraphItem must return 1 row, got Status='${graphDsItem?.Status ?? ''}'`,
+            );
+        }
+    }
+}
+
 async function seedAndVerifyW5P1RecordChangesAndDatasets(
     ctx: IntegrationCheckContext,
     graphA: MJGraphEntity,
@@ -558,171 +623,56 @@ async function seedAndVerifyW5P1RecordChangesAndDatasets(
     let savedRcQueryId: string | null = null;
     let primaryError: unknown = null;
     try {
-        // Finding 863: seed a REAL blind-review RecordChange row + positive-control Graph RecordChange row!
         const insertRcCols = `${QuoteIdent(ctx, 'ID')}, ${QuoteIdent(ctx, 'EntityID')}, ${QuoteIdent(ctx, 'RecordID')}, ${QuoteIdent(ctx, 'UserID')}, ${QuoteIdent(ctx, 'Type')}, ${QuoteIdent(ctx, 'Source')}, ${QuoteIdent(ctx, 'ChangesJSON')}, ${QuoteIdent(ctx, 'ChangesDescription')}, ${QuoteIdent(ctx, 'FullRecordJSON')}, ${QuoteIdent(ctx, 'Status')}`;
-        await ExecDialectSQL(
-            ctx,
-            `INSERT INTO ${rcTable} (${insertRcCols}) VALUES ('${EscapeSQLString(blindRcId)}', '${EscapeSQLString(blindEntityId)}', '${EscapeSQLString(blindRowId)}', '${EscapeSQLString(ctx.User.ID)}', 'Create', 'Internal', '{"AIReviewerDecision":"SECRET_RC_VERDICT"}', 'Seeded blind audit probe', '{}', 'Complete')`,
-        );
-        await ExecDialectSQL(
-            ctx,
-            `INSERT INTO ${rcTable} (${insertRcCols}) VALUES ('${EscapeSQLString(graphRcId)}', '${EscapeSQLString(graphsEntityId)}', '${EscapeSQLString(graphA.ID)}', '${EscapeSQLString(ctx.User.ID)}', 'Update', 'Internal', '{"Name":"ok"}', 'Seeded positive-control graph audit probe', '{}', 'Complete')`,
-        );
+        await ExecDialectSQL(ctx, `INSERT INTO ${rcTable} (${insertRcCols}) VALUES ('${EscapeSQLString(blindRcId)}', '${EscapeSQLString(blindEntityId)}', '${EscapeSQLString(blindRowId)}', '${EscapeSQLString(ctx.User.ID)}', 'Create', 'Internal', '{"AIReviewerDecision":"SECRET_RC_VERDICT"}', 'Seeded blind audit probe', '{}', 'Complete')`);
+        await ExecDialectSQL(ctx, `INSERT INTO ${rcTable} (${insertRcCols}) VALUES ('${EscapeSQLString(graphRcId)}', '${EscapeSQLString(graphsEntityId)}', '${EscapeSQLString(graphA.ID)}', '${EscapeSQLString(ctx.User.ID)}', 'Update', 'Internal', '{"Name":"ok"}', 'Seeded positive-control graph audit probe', '{}', 'Complete')`);
 
-        // Finding 937: system-user positive control proving the seeded blind RecordChange row IS visible to ctx.User
-        // so non-system stripping/refusal below cannot pass vacuously on an empty table!
         const sysRcControl = await rv.RunView<{ ID: string }>(
-            {
-                EntityName: 'MJ: Record Changes',
-                Fields: ['ID'],
-                ExtraFilter: `[ID] = '${EscapeSQLString(blindRcId)}'`,
-                ResultType: 'simple',
-                BypassCache: true,
-            },
+            { EntityName: 'MJ: Record Changes', Fields: ['ID'], ExtraFilter: `[ID] = '${EscapeSQLString(blindRcId)}'`, ResultType: 'simple', BypassCache: true },
             ctx.User,
         );
-        Assert(
-            sysRcControl.Success && sysRcControl.Results.some((r) => UUIDsEqual(r.ID, blindRcId)),
-            `Finding 937: system-user positive control must see seeded blind RecordChange row '${blindRcId}', got Success=${String(sysRcControl.Success)} Count=${String(sysRcControl.Results.length)}`,
-        );
+        Assert(sysRcControl.Success && sysRcControl.Results.some((r) => UUIDsEqual(r.ID, blindRcId)), `Finding 937: system-user positive control must see seeded blind RecordChange row '${blindRcId}'`);
 
-        // Finding 801 & 864: seed a real Dataset containing BOTH a blind-store item and a positive-control Graphs item
-        await ExecDialectSQL(
-            ctx,
-            `INSERT INTO ${dsTable} (${QuoteIdent(ctx, 'ID')}, ${QuoteIdent(ctx, 'Name')}, ${QuoteIdent(ctx, 'Description')}) VALUES ('${EscapeSQLString(datasetId)}', '${EscapeSQLString(datasetName)}', 'Temp Wave 5 blind isolation dataset probe')`,
-        );
+        await ExecDialectSQL(ctx, `INSERT INTO ${dsTable} (${QuoteIdent(ctx, 'ID')}, ${QuoteIdent(ctx, 'Name')}, ${QuoteIdent(ctx, 'Description')}) VALUES ('${EscapeSQLString(datasetId)}', '${EscapeSQLString(datasetName)}', 'Temp Wave 5 blind isolation dataset probe')`);
         const dsiCols = `${QuoteIdent(ctx, 'ID')}, ${QuoteIdent(ctx, 'Code')}, ${QuoteIdent(ctx, 'DatasetID')}, ${QuoteIdent(ctx, 'EntityID')}, ${QuoteIdent(ctx, 'Sequence')}, ${QuoteIdent(ctx, 'DateFieldToCheck')}, ${QuoteIdent(ctx, 'WhereClause')}`;
-        await ExecDialectSQL(
-            ctx,
-            `INSERT INTO ${dsiTable} (${dsiCols}) VALUES ('${EscapeSQLString(blindItemId)}', 'BlindItem', '${EscapeSQLString(datasetId)}', '${EscapeSQLString(blindEntityId)}', 1, '__mj_UpdatedAt', NULL)`,
-        );
+        await ExecDialectSQL(ctx, `INSERT INTO ${dsiTable} (${dsiCols}) VALUES ('${EscapeSQLString(blindItemId)}', 'BlindItem', '${EscapeSQLString(datasetId)}', '${EscapeSQLString(blindEntityId)}', 1, '__mj_UpdatedAt', NULL)`);
         const graphItemWhere = `${QuoteIdent(ctx, 'ID')} = '${EscapeSQLString(graphA.ID)}'`;
-        await ExecDialectSQL(
-            ctx,
-            `INSERT INTO ${dsiTable} (${dsiCols}) VALUES ('${EscapeSQLString(graphItemId)}', 'GraphItem', '${EscapeSQLString(datasetId)}', '${EscapeSQLString(graphsEntityId)}', 2, '__mj_UpdatedAt', '${EscapeSQLString(graphItemWhere)}')`,
-        );
+        await ExecDialectSQL(ctx, `INSERT INTO ${dsiTable} (${dsiCols}) VALUES ('${EscapeSQLString(graphItemId)}', 'GraphItem', '${EscapeSQLString(datasetId)}', '${EscapeSQLString(graphsEntityId)}', 2, '__mj_UpdatedAt', '${EscapeSQLString(graphItemWhere)}')`);
 
-        for (const [label, probeUser] of [
-            ['steward', steward],
-            ['owner', ownerProbe],
-        ] as const) {
-            // Finding 863: direct Record Changes probe on blindEntity.ID returns clean Success: false with Decision A50 (zero rows!)
-            for (const resultType of ['count_only', 'simple'] as const) {
-                const rcProbe = await rv.RunView(
-                    {
-                        EntityName: 'MJ: Record Changes',
-                        ExtraFilter: `[EntityID] = '${EscapeSQLString(blindEntityId)}'`,
-                        ResultType: resultType,
-                        BypassCache: true,
-                    },
-                    probeUser,
-                );
-                Assert(
-                    !rcProbe.Success &&
-                        rcProbe.Results.length === 0 &&
-                        rcProbe.TotalRowCount === 0 &&
-                        Boolean(rcProbe.ErrorMessage?.includes('Decision A50')),
-                    `Finding 863 (${label}/${resultType}): Record Changes probe on seeded blind row must fail with Decision A50 and 0 rows, got Success=${String(rcProbe.Success)} Count=${String(rcProbe.TotalRowCount)} Error='${rcProbe.ErrorMessage}'`,
-                );
-            }
+        await verifyW5P1SeededRecordChangesAndDatasetRead(ctx, rv, blindEntityId, blindRcId, graphRcId, datasetName, steward, ownerProbe);
 
-            // Positive control + row stripping: querying BOTH IDs returns ONLY the readable Graph RecordChange row!
-            const mixedRc = await rv.RunView<{ ID: string; EntityID: string }>(
-                {
-                    EntityName: 'MJ: Record Changes',
-                    Fields: ['ID', 'EntityID'],
-                    ExtraFilter: `[ID] IN ('${EscapeSQLString(blindRcId)}', '${EscapeSQLString(graphRcId)}')`,
-                    ResultType: 'simple',
-                    BypassCache: true,
-                },
-                probeUser,
-            );
-            Assert(mixedRc.Success, `Finding 863 (${label}): mixed Record Changes positive control failed: ${mixedRc.ErrorMessage}`);
-            const mixedRcIds = new UUIDSet(mixedRc.Results.map((r) => r.ID));
-            Assert(
-                !mixedRcIds.Has(blindRcId),
-                `Finding 863 (${label}): mixed Record Changes query MUST strip seeded blind row`,
-            );
-            Assert(
-                mixedRcIds.Has(graphRcId),
-                `Finding 863 (${label}): mixed Record Changes positive control MUST return readable Graph row`,
-            );
-
-            // Finding 801 & 864: live Dataset read refuses BlindItem with Decision A50 even for Owner!
-            const dsRes = await ctx.Provider.GetDatasetByName(datasetName, undefined, probeUser, ctx.Provider, true);
-            const blindDsItem = dsRes.Results.find((r) => r.Code === 'BlindItem');
-            Assert(
-                Boolean(blindDsItem && !blindDsItem.Success && blindDsItem.Status?.includes('Decision A50')),
-                `Finding 801/864 (${label}): Dataset item on blind store must fail with Decision A50, got Status='${blindDsItem?.Status ?? dsRes.Status}'`,
-            );
-            if (label === 'owner') {
-                const graphDsItem = dsRes.Results.find((r) => r.Code === 'GraphItem');
-                Assert(
-                    Boolean(graphDsItem && graphDsItem.Success && graphDsItem.Results.length === 1),
-                    `Finding 864 (owner): Dataset positive control GraphItem must return 1 row, got Status='${graphDsItem?.Status ?? ''}'`,
-                );
-            }
-        }
-
-        // Finding 811 & 939: Owner ad-hoc SQL on vwRecordChanges is refused by AssertAdhocReadAllowed (PostRunView-protected).
         const rq = new RunQuery(ctx.Provider as unknown as IRunQueryProvider);
         const ownerRcSql = await rq.RunQuery(
-            {
-                SQL:
-                    `SELECT ${QuoteIdent(ctx, 'ID')}, ${QuoteIdent(ctx, 'EntityID')} FROM ${QuoteTable(ctx, 'vwRecordChanges')} ` +
-                    `WHERE ${QuoteIdent(ctx, 'ID')} IN ('${EscapeSQLString(blindRcId)}', '${EscapeSQLString(graphRcId)}')`,
-            },
+            { SQL: `SELECT ${QuoteIdent(ctx, 'ID')}, ${QuoteIdent(ctx, 'EntityID')} FROM ${QuoteTable(ctx, 'vwRecordChanges')} WHERE ${QuoteIdent(ctx, 'ID')} IN ('${EscapeSQLString(blindRcId)}', '${EscapeSQLString(graphRcId)}')` },
             ownerProbe,
         );
-        Assert(
-            !ownerRcSql.Success && Boolean(ownerRcSql.ErrorMessage?.includes('MJ: Record Changes')),
-            `Finding 811/939 (owner): ad-hoc SQL on vwRecordChanges must be refused by AssertAdhocReadAllowed, got Success=${String(ownerRcSql.Success)} Error='${ownerRcSql.ErrorMessage}'`,
-        );
+        Assert(!ownerRcSql.Success && Boolean(ownerRcSql.ErrorMessage?.includes('MJ: Record Changes')), `Finding 811/939 (owner): ad-hoc SQL on vwRecordChanges must be refused, got Error='${ownerRcSql.ErrorMessage}'`);
 
-        // Finding 965 (811/939): live Approved saved query on vwRecordChanges as Owner reaches
-        // filterRecordChangeQueryRowsIfNeeded, strips seeded blindRcId, and preserves readable graphRcId!
+        // Findings 965 & 972: Approved saved query on vwRecordChanges uses FixtureQuerySaveOptions() (no AI call) + deletes RecordChanges in finally!
         const rcSavedQuery = await ctx.Provider.GetEntityObject<MJQueryEntity>('MJ: Queries', ctx.User);
         rcSavedQuery.NewRecord();
         rcSavedQuery.Name = `W5P1_OwnerRC_SavedQuery_${suffix}`;
         rcSavedQuery.Status = 'Approved';
-        rcSavedQuery.SQL =
-            `SELECT ${QuoteIdent(ctx, 'ID')}, ${QuoteIdent(ctx, 'EntityID')} FROM ${QuoteTable(ctx, 'vwRecordChanges')} ` +
-            `WHERE ${QuoteIdent(ctx, 'ID')} IN ('${EscapeSQLString(blindRcId)}', '${EscapeSQLString(graphRcId)}')`;
-        Assert(
-            await rcSavedQuery.Save(),
-            `Finding 965: failed seeding temp Approved vwRecordChanges query: ${rcSavedQuery.LatestResult?.CompleteMessage ?? ''}`,
-        );
+        rcSavedQuery.SQL = `SELECT ${QuoteIdent(ctx, 'ID')}, ${QuoteIdent(ctx, 'EntityID')} FROM ${QuoteTable(ctx, 'vwRecordChanges')} WHERE ${QuoteIdent(ctx, 'ID')} IN ('${EscapeSQLString(blindRcId)}', '${EscapeSQLString(graphRcId)}')`;
+        Assert(await rcSavedQuery.Save(FixtureQuerySaveOptions()), `Finding 965/972: failed seeding temp Approved vwRecordChanges query: ${rcSavedQuery.LatestResult?.CompleteMessage ?? ''}`);
         savedRcQueryId = rcSavedQuery.ID;
 
         const ownerSavedQueryRes = await rq.RunQuery({ QueryID: rcSavedQuery.ID }, ownerProbe);
-        Assert(
-            ownerSavedQueryRes.Success,
-            `Finding 965 (owner): Approved saved query on vwRecordChanges failed: ${ownerSavedQueryRes.ErrorMessage}`,
-        );
-        const savedQueryIds = new UUIDSet(
-            ((ownerSavedQueryRes.Results ?? []) as Array<{ ID?: string }>)
-                .map((r) => r.ID)
-                .filter((id): id is string => Boolean(id)),
-        );
-        Assert(
-            !savedQueryIds.Has(blindRcId),
-            'Finding 965 (owner): Approved saved query on vwRecordChanges MUST strip seeded blind review row',
-        );
-        Assert(
-            savedQueryIds.Has(graphRcId),
-            'Finding 965 (owner): Approved saved query on vwRecordChanges positive control MUST return readable Graph row',
-        );
+        Assert(ownerSavedQueryRes.Success, `Finding 965 (owner): Approved saved query on vwRecordChanges failed: ${ownerSavedQueryRes.ErrorMessage}`);
+        const savedQueryIds = new UUIDSet(((ownerSavedQueryRes.Results ?? []) as Array<{ ID?: string }>).map((r) => r.ID).filter((id): id is string => Boolean(id)));
+        Assert(!savedQueryIds.Has(blindRcId), 'Finding 965 (owner): Approved saved query on vwRecordChanges MUST strip seeded blind review row');
+        Assert(savedQueryIds.Has(graphRcId), 'Finding 965 (owner): Approved saved query on vwRecordChanges positive control MUST return readable Graph row');
     } catch (err: unknown) {
         primaryError = err;
         throw err;
     } finally {
-        // Finding 936: never swallow seeded-fixture cleanup errors!
         const cleanupErrors: string[] = [];
         if (savedRcQueryId) {
             try {
+                await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Queries', savedRcQueryId);
                 const delQ = await ctx.Provider.GetEntityObject<MJQueryEntity>('MJ: Queries', ctx.User);
                 if (await delQ.InnerLoad(CompositeKey.FromID(savedRcQueryId))) { // first-pk-ok: MJ: Queries single PK ID
-                    if (!(await delQ.Delete())) {
+                    if (!(await delQ.Delete(FixtureQuerySaveOptions()))) {
                         throw new Error(delQ.LatestResult?.CompleteMessage ?? 'Delete() returned false');
                     }
                 }
@@ -751,6 +701,115 @@ async function seedAndVerifyW5P1RecordChangesAndDatasets(
     }
 }
 
+interface BlindVaultClauseScreener {
+    ScreenClientClause: (clause: string | null | undefined, label: string, contextUser?: UserInfo, entityInfo?: unknown) => void;
+    ValidateQueryForExecution: (
+        query: {
+            ID?: string;
+            Name?: string;
+            Status?: string;
+            SQL?: string;
+            GetPlatformSQL?: (platform: string) => string;
+            UserCanRun?: (user: UserInfo) => { canRun: boolean; deniedEntities: string[] };
+            UserHasRunPermissions?: (user: UserInfo) => boolean;
+        },
+        user: UserInfo,
+    ) => Promise<void> | void;
+}
+
+async function verifyW5P1BlindVaultDirectAndSqlPaths(
+    ctx: IntegrationCheckContext,
+    rv: RunView,
+    clauseScreener: BlindVaultClauseScreener,
+    graphsEntity: unknown,
+    graphA: MJGraphEntity,
+    blindProposalId: string,
+    blindRowId: string,
+    dynamicSqlProbe: string,
+    label: 'steward' | 'owner',
+    probeUser: UserInfo,
+): Promise<void> {
+    const blindRv = await rv.RunView<Pick<CanonProposalBlindReviewRecord, 'ID' | 'AIReviewerDecision'>>(
+        { EntityName: PROPOSAL_BLIND_REVIEW_ENTITY, Fields: ['ID', 'AIReviewerDecision'], ExtraFilter: `[ProposalID] = '${EscapeSQLString(blindProposalId)}'`, ResultType: 'simple', BypassCache: true },
+        probeUser,
+    );
+    Assert(!blindRv.Success && blindRv.Results.length === 0 && Boolean(blindRv.ErrorMessage?.includes('Decision A50')), `Finding 864 (${label}): RunView on blind store must fail with Decision A50, got Error='${blindRv.ErrorMessage}'`);
+    const graphControlRv = await rv.RunView<{ ID: string }>(
+        { EntityName: 'MJ: Graphs', Fields: ['ID'], ExtraFilter: `[ID] = '${EscapeSQLString(graphA.ID)}'`, ResultType: 'simple', BypassCache: true },
+        probeUser,
+    );
+    Assert(graphControlRv.Success && graphControlRv.Results.length === 1, `Finding 864 (${label}): positive control RunView on MJ: Graphs must return 1 row`);
+
+    const blindObj = await ctx.Provider.GetEntityObject<BaseEntity>(PROPOSAL_BLIND_REVIEW_ENTITY, probeUser);
+    AssertEqual(await blindObj.InnerLoad(CompositeKey.FromID(blindRowId)), false, `Finding 864 (${label}): InnerLoad on blind store must return false`); // first-pk-ok: MJ: AI Agent Proposal Blind Reviews single PK ID
+    Assert(Boolean(blindObj.LatestResult?.CompleteMessage?.includes('Decision A50')), `Finding 938 (${label}): InnerLoad refusal must cite Decision A50, got '${blindObj.LatestResult?.CompleteMessage ?? ''}'`);
+    if (label === 'owner') {
+        const sysBlindObj = await ctx.Provider.GetEntityObject<MJAIAgentProposalBlindReviewEntity>(PROPOSAL_BLIND_REVIEW_ENTITY, ctx.User);
+        let sysLoadErr = '';
+        try {
+            await sysBlindObj.InnerLoad(CompositeKey.FromID(blindRowId)); // first-pk-ok: MJ: AI Agent Proposal Blind Reviews single PK ID
+        } catch (e: unknown) {
+            sysLoadErr = e instanceof Error ? e.message : String(e);
+        }
+        Assert(!sysLoadErr.includes('Decision A50') && !(sysBlindObj.LatestResult?.CompleteMessage ?? '').includes('Decision A50'), `Finding 967: system user must pass Decision A50 guard, got '${sysLoadErr}'`);
+        Assert(sysLoadErr.includes('Does NOT have permission to Read') || UUIDsEqual(sysBlindObj.ID, blindRowId), `Finding 967: system user InnerLoad must reach EntityPermission / base load, got '${sysLoadErr}'`);
+    }
+    const graphObj = await ctx.Provider.GetEntityObject<MJGraphEntity>('MJ: Graphs', probeUser);
+    AssertEqual(await graphObj.InnerLoad(CompositeKey.FromID(graphA.ID)), true, `Finding 864 (${label}): positive control InnerLoad on MJ: Graphs must return true`); // first-pk-ok: MJ: Graphs single PK ID
+
+    for (const [clauseLabel, clauseSql] of [
+        ['ExtraFilter(view)', `[ID] = '${EscapeSQLString(graphA.ID)}' AND EXISTS (SELECT 1 FROM ${QuoteTable(ctx, 'vwAIAgentProposalBlindReviews')} WHERE ${QuoteIdent(ctx, 'ProposalID')} = '${EscapeSQLString(blindProposalId)}')`],
+        ['ExtraFilter(table)', `[ID] = '${EscapeSQLString(graphA.ID)}' AND EXISTS (SELECT 1 FROM ${QuoteTable(ctx, 'AIAgentProposalBlindReview')} WHERE ${QuoteIdent(ctx, 'ProposalID')} = '${EscapeSQLString(blindProposalId)}')`],
+        ['OrderBy(view)', `(SELECT MAX(${QuoteIdent(ctx, 'AIReviewerDecision')}) FROM ${QuoteTable(ctx, 'vwAIAgentProposalBlindReviews')})`],
+    ] as const) {
+        let screenErr = '';
+        try {
+            clauseScreener.ScreenClientClause(clauseSql, clauseLabel, probeUser, graphsEntity);
+        } catch (e) {
+            screenErr = e instanceof Error ? e.message : String(e);
+        }
+        // Findings 964 & 974: require the actual base-view / Decision A50 screen refusal reason.
+        const isValidRefusal =
+            clauseLabel === 'ExtraFilter(table)'
+                ? Boolean(screenErr.includes('Decision A50') || screenErr.includes('server-only') || screenErr.includes('entity base view'))
+                : Boolean(screenErr.includes('Decision A50') || screenErr.includes('server-only'));
+        Assert(isValidRefusal, `Finding 864/938/964 (${label}): ScreenClientClause ${clauseLabel} must throw base-view/Decision A50 refusal, got '${screenErr}'`);
+    }
+    clauseScreener.ScreenClientClause(`[ID] = '${EscapeSQLString(graphA.ID)}'`, 'ExtraFilter(control)', probeUser, graphsEntity);
+
+    const blindQuerySql = `SELECT ${QuoteIdent(ctx, 'ID')}, ${QuoteIdent(ctx, 'AIReviewerDecision')} FROM ${QuoteTable(ctx, 'vwAIAgentProposalBlindReviews')}`;
+    for (const [qLabel, qSql] of [
+        ['BlindView', blindQuerySql],
+        ['DynamicSQL', dynamicSqlProbe],
+    ] as const) {
+        let qErr = '';
+        try {
+            await clauseScreener.ValidateQueryForExecution(
+                { ID: `blind-probe-${label}-${qLabel}`, Name: `BlindProbe_${label}_${qLabel}`, Status: 'Approved', SQL: qSql, GetPlatformSQL: () => qSql, UserCanRun: () => ({ canRun: true, deniedEntities: [] }), UserHasRunPermissions: () => true },
+                probeUser,
+            );
+        } catch (e) {
+            qErr = e instanceof Error ? e.message : String(e);
+        }
+        Assert(Boolean(qErr.includes('Decision A50') || qErr.includes('server-only') || qErr.includes('does not exist or you do not have permission')), `Finding 809/864 (${label}/${qLabel}): Approved ValidateQueryForExecution must throw refusal, got '${qErr}'`);
+    }
+    if (label === 'owner') {
+        const okSql = `SELECT ${QuoteIdent(ctx, 'ID')} FROM ${QuoteTable(ctx, 'vwGraphs')} WHERE ${QuoteIdent(ctx, 'ID')} = '${EscapeSQLString(graphA.ID)}'`;
+        await clauseScreener.ValidateQueryForExecution(
+            { ID: 'ok-probe-owner', Name: 'OkProbeOwner', Status: 'Approved', SQL: okSql, GetPlatformSQL: () => okSql, UserCanRun: () => ({ canRun: true, deniedEntities: [] }), UserHasRunPermissions: () => true },
+            probeUser,
+        );
+    }
+
+    const rq = new RunQuery(ctx.Provider as unknown as IRunQueryProvider);
+    const adhocBlind = await rq.RunQuery({ SQL: blindQuerySql }, probeUser);
+    Assert(!adhocBlind.Success && Boolean(adhocBlind.ErrorMessage?.includes('Decision A50') || adhocBlind.ErrorMessage?.includes('server-only')), `Finding 864 (${label}): Ad-hoc SQL against vwAIAgentProposalBlindReviews must fail, got Error='${adhocBlind.ErrorMessage}'`);
+    if (label === 'owner') {
+        const adhocControl = await rq.RunQuery({ SQL: `SELECT ${QuoteIdent(ctx, 'ID')} FROM ${QuoteTable(ctx, 'vwApplications')}` }, probeUser);
+        Assert(adhocControl.Success && adhocControl.Results.length >= 1, 'Finding 864 (owner): positive control Ad-hoc SQL on vwApplications must return >= 1 row');
+    }
+}
+
 async function verifyW5P1BlindVaultIsolationProbes(
     ctx: IntegrationCheckContext,
     lookups: Wave5Lookups,
@@ -761,9 +820,6 @@ async function verifyW5P1BlindVaultIsolationProbes(
     suffix: string,
     tracker: Wave5TeardownTracker,
 ): Promise<void> {
-    // Findings 771, 786, 801, 809, 811, 863 & 864: prove EVERY non-system read path refuses
-    // MJ: AI Agent Proposal Blind Reviews for BOTH steward AND Owner with explicit Decision A50 refusal
-    // plus a positive control per path!
     const ownerProbe = await CreateWave5User(ctx, lookups.DeveloperRoleID, 'Developer', 'W5P1 OwnerProbe', suffix, tracker);
     ownerProbe.Type = 'Owner';
     await GrantWave5GraphPermission(ctx, graphA.ID, ownerProbe.ID, 'Read', tracker);
@@ -773,21 +829,7 @@ async function verifyW5P1BlindVaultIsolationProbes(
     Assert(Boolean(blindEntity), 'Decision A50: MJ: AI Agent Proposal Blind Reviews entity metadata must exist');
     Assert(Boolean(graphsEntity), 'Decision A50: MJ: Graphs entity metadata must exist');
 
-    const clauseScreener = ctx.Provider as unknown as {
-        ScreenClientClause: (clause: string | null | undefined, label: string, contextUser?: UserInfo, entityInfo?: unknown) => void;
-        ValidateQueryForExecution: (
-            query: {
-                ID?: string;
-                Name?: string;
-                Status?: string;
-                SQL?: string;
-                GetPlatformSQL?: (platform: string) => string;
-                UserCanRun?: (user: UserInfo) => { canRun: boolean; deniedEntities: string[] };
-                UserHasRunPermissions?: (user: UserInfo) => boolean;
-            },
-            user: UserInfo,
-        ) => Promise<void> | void;
-    };
+    const clauseScreener = ctx.Provider as unknown as BlindVaultClauseScreener;
     Assert(typeof clauseScreener.ScreenClientClause === 'function', 'Finding 864: provider must expose ScreenClientClause');
     Assert(typeof clauseScreener.ValidateQueryForExecution === 'function', 'Finding 864: provider must expose ValidateQueryForExecution');
 
@@ -799,154 +841,11 @@ async function verifyW5P1BlindVaultIsolationProbes(
         ['steward', steward],
         ['owner', ownerProbe],
     ] as const) {
-        // Path 1: Direct RunView (negative blind store + positive control on MJ: Graphs)
-        const blindRv = await rv.RunView<Pick<CanonProposalBlindReviewRecord, 'ID' | 'AIReviewerDecision'>>(
-            {
-                EntityName: PROPOSAL_BLIND_REVIEW_ENTITY,
-                Fields: ['ID', 'AIReviewerDecision'],
-                ExtraFilter: `[ProposalID] = '${EscapeSQLString(blindProposalId)}'`,
-                ResultType: 'simple',
-                BypassCache: true,
-            },
-            probeUser,
+        await verifyW5P1BlindVaultDirectAndSqlPaths(
+            ctx, rv, clauseScreener, graphsEntity, graphA, blindProposalId, blindRowId, dynamicSqlProbe, label, probeUser,
         );
-        Assert(
-            !blindRv.Success && blindRv.Results.length === 0 && Boolean(blindRv.ErrorMessage?.includes('Decision A50')),
-            `Finding 864 (${label}): RunView on blind store must fail with Decision A50, got Success=${String(blindRv.Success)} Error='${blindRv.ErrorMessage}'`,
-        );
-        const graphControlRv = await rv.RunView<{ ID: string }>(
-            { EntityName: 'MJ: Graphs', Fields: ['ID'], ExtraFilter: `[ID] = '${EscapeSQLString(graphA.ID)}'`, ResultType: 'simple', BypassCache: true },
-            probeUser,
-        );
-        Assert(graphControlRv.Success && graphControlRv.Results.length === 1, `Finding 864 (${label}): positive control RunView on MJ: Graphs must return 1 row`);
-
-        // Path 2: Direct InnerLoad (negative blind store asserting Decision A50 refusal [938/967] + system-user control + positive control on MJ: Graphs)
-        const blindObj = await ctx.Provider.GetEntityObject<BaseEntity>(PROPOSAL_BLIND_REVIEW_ENTITY, probeUser);
-        AssertEqual(
-            await blindObj.InnerLoad(CompositeKey.FromID(blindRowId)), // first-pk-ok: MJ: AI Agent Proposal Blind Reviews single PK ID
-            false,
-            `Finding 864 (${label}): InnerLoad on blind store must return false`,
-        );
-        Assert(
-            Boolean(blindObj.LatestResult?.CompleteMessage?.includes('Decision A50')),
-            `Finding 938 (${label}): InnerLoad refusal on blind store must cite Decision A50, got '${blindObj.LatestResult?.CompleteMessage ?? ''}'`,
-        );
-        if (label === 'owner') {
-            // Finding 967: system-user control proves MJAIAgentProposalBlindReviewEntityServer allows ctx.User
-            // past the Decision A50 guard (does NOT record Decision A50 refusal) and reaches EntityPermission (0 role grants).
-            const sysBlindObj = await ctx.Provider.GetEntityObject<MJAIAgentProposalBlindReviewEntity>(PROPOSAL_BLIND_REVIEW_ENTITY, ctx.User);
-            let sysLoadErr = '';
-            try {
-                await sysBlindObj.InnerLoad(CompositeKey.FromID(blindRowId)); // first-pk-ok: MJ: AI Agent Proposal Blind Reviews single PK ID
-            } catch (e: unknown) {
-                sysLoadErr = e instanceof Error ? e.message : String(e);
-            }
-            Assert(
-                !sysLoadErr.includes('Decision A50') && !(sysBlindObj.LatestResult?.CompleteMessage ?? '').includes('Decision A50'),
-                `Finding 967: system user must pass Decision A50 InnerLoad guard (not be blocked by Decision A50), got '${sysLoadErr}'`,
-            );
-            Assert(
-                sysLoadErr.includes('Does NOT have permission to Read') || UUIDsEqual(sysBlindObj.ID, blindRowId),
-                `Finding 967: system user InnerLoad must reach EntityPermission / base load, got '${sysLoadErr}'`,
-            );
-        }
-        const graphObj = await ctx.Provider.GetEntityObject<MJGraphEntity>('MJ: Graphs', probeUser);
-        AssertEqual(
-            await graphObj.InnerLoad(CompositeKey.FromID(graphA.ID)), // first-pk-ok: MJ: Graphs single PK ID
-            true,
-            `Finding 864 (${label}): positive control InnerLoad on MJ: Graphs must return true`,
-        );
-
-        // Path 3: ClientClauseScreen (ExtraFilter view/table, OrderBy view + positive control)
-        for (const [clauseLabel, clauseSql] of [
-            ['ExtraFilter(view)', `[ID] = '${EscapeSQLString(graphA.ID)}' AND EXISTS (SELECT 1 FROM ${QuoteTable(ctx, 'vwAIAgentProposalBlindReviews')} WHERE ${QuoteIdent(ctx, 'ProposalID')} = '${EscapeSQLString(blindProposalId)}')`],
-            ['ExtraFilter(table)', `[ID] = '${EscapeSQLString(graphA.ID)}' AND EXISTS (SELECT 1 FROM ${QuoteTable(ctx, 'AIAgentProposalBlindReview')} WHERE ${QuoteIdent(ctx, 'ProposalID')} = '${EscapeSQLString(blindProposalId)}')`],
-            ['OrderBy(view)', `(SELECT MAX(${QuoteIdent(ctx, 'AIReviewerDecision')}) FROM ${QuoteTable(ctx, 'vwAIAgentProposalBlindReviews')})`],
-        ] as const) {
-            let screenErr = '';
-            try {
-                clauseScreener.ScreenClientClause(clauseSql, clauseLabel, probeUser, graphsEntity);
-            } catch (e) {
-                screenErr = e instanceof Error ? e.message : String(e);
-            }
-            // Finding 964: require the actual base-view / Decision A50 screen refusal reason (never a generic error echoing the table name).
-            const isValidRefusal =
-                clauseLabel === 'ExtraFilter(table)'
-                    ? Boolean(
-                          screenErr.includes('Decision A50') ||
-                              screenErr.includes('server-only') ||
-                              screenErr.includes('entity base view') ||
-                              screenErr.includes('not allow-listed'),
-                      )
-                    : Boolean(screenErr.includes('Decision A50') || screenErr.includes('server-only'));
-            Assert(
-                isValidRefusal,
-                `Finding 864/938/964 (${label}): ScreenClientClause ${clauseLabel} must throw base-view/Decision A50 refusal, got '${screenErr}'`,
-            );
-        }
-        clauseScreener.ScreenClientClause(`[ID] = '${EscapeSQLString(graphA.ID)}'`, 'ExtraFilter(control)', probeUser, graphsEntity);
-
-        // Path 4: Saved query ValidateQueryForExecution (blind view + dynamic SQL EXEC/DO + Owner positive control)
-        const blindQuerySql = `SELECT ${QuoteIdent(ctx, 'ID')}, ${QuoteIdent(ctx, 'AIReviewerDecision')} FROM ${QuoteTable(ctx, 'vwAIAgentProposalBlindReviews')}`;
-        for (const [qLabel, qSql] of [
-            ['BlindView', blindQuerySql],
-            ['DynamicSQL', dynamicSqlProbe],
-        ] as const) {
-            let qErr = '';
-            try {
-                await clauseScreener.ValidateQueryForExecution(
-                    {
-                        ID: `blind-probe-${label}-${qLabel}`,
-                        Name: `BlindProbe_${label}_${qLabel}`,
-                        Status: 'Approved',
-                        SQL: qSql,
-                        GetPlatformSQL: () => qSql,
-                        UserCanRun: () => ({ canRun: true, deniedEntities: [] }),
-                        UserHasRunPermissions: () => true,
-                    },
-                    probeUser,
-                );
-            } catch (e) {
-                qErr = e instanceof Error ? e.message : String(e);
-            }
-            Assert(
-                Boolean(qErr.includes('Decision A50') || qErr.includes('server-only') || qErr.includes('does not exist or you do not have permission')),
-                `Finding 809/864 (${label}/${qLabel}): Approved ValidateQueryForExecution must throw refusal, got '${qErr}'`,
-            );
-        }
-        if (label === 'owner') {
-            const okSql = `SELECT ${QuoteIdent(ctx, 'ID')} FROM ${QuoteTable(ctx, 'vwGraphs')} WHERE ${QuoteIdent(ctx, 'ID')} = '${EscapeSQLString(graphA.ID)}'`;
-            await clauseScreener.ValidateQueryForExecution(
-                {
-                    ID: 'ok-probe-owner',
-                    Name: 'OkProbeOwner',
-                    Status: 'Approved',
-                    SQL: okSql,
-                    GetPlatformSQL: () => okSql,
-                    UserCanRun: () => ({ canRun: true, deniedEntities: [] }),
-                    UserHasRunPermissions: () => true,
-                },
-                probeUser,
-            );
-        }
-
-        // Path 5: Live Ad-hoc SQL (negative blind store + positive control on vwGraphs)
-        const rq = new RunQuery(ctx.Provider as unknown as IRunQueryProvider);
-        const adhocBlind = await rq.RunQuery({ SQL: blindQuerySql }, probeUser);
-        Assert(
-            !adhocBlind.Success && Boolean(adhocBlind.ErrorMessage?.includes('Decision A50') || adhocBlind.ErrorMessage?.includes('server-only')),
-            `Finding 864 (${label}): Ad-hoc SQL against vwAIAgentProposalBlindReviews must fail with Decision A50/server-only, got Success=${String(adhocBlind.Success)} Error='${adhocBlind.ErrorMessage}'`,
-        );
-        if (label === 'owner') {
-            const adhocControl = await rq.RunQuery(
-                { SQL: `SELECT ${QuoteIdent(ctx, 'ID')} FROM ${QuoteTable(ctx, 'vwApplications')}` },
-                probeUser,
-            );
-            Assert(adhocControl.Success && adhocControl.Results.length >= 1, `Finding 864 (owner): positive control Ad-hoc SQL on vwApplications must return >= 1 row`);
-        }
     }
 
-    // Paths 6 & 7: Seeded RecordChange rows + Datasets + Owner ad-hoc vwRecordChanges (Findings 801, 811, 863, 864)
     await seedAndVerifyW5P1RecordChangesAndDatasets(ctx, graphA, blindEntity!.ID, graphsEntity!.ID, blindRowId, steward, ownerProbe, suffix);
 }
 
@@ -1731,149 +1630,7 @@ async function verifyW5P3Slice54BatchAndFleet(
     readonly Steward: UserInfo;
     readonly TrustedSource: W5P2SharedControlSource;
 }> {
-    const graphA = await CreateWave5Graph(ctx, lookups, `W5P3 Fleet Graph A ${suffix}`, tracker);
-    const graphB = await CreateWave5Graph(ctx, lookups, `W5P3 Fleet Graph B ${suffix}`, tracker);
-
-    const proposer = await CreateWave5User(ctx, lookups.DeveloperRoleID, 'Developer', 'W5P3 Proposer', suffix, tracker);
-    const steward = await CreateWave5User(ctx, lookups.DeveloperRoleID, 'Developer', 'W5P3 Steward', suffix, tracker);
-    const fleetReader = await CreateWave5User(ctx, lookups.UIRoleID, 'UI', 'W5P3 FleetReader', suffix, tracker);
-
-    await GrantWave5GraphPermission(ctx, graphA.ID, proposer.ID, 'Use', tracker);
-    await GrantWave5GraphPermission(ctx, graphA.ID, steward.ID, 'Approve', tracker);
-    await GrantWave5GraphPermission(ctx, graphB.ID, steward.ID, 'Approve', tracker);
-    await GrantWave5GraphPermission(ctx, graphA.ID, fleetReader.ID, 'Read', tracker);
-
-    // 1. Create 5 low-impact proposals + approval requests in Graph A (backed by trusted source), then settle all 5 singly
-    const w5p3TrustedSource = await CreateW5P2SourceChunk(
-        ctx,
-        lookups,
-        `w5p3-trusted-${suffix}`,
-        { Enabled: true, SourceTrustTier: 'Verified Active' },
-        tracker,
-        [proposer],
-    );
-    const batchRecords: Array<{ readonly ConceptID: string; readonly ProposalID: string; readonly RequestID: string }> = [];
-    for (let i = 0; i < BATCH_SETTLEMENT_PROPOSAL_COUNT; i++) {
-        const concept = await CreateWave5Concept(
-            ctx,
-            lookups,
-            {
-                GraphID: graphA.ID,
-                ConceptTypeID: lookups.TermConceptTypeID,
-                Name: `W5P3 Batch Term ${i + 1} ${suffix}`,
-                Description: `Low-impact glossary term ${i + 1}`,
-                Status: 'Proposed',
-                Origin: 'Declared',
-            },
-            tracker,
-        );
-        const recorded = await RecordConceptProposalWithRequest(ctx, {
-            GraphID: graphA.ID,
-            ConceptID: concept.ID,
-            Title: concept.Name,
-            Claim: `Low-impact definition ${i + 1}.`,
-            ProblemKey: `w5p3:batch:${i}:${suffix}`,
-            ProposingModelID: lookups.ModelAID,
-            Sources: [w5p3TrustedSource.SourceInput],
-            ProposerUser: proposer,
-        });
-        Assert(Boolean(recorded.ApprovalRequestID), `Slice 5.4: batch item ${i + 1} must have ApprovalRequestID`);
-        const pHandle = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, ctx.User);
-        Assert(
-            await pHandle.InnerLoad(CompositeKey.FromID(recorded.ProposalID)), // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
-            `Slice 5.4: batch proposal ${i + 1} must load`,
-        );
-        AssertEqual(pHandle.ImpactLevel, 'Low', `Slice 5.4: batch proposal ${i + 1} must auto-score as Low impact`);
-        batchRecords.push({ ConceptID: concept.ID, ProposalID: recorded.ProposalID, RequestID: recorded.ApprovalRequestID! });
-    }
-
-    for (const item of batchRecords) {
-        const req = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', steward);
-        Assert(
-            await req.InnerLoad(CompositeKey.FromID(item.RequestID)), // first-pk-ok: MJ: AI Agent Requests single PK ID
-            `Slice 5.4: batch request '${item.RequestID}' must load`,
-        );
-        req.Status = 'Approved';
-        const saved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => req.Save());
-        Assert(saved, `Slice 5.4: individual request Save() failed for '${item.RequestID}': ${req.LatestResult?.CompleteMessage ?? ''}`);
-    }
-
-    for (const item of batchRecords) {
-        const prop = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, ctx.User);
-        Assert(
-            await prop.InnerLoad(CompositeKey.FromID(item.ProposalID)), // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
-            `Slice 5.4: settled proposal '${item.ProposalID}' must reload`,
-        );
-        AssertEqual(prop.Status, 'Applied', 'Slice 5.4: every batch-settled proposal must be Applied');
-
-        const req = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', ctx.User);
-        Assert(
-            await req.InnerLoad(CompositeKey.FromID(item.RequestID)), // first-pk-ok: MJ: AI Agent Requests single PK ID
-            `Slice 5.4: settled request '${item.RequestID}' must reload`,
-        );
-        AssertEqual(req.Status, 'Approved', 'Slice 5.4: every batch-settled request must be Approved');
-        Assert(UUIDsEqual(req.ResponseByUserID, steward.ID), 'Slice 5.4: every settled request must record ResponseByUserID = steward.ID');
-    }
-
-    // 2. D41 Fleet View visibility: restricted reader sees Graph A's decision classes, NOT unreadable Graph B's
-    const dcA = await SaveDecisionClassRow(
-        ctx,
-        { GraphID: graphA.ID, DecisionClass: 'Create Canon Concept:Term', Mode: 'Auto With Audit', ActingUser: steward, InsideClientBoundary: true },
-        tracker,
-    );
-    const dcB = await SaveDecisionClassRow(
-        ctx,
-        { GraphID: graphB.ID, DecisionClass: 'Create Canon Concept:Term', Mode: 'Auto', ActingUser: steward, InsideClientBoundary: true },
-        tracker,
-    );
-    Assert(dcA.Saved && dcB.Saved, 'D41 Fleet View setup: steward must create decision classes on Graph A and Graph B');
-
-    await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
-    AssertEqual(await GraphEngine.Instance.CanUserReadGraph(fleetReader, graphA.ID, ctx.Provider), true, 'D41 Fleet: reader can read Graph A');
-    AssertEqual(await GraphEngine.Instance.CanUserReadGraph(fleetReader, graphB.ID, ctx.Provider), false, 'D41 Fleet: reader cannot read Graph B');
-
-    const rv = RunView.FromMetadataProvider(ctx.Provider);
-    const readerGraphsRes = await rv.RunView<Pick<MJGraphEntity, 'ID' | 'Name'>>(
-        {
-            EntityName: 'MJ: Graphs',
-            Fields: ['ID', 'Name'],
-            ExtraFilter: `[ID] IN ('${EscapeSQLString(graphA.ID)}', '${EscapeSQLString(graphB.ID)}')`,
-            ResultType: 'simple',
-            BypassCache: true,
-        },
-        fleetReader,
-    );
-    Assert(readerGraphsRes.Success, `D41 Fleet: reader MJ: Graphs query failed: ${readerGraphsRes.ErrorMessage}`);
-    const readableGraphIDs: string[] = [];
-    for (const g of readerGraphsRes.Results ?? []) {
-        if (await GraphEngine.Instance.CanUserReadGraph(fleetReader, g.ID, ctx.Provider)) {
-            readableGraphIDs.push(g.ID);
-        }
-    }
-    Assert(readableGraphIDs.some((id) => UUIDsEqual(id, graphA.ID)), 'D41 Fleet: reader must see Graph A');
-    Assert(!readableGraphIDs.some((id) => UUIDsEqual(id, graphB.ID)), 'D41 Fleet: reader MUST NOT see unreadable Graph B');
-
-    const fleetClassesRes = await rv.RunView<Pick<MJGraphDecisionClassEntity, 'ID' | 'GraphID' | 'DecisionClass' | 'Mode'>>(
-        {
-            EntityName: 'MJ: Graph Decision Classes',
-            Fields: ['ID', 'GraphID', 'DecisionClass', 'Mode'],
-            ExtraFilter: `[GraphID] IN (${readableGraphIDs.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`,
-            ResultType: 'simple',
-            BypassCache: true,
-        },
-        fleetReader,
-    );
-    Assert(fleetClassesRes.Success, `D41 Fleet: decision classes query failed: ${fleetClassesRes.ErrorMessage}`);
-    Assert(
-        (fleetClassesRes.Results ?? []).some((r) => UUIDsEqual(r.GraphID, graphA.ID) && r.Mode === 'Auto With Audit'),
-        'D41 Fleet: reader must see Graph A decision class',
-    );
-    Assert(
-        !(fleetClassesRes.Results ?? []).some((r) => UUIDsEqual(r.GraphID, graphB.ID)),
-        'D41 Fleet: reader MUST NOT see unreadable Graph B decision class',
-    );
-
-    return { GraphA: graphA, Proposer: proposer, Steward: steward, TrustedSource: w5p3TrustedSource };
+    return VerifyW5P3Slice54RealServerChecks(ctx, lookups, suffix, tracker);
 }
 
 async function verifyW5P3Slice55ReplayAndHoldout(

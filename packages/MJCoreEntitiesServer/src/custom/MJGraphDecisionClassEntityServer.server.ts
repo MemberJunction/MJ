@@ -23,12 +23,13 @@ import {
     EntityDeleteOptions,
     EntitySaveOptions,
     LogError,
+    RunView,
     ServerOperationScopeManager,
     ValidationErrorInfo,
     ValidationErrorType,
     ValidationResult,
 } from '@memberjunction/core';
-import { RegisterClass } from '@memberjunction/global';
+import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { MJGraphDecisionClassEntity } from '@memberjunction/core-entities';
 import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
 import {
@@ -168,6 +169,59 @@ export class MJGraphDecisionClassEntityServer extends MJGraphDecisionClassEntity
         const denial = await this.evaluateDirectHumanAndApproveAsync(CollectAffectedGraphIds(this));
         if (denial) {
             return new ValidationErrorInfo('Mode', denial, this.Mode, ValidationErrorType.Failure);
+        }
+
+        // Finding 617: enforce case-insensitive (GraphID, DecisionClass) uniqueness across both
+        // SQL Server and PostgreSQL so case-only duplicates cannot coexist on PostgreSQL.
+        const dupErr = await this.evaluateCaseInsensitiveUniquenessAsync();
+        if (dupErr) {
+            return dupErr;
+        }
+        return null;
+    }
+
+    private async evaluateCaseInsensitiveUniquenessAsync(): Promise<ValidationErrorInfo | null> {
+        const provider = IsGraphLinkMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
+        if (!provider || !provider.EntityByName?.('MJ: Graph Decision Classes')) {
+            return null;
+        }
+        const user = this.ContextCurrentUser;
+        if (!user) {
+            return null;
+        }
+        const normalizedTarget = this.DecisionClass.trim().toLowerCase();
+        const rv = RunView.FromMetadataProvider(provider);
+        const res = await rv.RunView<Pick<MJGraphDecisionClassEntity, 'ID' | 'DecisionClass'>>(
+            {
+                EntityName: 'MJ: Graph Decision Classes',
+                Fields: ['ID', 'DecisionClass'],
+                ExtraFilter: `[GraphID] = '${EscapeSQLString(this.GraphID)}'`,
+                ResultType: 'simple',
+                IgnoreMaxRows: true,
+                BypassCache: true,
+            },
+            user,
+        );
+        if (!res.Success) {
+            return new ValidationErrorInfo(
+                'DecisionClass',
+                `Failed verifying unique DecisionClass for graph '${this.GraphID}': ${res.ErrorMessage ?? 'unknown error'}`,
+                this.DecisionClass,
+                ValidationErrorType.Failure,
+            );
+        }
+        const duplicate = (res.Results ?? []).find(
+            (row) =>
+                (!this.ID || !UUIDsEqual(row.ID, this.ID)) &&
+                row.DecisionClass?.trim().toLowerCase() === normalizedTarget,
+        );
+        if (duplicate) {
+            return new ValidationErrorInfo(
+                'DecisionClass',
+                `DecisionClass '${this.DecisionClass}' already exists on this graph (case-insensitive match with '${duplicate.DecisionClass}').`,
+                this.DecisionClass,
+                ValidationErrorType.Failure,
+            );
         }
         return null;
     }

@@ -2,25 +2,25 @@
   <!-- View-Mode Tabs: Graph Canvas | Stewards' Review Queue | D41 Fleet View -->
   <nav class="semantic-graph-mode-bar" aria-label="Semantic Graph workspace views">
     <button
-      type="button"
-      class="mode-tab-btn"
-      [class.active]="ActiveTab === 'canvas'"
+      mjButton
+      size="sm"
+      [variant]="ActiveTab === 'canvas' ? 'primary' : 'outline'"
       (click)="SetActiveTab('canvas')">
       <i class="fa-solid fa-diagram-project"></i>
       Graph Canvas
     </button>
     <button
-      type="button"
-      class="mode-tab-btn"
-      [class.active]="ActiveTab === 'review-queue'"
+      mjButton
+      size="sm"
+      [variant]="ActiveTab === 'review-queue' ? 'primary' : 'outline'"
       (click)="SetActiveTab('review-queue')">
       <i class="fa-solid fa-inbox"></i>
       Review Queue
     </button>
     <button
-      type="button"
-      class="mode-tab-btn"
-      [class.active]="ActiveTab === 'fleet-view'"
+      mjButton
+      size="sm"
+      [variant]="ActiveTab === 'fleet-view' ? 'primary' : 'outline'"
       (click)="SetActiveTab('fleet-view')">
       <i class="fa-solid fa-sliders"></i>
       Fleet View

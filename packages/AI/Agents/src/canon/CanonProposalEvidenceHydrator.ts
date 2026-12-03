@@ -256,9 +256,13 @@ export async function HydrateCanonProposalEvidenceExcerpts(
 
     const loadRowsOrWithhold = async (entityName: string, ids: UUIDSet, fields: string[]): Promise<Record<string, unknown>[]> => {
         if (ids.Size === 0) return [];
-        const entityMeta = provider.EntityByName?.(entityName);
-        if (!entityMeta) return [];
         const list = Array.from(ids);
+        const entityMeta = provider.EntityByName?.(entityName);
+        if (!entityMeta) {
+            // Finding 975: count missing entity metadata as withheld rather than silently returning [].
+            withheldCount += list.length;
+            return [];
+        }
         // Findings 908 & 950: check entity Read permission directly via metadata before querying so a proposer
         // lacking Read on an evidence entity withholds excerpts cleanly without regex-matching error text.
         if (

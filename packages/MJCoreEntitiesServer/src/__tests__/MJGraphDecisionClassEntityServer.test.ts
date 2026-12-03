@@ -675,4 +675,36 @@ describe('Slice 5.3 D42 non-human approval scopes on MJGraphConceptEntityServer 
         expect(reviewEdgeSaved).toBe(false);
         expect(reviewEdge.LatestResult?.CompleteMessage ?? '').toMatch(/D30 Review mode: no concept or edge may become Approved or Provisional without a person/i);
     });
+
+    it('Finding 617: refuses case-insensitive duplicate (GraphID, DecisionClass) on save so PostgreSQL matches SQL Server', async () => {
+        const existingId = '55555555-5555-4555-8555-555555555501';
+        const providerWithClasses = {
+            Entities: [
+                { ID: 'aaaa1111-1111-4111-8111-111111111111', Name: 'MJ: Graph Permissions' },
+                { ID: 'aaaa1111-1111-4111-8111-111111111112', Name: 'MJ: Graph Decision Classes' },
+            ],
+            EntityByID: () => undefined,
+            EntityByName: (name: string) =>
+                name === 'MJ: Graph Permissions' || name === 'MJ: Graph Decision Classes'
+                    ? { ID: 'aaaa1111-1111-4111-8111-111111111111', Name: name }
+                    : undefined,
+            RunView: vi.fn().mockResolvedValue({
+                Success: true,
+                Results: [{ ID: existingId, DecisionClass: 'Create Canon Concept:Term' }],
+            }),
+            RunViews: vi.fn().mockResolvedValue([]),
+        } as unknown as IMetadataProvider;
+
+        const dup = new MJGraphDecisionClassEntityServer();
+        dup.ID = '55555555-5555-4555-8555-555555555502';
+        dup.GraphID = GRAPH_ID;
+        dup.DecisionClass = 'create canon concept:term';
+        dup.Mode = 'Auto With Audit';
+        dup.ContextCurrentUser = OWNER_USER;
+        dup.ProviderToUse = providerWithClasses;
+
+        const validation = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => dup.ValidateAsync());
+        expect(validation.Success).toBe(false);
+        expect(validation.Errors[0]?.Message).toMatch(/already exists on this graph \(case-insensitive match/i);
+    });
 });

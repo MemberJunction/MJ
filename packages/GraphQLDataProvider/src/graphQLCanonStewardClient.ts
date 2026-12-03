@@ -1,0 +1,363 @@
+/**
+ * @fileoverview Typed GraphQL client for Canon Steward Review Queue grouping (D67),
+ * direct-client-boundary single-row batch settlement, D41 counts-only Fleet View,
+ * and D43 interactive pre-delete sole-source checks (Wave 5 Slice 5.4, Findings 598–601).
+ *
+ * Calls `CanonStewardResolver` on MJServer so Explorer UI components stay thin and never
+ * duplicate server clustering, fleet aggregation, or sole-source evaluation logic.
+ *
+ * @module @memberjunction/graphql-dataprovider
+ */
+
+import { LogError } from '@memberjunction/core';
+import type {
+    MJAIAgentLearningCycleProposalEntity,
+    MJAIAgentRequestEntity,
+    MJGraphConceptEntity,
+    MJGraphDecisionClassEntity,
+    ProposalSettlementDecision,
+} from '@memberjunction/core-entities';
+import { SafeJSONParse } from '@memberjunction/global';
+import { gql } from 'graphql-request';
+import { GraphQLDataProvider } from './graphQLDataProvider';
+
+export interface CanonReviewQueueGroupItemWire {
+    readonly RequestID: string;
+    readonly ProposalID: string;
+    readonly GraphID: string | null;
+    readonly GraphName?: string | null;
+    readonly Title: string;
+    readonly Claim?: string | null;
+    readonly Rationale?: string | null;
+    readonly ProposalType: MJAIAgentLearningCycleProposalEntity['ProposalType'];
+    readonly ConceptTypeName?: string | null;
+    readonly ImpactLevel: MJAIAgentLearningCycleProposalEntity['ImpactLevel'];
+    readonly ConfidenceScore: MJAIAgentLearningCycleProposalEntity['ConfidenceScore'];
+}
+
+export interface CanonReviewQueueGroupWire {
+    readonly GroupID: string;
+    readonly ClusterIndex: number;
+    readonly Label: string;
+    readonly Color: string;
+    readonly Items: CanonReviewQueueGroupItemWire[];
+    readonly BatchEligible: boolean;
+    readonly ProposalTypeSummary: string;
+    readonly HighestImpactLevel: MJAIAgentLearningCycleProposalEntity['ImpactLevel'];
+}
+
+export interface CanonReviewQueueGroupsClientResult {
+    readonly Success: boolean;
+    readonly ErrorMessage?: string;
+    readonly IsSuggestionOnly: boolean;
+    readonly Groups: CanonReviewQueueGroupWire[];
+}
+
+export interface CanonBatchSettleItemWire {
+    readonly RequestID: string;
+    readonly Succeeded: boolean;
+    readonly ErrorMessage: string | null;
+    readonly RecordedStatus: MJAIAgentRequestEntity['Status'] | null;
+}
+
+export interface CanonBatchSettleClientResult {
+    readonly Success: boolean;
+    readonly ErrorMessage?: string;
+    readonly TotalRequested: number;
+    readonly SucceededCount: number;
+    readonly FailedCount: number;
+    readonly Results: CanonBatchSettleItemWire[];
+}
+
+export interface CanonFleetOverruleReasonCountWire {
+    readonly Category: string;
+    readonly Count: number;
+}
+
+export interface CanonFleetDecisionClassRowWire {
+    readonly GraphID: string;
+    readonly GraphName: string;
+    readonly DecisionClassID: string | null;
+    readonly DecisionClass: string;
+    readonly Mode: MJGraphDecisionClassEntity['Mode'];
+    readonly LastChangedByUserID: string | null;
+    readonly LastChangedByUser: string | null;
+    readonly LastChangedAt: string | Date | null;
+    readonly DecisionCount: number;
+    readonly BlindDecisionCount: number;
+    readonly AgreedWithAICount: number;
+    readonly OverruledAICount: number;
+    readonly AgreementRate: number | null;
+    readonly OverallAgreedWithAICount: number;
+    readonly OverallOverruledAICount: number;
+    readonly OverallAgreementRate: number | null;
+    readonly OverruleReasonCounts: CanonFleetOverruleReasonCountWire[];
+    readonly AutonomySuggestion: boolean;
+    readonly AutonomySuggestionNote: string | null;
+}
+
+export interface CanonFleetGraphSummaryWire {
+    readonly GraphID: string;
+    readonly GraphName: string;
+    readonly GraphType: string;
+    readonly IsCanon: boolean;
+    readonly CanApprove: boolean;
+    readonly HistoryTruncated: boolean;
+    readonly TotalDecisions: number;
+    readonly Classes: CanonFleetDecisionClassRowWire[];
+}
+
+export interface CanonFleetViewPayloadWire {
+    readonly ViewerUserID: string;
+    readonly GeneratedAt: string | Date;
+    readonly HistoryLimitPerGraph: number;
+    readonly HistoryTruncated: boolean;
+    readonly TruncatedGraphNames: string[];
+    readonly Graphs: CanonFleetGraphSummaryWire[];
+    readonly Rows: CanonFleetDecisionClassRowWire[];
+}
+
+export interface CanonFleetViewClientResult {
+    readonly Success: boolean;
+    readonly ErrorMessage?: string;
+    readonly FleetView: CanonFleetViewPayloadWire | null;
+}
+
+export interface CanonSoleSourceConceptWarningWire {
+    readonly ConceptID: string;
+    readonly ConceptName: string;
+    readonly GraphID: string;
+    readonly GraphName: string;
+    readonly ApprovalMode: MJGraphConceptEntity['ApprovalMode'];
+    readonly WarningMessage: string;
+}
+
+export interface CanonSoleSourceWarningClientResult {
+    readonly Success: boolean;
+    readonly ErrorMessage?: string;
+    readonly HasWarnings: boolean;
+    readonly SummaryMessage: string | null;
+    readonly AffectedConcepts: CanonSoleSourceConceptWarningWire[];
+}
+
+const CANON_REVIEW_QUEUE_GROUPS_QUERY = gql`
+    query CanonReviewQueueGroups($input: CanonReviewQueueGroupsInput) {
+        CanonReviewQueueGroups(input: $input) {
+            Success
+            ErrorMessage
+            IsSuggestionOnly
+            GroupsJSON
+        }
+    }
+`;
+
+const CANON_BATCH_SETTLE_MUTATION = gql`
+    mutation CanonBatchSettleReviewRequests($input: CanonBatchSettleReviewRequestsInput!) {
+        CanonBatchSettleReviewRequests(input: $input) {
+            Success
+            ErrorMessage
+            TotalRequested
+            SucceededCount
+            FailedCount
+            ResultsJSON
+        }
+    }
+`;
+
+const CANON_FLEET_VIEW_QUERY = gql`
+    query CanonFleetView {
+        CanonFleetView {
+            Success
+            ErrorMessage
+            FleetViewJSON
+        }
+    }
+`;
+
+const CANON_SOLE_SOURCE_WARNING_QUERY = gql`
+    query CanonCheckDocumentSoleSourceApprovedConcepts($documentEntityName: String!, $documentRecordId: String!) {
+        CanonCheckDocumentSoleSourceApprovedConcepts(
+            documentEntityName: $documentEntityName
+            documentRecordId: $documentRecordId
+        ) {
+            Success
+            ErrorMessage
+            HasWarnings
+            SummaryMessage
+            AffectedConceptsJSON
+        }
+    }
+`;
+
+/** GraphQL transport client for server-authoritative Canon Steward operations (Wave 5 Slice 5.4). */
+export class GraphQLCanonStewardClient {
+    constructor(private readonly provider: GraphQLDataProvider) {}
+
+    public async GetReviewQueueGroups(input?: {
+        readonly GraphID?: string | null;
+        readonly ImpactFilter?: MJAIAgentLearningCycleProposalEntity['ImpactLevel'] | 'All';
+    }): Promise<CanonReviewQueueGroupsClientResult> {
+        try {
+            const raw = await this.provider.ExecuteGQL(CANON_REVIEW_QUEUE_GROUPS_QUERY, {
+                input: {
+                    GraphID: input?.GraphID ?? undefined,
+                    ImpactFilter: input?.ImpactFilter ?? 'All',
+                },
+            }) as {
+                CanonReviewQueueGroups?: {
+                    Success: boolean;
+                    ErrorMessage?: string;
+                    IsSuggestionOnly: boolean;
+                    GroupsJSON: string;
+                };
+            };
+            const payload = raw?.CanonReviewQueueGroups;
+            if (!payload) {
+                return { Success: false, ErrorMessage: 'Empty CanonReviewQueueGroups response from server.', IsSuggestionOnly: true, Groups: [] };
+            }
+            const groups = SafeJSONParse<CanonReviewQueueGroupWire[]>(payload.GroupsJSON) ?? [];
+            return {
+                Success: payload.Success,
+                ErrorMessage: payload.ErrorMessage,
+                IsSuggestionOnly: payload.IsSuggestionOnly,
+                Groups: Array.isArray(groups) ? groups : [],
+            };
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            LogError(`GraphQLCanonStewardClient.GetReviewQueueGroups failed: ${msg}`);
+            return { Success: false, ErrorMessage: msg, IsSuggestionOnly: true, Groups: [] };
+        }
+    }
+
+    public async BatchSettleReviewRequests(input: {
+        readonly RequestIDs: readonly string[];
+        readonly Decision: ProposalSettlementDecision;
+        readonly HumanOverruleReason?: string | null;
+        readonly ResponseText?: string | null;
+    }): Promise<CanonBatchSettleClientResult> {
+        try {
+            const raw = await this.provider.ExecuteGQL(CANON_BATCH_SETTLE_MUTATION, {
+                input: {
+                    RequestIDs: [...input.RequestIDs],
+                    Decision: input.Decision,
+                    HumanOverruleReason: input.HumanOverruleReason ?? undefined,
+                    ResponseText: input.ResponseText ?? undefined,
+                },
+            }) as {
+                CanonBatchSettleReviewRequests?: {
+                    Success: boolean;
+                    ErrorMessage?: string;
+                    TotalRequested: number;
+                    SucceededCount: number;
+                    FailedCount: number;
+                    ResultsJSON: string;
+                };
+            };
+            const payload = raw?.CanonBatchSettleReviewRequests;
+            if (!payload) {
+                return {
+                    Success: false,
+                    ErrorMessage: 'Empty CanonBatchSettleReviewRequests response from server.',
+                    TotalRequested: input.RequestIDs.length,
+                    SucceededCount: 0,
+                    FailedCount: input.RequestIDs.length,
+                    Results: [],
+                };
+            }
+            const results = SafeJSONParse<CanonBatchSettleItemWire[]>(payload.ResultsJSON) ?? [];
+            return {
+                Success: payload.Success,
+                ErrorMessage: payload.ErrorMessage,
+                TotalRequested: payload.TotalRequested,
+                SucceededCount: payload.SucceededCount,
+                FailedCount: payload.FailedCount,
+                Results: Array.isArray(results) ? results : [],
+            };
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            LogError(`GraphQLCanonStewardClient.BatchSettleReviewRequests failed: ${msg}`);
+            return {
+                Success: false,
+                ErrorMessage: msg,
+                TotalRequested: input.RequestIDs.length,
+                SucceededCount: 0,
+                FailedCount: input.RequestIDs.length,
+                Results: [],
+            };
+        }
+    }
+
+    public async GetCanonFleetView(): Promise<CanonFleetViewClientResult> {
+        try {
+            const raw = await this.provider.ExecuteGQL(CANON_FLEET_VIEW_QUERY, {}) as {
+                CanonFleetView?: {
+                    Success: boolean;
+                    ErrorMessage?: string;
+                    FleetViewJSON: string;
+                };
+            };
+            const payload = raw?.CanonFleetView;
+            if (!payload) {
+                return { Success: false, ErrorMessage: 'Empty CanonFleetView response from server.', FleetView: null };
+            }
+            const parsed = payload.Success ? SafeJSONParse<CanonFleetViewPayloadWire>(payload.FleetViewJSON) : null;
+            return {
+                Success: payload.Success,
+                ErrorMessage: payload.ErrorMessage,
+                FleetView: parsed ?? null,
+            };
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            LogError(`GraphQLCanonStewardClient.GetCanonFleetView failed: ${msg}`);
+            return { Success: false, ErrorMessage: msg, FleetView: null };
+        }
+    }
+
+    public async CheckDocumentSoleSourceApprovedConcepts(
+        documentEntityName: string,
+        documentRecordId: string,
+    ): Promise<CanonSoleSourceWarningClientResult> {
+        try {
+            const raw = await this.provider.ExecuteGQL(CANON_SOLE_SOURCE_WARNING_QUERY, {
+                documentEntityName,
+                documentRecordId,
+            }) as {
+                CanonCheckDocumentSoleSourceApprovedConcepts?: {
+                    Success: boolean;
+                    ErrorMessage?: string;
+                    HasWarnings: boolean;
+                    SummaryMessage?: string;
+                    AffectedConceptsJSON: string;
+                };
+            };
+            const payload = raw?.CanonCheckDocumentSoleSourceApprovedConcepts;
+            if (!payload) {
+                return {
+                    Success: false,
+                    ErrorMessage: 'Empty CanonCheckDocumentSoleSourceApprovedConcepts response from server.',
+                    HasWarnings: false,
+                    SummaryMessage: null,
+                    AffectedConcepts: [],
+                };
+            }
+            const affected = SafeJSONParse<CanonSoleSourceConceptWarningWire[]>(payload.AffectedConceptsJSON) ?? [];
+            return {
+                Success: payload.Success,
+                ErrorMessage: payload.ErrorMessage,
+                HasWarnings: payload.HasWarnings,
+                SummaryMessage: payload.SummaryMessage ?? null,
+                AffectedConcepts: Array.isArray(affected) ? affected : [],
+            };
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            LogError(`GraphQLCanonStewardClient.CheckDocumentSoleSourceApprovedConcepts failed: ${msg}`);
+            return {
+                Success: false,
+                ErrorMessage: msg,
+                HasWarnings: false,
+                SummaryMessage: null,
+                AffectedConcepts: [],
+            };
+        }
+    }
+}

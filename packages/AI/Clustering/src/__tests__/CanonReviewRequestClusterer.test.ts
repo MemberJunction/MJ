@@ -1,7 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
     ProviderBase,
+    ServerOperationScopeManager,
     UserInfo,
+    WellKnownUserSource,
     type CompositeKey,
     type EntityInfo,
     type IMetadataProvider,
@@ -16,6 +18,7 @@ import {
 } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
 import {
+    BATCH_SETTLE_CLIENT_BOUNDARY_REQUIRED_MESSAGE,
     BatchSettleReviewRequests,
     BuildCanonFleetView,
     CategorizeOverruleReason,
@@ -32,12 +35,19 @@ const GRAPH_SECRET = 'A1000000-0000-4000-8000-000000000003';
 const ENTITY_GRAPHS_ID = 'E1000000-0000-4000-8000-000000000001';
 const ENTITY_CONCEPTS_ID = 'E1000000-0000-4000-8000-000000000002';
 const ENTITY_DOC_ID = 'E1000000-0000-4000-8000-000000000003';
+const ENTITY_CHUNK_ID = 'E1000000-0000-4000-8000-000000000004';
+const ENTITY_SOURCE_ID = 'E1000000-0000-4000-8000-000000000005';
 const STEWARD_USER_ID = 'U1000000-0000-4000-8000-000000000001';
+const SYSTEM_USER_ID = 'U1000000-0000-4000-8000-000000000099';
+const SOURCE_SOLE_ID = 'S1000000-0000-4000-8000-000000000001';
 const DOC_SOLE_ID = 'D1000000-0000-4000-8000-000000000001';
 const DOC_OTHER_ID = 'D1000000-0000-4000-8000-000000000002';
+const CHUNK_SOLE_ID = 'C2000000-0000-4000-8000-000000000001';
 const CONCEPT_SOLE_ID = 'C1000000-0000-4000-8000-000000000001';
 const CONCEPT_MULTI_ID = 'C1000000-0000-4000-8000-000000000002';
 const CONCEPT_PROPOSED_ID = 'C1000000-0000-4000-8000-000000000003';
+const CONCEPT_TERM_ID = 'C1000000-0000-4000-8000-000000000010';
+const CONCEPT_POLICY_ID = 'C1000000-0000-4000-8000-000000000011';
 
 function makeUser(id: string): UserInfo {
     return new UserInfo(undefined, {
@@ -78,6 +88,8 @@ class MockCanonMetadataProvider extends ProviderBase {
         this.entitiesByName.set('MJ: Graphs', { ID: ENTITY_GRAPHS_ID, Name: 'MJ: Graphs' } as EntityInfo);
         this.entitiesByName.set('MJ: Graph Concepts', { ID: ENTITY_CONCEPTS_ID, Name: 'MJ: Graph Concepts' } as EntityInfo);
         this.entitiesByName.set('MJ: Content Items', { ID: ENTITY_DOC_ID, Name: 'MJ: Content Items' } as EntityInfo);
+        this.entitiesByName.set('MJ: Content Item Chunks', { ID: ENTITY_CHUNK_ID, Name: 'MJ: Content Item Chunks' } as EntityInfo);
+        this.entitiesByName.set('MJ: Content Sources', { ID: ENTITY_SOURCE_ID, Name: 'MJ: Content Sources' } as EntityInfo);
     }
 
     public override EntityByName(entityName: string): EntityInfo {
@@ -167,6 +179,7 @@ function makeOkResult<T>(rows: T[]): RunViewResult<T> {
 describe('CanonReviewRequestClusterer (Wave 5 Slice 5.4: D67, D41, D43)', () => {
     beforeEach(() => {
         vi.restoreAllMocks();
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(makeUser(SYSTEM_USER_ID));
     });
 
     describe('OrderReviewQueueByImpact', () => {
@@ -196,7 +209,7 @@ describe('CanonReviewRequestClusterer (Wave 5 Slice 5.4: D67, D41, D43)', () => 
     });
 
     describe('D67 ClusteringEngine grouping + single-row batch settlement of 20 low-impact requests', () => {
-        it('clusters 20 similar low-impact requests via ClusteringEngine and clears all 20 recording EACH singly', async () => {
+        it('clusters 20 similar low-impact requests via ClusteringEngine and clears all 20 recording EACH singly inside client boundary', async () => {
             const requests: CanonReviewQueueItem[] = [];
             for (let i = 1; i <= 20; i++) {
                 const delta = (i % 5) * 0.004;
@@ -205,7 +218,8 @@ describe('CanonReviewRequestClusterer (Wave 5 Slice 5.4: D67, D41, D43)', () => 
                     ProposalID: makeUuid('40000000', i),
                     GraphID: GRAPH_READABLE_A,
                     GraphName: 'Core Canon',
-                    Title: `Add Term synonym #${i}`,
+                    Title: `Add billing invoice synonym #${i}`,
+                    Claim: 'Billing invoice alias for recurring subscription charge',
                     ProposalType: 'Add Synonym',
                     ConceptTypeName: 'Term',
                     ImpactLevel: 'Low',
@@ -250,11 +264,25 @@ describe('CanonReviewRequestClusterer (Wave 5 Slice 5.4: D67, D41, D43)', () => 
             }
 
             const provider = new MockCanonMetadataProvider(() => makeOkResult([]), mockStore, savedRecords);
-            const batchResult = await BatchSettleReviewRequests(
-                grouping.Groups[0].Items.map((i) => i.RequestID),
-                'Approved',
-                makeUser(STEWARD_USER_ID),
-                provider as IMetadataProvider,
+
+            // Finding 601: invoking BatchSettleReviewRequests outside a direct human client boundary is refused
+            await expect(
+                BatchSettleReviewRequests(
+                    grouping.Groups[0].Items.map((i) => i.RequestID),
+                    'Approved',
+                    makeUser(STEWARD_USER_ID),
+                    provider as IMetadataProvider,
+                ),
+            ).rejects.toThrow(BATCH_SETTLE_CLIENT_BOUNDARY_REQUIRED_MESSAGE);
+            expect(savedRecords).toHaveLength(0);
+
+            const batchResult = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+                BatchSettleReviewRequests(
+                    grouping.Groups[0].Items.map((i) => i.RequestID),
+                    'Approved',
+                    makeUser(STEWARD_USER_ID),
+                    provider as IMetadataProvider,
+                ),
             );
 
             expect(batchResult.TotalRequested).toBe(20);
@@ -268,12 +296,14 @@ describe('CanonReviewRequestClusterer (Wave 5 Slice 5.4: D67, D41, D43)', () => 
             expect(savedRecords.every((r) => UUIDsEqual(r.ResponseByUserID, STEWARD_USER_ID))).toBe(true);
         });
 
-        it('clusters deterministically using feature vectors when precomputed embeddings are omitted', async () => {
-            const items: CanonReviewQueueItem[] = [1, 2, 3].map((idx) => ({
+        it('Finding 598: clusters over proposal content (separates unrelated topics sharing same ProposalType/ConceptType)', async () => {
+            const billingItems: CanonReviewQueueItem[] = [1, 2, 3].map((idx) => ({
                 RequestID: makeUuid('31000000', idx),
                 ProposalID: makeUuid('41000000', idx),
                 GraphID: GRAPH_READABLE_A,
-                Title: `Synonym ${idx}`,
+                Title: `Subscription billing invoice synonym ${idx}`,
+                Claim: 'Maps recurring invoice charge abbreviation to subscription billing ledger',
+                Rationale: 'Billing finance glossary standardization',
                 ProposalType: 'Add Synonym',
                 ConceptTypeName: 'Term',
                 ImpactLevel: 'Low',
@@ -281,17 +311,32 @@ describe('CanonReviewRequestClusterer (Wave 5 Slice 5.4: D67, D41, D43)', () => 
                 RequestedAt: `2026-12-01T00:0${idx}:00Z`,
                 AIReviewerDecision: 'Approve',
             }));
+            const unrelatedSecurityItem: CanonReviewQueueItem = {
+                RequestID: makeUuid('31000000', 9),
+                ProposalID: makeUuid('41000000', 9),
+                GraphID: GRAPH_READABLE_A,
+                Title: 'Zero trust cryptographic hardware attestation key rotation',
+                Claim: 'Hardware security module asymmetric certificate revocation list verification',
+                Rationale: 'Security enclave compliance',
+                ProposalType: 'Add Synonym',
+                ConceptTypeName: 'Term',
+                ImpactLevel: 'Low',
+                ConfidenceScore: 0.9,
+                RequestedAt: '2026-12-01T00:09:00Z',
+                AIReviewerDecision: 'Approve',
+            };
 
-            const result = await GroupSimilarReviewRequests(items);
+            const result = await GroupSimilarReviewRequests([...billingItems, unrelatedSecurityItem]);
             expect(result.IsSuggestionOnly).toBe(true);
             expect(result.Groups).toHaveLength(1);
             expect(result.Groups[0].Items).toHaveLength(3);
             expect(result.Groups[0].BatchEligible).toBe(true);
+            expect(result.UngroupedItems.map((i) => i.RequestID)).toEqual([unrelatedSecurityItem.RequestID]);
         });
     });
 
-    describe('D41 BuildCanonFleetView (readable graphs only, counts-only, zero unreadable proposal text)', () => {
-        it('returns counts across readable graphs, excludes unreadable graphs completely, and flags >=50 / >95% read-only suggestion', async () => {
+    describe('D41 BuildCanonFleetView (readable graphs only, FormatDecisionClassKey, human-only blind agreement, D32 floor)', () => {
+        it('returns counts across readable graphs, excludes unreadable graphs & auto-promoted rows, uses FormatDecisionClassKey, and enforces D32 floor', async () => {
             const viewer = makeUser(STEWARD_USER_ID);
             vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockImplementation(async (_u, graphId) =>
                 UUIDsEqual(graphId, GRAPH_READABLE_A) || UUIDsEqual(graphId, GRAPH_READABLE_B),
@@ -300,32 +345,50 @@ describe('CanonReviewRequestClusterer (Wave 5 Slice 5.4: D67, D41, D43)', () => 
                 UUIDsEqual(graphId, GRAPH_READABLE_A),
             );
 
-            const proposalsForA = Array.from({ length: 52 }, (_, idx) => ({
-                ID: makeUuid('50000000', idx + 1),
-                PrimaryScopeRecordID: GRAPH_READABLE_A,
-                ProposalType: 'Add Synonym' as const,
-                Status: idx < 50 ? ('Applied' as const) : ('Rejected' as const),
-                AIReviewerDecision: 'Approve' as const,
-                HumanOverruleReason: idx < 50 ? null : 'Insufficient evidence from source chunk',
-                Title: 'TOP SECRET PROPOSAL TITLE',
-                Claim: 'TOP SECRET CLAIM BODY',
-            }));
-
-            const proposalsForB = [
-                { ID: makeUuid('51000000', 1), PrimaryScopeRecordID: GRAPH_READABLE_B, ProposalType: 'Create Canon Concept' as const, Status: 'Approved' as const, AIReviewerDecision: 'Approve' as const, HumanOverruleReason: null },
-                { ID: makeUuid('51000000', 2), PrimaryScopeRecordID: GRAPH_READABLE_B, ProposalType: 'Create Canon Concept' as const, Status: 'Rejected' as const, AIReviewerDecision: 'Approve' as const, HumanOverruleReason: 'Conflicts with Board policy authority tier' },
+            // 52 human blind-sampled Term proposals (50 agreed, 2 overruled) + 10 auto-promoted (must be excluded!)
+            const humanReqIdsA = Array.from({ length: 52 }, (_, idx) => makeUuid('70000001', idx + 1));
+            const proposalsForA = [
+                ...Array.from({ length: 52 }, (_, idx) => ({
+                    ID: makeUuid('50000000', idx + 1),
+                    PrimaryScopeRecordID: GRAPH_READABLE_A,
+                    ProposalType: 'Create Canon Concept' as const,
+                    AppliedGraphConceptID: CONCEPT_TERM_ID,
+                    ApprovalRequestID: humanReqIdsA[idx],
+                    PromotionRoute: 'Human' as const,
+                    Status: idx < 50 ? ('Applied' as const) : ('Rejected' as const),
+                    AIReviewerDecision: 'Approve' as const,
+                    HumanOverruleReason: idx < 50 ? null : 'Insufficient evidence from source chunk',
+                    ReviewBrief: JSON.stringify({ IsRecommendationHidden: true }),
+                })),
+                // Auto-promoted policy rows MUST NOT be counted as human decisions
+                ...Array.from({ length: 10 }, (_, idx) => ({
+                    ID: makeUuid('50000090', idx + 1),
+                    PrimaryScopeRecordID: GRAPH_READABLE_A,
+                    ProposalType: 'Create Canon Concept' as const,
+                    AppliedGraphConceptID: CONCEPT_TERM_ID,
+                    ApprovalRequestID: null,
+                    PromotionRoute: 'Approved by Policy' as const,
+                    Status: 'Applied' as const,
+                    AIReviewerDecision: 'Approve' as const,
+                    HumanOverruleReason: null,
+                    ReviewBrief: JSON.stringify({ IsRecommendationHidden: true }),
+                })),
             ];
 
-            const secretProposal = {
-                ID: makeUuid('59000000', 1),
-                PrimaryScopeRecordID: GRAPH_SECRET,
+            // 52 human blind-sampled Policy proposals on Graph B (100% agreed) -> D32 hard floor blocks AutonomySuggestion!
+            const humanReqIdsB = Array.from({ length: 52 }, (_, idx) => makeUuid('70000002', idx + 1));
+            const proposalsForB = Array.from({ length: 52 }, (_, idx) => ({
+                ID: makeUuid('51000000', idx + 1),
+                PrimaryScopeRecordID: GRAPH_READABLE_B,
                 ProposalType: 'Create Canon Concept' as const,
-                Status: 'Rejected' as const,
+                AppliedGraphConceptID: CONCEPT_POLICY_ID,
+                ApprovalRequestID: humanReqIdsB[idx],
+                PromotionRoute: 'Human' as const,
+                Status: 'Applied' as const,
                 AIReviewerDecision: 'Approve' as const,
-                HumanOverruleReason: 'SECRET_MERGER_CODE_NAME_LEAK',
-                Title: 'SECRET_MERGER_CODE_NAME_LEAK',
-                Claim: 'SECRET_MERGER_CODE_NAME_LEAK',
-            };
+                HumanOverruleReason: null,
+                ReviewBrief: JSON.stringify({ IsRecommendationHidden: true }),
+            }));
 
             const decisionClassRows: Array<{
                 ID: string;
@@ -336,8 +399,8 @@ describe('CanonReviewRequestClusterer (Wave 5 Slice 5.4: D67, D41, D43)', () => 
                 LastChangedByUser: string | null;
                 LastChangedAt: Date | null;
             }> = [
-                { ID: makeUuid('60000000', 1), GraphID: GRAPH_READABLE_A, DecisionClass: 'Add Synonym', Mode: 'Review', LastChangedByUserID: STEWARD_USER_ID, LastChangedByUser: 'Steward', LastChangedAt: new Date('2026-11-30T12:00:00Z') },
-                { ID: makeUuid('60000000', 2), GraphID: GRAPH_SECRET, DecisionClass: 'Create Canon Concept', Mode: 'Auto', LastChangedByUserID: null, LastChangedByUser: null, LastChangedAt: null },
+                { ID: makeUuid('60000000', 1), GraphID: GRAPH_READABLE_A, DecisionClass: 'create canon concept:term', Mode: 'Review', LastChangedByUserID: STEWARD_USER_ID, LastChangedByUser: 'Steward', LastChangedAt: new Date('2026-11-30T12:00:00Z') },
+                { ID: makeUuid('60000000', 2), GraphID: GRAPH_SECRET, DecisionClass: 'Create Canon Concept:Term', Mode: 'Auto', LastChangedByUserID: null, LastChangedByUser: null, LastChangedAt: null },
             ];
 
             const provider = new MockCanonMetadataProvider((params) => {
@@ -355,9 +418,22 @@ describe('CanonReviewRequestClusterer (Wave 5 Slice 5.4: D67, D41, D43)', () => 
                     expect(params.Fields).not.toContain('Title');
                     expect(params.Fields).not.toContain('Claim');
                     expect(params.Fields).not.toContain('Rationale');
-                    expect(params.Fields).not.toContain('ReviewBrief');
                     expect(params.Fields).not.toContain('ProposedPayload');
-                    return makeOkResult([...proposalsForA, ...proposalsForB, secretProposal]);
+                    const filter = (params.ExtraFilter ?? '').toLowerCase();
+                    if (filter.includes(GRAPH_READABLE_A.toLowerCase())) return makeOkResult(proposalsForA);
+                    if (filter.includes(GRAPH_READABLE_B.toLowerCase())) return makeOkResult(proposalsForB);
+                    return makeOkResult([]);
+                }
+                if (params.EntityName === AGENT_REQUESTS_ENTITY) {
+                    return makeOkResult(
+                        [...humanReqIdsA, ...humanReqIdsB].map((id) => ({ ID: id, ResponseByUserID: STEWARD_USER_ID })),
+                    );
+                }
+                if (params.EntityName === 'MJ: Graph Concepts') {
+                    return makeOkResult([
+                        { ID: CONCEPT_TERM_ID, ConceptType: 'Term' },
+                        { ID: CONCEPT_POLICY_ID, ConceptType: 'Policy' },
+                    ]);
                 }
                 return makeOkResult([]);
             });
@@ -366,41 +442,46 @@ describe('CanonReviewRequestClusterer (Wave 5 Slice 5.4: D67, D41, D43)', () => 
 
             expect(fleet.Graphs.map((g) => g.GraphID)).toEqual([GRAPH_READABLE_A, GRAPH_READABLE_B]);
             expect(fleet.Rows.some((r) => UUIDsEqual(r.GraphID, GRAPH_SECRET))).toBe(false);
+            expect(JSON.stringify(fleet)).not.toContain('Board M&A Secret');
 
-            const serialized = JSON.stringify(fleet);
-            expect(serialized).not.toContain('SECRET_MERGER_CODE_NAME_LEAK');
-            expect(serialized).not.toContain('Board M&A Secret');
-            expect(serialized).not.toContain('TOP SECRET PROPOSAL TITLE');
-            expect(serialized).not.toContain('TOP SECRET CLAIM BODY');
-
-            const rowA = fleet.Rows.find((r) => UUIDsEqual(r.GraphID, GRAPH_READABLE_A) && r.DecisionClass === 'Add Synonym');
-            expect(rowA?.Mode).toBe('Review');
+            // Graph A: case-insensitive match with 'create canon concept:term', 52 human decisions (10 auto-promoted excluded!)
+            const rowA = fleet.Rows.find((r) => UUIDsEqual(r.GraphID, GRAPH_READABLE_A));
+            expect(rowA?.DecisionClassID).toBe(makeUuid('60000000', 1));
             expect(rowA?.DecisionCount).toBe(52);
+            expect(rowA?.BlindDecisionCount).toBe(52);
             expect(rowA?.AgreedWithAICount).toBe(50);
             expect(rowA?.OverruledAICount).toBe(2);
             expect(rowA?.AgreementRate).toBeCloseTo(50 / 52, 5);
             expect(rowA?.AutonomySuggestion).toBe(true);
             expect(rowA?.OverruleReasonCounts).toEqual([{ Category: 'Insufficient Evidence', Count: 2 }]);
 
-            const rowB = fleet.Rows.find((r) => UUIDsEqual(r.GraphID, GRAPH_READABLE_B) && r.DecisionClass === 'Create Canon Concept');
-            expect(rowB?.DecisionClassID).toBeNull();
-            expect(rowB?.Mode).toBe('Review');
-            expect(rowB?.DecisionCount).toBe(2);
+            // Graph B: Create Canon Concept:Policy is D32-blocked -> AutonomySuggestion MUST remain false!
+            const rowB = fleet.Rows.find((r) => UUIDsEqual(r.GraphID, GRAPH_READABLE_B));
+            expect(rowB?.DecisionClass).toBe('Create Canon Concept:Policy');
+            expect(rowB?.DecisionCount).toBe(52);
+            expect(rowB?.AgreementRate).toBe(1);
             expect(rowB?.AutonomySuggestion).toBe(false);
-            expect(rowB?.OverruleReasonCounts).toEqual([{ Category: 'Authority / Policy Conflict', Count: 1 }]);
 
             expect(provider.GetEntityObjectSpy).not.toHaveBeenCalled();
             expect(CategorizeOverruleReason('Withdrawn by proposer')).toBe('Withdrawn');
         });
     });
 
-    describe('D43 CheckDocumentSoleSourceApprovedConcepts (sole-source vs multi-source)', () => {
-        it('flags Approved concepts with this document as sole SourcedFrom source and skips multi-source or non-Approved concepts', async () => {
+    describe('D43 CheckDocumentSoleSourceApprovedConcepts (Content Items + Chunks & Content Sources)', () => {
+        it('flags Approved concepts sourced solely via Content Source -> Content Item -> Chunk and skips multi-source or non-Approved concepts', async () => {
+            vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockResolvedValue(true);
+
             const provider = new MockCanonMetadataProvider((params) => {
+                if (params.EntityName === 'MJ: Content Items') {
+                    return makeOkResult([{ ID: DOC_SOLE_ID }]);
+                }
+                if (params.EntityName === 'MJ: Content Item Chunks') {
+                    return makeOkResult([{ ID: CHUNK_SOLE_ID }]);
+                }
                 if (params.EntityName === 'MJ: Graph Edges') {
                     const filter = params.ExtraFilter ?? '';
                     const baseEdges = [
-                        { ID: makeUuid('70000000', 1), GraphID: GRAPH_READABLE_A, EdgeType: 'SourcedFrom', SourceEntityID: ENTITY_CONCEPTS_ID, SourceEntity: 'MJ: Graph Concepts', SourceRecordID: CONCEPT_SOLE_ID, TargetEntityID: ENTITY_DOC_ID, TargetEntity: 'MJ: Content Items', TargetRecordID: DOC_SOLE_ID, Status: 'Approved' },
+                        { ID: makeUuid('70000000', 1), GraphID: GRAPH_READABLE_A, EdgeType: 'SourcedFrom', SourceEntityID: ENTITY_CONCEPTS_ID, SourceEntity: 'MJ: Graph Concepts', SourceRecordID: CONCEPT_SOLE_ID, TargetEntityID: ENTITY_CHUNK_ID, TargetEntity: 'MJ: Content Item Chunks', TargetRecordID: CHUNK_SOLE_ID, Status: 'Approved' },
                         { ID: makeUuid('70000000', 2), GraphID: GRAPH_READABLE_A, EdgeType: 'SourcedFrom', SourceEntityID: ENTITY_CONCEPTS_ID, SourceEntity: 'MJ: Graph Concepts', SourceRecordID: CONCEPT_MULTI_ID, TargetEntityID: ENTITY_DOC_ID, TargetEntity: 'MJ: Content Items', TargetRecordID: DOC_SOLE_ID, Status: 'Approved' },
                         { ID: makeUuid('70000000', 3), GraphID: GRAPH_READABLE_A, EdgeType: 'SourcedFrom', SourceEntityID: ENTITY_CONCEPTS_ID, SourceEntity: 'MJ: Graph Concepts', SourceRecordID: CONCEPT_PROPOSED_ID, TargetEntityID: ENTITY_DOC_ID, TargetEntity: 'MJ: Content Items', TargetRecordID: DOC_SOLE_ID, Status: 'Proposed' },
                     ];
@@ -422,9 +503,10 @@ describe('CanonReviewRequestClusterer (Wave 5 Slice 5.4: D67, D41, D43)', () => 
                 return makeOkResult([]);
             });
 
+            // Deleting the parent Content Source detects Approved concepts sourced via child Item/Chunk!
             const warning = await CheckDocumentSoleSourceApprovedConcepts(
-                DOC_SOLE_ID,
-                'MJ: Content Items',
+                SOURCE_SOLE_ID,
+                'MJ: Content Sources',
                 makeUser(STEWARD_USER_ID),
                 provider as IMetadataProvider,
             );

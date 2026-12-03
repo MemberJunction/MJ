@@ -25,26 +25,6 @@
   flex-shrink: 0;
 }
 
-.mode-tab-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 12px;
-  border-radius: var(--mj-radius-md, 8px);
-  border: 1px solid var(--mj-border-default, #223254);
-  background: var(--mj-bg-surface, #111a2e);
-  color: var(--mj-text-secondary, #94a3b8);
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.mode-tab-btn.active {
-  border-color: var(--mj-brand-primary, #38bdf8);
-  background: color-mix(in srgb, var(--mj-brand-primary) 16%, var(--mj-bg-surface));
-  color: var(--mj-brand-primary, #38bdf8);
-}
-
 .semantic-graph-subview {
   display: flex;
   flex: 1;

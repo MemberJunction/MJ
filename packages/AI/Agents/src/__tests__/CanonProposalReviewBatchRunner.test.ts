@@ -862,4 +862,75 @@ describe('RunCanonProposalReviewBatch (Findings 633, 728–735, 739, 743 & 749)'
         expect(blindFailProp.AIReviewLastError).not.toContain('SERVER_ONLY_CAUSE_DETAIL_907');
         expect(logErrorSpy.mock.calls.some((args) => String(args[0]).includes('SERVER_ONLY_CAUSE_DETAIL_907'))).toBe(true);
     });
+
+    it('Finding 975: missing entity metadata marks excerpts withheld, and non-permission RunView failure throws', async () => {
+        vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockResolvedValue(true);
+        const chunkEntId = 'e-chunk-975';
+        const missingMetaProvider = {
+            EntityByName: (name: string) => (name === 'MJ: Graphs' ? { ID: GRAPHS_ENTITY_ID, Name: name } : undefined),
+            Entities: [
+                { ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs' },
+                { ID: chunkEntId, Name: 'MJ: Content Item Chunks' },
+            ],
+        } as unknown as IMetadataProvider;
+
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn().mockImplementation(async (p: { EntityName: string }) => {
+                if (p.EntityName === 'MJ: AI Agent Learning Cycle Proposal Sources') {
+                    return {
+                        Success: true,
+                        Results: [{ SourceEntityID: chunkEntId, SourceRecordID: 'chunk-missing-meta', RelevanceNote: null }],
+                    };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as RunView);
+
+        const missingRes = await LoadProposalEvidenceLinksForReview('p-975-missing', 25, USER, missingMetaProvider, {
+            TargetGraphID: GRAPH_A,
+            ProposerUserID: USER.ID,
+        });
+        expect(missingRes.ExcerptsWithheld).toBe(true);
+
+        // Non-permission RunView error when proposer HAS CanRead MUST throw (never silently withhold)
+        const failingProvider = {
+            EntityByName: (name: string) => {
+                if (name === 'MJ: Graphs') return { ID: GRAPHS_ENTITY_ID, Name: name };
+                if (name === 'MJ: Content Item Chunks') {
+                    return {
+                        ID: chunkEntId,
+                        Name: name,
+                        GetUserPermisions: () => ({ CanRead: true }),
+                    };
+                }
+                return undefined;
+            },
+            Entities: [
+                { ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs' },
+                { ID: chunkEntId, Name: 'MJ: Content Item Chunks', GetUserPermisions: () => ({ CanRead: true }) },
+            ],
+        } as unknown as IMetadataProvider;
+
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn().mockImplementation(async (p: { EntityName: string }) => {
+                if (p.EntityName === 'MJ: AI Agent Learning Cycle Proposal Sources') {
+                    return {
+                        Success: true,
+                        Results: [{ SourceEntityID: chunkEntId, SourceRecordID: 'chunk-db-err', RelevanceNote: null }],
+                    };
+                }
+                if (p.EntityName === 'MJ: Content Item Chunks') {
+                    return { Success: false, Results: [], ErrorMessage: 'Transient database timeout' };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as RunView);
+
+        await expect(
+            LoadProposalEvidenceLinksForReview('p-975-err', 25, USER, failingProvider, {
+                TargetGraphID: GRAPH_A,
+                ProposerUserID: USER.ID,
+            }),
+        ).rejects.toThrow(/Transient database timeout/);
+    });
 });

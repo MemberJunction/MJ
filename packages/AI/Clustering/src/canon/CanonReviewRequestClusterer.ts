@@ -2,31 +2,34 @@
  * @fileoverview Canon Steward Review Queue clustering, impact ordering, individual-row batch
  * settlement, D41 counts-only Fleet View, and D43 interactive pre-delete sole-source warning.
  *
- * Implements Wave 5 Slice 5.4 server/shared logic on top of MJ's {@link ClusteringEngine}:
- * - D67: Groups similar review requests via {@link ClusteringEngine.RunPipeline} as a suggestion
- *   to a human steward — nothing is auto-merged or auto-approved.
- * - Batch settlement clears N similar requests in one steward action while persisting EACH
- *   `MJ: AI Agent Requests` row singly so every settlement gets its own audit trail & ledger row.
- * - D41 Fleet View: strictly excludes graphs the viewer cannot read via
- *   `GraphEngine.Instance.CanUserReadGraph`, returns counts-only statistics with ZERO raw
- *   proposal text, and computes a read-only `AutonomySuggestion` flag (`>= 50` decisions and
- *   `> 95%` AI agreement) without ever mutating `MJ: Graph Decision Classes`.
- * - D43 Interactive Pre-Delete Warning: identifies `Approved` concepts across graphs for which
- *   a document being deleted is the sole remaining `SourcedFrom` source (warning without blocking).
+ * Single canonical server implementation for Wave 5 Slice 5.4 (Findings 598–601, 617–618):
+ * - D67: Groups similar review requests via {@link ClusteringEngine.RunPipeline} over content-aware
+ *   feature vectors (or precomputed concept embeddings) with configurable Knowledge Hub settings.
+ * - Batch settlement enforces a direct human client CRUD boundary (`IsInDirectClientCrud`),
+ *   persisting EACH `MJ: AI Agent Requests` row singly so every settlement gets its own audit trail.
+ * - D41 Fleet View: strictly excludes unreadable graphs via `GraphEngine.Instance.CanUserReadGraph`,
+ *   returns counts-only statistics (ZERO proposal text), keys decision classes via
+ *   `FormatDecisionClassKey`, counts ONLY human-settled rows via `EvaluateHumanAIAgreement`, and
+ *   delegates suggestions to `ComputeDecisionClassAutonomySuggestionsFromSettings` (D32 floor).
+ * - D43 Interactive Pre-Delete Warning: identifies `Approved` concepts across readable graphs for
+ *   which a Content Source, Content Item, or Chunk being deleted is the sole remaining `SourcedFrom`
+ *   source (warning without blocking).
  *
  * @module @memberjunction/clustering-engine
  */
 
 import {
-    CompositeKey,
     IMetadataProvider,
     Metadata,
     RunView,
+    ServerOperationScopeManager,
     UserInfo,
 } from '@memberjunction/core';
 import {
     AGENT_REQUESTS_ENTITY,
+    CANON_SOURCE_RETRACTION_REQUEST_TYPE_ID,
     GraphEngine,
+    LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID,
     MJAIAgentLearningCycleProposalEntity,
     MJAIAgentRequestEntity,
     MJGraphConceptEntity,
@@ -38,7 +41,6 @@ import {
 } from '@memberjunction/core-entities';
 import {
     EscapeSQLString,
-    IsValidUUID,
     NormalizeUUID,
     UUIDMap,
     UUIDSet,
@@ -50,24 +52,46 @@ import {
     ClusterAlgorithm,
     ClusterConfig,
     ClusterDistanceMetric,
-    ClusterInputVector,
     ClusterResult,
     DefaultClusterConfig,
 } from '../types';
+import {
+    BuildFleetRowsForGraph,
+    BuildReviewRequestInputVectors,
+    CANON_REVIEW_CLUSTER_SETTING_KEYS,
+    CategorizeOverruleReason,
+    DEFAULT_CANON_CLUSTER_EPSILON,
+    DEFAULT_CANON_CLUSTER_MIN_POINTS,
+    DEFAULT_FLEET_HISTORY_CAP_PER_GRAPH,
+    ExpandDocumentDeletionEndpoints,
+    ExtractConceptTypeFromPayload,
+    LoadHumanSettledRequestIds,
+    LoadRatificationRequestIds,
+    MapDecisionToRequestStatus,
+    MapDecisionToResponseDataValue,
+    MatchesAnyDocumentEndpoint,
+    ReadCanonFleetHistoryCapPerGraph,
+    ReadCanonReviewClusterSettings,
+    ResolveConceptTypeMap,
+    RunChunkedInView,
+    SettleSingleReviewRequest,
+    type FleetDecisionClassConfigRow,
+    type FleetSettledProposalStatRow,
+} from './CanonReviewRequestClustererHelpers';
+
+export { CANON_REVIEW_CLUSTER_SETTING_KEYS, CategorizeOverruleReason };
 
 const GRAPH_ENTITY_NAME = 'MJ: Graphs';
 const GRAPH_CONCEPTS_ENTITY_NAME = 'MJ: Graph Concepts';
 const GRAPH_EDGES_ENTITY_NAME = 'MJ: Graph Edges';
 const GRAPH_DECISION_CLASSES_ENTITY_NAME = 'MJ: Graph Decision Classes';
 const SOURCED_FROM_EDGE_TYPE = 'SourcedFrom';
-
-const DEFAULT_CLUSTER_EPSILON = 0.25; // D67 cosine distance radius for grouping similar review requests in DBSCAN
-const DEFAULT_CLUSTER_MIN_POINTS = 2; // D67 minimum requests required to form an actionable steward batch group
 const DEFAULT_KMEANS_CLUSTERS = 3; // Fallback K value when caller selects KMeans without explicit K
-const DEFAULT_FEATURE_VECTOR_DIMENSIONS = 16; // Fixed width for deterministic feature vectors when embeddings are absent
-const MIN_DECISIONS_FOR_AUTONOMY_SUGGESTION = 50; // D41/D50 minimum decision count before surfacing read-only autonomy suggestion
-const MIN_AGREEMENT_RATE_FOR_AUTONOMY_SUGGESTION = 0.95; // D41/D50 strict >95% AI-human agreement threshold for autonomy suggestion
-const DEFAULT_DECISION_CLASS_MODE: MJGraphDecisionClassEntity['Mode'] = 'Review';
+const DEFAULT_CLUSTER_COLOR_TOKEN = 'var(--mj-brand-primary)'; // Design token fallback (Finding 617: no raw hex)
+
+/** Refusal message when `BatchSettleReviewRequests` is invoked outside a direct human client CRUD boundary (Finding 601). */
+export const BATCH_SETTLE_CLIENT_BOUNDARY_REQUIRED_MESSAGE =
+    'BatchSettleReviewRequests requires a direct human client CRUD boundary; agent runs and server-only scopes are refused.';
 
 /** Review queue item representing a pending Canon proposal approval request. */
 export interface CanonReviewQueueItem {
@@ -76,6 +100,8 @@ export interface CanonReviewQueueItem {
     readonly GraphID: string | null;
     readonly GraphName?: string | null;
     readonly Title: string;
+    readonly Claim?: string | null;
+    readonly Rationale?: string | null;
     readonly ProposalType: MJAIAgentLearningCycleProposalEntity['ProposalType'];
     readonly ConceptTypeName?: string | null;
     readonly DecisionClass?: string | null;
@@ -118,6 +144,12 @@ export interface CanonReviewRequestGroupingResult<T extends CanonReviewQueueItem
     readonly UngroupedItems: T[];
     readonly ClusterResult: ClusterResult;
     readonly IsSuggestionOnly: true;
+}
+
+/** Options for {@link LoadAndGroupCanonReviewQueue}. */
+export interface LoadAndGroupCanonReviewQueueOptions extends GroupSimilarReviewRequestsOptions {
+    readonly GraphID?: string | null;
+    readonly ImpactFilter?: MJAIAgentLearningCycleProposalEntity['ImpactLevel'] | 'All';
 }
 
 /** Options for {@link BatchSettleReviewRequests}. */
@@ -164,9 +196,13 @@ export interface CanonFleetDecisionClassRow {
     readonly LastChangedByUser: string | null;
     readonly LastChangedAt: Date | null;
     readonly DecisionCount: number;
+    readonly BlindDecisionCount: number;
     readonly AgreedWithAICount: number;
     readonly OverruledAICount: number;
     readonly AgreementRate: number | null;
+    readonly OverallAgreedWithAICount: number;
+    readonly OverallOverruledAICount: number;
+    readonly OverallAgreementRate: number | null;
     readonly OverruleReasonCounts: CanonFleetOverruleReasonCount[];
     readonly AutonomySuggestion: boolean;
     readonly AutonomySuggestionNote: string | null;
@@ -179,6 +215,7 @@ export interface CanonFleetGraphSummary {
     readonly GraphType: string;
     readonly IsCanon: boolean;
     readonly CanApprove: boolean;
+    readonly HistoryTruncated: boolean;
     readonly TotalDecisions: number;
     readonly Classes: CanonFleetDecisionClassRow[];
 }
@@ -187,6 +224,9 @@ export interface CanonFleetGraphSummary {
 export interface CanonFleetViewResult {
     readonly ViewerUserID: string;
     readonly GeneratedAt: Date;
+    readonly HistoryLimitPerGraph: number;
+    readonly HistoryTruncated: boolean;
+    readonly TruncatedGraphNames: string[];
     readonly Graphs: CanonFleetGraphSummary[];
     readonly Rows: CanonFleetDecisionClassRow[];
 }
@@ -210,14 +250,6 @@ export interface DocumentSoleSourceWarningResult {
     readonly SummaryMessage: string | null;
 }
 
-type SettledProposalStatRow = Pick<
-    MJAIAgentLearningCycleProposalEntity,
-    'ID' | 'PrimaryScopeRecordID' | 'ProposalType' | 'Status' | 'AIReviewerDecision' | 'HumanOverruleReason'
->;
-type DecisionClassRow = Pick<
-    MJGraphDecisionClassEntity,
-    'ID' | 'GraphID' | 'DecisionClass' | 'Mode' | 'LastChangedByUserID' | 'LastChangedByUser' | 'LastChangedAt'
->;
 type SourcedFromEdgeRow = Pick<
     MJGraphEdgeEntity,
     'ID' | 'GraphID' | 'EdgeType' | 'SourceEntityID' | 'SourceEntity' | 'SourceRecordID' | 'TargetEntityID' | 'TargetEntity' | 'TargetRecordID' | 'Status'
@@ -225,6 +257,24 @@ type SourcedFromEdgeRow = Pick<
 type ApprovedConceptRow = Pick<
     MJGraphConceptEntity,
     'ID' | 'Name' | 'GraphID' | 'Graph' | 'Status' | 'ApprovalMode'
+>;
+type OpenReviewRequestRow = Pick<MJAIAgentRequestEntity, 'ID' | 'RequestedAt'>;
+type OpenLinkedProposalRow = Pick<
+    MJAIAgentLearningCycleProposalEntity,
+    | 'ID'
+    | 'ApprovalRequestID'
+    | 'PrimaryScopeRecordID'
+    | 'Title'
+    | 'Claim'
+    | 'Rationale'
+    | 'ProposalType'
+    | 'AppliedGraphConceptID'
+    | 'ProposedPayload'
+    | 'ImpactLevel'
+    | 'ConfidenceScore'
+    | 'PromotionRoute'
+    | 'ReviewByDate'
+    | 'AIReviewerDecision'
 >;
 
 // ============================================================================
@@ -280,7 +330,7 @@ export async function GroupSimilarReviewRequests<T extends CanonReviewQueueItem>
 ): Promise<CanonReviewRequestGroupingResult<T>> {
     const ordered = OrderReviewQueueByImpact(items);
     const algorithm: ClusterAlgorithm = options?.Algorithm ?? 'dbscan';
-    const minPoints = Math.max(2, options?.MinPoints ?? DEFAULT_CLUSTER_MIN_POINTS);
+    const minPoints = Math.max(2, options?.MinPoints ?? DEFAULT_CANON_CLUSTER_MIN_POINTS);
     const eligibleLevels = new Set<NonNullable<MJAIAgentLearningCycleProposalEntity['ImpactLevel']>>(
         options?.BatchEligibleImpactLevels ?? ['Low'],
     );
@@ -301,7 +351,7 @@ export async function GroupSimilarReviewRequests<T extends CanonReviewQueueItem>
         ...DefaultClusterConfig(),
         EntityName: AGENT_REQUESTS_ENTITY,
         Algorithm: algorithm,
-        Epsilon: options?.Epsilon ?? DEFAULT_CLUSTER_EPSILON,
+        Epsilon: options?.Epsilon ?? DEFAULT_CANON_CLUSTER_EPSILON,
         MinPoints: minPoints,
         K: algorithm === 'kmeans'
             ? Math.min(Math.max(1, options?.K ?? DEFAULT_KMEANS_CLUSTERS), Math.max(1, clusterable.length))
@@ -317,8 +367,124 @@ export async function GroupSimilarReviewRequests<T extends CanonReviewQueueItem>
         return { Groups: [], UngroupedItems: ordered, ClusterResult: emptyResult, IsSuggestionOnly: true };
     }
 
-    const clusterResult = await engine.RunPipeline(config, new InMemoryVectorSource(buildReviewRequestInputVectors(clusterable)));
+    const vectors = BuildReviewRequestInputVectors(clusterable);
+    const clusterResult = await engine.RunPipeline(config, new InMemoryVectorSource(vectors));
     return assembleReviewRequestGroups(clusterable, excluded, clusterResult, minPoints, eligibleLevels);
+}
+
+/**
+ * Server-authoritative loader + clusterer for the Steward Review Queue (Finding 598):
+ * Loads pending Canon requests readable by `viewerUser`, resolves real `ConceptTypeName` from
+ * `MJ: Graph Concepts` / `ProposedPayload`, reads Knowledge Hub `canon.reviewQueue.*` thresholds,
+ * and groups similar requests via {@link ClusteringEngine.RunPipeline}.
+ */
+export async function LoadAndGroupCanonReviewQueue(
+    viewerUser: UserInfo,
+    provider?: IMetadataProvider,
+    options?: LoadAndGroupCanonReviewQueueOptions,
+): Promise<CanonReviewRequestGroupingResult<CanonReviewQueueItem>> {
+    const md = provider ?? Metadata.Provider;
+    const rv = RunView.FromMetadataProvider(md);
+    const requestTypeFilter =
+        `[RequestTypeID] IN ('${EscapeSQLString(LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID)}', '${EscapeSQLString(CANON_SOURCE_RETRACTION_REQUEST_TYPE_ID)}')`;
+    const reqRes = await rv.RunView<OpenReviewRequestRow>(
+        {
+            EntityName: AGENT_REQUESTS_ENTITY,
+            Fields: ['ID', 'RequestedAt'],
+            ExtraFilter: `[Status] = 'Requested' AND ${requestTypeFilter}`,
+            OrderBy: 'Priority DESC, RequestedAt ASC',
+            ResultType: 'simple',
+            IgnoreMaxRows: true,
+            BypassCache: true,
+        },
+        viewerUser,
+    );
+    if (!reqRes.Success) {
+        throw new Error(`LoadAndGroupCanonReviewQueue failed loading open requests: ${reqRes.ErrorMessage}`);
+    }
+    const openReqs = reqRes.Results ?? [];
+    if (openReqs.length === 0) {
+        return GroupSimilarReviewRequests([], options);
+    }
+
+    const proposals = await RunChunkedInView<OpenLinkedProposalRow>(
+        rv,
+        PROPOSAL_LEDGER_ENTITY,
+        [
+            'ID',
+            'ApprovalRequestID',
+            'PrimaryScopeRecordID',
+            'Title',
+            'Claim',
+            'Rationale',
+            'ProposalType',
+            'AppliedGraphConceptID',
+            'ProposedPayload',
+            'ImpactLevel',
+            'ConfidenceScore',
+            'PromotionRoute',
+            'ReviewByDate',
+            'AIReviewerDecision',
+        ],
+        'ApprovalRequestID',
+        openReqs.map((r) => r.ID),
+        '',
+        viewerUser,
+    );
+    const proposalByReqId = new UUIDMap<OpenLinkedProposalRow>();
+    const conceptIds: string[] = [];
+    for (const p of proposals) {
+        if (p.ApprovalRequestID) proposalByReqId.Set(p.ApprovalRequestID, p);
+        if (p.AppliedGraphConceptID) conceptIds.push(p.AppliedGraphConceptID);
+    }
+
+    const [conceptTypeById, settings] = await Promise.all([
+        ResolveConceptTypeMap(rv, conceptIds, viewerUser),
+        ReadCanonReviewClusterSettings(viewerUser, md),
+    ]);
+
+    const readableCache = new UUIDMap<boolean>();
+    const items: CanonReviewQueueItem[] = [];
+    for (const req of openReqs) {
+        const prop = proposalByReqId.Get(req.ID);
+        if (!prop) continue;
+        const graphId = prop.PrimaryScopeRecordID?.trim() || null;
+        if (options?.GraphID && (!graphId || !UUIDsEqual(graphId, options.GraphID))) continue;
+        if (options?.ImpactFilter && options.ImpactFilter !== 'All' && prop.ImpactLevel !== options.ImpactFilter) continue;
+        if (graphId) {
+            let canRead = readableCache.Get(graphId);
+            if (canRead === undefined) {
+                canRead = await GraphEngine.Instance.CanUserReadGraph(viewerUser, graphId, md);
+                readableCache.Set(graphId, canRead);
+            }
+            if (!canRead) continue;
+        }
+        const conceptTypeName =
+            (prop.AppliedGraphConceptID ? conceptTypeById.Get(prop.AppliedGraphConceptID) ?? null : null) ??
+            ExtractConceptTypeFromPayload(prop.ProposedPayload);
+        items.push({
+            RequestID: req.ID,
+            ProposalID: prop.ID,
+            GraphID: graphId,
+            Title: prop.Title,
+            Claim: prop.Claim,
+            Rationale: prop.Rationale,
+            ProposalType: prop.ProposalType,
+            ConceptTypeName: conceptTypeName,
+            ImpactLevel: prop.ImpactLevel,
+            ConfidenceScore: prop.ConfidenceScore,
+            PromotionRoute: prop.PromotionRoute,
+            ReviewByDate: prop.ReviewByDate,
+            RequestedAt: req.RequestedAt,
+            AIReviewerDecision: prop.AIReviewerDecision,
+        });
+    }
+
+    return GroupSimilarReviewRequests(items, {
+        ...options,
+        Epsilon: options?.Epsilon ?? settings.Epsilon,
+        MinPoints: options?.MinPoints ?? settings.MinPoints,
+    });
 }
 
 function assembleReviewRequestGroups<T extends CanonReviewQueueItem>(
@@ -329,9 +495,7 @@ function assembleReviewRequestGroups<T extends CanonReviewQueueItem>(
     eligibleLevels: ReadonlySet<NonNullable<MJAIAgentLearningCycleProposalEntity['ImpactLevel']>>,
 ): CanonReviewRequestGroupingResult<T> {
     const itemByKey = new UUIDMap<T>();
-    for (const item of clusterable) {
-        itemByKey.Set(item.RequestID, item);
-    }
+    for (const item of clusterable) itemByKey.Set(item.RequestID, item);
 
     const clusterInfoByIndex = new Map<number, { Label: string; Color: string }>();
     for (const info of clusterResult.Clusters) {
@@ -365,7 +529,7 @@ function assembleReviewRequestGroups<T extends CanonReviewQueueItem>(
             GroupID: `canon-review-group-${clusterIndex}`,
             ClusterIndex: clusterIndex,
             Label: buildGroupLabel(sortedMembers, proposalTypeSummary, info?.Label),
-            Color: info?.Color ?? '#5b8def',
+            Color: info?.Color || DEFAULT_CLUSTER_COLOR_TOKEN,
             Items: sortedMembers,
             BatchEligible: sortedMembers.every((m) => m.ImpactLevel !== null && eligibleLevels.has(m.ImpactLevel)),
             ProposalTypeSummary: proposalTypeSummary,
@@ -381,63 +545,6 @@ function assembleReviewRequestGroups<T extends CanonReviewQueueItem>(
     });
 
     return { Groups: groups, UngroupedItems: OrderReviewQueueByImpact(ungrouped), ClusterResult: clusterResult, IsSuggestionOnly: true };
-}
-
-function buildReviewRequestInputVectors<T extends CanonReviewQueueItem>(items: readonly T[]): ClusterInputVector[] {
-    const firstDim = items[0]?.Vector?.length ?? 0;
-    const allHaveMatchingVectors =
-        firstDim > 0 &&
-        items.every(
-            (item) =>
-                Array.isArray(item.Vector) &&
-                item.Vector.length === firstDim &&
-                item.Vector.every((n) => typeof n === 'number' && Number.isFinite(n)),
-        );
-
-    return items.map((item) => ({
-        Key: item.RequestID,
-        Label: item.Title,
-        Vector: allHaveMatchingVectors
-            ? [...(item.Vector as readonly number[])]
-            : buildDeterministicFeatureVector(item),
-        Metadata: {
-            ProposalID: item.ProposalID,
-            ProposalType: item.ProposalType,
-            ImpactLevel: item.ImpactLevel ?? 'Unknown',
-            GraphID: item.GraphID ?? '',
-        },
-    }));
-}
-
-function buildDeterministicFeatureVector(item: CanonReviewQueueItem): number[] {
-    const vec = new Array<number>(DEFAULT_FEATURE_VECTOR_DIMENSIONS).fill(0);
-    accumulateTokenFeature(vec, `ptype:${item.ProposalType}`, 2.0, 0, 6);
-    accumulateTokenFeature(vec, `ctype:${(item.ConceptTypeName ?? item.DecisionClass ?? 'general').toLowerCase()}`, 1.5, 6, 4);
-    accumulateTokenFeature(vec, `graph:${item.GraphID ? NormalizeUUID(item.GraphID) : 'none'}`, 1.0, 10, 3);
-    vec[13] = (4 - GetImpactLevelSortRank(item.ImpactLevel)) / 4;
-    vec[14] = Math.max(0, Math.min(1, item.ConfidenceScore ?? 0.5));
-    vec[15] = item.AIReviewerDecision === 'Approve' ? 1 : item.AIReviewerDecision === 'Reject' ? -1 : 0;
-
-    let normSq = 0;
-    for (const v of vec) normSq += v * v;
-    const norm = Math.sqrt(normSq);
-    if (norm <= 0) {
-        vec[0] = 1;
-        return vec;
-    }
-    return vec.map((v) => v / norm);
-}
-
-function accumulateTokenFeature(vec: number[], token: string, weight: number, offset: number, width: number): void {
-    let hash = 2166136261;
-    for (let i = 0; i < token.length; i++) {
-        hash ^= token.charCodeAt(i);
-        hash = Math.imul(hash, 16777619);
-    }
-    const slotA = offset + (Math.abs(hash) % width);
-    const slotB = offset + (Math.abs(hash >>> 8) % width);
-    vec[slotA] += weight;
-    if (slotB !== slotA) vec[slotB] += weight * 0.5;
 }
 
 function summarizeProposalTypes(items: readonly CanonReviewQueueItem[]): string {
@@ -456,13 +563,16 @@ function buildGroupLabel(items: readonly CanonReviewQueueItem[], proposalTypeSum
 }
 
 // ============================================================================
-// 3. Single-Row Persisted Batch Settlement
+// 3. Single-Row Persisted Batch Settlement (Direct Client Boundary Required)
 // ============================================================================
 
 /**
  * Clears N similar review requests in one steward action while **persisting EACH
  * `MJ: AI Agent Requests` row singly** via its own `InnerLoad` + `Save()` call so every
- * settled request gets its own audit trail and ledger row.
+ * settled request gets its own audit trail and ledger row (Finding 601).
+ *
+ * Requires an active direct human client CRUD boundary (`ServerOperationScopeManager.IsInDirectClientCrud`);
+ * refuses server-only / agent scopes cleanly before touching any request.
  */
 export async function BatchSettleReviewRequests(
     requestIds: readonly string[],
@@ -471,6 +581,9 @@ export async function BatchSettleReviewRequests(
     provider?: IMetadataProvider,
     options?: BatchSettleReviewRequestOptions,
 ): Promise<BatchReviewRequestSettlementResult> {
+    if (!ServerOperationScopeManager.Instance.IsInDirectClientCrud()) {
+        throw new Error(BATCH_SETTLE_CLIENT_BOUNDARY_REQUIRED_MESSAGE);
+    }
     const md = provider ?? Metadata.Provider;
     const dedupedIds: string[] = [];
     const seen = new UUIDSet();
@@ -482,8 +595,20 @@ export async function BatchSettleReviewRequests(
         }
     }
 
-    const targetStatus = mapDecisionToRequestStatus(decision);
-    const responseDecisionValue = mapDecisionToResponseDataValue(decision);
+    // Group settlement cannot extend a Provisional ratification window (Finding 841 policy preserved).
+    const isBatchMulti = dedupedIds.length > 1;
+    const hasExtensionField = Boolean(options?.AdditionalResponseData && 'extensionReason' in options.AdditionalResponseData);
+    if (isBatchMulti && (hasExtensionField || decision === 'Provisional')) {
+        const linkedRatifications = await LoadRatificationRequestIds(dedupedIds, stewardUser, md);
+        if (hasExtensionField || linkedRatifications.Size > 0) {
+            throw new Error(
+                'Extending a Provisional ratification window is not permitted in group settlement; settle Ratify Provisional Item requests individually.',
+            );
+        }
+    }
+
+    const targetStatus = MapDecisionToRequestStatus(decision);
+    const responseDecisionValue = MapDecisionToResponseDataValue(decision);
     const overruleReason = options?.HumanOverruleReason?.trim() || '';
     const responseText = options?.ResponseText?.trim() || overruleReason || `Steward batch ${decision.toLowerCase()}`;
     const responseSource: MJAIAgentRequestEntity['ResponseSource'] = options?.ResponseSource ?? 'Dashboard';
@@ -492,7 +617,7 @@ export async function BatchSettleReviewRequests(
     let succeededCount = 0;
 
     for (const requestId of dedupedIds) {
-        const outcome = await settleSingleReviewRequest(
+        const outcome = await SettleSingleReviewRequest(
             requestId,
             targetStatus,
             responseDecisionValue,
@@ -515,82 +640,16 @@ export async function BatchSettleReviewRequests(
     };
 }
 
-async function settleSingleReviewRequest(
-    requestId: string,
-    targetStatus: MJAIAgentRequestEntity['Status'],
-    responseDecisionValue: string,
-    responseText: string,
-    overruleReason: string,
-    responseSource: MJAIAgentRequestEntity['ResponseSource'],
-    additionalData: Readonly<Record<string, string | number | boolean | null>> | undefined,
-    stewardUser: UserInfo,
-    provider: IMetadataProvider,
-): Promise<BatchReviewRequestSettlementItem> {
-    try {
-        const request = await provider.GetEntityObject<MJAIAgentRequestEntity>(AGENT_REQUESTS_ENTITY, stewardUser);
-        const loaded = await request.InnerLoad(CompositeKey.FromID(requestId)); // first-pk-ok: MJ: AI Agent Requests single PK ID
-        if (!loaded) {
-            return { RequestID: requestId, Succeeded: false, ErrorMessage: `Review request '${requestId}' could not be loaded.`, RecordedStatus: null };
-        }
-        if (request.Status !== 'Requested') {
-            return {
-                RequestID: request.ID,
-                Succeeded: false,
-                ErrorMessage: `Review request '${request.ID}' is already '${request.Status}' and cannot be settled again.`,
-                RecordedStatus: request.Status,
-            };
-        }
-
-        const payload: Record<string, string | number | boolean | null> = { ...(additionalData ?? {}), decision: responseDecisionValue };
-        if (overruleReason.length > 0) payload['humanOverruleReason'] = overruleReason;
-
-        request.Status = targetStatus;
-        request.ResponseByUserID = stewardUser.ID;
-        request.RespondedAt = new Date();
-        request.ResponseSource = responseSource;
-        request.Response = responseText;
-        request.ResponseData = JSON.stringify(payload);
-
-        const saved = await request.Save();
-        if (!saved) {
-            return {
-                RequestID: request.ID,
-                Succeeded: false,
-                ErrorMessage: request.LatestResult?.CompleteMessage || `Failed to save settlement for request '${request.ID}'.`,
-                RecordedStatus: null,
-            };
-        }
-
-        return { RequestID: request.ID, Succeeded: true, ErrorMessage: null, RecordedStatus: request.Status };
-    } catch (err) {
-        return { RequestID: requestId, Succeeded: false, ErrorMessage: err instanceof Error ? err.message : String(err), RecordedStatus: null };
-    }
-}
-
-function mapDecisionToRequestStatus(decision: ProposalSettlementDecision): MJAIAgentRequestEntity['Status'] {
-    switch (decision) {
-        case 'Approved': return 'Approved';
-        case 'Rejected': return 'Rejected';
-        case 'Provisional': return 'Responded';
-    }
-}
-
-function mapDecisionToResponseDataValue(decision: ProposalSettlementDecision): string {
-    switch (decision) {
-        case 'Approved': return 'approved';
-        case 'Rejected': return 'rejected';
-        case 'Provisional': return 'provisional';
-    }
-}
-
 // ============================================================================
 // 4. D41 Fleet View (Readable Graphs Only, Counts Only, Read-Only)
 // ============================================================================
 
 /**
- * Builds the D41 Fleet View across every active graph the `viewerUser` has `Read` permission on.
+ * Builds the canonical D41 Fleet View across every active graph the `viewerUser` can read (Finding 600).
  * Excludes unreadable graphs completely, returns counts-only statistics with ZERO raw proposal text,
- * and flags read-only `AutonomySuggestion` (`DecisionCount >= 50 && AgreementRate > 0.95`) without mutating DB rows.
+ * keys decision classes via `FormatDecisionClassKey`, counts ONLY human-settled rows via
+ * `EvaluateHumanAIAgreement`, and delegates autonomy suggestions to
+ * `ComputeDecisionClassAutonomySuggestionsFromSettings` (D32 floor + host thresholds).
  */
 export async function BuildCanonFleetView(
     viewerUser: UserInfo | null | undefined,
@@ -598,9 +657,16 @@ export async function BuildCanonFleetView(
 ): Promise<CanonFleetViewResult> {
     const generatedAt = new Date();
     const md = provider ?? Metadata.Provider;
-    if (!viewerUser || !md) {
-        return { ViewerUserID: viewerUser?.ID ?? '', GeneratedAt: generatedAt, Graphs: [], Rows: [] };
-    }
+    const empty: CanonFleetViewResult = {
+        ViewerUserID: viewerUser?.ID ?? '',
+        GeneratedAt: generatedAt,
+        HistoryLimitPerGraph: DEFAULT_FLEET_HISTORY_CAP_PER_GRAPH,
+        HistoryTruncated: false,
+        TruncatedGraphNames: [],
+        Graphs: [],
+        Rows: [],
+    };
+    if (!viewerUser || !md) return empty;
 
     const rv = RunView.FromMetadataProvider(md);
     const graphsRes = await rv.RunView<Pick<MJGraphEntity, 'ID' | 'Name' | 'GraphType' | 'Status'>>(
@@ -611,6 +677,7 @@ export async function BuildCanonFleetView(
             OrderBy: 'Name ASC',
             ResultType: 'simple',
             IgnoreMaxRows: true,
+            BypassCache: true,
         },
         viewerUser,
     );
@@ -625,51 +692,60 @@ export async function BuildCanonFleetView(
         const canApprove = await GraphEngine.Instance.CanUserApproveGraph(viewerUser, graph.ID, md);
         readableGraphs.push({ Graph: graph, CanApprove: canApprove });
     }
+    if (readableGraphs.length === 0) return empty;
 
-    if (readableGraphs.length === 0) {
-        return { ViewerUserID: viewerUser.ID, GeneratedAt: generatedAt, Graphs: [], Rows: [] };
-    }
-
+    const historyLimit = await ReadCanonFleetHistoryCapPerGraph(viewerUser, md);
     const readableGraphIds = new UUIDSet(readableGraphs.map((g) => g.Graph.ID));
     const graphInClause = readableGraphs.map((g) => `'${EscapeSQLString(g.Graph.ID)}'`).join(', ');
     const graphsEntityId = md.EntityByName?.(GRAPH_ENTITY_NAME)?.ID ?? null;
-    const scopeEntityFilter = graphsEntityId ? `[PrimaryScopeEntityID] = '${EscapeSQLString(graphsEntityId)}' AND ` : '';
+    const scopeFilter = graphsEntityId ? `[PrimaryScopeEntityID] = '${EscapeSQLString(graphsEntityId)}' AND ` : '';
 
-    const [decisionClassesRes, proposalsRes] = await Promise.all([
-        rv.RunView<DecisionClassRow>(
-            {
-                EntityName: GRAPH_DECISION_CLASSES_ENTITY_NAME,
-                Fields: ['ID', 'GraphID', 'DecisionClass', 'Mode', 'LastChangedByUserID', 'LastChangedByUser', 'LastChangedAt'],
-                ExtraFilter: `[GraphID] IN (${graphInClause})`,
-                OrderBy: 'DecisionClass ASC',
-                ResultType: 'simple',
-                IgnoreMaxRows: true,
-            },
-            viewerUser,
-        ),
-        rv.RunView<SettledProposalStatRow>(
-            {
-                EntityName: PROPOSAL_LEDGER_ENTITY,
-                // Select ONLY statistical columns — never pull Title, Claim, Rationale, ReviewBrief, or ProposedPayload.
-                Fields: ['ID', 'PrimaryScopeRecordID', 'ProposalType', 'Status', 'AIReviewerDecision', 'HumanOverruleReason'],
-                ExtraFilter:
-                    `${scopeEntityFilter}[PrimaryScopeRecordID] IN (${graphInClause}) ` +
-                    `AND [Status] IN ('Approved', 'Applied', 'Rejected')`,
-                ResultType: 'simple',
-                IgnoreMaxRows: true,
-            },
-            viewerUser,
-        ),
+    const decisionClassesPromise = rv.RunView<FleetDecisionClassConfigRow>(
+        {
+            EntityName: GRAPH_DECISION_CLASSES_ENTITY_NAME,
+            Fields: ['ID', 'GraphID', 'DecisionClass', 'Mode', 'LastChangedByUserID', 'LastChangedByUser', 'LastChangedAt'],
+            ExtraFilter: `[GraphID] IN (${graphInClause})`,
+            OrderBy: 'DecisionClass ASC',
+            ResultType: 'simple',
+            IgnoreMaxRows: true,
+            BypassCache: true,
+        },
+        viewerUser,
+    );
+
+    const perGraphProposalQueries = readableGraphs.map((g) => ({
+        EntityName: PROPOSAL_LEDGER_ENTITY,
+        // Strictly statistical columns — never pull Title, Claim, Rationale, or ProposedPayload.
+        Fields: [
+            'ID',
+            'PrimaryScopeRecordID',
+            'ProposalType',
+            'AppliedGraphConceptID',
+            'ApprovalRequestID',
+            'PromotionRoute',
+            'Status',
+            'AIReviewerDecision',
+            'HumanOverruleReason',
+            'ReviewBrief',
+        ],
+        ExtraFilter:
+            `${scopeFilter}LOWER([PrimaryScopeRecordID]) = '${EscapeSQLString(g.Graph.ID.toLowerCase())}' ` +
+            `AND [Status] IN ('Approved', 'Applied', 'Rejected')`,
+        OrderBy: '__mj_UpdatedAt DESC',
+        MaxRows: historyLimit + 1,
+        ResultType: 'simple' as const,
+        BypassCache: true,
+    }));
+
+    const [decisionClassesRes, perGraphResults] = await Promise.all([
+        decisionClassesPromise,
+        rv.RunViews<FleetSettledProposalStatRow>(perGraphProposalQueries, viewerUser),
     ]);
-
     if (!decisionClassesRes.Success) {
         throw new Error(`BuildCanonFleetView failed loading decision classes: ${decisionClassesRes.ErrorMessage}`);
     }
-    if (!proposalsRes.Success) {
-        throw new Error(`BuildCanonFleetView failed loading settled proposal stats: ${proposalsRes.ErrorMessage}`);
-    }
 
-    const classesByGraph = new UUIDMap<DecisionClassRow[]>();
+    const classesByGraph = new UUIDMap<FleetDecisionClassConfigRow[]>();
     for (const row of decisionClassesRes.Results ?? []) {
         if (!readableGraphIds.Has(row.GraphID)) continue;
         const list = classesByGraph.Get(row.GraphID) ?? [];
@@ -677,22 +753,49 @@ export async function BuildCanonFleetView(
         classesByGraph.Set(row.GraphID, list);
     }
 
-    const proposalsByGraph = new UUIDMap<SettledProposalStatRow[]>();
-    for (const proposal of proposalsRes.Results ?? []) {
-        const graphId = proposal.PrimaryScopeRecordID?.trim() ?? '';
-        if (graphId.length === 0 || !readableGraphIds.Has(graphId)) continue;
-        const list = proposalsByGraph.Get(graphId) ?? [];
-        list.push(proposal);
-        proposalsByGraph.Set(graphId, list);
+    const proposalsByGraph = new UUIDMap<FleetSettledProposalStatRow[]>();
+    const truncatedGraphIds = new UUIDSet();
+    const allRequestIds: string[] = [];
+    const allConceptIds: string[] = [];
+
+    for (let i = 0; i < readableGraphs.length; i++) {
+        const graphId = readableGraphs[i].Graph.ID;
+        const normalizedGraphId = NormalizeUUID(graphId);
+        const res = perGraphResults[i];
+        if (!res?.Success) {
+            throw new Error(`BuildCanonFleetView failed loading settled proposal stats: ${res?.ErrorMessage ?? 'unknown error'}`);
+        }
+        const rawRows = (res.Results ?? []).filter((p) => {
+            const pGraph = p.PrimaryScopeRecordID?.trim() ?? '';
+            return pGraph.length > 0 && NormalizeUUID(pGraph) === normalizedGraphId;
+        });
+        if (rawRows.length > historyLimit) {
+            truncatedGraphIds.Add(graphId);
+        }
+        const bounded = rawRows.slice(0, historyLimit);
+        proposalsByGraph.Set(graphId, bounded);
+        for (const p of bounded) {
+            if (p.ApprovalRequestID) allRequestIds.push(p.ApprovalRequestID);
+            if (p.AppliedGraphConceptID) allConceptIds.push(p.AppliedGraphConceptID);
+        }
     }
+
+    const [humanSettledRequestIds, conceptTypeById] = await Promise.all([
+        LoadHumanSettledRequestIds(rv, allRequestIds, viewerUser, md),
+        ResolveConceptTypeMap(rv, allConceptIds, viewerUser),
+    ]);
 
     const graphSummaries: CanonFleetGraphSummary[] = [];
     const allRows: CanonFleetDecisionClassRow[] = [];
     for (const entry of readableGraphs) {
-        const rows = buildFleetRowsForGraph(
+        const rows = await BuildFleetRowsForGraph(
             entry.Graph,
             classesByGraph.Get(entry.Graph.ID) ?? [],
             proposalsByGraph.Get(entry.Graph.ID) ?? [],
+            humanSettledRequestIds,
+            conceptTypeById,
+            viewerUser,
+            md,
         );
         graphSummaries.push({
             GraphID: entry.Graph.ID,
@@ -700,115 +803,23 @@ export async function BuildCanonFleetView(
             GraphType: entry.Graph.GraphType ?? 'Custom',
             IsCanon: (entry.Graph.GraphType ?? '').toLowerCase() === 'canon',
             CanApprove: entry.CanApprove,
+            HistoryTruncated: truncatedGraphIds.Has(entry.Graph.ID),
             TotalDecisions: rows.reduce((sum, r) => sum + r.DecisionCount, 0),
             Classes: rows,
         });
         allRows.push(...rows);
     }
 
-    return { ViewerUserID: viewerUser.ID, GeneratedAt: generatedAt, Graphs: graphSummaries, Rows: allRows };
-}
-
-function buildFleetRowsForGraph(
-    graph: Pick<MJGraphEntity, 'ID' | 'Name'>,
-    configuredClasses: readonly DecisionClassRow[],
-    settledProposals: readonly SettledProposalStatRow[],
-): CanonFleetDecisionClassRow[] {
-    const classConfigByKey = new Map<string, DecisionClassRow>();
-    const statsByClass = new Map<
-        string,
-        { DecisionCount: number; AgreedWithAICount: number; OverruledAICount: number; OverruleCategories: Map<string, number> }
-    >();
-
-    for (const dc of configuredClasses) {
-        classConfigByKey.set(dc.DecisionClass, dc);
-        statsByClass.set(dc.DecisionClass, { DecisionCount: 0, AgreedWithAICount: 0, OverruledAICount: 0, OverruleCategories: new Map() });
-    }
-
-    for (const proposal of settledProposals) {
-        const decisionClass = proposal.ProposalType;
-        let bucket = statsByClass.get(decisionClass);
-        if (!bucket) {
-            bucket = { DecisionCount: 0, AgreedWithAICount: 0, OverruledAICount: 0, OverruleCategories: new Map() };
-            statsByClass.set(decisionClass, bucket);
-        }
-        bucket.DecisionCount++;
-        const alignment = classifyAIAlignment(proposal);
-        if (alignment === 'agreed') {
-            bucket.AgreedWithAICount++;
-        } else if (alignment === 'overruled') {
-            bucket.OverruledAICount++;
-            const category = CategorizeOverruleReason(proposal.HumanOverruleReason);
-            bucket.OverruleCategories.set(category, (bucket.OverruleCategories.get(category) ?? 0) + 1);
-        }
-    }
-
-    return [...statsByClass.keys()].sort((a, b) => a.localeCompare(b)).map((decisionClass) => {
-        const config = classConfigByKey.get(decisionClass);
-        const stats = statsByClass.get(decisionClass)!;
-        const mode: MJGraphDecisionClassEntity['Mode'] = config?.Mode ?? DEFAULT_DECISION_CLASS_MODE;
-        const comparedCount = stats.AgreedWithAICount + stats.OverruledAICount;
-        const agreementRate = comparedCount > 0 ? stats.AgreedWithAICount / comparedCount : null;
-        const autonomySuggestion =
-            stats.DecisionCount >= MIN_DECISIONS_FOR_AUTONOMY_SUGGESTION &&
-            agreementRate !== null &&
-            agreementRate > MIN_AGREEMENT_RATE_FOR_AUTONOMY_SUGGESTION &&
-            mode !== 'Auto';
-
-        const overruleReasonCounts: CanonFleetOverruleReasonCount[] = [...stats.OverruleCategories.entries()]
-            .map(([Category, Count]) => ({ Category, Count }))
-            .sort((a, b) => b.Count - a.Count || a.Category.localeCompare(b.Category));
-
-        return {
-            GraphID: graph.ID,
-            GraphName: graph.Name,
-            DecisionClassID: config?.ID ?? null,
-            DecisionClass: decisionClass,
-            Mode: mode,
-            LastChangedByUserID: config?.LastChangedByUserID ?? null,
-            LastChangedByUser: config?.LastChangedByUser ?? null,
-            LastChangedAt: config?.LastChangedAt ?? null,
-            DecisionCount: stats.DecisionCount,
-            AgreedWithAICount: stats.AgreedWithAICount,
-            OverruledAICount: stats.OverruledAICount,
-            AgreementRate: agreementRate,
-            OverruleReasonCounts: overruleReasonCounts,
-            AutonomySuggestion: autonomySuggestion,
-            AutonomySuggestionNote: autonomySuggestion
-                ? `${Math.round((agreementRate ?? 0) * 1000) / 10}% agreement over ${stats.DecisionCount} decisions — eligible for steward review of autonomy mode`
-                : null,
-        };
-    });
-}
-
-function classifyAIAlignment(proposal: SettledProposalStatRow): 'agreed' | 'overruled' | 'uncompared' {
-    const humanApproved = proposal.Status === 'Approved' || proposal.Status === 'Applied';
-    const humanRejected = proposal.Status === 'Rejected';
-    if (!humanApproved && !humanRejected) return 'uncompared';
-
-    switch (proposal.AIReviewerDecision) {
-        case 'Approve': return humanApproved ? 'agreed' : 'overruled';
-        case 'Reject': return humanRejected ? 'agreed' : 'overruled';
-        case 'Needs Revision': return (proposal.HumanOverruleReason?.trim().length ?? 0) > 0 ? 'overruled' : 'uncompared';
-        default: return 'uncompared';
-    }
-}
-
-/**
- * Normalizes a free-text `HumanOverruleReason` into a fixed counts-only category label so the
- * D41 Fleet View never surfaces raw proposal or steward text.
- */
-export function CategorizeOverruleReason(rawReason: string | null | undefined): string {
-    const text = rawReason?.trim().toLowerCase() ?? '';
-    if (text.length === 0) return 'Unspecified';
-    if (text.includes('withdraw')) return 'Withdrawn';
-    if (text.includes('policy') || text.includes('authority') || text.includes('conflict') || text.includes('bylaw')) return 'Authority / Policy Conflict';
-    if (text.includes('evidence') || text.includes('source') || text.includes('citation') || text.includes('unverified')) return 'Insufficient Evidence';
-    if (text.includes('scope') || text.includes('narrow') || text.includes('broad') || text.includes('specific')) return 'Scope / Specificity';
-    if (text.includes('duplicate') || text.includes('redundant') || text.includes('already exists')) return 'Duplicate / Redundant';
-    if (text.includes('incorrect') || text.includes('inaccurate') || text.includes('wrong') || text.includes('hallucinat')) return 'Factual / Accuracy';
-    if (text.includes('stale') || text.includes('supersed') || text.includes('outdated') || text.includes('expired')) return 'Timing / Superseded';
-    return 'Other';
+    const truncatedNames = readableGraphs.filter((g) => truncatedGraphIds.Has(g.Graph.ID)).map((g) => g.Graph.Name);
+    return {
+        ViewerUserID: viewerUser.ID,
+        GeneratedAt: generatedAt,
+        HistoryLimitPerGraph: historyLimit,
+        HistoryTruncated: truncatedNames.length > 0,
+        TruncatedGraphNames: truncatedNames,
+        Graphs: graphSummaries,
+        Rows: allRows,
+    };
 }
 
 // ============================================================================
@@ -816,8 +827,9 @@ export function CategorizeOverruleReason(rawReason: string | null | undefined): 
 // ============================================================================
 
 /**
- * Checks whether deleting `(documentEntityName, documentRecordId)` removes the **ONLY** remaining
- * `SourcedFrom` source for any `Approved` concept across graphs (D43 interactive pre-delete warning).
+ * Checks whether deleting `(documentEntityName, documentRecordId)` (including a Content Source's
+ * child Content Items & Chunks, or a Content Item's child Chunks) removes the **ONLY** remaining
+ * `SourcedFrom` source for any `Approved` concept in graphs `contextUser` can read (Finding 599).
  */
 export async function CheckDocumentSoleSourceApprovedConcepts(
     documentRecordId: string,
@@ -838,36 +850,29 @@ export async function CheckDocumentSoleSourceApprovedConcepts(
 
     const md = provider ?? Metadata.Provider;
     const rv = RunView.FromMetadataProvider(md);
-    const docEntityId = md.EntityByName?.(trimmedEntityName)?.ID ?? null;
+    const deletedTargets = await ExpandDocumentDeletionEndpoints(trimmedEntityName, trimmedRecordId, contextUser, md);
     const conceptEntityId = md.EntityByName?.(GRAPH_CONCEPTS_ENTITY_NAME)?.ID ?? null;
-    const targetEntityClause = docEntityId
-        ? ` AND [TargetEntityID] = '${EscapeSQLString(docEntityId)}'`
-        : ` AND [TargetEntity] = '${EscapeSQLString(trimmedEntityName)}'`;
     const sourceEntityClause = conceptEntityId
         ? ` AND [SourceEntityID] = '${EscapeSQLString(conceptEntityId)}'`
         : ` AND [SourceEntity] = '${EscapeSQLString(GRAPH_CONCEPTS_ENTITY_NAME)}'`;
 
-    const matchingEdgesRes = await rv.RunView<SourcedFromEdgeRow>(
-        {
-            EntityName: GRAPH_EDGES_ENTITY_NAME,
-            Fields: ['ID', 'GraphID', 'EdgeType', 'SourceEntityID', 'SourceEntity', 'SourceRecordID', 'TargetEntityID', 'TargetEntity', 'TargetRecordID', 'Status'],
-            ExtraFilter:
-                `[EdgeType] = '${SOURCED_FROM_EDGE_TYPE}' AND [Status] <> 'Rejected'` +
-                ` AND [TargetRecordID] = '${EscapeSQLString(trimmedRecordId)}'${targetEntityClause}${sourceEntityClause}`,
-            ResultType: 'simple',
-            IgnoreMaxRows: true,
-        },
+    const uniqueTargetRecordIds = [...new UUIDSet(deletedTargets.map((t) => t.RecordID))];
+    const matchingEdges = await RunChunkedInView<SourcedFromEdgeRow>(
+        rv,
+        GRAPH_EDGES_ENTITY_NAME,
+        ['ID', 'GraphID', 'EdgeType', 'SourceEntityID', 'SourceEntity', 'SourceRecordID', 'TargetEntityID', 'TargetEntity', 'TargetRecordID', 'Status'],
+        'TargetRecordID',
+        uniqueTargetRecordIds,
+        `[EdgeType] = '${SOURCED_FROM_EDGE_TYPE}' AND [Status] <> 'Rejected'${sourceEntityClause}`,
         contextUser,
+        true,
     );
-    if (!matchingEdgesRes.Success) {
-        throw new Error(`CheckDocumentSoleSourceApprovedConcepts failed loading SourcedFrom edges: ${matchingEdgesRes.ErrorMessage}`);
-    }
 
     const candidateConceptIds: string[] = [];
     const seenCandidateIds = new UUIDSet();
-    for (const edge of matchingEdgesRes.Results ?? []) {
+    for (const edge of matchingEdges) {
         if (edge.Status === 'Rejected' || edge.EdgeType !== SOURCED_FROM_EDGE_TYPE) continue;
-        if (!matchesDocumentEndpoint(edge, trimmedEntityName, docEntityId, trimmedRecordId)) continue;
+        if (!MatchesAnyDocumentEndpoint(edge, deletedTargets)) continue;
         const conceptId = edge.SourceRecordID?.trim() ?? '';
         if (conceptId.length > 0 && !seenCandidateIds.Has(conceptId)) {
             seenCandidateIds.Add(conceptId);
@@ -876,57 +881,43 @@ export async function CheckDocumentSoleSourceApprovedConcepts(
     }
     if (candidateConceptIds.length === 0) return emptyResult;
 
-    const conceptInClause = candidateConceptIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
-    const [conceptsRes, allSourcesRes] = await Promise.all([
-        rv.RunView<ApprovedConceptRow>(
-            {
-                EntityName: GRAPH_CONCEPTS_ENTITY_NAME,
-                Fields: ['ID', 'Name', 'GraphID', 'Graph', 'Status', 'ApprovalMode'],
-                ExtraFilter: `[ID] IN (${conceptInClause}) AND [Status] = 'Approved'`,
-                ResultType: 'simple',
-                IgnoreMaxRows: true,
-            },
+    const [concepts, allSources] = await Promise.all([
+        RunChunkedInView<ApprovedConceptRow>(
+            rv,
+            GRAPH_CONCEPTS_ENTITY_NAME,
+            ['ID', 'Name', 'GraphID', 'Graph', 'Status', 'ApprovalMode'],
+            'ID',
+            candidateConceptIds,
+            `[Status] = 'Approved'`,
             contextUser,
         ),
-        rv.RunView<SourcedFromEdgeRow>(
-            {
-                EntityName: GRAPH_EDGES_ENTITY_NAME,
-                Fields: ['ID', 'GraphID', 'EdgeType', 'SourceEntityID', 'SourceEntity', 'SourceRecordID', 'TargetEntityID', 'TargetEntity', 'TargetRecordID', 'Status'],
-                ExtraFilter:
-                    `[EdgeType] = '${SOURCED_FROM_EDGE_TYPE}' AND [Status] <> 'Rejected'` +
-                    ` AND [SourceRecordID] IN (${conceptInClause})${sourceEntityClause}`,
-                ResultType: 'simple',
-                IgnoreMaxRows: true,
-            },
+        RunChunkedInView<SourcedFromEdgeRow>(
+            rv,
+            GRAPH_EDGES_ENTITY_NAME,
+            ['ID', 'GraphID', 'EdgeType', 'SourceEntityID', 'SourceEntity', 'SourceRecordID', 'TargetEntityID', 'TargetEntity', 'TargetRecordID', 'Status'],
+            'SourceRecordID',
+            candidateConceptIds,
+            `[EdgeType] = '${SOURCED_FROM_EDGE_TYPE}' AND [Status] <> 'Rejected'${sourceEntityClause}`,
             contextUser,
+            true,
         ),
     ]);
 
-    if (!conceptsRes.Success) {
-        throw new Error(`CheckDocumentSoleSourceApprovedConcepts failed loading Approved concepts: ${conceptsRes.ErrorMessage}`);
-    }
-    if (!allSourcesRes.Success) {
-        throw new Error(`CheckDocumentSoleSourceApprovedConcepts failed loading remaining SourcedFrom edges: ${allSourcesRes.ErrorMessage}`);
+    // Filter concepts to readable graphs so pre-delete warnings never leak unreadable concept names.
+    const readableGraphCache = new UUIDMap<boolean>();
+    const readableConcepts: ApprovedConceptRow[] = [];
+    for (const concept of concepts) {
+        if (concept.Status !== 'Approved') continue;
+        let canRead = readableGraphCache.Get(concept.GraphID);
+        if (canRead === undefined) {
+            canRead = await GraphEngine.Instance.CanUserReadGraph(contextUser, concept.GraphID, md);
+            readableGraphCache.Set(concept.GraphID, canRead);
+        }
+        if (canRead) readableConcepts.push(concept);
     }
 
-    return buildSoleSourceWarningResult(
-        trimmedEntityName,
-        trimmedRecordId,
-        docEntityId,
-        conceptsRes.Results ?? [],
-        allSourcesRes.Results ?? [],
-    );
-}
-
-function buildSoleSourceWarningResult(
-    documentEntityName: string,
-    documentRecordId: string,
-    docEntityId: string | null,
-    approvedConcepts: readonly ApprovedConceptRow[],
-    allSourcedFromEdges: readonly SourcedFromEdgeRow[],
-): DocumentSoleSourceWarningResult {
     const activeEdgesByConcept = new UUIDMap<SourcedFromEdgeRow[]>();
-    for (const edge of allSourcedFromEdges) {
+    for (const edge of allSources) {
         if (edge.Status === 'Rejected' || edge.EdgeType !== SOURCED_FROM_EDGE_TYPE) continue;
         const list = activeEdgesByConcept.Get(edge.SourceRecordID) ?? [];
         list.push(edge);
@@ -934,12 +925,9 @@ function buildSoleSourceWarningResult(
     }
 
     const warnings: SoleSourceApprovedConceptWarning[] = [];
-    for (const concept of approvedConcepts) {
-        if (concept.Status !== 'Approved') continue;
+    for (const concept of readableConcepts) {
         const edgesForConcept = activeEdgesByConcept.Get(concept.ID) ?? [];
-        const hasAnotherSource = edgesForConcept.some(
-            (edge) => !matchesDocumentEndpoint(edge, documentEntityName, docEntityId, documentRecordId),
-        );
+        const hasAnotherSource = edgesForConcept.some((edge) => !MatchesAnyDocumentEndpoint(edge, deletedTargets));
         if (hasAnotherSource) continue;
 
         const graphName = concept.Graph?.trim() || concept.GraphID;
@@ -963,8 +951,8 @@ function buildSoleSourceWarningResult(
     warnings.sort((a, b) => a.GraphName.localeCompare(b.GraphName) || a.ConceptName.localeCompare(b.ConceptName));
 
     return {
-        DocumentEntityName: documentEntityName,
-        DocumentRecordID: documentRecordId,
+        DocumentEntityName: trimmedEntityName,
+        DocumentRecordID: trimmedRecordId,
         HasWarnings: warnings.length > 0,
         AffectedConcepts: warnings,
         SummaryMessage:
@@ -972,24 +960,4 @@ function buildSoleSourceWarningResult(
                 ? `This document is the sole remaining source for ${warnings.length} approved ${warnings.length === 1 ? 'concept' : 'concepts'}. Deletion is allowed; affected concepts will be kept and sent to stewards for review.`
                 : null,
     };
-}
-
-function matchesDocumentEndpoint(
-    edge: SourcedFromEdgeRow,
-    documentEntityName: string,
-    documentEntityId: string | null,
-    documentRecordId: string,
-): boolean {
-    const recordMatches =
-        IsValidUUID(edge.TargetRecordID) && IsValidUUID(documentRecordId)
-            ? UUIDsEqual(edge.TargetRecordID, documentRecordId)
-            : edge.TargetRecordID.trim().toLowerCase() === documentRecordId.trim().toLowerCase();
-    if (!recordMatches) return false;
-    if (documentEntityId && edge.TargetEntityID) {
-        return UUIDsEqual(edge.TargetEntityID, documentEntityId);
-    }
-    if (edge.TargetEntity) {
-        return edge.TargetEntity.trim().toLowerCase() === documentEntityName.trim().toLowerCase();
-    }
-    return true;
 }

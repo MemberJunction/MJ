@@ -192,13 +192,20 @@ export class SemanticGraphExplorerComponent extends BaseAngularComponent impleme
         return Boolean(this.SelectedGraph?.IsSample) || CanUserApproveGraph(this.ProviderToUse?.CurrentUser, this.ProviderToUse?.Authorizations);
     }
 
+    private _cachedGraphOptionsRef: SemanticGraphOption[] | null = null;
+    private _cachedGraphNameByIDMap: ReadonlyMap<string, string> = new Map<string, string>();
+
     public get GraphNameByIDMap(): ReadonlyMap<string, string> {
-        const map = new Map<string, string>();
-        for (const g of this.GraphOptions) {
-            map.set(g.ID, g.Name);
-            map.set(NormalizeUUID(g.ID), g.Name);
+        if (this._cachedGraphOptionsRef !== this.GraphOptions) {
+            const map = new Map<string, string>();
+            for (const g of this.GraphOptions) {
+                map.set(g.ID, g.Name);
+                map.set(NormalizeUUID(g.ID), g.Name);
+            }
+            this._cachedGraphNameByIDMap = map;
+            this._cachedGraphOptionsRef = this.GraphOptions;
         }
-        return map;
+        return this._cachedGraphNameByIDMap;
     }
 
     public SetActiveTab(tab: SemanticGraphExplorerTab): void {

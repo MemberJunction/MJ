@@ -58,6 +58,21 @@ export type {
     ClusterAnalysisInfo,
     ClusterAnalysisMetrics
 } from './graphQLClusterClient';
+export { GraphQLCanonStewardClient } from './graphQLCanonStewardClient';
+export type {
+    CanonReviewQueueGroupItemWire,
+    CanonReviewQueueGroupWire,
+    CanonReviewQueueGroupsClientResult,
+    CanonBatchSettleItemWire,
+    CanonBatchSettleClientResult,
+    CanonFleetOverruleReasonCountWire,
+    CanonFleetDecisionClassRowWire,
+    CanonFleetGraphSummaryWire,
+    CanonFleetViewPayloadWire,
+    CanonFleetViewClientResult,
+    CanonSoleSourceConceptWarningWire,
+    CanonSoleSourceWarningClientResult
+} from './graphQLCanonStewardClient';
 export { GraphQLLiveKitClient } from './graphQLLiveKitClient';
 export type {
     MintLiveKitClientTokenInput,
