@@ -293,6 +293,7 @@ import {
     MJAIAgentPermissionEntity,
     MJAIAgentPersonaEntity,
     MJAIAgentPromptEntity,
+    MJAIAgentProposalBlindReviewEntity,
     MJAIAgentRelationshipEntity,
     MJAIAgentRequestEntity,
     MJAIAgentRequestTypeEntity,
@@ -1317,6 +1318,7 @@ import {
     MJAIAgentExampleEntityServer,
     MJAIAgentLearningCycleProposalEntityServer,
     MJAIAgentLearningCycleProposalSourceEntityServer,
+    MJAIAgentProposalBlindReviewEntityServer,
     MJAIAgentModalityEntityServer,
     MJAIAgentNoteEntityServer,
     MJAIAgentPersonaEntityServer,
@@ -1877,6 +1879,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAIAgentPermissionEntity,
     MJAIAgentPersonaEntity,
     MJAIAgentPromptEntity,
+    MJAIAgentProposalBlindReviewEntity,
     MJAIAgentRelationshipEntity,
     MJAIAgentRequestEntity,
     MJAIAgentRequestTypeEntity,
@@ -2761,6 +2764,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJAIAgentExampleEntityServer,
     MJAIAgentLearningCycleProposalEntityServer,
     MJAIAgentLearningCycleProposalSourceEntityServer,
+    MJAIAgentProposalBlindReviewEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
