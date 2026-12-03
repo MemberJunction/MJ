@@ -1915,6 +1915,8 @@ export class SQLServerDataProvider
       contextUser?: UserInfo;
       /** Cancel the statement on the server after this many milliseconds (see ExecuteSQLOptions). */
       timeoutMs?: number;
+      /** Run on the pool even while an ambient transaction is open (see ExecuteSQLOptions). */
+      ignoreAmbientTransaction?: boolean;
     }
   ): Promise<sql.IResult<any>> {
     // Handle the connectionSource parameter for backwards compatibility
@@ -1924,7 +1926,7 @@ export class SQLServerDataProvider
     
     if (connectionSource instanceof sql.Transaction) {
       transaction = connectionSource;
-    } else if (!connectionSource) {
+    } else if (!connectionSource && !loggingOptions?.ignoreAmbientTransaction) {
       this.AssertAmbientTransactionUsable();
       transaction = this._transaction;
     }
@@ -1977,6 +1979,7 @@ export class SQLServerDataProvider
         simpleSQLFallback: options?.simpleSQLFallback,
         contextUser: contextUser,
         timeoutMs: options?.timeoutMs,
+        ignoreAmbientTransaction: options?.ignoreAmbientTransaction,
       });
       
       // Return recordset for consistency with TypeORM behavior
@@ -2193,7 +2196,11 @@ export class SQLServerDataProvider
     contextUser?: UserInfo,
   ): Promise<any[][]> {
     try {
-      this.AssertAmbientTransactionUsable();
+      // A read that does not join the ambient transaction cannot autocommit anything on the pool,
+      // which is what the doomed-transaction assert protects; skip it for that case (#4514).
+      if (!options?.ignoreAmbientTransaction) {
+        this.AssertAmbientTransactionUsable();
+      }
       // Build combined batch SQL and parameters (same as static method)
       let batchSQL = '';
       const batchParameters: Record<string, any> = {};
@@ -2247,7 +2254,7 @@ export class SQLServerDataProvider
       // Create execution context
       const context: SQLExecutionContext = {
         pool: this._pool,
-        transaction: this._transaction,
+        transaction: options?.ignoreAmbientTransaction ? null : this._transaction,
         logSqlStatement: this._logSqlStatement.bind(this),
         clearTransaction: () => { 
           this._transaction = null;
