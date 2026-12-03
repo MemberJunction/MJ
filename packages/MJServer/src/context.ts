@@ -42,7 +42,7 @@ import { SQLServerDataProvider, SQLServerProviderConfigData } from '@memberjunct
 import { PostgreSQLDataProvider, PostgreSQLProviderConfigData } from '@memberjunction/postgresql-dataprovider';
 import { GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
 import { Metadata, IsValidTimeZone, TIME_ZONE_HEADER } from '@memberjunction/core';
-import { IdentityClaimEngineServer } from '@memberjunction/core-entities-server';
+import { IdentityClaimEngineServer, RunWithConversationReadSecurityCache } from '@memberjunction/core-entities-server';
 import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { UserCache, resolveDbPlatformFromEnv } from '@memberjunction/generic-database-provider';
 import { GetAPIKeyEngine } from '@memberjunction/api-keys';
@@ -914,7 +914,9 @@ export function CreateUnifiedAuthMiddleware(
             next();
           }
         };
-        RLSSessionContext.Instance.RunWithUser(userPayload.userRecord, invokeNext);
+        RLSSessionContext.Instance.RunWithUser(userPayload.userRecord, () =>
+          RunWithConversationReadSecurityCache(invokeNext)
+        );
       };
       RunWithImpersonationSession(userPayload.impersonationSession, proceed);
     } catch (error) {

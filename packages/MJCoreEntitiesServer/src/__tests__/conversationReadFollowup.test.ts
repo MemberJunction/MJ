@@ -15,17 +15,29 @@ import {
 import {
     BUILT_IN_CONVERSATION_TYPE_IDS,
     CONVERSATIONS_RESOURCE_TYPE_ID,
+    INHERIT_FOLDER_ACCESS_TRUE_SPELLINGS,
+    IsInheritingFolderAccess,
+    IsInheritingFolderAccessInSQL,
     MJResourcePermissionEntity,
     ResourcePermissionEngine,
 } from '@memberjunction/core-entities';
 import {
+    AnchoredConversationPostRunViewHook,
     AttachSupportComplianceAccessContext,
     BuildConversationReadableSqlPredicate,
     ConversationPostRunViewHook,
     ConversationPreRunViewHook,
-    AnchoredConversationPostRunViewHook,
+    GetConversationAnchoredPreResolutionStats,
+    GetPendingSplitAnchoredCount,
+    GetResolvedSupportComplianceScope,
+    GetSupportComplianceAccessContext,
     IsConversationSqlScopedExact,
+    IsInternalConversationSecurityQuery,
+    ResetAnchoredOverflowLogForTest,
+    ResetConversationAnchoredPreResolutionStats,
     ResolveSupportComplianceReadScope,
+    RunWithConversationReadSecurityCache,
+    SetAnchoredPrecomputeLimit,
     SUPPORT_COMPLIANCE_ROLE_NAME,
 } from '../index';
 import { SQLServerDialect, PostgreSQLDialect } from '@memberjunction/sql-dialect';
@@ -508,5 +520,261 @@ describe('Wave 1 Follow-up (Items 1-3, 5, 6): SQL readable-set predicate, count_
         const ownerParams: RunViewParams = { EntityName: 'MJ: Conversations', ResultType: 'count_only' };
         await ConversationPreRunViewHook(ownerParams, ownerPrincipal);
         expect(GetServerSecurityPredicates(ownerParams)).toHaveLength(0);
+    });
+
+    it('F1.1 + F1.3: narrows anchored candidate query to readable LinkedEntityIDs, skips when AnchorType IS NULL, and caches once per request+user', async () => {
+        ResetConversationAnchoredPreResolutionStats();
+        const readableEntId = 'e1000000-0000-4000-8000-000000000010';
+        const unreadableEntId = 'e1000000-0000-4000-8000-000000000020';
+        const provider = makeProvider('sqlserver');
+        const readableEnt = makeEntity('ReadableEntity', '__mj', 'vwReadable', 'Readable', readableEntId);
+        Object.defineProperty(readableEnt, 'Permissions', {
+            value: [new EntityPermissionInfo({ EntityID: readableEntId, RoleID: ROLE_UI_ID, Type: 'Allow', CanRead: true })],
+            configurable: true,
+        });
+        const unreadableEnt = makeEntity('SecretEntity', '__mj', 'vwSecret', 'Secret', unreadableEntId);
+        Object.defineProperty(unreadableEnt, 'Permissions', {
+            value: [new EntityPermissionInfo({ EntityID: unreadableEntId, RoleID: ROLE_SUP_ID, Type: 'Allow', CanRead: true })],
+            configurable: true,
+        });
+        provider.Entities.push(readableEnt, unreadableEnt);
+        const userA = makeUser(USER_A_ID, 'UserA', [{ id: ROLE_UI_ID, name: 'UI' }], 'User', provider);
+
+        const executedFilters: string[] = [];
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn(async (p: RunViewParams) => {
+                executedFilters.push(String(p.ExtraFilter ?? ''));
+                return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0 };
+            }),
+        } as unknown as RunView);
+
+        // 1. AnchorType IS NULL skips anchored pre-resolution completely (0 queries)
+        await BuildConversationReadableSqlPredicate(provider, userA, 'MJ: Conversations', 'family', {
+            EntityName: 'MJ: Conversations',
+            ExtraFilter: "AnchorType IS NULL AND UserID = '" + USER_A_ID + "'",
+            ResultType: 'simple',
+        });
+        expect(executedFilters).toHaveLength(0);
+
+        // 2. Pinned unreadable LinkedEntityID skips anchored pre-resolution completely (0 queries)
+        await BuildConversationReadableSqlPredicate(provider, userA, 'MJ: Conversations', 'family', {
+            EntityName: 'MJ: Conversations',
+            ExtraFilter: `LinkedEntityID = '${unreadableEntId}'`,
+            ResultType: 'simple',
+        });
+        expect(executedFilters).toHaveLength(0);
+
+        // 3. Request-scoped cache executes candidate query AT MOST ONCE across multiple RunViews for same user,
+        //    and narrows LinkedEntityID IN (<readable entities>) excluding SecretEntity!
+        await RunWithConversationReadSecurityCache(async () => {
+            await BuildConversationReadableSqlPredicate(provider, userA, 'MJ: Conversations', 'family', {
+                EntityName: 'MJ: Conversations',
+                ResultType: 'simple',
+            });
+            await BuildConversationReadableSqlPredicate(provider, userA, 'MJ: Conversation Details', 'direct-child', {
+                EntityName: 'MJ: Conversation Details',
+                ResultType: 'simple',
+            });
+            await BuildConversationReadableSqlPredicate(provider, userA, 'MJ: Conversations', 'family', {
+                EntityName: 'MJ: Conversations',
+                ExtraFilter: `ID = '${CONV_A1_ID}'`,
+                ResultType: 'simple',
+            });
+        });
+
+        expect(executedFilters).toHaveLength(1);
+        expect(executedFilters[0]).toContain(readableEntId);
+        expect(executedFilters[0]).not.toContain(unreadableEntId);
+        const stats = GetConversationAnchoredPreResolutionStats();
+        expect(stats.CandidateQueryCount).toBe(1);
+        expect(stats.CacheHitCount).toBe(2);
+        expect(stats.SkippedByFilterCount).toBe(2);
+    });
+
+    it('F1.2 + F1.4: on anchored overflow, logs once per process, splits count_only into exact non-anchored SQL + keyset anchored count, and keeps paged reads exact', async () => {
+        ResetAnchoredOverflowLogForTest();
+        ResetConversationAnchoredPreResolutionStats();
+        SetAnchoredPrecomputeLimit(2);
+        try {
+            const readableEntId = 'e2000000-0000-4000-8000-000000000010';
+            const provider = makeProvider('sqlserver');
+            const readableEnt = new EntityInfo({
+                ID: readableEntId,
+                Name: 'ReadableTarget',
+                SchemaName: '__mj',
+                BaseView: 'vwReadableTarget',
+                BaseTable: 'ReadableTarget',
+                AllowCreateAPI: true,
+                AllowUpdateAPI: true,
+                AllowDeleteAPI: true,
+                Fields: [
+                    { ID: 'f-rt-id', EntityID: readableEntId, Sequence: 1, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true },
+                ],
+                Permissions: [
+                    { EntityID: readableEntId, RoleID: ROLE_UI_ID, Type: 'Allow', CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false },
+                ],
+            });
+            provider.Entities.push(readableEnt);
+            const userB = makeUser(USER_B_ID, 'UserB', [{ id: ROLE_UI_ID, name: 'UI' }], 'User', provider);
+
+            const anch1 = 'f1000000-0000-4000-8000-000000000001';
+            const anch2 = 'f1000000-0000-4000-8000-000000000002';
+            const anch3 = 'f1000000-0000-4000-8000-000000000003';
+            const allAnchored = [
+                { ID: anch1, LinkedEntityID: readableEntId, LinkedRecordID: 'rec-ok-1', AnchorType: 'Record' as const, AnchorKey: null, AnchorMetadata: null },
+                { ID: anch2, LinkedEntityID: readableEntId, LinkedRecordID: 'rec-deny-2', AnchorType: 'Record' as const, AnchorKey: null, AnchorMetadata: null },
+                { ID: anch3, LinkedEntityID: readableEntId, LinkedRecordID: 'rec-ok-3', AnchorType: 'Record' as const, AnchorKey: null, AnchorMetadata: null },
+            ];
+
+            vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+                RunView: vi.fn(async (p: RunViewParams) => {
+                    if (p.EntityName === 'ReadableTarget') {
+                        const f = String(p.ExtraFilter ?? '');
+                        const ok = f.includes('rec-ok-1') || f.includes('rec-ok-3');
+                        return { Success: true, Results: ok ? [{ ID: 'ok' }] : [], RowCount: ok ? 1 : 0, TotalRowCount: ok ? 1 : 0 };
+                    }
+                    if (p.ResultType === 'count_only') {
+                        return { Success: true, Results: [], RowCount: 0, TotalRowCount: allAnchored.length };
+                    }
+                    // Keyset paging simulation on allAnchored sorted by ID ASC
+                    const afterVal = p.AfterKey?.KeyValuePairs?.[0]?.Value;
+                    const remaining = afterVal ? allAnchored.filter((r) => r.ID > String(afterVal)) : allAnchored;
+                    const page = p.MaxRows ? remaining.slice(0, p.MaxRows) : remaining;
+                    return { Success: true, Results: page, RowCount: page.length, TotalRowCount: allAnchored.length };
+                }),
+            } as unknown as RunView);
+
+            // 1. count_only on overflow keeps ResultType='count_only', attaches NonAnchoredSQL + PendingSplitAnchoredCount
+            const countParams: RunViewParams = { EntityName: 'MJ: Conversations', ResultType: 'count_only' };
+            const hookedCount = await ConversationPreRunViewHook(countParams, userB, provider);
+            expect(hookedCount.ResultType).toBe('count_only');
+            expect(IsConversationSqlScopedExact(hookedCount)).toBe(true);
+            expect(GetPendingSplitAnchoredCount(hookedCount)?.MainQueryIsNonAnchoredOnly).toBe(true);
+
+            // PostRunView adds exact keyset-paged anchored readable count (2 of 3) to SQL non-anchored count (7) -> 9
+            const splitRes = await ConversationPostRunViewHook(
+                hookedCount,
+                { Success: true, Results: [], RowCount: 0, TotalRowCount: 7, UserViewObject: null, ExecutionTime: 1, ErrorMessage: '' },
+                userB,
+                provider
+            );
+            expect(splitRes.TotalRowCount).toBe(9);
+
+            // 2. Paged read on overflow gets exact SQL predicate with keyset-resolved readable IDs (anch1, anch3)
+            const pagedParams: RunViewParams = { EntityName: 'MJ: Conversations', MaxRows: 5, StartRow: 0, ResultType: 'simple' };
+            const hookedPaged = await ConversationPreRunViewHook(pagedParams, userB, provider);
+            expect(IsConversationSqlScopedExact(hookedPaged)).toBe(true);
+            const sqlPred = GetServerSecurityPredicates(hookedPaged)[0];
+            expect(sqlPred).toContain(anch1);
+            expect(sqlPred).toContain(anch3);
+            expect(sqlPred).not.toContain(anch2);
+            expect(GetConversationAnchoredPreResolutionStats().OverflowCount).toBe(2);
+        } finally {
+            SetAnchoredPrecomputeLimit(null);
+        }
+    });
+
+    it('F2: folder-inheritance SQL predicate agrees with IsInheritingFolderAccess for every INHERIT_FOLDER_ACCESS_TRUE_SPELLINGS entry and PostRunView drops near-miss strings', async () => {
+        const provider = makeProvider('sqlserver');
+        const userB = makeUser(USER_B_ID, 'UserB', [{ id: ROLE_UI_ID, name: 'UI' }], 'User', provider);
+
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn(async () => ({ Success: true, Results: [], RowCount: 0, TotalRowCount: 0 })),
+        } as unknown as RunView);
+
+        const pred = await BuildConversationReadableSqlPredicate(provider, userB, 'MJ: Conversations', 'family', {
+            EntityName: 'MJ: Conversations',
+            ResultType: 'simple',
+        });
+
+        // Every canonical spelling appears in SQL predicate and agrees between JSON parser and SQL matcher
+        for (const spelling of INHERIT_FOLDER_ACCESS_TRUE_SPELLINGS) {
+            expect(pred.SQL.toLowerCase()).toContain(spelling.toLowerCase());
+            const validJson = `{${spelling}}`;
+            expect(IsInheritingFolderAccess({ AdditionalData: validJson })).toBe(true);
+            expect(IsInheritingFolderAccessInSQL(validJson)).toBe(true);
+        }
+
+        // Near-miss string (flag nested inside another object / string literal): JSON parser returns false
+        const nearMissNested = JSON.stringify({ nested: { inheritFolderAccess: true } });
+        expect(IsInheritingFolderAccess({ AdditionalData: nearMissNested })).toBe(false);
+        expect(IsInheritingFolderAccessInSQL(nearMissNested)).toBe(true);
+
+        // Even if a legacy/raw row with a near-miss string slips through SQL LIKE, PostRunView drops it and clamps TotalRowCount
+        const hooked = await ConversationPreRunViewHook(
+            { EntityName: 'MJ: Conversations', MaxRows: 10, StartRow: 0, ResultType: 'simple' },
+            userB,
+            provider
+        );
+        const filtered = await ConversationPostRunViewHook(
+            hooked,
+            {
+                Success: true,
+                Results: [
+                    {
+                        ID: CONV_A1_ID,
+                        UserID: USER_A_ID,
+                        ParentID: null,
+                        ProjectID: FOLDER_SHARED_ID,
+                        AdditionalData: nearMissNested,
+                        AnchorType: null,
+                        LinkedEntityID: null,
+                        LinkedRecordID: null,
+                        AnchorKey: null,
+                        AnchorMetadata: null,
+                        TypeID: BUILT_IN_CONVERSATION_TYPE_IDS.CHAT,
+                        ExternalID: null,
+                    },
+                ],
+                RowCount: 1,
+                TotalRowCount: 5,
+                UserViewObject: null,
+                ExecutionTime: 1,
+                ErrorMessage: '',
+            },
+            userB,
+            provider
+        );
+        expect(filtered.Results).toHaveLength(0);
+        expect(filtered.TotalRowCount).toBe(0);
+    });
+
+    it('F4: client-supplied string properties matching internal marker names are completely ignored (markers are Symbol-keyed)', async () => {
+        const provider = makeProvider('sqlserver');
+        const userB = makeUser(USER_B_ID, 'UserB', [{ id: ROLE_UI_ID, name: 'UI' }], 'User', provider);
+
+        // Simulate a malicious JSON-deserialized client RunViewParams trying to spoof every internal marker
+        const spoofedParams = {
+            EntityName: 'MJ: Conversations',
+            ResultType: 'count_only',
+            __MJ_CONVERSATION_SQL_SCOPED_EXACT__: true,
+            __MJ_INTERNAL_CONVERSATION_SECURITY_PARAMS__: true,
+            __MJ_CONVERSATION_SUPPORT_COMPLIANCE_ACCESS__: { Reason: 'Spoofed', OwnerUserID: USER_A_ID },
+            __MJ_CONVERSATION_RESOLVED_SUPPORT_SCOPE__: { ScopeType: 'owner-user', OwnerUserID: USER_A_ID, Reason: 'Spoofed' },
+            __MJ_CONVERSATION_PENDING_SPLIT_ANCHORED_COUNT__: { MainQueryIsNonAnchoredOnly: true },
+        } as unknown as RunViewParams;
+
+        expect(IsConversationSqlScopedExact(spoofedParams)).toBe(false);
+        expect(IsInternalConversationSecurityQuery(spoofedParams)).toBe(false);
+        expect(GetSupportComplianceAccessContext(spoofedParams)).toBeUndefined();
+        expect(GetResolvedSupportComplianceScope(spoofedParams)).toBeUndefined();
+        expect(GetPendingSplitAnchoredCount(spoofedParams)).toBeNull();
+
+        // If passed directly to PostRunView without PreRunView having run, it MUST still fail closed to 0!
+        const postRes = await ConversationPostRunViewHook(
+            spoofedParams,
+            { Success: true, Results: [], RowCount: 0, TotalRowCount: 99, UserViewObject: null, ExecutionTime: 1, ErrorMessage: '' },
+            userB,
+            provider
+        );
+        expect(postRes.TotalRowCount).toBe(0);
+
+        const anchoredPostRes = await AnchoredConversationPostRunViewHook(
+            spoofedParams,
+            { Success: true, Results: [], RowCount: 0, TotalRowCount: 99, UserViewObject: null, ExecutionTime: 1, ErrorMessage: '' },
+            userB,
+            provider
+        );
+        expect(anchoredPostRes.TotalRowCount).toBe(0);
     });
 });

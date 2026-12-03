@@ -50,14 +50,19 @@ import {
     CONVERSATION_FAMILY_ENTITIES,
     CONVERSATION_READ_PROTECTED_ENTITIES,
     FilterReadableConversationChildren,
+    GetPendingSplitAnchoredCount,
     IsConversationProtectedEntity,
     IsConversationSqlScopedExact,
     IsInternalConversationSecurityQuery,
     MarkConversationSqlScopedExact,
     MarkInternalConversationSecurityQuery,
+    SetPendingSplitAnchoredCount,
     type ConversationEntityKind,
 } from './ConversationChildReadHelpers';
-import { BuildConversationReadableSqlPredicate } from './ConversationSqlPredicateBuilder';
+import {
+    BuildConversationReadableSqlPredicate,
+    CountReadableAnchoredMatchesKeyset,
+} from './ConversationSqlPredicateBuilder';
 
 export {
     AttachSupportComplianceAccessContext,
@@ -662,6 +667,23 @@ export const ConversationPreRunViewHook: PreRunViewHook = async (
     const reqFields = requiredFieldsForKind(kind);
 
     if (params.ResultType === 'count_only') {
+        // When anchored pre-resolution overflowed, keep non-anchored rows 100% exact in SQL
+        // (`NonAnchoredSQL` COUNT(*)) and add the exact keyset-paged anchored readable count
+        // in `PostRunView` — never switch the whole read back to capped counts.
+        if (predicate.AnchoredOverflowed && predicate.AnchoredCandidateSQL) {
+            const scoped = AttachServerSecurityPredicate(params, predicate.NonAnchoredSQL);
+            MarkConversationSqlScopedExact(scoped);
+            SetResolvedSupportComplianceScope(scoped, predicate.SupportScope);
+            SetPendingSplitAnchoredCount(scoped, {
+                TargetEntityName: entityName,
+                Kind: kind,
+                AnchoredCandidateSql: predicate.AnchoredCandidateSQL,
+                NonAnchoredSql: predicate.NonAnchoredSQL,
+                OriginalParams: { ...params },
+                MainQueryIsNonAnchoredOnly: true,
+            });
+            return scoped;
+        }
         if (predicate.IsExact) {
             const scoped = AttachServerSecurityPredicate(params, predicate.SQL);
             MarkConversationSqlScopedExact(scoped);
@@ -701,6 +723,15 @@ export const ConversationPreRunViewHook: PreRunViewHook = async (
     }
     if (predicate.IsExact) {
         MarkConversationSqlScopedExact(scoped);
+    } else if (predicate.AnchoredOverflowed && predicate.AnchoredCandidateSQL) {
+        SetPendingSplitAnchoredCount(scoped, {
+            TargetEntityName: entityName,
+            Kind: kind,
+            AnchoredCandidateSql: predicate.AnchoredCandidateSQL,
+            NonAnchoredSql: predicate.NonAnchoredSQL,
+            OriginalParams: { ...params },
+            MainQueryIsNonAnchoredOnly: false,
+        });
     }
     SetResolvedSupportComplianceScope(scoped, predicate.SupportScope);
     return scoped;
@@ -736,6 +767,7 @@ export const ConversationPostRunViewHook: PostRunViewHook = async (
 
     const wasCountOnly = isCountOnlyConverted(params);
     const sqlScopedExact = IsConversationSqlScopedExact(params);
+    const pendingSplit = GetPendingSplitAnchoredCount(params);
     const preResolvedSupportScope = GetResolvedSupportComplianceScope(params);
     const supportScope =
         preResolvedSupportScope !== undefined
@@ -744,12 +776,45 @@ export const ConversationPostRunViewHook: PostRunViewHook = async (
                 ? ResolveSupportComplianceReadScope(params, ClientClauseScreen.DialectFor(resolvedProvider), kind)
                 : null;
 
-    // Empty Results: when PreRunView attached an exact SQL readable-set predicate (and NOT under
-    // Support & Compliance cross-user scope, which must never disclose TotalRowCount without an audit row),
-    // real SQL `count_only` (Results: [], TotalRowCount: N) and empty pages preserve the exact DB count.
-    // Otherwise (e.g. PreRunView bypassed, non-exact fallback, or unaudited empty Support page),
-    // never return a non-zero TotalRowCount.
+    // Empty Results:
+    // 1. Split exact `count_only` on anchored overflow: `results.TotalRowCount` is the exact SQL
+    //    non-anchored count; add the exact keyset-paged anchored readable count.
+    // 2. Standard exact SQL `count_only` or empty page (not under Support & Compliance scope):
+    //    preserve exact DB count.
+    // 3. Otherwise (PreRunView bypassed, non-exact fallback, or unaudited empty Support page):
+    //    never return a non-zero TotalRowCount.
     if (!Array.isArray(results.Results) || results.Results.length === 0) {
+        if (pendingSplit && pendingSplit.MainQueryIsNonAnchoredOnly && !supportScope) {
+            try {
+                const anchoredCount = await CountReadableAnchoredMatchesKeyset(
+                    resolvedProvider,
+                    contextUser,
+                    pendingSplit.TargetEntityName,
+                    pendingSplit.Kind,
+                    pendingSplit.OriginalParams,
+                    pendingSplit.AnchoredCandidateSql,
+                    (ids) => HydrateConversationRows(resolvedProvider, contextUser, ids)
+                );
+                return {
+                    ...results,
+                    Results: [],
+                    RowCount: 0,
+                    TotalRowCount: (results.TotalRowCount ?? 0) + anchoredCount,
+                };
+            } catch (error) {
+                LogError(
+                    `ConversationPostRunViewHook split anchored count failed on ${entityName}: ${
+                        error instanceof Error ? error.message : String(error)
+                    }`
+                );
+                return {
+                    ...results,
+                    Results: [],
+                    RowCount: 0,
+                    TotalRowCount: 0,
+                };
+            }
+        }
         if (sqlScopedExact && !wasCountOnly && !supportScope) {
             return results;
         }
@@ -827,6 +892,39 @@ export const ConversationPostRunViewHook: PostRunViewHook = async (
                 RowCount: 0,
                 TotalRowCount: count,
             };
+        }
+        // Extreme single-user anchored cardinality (>MAX_INLINE_ANCHORED_IDS) on a paged data read:
+        // compute exact TotalRowCount via split (non-anchored SQL COUNT(*) + keyset-paged anchored count).
+        if (pendingSplit && !pendingSplit.MainQueryIsNonAnchoredOnly && !supportScope) {
+            const rv = RunView.FromMetadataProvider(resolvedProvider);
+            const nonAnchoredCountParams: RunViewParams = {
+                EntityName: pendingSplit.OriginalParams.EntityName ?? pendingSplit.TargetEntityName,
+                ViewID: pendingSplit.OriginalParams.ViewID,
+                ViewName: pendingSplit.OriginalParams.ViewName,
+                ViewEntity: pendingSplit.OriginalParams.ViewEntity,
+                ExtraFilter: pendingSplit.OriginalParams.ExtraFilter,
+                Parameters: pendingSplit.OriginalParams.Parameters,
+                UserSearchString: pendingSplit.OriginalParams.UserSearchString,
+                ResultType: 'count_only',
+            };
+            const scopedNonAnchored = AttachServerSecurityPredicate(nonAnchoredCountParams, pendingSplit.NonAnchoredSql);
+            MarkInternalConversationSecurityQuery(scopedNonAnchored);
+            const nonAnchoredRes = await rv.RunView(scopedNonAnchored, contextUser);
+            const anchoredCount = await CountReadableAnchoredMatchesKeyset(
+                resolvedProvider,
+                contextUser,
+                pendingSplit.TargetEntityName,
+                pendingSplit.Kind,
+                pendingSplit.OriginalParams,
+                pendingSplit.AnchoredCandidateSql,
+                (ids) => HydrateConversationRows(resolvedProvider, contextUser, ids)
+            );
+            if (nonAnchoredRes.Success) {
+                return {
+                    ...finalFiltered,
+                    TotalRowCount: (nonAnchoredRes.TotalRowCount ?? 0) + anchoredCount,
+                };
+            }
         }
         return finalFiltered;
     } catch (error) {

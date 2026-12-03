@@ -1,5 +1,5 @@
 /**
- * conversation-read-hardening.checks.ts — 'conversation-read-hardening' bundle (CRH1–CRH11).
+ * conversation-read-hardening.checks.ts — 'conversation-read-hardening' bundle (CRH1–CRH12).
  *
  * End-to-end live-database verification of conversation read authorization, child-entity
  * isolation, feedback-query scoping, single-record reads, count/paging accuracy, role grants
@@ -47,6 +47,11 @@ import {
 } from '@memberjunction/core-entities';
 import {
     AttachSupportComplianceAccessContext,
+    GetConversationAnchoredPreResolutionStats,
+    ResetAnchoredOverflowLogForTest,
+    ResetConversationAnchoredPreResolutionStats,
+    RunWithConversationReadSecurityCache,
+    SetAnchoredPrecomputeLimit,
 } from '@memberjunction/core-entities-server';
 import {
     UserCache,
@@ -1435,6 +1440,178 @@ export const ConversationReadHardeningChecks: NamedCheck[] = [
                     `Expected audit Details with reason and conversationCount=5, got ${latestAudit.Results[0].Details}`,
                 );
             } finally {
+                Object.defineProperty(convEntity!, 'UserViewMaxRows', {
+                    value: originalUserViewMaxRows,
+                    configurable: true,
+                    writable: true,
+                });
+                for (const id of createdConvIds) {
+                    await safeDelete(ctx, 'MJ: Conversations', id);
+                }
+            }
+        },
+    },
+    {
+        Id: 'conversation-read-hardening.CRH12',
+        Name: 'CRH12: Anchored pre-resolution overflow stays exact (count_only, 3-page TotalRowCount, full pages) and non-anchored / cached list reads avoid redundant queries',
+        RequiresMutation: true,
+        Fn: async (ctx: IntegrationCheckContext): Promise<void> => {
+            const f = requireFixtures();
+            const rv = RunView.FromMetadataProvider(ctx.Provider);
+            const convEntity = ctx.Provider.EntityByName('MJ: Conversations');
+            const usersEntity = ctx.Provider.EntityByName('MJ: Users');
+            Assert(convEntity !== undefined && usersEntity !== undefined, 'MJ: Conversations and MJ: Users entities must exist');
+
+            const overflowTag = `CRH12_${RUN_TAG}`;
+            const createdConvIds: string[] = [];
+            const readableAnchoredIds = new Set<string>();
+            const deniedAnchoredIds = new Set<string>();
+            const ownedNonAnchoredIds = new Set<string>();
+            const originalUserViewMaxRows = convEntity!.UserViewMaxRows;
+
+            // Lower the anchored pre-resolution limit to 3 and UserViewMaxRows to 5 so 8 anchored rows
+            // force overflow while 12 total readable rows exceed UserViewMaxRows.
+            SetAnchoredPrecomputeLimit(3);
+            ResetAnchoredOverflowLogForTest();
+            ResetConversationAnchoredPreResolutionStats();
+
+            try {
+                // 1. Seed 8 anchored conversations on MJ: Users (> limit 3):
+                //    - 5 anchored to a readable record (UserA) -> readable by UserB
+                //    - 3 anchored to a non-existent record UUID -> denied to UserB by FilterAnchoredConversationsForUser
+                for (let i = 0; i < 8; i++) {
+                    const isReadable = i < 5;
+                    const c = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', ctx.User);
+                    c.NewRecord();
+                    c.UserID = f.UserA.ID;
+                    c.Name = `${overflowTag}_${isReadable ? 'A_READ' : 'A_DENY'}_${String(i).padStart(2, '0')}`;
+                    c.TypeID = BUILT_IN_CONVERSATION_TYPE_IDS.COMMENT;
+                    c.LinkedEntityID = usersEntity!.ID;
+                    c.LinkedRecordID = isReadable
+                        ? f.UserA.ID
+                        : `00000000-0000-4000-8000-00000000de0${i}`;
+                    c.AnchorType = 'Record';
+                    c.AnchorMetadata = JSON.stringify({ anchorDisplayName: `Anchored ${i}` });
+                    Assert(await c.Save(), `Failed to save CRH12 anchored conv ${i}: ${c.LatestResult?.CompleteMessage ?? ''}`);
+                    createdConvIds.push(c.ID);
+                    if (isReadable) {
+                        readableAnchoredIds.add(c.ID.toLowerCase());
+                    } else {
+                        deniedAnchoredIds.add(c.ID.toLowerCase());
+                    }
+                }
+
+                // 2. Seed 7 non-anchored conversations owned by UserB -> total readable for UserB = 7 + 5 = 12
+                for (let i = 0; i < 7; i++) {
+                    const c = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', f.UserB);
+                    c.NewRecord();
+                    c.UserID = f.UserB.ID;
+                    c.Name = `${overflowTag}_B_OWN_${String(i).padStart(2, '0')}`;
+                    c.TypeID = BUILT_IN_CONVERSATION_TYPE_IDS.CHAT;
+                    Assert(await c.Save(), `Failed to save CRH12 owned conv ${i}: ${c.LatestResult?.CompleteMessage ?? ''}`);
+                    createdConvIds.push(c.ID);
+                    ownedNonAnchoredIds.add(c.ID.toLowerCase());
+                }
+
+                // Lower UserViewMaxRows to 5 to verify overflow count_only NEVER switches back to capped counts
+                Object.defineProperty(convEntity!, 'UserViewMaxRows', {
+                    value: 5,
+                    configurable: true,
+                    writable: true,
+                });
+
+                // 3. Exact count_only on overflow (12 = 7 non-anchored SQL + 5 keyset-paged anchored; > UserViewMaxRows=5)
+                const countRes = await rv.RunView(
+                    {
+                        EntityName: 'MJ: Conversations',
+                        ExtraFilter: `Name LIKE '${EscapeSQLString(overflowTag)}_%'`,
+                        ResultType: 'count_only',
+                    },
+                    f.UserB,
+                );
+                Assert(countRes.Success, `Overflow count_only failed: ${countRes.ErrorMessage}`);
+                Assert(
+                    countRes.TotalRowCount === 12,
+                    `Expected exact split count_only TotalRowCount=12 under anchored overflow (limit=3, UserViewMaxRows=5), got ${countRes.TotalRowCount}`,
+                );
+                Assert(
+                    GetConversationAnchoredPreResolutionStats().OverflowCount >= 1,
+                    'Expected anchored pre-resolution overflow counter >= 1',
+                );
+
+                Object.defineProperty(convEntity!, 'UserViewMaxRows', {
+                    value: originalUserViewMaxRows,
+                    configurable: true,
+                    writable: true,
+                });
+
+                // 4. Exact 3-page TotalRowCount=12 and FULL pages (4, 4, 4) under overflow + request-scoped cache
+                ResetConversationAnchoredPreResolutionStats();
+                const seenB = new Set<string>();
+                await RunWithConversationReadSecurityCache(async () => {
+                    for (const startRow of [0, 4, 8]) {
+                        const page = await rv.RunView<{ ID: string; Name: string }>(
+                            {
+                                EntityName: 'MJ: Conversations',
+                                ExtraFilter: `Name LIKE '${EscapeSQLString(overflowTag)}_%'`,
+                                OrderBy: 'Name ASC',
+                                MaxRows: 4,
+                                StartRow: startRow,
+                                ResultType: 'simple',
+                            },
+                            f.UserB,
+                        );
+                        Assert(page.Success, `Overflow page startRow=${startRow} failed: ${page.ErrorMessage}`);
+                        Assert(
+                            page.Results.length === 4,
+                            `Expected full page of 4 rows under overflow at startRow=${startRow}, got ${page.Results.length}`,
+                        );
+                        Assert(
+                            page.TotalRowCount === 12,
+                            `Expected exact TotalRowCount=12 under overflow at startRow=${startRow}, got ${page.TotalRowCount}`,
+                        );
+                        for (const row of page.Results) {
+                            const norm = row.ID.toLowerCase();
+                            Assert(!deniedAnchoredIds.has(norm), `Denied anchored conversation ${norm} leaked on overflow page`);
+                            seenB.add(norm);
+                        }
+                    }
+                });
+                Assert(seenB.size === 12, `Expected 12 unique readable rows across 3 overflow pages, got ${seenB.size}`);
+                for (const id of [...readableAnchoredIds, ...ownedNonAnchoredIds]) {
+                    Assert(seenB.has(id), `Expected readable conversation ${id} across 3 overflow pages`);
+                }
+                // Request-scoped cache must have resolved anchored candidates AT MOST ONCE across all 3 pages
+                const cachedStats = GetConversationAnchoredPreResolutionStats();
+                Assert(
+                    cachedStats.CandidateQueryCount === 1 && cachedStats.CacheHitCount >= 2,
+                    `Expected 1 candidate query and >=2 cache hits across 3 pages in one request, got queries=${cachedStats.CandidateQueryCount}, hits=${cachedStats.CacheHitCount}`,
+                );
+
+                // 5. Plain non-anchored list read (`AnchorType IS NULL`) must issue ZERO anchored candidate queries
+                ResetConversationAnchoredPreResolutionStats();
+                const nonAnchoredList = await rv.RunView<{ ID: string }>(
+                    {
+                        EntityName: 'MJ: Conversations',
+                        ExtraFilter: `AnchorType IS NULL AND Name LIKE '${EscapeSQLString(overflowTag)}_%'`,
+                        OrderBy: 'Name ASC',
+                        MaxRows: 10,
+                        ResultType: 'simple',
+                    },
+                    f.UserB,
+                );
+                Assert(nonAnchoredList.Success, `Non-anchored list read failed: ${nonAnchoredList.ErrorMessage}`);
+                Assert(
+                    nonAnchoredList.Results.length === 7 && nonAnchoredList.TotalRowCount === 7,
+                    `Expected 7 non-anchored conversations for B, got len=${nonAnchoredList.Results.length}, total=${nonAnchoredList.TotalRowCount}`,
+                );
+                const nonAnchoredStats = GetConversationAnchoredPreResolutionStats();
+                Assert(
+                    nonAnchoredStats.CandidateQueryCount === 0 && nonAnchoredStats.SkippedByFilterCount === 1,
+                    `Plain non-anchored list read must run 0 anchored candidate queries, got queries=${nonAnchoredStats.CandidateQueryCount}, skipped=${nonAnchoredStats.SkippedByFilterCount}`,
+                );
+            } finally {
+                SetAnchoredPrecomputeLimit(null);
                 Object.defineProperty(convEntity!, 'UserViewMaxRows', {
                     value: originalUserViewMaxRows,
                     configurable: true,

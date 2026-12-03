@@ -35,6 +35,7 @@ import {
     type UserInfo,
 } from '@memberjunction/core';
 import { UserCache } from '@memberjunction/generic-database-provider';
+import { RunWithConversationReadSecurityCache } from '@memberjunction/core-entities-server';
 import {
     EscapeSQLString,
     GetGlobalObjectStore,
@@ -372,7 +373,9 @@ export function RunGraphQLOperationWithImpersonationSession<TResult>(
     const session = GetImpersonationSession(wsContext?.userPayload);
 
     const runWithRLS = (): TResult => {
-        const raw = RLSSessionContext.Instance.RunWithUser(user, () => runner(args));
+        const raw = RLSSessionContext.Instance.RunWithUser(user, () =>
+            RunWithConversationReadSecurityCache(() => runner(args))
+        );
         if (isAsyncIterable(raw)) {
             return wrapAsyncIterableWithUser(raw, user) as unknown as TResult;
         }

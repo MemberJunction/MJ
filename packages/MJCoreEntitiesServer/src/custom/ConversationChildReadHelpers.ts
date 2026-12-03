@@ -12,7 +12,27 @@ import { EscapeSQLString, IsValidUUID, NormalizeUUID } from '@memberjunction/glo
 
 const INTERNAL_CONVERSATION_SECURITY_SYMBOL = Symbol.for('__MJ_INTERNAL_CONVERSATION_SECURITY_PARAMS__');
 const CONVERSATION_SQL_SCOPED_EXACT_SYMBOL = Symbol.for('__MJ_CONVERSATION_SQL_SCOPED_EXACT__');
+const PENDING_SPLIT_ANCHORED_COUNT_SYMBOL = Symbol.for('__MJ_CONVERSATION_PENDING_SPLIT_ANCHORED_COUNT__');
 const IN_CLAUSE_CHUNK = 100;
+
+/**
+ * Metadata attached by `ConversationPreRunViewHook` when anchored conversation pre-resolution
+ * overflows `GetAnchoredPrecomputeLimit()` on a `count_only` (or extreme-cardinality paged) read.
+ * `ConversationPostRunViewHook` uses this to add the exact keyset-paged anchored readable count
+ * to the exact SQL non-anchored count without ever switching the read to capped counts.
+ */
+export interface PendingSplitAnchoredCount {
+    readonly TargetEntityName: string;
+    readonly Kind: ConversationEntityKind;
+    /** Dialect-quoted SQL predicate selecting only anchored candidate rows for `TargetEntityName`. */
+    readonly AnchoredCandidateSql: string;
+    /** Dialect-quoted SQL predicate selecting only non-anchored readable rows for `TargetEntityName`. */
+    readonly NonAnchoredSql: string;
+    /** Shallow snapshot of the original caller `RunViewParams` (ExtraFilter, Parameters, ViewID/ViewEntity). */
+    readonly OriginalParams: RunViewParams;
+    /** True when the main SQL query executed `NonAnchoredSql` for `count_only`. */
+    readonly MainQueryIsNonAnchoredOnly: boolean;
+}
 
 /** Conversation-family root and IS-A descendant entities. */
 export const CONVERSATION_FAMILY_ENTITIES: readonly string[] = [
@@ -74,6 +94,19 @@ export function IsConversationSqlScopedExact(params: object | null | undefined):
         return false;
     }
     return Boolean((params as Record<symbol, boolean | undefined>)[CONVERSATION_SQL_SCOPED_EXACT_SYMBOL]);
+}
+
+/** Attaches split anchored-count metadata on `params` via a non-serializable Symbol (never settable by clients). */
+export function SetPendingSplitAnchoredCount(params: object, info: PendingSplitAnchoredCount): void {
+    (params as Record<symbol, PendingSplitAnchoredCount>)[PENDING_SPLIT_ANCHORED_COUNT_SYMBOL] = info;
+}
+
+/** Reads any pending split anchored-count metadata attached by `ConversationPreRunViewHook`. */
+export function GetPendingSplitAnchoredCount(params: object | null | undefined): PendingSplitAnchoredCount | null {
+    if (!params || typeof params !== 'object') {
+        return null;
+    }
+    return (params as Record<symbol, PendingSplitAnchoredCount | undefined>)[PENDING_SPLIT_ANCHORED_COUNT_SYMBOL] ?? null;
 }
 
 export function ClassifyConversationEntity(

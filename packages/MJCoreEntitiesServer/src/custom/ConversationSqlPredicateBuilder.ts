@@ -1,6 +1,10 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
+    AttachServerSecurityPredicate,
+    CompositeKey,
     IMetadataProvider,
     LogError,
+    LogStatus,
     RunView,
     RunViewParams,
     UserInfo,
@@ -17,9 +21,11 @@ import {
     type MJConversationEntity,
 } from '@memberjunction/core-entities';
 import { ClientClauseScreen, UserCache } from '@memberjunction/generic-database-provider';
-import { EscapeSQLString, IsValidUUID, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, MJGlobal, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import type { SQLParserDialect } from '@memberjunction/sql-dialect';
+import { SplitTopLevelAndTerms } from '@memberjunction/sql-parser';
 import {
+    HydrateDetailConversationIds,
     MarkInternalConversationSecurityQuery,
     type ConversationEntityKind,
 } from './ConversationChildReadHelpers';
@@ -31,19 +37,67 @@ import {
 
 /** `MJ: Resource Types.ID` for `MJ: Projects` (conversation folders). */
 const PROJECTS_RESOURCE_TYPE_ID = '88D0DF27-AF8F-43AC-9EC4-2AC314F49355';
+
+/**
+ * Maximum UUID literals per SQL `IN (...)` chunk. Kept at 200 so generated predicates stay well
+ * below SQL Server's 2,100-parameter / expression-tree stack ceiling and avoid deep PostgreSQL
+ * parser recursion while keeping the number of OR chunks small.
+ */
 const UUID_IN_CHUNK_SIZE = 200;
-const ANCHORED_PRECOMPUTE_LIMIT = 2000;
+
+/**
+ * Default single-shot cap for anchored conversation pre-resolution before switching to bounded
+ * keyset pagination + split exact counting. 2,000 rows keeps typical workspaces on a single fast
+ * round-trip while bounding per-page memory on large installs with thousands of record comments
+ * or field suggestions. Configurable via `SetAnchoredPrecomputeLimit()` for testing/tuning.
+ */
+export const DEFAULT_ANCHORED_PRECOMPUTE_LIMIT = 2000;
+
+/**
+ * Maximum readable anchored conversation IDs inlined into a paged SQL `IN (...)` predicate after
+ * keyset overflow resolution (50 chunks of 200 UUIDs). Above this extreme single-user cardinality,
+ * paged reads fall back to SQL superset + PostRunView filtering while still computing exact
+ * `TotalRowCount` via the split exact counter.
+ */
+const MAX_INLINE_ANCHORED_IDS = 10000;
+
+const ANCHORED_RESOLUTION_CACHE_ALS_KEY = '___MJ_CONVERSATION_ANCHORED_RESOLUTION_ALS___';
+const ANCHORED_OVERFLOW_LOGGED_KEY = '___MJ_CONVERSATION_ANCHORED_OVERFLOW_LOGGED___';
+const ANCHORED_PRECOMPUTE_LIMIT_KEY = '___MJ_CONVERSATION_ANCHORED_PRECOMPUTE_LIMIT___';
+const ANCHORED_STATS_KEY = '___MJ_CONVERSATION_ANCHORED_STATS___';
+const PARAMS_ANCHORED_RESOLUTION_SYMBOL = Symbol.for('__MJ_CONVERSATION_ANCHORED_RESOLUTION__');
+
+export interface ConversationAnchoredResolutionStats {
+    CandidateQueryCount: number;
+    CacheHitCount: number;
+    SkippedByFilterCount: number;
+    OverflowCount: number;
+    KeysetPagesScanned: number;
+}
+
+export interface AnchoredResolutionResult {
+    readonly Ids: readonly string[];
+    readonly Overflowed: boolean;
+    readonly InlineCapExceeded: boolean;
+    readonly Failed: boolean;
+    /** Dialect-agnostic candidate filter on `MJ: Conversations` (null when skipped or 0 readable entities). */
+    readonly AnchoredCandidateFilter: string | null;
+}
 
 export interface ConversationSqlPredicateResult {
     /** Dialect-quoted SQL predicate to attach via `AttachServerSecurityPredicate`. */
     readonly SQL: string;
+    /** Dialect-quoted SQL predicate covering ONLY the non-anchored readable branches (exact). */
+    readonly NonAnchoredSQL: string;
+    /** Dialect-quoted SQL predicate selecting anchored candidate rows for the target entity, or null when none can match. */
+    readonly AnchoredCandidateSQL: string | null;
     /**
-     * True when the SQL predicate matches the exact readable set (so DB `count_only` and paged
-     * `TotalRowCount` are exact when `PostRunView` removes zero rows). False when the SQL predicate
-     * is a safe superset (e.g. > 2,000 anchored threads) and `PostRunView` must remain authoritative
-     * for counts.
+     * True when `SQL` matches the exact readable set (so DB `count_only` and paged `TotalRowCount`
+     * are exact when `PostRunView` removes zero rows).
      */
     readonly IsExact: boolean;
+    /** True when anchored candidate pre-resolution exceeded `GetAnchoredPrecomputeLimit()`. */
+    readonly AnchoredOverflowed: boolean;
     /** Resolved explicit Support & Compliance scope when applicable, else `null`. */
     readonly SupportScope: SupportComplianceReadScope | null;
 }
@@ -55,6 +109,125 @@ interface AnchoredRowStub {
     AnchorType?: MJConversationEntity['AnchorType'] | null;
     AnchorKey?: string | null;
     AnchorMetadata?: string | null;
+}
+
+interface RequestAnchoredCacheState {
+    ByScopeKey: Map<string, Promise<AnchoredResolutionResult>>;
+    BaseScopeKeyByUser: Map<string, string>;
+}
+
+interface CallerAnchoredNarrowing {
+    SkipAnchored: boolean;
+    PinnedLinkedEntityId: string | null;
+    PinnedLinkedRecordId: string | null;
+    PinnedUserId: string | null;
+    PinnedProjectId: string | null;
+    PinnedConversationIds: string[] | null;
+}
+
+function getGlobalStore(): Record<string, unknown> {
+    return MJGlobal.Instance.GetGlobalObjectStore() as Record<string, unknown>;
+}
+
+function getRequestCacheAls(): AsyncLocalStorage<RequestAnchoredCacheState> {
+    const store = getGlobalStore();
+    let als = store[ANCHORED_RESOLUTION_CACHE_ALS_KEY] as AsyncLocalStorage<RequestAnchoredCacheState> | undefined;
+    if (!als) {
+        als = new AsyncLocalStorage<RequestAnchoredCacheState>();
+        store[ANCHORED_RESOLUTION_CACHE_ALS_KEY] = als;
+    }
+    return als;
+}
+
+function getStatsObject(): ConversationAnchoredResolutionStats {
+    const store = getGlobalStore();
+    let stats = store[ANCHORED_STATS_KEY] as ConversationAnchoredResolutionStats | undefined;
+    if (!stats) {
+        stats = {
+            CandidateQueryCount: 0,
+            CacheHitCount: 0,
+            SkippedByFilterCount: 0,
+            OverflowCount: 0,
+            KeysetPagesScanned: 0,
+        };
+        store[ANCHORED_STATS_KEY] = stats;
+    }
+    return stats;
+}
+
+/** Returns diagnostic counters for anchored pre-resolution queries, cache hits, skips, and overflows. */
+export function GetConversationAnchoredPreResolutionStats(): Readonly<ConversationAnchoredResolutionStats> {
+    return { ...getStatsObject() };
+}
+
+/** Resets diagnostic counters for anchored pre-resolution (intended for unit/integration tests). */
+export function ResetConversationAnchoredPreResolutionStats(): void {
+    const stats = getStatsObject();
+    stats.CandidateQueryCount = 0;
+    stats.CacheHitCount = 0;
+    stats.SkippedByFilterCount = 0;
+    stats.OverflowCount = 0;
+    stats.KeysetPagesScanned = 0;
+}
+
+/** Returns the active anchored conversation pre-resolution limit (defaults to `DEFAULT_ANCHORED_PRECOMPUTE_LIMIT`). */
+export function GetAnchoredPrecomputeLimit(): number {
+    const configured = getGlobalStore()[ANCHORED_PRECOMPUTE_LIMIT_KEY];
+    if (typeof configured === 'number' && Number.isFinite(configured) && configured >= 1) {
+        return Math.floor(configured);
+    }
+    return DEFAULT_ANCHORED_PRECOMPUTE_LIMIT;
+}
+
+/**
+ * Overrides the anchored conversation pre-resolution limit (pass `null` to restore default 2,000).
+ * Intended for tests and operator tuning.
+ */
+export function SetAnchoredPrecomputeLimit(limit: number | null): void {
+    const store = getGlobalStore();
+    if (limit === null || !Number.isFinite(limit) || limit < 1) {
+        delete store[ANCHORED_PRECOMPUTE_LIMIT_KEY];
+        return;
+    }
+    store[ANCHORED_PRECOMPUTE_LIMIT_KEY] = Math.floor(limit);
+}
+
+/** Resets the process-wide "overflow already logged" latch (intended for unit/integration tests). */
+export function ResetAnchoredOverflowLogForTest(): void {
+    delete getGlobalStore()[ANCHORED_OVERFLOW_LOGGED_KEY];
+}
+
+/**
+ * Runs `fn` inside a request-scoped cache for anchored conversation pre-resolution so multiple
+ * `RunView` calls within the same HTTP/GraphQL/WebSocket request resolve anchored visibility at
+ * most once per user and scope.
+ */
+export function RunWithConversationReadSecurityCache<T>(fn: () => T): T {
+    const als = getRequestCacheAls();
+    if (als.getStore()) {
+        // Already inside an active request cache scope; reuse it.
+        return fn();
+    }
+    return als.run(
+        {
+            ByScopeKey: new Map<string, Promise<AnchoredResolutionResult>>(),
+            BaseScopeKeyByUser: new Map<string, string>(),
+        },
+        fn
+    );
+}
+
+/** Attaches a pre-computed anchored resolution onto `params` via a non-serializable Symbol. */
+export function AttachConversationAnchoredResolution(params: object, resolution: AnchoredResolutionResult): void {
+    (params as Record<symbol, AnchoredResolutionResult>)[PARAMS_ANCHORED_RESOLUTION_SYMBOL] = resolution;
+}
+
+/** Reads any Symbol-attached anchored resolution on `params` (ignores client-supplied string keys). */
+export function GetConversationAnchoredResolution(params: object | null | undefined): AnchoredResolutionResult | null {
+    if (!params || typeof params !== 'object') {
+        return null;
+    }
+    return (params as Record<symbol, AnchoredResolutionResult | undefined>)[PARAMS_ANCHORED_RESOLUTION_SYMBOL] ?? null;
 }
 
 function isPermissionWindowActive(perm: MJResourcePermissionEntity, now: Date): boolean {
@@ -147,75 +320,562 @@ function buildChunkedUuidInClause(colExpr: string, rawIds: readonly string[]): s
     return `(${chunks.join(' OR ')})`;
 }
 
-async function resolveReadableAnchoredConversationIds(
-    provider: IMetadataProvider,
-    user: UserInfo
-): Promise<{ Ids: string[]; Overflowed: boolean; Failed: boolean }> {
-    try {
-        const entities = provider.Entities ?? [];
-        const readableEntityIds: string[] = [];
-        for (const entity of entities) {
-            if (entity.ID && entity.GetUserPermisions(user).CanRead) {
-                readableEntityIds.push(entity.ID);
+function stripOuterParens(expr: string): string {
+    let s = expr.trim();
+    while (s.startsWith('(') && s.endsWith(')')) {
+        let depth = 0;
+        let wrapsAll = true;
+        for (let i = 0; i < s.length - 1; i++) {
+            const ch = s[i];
+            if (ch === '(') depth++;
+            else if (ch === ')') {
+                depth--;
+                if (depth === 0) {
+                    wrapsAll = false;
+                    break;
+                }
             }
         }
-        if (entities.length > 0 && readableEntityIds.length === 0) {
-            return { Ids: [], Overflowed: false, Failed: false };
-        }
+        if (!wrapsAll) break;
+        s = s.slice(1, -1).trim();
+    }
+    return s;
+}
 
+function normalizeIdentifierName(raw: string): string {
+    const trimmed = raw.trim();
+    const dotIdx = trimmed.lastIndexOf('.');
+    const tail = dotIdx >= 0 ? trimmed.slice(dotIdx + 1).trim() : trimmed;
+    return tail.replace(/^\[|\]$|^"|"$/g, '').trim().toLowerCase();
+}
+
+function matchIsNullColumn(term: string): string | null {
+    const m = /^([A-Za-z0-9_.\[\]"]+)\s+IS\s+NULL$/i.exec(term);
+    return m ? normalizeIdentifierName(m[1]) : null;
+}
+
+function matchEqLiteral(term: string): { Column: string; Value: string } | null {
+    const m = /^([A-Za-z0-9_.\[\]"]+)\s*=\s*N?'((?:''|[^'])*)'$/i.exec(term);
+    if (!m) {
+        return null;
+    }
+    return {
+        Column: normalizeIdentifierName(m[1]),
+        Value: m[2].replace(/''/g, "'"),
+    };
+}
+
+function matchUuidInClause(term: string): { Column: string; Values: string[] } | null {
+    const m = /^([A-Za-z0-9_.\[\]"]+)\s+IN\s*\(([^)]+)\)$/i.exec(term);
+    if (!m) {
+        return null;
+    }
+    const rawParts = m[2].split(',').map((p) => p.trim());
+    const values: string[] = [];
+    for (const part of rawParts) {
+        const lm = /^N?'([^']+)'$/i.exec(part);
+        if (!lm || !IsValidUUID(lm[1].trim())) {
+            return null;
+        }
+        values.push(lm[1].trim());
+    }
+    if (values.length === 0) {
+        return null;
+    }
+    return { Column: normalizeIdentifierName(m[1]), Values: values };
+}
+
+/**
+ * Inspects caller `params.ExtraFilter` (strictly top-level `AND` terms only) to narrow or skip
+ * anchored conversation candidate queries before executing SQL. Never widens access.
+ */
+function extractAnchoredCallerNarrowing(
+    params: RunViewParams,
+    dialect: SQLParserDialect,
+    kind: ConversationEntityKind
+): CallerAnchoredNarrowing {
+    const out: CallerAnchoredNarrowing = {
+        SkipAnchored: false,
+        PinnedLinkedEntityId: null,
+        PinnedLinkedRecordId: null,
+        PinnedUserId: null,
+        PinnedProjectId: null,
+        PinnedConversationIds: null,
+    };
+    const rawFilter = typeof params.ExtraFilter === 'string' ? params.ExtraFilter.trim() : '';
+    if (!rawFilter) {
+        return out;
+    }
+    const terms = SplitTopLevelAndTerms(rawFilter, dialect);
+    if (!terms || terms.length === 0) {
+        // Top-level OR present or unparseable: do not assume narrowing.
+        return out;
+    }
+    for (const rawTerm of terms) {
+        const term = stripOuterParens(rawTerm);
+        const nullCol = matchIsNullColumn(term);
+        if (
+            kind === 'family' &&
+            (nullCol === 'anchortype' || nullCol === 'linkedentityid' || nullCol === 'linkedrecordid')
+        ) {
+            out.SkipAnchored = true;
+            return out;
+        }
+        const eq = matchEqLiteral(term);
+        if (eq) {
+            if (kind === 'family') {
+                if (eq.Column === 'linkedentityid' && IsValidUUID(eq.Value)) {
+                    out.PinnedLinkedEntityId = eq.Value.trim();
+                } else if (eq.Column === 'linkedrecordid' && eq.Value.trim().length > 0) {
+                    out.PinnedLinkedRecordId = eq.Value.trim();
+                } else if (eq.Column === 'userid' && IsValidUUID(eq.Value)) {
+                    out.PinnedUserId = eq.Value.trim();
+                } else if (eq.Column === 'projectid' && IsValidUUID(eq.Value)) {
+                    out.PinnedProjectId = eq.Value.trim();
+                } else if (eq.Column === 'id' && IsValidUUID(eq.Value)) {
+                    out.PinnedConversationIds = [eq.Value.trim()];
+                }
+            } else if (kind === 'direct-child' && eq.Column === 'conversationid' && IsValidUUID(eq.Value)) {
+                out.PinnedConversationIds = [eq.Value.trim()];
+            }
+            continue;
+        }
+        const inClause = matchUuidInClause(term);
+        if (inClause) {
+            if (kind === 'family' && inClause.Column === 'id') {
+                out.PinnedConversationIds = inClause.Values;
+            } else if (kind === 'direct-child' && inClause.Column === 'conversationid') {
+                out.PinnedConversationIds = inClause.Values;
+            }
+        }
+    }
+    return out;
+}
+
+function buildSinglePkKey(provider: IMetadataProvider, entityName: string, idValue: string): CompositeKey {
+    const entity =
+        (typeof provider.EntityByName === 'function' ? provider.EntityByName(entityName) : undefined) ??
+        provider.Entities?.find((e) => e.Name.trim().toLowerCase() === entityName.trim().toLowerCase());
+    const pkFieldName = entity?.FirstPrimaryKey?.Name; // first-pk-ok: keyset AfterKey cursor on single-UUID-PK conversation-family/child entities
+    if (pkFieldName) {
+        return new CompositeKey([{ FieldName: pkFieldName, Value: idValue }]);
+    }
+    return CompositeKey.FromID(idValue); // first-pk-ok: fallback single-UUID PK cursor for conversation-family/child entities
+}
+
+async function logAnchoredOverflowOnce(
+    provider: IMetadataProvider,
+    systemUser: UserInfo,
+    limit: number,
+    candidateExtraFilter: string
+): Promise<void> {
+    const store = getGlobalStore();
+    if (store[ANCHORED_OVERFLOW_LOGGED_KEY]) {
+        return;
+    }
+    store[ANCHORED_OVERFLOW_LOGGED_KEY] = true;
+    let totalCountLabel = `>${limit}`;
+    try {
+        const rv = RunView.FromMetadataProvider(provider);
+        const countParams: RunViewParams = {
+            EntityName: 'MJ: Conversations',
+            ExtraFilter: candidateExtraFilter,
+            ResultType: 'count_only',
+        };
+        MarkInternalConversationSecurityQuery(countParams);
+        const countRes = await rv.RunView(countParams, systemUser);
+        if (countRes.Success && typeof countRes.TotalRowCount === 'number') {
+            totalCountLabel = String(countRes.TotalRowCount);
+        }
+    } catch {
+        // Fall back to `>limit` if the diagnostic count query fails.
+    }
+    LogStatus(
+        `[ConversationReadSecurity] Anchored conversation pre-resolution exceeded limit (${limit}) with ${totalCountLabel} candidate anchored conversations; using split exact counting and keyset-paged anchored resolution.`
+    );
+}
+
+async function runAnchoredCandidateResolution(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    candidateExtraFilter: string
+): Promise<AnchoredResolutionResult> {
+    const stats = getStatsObject();
+    const limit = GetAnchoredPrecomputeLimit();
+    try {
         const systemUser =
             (await WellKnownUserSource.Instance.GetSystemUser(provider)) ??
             UserCache.Instance.GetSystemUser() ??
             user;
         const rv = RunView.FromMetadataProvider(provider);
+        const convEntity =
+            (typeof provider.EntityByName === 'function' ? provider.EntityByName('MJ: Conversations') : undefined) ??
+            provider.Entities?.find((e) => e.Name.trim().toLowerCase() === 'mj: conversations');
+        const pkName = convEntity?.FirstPrimaryKey?.Name ?? 'ID'; // first-pk-ok: keyset ORDER BY / AfterKey on MJ: Conversations single-UUID PK
+
         const queryParams: RunViewParams = {
             EntityName: 'MJ: Conversations',
-            ExtraFilter: 'AnchorType IS NOT NULL AND LinkedEntityID IS NOT NULL AND LinkedRecordID IS NOT NULL',
+            ExtraFilter: candidateExtraFilter,
+            OrderBy: `${pkName} ASC`,
             Fields: ['ID', 'LinkedEntityID', 'LinkedRecordID', 'AnchorType', 'AnchorKey', 'AnchorMetadata'],
-            MaxRows: ANCHORED_PRECOMPUTE_LIMIT + 1,
+            MaxRows: limit + 1,
             ResultType: 'simple',
         };
         MarkInternalConversationSecurityQuery(queryParams);
+        stats.CandidateQueryCount++;
         const res = await rv.RunView<AnchoredRowStub>(queryParams, systemUser);
         if (!res.Success || !Array.isArray(res.Results)) {
-            return { Ids: [], Overflowed: false, Failed: true };
+            return {
+                Ids: [],
+                Overflowed: false,
+                InlineCapExceeded: false,
+                Failed: true,
+                AnchoredCandidateFilter: candidateExtraFilter,
+            };
         }
         if (res.Results.length === 0) {
-            return { Ids: [], Overflowed: false, Failed: false };
-        }
-        if (res.Results.length > ANCHORED_PRECOMPUTE_LIMIT) {
-            return { Ids: [], Overflowed: true, Failed: false };
+            return {
+                Ids: [],
+                Overflowed: false,
+                InlineCapExceeded: false,
+                Failed: false,
+                AnchoredCandidateFilter: candidateExtraFilter,
+            };
         }
 
-        const allowed = await FilterAnchoredConversationsForUser(provider, user, res.Results);
-        const ids = allowed
-            .map((r) => r.ID?.trim() ?? '')
-            .filter((id) => IsValidUUID(id));
-        return { Ids: ids, Overflowed: false, Failed: false };
+        // Fast path: candidate count fits within single-shot limit
+        if (res.Results.length <= limit) {
+            const allowed = await FilterAnchoredConversationsForUser(provider, user, res.Results);
+            const ids = allowed.map((r) => r.ID?.trim() ?? '').filter((id) => IsValidUUID(id));
+            return {
+                Ids: ids,
+                Overflowed: false,
+                InlineCapExceeded: false,
+                Failed: false,
+                AnchoredCandidateFilter: candidateExtraFilter,
+            };
+        }
+
+        // Overflow path: log once per process with exact count, then walk all candidate pages via
+        // bounded keyset pagination (AfterKey) so readable anchored IDs stay exact without loading
+        // all candidates into memory at once.
+        stats.OverflowCount++;
+        await logAnchoredOverflowOnce(provider, systemUser, limit, candidateExtraFilter);
+
+        const readableIds: string[] = [];
+        let inlineCapExceeded = false;
+        let currentPage: AnchoredRowStub[] = res.Results.slice(0, limit);
+        while (currentPage.length > 0) {
+            stats.KeysetPagesScanned++;
+            const allowed = await FilterAnchoredConversationsForUser(provider, user, currentPage);
+            for (const row of allowed) {
+                const id = row.ID?.trim() ?? '';
+                if (!IsValidUUID(id)) continue;
+                if (readableIds.length < MAX_INLINE_ANCHORED_IDS) {
+                    readableIds.push(id);
+                } else {
+                    inlineCapExceeded = true;
+                }
+            }
+            if (currentPage.length < limit) {
+                break;
+            }
+            const lastRow = currentPage[currentPage.length - 1];
+            const lastId = lastRow?.ID?.trim();
+            if (!lastId || !IsValidUUID(lastId)) {
+                break;
+            }
+            const nextParams: RunViewParams = {
+                EntityName: 'MJ: Conversations',
+                ExtraFilter: candidateExtraFilter,
+                OrderBy: `${pkName} ASC`,
+                AfterKey: buildSinglePkKey(provider, 'MJ: Conversations', lastId),
+                Fields: ['ID', 'LinkedEntityID', 'LinkedRecordID', 'AnchorType', 'AnchorKey', 'AnchorMetadata'],
+                MaxRows: limit,
+                ResultType: 'simple',
+            };
+            MarkInternalConversationSecurityQuery(nextParams);
+            const nextRes = await rv.RunView<AnchoredRowStub>(nextParams, systemUser);
+            if (!nextRes.Success || !Array.isArray(nextRes.Results)) {
+                return {
+                    Ids: [],
+                    Overflowed: true,
+                    InlineCapExceeded: true,
+                    Failed: true,
+                    AnchoredCandidateFilter: candidateExtraFilter,
+                };
+            }
+            currentPage = nextRes.Results;
+        }
+
+        return {
+            Ids: readableIds,
+            Overflowed: true,
+            InlineCapExceeded: inlineCapExceeded,
+            Failed: false,
+            AnchoredCandidateFilter: candidateExtraFilter,
+        };
     } catch (err) {
         LogError(
             `ConversationSqlPredicateBuilder: anchored conversation pre-resolution failed: ${
                 err instanceof Error ? err.message : String(err)
             }`
         );
-        return { Ids: [], Overflowed: false, Failed: true };
+        return {
+            Ids: [],
+            Overflowed: false,
+            InlineCapExceeded: false,
+            Failed: true,
+            AnchoredCandidateFilter: candidateExtraFilter,
+        };
     }
+}
+
+async function resolveReadableAnchoredConversationIds(
+    provider: IMetadataProvider,
+    dialect: SQLParserDialect,
+    user: UserInfo,
+    kind: ConversationEntityKind,
+    params: RunViewParams
+): Promise<AnchoredResolutionResult> {
+    const stats = getStatsObject();
+
+    // 0. Reuse Symbol-attached resolution on params if already computed for this RunViewParams.
+    const onParams = GetConversationAnchoredResolution(params);
+    if (onParams) {
+        stats.CacheHitCount++;
+        return onParams;
+    }
+
+    // 1. Inspect caller ExtraFilter to skip or narrow anchored candidate resolution.
+    const narrowing = extractAnchoredCallerNarrowing(params, dialect, kind);
+    if (narrowing.SkipAnchored) {
+        stats.SkippedByFilterCount++;
+        return {
+            Ids: [],
+            Overflowed: false,
+            InlineCapExceeded: false,
+            Failed: false,
+            AnchoredCandidateFilter: null,
+        };
+    }
+
+    // 2. Restrict candidates in SQL to entities this user actually holds CanRead on.
+    const entities = provider.Entities ?? [];
+    const readableEntityIds: string[] = [];
+    const readableEntityNorms = new Set<string>();
+    for (const entity of entities) {
+        if (entity.ID && entity.GetUserPermisions(user).CanRead) {
+            readableEntityIds.push(entity.ID);
+            readableEntityNorms.add(NormalizeUUID(entity.ID));
+        }
+    }
+
+    let targetEntityIds: string[] = readableEntityIds;
+    if (narrowing.PinnedLinkedEntityId) {
+        if (entities.length > 0 && !readableEntityNorms.has(NormalizeUUID(narrowing.PinnedLinkedEntityId))) {
+            stats.SkippedByFilterCount++;
+            return {
+                Ids: [],
+                Overflowed: false,
+                InlineCapExceeded: false,
+                Failed: false,
+                AnchoredCandidateFilter: null,
+            };
+        }
+        targetEntityIds = [narrowing.PinnedLinkedEntityId];
+    } else if (entities.length > 0 && targetEntityIds.length === 0) {
+        stats.SkippedByFilterCount++;
+        return {
+            Ids: [],
+            Overflowed: false,
+            InlineCapExceeded: false,
+            Failed: false,
+            AnchoredCandidateFilter: null,
+        };
+    }
+
+    const baseParts: string[] = [
+        'AnchorType IS NOT NULL',
+        'LinkedEntityID IS NOT NULL',
+        'LinkedRecordID IS NOT NULL',
+    ];
+    if (targetEntityIds.length > 0) {
+        const entityIn = buildChunkedUuidInClause('LinkedEntityID', targetEntityIds);
+        if (entityIn) {
+            baseParts.push(`(${entityIn})`);
+        }
+    }
+    const baseFilter = baseParts.join(' AND ');
+
+    const narrowedParts: string[] = [...baseParts];
+    if (narrowing.PinnedLinkedRecordId) {
+        narrowedParts.push(`LinkedRecordID = '${EscapeSQLString(narrowing.PinnedLinkedRecordId)}'`);
+    }
+    if (narrowing.PinnedUserId) {
+        narrowedParts.push(`UserID = '${EscapeSQLString(narrowing.PinnedUserId)}'`);
+    }
+    if (narrowing.PinnedProjectId) {
+        narrowedParts.push(`ProjectID = '${EscapeSQLString(narrowing.PinnedProjectId)}'`);
+    }
+    if (narrowing.PinnedConversationIds && narrowing.PinnedConversationIds.length > 0) {
+        const idIn = buildChunkedUuidInClause('ID', narrowing.PinnedConversationIds);
+        if (idIn) {
+            narrowedParts.push(`(${idIn})`);
+        }
+    }
+    const candidateExtraFilter = narrowedParts.join(' AND ');
+    const isUnnarrowedBase = narrowedParts.length === baseParts.length && !narrowing.PinnedLinkedEntityId;
+
+    // 3. Request-scoped cache: at most one candidate resolution per request + user + scope.
+    const userNorm = NormalizeUUID(user.ID || '');
+    const scopeKey = `${userNorm}::${candidateExtraFilter}`;
+    const reqCache = getRequestCacheAls().getStore();
+    if (reqCache) {
+        const exactHit = reqCache.ByScopeKey.get(scopeKey);
+        if (exactHit) {
+            stats.CacheHitCount++;
+            return exactHit;
+        }
+        // If we already resolved the full unfiltered anchored set for this user in this request,
+        // reuse it without issuing another DB query when the caller only narrowed by Conversation IDs.
+        const baseKey = reqCache.BaseScopeKeyByUser.get(userNorm);
+        if (baseKey && narrowing.PinnedConversationIds && !narrowing.PinnedLinkedRecordId) {
+            const basePromise = reqCache.ByScopeKey.get(baseKey);
+            if (basePromise) {
+                const baseRes = await basePromise;
+                if (!baseRes.Failed && !baseRes.InlineCapExceeded) {
+                    stats.CacheHitCount++;
+                    const allowedPinned = new Set(narrowing.PinnedConversationIds.map((id) => NormalizeUUID(id)));
+                    return {
+                        ...baseRes,
+                        Ids: baseRes.Ids.filter((id) => allowedPinned.has(NormalizeUUID(id))),
+                        AnchoredCandidateFilter: candidateExtraFilter,
+                    };
+                }
+            }
+        }
+        const promise = runAnchoredCandidateResolution(provider, user, candidateExtraFilter);
+        reqCache.ByScopeKey.set(scopeKey, promise);
+        if (isUnnarrowedBase) {
+            reqCache.BaseScopeKeyByUser.set(userNorm, scopeKey);
+        }
+        return promise;
+    }
+
+    return runAnchoredCandidateResolution(provider, user, candidateExtraFilter);
+}
+
+/**
+ * Counts anchored rows matching the caller's `originalParams` (`ExtraFilter`, `Parameters`, `ViewID`,
+ * `ViewEntity`) via bounded keyset pagination (`AfterKey`) and `FilterAnchoredConversationsForUser`.
+ * Used on `count_only` overflow so non-anchored rows stay 100% SQL `COUNT(*)` and only anchored
+ * rows are counted via fetch-and-filter in bounded keyset pages.
+ */
+export async function CountReadableAnchoredMatchesKeyset(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    targetEntityName: string,
+    kind: ConversationEntityKind,
+    originalParams: RunViewParams,
+    anchoredCandidateSql: string,
+    hydrateConversations: (conversationIds: readonly string[]) => Promise<Map<string, AnchoredRowStub>>
+): Promise<number> {
+    const limit = GetAnchoredPrecomputeLimit();
+    const stats = getStatsObject();
+    const rv = RunView.FromMetadataProvider(provider);
+    const targetEntity =
+        (typeof provider.EntityByName === 'function' ? provider.EntityByName(targetEntityName) : undefined) ??
+        provider.Entities?.find((e) => e.Name.trim().toLowerCase() === targetEntityName.trim().toLowerCase());
+    const pkName = targetEntity?.FirstPrimaryKey?.Name ?? 'ID'; // first-pk-ok: keyset ORDER BY / AfterKey on single-UUID-PK conversation-family/child entities
+
+    const pageFields =
+        kind === 'family'
+            ? ['ID', 'LinkedEntityID', 'LinkedRecordID', 'AnchorType', 'AnchorKey', 'AnchorMetadata']
+            : kind === 'direct-child'
+                ? ['ID', 'ConversationID']
+                : ['ID', 'ConversationDetailID'];
+
+    let totalReadable = 0;
+    let afterKey: CompositeKey | undefined;
+
+    while (true) {
+        const pageParams: RunViewParams = {
+            EntityName: originalParams.EntityName ?? targetEntityName,
+            ViewID: originalParams.ViewID,
+            ViewName: originalParams.ViewName,
+            ViewEntity: originalParams.ViewEntity,
+            ExtraFilter: originalParams.ExtraFilter,
+            Parameters: originalParams.Parameters,
+            UserSearchString: originalParams.UserSearchString,
+            OrderBy: `${pkName} ASC`,
+            AfterKey: afterKey,
+            Fields: pageFields,
+            MaxRows: limit,
+            ResultType: 'simple',
+        };
+        const scopedPage = AttachServerSecurityPredicate(pageParams, anchoredCandidateSql);
+        MarkInternalConversationSecurityQuery(scopedPage);
+        stats.KeysetPagesScanned++;
+
+        const pageRes = await rv.RunView<Record<string, unknown>>(scopedPage, user);
+        if (!pageRes.Success || !Array.isArray(pageRes.Results) || pageRes.Results.length === 0) {
+            break;
+        }
+
+        const rows = pageRes.Results;
+        if (kind === 'family') {
+            const allowed = await FilterAnchoredConversationsForUser(provider, user, rows as unknown as AnchoredRowStub[]);
+            totalReadable += allowed.length;
+        } else if (kind === 'direct-child') {
+            const convIds = rows
+                .map((r) => (typeof r['ConversationID'] === 'string' ? r['ConversationID'].trim() : ''))
+                .filter((id) => IsValidUUID(id));
+            const hydrated = await hydrateConversations(convIds);
+            const allowed = await FilterAnchoredConversationsForUser(provider, user, [...hydrated.values()]);
+            const allowedNorms = new Set(allowed.map((a) => (a.ID ? NormalizeUUID(a.ID) : '')).filter(Boolean));
+            for (const row of rows) {
+                const cid = typeof row['ConversationID'] === 'string' ? row['ConversationID'].trim() : '';
+                if (cid && IsValidUUID(cid) && allowedNorms.has(NormalizeUUID(cid))) {
+                    totalReadable++;
+                }
+            }
+        } else if (kind === 'detail-child') {
+            const detailIds = rows
+                .map((r) => (typeof r['ConversationDetailID'] === 'string' ? r['ConversationDetailID'].trim() : ''))
+                .filter((id) => IsValidUUID(id));
+            const detailToConv = await HydrateDetailConversationIds(provider, user, detailIds);
+            const convIds = [...new Set(detailToConv.values())];
+            const hydrated = await hydrateConversations(convIds);
+            const allowed = await FilterAnchoredConversationsForUser(provider, user, [...hydrated.values()]);
+            const allowedNorms = new Set(allowed.map((a) => (a.ID ? NormalizeUUID(a.ID) : '')).filter(Boolean));
+            for (const row of rows) {
+                const did = typeof row['ConversationDetailID'] === 'string' ? row['ConversationDetailID'].trim() : '';
+                const cid = did ? detailToConv.get(NormalizeUUID(did)) : undefined;
+                if (cid && allowedNorms.has(NormalizeUUID(cid))) {
+                    totalReadable++;
+                }
+            }
+        }
+
+        if (rows.length < limit) {
+            break;
+        }
+        const lastRow = rows[rows.length - 1];
+        const lastPk = lastRow?.[pkName] ?? lastRow?.['ID'];
+        if (typeof lastPk !== 'string' || !IsValidUUID(lastPk)) {
+            break;
+        }
+        afterKey = buildSinglePkKey(provider, targetEntityName, lastPk);
+    }
+
+    return totalReadable;
 }
 
 /**
  * Builds the SQL readable-set predicate for `MJ: Conversations` (and its IS-A descendants, direct
  * children, and detail grandchildren) to attach via `AttachServerSecurityPredicate` BEFORE SQL
  * paging and `COUNT(*)`.
- *
- * Covers every grant path in `UserCanReadConversation`:
- * 1. Owner (`UserID = contextUser.ID`)
- * 2. Active `MJ: Resource Permissions` shares on `MJ: Conversations` (non-channel, non-anchored)
- * 3. Enrolled `MJ: Agent Channel Participants` rows (for `AGENT_CHANNEL` conversations)
- * 4. Inherited folder access (`ParentID IS NULL`, `ProjectID IS NOT NULL`, `inheritFolderAccess = true`,
- *    and folder is shared, owned by user, or Public `OwnerUserID IS NULL`)
- * 5. Readable anchored conversations (`AnchorType IS NOT NULL`, pre-evaluated through
- *    `FilterAnchoredConversationsForUser`)
- * 6. Explicitly scoped Support & Compliance reads (never ambient, never on `count_only`)
  */
 export async function BuildConversationReadableSqlPredicate(
     provider: IMetadataProvider,
@@ -234,7 +894,14 @@ export async function BuildConversationReadableSqlPredicate(
     if (user.IsMagicLinkAnonymous) {
         const expectedScope = user.MagicLinkScope?.ResourceID || user.AnonymousVisitorID;
         if (!expectedScope) {
-            return { SQL: '1 = 0', IsExact: true, SupportScope: null };
+            return {
+                SQL: '1 = 0',
+                NonAnchoredSQL: '1 = 0',
+                AnchoredCandidateSQL: null,
+                IsExact: true,
+                AnchoredOverflowed: false,
+                SupportScope: null,
+            };
         }
         const anonBranches: string[] = [
             `(${c('ParentID')} IS NULL AND ${c('ExternalID')} = '${EscapeSQLString(expectedScope)}')`,
@@ -244,15 +911,19 @@ export async function BuildConversationReadableSqlPredicate(
                 `(${c('ParentID')} IS NULL AND ${c('ExternalID')} IS NULL AND ${c('UserID')} = '${EscapeSQLString(user.ID)}')`
             );
         }
+        const wrapped = wrapForEntityKind(provider, dialect, kind, isDirectConversationsEntity, anonBranches.join(' OR '));
         return {
-            SQL: wrapForEntityKind(provider, dialect, kind, isDirectConversationsEntity, anonBranches.join(' OR ')),
+            SQL: wrapped,
+            NonAnchoredSQL: wrapped,
+            AnchoredCandidateSQL: null,
             IsExact: true,
+            AnchoredOverflowed: false,
             SupportScope: null,
         };
     }
 
     // 2. Authenticated user branches
-    const branches: string[] = [];
+    const nonAnchoredBranches: string[] = [];
     let isExact = true;
 
     const nonAnchoredGuard = `(${c('AnchorType')} IS NULL OR ${c('LinkedEntityID')} IS NULL OR ${c('LinkedRecordID')} IS NULL)`;
@@ -261,7 +932,7 @@ export async function BuildConversationReadableSqlPredicate(
     // 2a. Owner (non-anchored conversations only; anchored conversations are always gated through
     //     branch 2e / FilterAnchoredConversationsForUser so linked-record RLS/FLS applies even to the starter)
     if (IsValidUUID(user.ID)) {
-        branches.push(`(${nonAnchoredGuard} AND ${c('UserID')} = '${EscapeSQLString(user.ID)}')`);
+        nonAnchoredBranches.push(`(${nonAnchoredGuard} AND ${c('UserID')} = '${EscapeSQLString(user.ID)}')`);
     }
 
     // 2b. Direct conversation shares & shared folders from ResourcePermissionEngine
@@ -296,14 +967,14 @@ export async function BuildConversationReadableSqlPredicate(
 
     const sharedConvIn = buildChunkedUuidInClause(c('ID'), sharedConvIds);
     if (sharedConvIn) {
-        branches.push(`(${nonAnchoredGuard} AND ${nonChannelGuard} AND ${sharedConvIn})`);
+        nonAnchoredBranches.push(`(${nonAnchoredGuard} AND ${nonChannelGuard} AND ${sharedConvIn})`);
     }
 
     // 2c. Agent channel participant (non-correlated IN avoids outer/inner ID column shadowing
     //     when querying vwConversations directly or when count_only rewrites to BaseTable).
     if (IsValidUUID(user.ID)) {
         const acpView = quoteEntityView(provider, dialect, 'MJ: Agent Channel Participants', 'vwAgentChannelParticipants');
-        branches.push(
+        nonAnchoredBranches.push(
             `(${nonAnchoredGuard} AND ${c('TypeID')} = '${BUILT_IN_CONVERSATION_TYPE_IDS.AGENT_CHANNEL}' AND ${c('ID')} IN (` +
                 `SELECT _mj_acp.${dialect.QuoteIdentifier('AgentChannelID')} FROM ${acpView} _mj_acp ` +
                 `WHERE _mj_acp.${dialect.QuoteIdentifier('UserID')} = '${EscapeSQLString(user.ID)}'))`
@@ -332,25 +1003,10 @@ export async function BuildConversationReadableSqlPredicate(
     if (sharedFolderIn) {
         folderAccessParts.push(sharedFolderIn);
     }
-    branches.push(
+    nonAnchoredBranches.push(
         `(${nonAnchoredGuard} AND ${nonChannelGuard} AND ${c('ParentID')} IS NULL AND ${c('ProjectID')} IS NOT NULL ` +
             `AND (${inheritPatterns}) AND (${folderAccessParts.join(' OR ')}))`
     );
-
-    // 2e. Anchored conversations readable via linked entity/record/field security
-    const anchored = await resolveReadableAnchoredConversationIds(provider, user);
-    if (anchored.Failed) {
-        isExact = false;
-    } else if (anchored.Overflowed) {
-        // Safe superset: include anchored candidates in SQL and let PostRunView filter + clamp
-        branches.push(`(${c('AnchorType')} IS NOT NULL AND ${c('LinkedEntityID')} IS NOT NULL AND ${c('LinkedRecordID')} IS NOT NULL)`);
-        isExact = false;
-    } else {
-        const anchoredIn = buildChunkedUuidInClause(c('ID'), anchored.Ids);
-        if (anchoredIn) {
-            branches.push(`(${c('AnchorType')} IS NOT NULL AND ${anchoredIn})`);
-        }
-    }
 
     // 2f. Explicitly scoped Support & Compliance cross-user read (never ambient, never on count_only)
     const supportScope = UserHasSupportComplianceRole(user)
@@ -360,17 +1016,68 @@ export async function BuildConversationReadableSqlPredicate(
         if (supportScope.ScopeType === 'conversation-id' && supportScope.ConversationIDs) {
             const scopedIn = buildChunkedUuidInClause(c('ID'), supportScope.ConversationIDs);
             if (scopedIn) {
-                branches.push(`(${nonAnchoredGuard} AND ${scopedIn})`);
+                nonAnchoredBranches.push(`(${nonAnchoredGuard} AND ${scopedIn})`);
             }
         } else if (supportScope.ScopeType === 'owner-user' && supportScope.OwnerUserID) {
-            branches.push(`(${nonAnchoredGuard} AND ${c('UserID')} = '${EscapeSQLString(supportScope.OwnerUserID)}')`);
+            nonAnchoredBranches.push(`(${nonAnchoredGuard} AND ${c('UserID')} = '${EscapeSQLString(supportScope.OwnerUserID)}')`);
         }
     }
 
-    const combinedConvWhere = branches.length > 0 ? branches.join(' OR ') : '1 = 0';
+    const nonAnchoredWhere = nonAnchoredBranches.length > 0 ? nonAnchoredBranches.join(' OR ') : '1 = 0';
+    const nonAnchoredSql = wrapForEntityKind(provider, dialect, kind, isDirectConversationsEntity, nonAnchoredWhere);
+
+    // 2e. Anchored conversations readable via linked entity/record/field security
+    const anchored = await resolveReadableAnchoredConversationIds(provider, dialect, user, kind, params);
+    const allBranches: string[] = [...nonAnchoredBranches];
+    let anchoredCandidateSql: string | null = null;
+
+    if (anchored.AnchoredCandidateFilter) {
+        // Build dialect-quoted anchored candidate predicate for split counting on overflow.
+        const entities = provider.Entities ?? [];
+        const readableEntityIds = entities
+            .filter((e) => e.ID && e.GetUserPermisions(user).CanRead)
+            .map((e) => e.ID);
+        const anchoredConds: string[] = [
+            `${c('AnchorType')} IS NOT NULL`,
+            `${c('LinkedEntityID')} IS NOT NULL`,
+            `${c('LinkedRecordID')} IS NOT NULL`,
+        ];
+        if (readableEntityIds.length > 0) {
+            const entIn = buildChunkedUuidInClause(c('LinkedEntityID'), readableEntityIds);
+            if (entIn) {
+                anchoredConds.push(`(${entIn})`);
+            }
+        }
+        anchoredCandidateSql = wrapForEntityKind(
+            provider,
+            dialect,
+            kind,
+            isDirectConversationsEntity,
+            anchoredConds.join(' AND ')
+        );
+    }
+
+    if (anchored.Failed) {
+        isExact = false;
+    } else if (anchored.InlineCapExceeded) {
+        // Extreme single-user cardinality (>10,000 readable anchored threads): include anchored
+        // candidates in SQL and let PostRunView filter rows while split counting keeps totals exact.
+        allBranches.push(`(${c('AnchorType')} IS NOT NULL AND ${c('LinkedEntityID')} IS NOT NULL AND ${c('LinkedRecordID')} IS NOT NULL)`);
+        isExact = false;
+    } else {
+        const anchoredIn = buildChunkedUuidInClause(c('ID'), anchored.Ids);
+        if (anchoredIn) {
+            allBranches.push(`(${c('AnchorType')} IS NOT NULL AND ${anchoredIn})`);
+        }
+    }
+
+    const combinedConvWhere = allBranches.length > 0 ? allBranches.join(' OR ') : '1 = 0';
     return {
         SQL: wrapForEntityKind(provider, dialect, kind, isDirectConversationsEntity, combinedConvWhere),
+        NonAnchoredSQL: nonAnchoredSql,
+        AnchoredCandidateSQL: anchoredCandidateSql,
         IsExact: isExact,
+        AnchoredOverflowed: anchored.Overflowed,
         SupportScope: supportScope,
     };
 }
