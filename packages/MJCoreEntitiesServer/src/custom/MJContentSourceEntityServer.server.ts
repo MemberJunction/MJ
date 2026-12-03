@@ -31,14 +31,94 @@ import { CheckGraphApproveAuthorization, IsGraphOwnerUser } from './graphPermiss
 export const CONTENT_SOURCE_AUTHORITY_CONFIG_DENIED_MESSAGE =
     'Setting or modifying GraphOverlay authority keys (SourceTrustTier, SourceKind, AuthorityTierID, AuthorityTier, SourceApproverUserID, SourceApproverRoleID) on MJ: Content Sources requires a direct person request from an Owner or a user holding Approve permission on every target graph; agent runs and non-approvers are refused (Finding 657).';
 
-function hasAnyAuthorityOverlaySetting(policy: GraphOverlaySourcePolicy): boolean {
-    return Boolean(
-        policy.SourceTrustTier ||
-            policy.SourceKind ||
-            policy.AuthorityTierID ||
-            policy.AuthorityTier ||
-            policy.SourceApproverUserID ||
-            policy.SourceApproverRoleID,
+const AUTHORITY_OVERLAY_KEY_NAMES = [
+    'SourceTrustTier',
+    'SourceKind',
+    'AuthorityTierID',
+    'AuthorityTier',
+    'SourceApproverUserID',
+    'SourceApproverRoleID',
+] as const;
+
+function parseGraphOverlayTargetEntries(rawConfig: string | null | undefined): Array<Record<string, unknown>> {
+    if (typeof rawConfig !== 'string' || rawConfig.trim().length === 0) {
+        return [];
+    }
+    try {
+        const parsed: unknown = JSON.parse(rawConfig);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            return [];
+        }
+        const overlay = (parsed as Record<string, unknown>).GraphOverlay;
+        if (!overlay || typeof overlay !== 'object' || Array.isArray(overlay)) {
+            return [];
+        }
+        const targets = (overlay as Record<string, unknown>).TargetGraphs;
+        if (!Array.isArray(targets)) {
+            return [];
+        }
+        return targets.filter(
+            (entry): entry is Record<string, unknown> =>
+                Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry),
+        );
+    } catch {
+        return [];
+    }
+}
+
+function targetEntryAuthoritySignature(rawConfig: string | null | undefined): string {
+    const entries = parseGraphOverlayTargetEntries(rawConfig);
+    const normalized: string[] = [];
+    for (const entry of entries) {
+        const authValues = AUTHORITY_OVERLAY_KEY_NAMES.map((key) => {
+            const val = entry[key];
+            if (typeof val !== 'string' || val.trim().length === 0) {
+                return '';
+            }
+            return key.endsWith('ID') ? val.trim().toLowerCase() : val.trim();
+        });
+        if (authValues.some((v) => v.length > 0)) {
+            const graphId = typeof entry.GraphID === 'string' ? entry.GraphID.trim().toLowerCase() : '';
+            normalized.push(`${graphId}|${authValues.join('|')}`);
+        }
+    }
+    return normalized.join(';');
+}
+
+function didTargetGraphListChange(
+    prevGraphId: string | null | undefined,
+    prevConfig: string | null | undefined,
+    nextGraphId: string | null | undefined,
+    nextConfig: string | null | undefined,
+): boolean {
+    const prevIds = ResolveGraphOverlayTargetGraphIDs(prevGraphId, prevConfig).map((id) => id.toLowerCase()).sort();
+    const nextIds = ResolveGraphOverlayTargetGraphIDs(nextGraphId, nextConfig).map((id) => id.toLowerCase()).sort();
+    if (prevIds.length !== nextIds.length) {
+        return true;
+    }
+    return prevIds.some((id, idx) => id !== nextIds[idx]);
+}
+
+function hasAnyTargetEntryAuthoritySetting(rawConfig: string | null | undefined): boolean {
+    const entries = parseGraphOverlayTargetEntries(rawConfig);
+    return entries.some((entry) =>
+        AUTHORITY_OVERLAY_KEY_NAMES.some((key) => typeof entry[key] === 'string' && entry[key].trim().length > 0),
+    );
+}
+
+function hasAnyAuthorityOverlaySetting(
+    policy: GraphOverlaySourcePolicy,
+    rawConfig: string | null | undefined,
+): boolean {
+    return (
+        Boolean(
+            policy.SourceTrustTier ||
+                policy.SourceKind ||
+                policy.AuthorityTierID ||
+                policy.AuthorityTier ||
+                policy.SourceApproverUserID ||
+                policy.SourceApproverRoleID,
+        ) || hasAnyTargetEntryAuthoritySetting(rawConfig)
     );
 }
 
@@ -56,7 +136,8 @@ function didAuthorityOverlayKeysChange(
         !sameUuid(prev.AuthorityTierID, next.AuthorityTierID) ||
         prev.AuthorityTier !== next.AuthorityTier ||
         !sameUuid(prev.SourceApproverUserID, next.SourceApproverUserID) ||
-        !sameUuid(prev.SourceApproverRoleID, next.SourceApproverRoleID)
+        !sameUuid(prev.SourceApproverRoleID, next.SourceApproverRoleID) ||
+        targetEntryAuthoritySignature(prevConfig) !== targetEntryAuthoritySignature(nextConfig)
     );
 }
 
@@ -186,17 +267,22 @@ export class MJContentSourceEntityServer extends MJContentSourceEntity {
      */
     private async evaluateAuthorityOverlayGuardAsync(): Promise<ValidationErrorInfo | null> {
         const configField = this.GetFieldByName('Configuration');
+        const graphIdField = this.GetFieldByName('GraphID');
         const nextPolicy = ResolveGraphOverlaySourcePolicy(this.Configuration);
-        const isCreateWithAuthority = !this.IsSaved && hasAnyAuthorityOverlaySetting(nextPolicy);
+        const hasAuthority = hasAnyAuthorityOverlaySetting(nextPolicy, this.Configuration);
+        const isCreateWithAuthority = !this.IsSaved && hasAuthority;
         const rawOldConfig = typeof configField?.OldValue === 'string' ? configField.OldValue : null;
+        const rawOldGraphId = typeof graphIdField?.OldValue === 'string' ? graphIdField.OldValue : this.GraphID;
         const isUpdateChangingAuthority =
             this.IsSaved &&
             configField?.Dirty === true &&
             didAuthorityOverlayKeysChange(rawOldConfig, this.Configuration);
         const isGraphRetargetWithAuthority =
             this.IsSaved &&
-            this.GetFieldByName('GraphID')?.Dirty === true &&
-            hasAnyAuthorityOverlaySetting(nextPolicy);
+            hasAuthority &&
+            (graphIdField?.Dirty === true ||
+                (configField?.Dirty === true &&
+                    didTargetGraphListChange(rawOldGraphId, rawOldConfig, this.GraphID, this.Configuration)));
         if (!isCreateWithAuthority && !isUpdateChangingAuthority && !isGraphRetargetWithAuthority) {
             return null;
         }

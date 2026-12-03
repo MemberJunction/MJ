@@ -353,6 +353,38 @@ describe('MJContentSourceEntityServer — Finding 657 authority overlay guard', 
                 User: ORDINARY,
             });
             expect((await ordinaryUpdate.ValidateAsync()).Success).toBe(false);
+
+            // TargetGraphs entry carrying AuthorityTier by non-approver -> REFUSED; by authorized steward -> ALLOWED
+            const targetGraphAuthConfig = JSON.stringify({
+                GraphOverlay: {
+                    Enabled: true,
+                    TargetGraphs: [{ GraphID: GRAPH_A, AuthorityTier: 'Bylaws' }],
+                },
+            });
+            const ordinaryTargetAuth = makeAuthorityEntity({ IsSaved: false, GraphID: null, Configuration: targetGraphAuthConfig, User: ORDINARY });
+            expect((await ordinaryTargetAuth.ValidateAsync()).Success).toBe(false);
+            const stewardTargetAuth = makeAuthorityEntity({ IsSaved: false, GraphID: null, Configuration: targetGraphAuthConfig, User: STEWARD });
+            expect((await stewardTargetAuth.ValidateAsync()).Success).toBe(true);
+
+            // Adding a non-authority TargetGraphs entry on a source with no authority keys -> ALLOWED
+            const nonAuthTargetUpdate = makeAuthorityEntity({
+                IsSaved: true,
+                Configuration: JSON.stringify({ GraphOverlay: { Enabled: true, TargetGraphs: [{ GraphID: GRAPH_A }, { GraphID: GRAPH_B }] } }),
+                OldConfiguration: plainConfig,
+                DirtyFields: new Set(['Configuration']),
+                User: ORDINARY,
+            });
+            expect((await nonAuthTargetUpdate.ValidateAsync()).Success).toBe(true);
+
+            // Retargeting a source that ALREADY carries top-level authority keys onto an unauthorized graph -> REFUSED
+            const retargetAuthUpdate = makeAuthorityEntity({
+                IsSaved: true,
+                Configuration: authConfigAB,
+                OldConfiguration: JSON.stringify({ GraphOverlay: { Enabled: true, TargetGraphs: [{ GraphID: GRAPH_A }], SourceTrustTier: 'Approved Canon' } }),
+                DirtyFields: new Set(['Configuration']),
+                User: STEWARD,
+            });
+            expect((await retargetAuthUpdate.ValidateAsync()).Success).toBe(false);
         });
     });
 });
