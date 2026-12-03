@@ -12,6 +12,7 @@ import {
   EntityLifecyclePolicyEngine,
   EntityPermissionType,
   EntitySaveOptions,
+  GetEntitySingleRecordReadChecker,
   IMetadataProvider,
   IRunViewProvider,
   KeyValuePair,
@@ -34,7 +35,7 @@ import {
   ViewPropertyValues,
   WellKnownUserSource,
 } from '@memberjunction/core';
-import { ArtifactPermissionEngine, MJAuditLogEntity, MJErrorLogEntity, MJUserViewEntityExtended, UserViewEngine } from '@memberjunction/core-entities';
+import { ArtifactPermissionEngine, MJAuditLogEntity, MJErrorLogEntity, MJUserViewEntityExtended, UserViewEngine, type MJConversationEntity } from '@memberjunction/core-entities';
 import { IsValidUUID } from '@memberjunction/global';
 
 /**
@@ -371,8 +372,18 @@ export class ResolverBase {
       CollectionID?: string | null;
       ArtifactVersionID?: string | null;
       ConversationID?: string | null;
-      AnchorType?: string | null;
+      ConversationDetailID?: string | null;
+      AnchorType?: MJConversationEntity['AnchorType'] | null;
       UserID?: string | null;
+      ParentID?: string | null;
+      ProjectID?: string | null;
+      AdditionalData?: string | null;
+      LinkedEntityID?: string | null;
+      LinkedRecordID?: string | null;
+      AnchorKey?: string | null;
+      AnchorMetadata?: string | null;
+      TypeID?: string | null;
+      ExternalID?: string | null;
     },
     contextUser?: UserInfo,
     provider?: IMetadataProvider
@@ -427,6 +438,45 @@ export class ResolverBase {
       entityName === 'MJ: Artifact Guest Share Links'
     ) {
       return false;
+    }
+
+    const resolvedProviderForCheck = provider ?? contextUser?.OwningProvider ?? Metadata.Provider ?? null;
+    let singleRecordChecker = GetEntitySingleRecordReadChecker(entityName);
+    if (!singleRecordChecker && resolvedProviderForCheck) {
+      let parentCursor = resolvedProviderForCheck.EntityByName?.(entityName)?.ParentEntityInfo ?? null;
+      while (parentCursor && !singleRecordChecker) {
+        singleRecordChecker = GetEntitySingleRecordReadChecker(parentCursor.Name);
+        parentCursor = parentCursor.ParentEntityInfo;
+      }
+    }
+    if (singleRecordChecker) {
+      const sysId = UserCache.Instance.GetSystemUser()?.ID;
+      const isSystem = Boolean(
+        contextUser &&
+          ((sysId && UUIDsEqual(contextUser.ID, sysId)) ||
+            WellKnownUserSource.Instance.IsSystemUser(contextUser))
+      );
+      if (isSystem) {
+        return true;
+      }
+      if (!contextUser || !resolvedProviderForCheck) {
+        return false;
+      }
+      try {
+        return await singleRecordChecker(
+          resolvedProviderForCheck,
+          contextUser,
+          entityName,
+          dataObject as Record<string, unknown>
+        );
+      } catch (err) {
+        LogError(
+          `ResolverBase.canMapEntityRecordForUser failed single-record ACL check on ${entityName}: ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        );
+        return false;
+      }
     }
 
     const gatedEntities = new Set<string>([
