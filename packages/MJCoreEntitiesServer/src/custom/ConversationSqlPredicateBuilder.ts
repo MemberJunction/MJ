@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
 import {
     AttachServerSecurityPredicate,
     CompositeKey,
@@ -21,7 +20,12 @@ import {
     ResourcePermissionEngine,
     type MJConversationEntity,
 } from '@memberjunction/core-entities';
-import { ClientClauseScreen, UserCache } from '@memberjunction/generic-database-provider';
+import {
+    ClientClauseScreen,
+    GetServerRequestCache,
+    RunWithServerRequestCache,
+    UserCache,
+} from '@memberjunction/generic-database-provider';
 import { EscapeSQLString, IsValidUUID, MJGlobal, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import type { SQLParserDialect } from '@memberjunction/sql-dialect';
 import { SplitTopLevelAndTerms } from '@memberjunction/sql-parser';
@@ -62,7 +66,7 @@ export const DEFAULT_ANCHORED_PRECOMPUTE_LIMIT = 2000;
  */
 const MAX_INLINE_ANCHORED_IDS = 10000;
 
-const ANCHORED_RESOLUTION_CACHE_ALS_KEY = '___MJ_CONVERSATION_ANCHORED_RESOLUTION_ALS___';
+const ANCHORED_RESOLUTION_CACHE_NAMESPACE = 'conversation-anchored-resolution';
 const ANCHORED_OVERFLOW_LOGGED_KEY = '___MJ_CONVERSATION_ANCHORED_OVERFLOW_LOGGED___';
 const ANCHORED_COUNT_CEILING_LOGGED_KEY = '___MJ_CONVERSATION_ANCHORED_COUNT_CEILING_LOGGED___';
 const ANCHORED_PRECOMPUTE_LIMIT_KEY = '___MJ_CONVERSATION_ANCHORED_PRECOMPUTE_LIMIT___';
@@ -152,14 +156,11 @@ function getGlobalStore(): Record<string, unknown> {
     return MJGlobal.Instance.GetGlobalObjectStore() as Record<string, unknown>;
 }
 
-function getRequestCacheAls(): AsyncLocalStorage<RequestAnchoredCacheState> {
-    const store = getGlobalStore();
-    let als = store[ANCHORED_RESOLUTION_CACHE_ALS_KEY] as AsyncLocalStorage<RequestAnchoredCacheState> | undefined;
-    if (!als) {
-        als = new AsyncLocalStorage<RequestAnchoredCacheState>();
-        store[ANCHORED_RESOLUTION_CACHE_ALS_KEY] = als;
-    }
-    return als;
+function getRequestAnchoredCache(): RequestAnchoredCacheState | null {
+    return GetServerRequestCache<RequestAnchoredCacheState>(ANCHORED_RESOLUTION_CACHE_NAMESPACE, () => ({
+        ByScopeKey: new Map<string, Promise<AnchoredResolutionResult>>(),
+        BaseScopeKeyByUser: new Map<string, string>(),
+    }));
 }
 
 function getStatsObject(): ConversationAnchoredResolutionStats {
@@ -265,18 +266,7 @@ function logAnchoredCountCeilingOnce(maxPages: number, pageSize: number, counted
  * most once per user and scope.
  */
 export function RunWithConversationReadSecurityCache<T>(fn: () => T): T {
-    const als = getRequestCacheAls();
-    if (als.getStore()) {
-        // Already inside an active request cache scope; reuse it.
-        return fn();
-    }
-    return als.run(
-        {
-            ByScopeKey: new Map<string, Promise<AnchoredResolutionResult>>(),
-            BaseScopeKeyByUser: new Map<string, string>(),
-        },
-        fn
-    );
+    return RunWithServerRequestCache(fn);
 }
 
 /** Attaches a pre-computed anchored resolution onto `params` via a non-serializable Symbol. */
@@ -798,7 +788,7 @@ async function resolveReadableAnchoredConversationIds(
     // 3. Request-scoped cache: at most one candidate resolution per request + user + scope.
     const userNorm = NormalizeUUID(user.ID || '');
     const scopeKey = `${userNorm}::${candidateExtraFilter}`;
-    const reqCache = getRequestCacheAls().getStore();
+    const reqCache = getRequestAnchoredCache();
     if (reqCache) {
         const exactHit = reqCache.ByScopeKey.get(scopeKey);
         if (exactHit) {
