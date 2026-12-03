@@ -28,6 +28,8 @@ import {
     DetachProposalReferencesForGraphTarget,
     GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION,
     GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION,
+    GRAPH_PROPOSAL_AI_REVIEWER_APPROVAL_OPERATION,
+    GRAPH_PROPOSAL_POLICY_APPROVAL_OPERATION,
     IsGraphBuildingEnabled,
     IsGraphDataProvider,
     IsPersonApprovedCanonConstraintConcept,
@@ -377,6 +379,8 @@ export interface GraphConceptApprovalInput {
      * server operation scope bound to this caller for `'MJ: Graph Concepts'`.
      */
     readonly InPipelineApprovalScope: boolean;
+    /** Non-human approval mode authorized by an active Slice 5.3 proposal promotion scope (`'Policy' | 'AI Reviewer'`). */
+    readonly ProposalAutoApprovalMode?: 'Policy' | 'AI Reviewer' | null;
 }
 
 function isEditableUnapprovedStatus(status: unknown): status is 'Draft' | 'Proposed' {
@@ -423,12 +427,26 @@ export function IsPipelinePolicyApprovedConceptCreate(input: GraphConceptApprova
     return input.InPipelineApprovalScope && !input.IsSaved && input.NextStatus === 'Approved' && !input.StatusOrIdSetByVariable;
 }
 
+/** True when a Slice 5.3 governed proposal promotion scope promotes an unapproved concept to `Approved` or `Provisional` (D42). */
+export function IsProposalAutoApprovedConceptTransition(input: GraphConceptApprovalInput): boolean {
+    return (
+        input.ProposalAutoApprovalMode != null &&
+        !input.StatusOrIdSetByVariable &&
+        isApprovedOrProvisionalConceptStatus(input.NextStatus) &&
+        (!input.IsSaved || isEditableUnapprovedStatus(input.PreviousStatus))
+    );
+}
+
 /**
  * Pure fail-closed gate for `MJ: Graph Concepts` approval, deprecation/rejection, and edits to
  * governed concepts (see {@link GraphConceptSaveNeedsApproval}).
  */
 export function EvaluateGraphConceptApproval(input: GraphConceptApprovalInput): ValidationErrorInfo | null {
-    if (!GraphConceptSaveNeedsApproval(input) || IsPipelinePolicyApprovedConceptCreate(input)) {
+    if (
+        !GraphConceptSaveNeedsApproval(input) ||
+        IsPipelinePolicyApprovedConceptCreate(input) ||
+        IsProposalAutoApprovedConceptTransition(input)
+    ) {
         return null;
     }
     const denial = ApproveEdgesDenialReason(input.User, input.Authorizations);
@@ -499,6 +517,34 @@ export function IsInGraphConceptPipelineApprovalScope(user: UserInfo | undefined
         return false;
     }
     return ServerOperationScopeManager.Instance.IsOperationActive([GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION], GRAPH_CONCEPTS_ENTITY_NAME, user);
+}
+
+/** Returns `'AI Reviewer'` or `'Policy'` when executing inside a Slice 5.3 non-human proposal approval scope bound to this concept (D42). */
+export function ResolveGraphConceptProposalAutoApprovalMode(
+    conceptId: string | null | undefined,
+    isSaved: boolean,
+    user: UserInfo | undefined,
+): 'Policy' | 'AI Reviewer' | null {
+    if (!user) {
+        return null;
+    }
+    const aiFrame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+        [GRAPH_PROPOSAL_AI_REVIEWER_APPROVAL_OPERATION],
+        GRAPH_CONCEPTS_ENTITY_NAME,
+        user,
+    );
+    if (aiFrame && aiFrame.source === 'ServerEngine' && (!isSaved || (aiFrame.targetRecordId != null && conceptId != null && UUIDsEqual(aiFrame.targetRecordId, conceptId)))) {
+        return 'AI Reviewer';
+    }
+    const policyFrame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+        [GRAPH_PROPOSAL_POLICY_APPROVAL_OPERATION],
+        GRAPH_CONCEPTS_ENTITY_NAME,
+        user,
+    );
+    if (policyFrame && policyFrame.source === 'ServerEngine' && (!isSaved || (policyFrame.targetRecordId != null && conceptId != null && UUIDsEqual(policyFrame.targetRecordId, conceptId)))) {
+        return 'Policy';
+    }
+    return null;
 }
 
 /**
@@ -881,8 +927,13 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
             User: this.ContextCurrentUser,
             Authorizations: provider.Authorizations,
             InPipelineApprovalScope: IsInGraphConceptPipelineApprovalScope(this.ContextCurrentUser),
+            ProposalAutoApprovalMode: ResolveGraphConceptProposalAutoApprovalMode(this.ID, this.IsSaved, this.ContextCurrentUser),
         };
-        if (!GraphConceptSaveNeedsApproval(approvalInput) || IsPipelinePolicyApprovedConceptCreate(approvalInput)) {
+        if (
+            !GraphConceptSaveNeedsApproval(approvalInput) ||
+            IsPipelinePolicyApprovedConceptCreate(approvalInput) ||
+            IsProposalAutoApprovedConceptTransition(approvalInput)
+        ) {
             return null;
         }
         const globalDenial = ApproveEdgesDenialReason(approvalInput.User, approvalInput.Authorizations);
@@ -913,7 +964,10 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
                 ValidationErrorType.Failure,
             );
         }
-        if (IsInGraphConceptPipelineApprovalScope(this.ContextCurrentUser)) {
+        if (
+            IsInGraphConceptPipelineApprovalScope(this.ContextCurrentUser) ||
+            ResolveGraphConceptProposalAutoApprovalMode(this.ID, this.IsSaved, this.ContextCurrentUser) !== null
+        ) {
             return null;
         }
         const provider = this.ProviderToUse;
@@ -1028,16 +1082,22 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
         if (enteringOrStayingApproved) {
             const inPipelineScope = IsInGraphConceptPipelineApprovalScope(this.ContextCurrentUser);
             const isPipelineCreate = !this.IsSaved && effectiveNextStatus === 'Approved' && inPipelineScope;
+            const proposalAutoMode = ResolveGraphConceptProposalAutoApprovalMode(this.ID, this.IsSaved, this.ContextCurrentUser);
+            const isProposalAutoPromotion =
+                proposalAutoMode !== null && (!this.IsSaved || isEditableUnapprovedStatus(previousStatus));
             const statusChanged = !this.IsSaved || previousStatus !== effectiveNextStatus;
             const governedChanged = this.IsSaved && HasGovernedConceptFieldChanges(this);
 
-            if (isPipelineCreate) {
+            if (isPipelineCreate || isProposalAutoPromotion) {
+                const mode: NonNullable<MJGraphConceptEntity['ApprovalMode']> = isProposalAutoPromotion
+                    ? proposalAutoMode!
+                    : 'Policy';
                 const now = new Date();
-                this.ApprovalMode = 'Policy';
+                this.ApprovalMode = mode;
                 this.ApprovedByUserID = null;
                 this.ApprovedAt = now;
                 this._serverStampedApproval = {
-                    ApprovalMode: 'Policy',
+                    ApprovalMode: mode,
                     ApprovedByUserID: null,
                     ApprovedAtMs: now.getTime(),
                 };

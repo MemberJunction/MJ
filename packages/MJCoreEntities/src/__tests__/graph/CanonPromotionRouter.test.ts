@@ -1,0 +1,699 @@
+/**
+ * Comprehensive unit tests for CanonPromotionRouter (Slice 5.3 / D28, D30, D31, D32, D41, D42,
+ * D54, D61 + Frozen Tests #9-#11) and LearningCycleProposalMaterializer Wave 5 updates.
+ */
+import { describe, expect, it, vi } from 'vitest';
+import {
+    CompositeKey,
+    ServerOperationScopeManager,
+    type IMetadataProvider,
+    type RunViewParams,
+    type UserInfo,
+} from '@memberjunction/core';
+import { UUIDsEqual } from '@memberjunction/global';
+import { AI_AGENT_NOTE_CANON_PROMOTION_OPERATION } from '../../graph/canon-members/CoreCanonMemberAdapters';
+import {
+    ApplyAutomaticProposalPromotion,
+    CanUserActAsDesignatedSourceApprover,
+    ComputeDecisionClassAutonomySuggestion,
+    ComputeProvisionalReviewByDate,
+    DEFAULT_PROVISIONAL_REVIEW_WINDOW_DAYS,
+    EvaluateD32AutoApprovalBlock,
+    EvaluatePromotionRoute,
+    FormatDecisionClassKey,
+    GRAPH_PROPOSAL_AI_REVIEWER_APPROVAL_OPERATION,
+    GRAPH_PROPOSAL_POLICY_APPROVAL_OPERATION,
+    IsProposalEligibleForApprovalOffering,
+    PromoteAgentNoteToCanon,
+    ResolveDecisionClassModeFromRows,
+    ResolveGraphDecisionClassMode,
+} from '../../graph/CanonPromotionRouter';
+import { GraphEngine } from '../../graph/GraphEngine';
+import { SettleCanonProposal } from '../../graph/LearningCycleProposalMaterializer';
+import type {
+    MJAIAgentLearningCycleProposalEntity,
+    MJAIAgentNoteEntity,
+    MJGraphConceptEntity,
+    MJGraphEdgeEntity,
+} from '../../generated/entity_subclasses';
+
+const GRAPH_ID = '11111111-1111-4111-8111-111111111111';
+const CONCEPT_ID = '22222222-2222-4222-8222-222222222222';
+const EDGE_ID = '33333333-3333-4333-8333-333333333333';
+const PROPOSAL_ID = '44444444-4444-4444-8444-444444444444';
+const NOTE_ID = '55555555-5555-4555-8555-555555555555';
+const MODEL_A_ID = '66666666-6666-4666-8666-666666666661';
+const MODEL_B_ID = '66666666-6666-4666-8666-666666666662';
+const GRAPHS_ENTITY_ID = '77777777-7777-4777-8777-777777777771';
+const ROLE_POLICY_APPROVER_ID = '88888888-8888-4888-8888-888888888881';
+
+const OWNER_USER = {
+    ID: '99999999-9999-4999-8999-999999999991',
+    Name: 'Owner',
+    Type: 'Owner',
+    IsActive: true,
+    UserRoles: [],
+} as unknown as UserInfo;
+
+const STEWARD_USER = {
+    ID: '99999999-9999-4999-8999-999999999992',
+    Name: 'Steward',
+    Type: 'User',
+    IsActive: true,
+    UserRoles: [{ RoleID: ROLE_POLICY_APPROVER_ID }],
+} as unknown as UserInfo;
+
+const PROPOSER_USER = {
+    ID: '99999999-9999-4999-8999-999999999993',
+    Name: 'Proposer',
+    Type: 'User',
+    IsActive: true,
+    UserRoles: [],
+} as unknown as UserInfo;
+
+const FIXED_NOW = new Date('2026-06-01T12:00:00.000Z');
+
+describe('CanonPromotionRouter — D30 / Frozen Test #9 & Decision Class Resolution', () => {
+    it('defaults missing MJ: Graph Decision Classes row to Review', () => {
+        expect(FormatDecisionClassKey('Create Canon Concept', 'Policy')).toBe('Create Canon Concept:Policy');
+        expect(FormatDecisionClassKey('Create Graph Edge')).toBe('Create Graph Edge');
+
+        const missing = ResolveDecisionClassModeFromRows(GRAPH_ID, 'Create Canon Concept', 'Entity', []);
+        expect(missing).toBe('Review');
+
+        const generalMatch = ResolveDecisionClassModeFromRows(GRAPH_ID, 'Create Canon Concept', 'Entity', [
+            { GraphID: GRAPH_ID, DecisionClass: 'Create Canon Concept', Mode: 'Auto' },
+        ]);
+        expect(generalMatch).toBe('Auto');
+
+        const specificOverridesGeneral = ResolveDecisionClassModeFromRows(GRAPH_ID, 'Create Canon Concept', 'Entity', [
+            { GraphID: GRAPH_ID, DecisionClass: 'Create Canon Concept', Mode: 'Auto' },
+            { GraphID: GRAPH_ID, DecisionClass: 'Create Canon Concept:Entity', Mode: 'Auto With Audit' },
+        ]);
+        expect(specificOverridesGeneral).toBe('Auto With Audit');
+    });
+
+    it('Frozen Test #9: in Review mode, ZERO concepts or edges become Approved or Provisional without a person', () => {
+        const generalRoute = EvaluatePromotionRoute({
+            ProposalType: 'Create Canon Concept',
+            ConceptTypeName: 'Metric',
+            DecisionClassMode: 'Review',
+            SourceKind: 'GeneralReference',
+            SourceTrustCeiling: 'Approved Canon',
+            ProposingModelID: MODEL_A_ID,
+            AIReviewerModelID: MODEL_B_ID,
+            AIReviewerDecision: 'Approve',
+        });
+        expect(generalRoute.CanAutoPromote).toBe(false);
+        expect(generalRoute.TargetStatus).toBe('Proposed');
+        expect(generalRoute.PromotionRoute).toBe('Human');
+        expect(generalRoute.ApprovalMode).toBeNull();
+
+        // Even ProcessDocumentation stays Proposed in Review mode (D30 beats Provisional auto-route)
+        const processDocInReview = EvaluatePromotionRoute({
+            ProposalType: 'Create Canon Concept',
+            ConceptTypeName: 'Metric',
+            DecisionClassMode: 'Review',
+            SourceKind: 'ProcessDocumentation',
+            SourceTrustCeiling: 'Approved Canon',
+            ProposingModelID: MODEL_A_ID,
+            AIReviewerModelID: MODEL_B_ID,
+            AIReviewerDecision: 'Approve',
+        });
+        expect(processDocInReview.CanAutoPromote).toBe(false);
+        expect(processDocInReview.TargetStatus).toBe('Proposed');
+        expect(processDocInReview.ReviewByDate).toBeNull();
+    });
+
+    it('ResolveGraphDecisionClassMode returns Review when DB has no row or query fails', async () => {
+        const provider = {
+            ProviderType: 'Database',
+            RunView: vi.fn().mockResolvedValue({ Success: true, Results: [] }),
+        } as unknown as IMetadataProvider;
+        const mode = await ResolveGraphDecisionClassMode(GRAPH_ID, 'Create Canon Concept', 'Metric', STEWARD_USER, provider);
+        expect(mode).toBe('Review');
+
+        const failingProvider = {
+            ProviderType: 'Database',
+            RunView: vi.fn().mockRejectedValue(new Error('db offline')),
+        } as unknown as IMetadataProvider;
+        const failedMode = await ResolveGraphDecisionClassMode(
+            GRAPH_ID,
+            'Create Canon Concept',
+            'Metric',
+            STEWARD_USER,
+            failingProvider,
+        );
+        expect(failedMode).toBe('Review');
+    });
+});
+
+describe('CanonPromotionRouter — D32 Hard Floor (Frozen Test #11)', () => {
+    const autoBase = {
+        ProposalType: 'Create Canon Concept' as const,
+        ConceptTypeName: 'Metric',
+        DecisionClassMode: 'Auto' as const,
+        SourceKind: 'GeneralReference' as const,
+        SourceTrustCeiling: 'Approved Canon' as const,
+        ProposingModelID: MODEL_A_ID,
+        AIReviewerModelID: MODEL_B_ID,
+        AIReviewerDecision: 'Approve' as const,
+    };
+
+    it('blocks auto-approval on Policy and Process concept types even under Auto mode', () => {
+        for (const ct of ['Policy', 'policy', 'Process', 'PROCESS']) {
+            const route = EvaluatePromotionRoute({ ...autoBase, ConceptTypeName: ct });
+            expect(route.D32Block.Blocked).toBe(true);
+            expect(route.D32Block.TriggeredRules).toContain('PolicyOrProcessConceptType');
+            expect(route.CanAutoPromote).toBe(false);
+            expect(route.PromotionRoute).toBe('Human');
+            expect(route.TargetStatus).toBe('Proposed');
+        }
+    });
+
+    it('blocks auto-approval whenever contradicting or superseding an Approved concept even under Auto mode', () => {
+        const r1 = EvaluatePromotionRoute({ ...autoBase, ProposalType: 'Resolve Graph Contradiction' });
+        expect(r1.D32Block.TriggeredRules).toContain('ContradictsOrSupersedesApproved');
+        expect(r1.CanAutoPromote).toBe(false);
+
+        const r2 = EvaluatePromotionRoute({ ...autoBase, ContradictsApproved: true });
+        expect(r2.D32Block.TriggeredRules).toContain('ContradictsOrSupersedesApproved');
+        expect(r2.CanAutoPromote).toBe(false);
+
+        const r3 = EvaluatePromotionRoute({ ...autoBase, SupersedesApproved: true });
+        expect(r3.D32Block.TriggeredRules).toContain('ContradictsOrSupersedesApproved');
+        expect(r3.CanAutoPromote).toBe(false);
+
+        const r4 = EvaluatePromotionRoute({
+            ...autoBase,
+            ProposalType: 'Create Graph Edge',
+            EdgeTypeName: 'Contradicts',
+            EdgeTouchesApprovedConcept: true,
+        });
+        expect(r4.D32Block.TriggeredRules).toContain('ContradictsOrSupersedesApproved');
+        expect(r4.CanAutoPromote).toBe(false);
+
+        const r5 = EvaluatePromotionRoute({
+            ...autoBase,
+            ProposalType: 'Create Graph Edge',
+            EdgeTypeName: 'Supersedes',
+            EdgeTouchesApprovedConcept: true,
+        });
+        expect(r5.D32Block.TriggeredRules).toContain('ContradictsOrSupersedesApproved');
+        expect(r5.CanAutoPromote).toBe(false);
+    });
+
+    it('blocks auto-approval on Untrusted External sources even under Auto mode', () => {
+        const r1 = EvaluatePromotionRoute({ ...autoBase, SourceTrustCeiling: 'Untrusted External' });
+        expect(r1.D32Block.TriggeredRules).toContain('UntrustedExternalSource');
+        expect(r1.CanAutoPromote).toBe(false);
+
+        const r2 = EvaluatePromotionRoute({ ...autoBase, IsUntrustedExternalSource: true });
+        expect(r2.D32Block.TriggeredRules).toContain('UntrustedExternalSource');
+        expect(r2.CanAutoPromote).toBe(false);
+    });
+
+    it('blocks auto-approval on ExternalAudienceGraph unless AllowAutoApprovalForExternalAudience is true', () => {
+        const blocked = EvaluatePromotionRoute({
+            ...autoBase,
+            ExternalAudienceGraph: true,
+            AllowAutoApprovalForExternalAudience: false,
+        });
+        expect(blocked.D32Block.TriggeredRules).toContain('ExternalAudienceGraph');
+        expect(blocked.CanAutoPromote).toBe(false);
+
+        const allowed = EvaluatePromotionRoute({
+            ...autoBase,
+            ExternalAudienceGraph: true,
+            AllowAutoApprovalForExternalAudience: true,
+        });
+        expect(allowed.D32Block.Blocked).toBe(false);
+        expect(allowed.CanAutoPromote).toBe(true);
+        expect(allowed.TargetStatus).toBe('Approved');
+    });
+
+    it('EvaluateD32AutoApprovalBlock collects all simultaneously triggered rules', () => {
+        const res = EvaluateD32AutoApprovalBlock({
+            ProposalType: 'Resolve Graph Contradiction',
+            ConceptTypeName: 'Policy',
+            SourceTrustCeiling: 'Untrusted External',
+            ExternalAudienceGraph: true,
+        });
+        expect(res.Blocked).toBe(true);
+        expect(res.TriggeredRules).toHaveLength(4);
+    });
+});
+
+describe('CanonPromotionRouter — D61 Source Kinds, Independent AI Reviewer & Auto With Audit', () => {
+    it('OrganizingPolicy always routes to Named Owner / Proposed even under Auto mode', () => {
+        const route = EvaluatePromotionRoute({
+            ProposalType: 'Create Canon Concept',
+            ConceptTypeName: 'Metric',
+            DecisionClassMode: 'Auto',
+            SourceKind: 'OrganizingPolicy',
+            SourceTrustCeiling: 'Approved Canon',
+            ProposingModelID: MODEL_A_ID,
+            AIReviewerModelID: MODEL_B_ID,
+            AIReviewerDecision: 'Approve',
+        });
+        expect(route.CanAutoPromote).toBe(false);
+        expect(route.PromotionRoute).toBe('Named Owner');
+        expect(route.TargetStatus).toBe('Proposed');
+        expect(route.EligibleForApprovalOffering).toBe(true);
+    });
+
+    it('CanUserActAsDesignatedSourceApprover checks per-graph Approve and designated user/role', async () => {
+        const spy = vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockResolvedValue(true);
+        try {
+            const dummyProvider = { ProviderType: 'Database' } as unknown as IMetadataProvider;
+            expect(
+                await CanUserActAsDesignatedSourceApprover(
+                    STEWARD_USER,
+                    GRAPH_ID,
+                    { SourceApproverUserID: STEWARD_USER.ID, SourceApproverRoleID: null },
+                    dummyProvider,
+                ),
+            ).toBe(true);
+            expect(
+                await CanUserActAsDesignatedSourceApprover(
+                    STEWARD_USER,
+                    GRAPH_ID,
+                    { SourceApproverUserID: PROPOSER_USER.ID, SourceApproverRoleID: ROLE_POLICY_APPROVER_ID },
+                    dummyProvider,
+                ),
+            ).toBe(true);
+            expect(
+                await CanUserActAsDesignatedSourceApprover(
+                    PROPOSER_USER,
+                    GRAPH_ID,
+                    { SourceApproverUserID: STEWARD_USER.ID, SourceApproverRoleID: ROLE_POLICY_APPROVER_ID },
+                    dummyProvider,
+                ),
+            ).toBe(false);
+            expect(
+                await CanUserActAsDesignatedSourceApprover(
+                    OWNER_USER,
+                    GRAPH_ID,
+                    { SourceApproverUserID: STEWARD_USER.ID, SourceApproverRoleID: null },
+                    dummyProvider,
+                ),
+            ).toBe(true);
+        } finally {
+            spy.mockRestore();
+        }
+    });
+
+    it('ProcessDocumentation promotes to Provisional with ReviewByDate under Auto / Auto With Audit', () => {
+        const route = EvaluatePromotionRoute({
+            ProposalType: 'Create Canon Concept',
+            ConceptTypeName: 'Metric',
+            DecisionClassMode: 'Auto With Audit',
+            SourceKind: 'ProcessDocumentation',
+            SourceTrustCeiling: 'Verified Active',
+            ProposingModelID: MODEL_A_ID,
+            AIReviewerModelID: MODEL_B_ID,
+            AIReviewerDecision: 'Approve',
+            Now: FIXED_NOW,
+        });
+        expect(route.CanAutoPromote).toBe(true);
+        expect(route.PromotionRoute).toBe('Provisional');
+        expect(route.TargetStatus).toBe('Provisional');
+        expect(route.RequiresAuditSample).toBe(true);
+        expect(route.ReviewByDate?.toISOString()).toBe(
+            ComputeProvisionalReviewByDate(FIXED_NOW, DEFAULT_PROVISIONAL_REVIEW_WINDOW_DAYS).toISOString(),
+        );
+    });
+
+    it('EmployeeStatement is ineligible for approval offering until backed by document source OR >= 2 distinct users', () => {
+        expect(
+            IsProposalEligibleForApprovalOffering({
+                SourceKind: 'EmployeeStatement',
+                HasDocumentSource: false,
+                DistinctUserCount: 1,
+            }).Eligible,
+        ).toBe(false);
+
+        expect(
+            IsProposalEligibleForApprovalOffering({
+                SourceKind: 'EmployeeStatement',
+                HasDocumentSource: true,
+                DistinctUserCount: 1,
+            }).Eligible,
+        ).toBe(true);
+
+        expect(
+            IsProposalEligibleForApprovalOffering({
+                SourceKind: 'EmployeeStatement',
+                HasDocumentSource: false,
+                DistinctUserCount: 2,
+            }).Eligible,
+        ).toBe(true);
+
+        const unbacked = EvaluatePromotionRoute({
+            ProposalType: 'Create Canon Concept',
+            ConceptTypeName: 'Metric',
+            DecisionClassMode: 'Auto',
+            SourceKind: 'EmployeeStatement',
+            HasDocumentSource: false,
+            DistinctUserCount: 1,
+            SourceTrustCeiling: 'Verified Active',
+            ProposingModelID: MODEL_A_ID,
+            AIReviewerModelID: MODEL_B_ID,
+            AIReviewerDecision: 'Approve',
+        });
+        expect(unbacked.EligibleForApprovalOffering).toBe(false);
+        expect(unbacked.CanAutoPromote).toBe(false);
+    });
+
+    it('requires independent AI reviewer (AIReviewerModelID !== ProposingModelID) and sets RequiresAuditSample for Auto With Audit', () => {
+        const sameModel = EvaluatePromotionRoute({
+            ProposalType: 'Create Canon Concept',
+            ConceptTypeName: 'Metric',
+            DecisionClassMode: 'Auto',
+            SourceKind: 'GeneralReference',
+            SourceTrustCeiling: 'Verified Active',
+            ProposingModelID: MODEL_A_ID,
+            AIReviewerModelID: MODEL_A_ID,
+            AIReviewerDecision: 'Approve',
+        });
+        expect(sameModel.CanAutoPromote).toBe(false);
+
+        const auditRoute = EvaluatePromotionRoute({
+            ProposalType: 'Create Canon Concept',
+            ConceptTypeName: 'Metric',
+            DecisionClassMode: 'Auto With Audit',
+            SourceKind: 'GeneralReference',
+            SourceTrustCeiling: 'Verified Active',
+            ProposingModelID: MODEL_A_ID,
+            AIReviewerModelID: MODEL_B_ID,
+            AIReviewerDecision: 'Approve',
+        });
+        expect(auditRoute.CanAutoPromote).toBe(true);
+        expect(auditRoute.RequiresAuditSample).toBe(true);
+        expect(auditRoute.TargetStatus).toBe('Approved');
+        expect(auditRoute.ApprovalMode).toBe('AI Reviewer');
+    });
+});
+
+describe('CanonPromotionRouter — D41 / D50 Read-Only Autonomy Suggestions', () => {
+    it('suggests switching ONLY when DecisionCount >= 50 AND AgreementRate > 0.95 (never writes DB)', () => {
+        const results = ComputeDecisionClassAutonomySuggestion([
+            { GraphID: GRAPH_ID, DecisionClass: 'Create Canon Concept', CurrentMode: 'Review', DecisionCount: 49, AgreementRate: 0.99 },
+            { GraphID: GRAPH_ID, DecisionClass: 'Create Graph Edge', CurrentMode: 'Review', DecisionCount: 50, AgreementRate: 0.95 },
+            { GraphID: GRAPH_ID, DecisionClass: 'Add Synonym', CurrentMode: 'Review', DecisionCount: 50, AgreementRate: 0.96 },
+            { GraphID: GRAPH_ID, DecisionClass: 'Revise Concept', CurrentMode: 'Auto With Audit', DecisionCount: 100, AgreementCount: 98 },
+            { GraphID: GRAPH_ID, DecisionClass: 'Create Canon Concept:Policy', CurrentMode: 'Review', DecisionCount: 100, AgreementRate: 1.0, D32Blocked: true },
+            { GraphID: GRAPH_ID, DecisionClass: 'Create Note', CurrentMode: 'Auto', DecisionCount: 100, AgreementRate: 0.99 },
+        ]);
+
+        expect(results[0].ShouldSuggest).toBe(false); // 49 < 50
+        expect(results[1].ShouldSuggest).toBe(false); // 0.95 is NOT strictly > 0.95
+        expect(results[2].ShouldSuggest).toBe(true);
+        expect(results[2].SuggestedMode).toBe('Auto With Audit');
+        expect(results[3].ShouldSuggest).toBe(true);
+        expect(results[3].SuggestedMode).toBe('Auto');
+        expect(results[4].ShouldSuggest).toBe(false); // D32 hard floor
+        expect(results[5].ShouldSuggest).toBe(false); // already Auto
+    });
+});
+
+describe('CanonPromotionRouter — D42 / D31 (FT #10) ApplyAutomaticProposalPromotion & D54 PromoteAgentNoteToCanon', () => {
+    it('Frozen Test #10: executes inside narrow authority frame for Policy / AI Reviewer and stamps non-human ApprovalMode with null ApprovedByUserID', async () => {
+        const observedFrames: string[] = [];
+        const conceptState = {
+            ID: CONCEPT_ID,
+            GraphID: GRAPH_ID,
+            Status: 'Proposed' as MJGraphConceptEntity['Status'],
+            ApprovalMode: null as MJGraphConceptEntity['ApprovalMode'],
+            ApprovedByUserID: null as string | null,
+            ApprovedAt: null as Date | null,
+            InnerLoad: vi.fn().mockResolvedValue(true),
+            Save: vi.fn().mockImplementation(async () => {
+                const aiFrame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+                    [GRAPH_PROPOSAL_AI_REVIEWER_APPROVAL_OPERATION],
+                    'MJ: Graph Concepts',
+                );
+                const polFrame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+                    [GRAPH_PROPOSAL_POLICY_APPROVAL_OPERATION],
+                    'MJ: Graph Concepts',
+                );
+                if (aiFrame) {
+                    observedFrames.push(aiFrame.operationKey);
+                    conceptState.ApprovalMode = 'AI Reviewer';
+                    conceptState.ApprovedByUserID = null;
+                    conceptState.ApprovedAt = FIXED_NOW;
+                } else if (polFrame) {
+                    observedFrames.push(polFrame.operationKey);
+                    conceptState.ApprovalMode = 'Policy';
+                    conceptState.ApprovedByUserID = null;
+                    conceptState.ApprovedAt = FIXED_NOW;
+                }
+                return true;
+            }),
+        };
+
+        const proposal = {
+            ID: PROPOSAL_ID,
+            ProposalType: 'Create Canon Concept',
+            Status: 'Awaiting Approval',
+            SourceTrustCeiling: 'Approved Canon',
+            DistinctUserCount: 3,
+            ProposingModelID: MODEL_A_ID,
+            AIReviewerModelID: MODEL_B_ID,
+            AIReviewerDecision: 'Approve',
+            AppliedGraphConceptID: CONCEPT_ID,
+            AppliedGraphEdgeID: null,
+            PromotionRoute: null,
+            ReviewByDate: null,
+            AppliedAt: null,
+            InnerLoad: vi.fn().mockResolvedValue(true),
+            Save: vi.fn().mockResolvedValue(true),
+        } as unknown as MJAIAgentLearningCycleProposalEntity;
+
+        const provider = {
+            ProviderType: 'Database',
+            GetEntityObject: vi.fn().mockImplementation(async (name: string) => {
+                if (name === 'MJ: Graph Concepts') return conceptState;
+                if (name === 'MJ: AI Agent Learning Cycle Proposals') return proposal;
+                throw new Error(`Unexpected entity ${name}`);
+            }),
+        } as unknown as IMetadataProvider;
+
+        const res = await ApplyAutomaticProposalPromotion(
+            {
+                Proposal: proposal,
+                GraphID: GRAPH_ID,
+                ConceptTypeName: 'Metric',
+                DecisionClassMode: 'Auto',
+                SourceKind: 'GeneralReference',
+                Now: FIXED_NOW,
+            },
+            STEWARD_USER,
+            provider,
+        );
+
+        expect(res.Promoted).toBe(true);
+        expect(res.TargetStatus).toBe('Approved');
+        expect(res.ApprovalMode).toBe('AI Reviewer');
+        expect(observedFrames).toEqual([GRAPH_PROPOSAL_AI_REVIEWER_APPROVAL_OPERATION]);
+        expect(conceptState.Status).toBe('Approved');
+        expect(conceptState.ApprovalMode).toBe('AI Reviewer');
+        expect(conceptState.ApprovedByUserID).toBeNull(); // D31/D42: non-human approval keeps ApprovedByUserID = null
+        expect(proposal.Status).toBe('Applied');
+        expect(proposal.PromotionRoute).toBe('Approved by Policy');
+    });
+
+    it('D54 PromoteAgentNoteToCanon refuses non-human calls and opens AI_AGENT_NOTE_CANON_PROMOTION_OPERATION for authorized human', async () => {
+        let sawCanonScope = false;
+        const noteMock = {
+            ID: NOTE_ID,
+            IsCanonical: false,
+            Status: 'Pending' as MJAIAgentNoteEntity['Status'],
+            OriginProposalID: null as string | null,
+            InnerLoad: vi.fn().mockResolvedValue(true),
+            Save: vi.fn().mockImplementation(async () => {
+                sawCanonScope = ServerOperationScopeManager.Instance.IsOperationActive(
+                    [AI_AGENT_NOTE_CANON_PROMOTION_OPERATION],
+                    'MJ: AI Agent Notes',
+                    OWNER_USER,
+                );
+                return true;
+            }),
+        };
+        const provider = {
+            ProviderType: 'Database',
+            Authorizations: [],
+            GetEntityObject: vi.fn().mockResolvedValue(noteMock),
+        } as unknown as IMetadataProvider;
+
+        // Refused outside direct human CRUD boundary
+        await expect(PromoteAgentNoteToCanon({ NoteID: NOTE_ID }, OWNER_USER, provider)).rejects.toThrow(
+            /direct human client request/i,
+        );
+
+        // Succeeds inside direct human CRUD boundary as Owner
+        const promoted = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+            PromoteAgentNoteToCanon({ NoteID: NOTE_ID }, OWNER_USER, provider),
+        );
+        expect(promoted.Promoted).toBe(true);
+        expect(promoted.IsCanonical).toBe(true);
+        expect(promoted.Status).toBe('Active');
+        expect(sawCanonScope).toBe(true);
+    });
+});
+
+describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate & D54 Note Promotion', () => {
+    it('stamps ReviewByDate (+30 days default) when settling Provisional and opens AI_AGENT_NOTE_CANON_PROMOTION_OPERATION on Promote To Canon', async () => {
+        let sawNoteCanonScope = false;
+        const conceptState = {
+            ID: CONCEPT_ID,
+            GraphID: GRAPH_ID,
+            Name: 'Metric Concept',
+            Status: 'Proposed' as MJGraphConceptEntity['Status'],
+            InnerLoad: vi.fn().mockResolvedValue(true),
+            Save: vi.fn().mockResolvedValue(true),
+        };
+        const edgeState = {
+            ID: EDGE_ID,
+            GraphID: GRAPH_ID,
+            Status: 'Proposed' as MJGraphEdgeEntity['Status'],
+            InnerLoad: vi.fn().mockResolvedValue(true),
+            Save: vi.fn().mockResolvedValue(true),
+        };
+        const noteState = {
+            ID: NOTE_ID,
+            IsCanonical: false,
+            Status: 'Pending' as MJAIAgentNoteEntity['Status'],
+            OriginProposalID: null as string | null,
+            InnerLoad: vi.fn().mockResolvedValue(true),
+            Save: vi.fn().mockImplementation(async () => {
+                sawNoteCanonScope = ServerOperationScopeManager.Instance.IsOperationActive(
+                    [AI_AGENT_NOTE_CANON_PROMOTION_OPERATION],
+                    'MJ: AI Agent Notes',
+                    OWNER_USER,
+                );
+                return true;
+            }),
+        };
+
+        const conceptProposal = {
+            ID: PROPOSAL_ID,
+            ProposalType: 'Create Canon Concept',
+            Status: 'Awaiting Approval',
+            UserID: PROPOSER_USER.ID,
+            PrimaryScopeEntityID: GRAPHS_ENTITY_ID,
+            PrimaryScopeRecordID: GRAPH_ID,
+            AppliedGraphConceptID: CONCEPT_ID,
+            AppliedGraphEdgeID: null,
+            AppliedNoteID: null,
+            ApprovalRequestID: null,
+            ProposedPayload: JSON.stringify({ graphId: GRAPH_ID }),
+            ReviewByDate: null as Date | null,
+            AppliedAt: null as Date | null,
+            HumanOverruleReason: null as string | null,
+            InnerLoad: vi.fn().mockResolvedValue(true),
+            Save: vi.fn().mockResolvedValue(true),
+        } as unknown as MJAIAgentLearningCycleProposalEntity;
+
+        const noteProposal = {
+            ID: '44444444-4444-4444-8444-444444444445',
+            ProposalType: 'Promote To Canon',
+            Status: 'Awaiting Approval',
+            UserID: PROPOSER_USER.ID,
+            PrimaryScopeEntityID: null,
+            PrimaryScopeRecordID: null,
+            AppliedGraphConceptID: null,
+            AppliedGraphEdgeID: null,
+            AppliedNoteID: NOTE_ID,
+            ApprovalRequestID: null,
+            ProposedPayload: JSON.stringify({}),
+            ReviewByDate: null as Date | null,
+            AppliedAt: null as Date | null,
+            HumanOverruleReason: null as string | null,
+            InnerLoad: vi.fn().mockResolvedValue(true),
+            Save: vi.fn().mockResolvedValue(true),
+        } as unknown as MJAIAgentLearningCycleProposalEntity;
+
+        const proposalsById = new Map<string, MJAIAgentLearningCycleProposalEntity>([
+            [conceptProposal.ID, conceptProposal],
+            [noteProposal.ID, noteProposal],
+        ]);
+
+        const provider = {
+            ProviderType: 'Database',
+            SupportsEntityTransactions: true,
+            Authorizations: [],
+            Entities: [{ ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs' }],
+            EntityByName: (name: string) =>
+                name === 'MJ: Graphs' ? { ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs' } : undefined,
+            BeginEntityTransaction: vi.fn().mockResolvedValue({
+                Commit: vi.fn().mockResolvedValue(undefined),
+                Rollback: vi.fn().mockResolvedValue(undefined),
+            }),
+            RunView: vi.fn().mockImplementation(async (params: RunViewParams) => {
+                if (params.EntityName === 'MJ: AI Agent Learning Cycle Proposals') {
+                    const filterStr = typeof params.ExtraFilter === 'string' ? params.ExtraFilter : '';
+                    const match = Array.from(proposalsById.values()).find((p) => filterStr.includes(p.ID));
+                    return { Success: true, Results: match ? [{ ID: match.ID, Status: match.Status }] : [] };
+                }
+                return { Success: true, Results: [] };
+            }),
+            GetEntityObject: vi.fn().mockImplementation(async (name: string) => {
+                if (name === 'MJ: Graph Concepts') return conceptState;
+                if (name === 'MJ: Graph Edges') return edgeState;
+                if (name === 'MJ: AI Agent Notes') return noteState;
+                if (name === 'MJ: AI Agent Learning Cycle Proposals') {
+                    let loadedRef: MJAIAgentLearningCycleProposalEntity | null = null;
+                    return {
+                        get ID() { return loadedRef?.ID ?? ''; },
+                        get Status() { return loadedRef?.Status ?? 'Draft'; },
+                        set Status(v: MJAIAgentLearningCycleProposalEntity['Status']) { if (loadedRef) loadedRef.Status = v; },
+                        get AppliedAt() { return loadedRef?.AppliedAt ?? null; },
+                        set AppliedAt(v: Date | null) { if (loadedRef) loadedRef.AppliedAt = v; },
+                        get HumanOverruleReason() { return loadedRef?.HumanOverruleReason ?? null; },
+                        set HumanOverruleReason(v: string | null) { if (loadedRef) loadedRef.HumanOverruleReason = v; },
+                        get AppliedGraphConceptID() { return loadedRef?.AppliedGraphConceptID ?? null; },
+                        set AppliedGraphConceptID(v: string | null) { if (loadedRef) loadedRef.AppliedGraphConceptID = v; },
+                        get AppliedGraphEdgeID() { return loadedRef?.AppliedGraphEdgeID ?? null; },
+                        set AppliedGraphEdgeID(v: string | null) { if (loadedRef) loadedRef.AppliedGraphEdgeID = v; },
+                        get ReviewByDate() { return loadedRef?.ReviewByDate ?? null; },
+                        set ReviewByDate(v: Date | null) { if (loadedRef) loadedRef.ReviewByDate = v; },
+                        InnerLoad: async (key: CompositeKey) => {
+                            const id = String(key.KeyValuePairs[0]?.Value ?? '');
+                            loadedRef = Array.from(proposalsById.values()).find((p) => UUIDsEqual(p.ID, id)) ?? null;
+                            return loadedRef !== null;
+                        },
+                        Save: async () => true,
+                    };
+                }
+                throw new Error(`Unexpected entity ${name}`);
+            }),
+        } as unknown as IMetadataProvider;
+
+        const approveSpy = vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockResolvedValue(true);
+        try {
+            const provResult = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+                SettleCanonProposal(conceptProposal, 'Provisional', OWNER_USER, provider),
+            );
+            expect(provResult.Settled).toBe(true);
+            expect(provResult.TargetStatus).toBe('Provisional');
+            expect(conceptState.Status).toBe('Provisional');
+            expect(conceptProposal.ReviewByDate).toBeInstanceOf(Date);
+            const deltaDays = Math.round(
+                ((conceptProposal.ReviewByDate as Date).getTime() - Date.now()) / 86_400_000,
+            );
+            expect(deltaDays).toBeGreaterThanOrEqual(29);
+            expect(deltaDays).toBeLessThanOrEqual(31);
+
+            const noteResult = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+                SettleCanonProposal(noteProposal, 'Approved', OWNER_USER, provider),
+            );
+            expect(noteResult.Settled).toBe(true);
+            expect(sawNoteCanonScope).toBe(true);
+            expect(noteState.IsCanonical).toBe(true);
+            expect(noteState.Status).toBe('Active');
+        } finally {
+            approveSpy.mockRestore();
+        }
+    });
+});

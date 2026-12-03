@@ -137,6 +137,7 @@ export * from './custom/MJMLModelScoringBindingEntityServer.server';
 export * from './custom/MJBrandKitEntityServer.server';
 export * from './custom/MJGraphEntityServer.server';
 export * from './custom/MJGraphConceptEntityServer.server';
+export * from './custom/MJGraphDecisionClassEntityServer.server';
 export * from './custom/ProtectedEntityReadHookHelper';
 export * from './custom/GraphConceptReadSecurityHook';
 export * from './custom/CanonProposalAndContextReadSecurityHooks';

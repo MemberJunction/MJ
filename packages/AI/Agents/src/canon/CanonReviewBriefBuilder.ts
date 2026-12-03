@@ -1,0 +1,358 @@
+/**
+ * @fileoverview Structured Canon Proposal Review Brief builder & Markdown renderer
+ * (Wave 5 Slice 5.2 / D33 / D41).
+ *
+ * Produces a deterministic {@link CanonReviewBrief} JSON structure and matching Markdown
+ * brief (for `MJ: AI Agent Requests.Request`) including:
+ * - What is proposed (`ProposalID`, `ProposalType`, `Title`, `Claim`, `TargetSummary`)
+ * - Evidence links with authority tiers & excerpts
+ * - Downstream dependents
+ * - Structured Case For / Case Against arguments
+ * - Rule 6 `ImpactLevel` and `ConfidenceScore`
+ * - Independent AI reviewer `Recommendation` paired with D41 deterministic blind-recommendation
+ *   sampling (`ShouldHideRecommendationForBlindSample`, default 10%) so `DisplayedRecommendation`
+ *   is `null` and omitted from rendered markdown on sampled reviews.
+ *
+ * @module @memberjunction/ai-agents
+ */
+
+import { createHash } from 'node:crypto';
+import type { MJAIAgentLearningCycleProposalEntity } from '@memberjunction/core-entities';
+import { NormalizeUUID } from '@memberjunction/global';
+
+/** Derived proposal type union from generated `MJAIAgentLearningCycleProposalEntity`. */
+export type CanonReviewProposalType = MJAIAgentLearningCycleProposalEntity['ProposalType'];
+
+/** Derived impact level union from generated `MJAIAgentLearningCycleProposalEntity`. */
+export type CanonReviewImpactLevel = MJAIAgentLearningCycleProposalEntity['ImpactLevel'];
+
+/** Derived non-null AI reviewer decision union from generated `MJAIAgentLearningCycleProposalEntity`. */
+export type CanonAIReviewerDecisionValue = NonNullable<MJAIAgentLearningCycleProposalEntity['AIReviewerDecision']>;
+
+/** D41 default 10% blind-recommendation sample rate to calibrate human reviewer independence. */
+export const DEFAULT_BLIND_RECOMMENDATION_SAMPLE_RATE = 0.10; // D41 default 10% blind-sample guard against reviewer rubber-stamping
+/** Lower bound on blind-recommendation sample rate (0% = never hidden). */
+export const MIN_BLIND_RECOMMENDATION_SAMPLE_RATE = 0.0; // Lower bound disabling blind-recommendation hiding
+/** Upper bound on blind-recommendation sample rate (100% = always hidden). */
+export const MAX_BLIND_RECOMMENDATION_SAMPLE_RATE = 1.0; // Upper bound hiding recommendation on every review
+/** Hash bucket modulus providing 0.01% sampling granularity from SHA-256 digest. */
+const BLIND_SAMPLE_HASH_MODULO = 10_000;
+/** Default maximum character length for evidence excerpts rendered into markdown briefs. */
+export const DEFAULT_MAX_REVIEW_BRIEF_EXCERPT_CHARS = 400; // Bounds evidence excerpt length in rendered markdown briefs
+
+/** Summary of the proposed Canon change inside {@link CanonReviewBrief}. */
+export interface CanonReviewBriefProposalSummary {
+    readonly ProposalID: string;
+    readonly ProposalType: CanonReviewProposalType;
+    readonly Title: string;
+    readonly Claim: string;
+    readonly TargetSummary: string;
+}
+
+/** One provenance/evidence link supporting or informing a Canon proposal. */
+export interface CanonReviewBriefEvidenceLink {
+    readonly SourceEntityName: string;
+    readonly SourceRecordID: string;
+    readonly Label: string;
+    readonly AuthorityTier: string | null;
+    readonly Excerpt: string | null;
+}
+
+/** One downstream dependent affected by approving or modifying the proposed Canon item. */
+export interface CanonReviewBriefDependent {
+    readonly Kind: string;
+    readonly ID: string;
+    readonly Name: string;
+    readonly Relationship: string;
+}
+
+/** Independent AI reviewer recommendation attached to a {@link CanonReviewBrief}. */
+export interface CanonReviewBriefRecommendation {
+    readonly Decision: CanonAIReviewerDecisionValue;
+    readonly Rationale: string;
+    readonly Confidence: number;
+    readonly ReviewerModelID: string;
+    readonly CalibratedConfidence: number;
+}
+
+/**
+ * Structured D33/D41 Canon Proposal Review Brief persisted to
+ * `MJ: AI Agent Learning Cycle Proposals.ReviewBrief` and rendered into review requests.
+ */
+export interface CanonReviewBrief {
+    readonly WhatIsProposed: CanonReviewBriefProposalSummary;
+    readonly EvidenceLinks: readonly CanonReviewBriefEvidenceLink[];
+    readonly Dependents: readonly CanonReviewBriefDependent[];
+    readonly CaseFor: readonly string[];
+    readonly CaseAgainst: readonly string[];
+    readonly ImpactLevel: CanonReviewImpactLevel;
+    readonly ConfidenceScore: number | null;
+    /** Underlying AI reviewer recommendation (retained for audit & calibration even when hidden). */
+    readonly Recommendation: CanonReviewBriefRecommendation | null;
+    /** D41 blind-recommendation sample flag — when `true`, the reviewer UI & markdown hide the AI recommendation. */
+    readonly IsRecommendationHidden: boolean;
+    /** Recommendation surfaced to the human reviewer (`null` whenever `IsRecommendationHidden === true`). */
+    readonly DisplayedRecommendation: CanonReviewBriefRecommendation | null;
+}
+
+/** Input contract for {@link BuildCanonReviewBrief}. */
+export interface BuildCanonReviewBriefInput {
+    readonly ProposalID: string;
+    readonly ProposalType: CanonReviewProposalType;
+    readonly Title: string;
+    readonly Claim: string;
+    readonly TargetSummary: string;
+    readonly EvidenceLinks?: readonly CanonReviewBriefEvidenceLink[];
+    readonly Dependents?: readonly CanonReviewBriefDependent[];
+    readonly CaseFor?: readonly string[];
+    readonly CaseAgainst?: readonly string[];
+    readonly ImpactLevel?: CanonReviewImpactLevel;
+    readonly ConfidenceScore?: number | null;
+    readonly Recommendation?: CanonReviewBriefRecommendation | null;
+    /** D41 blind-recommendation sampling rate in `[0, 1]` (defaults to `0.10`). */
+    readonly BlindSampleRate?: number;
+    /** Optional explicit override bypassing deterministic blind sampling. */
+    readonly ForceHideRecommendation?: boolean;
+}
+
+/** Options controlling {@link RenderCanonReviewBriefMarkdown}. */
+export interface RenderCanonReviewBriefOptions {
+    /** Maximum characters shown per evidence excerpt (default `400`). */
+    readonly MaxExcerptChars?: number;
+}
+
+/** Clamps a blind-recommendation sample rate to `[0, 1]` with fallback `0.10`. */
+export function ClampBlindRecommendationSampleRate(
+    rate: number | undefined,
+    fallback: number = DEFAULT_BLIND_RECOMMENDATION_SAMPLE_RATE,
+): number {
+    if (typeof rate !== 'number' || !Number.isFinite(rate)) {
+        return fallback;
+    }
+    return Math.max(
+        MIN_BLIND_RECOMMENDATION_SAMPLE_RATE,
+        Math.min(MAX_BLIND_RECOMMENDATION_SAMPLE_RATE, rate),
+    );
+}
+
+/**
+ * Deterministic D41 blind-recommendation sampling guard.
+ *
+ * Uses a SHA-256 hash of the normalized `proposalId` modulo `10,000` so the exact same
+ * proposal always produces the same blind/visible decision across retries and re-renders.
+ */
+export function ShouldHideRecommendationForBlindSample(
+    proposalId: string,
+    blindSampleRate: number = DEFAULT_BLIND_RECOMMENDATION_SAMPLE_RATE,
+): boolean {
+    const rate = ClampBlindRecommendationSampleRate(blindSampleRate);
+    if (rate <= MIN_BLIND_RECOMMENDATION_SAMPLE_RATE) {
+        return false;
+    }
+    if (rate >= MAX_BLIND_RECOMMENDATION_SAMPLE_RATE) {
+        return true;
+    }
+    const normalizedId = NormalizeUUID(proposalId ?? '').trim();
+    const digest = createHash('sha256')
+        .update(`canon:review-brief:blind-sample:v1:${normalizedId}`, 'utf8')
+        .digest();
+    const bucket = digest.readUInt32BE(0) % BLIND_SAMPLE_HASH_MODULO;
+    const threshold = Math.round(rate * BLIND_SAMPLE_HASH_MODULO);
+    return bucket < threshold;
+}
+
+function clampUnitScore(value: number | null | undefined): number | null {
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+        return null;
+    }
+    const clamped = Math.max(0, Math.min(1, value));
+    return Math.round(clamped * 10_000) / 10_000;
+}
+
+function sanitizeStringList(items: readonly string[] | undefined): string[] {
+    if (!items || items.length === 0) {
+        return [];
+    }
+    const out: string[] = [];
+    for (const raw of items) {
+        const trimmed = (raw ?? '').trim();
+        if (trimmed.length > 0) {
+            out.push(trimmed);
+        }
+    }
+    return out;
+}
+
+function normalizeRecommendation(
+    rec: CanonReviewBriefRecommendation | null | undefined,
+): CanonReviewBriefRecommendation | null {
+    if (!rec) {
+        return null;
+    }
+    return {
+        Decision: rec.Decision,
+        Rationale: (rec.Rationale ?? '').trim(),
+        Confidence: clampUnitScore(rec.Confidence) ?? 0,
+        ReviewerModelID: (rec.ReviewerModelID ?? '').trim(),
+        CalibratedConfidence: clampUnitScore(rec.CalibratedConfidence) ?? 0,
+    };
+}
+
+/**
+ * Constructs a validated, deterministic {@link CanonReviewBrief} with D41 blind-recommendation
+ * gating (`DisplayedRecommendation = null` whenever `IsRecommendationHidden === true`).
+ */
+export function BuildCanonReviewBrief(input: BuildCanonReviewBriefInput): CanonReviewBrief {
+    const recommendation = normalizeRecommendation(input.Recommendation);
+    const isHidden =
+        input.ForceHideRecommendation === true
+            ? true
+            : input.ForceHideRecommendation === false
+              ? false
+              : ShouldHideRecommendationForBlindSample(input.ProposalID, input.BlindSampleRate);
+
+    const evidenceLinks: CanonReviewBriefEvidenceLink[] = (input.EvidenceLinks ?? []).map((link) => ({
+        SourceEntityName: (link.SourceEntityName ?? '').trim(),
+        SourceRecordID: (link.SourceRecordID ?? '').trim(),
+        Label: (link.Label ?? '').trim(),
+        AuthorityTier: link.AuthorityTier?.trim() ? link.AuthorityTier.trim() : null,
+        Excerpt: link.Excerpt?.trim() ? link.Excerpt.trim() : null,
+    }));
+
+    const dependents: CanonReviewBriefDependent[] = (input.Dependents ?? []).map((dep) => ({
+        Kind: (dep.Kind ?? '').trim(),
+        ID: (dep.ID ?? '').trim(),
+        Name: (dep.Name ?? '').trim(),
+        Relationship: (dep.Relationship ?? '').trim(),
+    }));
+
+    return {
+        WhatIsProposed: {
+            ProposalID: (input.ProposalID ?? '').trim(),
+            ProposalType: input.ProposalType,
+            Title: (input.Title ?? '').trim(),
+            Claim: (input.Claim ?? '').trim(),
+            TargetSummary: (input.TargetSummary ?? '').trim(),
+        },
+        EvidenceLinks: evidenceLinks,
+        Dependents: dependents,
+        CaseFor: sanitizeStringList(input.CaseFor),
+        CaseAgainst: sanitizeStringList(input.CaseAgainst),
+        ImpactLevel: input.ImpactLevel ?? null,
+        ConfidenceScore: clampUnitScore(input.ConfidenceScore),
+        Recommendation: recommendation,
+        IsRecommendationHidden: isHidden,
+        DisplayedRecommendation: isHidden ? null : recommendation,
+    };
+}
+
+function formatScorePercent(score: number | null): string {
+    if (score == null || !Number.isFinite(score)) {
+        return 'N/A';
+    }
+    return `${(score * 100).toFixed(1)}% (${score.toFixed(4)})`;
+}
+
+function truncateExcerpt(excerpt: string, maxChars: number): string {
+    const singleLine = excerpt.replace(/\s+/g, ' ').trim();
+    if (maxChars <= 0 || singleLine.length <= maxChars) {
+        return singleLine;
+    }
+    return `${singleLine.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
+}
+
+/**
+ * Renders a {@link CanonReviewBrief} as clean Markdown suitable for `MJ: AI Agent Requests.Request`.
+ *
+ * When `brief.IsRecommendationHidden === true` (D41 blind sample), the rendered Markdown NEVER
+ * includes the AI reviewer's decision, rationale, model ID, or confidence scores — only a
+ * neutral blind-review notice.
+ */
+export function RenderCanonReviewBriefMarkdown(
+    brief: CanonReviewBrief,
+    options?: RenderCanonReviewBriefOptions,
+): string {
+    const maxExcerptChars =
+        typeof options?.MaxExcerptChars === 'number' && Number.isFinite(options.MaxExcerptChars) && options.MaxExcerptChars > 0
+            ? Math.floor(options.MaxExcerptChars)
+            : DEFAULT_MAX_REVIEW_BRIEF_EXCERPT_CHARS;
+
+    const sections: string[] = [];
+    const { WhatIsProposed } = brief;
+
+    sections.push(
+        [
+            `# Canon Proposal Review Brief: ${WhatIsProposed.Title || WhatIsProposed.ProposalID}`,
+            '',
+            '## What Is Proposed',
+            `- **Proposal ID**: \`${WhatIsProposed.ProposalID}\``,
+            `- **Type**: ${WhatIsProposed.ProposalType}`,
+            `- **Target**: ${WhatIsProposed.TargetSummary || 'Unspecified'}`,
+            `- **Claim**: ${WhatIsProposed.Claim || 'None provided'}`,
+            `- **Impact Level**: ${brief.ImpactLevel ?? 'Unclassified'}`,
+            `- **Evidence Confidence**: ${formatScorePercent(brief.ConfidenceScore)}`,
+        ].join('\n'),
+    );
+
+    if (brief.EvidenceLinks.length > 0) {
+        const lines = ['## Evidence Links'];
+        for (const ev of brief.EvidenceLinks) {
+            const tier = ev.AuthorityTier ? ` | Authority: ${ev.AuthorityTier}` : '';
+            const label = ev.Label || ev.SourceRecordID;
+            lines.push(`- **${label}** (${ev.SourceEntityName} \`${ev.SourceRecordID}\`${tier})`);
+            if (ev.Excerpt) {
+                lines.push(`  > ${truncateExcerpt(ev.Excerpt, maxExcerptChars)}`);
+            }
+        }
+        sections.push(lines.join('\n'));
+    } else {
+        sections.push('## Evidence Links\n- None linked.');
+    }
+
+    if (brief.Dependents.length > 0) {
+        const lines = ['## Dependents'];
+        for (const dep of brief.Dependents) {
+            lines.push(`- **${dep.Name || dep.ID}** (${dep.Kind} \`${dep.ID}\`) — ${dep.Relationship}`);
+        }
+        sections.push(lines.join('\n'));
+    } else {
+        sections.push('## Dependents\n- No downstream dependents identified.');
+    }
+
+    sections.push(
+        brief.CaseFor.length > 0
+            ? ['## Case For', ...brief.CaseFor.map((item) => `- ${item}`)].join('\n')
+            : '## Case For\n- None noted.',
+    );
+
+    sections.push(
+        brief.CaseAgainst.length > 0
+            ? ['## Case Against', ...brief.CaseAgainst.map((item) => `- ${item}`)].join('\n')
+            : '## Case Against\n- None noted.',
+    );
+
+    if (brief.IsRecommendationHidden) {
+        sections.push(
+            [
+                '## AI Reviewer Recommendation',
+                '> **Blind Review Sample (D41):** The AI reviewer recommendation is intentionally hidden on this review to calibrate reviewer independence.',
+            ].join('\n'),
+        );
+    } else if (brief.DisplayedRecommendation) {
+        const rec = brief.DisplayedRecommendation;
+        sections.push(
+            [
+                '## AI Reviewer Recommendation',
+                `- **Decision**: ${rec.Decision}`,
+                `- **Calibrated Confidence**: ${formatScorePercent(rec.CalibratedConfidence)}`,
+                `- **Raw Confidence**: ${formatScorePercent(rec.Confidence)}`,
+                `- **Reviewer Model ID**: \`${rec.ReviewerModelID}\``,
+                `- **Rationale**: ${rec.Rationale || 'None provided'}`,
+            ].join('\n'),
+        );
+    } else {
+        sections.push('## AI Reviewer Recommendation\n- No AI reviewer recommendation available.');
+    }
+
+    return sections.join('\n\n');
+}

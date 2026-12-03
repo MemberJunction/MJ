@@ -159,6 +159,7 @@ import { CanonWave4ScopeGraphsChecks } from '../checks/canon-wave4-scope-graphs.
 import { CanonWave4ProposalLedgerChecks } from '../checks/canon-wave4-proposal-ledger.checks';
 import { CanonWave4ContextResolverChecks } from '../checks/canon-wave4-context-resolver.checks';
 import { CanonWave4InstancePrecedenceChecks } from '../checks/canon-wave4-instance-precedence.checks';
+import { CanonWave5PromotionChecks } from '../checks/canon-wave5-promotion.checks';
 
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
 
@@ -382,6 +383,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['canon-wave4-proposal-ledger', CanonWave4ProposalLedgerChecks, 3], // W4L1-W4L3 Wave 4 Slice 4.2 proposal ledger, Frozen Test #8, non-waking settlement & D43 source retraction (IT213)
         ['canon-wave4-context-resolver', CanonWave4ContextResolverChecks, 4], // W4C1-W4C4 Wave 4 Slice 4.3 CanonContextResolver, Frozen Test #7, D11/D13/D37/D44/D47/D63/D64 & real BaseAgent route (IT214)
         ['canon-wave4-instance-precedence', CanonWave4InstancePrecedenceChecks, 3], // W4I1-W4I3 Wave 4 Slice 4.5 D62 agent instance instructions, persona precedence & owner-first conflict routing (IT215)
+        ['canon-wave5-promotion', CanonWave5PromotionChecks, 3], // W5P1-W5P3 Wave 5 Slices 5.1-5.6 & Frozen Tests #9-#12: D28/D29/D30/D31/D32/D33/D34/D37/D41/D42/D43/D54/D61/D63/D67 (IT217)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -493,6 +495,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'canon-wave4-instance-precedence': 3,
         'canon-wave4-proposal-ledger': 3,
         'canon-wave4-scope-graphs': 1,
+        'canon-wave5-promotion': 3,
         'chief-of-staff': 14,
         'chief-of-staff-live': 4,
         'chief-of-staff-world': 3,
@@ -767,7 +770,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(315);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(316);
     });
 });
 

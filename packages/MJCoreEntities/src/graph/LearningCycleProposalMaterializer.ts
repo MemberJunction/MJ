@@ -46,6 +46,7 @@ import {
     FindProposalForApprovalRequest,
     GRAPH_PROPOSAL_AGENT_REQUEST_SAVE_SETTLEMENT_OPERATION,
     GRAPH_PROPOSAL_HUMAN_TASK_PROVIDER_SETTLEMENT_OPERATION,
+    LockAndReadAgentRequestAnswerInTx,
     LockAndReadAgentRequestStatusInTx,
     LockAndReadProposalStatusInTx,
     PROPOSAL_LEDGER_ENTITY,
@@ -55,6 +56,8 @@ import {
     RunWithInMemoryProposalLock,
 } from './CanonProposalLedger';
 import { EvaluateAuthorizationChecks } from '../custom/operations/EvaluateAuthorizationChecks';
+import { AI_AGENT_NOTE_CANON_PROMOTION_OPERATION } from './canon-members/CoreCanonMemberAdapters';
+import { ComputeProvisionalReviewByDate } from './CanonPromotionRouter';
 import { GRAPH_PROPOSAL_SETTLEMENT_OPERATION, GraphEngine } from './GraphEngine';
 
 const CONCEPT_ENTITY = 'MJ: Graph Concepts';
@@ -81,6 +84,7 @@ export interface ProposalSettlementResponseData {
     readonly synonyms?: string[];
     readonly humanOverruleReason?: string;
     readonly replacementSourceNote?: string;
+    readonly reviewByDate?: string | null;
 }
 
 /** Optional settlement inputs passed to {@link SettleCanonProposal}. */
@@ -243,6 +247,7 @@ interface LedgerSettlementPatch {
     readonly HumanOverruleReason?: string | null;
     readonly AppliedGraphConceptID?: string | null;
     readonly AppliedGraphEdgeID?: string | null;
+    readonly ReviewByDate?: Date | null;
 }
 
 /**
@@ -264,29 +269,79 @@ async function assertStoredProposalAwaitingApprovalInTx(
     }
 }
 
+interface AgentRequestSettlementContext {
+    readonly CallerRequestID: string;
+    readonly CallerStatus: MJAIAgentRequestEntity['Status'];
+    readonly CallerDecision: ProposalSettlementDecision;
+}
+
+interface AuthoritativeAgentRequestSettlement {
+    readonly Decision: ProposalSettlementDecision;
+    readonly Options: SettleCanonProposalOptions;
+}
+
 /**
- * Finding 562: verifies inside the active settlement transaction that `proposal.ApprovalRequestID`
- * is ALREADY persisted in an answered status (`'Approved' | 'Rejected' | 'Responded'`) via a
- * row-locking read whenever `skipApprovalRequestClose === true` (refusing if still `'Requested'`).
+ * Findings 562 & 577: locks and reads the persisted answer columns (`ID`, `Status`, `ResponseData`,
+ * `Response`, `Comments`) on `proposal.ApprovalRequestID` inside the active settlement transaction,
+ * refuses unless the stored status is answered (`Approved | Rejected | Responded`) AND matches both
+ * the caller's status and resolved decision, and returns the authoritative settlement decision and
+ * options computed STRICTLY from the stored row (ignoring caller-supplied `ResponseData`/`Response`).
  */
-async function assertLinkedApprovalRequestAnsweredInTx(
+async function resolveAuthoritativeAgentRequestAnswerInTx(
     proposal: MJAIAgentLearningCycleProposalEntity,
+    callerCtx: AgentRequestSettlementContext,
     contextUser: UserInfo,
     provider: IMetadataProvider,
-): Promise<void> {
+): Promise<AuthoritativeAgentRequestSettlement> {
     const requestID = proposal.ApprovalRequestID?.trim();
     if (!requestID) {
         throw new Error(
             `Proposal '${proposal.ID}' has no ApprovalRequestID; refusing mid-save settlement without a saved answered approval request.`,
         );
     }
-    const adminUser = (await resolveSystemUser(provider)) ?? contextUser;
-    const storedRequestStatus = await LockAndReadAgentRequestStatusInTx(requestID, adminUser, provider, 'settlement');
-    if (!ANSWERED_AGENT_REQUEST_STATUSES.has(storedRequestStatus)) {
+    if (!UUIDsEqual(requestID, callerCtx.CallerRequestID)) {
         throw new Error(
-            `Linked approval request '${requestID}' for proposal '${proposal.ID}' has stored status '${storedRequestStatus}'; SettleProposalFromAgentRequest requires the request to already be saved in an answered status ('Approved', 'Rejected', or 'Responded').`,
+            `Proposal '${proposal.ID}' ApprovalRequestID '${requestID}' does not match caller request '${callerCtx.CallerRequestID}'; refusing settlement.`,
         );
     }
+    const adminUser = (await resolveSystemUser(provider)) ?? contextUser;
+    const stored = await LockAndReadAgentRequestAnswerInTx(requestID, adminUser, provider, 'settlement');
+    if (!ANSWERED_AGENT_REQUEST_STATUSES.has(stored.Status)) {
+        throw new Error(
+            `Linked approval request '${requestID}' for proposal '${proposal.ID}' has stored status '${stored.Status}'; SettleProposalFromAgentRequest requires the request to already be saved in an answered status ('Approved', 'Rejected', or 'Responded').`,
+        );
+    }
+    if (callerCtx.CallerStatus !== stored.Status) {
+        throw new Error(
+            `Linked approval request '${requestID}' for proposal '${proposal.ID}' has stored status '${stored.Status}', which disagrees with caller-supplied status '${callerCtx.CallerStatus}'; refusing settlement.`,
+        );
+    }
+    const storedResponseData = stored.ResponseData
+        ? SafeJSONParse<ProposalSettlementResponseData>(stored.ResponseData)
+        : null;
+    const storedDecision = resolveDecisionFromRequest(stored.Status, storedResponseData);
+    if (!storedDecision) {
+        throw new Error(
+            `Linked approval request '${requestID}' for proposal '${proposal.ID}' stored status '${stored.Status}' did not map to a settlement decision; refusing settlement.`,
+        );
+    }
+    if (callerCtx.CallerDecision !== storedDecision) {
+        throw new Error(
+            `Linked approval request '${requestID}' for proposal '${proposal.ID}' resolved stored decision '${storedDecision}', which disagrees with caller-supplied decision '${callerCtx.CallerDecision}'; refusing settlement.`,
+        );
+    }
+    const storedOverruleReason =
+        storedResponseData?.humanOverruleReason?.trim() ||
+        stored.Response?.trim() ||
+        stored.Comments?.trim() ||
+        null;
+    return {
+        Decision: storedDecision,
+        Options: {
+            ResponseData: storedResponseData,
+            HumanOverruleReason: storedOverruleReason,
+        },
+    };
 }
 
 /**
@@ -385,6 +440,9 @@ async function persistLedgerSettlement(
             if (patch.AppliedGraphEdgeID !== undefined) {
                 target.AppliedGraphEdgeID = patch.AppliedGraphEdgeID;
             }
+            if (patch.ReviewByDate !== undefined) {
+                target.ReviewByDate = patch.ReviewByDate;
+            }
 
             if (!(await target.Save())) {
                 throw new Error(
@@ -397,6 +455,7 @@ async function persistLedgerSettlement(
             proposal.HumanOverruleReason = target.HumanOverruleReason;
             proposal.AppliedGraphConceptID = target.AppliedGraphConceptID;
             proposal.AppliedGraphEdgeID = target.AppliedGraphEdgeID;
+            proposal.ReviewByDate = target.ReviewByDate;
         },
     );
 }
@@ -487,14 +546,14 @@ export async function SettleCanonProposal(
     provider: IMetadataProvider,
     options?: SettleCanonProposalOptions,
 ): Promise<ProposalSettlementResult> {
-    return settleCanonProposalInternal(proposal, decision, contextUser, provider, options, false);
+    return settleCanonProposalInternal(proposal, decision, contextUser, provider, options, null);
 }
 
 /**
- * Module-internal settlement entry point (Finding 543): `skipApprovalRequestClose` is NEVER exposed
- * on public {@link SettleCanonProposalOptions} and is set to `true` ONLY by
- * {@link SettleProposalFromAgentRequest} when `MJAIAgentRequestEntityServer.Save()` is already
- * transitioning the linked approval request inside the same transaction.
+ * Module-internal settlement entry point (Findings 543 & 577): `agentRequestContext` is NEVER
+ * exposed on public {@link SettleCanonProposalOptions} and is passed ONLY by
+ * {@link SettleProposalFromAgentRequest} when `MJAIAgentRequestEntityServer.Save()` has already
+ * persisted the answered approval request inside the same transaction.
  */
 async function settleCanonProposalInternal(
     proposal: MJAIAgentLearningCycleProposalEntity,
@@ -502,8 +561,9 @@ async function settleCanonProposalInternal(
     contextUser: UserInfo,
     provider: IMetadataProvider,
     options: SettleCanonProposalOptions | undefined,
-    skipApprovalRequestClose: boolean,
+    agentRequestContext: AgentRequestSettlementContext | null,
 ): Promise<ProposalSettlementResult> {
+    const skipApprovalRequestClose = agentRequestContext !== null;
     // Findings 424 & 463: require a direct human client CRUD boundary OR a server-only verified
     // human-task provider authority frame scoped to this exact proposal's ApprovalRequestID.
     const providerFrame = proposal.ApprovalRequestID
@@ -573,15 +633,31 @@ async function settleCanonProposalInternal(
         () =>
             RunInEntityTransaction(txProvider, async () => {
                 await assertStoredProposalAwaitingApprovalInTx(proposal.ID, contextUser, provider);
-                if (skipApprovalRequestClose) {
-                    await assertLinkedApprovalRequestAnsweredInTx(proposal, contextUser, provider);
+                let effectiveDecision = decision;
+                let effectiveOptions = options;
+                if (agentRequestContext) {
+                    const authoritative = await resolveAuthoritativeAgentRequestAnswerInTx(
+                        proposal,
+                        agentRequestContext,
+                        contextUser,
+                        provider,
+                    );
+                    effectiveDecision = authoritative.Decision;
+                    effectiveOptions = authoritative.Options;
                 }
                 const result =
-                    decision === 'Rejected'
-                        ? await settleRejected(proposal, contextUser, provider, options)
-                        : await settleApprovedOrProvisional(proposal, decision, rawPayload, contextUser, provider, options);
+                    effectiveDecision === 'Rejected'
+                        ? await settleRejected(proposal, contextUser, provider, effectiveOptions)
+                        : await settleApprovedOrProvisional(
+                              proposal,
+                              effectiveDecision,
+                              rawPayload,
+                              contextUser,
+                              provider,
+                              effectiveOptions,
+                          );
                 if (!skipApprovalRequestClose) {
-                    await closeLinkedApprovalRequestInTx(proposal, decision, contextUser, provider, options);
+                    await closeLinkedApprovalRequestInTx(proposal, effectiveDecision, contextUser, provider, effectiveOptions);
                 }
                 return result;
             }),
@@ -759,10 +835,23 @@ async function settleApprovedOrProvisional(
             }
             note.OriginProposalID = proposal.ID;
             if (proposal.ProposalType === 'Promote To Canon' && decision === 'Approved') {
-                note.IsCanonical = true;
-                note.Status = 'Active';
-            }
-            if (!(await note.Save())) {
+                await ServerOperationScopeManager.Instance.RunWithAuthority(
+                    {
+                        operationKey: AI_AGENT_NOTE_CANON_PROMOTION_OPERATION,
+                        source: 'ServerEngine',
+                        allowedEntities: [NOTE_ENTITY],
+                        userId: contextUser.ID,
+                        targetRecordId: note.ID,
+                    },
+                    async () => {
+                        note.IsCanonical = true;
+                        note.Status = 'Active';
+                        if (!(await note.Save())) {
+                            throw new Error(`Failed updating note '${note.ID}': ${note.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                        }
+                    },
+                );
+            } else if (!(await note.Save())) {
                 throw new Error(`Failed updating note '${note.ID}': ${note.LatestResult?.CompleteMessage ?? 'unknown error'}`);
             }
             targetEntityName = NOTE_ENTITY;
@@ -803,6 +892,14 @@ async function settleApprovedOrProvisional(
     }
 
     const overruleReason = options?.HumanOverruleReason ?? responseData?.humanOverruleReason ?? null;
+    const parsedResponseReviewBy =
+        typeof responseData?.reviewByDate === 'string' && !Number.isNaN(Date.parse(responseData.reviewByDate))
+            ? new Date(responseData.reviewByDate)
+            : null;
+    const provisionalReviewByDate =
+        decision === 'Provisional'
+            ? (proposal.ReviewByDate ?? parsedResponseReviewBy ?? ComputeProvisionalReviewByDate())
+            : undefined;
     await persistLedgerSettlement(
         proposal,
         {
@@ -810,6 +907,7 @@ async function settleApprovedOrProvisional(
             AppliedAt: new Date(),
             AppliedGraphConceptID: appliedConceptID,
             AppliedGraphEdgeID: appliedEdgeID,
+            ...(provisionalReviewByDate !== undefined ? { ReviewByDate: provisionalReviewByDate } : {}),
             ...(overruleReason && overruleReason.trim().length > 0 ? { HumanOverruleReason: overruleReason.trim() } : {}),
         },
         contextUser,
@@ -961,6 +1059,33 @@ async function approveConceptProposedSourcedFromEdges(
     }
 }
 
+/**
+ * Finding 578: derives the target graph strictly from relational `PrimaryScopeEntityID = MJ: Graphs`
+ * + non-empty `PrimaryScopeRecordID` for brand-new concept/edge creation (never falling back to
+ * unvalidated `ProposedPayload.graphId`).
+ */
+function resolveRequiredScopeGraphId(
+    proposal: MJAIAgentLearningCycleProposalEntity,
+    provider: IMetadataProvider,
+    targetLabel: 'concept' | 'edge',
+): string {
+    const graphsEntityID = provider.EntityByName?.('MJ: Graphs')?.ID ?? null;
+    const scopeGraphId =
+        graphsEntityID &&
+        proposal.PrimaryScopeEntityID &&
+        proposal.PrimaryScopeRecordID &&
+        UUIDsEqual(proposal.PrimaryScopeEntityID, graphsEntityID) &&
+        proposal.PrimaryScopeRecordID.trim().length > 0
+            ? proposal.PrimaryScopeRecordID.trim()
+            : null;
+    if (!scopeGraphId) {
+        throw new Error(
+            `Proposal '${proposal.ID}' lacks required graph scope (PrimaryScopeEntityID = MJ: Graphs with non-empty PrimaryScopeRecordID) for brand-new ${targetLabel} creation.`,
+        );
+    }
+    return scopeGraphId;
+}
+
 async function applyCreateConceptProposal(
     proposal: MJAIAgentLearningCycleProposalEntity,
     decision: 'Approved' | 'Provisional',
@@ -973,17 +1098,8 @@ async function applyCreateConceptProposal(
     if (proposal.AppliedGraphConceptID) {
         concept = await loadConceptOrThrow(proposal.AppliedGraphConceptID, contextUser, provider);
     } else {
-        const graphsEntityID = provider.EntityByName?.('MJ: Graphs')?.ID ?? null;
-        const scopeGraphId =
-            graphsEntityID &&
-            proposal.PrimaryScopeEntityID &&
-            proposal.PrimaryScopeRecordID &&
-            UUIDsEqual(proposal.PrimaryScopeEntityID, graphsEntityID) &&
-            proposal.PrimaryScopeRecordID.trim().length > 0
-                ? proposal.PrimaryScopeRecordID.trim()
-                : null;
-        const targetGraphId = scopeGraphId ?? payload.graphId ?? null;
-        if (!targetGraphId || !payload.name || !payload.conceptTypeId) {
+        const targetGraphId = resolveRequiredScopeGraphId(proposal, provider, 'concept');
+        if (!payload.name || !payload.conceptTypeId) {
             throw new Error(`Proposal '${proposal.ID}' lacks AppliedGraphConceptID and complete concept creation payload.`);
         }
         concept = await provider.GetEntityObject<MJGraphConceptEntity>(CONCEPT_ENTITY, contextUser);
@@ -1038,18 +1154,8 @@ async function applyCreateEdgeProposal(
     if (proposal.AppliedGraphEdgeID) {
         edge = await loadEdgeOrThrow(proposal.AppliedGraphEdgeID, contextUser, provider);
     } else {
-        const graphsEntityID = provider.EntityByName?.('MJ: Graphs')?.ID ?? null;
-        const scopeGraphId =
-            graphsEntityID &&
-            proposal.PrimaryScopeEntityID &&
-            proposal.PrimaryScopeRecordID &&
-            UUIDsEqual(proposal.PrimaryScopeEntityID, graphsEntityID) &&
-            proposal.PrimaryScopeRecordID.trim().length > 0
-                ? proposal.PrimaryScopeRecordID.trim()
-                : null;
-        const targetGraphId = scopeGraphId ?? payload.graphId ?? null;
+        const targetGraphId = resolveRequiredScopeGraphId(proposal, provider, 'edge');
         if (
-            !targetGraphId ||
             !payload.edgeTypeId ||
             !payload.sourceEntityId ||
             !payload.sourceRecordId ||
@@ -1202,9 +1308,9 @@ export async function SettleProposalFromAgentRequest(
         };
     }
 
-    const parsedData = request.ResponseData ? SafeJSONParse<ProposalSettlementResponseData>(request.ResponseData) : null;
-    const decision = resolveDecisionFromRequest(request.Status, parsedData);
-    if (!decision) {
+    const callerParsedData = request.ResponseData ? SafeJSONParse<ProposalSettlementResponseData>(request.ResponseData) : null;
+    const callerDecision = resolveDecisionFromRequest(request.Status, callerParsedData);
+    if (!callerDecision) {
         return {
             Found: true,
             Settled: false,
@@ -1222,14 +1328,15 @@ export async function SettleProposalFromAgentRequest(
     try {
         return await settleCanonProposalInternal(
             proposal,
-            decision,
+            callerDecision,
             contextUser,
             provider,
+            undefined,
             {
-                ResponseData: parsedData,
-                HumanOverruleReason: parsedData?.humanOverruleReason ?? request.Response ?? null,
+                CallerRequestID: request.ID,
+                CallerStatus: request.Status,
+                CallerDecision: callerDecision,
             },
-            true,
         );
     } catch (error: unknown) {
         const message = error instanceof Error ? error.message : String(error);

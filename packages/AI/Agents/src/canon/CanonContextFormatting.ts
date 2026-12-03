@@ -23,7 +23,6 @@ import type { SearchResultItem } from '@memberjunction/search-engine';
 import { AgentContextInjector } from '../agent-context-injector';
 import { BuildAgentPersonaAndInstructionsBlock } from '../agent-persona-prompt';
 import { IsCanonicalApprovedNote, SortTier5EstablishedNotes, type NoteInjectionView } from '../memory-note-sources';
-import { ClampEntityMatchQuestionLength, DEFAULT_MAX_ENTITY_MATCH_QUESTION_LENGTH } from './CanonContextConfig';
 import type {
     CanonContextBudget, CanonContextBudgetStats, CanonContextResolverParams,
     CanonOpenContradiction, CanonResolvedConceptItem, CanonStructuralEdgeItem,
@@ -61,10 +60,6 @@ export function ResolveCanonContextBudget(budget?: CanonContextBudget): Resolved
         MaxNotes: clamp(budget?.MaxNotes, DEFAULT_CANON_MAX_NOTES),
         MaxExamples: clamp(budget?.MaxExamples, DEFAULT_CANON_MAX_EXAMPLES),
         MaxSearchResults: clamp(budget?.MaxSearchResults, DEFAULT_CANON_MAX_SEARCH_RESULTS),
-        MaxEntityMatchQuestionLength: ClampEntityMatchQuestionLength(
-            budget?.MaxEntityMatchQuestionLength,
-            DEFAULT_MAX_ENTITY_MATCH_QUESTION_LENGTH,
-        ),
     };
 }
 
@@ -311,11 +306,9 @@ function admitConceptsPool(
     }
 }
 
-function admitChunksAndExamples(
+function admitDocumentChunks(
     chunks: readonly SearchResultItem[],
-    examples: readonly MJAIAgentExampleEntity[],
     keptChunks: SearchResultItem[],
-    keptExamples: MJAIAgentExampleEntity[],
     tracker: PromptBudgetTracker,
 ): void {
     for (const chunk of chunks) {
@@ -326,6 +319,13 @@ function admitChunksAndExamples(
         tracker.remainingTotal--;
         tracker.remainingChunks--;
     }
+}
+
+function admitAgentExamples(
+    examples: readonly MJAIAgentExampleEntity[],
+    keptExamples: MJAIAgentExampleEntity[],
+    tracker: PromptBudgetTracker,
+): void {
     for (const example of examples) {
         if (tracker.remainingTotal <= 0) { tracker.capsHit.add('maxTotalItems'); break; }
         if (tracker.remainingExamples <= 0) { tracker.capsHit.add('maxExamples'); break; }
@@ -379,6 +379,9 @@ function admitStructuralSubgraphUnderBudget(
         seenEdgeIds.add(edgeKey);
         eligibleEdges.push(edge);
     }
+    const edgeStatusRank = (status: CanonStructuralEdgeItem['Status']): number =>
+        status === 'Provisional' ? 1 : status === 'Proposed' ? 0 : 2;
+    eligibleEdges.sort((a, b) => edgeStatusRank(b.Status) - edgeStatusRank(a.Status));
     for (const edge of eligibleEdges) {
         const src = endpointStatus(edge.Source, keptByKey);
         const tgt = endpointStatus(edge.Target, keptByKey);
@@ -443,7 +446,8 @@ export function AssembleCanonContextPrompt(input: AssembleCanonContextPromptInpu
     admitConceptsPool(sortedConcepts.filter((c) => c.Status !== 'Approved'), keptConcepts, keptConceptIds, keptConceptById, tracker);
     admitNotesPool(partitioned.ProvisionalNotes, keptProvisionalNotes, tracker);
     admitNotesPool(partitioned.EstablishedNotes, keptEstablishedNotes, tracker);
-    admitChunksAndExamples(input.EvidenceChunks, input.Examples, keptChunks, keptExamples, tracker);
+    admitDocumentChunks(input.EvidenceChunks, keptChunks, tracker);
+    admitAgentExamples(input.Examples, keptExamples, tracker);
     const structuralCounts = admitStructuralSubgraphUnderBudget(
         input.StructuralNodes, input.StructuralEdges, keptConceptIds, keptStructuralNodes, keptStructuralEdges, tracker,
     );
@@ -590,8 +594,9 @@ function renderStructuralSubgraphSection(
             const tgtToken = formatEndpoint(e.Target);
             if (!srcToken || !tgtToken) continue;
             const arrow = e.IsDirected ? '-->' : '<-->';
+            const statusTag = e.Status === 'Provisional' ? ' [Provisional]' : '';
             const desc = e.Description?.trim() ? ` (${EscapeCanonContextTagText(e.Description.trim())})` : '';
-            edgeLines.push(`- ${srcToken} --[${EscapeCanonContextTagText(e.TypeName)} (${e.Weight.toFixed(2)})]${arrow} ${tgtToken}${desc}`);
+            edgeLines.push(`- ${srcToken} --[${EscapeCanonContextTagText(e.TypeName)} (${e.Weight.toFixed(2)})]${arrow} ${tgtToken}${statusTag}${desc}`);
         }
         if (edgeLines.length > 0) {
             if (nodes.length > 0) lines.push('');
@@ -614,7 +619,7 @@ function buildPrecedenceAndCitationPreamble(
         '2. Current user message (sits immediately below Approved Constraints).',
         '3. Agent instance instructions and persona (sits below the current user message and above non-Constraint approved behaviour rules, provisional notes, and established notes; scoped strictly to this user instance and never overrides an Approved Constraint).',
         '4. Approved Canon concepts and non-Constraint approved behaviour rules (Approved outranks Provisional; higher authority tiers outrank lower ones).',
-        '5. Provisional notes and provisional concepts (marked "(provisional)").',
+        '5. Provisional notes and provisional concepts/edges (marked "[Provisional]" / "(provisional)").',
         '6. Established non-canonical notes, retrieved evidence chunks, and few-shot examples.',
     ];
     if (hasConflictNotices) {
@@ -680,7 +685,7 @@ function formatSingleConceptMarkdown(
 ): string {
     const badges: string[] = [EscapeCanonContextTagText(concept.ConceptType || 'Concept')];
     if (concept.Status === 'Provisional') {
-        badges.push('(provisional)');
+        badges.push('[Provisional]');
     } else if (concept.Status === 'Proposed') {
         badges.push('(proposed)');
     } else {

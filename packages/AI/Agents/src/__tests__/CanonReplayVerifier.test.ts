@@ -1,0 +1,176 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { UserInfo } from '@memberjunction/core';
+import type { MJAIAgentLearningCycleProposalEntity } from '@memberjunction/core-entities';
+import {
+    AssertCrossVendorJudgeSeparation,
+    COUNTERFACTUAL_REPLAY_VERIFICATION_METHOD,
+    ReconcilePairedJudgeVerdicts,
+    VerifyProposalByReplay,
+    type CanonReplayJudgeInput,
+    type CanonReplayVerificationEvidence,
+    type ICanonReplayJudge,
+    type ICanonReplayResponder,
+} from '../canon/CanonReplayVerifier';
+
+const TEST_USER = { ID: '90000000-0000-4000-8000-000000000001', Name: 'Verifier' } as UserInfo;
+const PROPOSAL_ID = '60000000-0000-4000-8000-000000000001';
+
+function makeMockProposal(): MJAIAgentLearningCycleProposalEntity {
+    return {
+        ID: PROPOSAL_ID,
+        VerificationMethod: 'None',
+        ReplayTrialsCount: 0,
+        ReplayWinsCount: 0,
+        ReplayLossesCount: 0,
+        ReplayWinDelta: null,
+        VerificationEvidence: null,
+        Save: vi.fn().mockResolvedValue(true),
+        LatestResult: null,
+    } as unknown as MJAIAgentLearningCycleProposalEntity;
+}
+
+describe('CanonReplayVerifier (Slice 5.5 / D34)', () => {
+    describe('AssertCrossVendorJudgeSeparation', () => {
+        it('rejects empty vendors and same-vendor responder or proposer matches (case-insensitive)', () => {
+            expect(() => AssertCrossVendorJudgeSeparation('', 'Google')).toThrow(/JudgeVendor is required/);
+            expect(() => AssertCrossVendorJudgeSeparation('Anthropic', '')).toThrow(/ResponderVendor is required/);
+            expect(() => AssertCrossVendorJudgeSeparation('Google', 'google')).toThrow(/must differ from ResponderVendor/);
+            expect(() => AssertCrossVendorJudgeSeparation('Anthropic', 'Google', 'ANTHROPIC')).toThrow(
+                /must differ from ProposingModelVendor/,
+            );
+        });
+
+        it('accepts distinct judge vendor from both responder and proposing vendors', () => {
+            expect(() => AssertCrossVendorJudgeSeparation('Anthropic', 'Google', 'OpenAI')).not.toThrow();
+        });
+    });
+
+    describe('ReconcilePairedJudgeVerdicts', () => {
+        it('counts order-consistent wins and losses and rejects position bias as tie', () => {
+            expect(ReconcilePairedJudgeVerdicts('A', 'B')).toEqual({ Outcome: 'win', PositionBiasDetected: false });
+            expect(ReconcilePairedJudgeVerdicts('B', 'A')).toEqual({ Outcome: 'loss', PositionBiasDetected: false });
+            // Position-biased judge always picks slot A or slot B -> MUST become tie, never win!
+            expect(ReconcilePairedJudgeVerdicts('A', 'A')).toEqual({ Outcome: 'tie', PositionBiasDetected: true });
+            expect(ReconcilePairedJudgeVerdicts('B', 'B')).toEqual({ Outcome: 'tie', PositionBiasDetected: true });
+            expect(ReconcilePairedJudgeVerdicts('A', 'Tie')).toEqual({ Outcome: 'tie', PositionBiasDetected: false });
+            expect(ReconcilePairedJudgeVerdicts('Tie', 'Tie')).toEqual({ Outcome: 'tie', PositionBiasDetected: false });
+        });
+    });
+
+    describe('VerifyProposalByReplay', () => {
+        it('runs both AB and BA presentation orders per trial, rejects position bias as tie, and persists ledger columns', async () => {
+            const proposal = makeMockProposal();
+            const judgeCalls: CanonReplayJudgeInput[] = [];
+
+            const responder: ICanonReplayResponder = {
+                ProduceAnswer: async ({ Trial, IncludeCandidate }) => ({
+                    Answer: IncludeCandidate ? `WITH:${Trial.TrialID}` : `WITHOUT:${Trial.TrialID}`,
+                    ModelID: 'gemini-model-id',
+                    Vendor: 'Google',
+                    PromptRunID: IncludeCandidate ? `run-with-${Trial.TrialID}` : `run-without-${Trial.TrialID}`,
+                }),
+            };
+
+            // 4 trials:
+            // t1: order-consistent win (AB='A', BA='B')
+            // t2: order-consistent win (AB='A', BA='B')
+            // t3: position-biased judge always picks 'A' (AB='A', BA='A') -> tie (PositionBiasDetected=true)
+            // t4: order-consistent loss (AB='B', BA='A')
+            const judge: ICanonReplayJudge = {
+                JudgePair: async (input) => {
+                    judgeCalls.push(input);
+                    let winner: 'A' | 'B' | 'Tie';
+                    if (input.Trial.TrialID === 't1' || input.Trial.TrialID === 't2') {
+                        winner = input.Order === 'AB' ? 'A' : 'B';
+                    } else if (input.Trial.TrialID === 't3') {
+                        winner = 'A'; // Position bias: always picks first answer
+                    } else {
+                        winner = input.Order === 'AB' ? 'B' : 'A';
+                    }
+                    return {
+                        Winner: winner,
+                        Rationale: `${input.Trial.TrialID}:${input.Order}:${winner}`,
+                        JudgeModelID: 'claude-judge-id',
+                        JudgeVendor: 'Anthropic',
+                        PromptRunID: `judge-${input.Trial.TrialID}-${input.Order}`,
+                    };
+                },
+            };
+
+            const res = await VerifyProposalByReplay({
+                Proposal: proposal,
+                CandidateConceptText: 'Net Revenue excludes pass-through taxes.',
+                Trials: [
+                    { TrialID: 't1', Question: 'How is Net Revenue calculated?', SourceAgentRunID: 'run-1' },
+                    { TrialID: 't2', Question: 'Are pass-through taxes in Net Revenue?' },
+                    { TrialID: 't3', Question: 'Show Q3 Net Revenue formula.' },
+                    { TrialID: 't4', Question: 'Compare Gross vs Net Revenue.' },
+                ],
+                Responder: responder,
+                Judge: judge,
+                ProposingModelVendor: 'OpenAI',
+                ExecutedAt: new Date('2026-12-02T22:15:00Z'),
+                ContextUser: TEST_USER,
+            });
+
+            // 4 trials x 2 orders (AB + BA) = 8 judge calls
+            expect(judgeCalls).toHaveLength(8);
+            // Verify AB swaps into BA properly for t1
+            expect(judgeCalls[0].Order).toBe('AB');
+            expect(judgeCalls[0].AnswerA).toBe('WITH:t1');
+            expect(judgeCalls[0].AnswerB).toBe('WITHOUT:t1');
+            expect(judgeCalls[1].Order).toBe('BA');
+            expect(judgeCalls[1].AnswerA).toBe('WITHOUT:t1');
+            expect(judgeCalls[1].AnswerB).toBe('WITH:t1');
+
+            // 2 wins, 1 loss, 1 position-biased tie -> delta = (2 - 1) / 4 = 0.25
+            expect(res.ReplayTrialsCount).toBe(4);
+            expect(res.ReplayWinsCount).toBe(2);
+            expect(res.ReplayLossesCount).toBe(1);
+            expect(res.ReplayTiesCount).toBe(1);
+            expect(res.ReplayWinDelta).toBe(0.25);
+
+            // Persisted proposal ledger fields
+            expect(proposal.VerificationMethod).toBe(COUNTERFACTUAL_REPLAY_VERIFICATION_METHOD);
+            expect(proposal.ReplayTrialsCount).toBe(4);
+            expect(proposal.ReplayWinsCount).toBe(2);
+            expect(proposal.ReplayLossesCount).toBe(1);
+            expect(proposal.ReplayWinDelta).toBe(0.25);
+            expect(proposal.Save).toHaveBeenCalledTimes(1);
+
+            const parsedEvidence = JSON.parse(proposal.VerificationEvidence ?? '{}') as CanonReplayVerificationEvidence;
+            expect(parsedEvidence.PositionBiasCount).toBe(1);
+            expect(parsedEvidence.Trials).toHaveLength(4);
+            expect(parsedEvidence.Trials[2].Outcome).toBe('tie');
+            expect(parsedEvidence.Trials[2].PositionBiasDetected).toBe(true);
+            expect(parsedEvidence.Trials[0].JudgeVendor).toBe('Anthropic');
+        });
+
+        it('fails closed without saving when JudgeVendor matches ResponderVendor or ProposingModelVendor', async () => {
+            const proposal = makeMockProposal();
+            const responder: ICanonReplayResponder = {
+                ProduceAnswer: async () => ({ Answer: 'ans', ModelID: 'm1', Vendor: 'Google' }),
+            };
+            const sameVendorJudge: ICanonReplayJudge = {
+                JudgePair: async () => ({
+                    Winner: 'A',
+                    Rationale: 'Same vendor',
+                    JudgeModelID: 'm2',
+                    JudgeVendor: 'google',
+                }),
+            };
+
+            await expect(
+                VerifyProposalByReplay({
+                    Proposal: proposal,
+                    CandidateConceptText: 'Concept text',
+                    Trials: [{ TrialID: 't1', Question: 'Q1' }],
+                    Responder: responder,
+                    Judge: sameVendorJudge,
+                    ContextUser: TEST_USER,
+                }),
+            ).rejects.toThrow(/cross-vendor judge separation violated/);
+            expect(proposal.Save).not.toHaveBeenCalled();
+        });
+    });
+});

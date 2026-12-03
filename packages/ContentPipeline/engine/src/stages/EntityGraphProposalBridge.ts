@@ -15,6 +15,7 @@ import {
     GRAPH_PIPELINE_INITIAL_PROVENANCE_OPERATION,
     HasProposalLedgerEntity,
     LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
+    NormalizeGraphEdgeTypeName,
     PROPOSAL_LEDGER_ENTITY,
     RecordCanonProposal,
     type CanonProposalSamplerStrategy,
@@ -150,8 +151,8 @@ export async function RecordPipelineEdgeProposal(
         );
     }
 
-    const proposalType: CanonProposalType =
-        edge.EdgeTypeName === 'Contradicts' ? 'Resolve Graph Contradiction' : 'Create Graph Edge';
+    const isContradictsEdge = NormalizeGraphEdgeTypeName(edge.EdgeTypeName) === 'contradicts';
+    const proposalType: CanonProposalType = isContradictsEdge ? 'Resolve Graph Contradiction' : 'Create Graph Edge';
     const samplerStrategy = resolveEdgeSamplerStrategy(edge);
     const sources = buildEdgeSources(edgeEntity, provider);
 
@@ -196,6 +197,12 @@ export async function RecordPipelineEdgeProposal(
         contextUser,
         provider,
     );
+
+    if (isContradictsEdge && !recorded.ApprovalRequestID) {
+        throw new Error(
+            `RecordPipelineEdgeProposal expected a human review request (ApprovalRequestID) for contradiction proposal '${recorded.ProposalID}'.`,
+        );
+    }
 
     const proposedSynonymRaw = edge.Attributes?.[PROPOSED_SYNONYM_ATTRIBUTE_KEY];
     if (typeof proposedSynonymRaw === 'string' && proposedSynonymRaw.trim().length > 0) {
@@ -261,7 +268,7 @@ export async function RecordPipelineEdgeProposal(
 }
 
 function resolveEdgeSamplerStrategy(edge: SynthesizedGraphEdge): CanonProposalSamplerStrategy {
-    if (edge.EdgeTypeName === 'Contradicts') {
+    if (NormalizeGraphEdgeTypeName(edge.EdgeTypeName) === 'contradicts') {
         return 'Graph Overlay Conflict';
     }
     if (

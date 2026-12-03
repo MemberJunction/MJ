@@ -1,0 +1,42 @@
+[
+  {
+    "fields": {
+      "Name": "Canon Proposal AI Review",
+      "Description": "Independent AI reviewer prompt for Canon learning-cycle proposals (Wave 5 Slice 5.2 / D33 / D41). Always invoked with an explicit model override distinct from ProposingModelID, incorporating per-graph human overrule few-shot examples and returning a strict JSON recommendation with CaseFor/CaseAgainst arguments.",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "TemplateText": "@file:templates/canon-proposal-ai-review.template.md",
+      "Status": "Active",
+      "ResponseFormat": "JSON",
+      "SelectionStrategy": "Specific",
+      "RequireSpecificModels": false,
+      "PowerPreference": "Balanced",
+      "ParallelizationMode": "None",
+      "MaxRetries": 2,
+      "RetryDelayMS": 1000,
+      "RetryStrategy": "Fixed",
+      "PromptRole": "System",
+      "PromptPosition": "First",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System"
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": [
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Neon",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 10,
+            "EffortLevel": 80,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "4D7B2E91-9A54-4C32-B6E8-1F90C5E2A314"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "7A3C9E15-2F84-4B6D-8E21-5C9D0A7F4B38"
+    }
+  }
+]

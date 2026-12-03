@@ -29,6 +29,7 @@ import type {
     MJAIAgentNoteEntity,
     MJAIAgentUserPolicyEntity,
     MJGraphConceptEntity,
+    MJGraphEdgeEntity,
     MJScopedPromptPartEntity,
 } from '@memberjunction/core-entities';
 import type { SearchResultItem } from '@memberjunction/search-engine';
@@ -74,8 +75,6 @@ export interface CanonContextBudget {
     MaxExamples?: number;
     /** Maximum non-concept RAG evidence chunks included in the prompt block (default 8). */
     MaxSearchResults?: number;
-    /** Maximum question length scanned for visible `MJ: Entities` seeds (default 2,000, clamped to 100..20,000). */
-    MaxEntityMatchQuestionLength?: number;
 }
 
 /** Resolved effective budget with all numeric caps populated. */
@@ -86,7 +85,6 @@ export interface ResolvedCanonContextBudget {
     readonly MaxNotes: number;
     readonly MaxExamples: number;
     readonly MaxSearchResults: number;
-    readonly MaxEntityMatchQuestionLength: number;
 }
 
 /** One resolved visible concept ready for prompt assembly and citation tracking. */
@@ -147,6 +145,8 @@ export interface CanonStructuralEdgeItem {
     readonly IsDirected: boolean;
     readonly Weight: number;
     readonly Description: string | null;
+    /** Entity-derived edge review status (`MJ: Graph Edges.Status`) for D28 `[Provisional]` rendering & ranking. */
+    readonly Status?: MJGraphEdgeEntity['Status'];
 }
 
 /** A question term that resolved unambiguously to a visible Canon concept (D44). */
@@ -233,6 +233,8 @@ export interface CanonContextBudgetStats {
     readonly CharsLimitHit: boolean;
     /** Names of every configured cap that actually truncated results during resolution (D38 / Finding 487). */
     readonly CapsHit: readonly string[];
+    /** Count of concepts withheld by D34 per-decision-class random holdout when enabled. */
+    readonly RandomHoldoutWithheldCount?: number;
 }
 
 /** Input options for {@link CanonContextResolver.Resolve}. */
@@ -258,8 +260,6 @@ export interface CanonContextResolverParams {
     MaxDepth?: number;
     /** Maximum graph expansion nodes before budgeting (default 50). */
     MaxNodes?: number;
-    /** Maximum question length scanned for visible `MJ: Entities` seeds (default 2,000, clamped to 100..20,000). */
-    MaxEntityMatchQuestionLength?: number;
     /** Include `Proposed` concepts alongside `Approved` (default `false`). */
     IncludeProposed?: boolean;
     /** Point-in-time date for D16 effective-date filtering (default today). */
@@ -348,6 +348,8 @@ export interface CanonContextResolverParams {
     InstanceInstructionsBlock?: string | null;
     /** D62 runtime conflict notices stating where instance instructions disagree with approved Constraints. */
     InstanceConstraintConflictNotices?: readonly string[];
+    /** Optional decision class label used for D34 per-class random holdout when enabled. */
+    DecisionClass?: string;
     /** Calling user — required for all visibility and permission checks. */
     ContextUser: UserInfo;
     /** Optional metadata provider override. */
@@ -394,6 +396,8 @@ export interface CanonContextResult {
     readonly InstanceConstraintConflicts: readonly AgentConstraintConflict[];
     /** Deduplicated owner-first `MJ: AI Agent Requests` IDs raised for detected D62 runtime conflicts. */
     readonly InstanceConflictRequestIDs: readonly string[];
+    /** Concept IDs withheld by D34 per-decision-class random holdout when enabled. */
+    readonly RandomHoldoutWithheldConceptIDs?: readonly string[];
 }
 
 /** Inputs for {@link CanonContextResolver.RecordCitedContextItems}. */

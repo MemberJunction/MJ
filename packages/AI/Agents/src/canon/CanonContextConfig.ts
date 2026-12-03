@@ -21,6 +21,11 @@ import {
 } from '@memberjunction/core-entities';
 import { CleanAndParseJSON, UUIDMap } from '@memberjunction/global';
 import type { CanonContextBudgetStats } from './canon-context-resolver.types';
+import {
+    ClampConfigRandomHoldoutRate,
+    DEFAULT_RANDOM_HOLDOUT_ENABLED,
+    DEFAULT_RANDOM_HOLDOUT_RATE,
+} from './CanonRandomHoldout';
 
 const KNOWLEDGE_HUB_APP_NAME = 'Knowledge Hub';
 const APPLICATION_SETTINGS_ENTITY = 'MJ: Application Settings';
@@ -59,6 +64,8 @@ export const CANON_CONTEXT_SETTING_KEYS = {
     MaxTotalItems: 'canon.contextResolver.maxTotalItems',
     MaxTotalChars: 'canon.contextResolver.maxTotalChars',
     MaxEntityMatchQuestionLength: 'canon.contextResolver.maxEntityMatchQuestionLength',
+    RandomHoldoutEnabled: 'canon.randomHoldout.enabled',
+    RandomHoldoutRate: 'canon.randomHoldout.rate',
 } as const;
 
 /** Resolved host configuration for {@link CanonContextResolver} and its callers. */
@@ -74,6 +81,10 @@ export interface CanonContextConfig {
     readonly MaxTotalItems: number;
     readonly MaxTotalChars: number;
     readonly MaxEntityMatchQuestionLength: number;
+    /** D34 per-decision-class random holdout switch (ships `false` by default). */
+    readonly RandomHoldoutEnabled: boolean;
+    /** D34 random holdout sampling rate clamped to `[0, 0.5]` (default `0.0`). */
+    readonly RandomHoldoutRate: number;
 }
 
 /** Safe defaults when no Knowledge Hub application setting or env override is configured. */
@@ -89,6 +100,8 @@ export const DEFAULT_CANON_CONTEXT_CONFIG: CanonContextConfig = {
     MaxTotalItems: 25, // Single run-level item ceiling across all Canon context sources (D9/D10)
     MaxTotalChars: 24_000, // Single run-level rendered character ceiling (D9/D10)
     MaxEntityMatchQuestionLength: DEFAULT_MAX_ENTITY_MATCH_QUESTION_LENGTH, // Bounds entity-seed scan length (100..20,000)
+    RandomHoldoutEnabled: DEFAULT_RANDOM_HOLDOUT_ENABLED, // D34 random holdout ships OFF by default
+    RandomHoldoutRate: DEFAULT_RANDOM_HOLDOUT_RATE, // Default 0.0 holdout rate clamped to [0, 0.5]
 };
 
 function findKnowledgeHubAppId(provider: IMetadataProvider | undefined): string | undefined {
@@ -123,6 +136,26 @@ function readIntSetting(
         return fallback;
     }
     return parsed;
+}
+
+function readHoldoutRateSetting(key: string, khAppId: string | undefined, fallback: number): number {
+    const raw = ApplicationSettingEngine.Instance.GetSetting(key, khAppId);
+    if (typeof raw !== 'string' || raw.trim().length === 0) {
+        return fallback;
+    }
+    const trimmed = raw.trim();
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+        const warnKey = `${key}\0${trimmed}`;
+        if (!warnedInvalidIntSettings.has(warnKey)) {
+            warnedInvalidIntSettings.add(warnKey);
+            LogWarning(
+                `CanonContextConfig: invalid float setting '${key}' = '${trimmed}' (expected number in [0, 0.5]); falling back to ${fallback}.`,
+            );
+        }
+        return fallback;
+    }
+    return ClampConfigRandomHoldoutRate(parsed, fallback);
 }
 
 /**
@@ -195,6 +228,15 @@ export async function ResolveCanonContextConfig(
                 DEFAULT_CANON_CONTEXT_CONFIG.MaxEntityMatchQuestionLength,
                 1,
             ),
+        ),
+        RandomHoldoutEnabled:
+            ApplicationSettingEngine.Instance.GetSetting(CANON_CONTEXT_SETTING_KEYS.RandomHoldoutEnabled, khAppId)
+                ?.trim()
+                .toLowerCase() === 'true',
+        RandomHoldoutRate: readHoldoutRateSetting(
+            CANON_CONTEXT_SETTING_KEYS.RandomHoldoutRate,
+            khAppId,
+            DEFAULT_CANON_CONTEXT_CONFIG.RandomHoldoutRate,
         ),
     };
 }

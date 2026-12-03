@@ -1,0 +1,141 @@
+<div class="canon-fleet-view">
+  <header class="fleet-toolbar">
+    <div class="fleet-toolbar-left">
+      <h3 class="fleet-title">
+        <i class="fa-solid fa-sliders"></i>
+        Canon Autonomy Fleet View (D41)
+      </h3>
+      <span class="fleet-privacy-pill" title="D41: Only graphs you can read are shown; proposal text never leaves graph permissions">
+        <i class="fa-solid fa-shield-halved"></i>
+        Counts-Only · Readable Graphs Only
+      </span>
+    </div>
+
+    <button mjButton variant="outline" size="sm" [disabled]="IsLoading" (click)="LoadFleetView()">
+      <i class="fa-solid fa-rotate-right"></i>
+      Refresh
+    </button>
+  </header>
+
+  @if (LoadError) {
+    <div class="fleet-banner fleet-banner--error" role="alert">
+      <i class="fa-solid fa-triangle-exclamation"></i>
+      <span>{{ LoadError }}</span>
+    </div>
+  }
+
+  @if (StatusMessage) {
+    <div class="fleet-banner fleet-banner--success" role="status">
+      <i class="fa-solid fa-circle-check"></i>
+      <span>{{ StatusMessage }}</span>
+    </div>
+  }
+
+  @if (IsLoading) {
+    <div class="fleet-loading">
+      <mj-loading text="Loading readable graph decision classes..."></mj-loading>
+    </div>
+  } @else if (GraphGroups.length === 0) {
+    <div class="fleet-empty">
+      <i class="fa-solid fa-diagram-project fleet-empty-icon"></i>
+      <div class="fleet-empty-title">No readable graphs available</div>
+      <div class="fleet-empty-subtitle">Graphs you have Read access on will appear here with per-class autonomy metrics.</div>
+    </div>
+  } @else {
+    <div class="fleet-grid">
+      @for (group of GraphGroups; track group.GraphID) {
+        <section class="fleet-graph-card">
+          <div class="fleet-graph-header">
+            <button type="button" class="fleet-graph-name-btn" (click)="SelectGraph(group.GraphID)">
+              <i class="fa-solid fa-diagram-project"></i>
+              <span>{{ group.GraphName }}</span>
+              @if (group.IsCanon) {
+                <span class="canon-tag">★ Canon</span>
+              }
+            </button>
+            <div class="fleet-graph-meta">
+              <span>{{ group.TotalDecisions }} total decisions</span>
+              @if (group.CanApprove) {
+                <span class="approver-pill"><i class="fa-solid fa-key"></i> Approver</span>
+              } @else {
+                <span class="readonly-pill">Read-Only</span>
+              }
+            </div>
+          </div>
+
+          @if (group.Rows.length === 0) {
+            <div class="fleet-no-classes">
+              All decision classes default to <strong>Review</strong> (no settled history or overrides yet).
+            </div>
+          } @else {
+            <div class="fleet-table-wrap">
+              <table class="fleet-table">
+                <thead>
+                  <tr>
+                    <th>Decision Class</th>
+                    <th>Mode</th>
+                    <th>Volume</th>
+                    <th>AI Agreement</th>
+                    <th>Overrule Reasons (Counts)</th>
+                    <th>Suggestion</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (row of group.Rows; track row.GraphID + ':' + row.DecisionClass) {
+                    <tr>
+                      <td class="class-name-cell">{{ row.DecisionClass }}</td>
+                      <td>
+                        @if (row.CanApprove) {
+                          <select
+                            class="mode-select"
+                            [disabled]="IsSavingRow(row)"
+                            [ngModel]="row.Mode"
+                            (ngModelChange)="OnModeChanged(row, $event)"
+                            [attr.aria-label]="'Autonomy mode for ' + row.DecisionClass + ' on ' + row.GraphName">
+                            @for (mode of AvailableModes; track mode) {
+                              <option [value]="mode">{{ mode }}</option>
+                            }
+                          </select>
+                        } @else {
+                          <span class="mode-badge" [attr.data-mode]="row.Mode">{{ row.Mode }}</span>
+                        }
+                      </td>
+                      <td>{{ row.DecisionCount }}</td>
+                      <td>
+                        <span class="agreement-value">{{ FormatAgreementPercent(row.AgreementRate) }}</span>
+                        @if (row.AgreedWithAICount + row.OverruledAICount > 0) {
+                          <span class="agreement-sub">({{ row.AgreedWithAICount }}/{{ row.AgreedWithAICount + row.OverruledAICount }})</span>
+                        }
+                      </td>
+                      <td>
+                        @if (row.OverruleReasonCounts.length === 0) {
+                          <span class="muted-dash">—</span>
+                        } @else {
+                          <div class="reason-pills">
+                            @for (reason of row.OverruleReasonCounts; track reason.Category) {
+                              <span class="reason-pill">{{ reason.Category }}: <strong>{{ reason.Count }}</strong></span>
+                            }
+                          </div>
+                        }
+                      </td>
+                      <td>
+                        @if (row.AutonomySuggestion) {
+                          <span class="suggestion-pill" [title]="row.AutonomySuggestionNote || 'Read-only suggestion'">
+                            <i class="fa-solid fa-lightbulb"></i>
+                            &gt;95% / &ge;50 Ready
+                          </span>
+                        } @else {
+                          <span class="muted-dash">—</span>
+                        }
+                      </td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          }
+        </section>
+      }
+    </div>
+  }
+</div>

@@ -13,6 +13,7 @@ import {
     type RunViewParams,
     type UserInfo,
 } from '@memberjunction/core';
+import { UUIDsEqual } from '@memberjunction/global';
 import {
     CANON_AUDIT_REQUEST_TYPE_ID,
     CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_ID,
@@ -100,8 +101,30 @@ function buildAgentRequestEntityInfo(): EntityInfo {
 
 const AGENT_REQUEST_ENTITY_INFO = buildAgentRequestEntityInfo();
 
+interface PersistedAgentRequestSnapshot {
+    readonly ID: string;
+    readonly Status: MJAIAgentRequestEntity['Status'];
+    readonly ResponseData: MJAIAgentRequestEntity['ResponseData'];
+    readonly Response: MJAIAgentRequestEntity['Response'];
+    readonly Comments: MJAIAgentRequestEntity['Comments'];
+}
+
 let providerSaveSpy: ReturnType<typeof vi.fn>;
 let providerDeleteSpy: ReturnType<typeof vi.fn>;
+let savedRequestsById = new Map<string, PersistedAgentRequestSnapshot>();
+
+function querySavedAgentRequests(extraFilter?: string): PersistedAgentRequestSnapshot[] {
+    const all = Array.from(savedRequestsById.values());
+    if (!extraFilter) {
+        return all;
+    }
+    const idMatch = /\[ID\] = '([^']+)'/i.exec(extraFilter);
+    if (!idMatch) {
+        return all;
+    }
+    const targetId = idMatch[1];
+    return all.filter((r) => UUIDsEqual(r.ID, targetId));
+}
 
 function attachRealProviderPersistence(provider: IMetadataProvider): IMetadataProvider {
     const p = provider as unknown as Record<string, unknown>;
@@ -121,6 +144,15 @@ function attachRealProviderPersistence(provider: IMetadataProvider): IMetadataPr
     if (typeof p.Save !== 'function') {
         p.Save = async (entity: BaseEntity) => {
             providerSaveSpy(entity);
+            if (entity instanceof MJAIAgentRequestEntity && entity.ID) {
+                savedRequestsById.set(entity.ID, {
+                    ID: entity.ID,
+                    Status: entity.Status,
+                    ResponseData: entity.ResponseData ?? null,
+                    Response: entity.Response ?? null,
+                    Comments: entity.Comments ?? null,
+                });
+            }
             return entity.GetAll();
         };
     }
@@ -245,6 +277,7 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
     beforeEach(() => {
         providerSaveSpy = vi.fn();
         providerDeleteSpy = vi.fn();
+        savedRequestsById = new Map<string, PersistedAgentRequestSnapshot>();
         wakeResolutionSpy = vi.spyOn(AgentWakeTriggerService.Instance, 'TriggerWakeOnAgentRequestResolution').mockResolvedValue({
             triggered: false,
             resultCode: 'SKIPPED_NOT_APPLICABLE',
@@ -298,7 +331,8 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
                     return { Success: true, Results: [proposalState], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
                 }
                 if (params.EntityName === 'MJ: AI Agent Requests') {
-                    return { Success: true, Results: [{ ID: REQUEST_ID, Status: 'Rejected' }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                    const persisted = querySavedAgentRequests(params.ExtraFilter);
+                    return { Success: true, Results: persisted, RowCount: persisted.length, TotalRowCount: persisted.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
                 }
                 return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
             },
@@ -645,7 +679,8 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
                     return { Success: true, Results: [proposalState], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
                 }
                 if (params.EntityName === 'MJ: AI Agent Requests') {
-                    return { Success: true, Results: [{ ID: REQUEST_ID, Status: 'Rejected' }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                    const persisted = querySavedAgentRequests(params.ExtraFilter);
+                    return { Success: true, Results: persisted, RowCount: persisted.length, TotalRowCount: persisted.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
                 }
                 return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
             },
@@ -1036,7 +1071,8 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
                         return { Success: true, Results: [activeProposal], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
                     }
                     if (params.EntityName === 'MJ: AI Agent Requests') {
-                        return { Success: true, Results: [{ ID: REQUEST_ID, Status: 'Rejected' }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                        const persisted = querySavedAgentRequests(params.ExtraFilter);
+                        return { Success: true, Results: persisted, RowCount: persisted.length, TotalRowCount: persisted.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
                     }
                     if (params.EntityName === 'MJ: Users' && String(params.ExtraFilter).includes(APPROVER_ID)) {
                         return { Success: true, Results: [{ ID: APPROVER_ID, Name: 'Graph Steward', Email: 'steward@test.local', Type: 'User', IsActive: true }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };

@@ -137,6 +137,7 @@ export function SanitizeStructuralEdgesForPrincipals(
             IsDirected: edge.IsDirected,
             Weight: edge.Weight,
             Description: description,
+            Status: edge.Status,
         };
     });
 }
@@ -159,99 +160,133 @@ export interface PersistContextTelemetryParams {
     readonly Provider?: IMetadataProvider;
 }
 
-/**
- * Persists `MJ: AI Agent Context Items` rows for:
- * - Every shown concept (`EventType = 'Injected'`, `VisibilityOutcome = 'Allowed'`)
- * - Every withheld/hidden/redacted concept (`EventType = 'Withheld'`, `VisibilityOutcome = 'Hidden' | 'Redacted'`,
- *   storing ZERO hidden concept text — only `GraphConceptID` and structured outcome metadata; Frozen Test #7)
- * - Optionally every retrieved concept (`EventType = 'Retrieved'`) when `RecordRetrieved` is `true`
- *
- * Requires either `AgentRunID` or `AgentSessionID` (entity table-level validation rule).
- * Returns the IDs of all persisted rows.
- */
-export async function PersistCanonContextItems(
-    params: PersistContextTelemetryParams,
-): Promise<string[]> {
-    const hasRunOrSession = Boolean(params.AgentRunID || params.AgentSessionID);
-    if (!hasRunOrSession) {
-        return [];
-    }
-    const provider = params.Provider ?? Metadata.Provider;
-    if (!provider || !provider.EntityByName(AI_AGENT_CONTEXT_ITEMS_ENTITY)) {
-        return [];
-    }
-    const writer = await resolveTelemetryWriter(provider, params.ContextUser);
-    const createdIds: string[] = [];
+interface TelemetryRunScope {
+    readonly AgentRunID: string | null;
+    readonly AgentRunStepID: string | null;
+    readonly AgentSessionID: string | null;
+    readonly ConversationDetailID: string | null;
+}
 
-    // 1. Optional Retrieved rows
+type ContextItemSavePayload =
+    | ({ readonly Kind: 'Concept' } & SaveConceptContextItemInput)
+    | ({ readonly Kind: 'Structural' } & SaveStructuralContextItemInput);
+
+function buildTelemetryRunScope(params: {
+    readonly AgentRunID?: string | null;
+    readonly AgentRunStepID?: string | null;
+    readonly AgentSessionID?: string | null;
+    readonly ConversationDetailID?: string | null;
+}): TelemetryRunScope {
+    return {
+        AgentRunID: params.AgentRunID ?? null,
+        AgentRunStepID: params.AgentRunID ? (params.AgentRunStepID ?? null) : null,
+        AgentSessionID: params.AgentSessionID ?? null,
+        ConversationDetailID: params.AgentSessionID ? (params.ConversationDetailID ?? null) : null,
+    };
+}
+
+function buildAllowedConceptPayload(
+    concept: CanonResolvedConceptItem,
+    eventType: 'Retrieved' | 'Injected',
+    rank: number,
+    scope: TelemetryRunScope,
+): ContextItemSavePayload {
+    const details: CanonContextItemDetails = {
+        Version: 1,
+        Strategy: concept.OriginRoute === 'Semantic' ? 'Semantic' : 'Graph Expansion',
+        Lane: 'Canon',
+        EffectiveScore: roundScore4(concept.Score),
+        StatusAtInjection: concept.Status,
+        IsCanonicalAtInjection: concept.Status === 'Approved',
+        VisibilityOutcome: 'Allowed',
+        GraphID: concept.GraphID,
+        OriginRoute: concept.OriginRoute,
+    };
+    return {
+        Kind: 'Concept',
+        ...scope,
+        EventType: eventType,
+        GraphConceptID: concept.ConceptID,
+        Rank: rank,
+        Similarity: clampDecimal54(concept.Score),
+        Details: details,
+    };
+}
+
+function buildConceptContextItemPayloads(
+    params: PersistContextTelemetryParams,
+    scope: TelemetryRunScope,
+): {
+    readonly Retrieved: ContextItemSavePayload[];
+    readonly Injected: ContextItemSavePayload[];
+    readonly Withheld: ContextItemSavePayload[];
+    readonly InjectedConceptCount: number;
+} {
+    const retrieved: ContextItemSavePayload[] = [];
     if (params.RecordRetrieved && params.RetrievedConcepts && params.RetrievedConcepts.length > 0) {
         const seenRetrieved = new UUIDSet();
         for (let i = 0; i < params.RetrievedConcepts.length; i++) {
             const c = params.RetrievedConcepts[i];
             if (seenRetrieved.Has(c.ConceptID)) continue;
             seenRetrieved.Add(c.ConceptID);
-            const details: CanonContextItemDetails = {
-                Version: 1,
-                Strategy: c.OriginRoute === 'Semantic' ? 'Semantic' : 'Graph Expansion',
-                Lane: 'Canon',
-                EffectiveScore: roundScore4(c.Score),
-                StatusAtInjection: c.Status,
-                IsCanonicalAtInjection: c.Status === 'Approved',
-                VisibilityOutcome: 'Allowed',
-                GraphID: c.GraphID,
-                OriginRoute: c.OriginRoute,
-            };
-            const id = await saveConceptContextItem(provider, writer, {
-                AgentRunID: params.AgentRunID ?? null,
-                AgentRunStepID: params.AgentRunID ? (params.AgentRunStepID ?? null) : null,
-                AgentSessionID: params.AgentSessionID ?? null,
-                ConversationDetailID: params.AgentSessionID ? (params.ConversationDetailID ?? null) : null,
-                EventType: 'Retrieved',
-                GraphConceptID: c.ConceptID,
-                Rank: i + 1,
-                Similarity: clampDecimal54(c.Score),
-                Details: details,
-            });
-            if (id) createdIds.push(id);
+            retrieved.push(buildAllowedConceptPayload(c, 'Retrieved', i + 1, scope));
         }
     }
 
-    // 2. Injected rows (shown concepts)
+    const injected: ContextItemSavePayload[] = [];
     const seenInjected = new UUIDSet();
     for (let i = 0; i < params.InjectedConcepts.length; i++) {
         const c = params.InjectedConcepts[i];
         if (seenInjected.Has(c.ConceptID)) continue;
         seenInjected.Add(c.ConceptID);
-        const details: CanonContextItemDetails = {
-            Version: 1,
-            Strategy: c.OriginRoute === 'Semantic' ? 'Semantic' : 'Graph Expansion',
-            Lane: 'Canon',
-            EffectiveScore: roundScore4(c.Score),
-            StatusAtInjection: c.Status,
-            IsCanonicalAtInjection: c.Status === 'Approved',
-            VisibilityOutcome: 'Allowed',
-            GraphID: c.GraphID,
-            OriginRoute: c.OriginRoute,
-        };
-        const id = await saveConceptContextItem(provider, writer, {
-            AgentRunID: params.AgentRunID ?? null,
-            AgentRunStepID: params.AgentRunID ? (params.AgentRunStepID ?? null) : null,
-            AgentSessionID: params.AgentSessionID ?? null,
-            ConversationDetailID: params.AgentSessionID ? (params.ConversationDetailID ?? null) : null,
-            EventType: 'Injected',
-            GraphConceptID: c.ConceptID,
-            Rank: i + 1,
-            Similarity: clampDecimal54(c.Score),
-            Details: details,
-        });
-        if (id) createdIds.push(id);
+        injected.push(buildAllowedConceptPayload(c, 'Injected', i + 1, scope));
     }
 
-    // 2b. Injected rows for admitted structural subgraph nodes (Finding 542 / D13)
+    // Frozen Test #7 — visibility outcome recorded with ZERO hidden concept text.
+    const withheld: ContextItemSavePayload[] = [];
+    const seenWithheld = new UUIDSet();
+    for (const w of params.WithheldConcepts) {
+        if (!w.ConceptID || seenWithheld.Has(w.ConceptID) || seenInjected.Has(w.ConceptID)) {
+            continue;
+        }
+        seenWithheld.Add(w.ConceptID);
+        const details: CanonContextItemDetails = {
+            Version: 1,
+            Strategy: w.OriginRoute === 'Semantic' ? 'Semantic' : 'Graph Expansion',
+            Lane: 'Canon',
+            VisibilityOutcome: w.VisibilityOutcome,
+            GraphID: w.GraphID,
+            OriginRoute: w.OriginRoute,
+        };
+        withheld.push({
+            Kind: 'Concept',
+            ...scope,
+            EventType: 'Withheld',
+            GraphConceptID: w.ConceptID,
+            Rank: null,
+            Similarity: clampDecimal54(w.Score),
+            Details: details,
+        });
+    }
+
+    return {
+        Retrieved: retrieved,
+        Injected: injected,
+        Withheld: withheld,
+        InjectedConceptCount: seenInjected.Size,
+    };
+}
+
+function buildStructuralContextItemPayloads(
+    params: PersistContextTelemetryParams,
+    scope: TelemetryRunScope,
+    provider: IMetadataProvider,
+    conceptRankOffset: number,
+): ContextItemSavePayload[] {
+    const payloads: ContextItemSavePayload[] = [];
     const injectedStructuralNodes = params.InjectedStructuralNodes ?? [];
     if (injectedStructuralNodes.length > 0) {
         const seenStructural = new Set<string>();
-        const rankOffset = seenInjected.Size;
         for (let i = 0; i < injectedStructuralNodes.length; i++) {
             const node = injectedStructuralNodes[i];
             const entityId = node.EntityID?.trim() || provider.EntityByName(node.EntityName)?.ID?.trim() || '';
@@ -261,36 +296,31 @@ export async function PersistCanonContextItems(
             if (seenStructural.has(dedupKey)) continue;
             seenStructural.add(dedupKey);
             const score = typeof node.PathWeight === 'number' && Number.isFinite(node.PathWeight) ? node.PathWeight : 1;
-            const details: CanonContextItemDetails = {
-                Version: 1,
-                Strategy: 'Graph Expansion',
-                Lane: 'Canon',
-                EffectiveScore: roundScore4(score),
-                VisibilityOutcome: 'Allowed',
-                OriginRoute: 'Subgraph',
-            };
-            const id = await saveStructuralContextItem(provider, writer, {
-                AgentRunID: params.AgentRunID ?? null,
-                AgentRunStepID: params.AgentRunID ? (params.AgentRunStepID ?? null) : null,
-                AgentSessionID: params.AgentSessionID ?? null,
-                ConversationDetailID: params.AgentSessionID ? (params.ConversationDetailID ?? null) : null,
+            payloads.push({
+                Kind: 'Structural',
+                ...scope,
                 EventType: 'Injected',
                 ItemEntityID: entityId,
                 ItemRecordID: recordId,
-                Rank: rankOffset + i + 1,
+                Rank: conceptRankOffset + i + 1,
                 Similarity: clampDecimal54(score),
-                Details: details,
+                Details: {
+                    Version: 1,
+                    Strategy: 'Graph Expansion',
+                    Lane: 'Canon',
+                    EffectiveScore: roundScore4(score),
+                    VisibilityOutcome: 'Allowed',
+                    OriginRoute: 'Subgraph',
+                },
             });
-            if (id) createdIds.push(id);
         }
     }
 
-    // 2c. Injected rows for rendered structural subgraph edges (Finding 559 / D13)
     const injectedStructuralEdges = params.InjectedStructuralEdges ?? [];
     if (injectedStructuralEdges.length > 0) {
         const graphEdgesEntityId = provider.EntityByName(GRAPH_EDGES_ENTITY)?.ID?.trim() || '';
         const seenEdges = new Set<string>();
-        const edgeRankOffset = seenInjected.Size + injectedStructuralNodes.length;
+        const edgeRankOffset = conceptRankOffset + injectedStructuralNodes.length;
         for (let i = 0; i < injectedStructuralEdges.length; i++) {
             const edge = injectedStructuralEdges[i];
             const entityId =
@@ -311,60 +341,81 @@ export async function PersistCanonContextItems(
             if (seenEdges.has(dedupKey)) continue;
             seenEdges.add(dedupKey);
             const score = typeof edge.Weight === 'number' && Number.isFinite(edge.Weight) ? edge.Weight : 1;
-            const details: CanonContextItemDetails = {
-                Version: 1,
-                Strategy: 'Graph Expansion',
-                Lane: 'Canon',
-                EffectiveScore: roundScore4(score),
-                VisibilityOutcome: 'Allowed',
-                OriginRoute: 'Subgraph',
-            };
-            const id = await saveStructuralContextItem(provider, writer, {
-                AgentRunID: params.AgentRunID ?? null,
-                AgentRunStepID: params.AgentRunID ? (params.AgentRunStepID ?? null) : null,
-                AgentSessionID: params.AgentSessionID ?? null,
-                ConversationDetailID: params.AgentSessionID ? (params.ConversationDetailID ?? null) : null,
+            payloads.push({
+                Kind: 'Structural',
+                ...scope,
                 EventType: 'Injected',
                 ItemEntityID: entityId,
                 ItemRecordID: recordId,
                 Rank: edgeRankOffset + i + 1,
                 Similarity: clampDecimal54(score),
-                Details: details,
+                Details: {
+                    Version: 1,
+                    Strategy: 'Graph Expansion',
+                    Lane: 'Canon',
+                    EffectiveScore: roundScore4(score),
+                    VisibilityOutcome: 'Allowed',
+                    OriginRoute: 'Subgraph',
+                },
             });
-            if (id) createdIds.push(id);
         }
     }
 
-    // 3. Withheld rows (Frozen Test #7 — visibility outcome recorded with ZERO hidden text)
-    const seenWithheld = new UUIDSet();
-    for (const w of params.WithheldConcepts) {
-        if (!w.ConceptID || seenWithheld.Has(w.ConceptID) || seenInjected.Has(w.ConceptID)) {
-            continue;
-        }
-        seenWithheld.Add(w.ConceptID);
-        const details: CanonContextItemDetails = {
-            Version: 1,
-            Strategy: w.OriginRoute === 'Semantic' ? 'Semantic' : 'Graph Expansion',
-            Lane: 'Canon',
-            VisibilityOutcome: w.VisibilityOutcome,
-            GraphID: w.GraphID,
-            OriginRoute: w.OriginRoute,
-        };
-        const id = await saveConceptContextItem(provider, writer, {
-            AgentRunID: params.AgentRunID ?? null,
-            AgentRunStepID: params.AgentRunID ? (params.AgentRunStepID ?? null) : null,
-            AgentSessionID: params.AgentSessionID ?? null,
-            ConversationDetailID: params.AgentSessionID ? (params.ConversationDetailID ?? null) : null,
-            EventType: 'Withheld',
-            GraphConceptID: w.ConceptID,
-            Rank: null,
-            Similarity: clampDecimal54(w.Score),
-            Details: details,
-        });
+    return payloads;
+}
+
+async function persistContextItemBatch(
+    provider: IMetadataProvider,
+    writer: UserInfo,
+    payloads: readonly ContextItemSavePayload[],
+): Promise<string[]> {
+    const createdIds: string[] = [];
+    for (const payload of payloads) {
+        const id =
+            payload.Kind === 'Concept'
+                ? await saveConceptContextItem(provider, writer, payload)
+                : await saveStructuralContextItem(provider, writer, payload);
         if (id) createdIds.push(id);
     }
-
     return createdIds;
+}
+
+/**
+ * Persists `MJ: AI Agent Context Items` rows for:
+ * - Every shown concept (`EventType = 'Injected'`, `VisibilityOutcome = 'Allowed'`)
+ * - Every admitted structural subgraph node/edge (`EventType = 'Injected'`, `ItemType = 'Other'`)
+ * - Every withheld/hidden/redacted concept (`EventType = 'Withheld'`, `VisibilityOutcome = 'Hidden' | 'Redacted'`,
+ *   storing ZERO hidden concept text — only `GraphConceptID` and structured outcome metadata; Frozen Test #7)
+ * - Optionally every retrieved concept (`EventType = 'Retrieved'`) when `RecordRetrieved` is `true`
+ *
+ * Requires either `AgentRunID` or `AgentSessionID` (entity table-level validation rule).
+ * Returns the IDs of all persisted rows.
+ */
+export async function PersistCanonContextItems(
+    params: PersistContextTelemetryParams,
+): Promise<string[]> {
+    if (!params.AgentRunID && !params.AgentSessionID) {
+        return [];
+    }
+    const provider = params.Provider ?? Metadata.Provider;
+    if (!provider || !provider.EntityByName(AI_AGENT_CONTEXT_ITEMS_ENTITY)) {
+        return [];
+    }
+    const writer = await resolveTelemetryWriter(provider, params.ContextUser);
+    const scope = buildTelemetryRunScope(params);
+    const conceptPayloads = buildConceptContextItemPayloads(params, scope);
+    const structuralPayloads = buildStructuralContextItemPayloads(
+        params,
+        scope,
+        provider,
+        conceptPayloads.InjectedConceptCount,
+    );
+    return persistContextItemBatch(provider, writer, [
+        ...conceptPayloads.Retrieved,
+        ...conceptPayloads.Injected,
+        ...structuralPayloads,
+        ...conceptPayloads.Withheld,
+    ]);
 }
 
 /**

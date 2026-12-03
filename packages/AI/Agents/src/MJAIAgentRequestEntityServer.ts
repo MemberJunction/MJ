@@ -563,7 +563,7 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
         try {
             await RunInEntityTransaction(txProvider, async () => {
                 if (!(await super.Save(options))) throw new InnerAgentRequestSaveFailedError();
-                const saveScope = { operationKey: GRAPH_PROPOSAL_AGENT_REQUEST_SAVE_SETTLEMENT_OPERATION, source: 'ServerEngine' as const, allowedEntities: [AGENT_REQUESTS_ENTITY, PROPOSAL_LEDGER_ENTITY], userId: actingUser.ID, targetRecordId: this.ID };
+                const saveScope = { operationKey: GRAPH_PROPOSAL_AGENT_REQUEST_SAVE_SETTLEMENT_OPERATION, source: 'ServerEngine' as const, allowedEntities: [AGENT_REQUESTS_ENTITY], userId: actingUser.ID, targetRecordId: this.ID };
                 const runSettlement = () => ServerOperationScopeManager.Instance.RunWithAuthority(saveScope, () => SettleProposalFromAgentRequest(this, actingUser, md));
                 const providerScope = { operationKey: GRAPH_PROPOSAL_HUMAN_TASK_PROVIDER_SETTLEMENT_OPERATION, source: 'ServerEngine' as const, allowedEntities: [PROPOSAL_LEDGER_ENTITY], userId: actingUser.ID, targetRecordId: this.ID };
                 const settlement = answeredByProvider

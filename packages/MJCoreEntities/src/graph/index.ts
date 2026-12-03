@@ -11,6 +11,8 @@ export * from './ConceptAuthorityResolver';
 export * from './DomainClustering';
 export * from './DomainProposalWriter';
 export * from './CanonProposalLedger';
+export * from './CanonProposalScorer';
+export * from './CanonPromotionRouter';
 export * from './LearningCycleProposalMaterializer';
 export * from './AgentConstraintConflictDetector';
 export * from './AgentConstraintConflictRequests';

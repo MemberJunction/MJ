@@ -25,7 +25,29 @@
  * @module @memberjunction/core-entities
  */
 
-import { SafeJSONParse, UUIDSet } from '@memberjunction/global';
+import { IsValidUUID, SafeJSONParse, UUIDSet } from '@memberjunction/global';
+
+/** Supported D61 content-source governance kinds under `Configuration.GraphOverlay.SourceKind`. */
+export const CANON_SOURCE_KINDS = [
+    'OrganizingPolicy',
+    'ProcessDocumentation',
+    'EmployeeStatement',
+    'GeneralReference',
+] as const;
+
+/** D61 source kind governing default proposal routing and backing requirements. */
+export type CanonSourceKind = (typeof CANON_SOURCE_KINDS)[number];
+
+const CANON_SOURCE_KIND_SET: ReadonlySet<string> = new Set<string>(CANON_SOURCE_KINDS);
+
+/** Resolved D61 / D32 source-level overlay policy extracted from `ContentSource.Configuration.GraphOverlay`. */
+export interface GraphOverlaySourcePolicy {
+    readonly SourceKind: CanonSourceKind;
+    readonly SourceApproverUserID: string | null;
+    readonly SourceApproverRoleID: string | null;
+    readonly ExternalAudienceGraph: boolean;
+    readonly AllowAutoApprovalForExternalAudience: boolean;
+}
 
 /** Result returned by {@link ValidateGraphOverlayConfigShape}. */
 export interface GraphOverlayConfigValidationResult {
@@ -160,6 +182,37 @@ export function ValidateGraphOverlayConfigShape(
                     }
                 }
             }
+            if ('SourceKind' in overlay && overlay.SourceKind !== undefined && overlay.SourceKind !== null) {
+                if (typeof overlay.SourceKind !== 'string' || !CANON_SOURCE_KIND_SET.has(overlay.SourceKind)) {
+                    errors.push(
+                        `'GraphOverlay.SourceKind' must be one of ${CANON_SOURCE_KINDS.map((k) => `'${k}'`).join(', ')}.`,
+                    );
+                }
+            }
+            if ('SourceApproverUserID' in overlay && overlay.SourceApproverUserID !== undefined && overlay.SourceApproverUserID !== null) {
+                if (typeof overlay.SourceApproverUserID !== 'string' || !IsValidUUID(overlay.SourceApproverUserID.trim())) {
+                    errors.push("'GraphOverlay.SourceApproverUserID' must be a valid UUID string or null.");
+                }
+            }
+            if ('SourceApproverRoleID' in overlay && overlay.SourceApproverRoleID !== undefined && overlay.SourceApproverRoleID !== null) {
+                if (typeof overlay.SourceApproverRoleID !== 'string' || !IsValidUUID(overlay.SourceApproverRoleID.trim())) {
+                    errors.push("'GraphOverlay.SourceApproverRoleID' must be a valid UUID string or null.");
+                }
+            }
+            if ('ExternalAudienceGraph' in overlay && overlay.ExternalAudienceGraph !== undefined) {
+                if (typeof overlay.ExternalAudienceGraph !== 'boolean') {
+                    errors.push(
+                        `'GraphOverlay.ExternalAudienceGraph' must be a boolean (true or false), got ${typeof overlay.ExternalAudienceGraph}.`,
+                    );
+                }
+            }
+            if ('AllowAutoApprovalForExternalAudience' in overlay && overlay.AllowAutoApprovalForExternalAudience !== undefined) {
+                if (typeof overlay.AllowAutoApprovalForExternalAudience !== 'boolean') {
+                    errors.push(
+                        `'GraphOverlay.AllowAutoApprovalForExternalAudience' must be a boolean (true or false), got ${typeof overlay.AllowAutoApprovalForExternalAudience}.`,
+                    );
+                }
+            }
         }
     }
 
@@ -223,4 +276,44 @@ export function ResolveGraphOverlayTargetGraphIDs(
         }
     }
     return ordered;
+}
+
+/**
+ * Resolves D61 source-kind, designated approver, and D32 external-audience flags from a Content
+ * Source's `Configuration.GraphOverlay`, returning fail-closed defaults when omitted or invalid.
+ */
+export function ResolveGraphOverlaySourcePolicy(
+    rawConfig: string | Readonly<Record<string, unknown>> | null | undefined,
+): GraphOverlaySourcePolicy {
+    const defaults: GraphOverlaySourcePolicy = {
+        SourceKind: 'GeneralReference',
+        SourceApproverUserID: null,
+        SourceApproverRoleID: null,
+        ExternalAudienceGraph: false,
+        AllowAutoApprovalForExternalAudience: false,
+    };
+    const { Object: obj, ParseFailed } = parseRawConfigObject(rawConfig);
+    if (ParseFailed || !obj || !isPlainObject(obj.GraphOverlay)) {
+        return defaults;
+    }
+    const overlay = obj.GraphOverlay;
+    const sourceKind: CanonSourceKind =
+        typeof overlay.SourceKind === 'string' && CANON_SOURCE_KIND_SET.has(overlay.SourceKind)
+            ? (overlay.SourceKind as CanonSourceKind)
+            : 'GeneralReference';
+    const approverUserId =
+        typeof overlay.SourceApproverUserID === 'string' && IsValidUUID(overlay.SourceApproverUserID.trim())
+            ? overlay.SourceApproverUserID.trim()
+            : null;
+    const approverRoleId =
+        typeof overlay.SourceApproverRoleID === 'string' && IsValidUUID(overlay.SourceApproverRoleID.trim())
+            ? overlay.SourceApproverRoleID.trim()
+            : null;
+    return {
+        SourceKind: sourceKind,
+        SourceApproverUserID: approverUserId,
+        SourceApproverRoleID: approverRoleId,
+        ExternalAudienceGraph: overlay.ExternalAudienceGraph === true,
+        AllowAutoApprovalForExternalAudience: overlay.AllowAutoApprovalForExternalAudience === true,
+    };
 }

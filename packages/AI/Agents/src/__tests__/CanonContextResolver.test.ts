@@ -22,7 +22,7 @@ import {
     type MJGraphConceptEntity,
     type MJGraphEntity,
 } from '@memberjunction/core-entities';
-import { UUIDMap } from '@memberjunction/global';
+import { UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { AgentPromptContextAndDiscoveryHelper } from '../helpers/prompt/AgentPromptContextAndDiscoveryHelper';
 import type { AgentRunContext } from '../helpers/AgentRunContext';
 import { AGENT_REQUEST_HUMAN_TASK_CLEAR_OPERATION } from '../canon/CanonGovernanceRequestHelpers';
@@ -1830,13 +1830,10 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
             expect(withFallbackRes.BudgetStats).toBeDefined();
         });
 
-        it('MaxEntityMatchQuestionLength: configurable & clamped (100..20000), and records entity_match_question_truncated in BudgetStats.CapsHit', async () => {
-            // 1. Config setting & clamping (100..20000) + budget clamping
+        it('MaxEntityMatchQuestionLength: host-configured & clamped once (100..20000), enforces exact boundary, and records entity_match_question_truncated in BudgetStats.CapsHit', async () => {
+            // 1. Host config setting & single-point clamping (100..20000) via ResolveCanonContextConfig
             const getSettingSpy = vi.spyOn(ApplicationSettingEngine.Instance, 'GetSetting').mockReturnValue(undefined);
             expect((await ResolveCanonContextConfig()).MaxEntityMatchQuestionLength).toBe(2000);
-            expect(ResolveCanonContextBudget().MaxEntityMatchQuestionLength).toBe(2000);
-            expect(ResolveCanonContextBudget({ MaxEntityMatchQuestionLength: 25 }).MaxEntityMatchQuestionLength).toBe(100);
-            expect(ResolveCanonContextBudget({ MaxEntityMatchQuestionLength: 99_999 }).MaxEntityMatchQuestionLength).toBe(20_000);
 
             getSettingSpy.mockImplementation((key) =>
                 key === CANON_CONTEXT_SETTING_KEYS.MaxEntityMatchQuestionLength ? '45' : undefined,
@@ -1852,9 +1849,8 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
                 key === CANON_CONTEXT_SETTING_KEYS.MaxEntityMatchQuestionLength ? '350' : undefined,
             );
             expect((await ResolveCanonContextConfig()).MaxEntityMatchQuestionLength).toBe(350);
-            getSettingSpy.mockReturnValue(undefined);
 
-            // 2. Resolver entity-seed scan records 'entity_match_question_truncated' when question.length > maxEntityMatchQuestionLength
+            // 2. Resolver entity-seed scan reads cap strictly from host config and records 'entity_match_question_truncated' iff question.length > limit
             const entitiesEntityId = '77777777-0000-4000-8000-000000000001';
             const earlyEntityId = '77777777-0000-4000-8000-000000000002';
             const lateEntityId = '77777777-0000-4000-8000-000000000003';
@@ -1877,7 +1873,7 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
                 Entities: allEntities,
                 Applications: [],
                 AuditLogTypes: [],
-                EntityByID: (id: string) => allEntities.find((e) => e.ID === id),
+                EntityByID: (id: string) => allEntities.find((e) => UUIDsEqual(e.ID, id)),
                 EntityByName: (name: string) => allEntities.find((e) => e.Name.toLowerCase() === name.toLowerCase()),
             } as unknown as IMetadataProvider;
 
@@ -1887,8 +1883,14 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
             vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValue(true);
             vi.spyOn(GraphEngine.Instance, 'ConceptsByID', 'get').mockReturnValue(new UUIDMap<MJGraphConceptEntity>());
             vi.spyOn(GraphEngine.Instance, 'AuthorityTiers', 'get').mockReturnValue([]);
+            const mockEdgeProvider: Partial<(typeof GraphEngine.Instance.EdgeProviders)[number]> = {
+                ID: 'ep-trunc',
+                GraphID: GRAPH_ID,
+                DriverClass: 'EntityMetadataEdgeProvider',
+                IsActive: true,
+            };
             vi.spyOn(GraphEngine.Instance, 'EdgeProviders', 'get').mockReturnValue([
-                { ID: 'ep-trunc', GraphID: GRAPH_ID, DriverClass: 'EntityMetadataEdgeProvider', IsActive: true } as never,
+                mockEdgeProvider as (typeof GraphEngine.Instance.EdgeProviders)[number],
             ]);
             CanonGraphEngine.Instance.RegisterSemanticSearchProvider({ SearchConcepts: async () => ({ Ok: true, Hits: [] }) });
             const seenSeedIds: string[][] = [];
@@ -1897,17 +1899,23 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
                 return { Nodes: [], Edges: [] };
             });
 
+            const setHostEntityMatchLimit = (limit: string): void => {
+                getSettingSpy.mockImplementation((key) =>
+                    key === CANON_CONTEXT_SETTING_KEYS.MaxEntityMatchQuestionLength ? limit : undefined,
+                );
+            };
+
             // Construct a question > 100 chars where earlyEntity appears before index 100 and lateEntity appears after index 100
             const longQuestion = `Explain 'MJ: Graph Decision Classes' ${'context '.repeat(15)}and also 'MJ: Audit Log Types'.`;
             expect(longQuestion.length).toBeGreaterThan(100);
             expect(longQuestion.length).toBeLessThan(250);
 
             const resolver = new CanonContextResolver();
-            // (a) Cut at 100 chars -> records 'entity_match_question_truncated', matches earlyEntity only
+            // (a) Host setting 100 chars -> records 'entity_match_question_truncated', matches earlyEntity only
+            setHostEntityMatchLimit('100');
             const truncatedRes = await resolver.Resolve({
                 Question: longQuestion,
                 GraphNames: ['MJ Canon'],
-                MaxEntityMatchQuestionLength: 100,
                 EmitGapAlerts: false,
                 ContextUser: reader,
                 Provider: provider,
@@ -1915,17 +1923,46 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
             expect(truncatedRes.BudgetStats.CapsHit).toContain('entity_match_question_truncated');
             expect(seenSeedIds[0]).toEqual([earlyEntityId]);
 
-            // (b) Cut at 250 chars (>= question.length) -> does NOT record cap, matches BOTH entities
+            // (b) Host setting 250 chars (> question.length) -> does NOT record cap, matches BOTH entities
+            setHostEntityMatchLimit('250');
             const fullRes = await resolver.Resolve({
                 Question: longQuestion,
                 GraphNames: ['MJ Canon'],
-                Budget: { MaxEntityMatchQuestionLength: 250 },
                 EmitGapAlerts: false,
                 ContextUser: reader,
                 Provider: provider,
             });
             expect(fullRes.BudgetStats.CapsHit).not.toContain('entity_match_question_truncated');
             expect(seenSeedIds[1]).toEqual([earlyEntityId, lateEntityId]);
+
+            // (c) Exact boundary test: length === limit records NO cap, whereas length === limit + 1 DOES record cap
+            const boundaryLimit = 120;
+            setHostEntityMatchLimit(String(boundaryLimit));
+            const boundaryPrefix = "Explain 'MJ: Graph Decision Classes' ";
+            const exactBoundaryQuestion = boundaryPrefix + 'x'.repeat(boundaryLimit - boundaryPrefix.length);
+            expect(exactBoundaryQuestion.length).toBe(boundaryLimit);
+
+            const exactBoundaryRes = await resolver.Resolve({
+                Question: exactBoundaryQuestion,
+                GraphNames: ['MJ Canon'],
+                EmitGapAlerts: false,
+                ContextUser: reader,
+                Provider: provider,
+            });
+            expect(exactBoundaryRes.BudgetStats.CapsHit).not.toContain('entity_match_question_truncated');
+            expect(seenSeedIds[2]).toEqual([earlyEntityId]);
+
+            const overByOneQuestion = `${exactBoundaryQuestion}x`;
+            expect(overByOneQuestion.length).toBe(boundaryLimit + 1);
+            const overByOneRes = await resolver.Resolve({
+                Question: overByOneQuestion,
+                GraphNames: ['MJ Canon'],
+                EmitGapAlerts: false,
+                ContextUser: reader,
+                Provider: provider,
+            });
+            expect(overByOneRes.BudgetStats.CapsHit).toContain('entity_match_question_truncated');
+            expect(seenSeedIds[3]).toEqual([earlyEntityId]);
         });
     });
 });

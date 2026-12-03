@@ -42,6 +42,7 @@ import {
     IsServerCreatedCanonGovernanceSchema,
     LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID,
     LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
+    LockAndReadAgentRequestAnswerInTx,
     LockAndReadAgentRequestStatusInTx,
     LockAndReadProposalStatusInTx,
     PROPOSAL_LEDGER_ENTITY,
@@ -130,13 +131,27 @@ const asAgentRequestSaveSettlement = <T>(
     opts?: {
         envRequests?: Map<string, MockRecord>;
         savedStatus?: MJAIAgentRequestEntity['Status'];
+        savedResponseData?: string | null;
+        savedResponse?: string | null;
+        savedComments?: string | null;
         wrapClientCrud?: boolean;
     },
 ): Promise<T> => {
-    if (opts?.envRequests && opts.savedStatus) {
+    if (opts?.envRequests) {
         const stored = opts.envRequests.get(requestID);
         if (stored) {
-            stored.Status = opts.savedStatus;
+            if (opts.savedStatus !== undefined) {
+                stored.Status = opts.savedStatus;
+            }
+            if (opts.savedResponseData !== undefined) {
+                stored.ResponseData = opts.savedResponseData;
+            }
+            if (opts.savedResponse !== undefined) {
+                stored.Response = opts.savedResponse;
+            }
+            if (opts.savedComments !== undefined) {
+                stored.Comments = opts.savedComments;
+            }
         }
     }
     const runScoped = () =>
@@ -1038,7 +1053,7 @@ describe('LearningCycleProposalMaterializer', () => {
                     APPROVE_STEWARD,
                     env.provider,
                 ),
-            { envRequests: env.requests, savedStatus: 'Rejected' },
+            { envRequests: env.requests, savedStatus: 'Rejected', savedResponse: 'Outdated policy' },
         );
 
         expect(result.Settled).toBe(true);
@@ -1144,7 +1159,7 @@ describe('LearningCycleProposalMaterializer', () => {
             req.ID,
             APPROVE_STEWARD,
             () => SettleProposalFromAgentRequest(req, APPROVE_STEWARD, env.provider),
-            { envRequests: env.requests, savedStatus: 'Approved' },
+            { envRequests: env.requests, savedStatus: 'Approved', savedResponseData: req.ResponseData },
         );
         expect(result.Settled).toBe(true);
         expect(result.ProposalStatus).toBe('Applied');
@@ -1185,7 +1200,12 @@ describe('LearningCycleProposalMaterializer', () => {
                         APPROVE_STEWARD,
                         env.provider,
                     ),
-                { envRequests: env.requests, savedStatus: 'Responded' },
+                {
+                    envRequests: env.requests,
+                    savedStatus: 'Responded',
+                    savedResponse: 'Claiming I attached a source without doing so',
+                    savedResponseData: JSON.stringify({ action: 'attach_source' }),
+                },
             ),
         ).rejects.toThrow(/no live SourcedFrom edge/);
 
@@ -1217,7 +1237,12 @@ describe('LearningCycleProposalMaterializer', () => {
                     APPROVE_STEWARD,
                     env.provider,
                 ),
-            { envRequests: env.requests, savedStatus: 'Responded' },
+            {
+                envRequests: env.requests,
+                savedStatus: 'Responded',
+                savedResponse: 'Attaching board minutes as new source',
+                savedResponseData: JSON.stringify({ action: 'attach_source' }),
+            },
         );
         expect(kept.Settled).toBe(true);
         expect(env.concepts.get(CONCEPT_ID)!.Status).toBe('Approved');
@@ -1249,7 +1274,12 @@ describe('LearningCycleProposalMaterializer', () => {
                     APPROVE_STEWARD,
                     env.provider,
                 ),
-            { envRequests: env.requests, savedStatus: 'Responded' },
+            {
+                envRequests: env.requests,
+                savedStatus: 'Responded',
+                savedResponse: 'Policy retired',
+                savedResponseData: JSON.stringify({ action: 'deprecate' }),
+            },
         );
         expect(deprecated.Settled).toBe(true);
         expect(env.concepts.get(CONCEPT_ID)!.Status).toBe('Deprecated');
@@ -3206,5 +3236,246 @@ describe('LearningCycleProposalMaterializer', () => {
         expect(sameEntitySwapped.Swapped).toBe(true);
         expect(sameEntitySwapped.SourceRecordID).toBe(recA);
         expect(sameEntitySwapped.TargetRecordID).toBe(recB.toUpperCase());
+    });
+
+    it('Finding 577: SettleProposalFromAgentRequest locks & reads stored answer columns, refuses status or ResponseData decision mismatch, and derives overruleReason strictly from stored row', async () => {
+        // 1. Stored row is 'Rejected' while caller passes in-memory Status = 'Approved' -> REFUSES & leaves proposal/concept unsettled!
+        const env = makeInMemoryProvider();
+        env.seedConcept(CONCEPT_ID, { GraphID: GRAPH_ID, Name: 'Tampered Answer Concept', Status: 'Proposed', Description: 'Desc' });
+        const recorded = await RecordCanonProposal(
+            {
+                ProposalType: 'Create Canon Concept',
+                SamplerStrategy: 'Document Extraction',
+                GraphID: GRAPH_ID,
+                Title: 'Finding 577 Status Mismatch',
+                Claim: 'Status mismatch test',
+                Rationale: 'Test',
+                ProblemKey: 'canon:577-status-mismatch',
+                AppliedGraphConceptID: CONCEPT_ID,
+                ProposedPayload: { graphId: GRAPH_ID, conceptId: CONCEPT_ID },
+                ReviewRequest: {
+                    RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
+                    RequestText: FormatNeutralProposalReviewRequestText({
+                        ProposalType: 'Create Canon Concept',
+                        GraphID: GRAPH_ID,
+                        ConceptID: CONCEPT_ID,
+                    }),
+                },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        const reqID = recorded.ApprovalRequestID!;
+        env.requests.get(reqID)!.Status = 'Rejected';
+        env.requests.get(reqID)!.Response = 'Persisted rejection rationale';
+
+        await expect(
+            asAgentRequestSaveSettlement(reqID, APPROVE_STEWARD, () =>
+                SettleProposalFromAgentRequest(
+                    {
+                        ID: reqID,
+                        Status: 'Approved',
+                        Response: 'Spoofed approval',
+                        ResponseSchema: null,
+                        ResponseData: null,
+                    },
+                    APPROVE_STEWARD,
+                    env.provider,
+                ),
+            ),
+        ).rejects.toThrow(/disagrees with caller-supplied status/i);
+        expect(env.proposals.get(recorded.ProposalID)!.Status).toBe('Awaiting Approval');
+        expect(env.concepts.get(CONCEPT_ID)!.Status).toBe('Proposed');
+
+        // 2. Stored row has Status = 'Responded' with ResponseData = reject while caller passes ResponseData = approve -> REFUSES!
+        env.requests.get(reqID)!.Status = 'Responded';
+        env.requests.get(reqID)!.ResponseData = JSON.stringify({ decision: 'reject', humanOverruleReason: 'Stored reject reason' });
+        await expect(
+            asAgentRequestSaveSettlement(reqID, APPROVE_STEWARD, () =>
+                SettleProposalFromAgentRequest(
+                    {
+                        ID: reqID,
+                        Status: 'Responded',
+                        Response: 'Spoofed approve',
+                        ResponseSchema: null,
+                        ResponseData: JSON.stringify({ decision: 'approve' }),
+                    },
+                    APPROVE_STEWARD,
+                    env.provider,
+                ),
+            ),
+        ).rejects.toThrow(/disagrees with caller-supplied decision/i);
+        expect(env.proposals.get(recorded.ProposalID)!.Status).toBe('Awaiting Approval');
+        expect(env.concepts.get(CONCEPT_ID)!.Status).toBe('Proposed');
+
+        // 3. Matching decision uses stored ResponseData/Response/Comments strictly (ignoring caller's spoofed Response & ResponseData)!
+        env.requests.get(reqID)!.Status = 'Rejected';
+        env.requests.get(reqID)!.ResponseData = null;
+        env.requests.get(reqID)!.Response = null;
+        env.requests.get(reqID)!.Comments = 'Authoritative stored steward comment';
+        const settled = await asAgentRequestSaveSettlement(reqID, APPROVE_STEWARD, () =>
+            SettleProposalFromAgentRequest(
+                {
+                    ID: reqID,
+                    Status: 'Rejected',
+                    Response: 'Caller spoofed response text',
+                    ResponseSchema: null,
+                    ResponseData: JSON.stringify({ humanOverruleReason: 'Caller spoofed reason' }),
+                },
+                APPROVE_STEWARD,
+                env.provider,
+            ),
+        );
+        expect(settled.Settled).toBe(true);
+        expect(settled.Decision).toBe('Rejected');
+        expect(env.proposals.get(recorded.ProposalID)!.Status).toBe('Rejected');
+        expect(env.proposals.get(recorded.ProposalID)!.HumanOverruleReason).toBe('Authoritative stored steward comment');
+        expect(env.concepts.get(CONCEPT_ID)!.Status).toBe('Rejected');
+
+        // 4. SQL provider path for LockAndReadAgentRequestAnswerInTx locks and selects all 5 columns on both SQL Server and PostgreSQL
+        const SQL_REQ_ID = '99997777-7777-4777-8777-777777777777';
+        for (const platform of ['sqlserver', 'postgresql'] as const) {
+            const capturedSql: string[] = [];
+            const sqlProv: IMetadataProvider = Object.assign(Object.create(env.provider), {
+                PlatformKey: platform,
+                ConfigData: { MJCoreSchemaName: 'custom_mj' },
+                EntityByName: () => ({
+                    ID: '44444444-4444-4444-8444-444444444447',
+                    Name: AGENT_REQUESTS_ENTITY,
+                    SchemaName: 'custom_mj',
+                    BaseTable: 'AIAgentRequest',
+                }),
+                QuoteIdentifier: (n: string) => (platform === 'postgresql' ? `"${n}"` : `[${n}]`),
+                BuildParameterPlaceholder: (i: number) => (platform === 'postgresql' ? `$${i + 1}` : `@p${i}`),
+                ExecuteSQL: async (sql: string) => {
+                    capturedSql.push(sql);
+                    return [
+                        {
+                            ID: SQL_REQ_ID,
+                            Status: 'Responded',
+                            ResponseData: JSON.stringify({ decision: 'provisional' }),
+                            Response: 'Stored response',
+                            Comments: 'Stored comments',
+                        },
+                    ];
+                },
+            });
+            const locked = await LockAndReadAgentRequestAnswerInTx(SQL_REQ_ID, OWNER_STEWARD, sqlProv, 'settlement');
+            expect(locked).toEqual({
+                ID: SQL_REQ_ID,
+                Status: 'Responded',
+                ResponseData: JSON.stringify({ decision: 'provisional' }),
+                Response: 'Stored response',
+                Comments: 'Stored comments',
+            });
+            for (const col of ['ID', 'Status', 'ResponseData', 'Response', 'Comments']) {
+                expect(capturedSql[0]).toContain(platform === 'postgresql' ? `"${col}"` : `[${col}]`);
+            }
+            expect(capturedSql[0]).toContain(platform === 'postgresql' ? 'FOR UPDATE' : 'WITH (UPDLOCK, ROWLOCK)');
+        }
+    });
+
+    it('Finding 578: brand-new concept and edge creation refuse missing PrimaryScope even when ProposedPayload.graphId is present', async () => {
+        const env = makeInMemoryProvider();
+        env.seedConcept(CONCEPT_ID, { GraphID: GRAPH_ID, Name: 'Existing Concept', Status: 'Approved', Description: 'Desc' });
+        env.seedEdge(EDGE_ID, { GraphID: GRAPH_ID, Status: 'Approved' });
+
+        const createSeededProposal = async (fields: {
+            ID: string;
+            ProposalType: MJAIAgentLearningCycleProposalEntity['ProposalType'];
+            AppliedGraphConceptID: string | null;
+            AppliedGraphEdgeID: string | null;
+            Claim: string;
+            ProposedPayload: string;
+        }): Promise<MJAIAgentLearningCycleProposalEntity> => {
+            const prop = await env.provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(
+                PROPOSAL_LEDGER_ENTITY,
+                PROPOSER_USER,
+            );
+            prop.ID = fields.ID;
+            prop.ProposalType = fields.ProposalType;
+            prop.Status = 'Awaiting Approval';
+            prop.UserID = PROPOSER_USER.ID;
+            prop.PrimaryScopeEntityID = null;
+            prop.PrimaryScopeRecordID = null;
+            prop.AppliedGraphConceptID = fields.AppliedGraphConceptID;
+            prop.AppliedGraphEdgeID = fields.AppliedGraphEdgeID;
+            prop.Claim = fields.Claim;
+            prop.ProposedPayload = fields.ProposedPayload;
+            await prop.Save();
+            return prop;
+        };
+
+        // 1. Unscoped Create Canon Concept (no PrimaryScope, ProposedPayload.graphId present) -> REFUSED
+        const unscopedConceptProp = await createSeededProposal({
+            ID: 'prop-578-concept-unscoped',
+            ProposalType: 'Create Canon Concept',
+            AppliedGraphConceptID: null,
+            AppliedGraphEdgeID: null,
+            Claim: 'Unscoped brand-new concept',
+            ProposedPayload: JSON.stringify({ graphId: GRAPH_ID, name: 'Smuggled Concept', conceptTypeId: 'ct-1' }),
+        });
+        await expect(
+            asHuman(() => SettleCanonProposal(unscopedConceptProp, 'Approved', APPROVE_STEWARD, env.provider)),
+        ).rejects.toThrow(/no server-resolvable target graph ID/i);
+
+        // 2. Unscoped Create Graph Edge (no PrimaryScope, ProposedPayload.graphId present) -> REFUSED
+        const unscopedEdgeProp = await createSeededProposal({
+            ID: 'prop-578-edge-unscoped',
+            ProposalType: 'Create Graph Edge',
+            AppliedGraphConceptID: null,
+            AppliedGraphEdgeID: null,
+            Claim: 'Unscoped brand-new edge',
+            ProposedPayload: JSON.stringify({
+                graphId: GRAPH_ID,
+                edgeTypeId: 'et-1',
+                sourceEntityId: CONCEPTS_ENTITY_ID,
+                sourceRecordId: CONCEPT_ID,
+                targetEntityId: CHUNKS_ENTITY_ID,
+                targetRecordId: CHUNK_ID,
+            }),
+        });
+        await expect(
+            asHuman(() => SettleCanonProposal(unscopedEdgeProp, 'Approved', APPROVE_STEWARD, env.provider)),
+        ).rejects.toThrow(/no server-resolvable target graph ID/i);
+
+        // 3. Defense-in-depth inside applyCreateConceptProposal: even if authorization resolves a graph
+        //    from another relational column (AppliedGraphEdgeID), brand-new concept creation throws when PrimaryScope is absent!
+        const conceptCountBefore = env.concepts.size;
+        const conceptMissingScopeProp = await createSeededProposal({
+            ID: 'prop-578-concept-defense',
+            ProposalType: 'Create Canon Concept',
+            AppliedGraphConceptID: null,
+            AppliedGraphEdgeID: EDGE_ID,
+            Claim: 'Defense-in-depth brand-new concept',
+            ProposedPayload: JSON.stringify({ graphId: GRAPH_ID, name: 'No Scope Concept', conceptTypeId: 'ct-1' }),
+        });
+        await expect(
+            asHuman(() => SettleCanonProposal(conceptMissingScopeProp, 'Approved', APPROVE_STEWARD, env.provider)),
+        ).rejects.toThrow(/lacks required graph scope.*brand-new concept creation/i);
+        expect(env.concepts.size).toBe(conceptCountBefore);
+
+        // 4. Defense-in-depth inside applyCreateEdgeProposal: even if authorization resolves a graph
+        //    from another relational column (AppliedGraphConceptID), brand-new edge creation throws when PrimaryScope is absent!
+        const edgeCountBefore = env.edges.size;
+        const edgeMissingScopeProp = await createSeededProposal({
+            ID: 'prop-578-edge-defense',
+            ProposalType: 'Create Graph Edge',
+            AppliedGraphConceptID: CONCEPT_ID,
+            AppliedGraphEdgeID: null,
+            Claim: 'Defense-in-depth brand-new edge',
+            ProposedPayload: JSON.stringify({
+                graphId: GRAPH_ID,
+                edgeTypeId: 'et-1',
+                sourceEntityId: CONCEPTS_ENTITY_ID,
+                sourceRecordId: CONCEPT_ID,
+                targetEntityId: CHUNKS_ENTITY_ID,
+                targetRecordId: CHUNK_ID,
+            }),
+        });
+        await expect(
+            asHuman(() => SettleCanonProposal(edgeMissingScopeProp, 'Approved', APPROVE_STEWARD, env.provider)),
+        ).rejects.toThrow(/lacks required graph scope.*brand-new edge creation/i);
+        expect(env.edges.size).toBe(edgeCountBefore);
     });
 });

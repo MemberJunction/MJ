@@ -1,0 +1,379 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import type { MJAIAgentLearningCycleProposalEntity } from '@memberjunction/core-entities';
+import { AIEngine } from '@memberjunction/aiengine';
+import type { AIPromptRunner } from '@memberjunction/ai-prompts';
+import {
+    AssertDistinctReviewerModel,
+    CalibrateAIReviewerConfidence,
+    CANON_PROPOSAL_AI_REVIEW_PROMPT_NAME,
+    LoadOverruleCalibrationContext,
+    ManagedPromptCanonAIReviewerModel,
+    RecordHumanOverrule,
+    ReviewCanonProposalWithAI,
+    type CanonAgreementStats,
+    type CanonAIReviewModelInput,
+    type ICanonAIReviewerModel,
+} from '../canon/CanonProposalAIReviewer';
+import type { CanonReviewBrief } from '../canon/CanonReviewBriefBuilder';
+
+const PROPOSING_MODEL_ID = '10000000-0000-4000-8000-000000000001';
+const REVIEWER_MODEL_ID = '20000000-0000-4000-8000-000000000002';
+const GRAPH_A_ID = '30000000-0000-4000-8000-00000000000A';
+const GRAPHS_ENTITY_ID = '40000000-0000-4000-8000-000000000001';
+const PROPOSAL_ID = '50000000-0000-4000-8000-000000000001';
+
+const TEST_USER = { ID: '90000000-0000-4000-8000-000000000001', Name: 'Reviewer Alice' } as UserInfo;
+
+function makeMockProposal(
+    overrides: Partial<MJAIAgentLearningCycleProposalEntity> = {},
+): MJAIAgentLearningCycleProposalEntity {
+    const saveMock = vi.fn().mockResolvedValue(true);
+    return {
+        ID: PROPOSAL_ID,
+        ProposalType: 'Create Canon Concept',
+        Title: 'Define Qualified Pipeline',
+        Claim: 'Qualified Pipeline includes only Stage 2+ opportunities with verified budget.',
+        ProposedPayload: JSON.stringify({ graphId: GRAPH_A_ID, name: 'Qualified Pipeline' }),
+        ImpactLevel: 'Medium',
+        ConfidenceScore: 0.82,
+        ProposingModelID: PROPOSING_MODEL_ID,
+        AIReviewerModelID: null,
+        AIReviewerDecision: null,
+        AIReviewerRationale: null,
+        AIReviewerConfidence: null,
+        AIReviewedAt: null,
+        ReviewBrief: null,
+        HumanOverruleReason: null,
+        Status: 'Awaiting Approval',
+        Save: saveMock,
+        LatestResult: null,
+        ...overrides,
+    } as MJAIAgentLearningCycleProposalEntity;
+}
+
+describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
+    beforeEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    describe('AssertDistinctReviewerModel (strict model separation)', () => {
+        it('rejects empty reviewer model or empty proposing model', () => {
+            expect(() => AssertDistinctReviewerModel(PROPOSING_MODEL_ID, '')).toThrow(/AIReviewerModelID is required/);
+            expect(() => AssertDistinctReviewerModel(PROPOSING_MODEL_ID, null)).toThrow(/AIReviewerModelID is required/);
+            expect(() => AssertDistinctReviewerModel('', REVIEWER_MODEL_ID)).toThrow(/ProposingModelID is required/);
+            expect(() => AssertDistinctReviewerModel(null, REVIEWER_MODEL_ID)).toThrow(/ProposingModelID is required/);
+        });
+
+        it('rejects identical models regardless of UUID casing (NEVER falls back to proposing model)', () => {
+            expect(() =>
+                AssertDistinctReviewerModel(PROPOSING_MODEL_ID.toUpperCase(), PROPOSING_MODEL_ID.toLowerCase()),
+            ).toThrow(/must not equal ProposingModelID/);
+        });
+
+        it('accepts distinct proposing and reviewer model IDs', () => {
+            expect(() => AssertDistinctReviewerModel(PROPOSING_MODEL_ID, REVIEWER_MODEL_ID)).not.toThrow();
+        });
+    });
+
+    describe('CalibrateAIReviewerConfidence (D41 Bayesian shrinkage)', () => {
+        it('uses cross-graph agreement as a weak prior when local graph has zero decisions', () => {
+            const emptyLocal: CanonAgreementStats = { TotalDecided: 0, AgreedCount: 0, OverruledCount: 0 };
+            const highCross: CanonAgreementStats = { TotalDecided: 50, AgreedCount: 48, OverruledCount: 2 };
+            const lowCross: CanonAgreementStats = { TotalDecided: 50, AgreedCount: 5, OverruledCount: 45 };
+
+            const calHigh = CalibrateAIReviewerConfidence(0.9, emptyLocal, highCross);
+            const calLow = CalibrateAIReviewerConfidence(0.9, emptyLocal, lowCross);
+            expect(calHigh).toBeGreaterThan(calLow);
+            expect(calHigh).toBeGreaterThan(0.8);
+            expect(calLow).toBeLessThan(0.2);
+        });
+
+        it('ensures local graph history outweighs large opposing cross-graph history as local decisions accumulate', () => {
+            // Even with 500 cross-graph decisions showing 95% agreement, 20 local decisions showing 15% agreement dominate!
+            const highCross: CanonAgreementStats = { TotalDecided: 500, AgreedCount: 475, OverruledCount: 25 };
+            const lowLocal: CanonAgreementStats = { TotalDecided: 20, AgreedCount: 3, OverruledCount: 17 };
+            const calibratedLowLocal = CalibrateAIReviewerConfidence(0.9, lowLocal, highCross);
+
+            // And vice versa: 20 local agreements dominate 500 cross-graph overrules!
+            const lowCross: CanonAgreementStats = { TotalDecided: 500, AgreedCount: 25, OverruledCount: 475 };
+            const highLocal: CanonAgreementStats = { TotalDecided: 20, AgreedCount: 19, OverruledCount: 1 };
+            const calibratedHighLocal = CalibrateAIReviewerConfidence(0.9, highLocal, lowCross);
+
+            expect(calibratedLowLocal).toBeLessThan(0.3);
+            expect(calibratedHighLocal).toBeGreaterThan(0.7);
+            expect(calibratedHighLocal).toBeGreaterThan(calibratedLowLocal);
+        });
+
+        it('clamps out-of-range raw confidence to [0, 1] and rounds to 4 decimal places', () => {
+            const stats: CanonAgreementStats = { TotalDecided: 10, AgreedCount: 8, OverruledCount: 2 };
+            expect(CalibrateAIReviewerConfidence(0, stats, stats)).toBe(0);
+            expect(CalibrateAIReviewerConfidence(-0.5, stats, stats)).toBe(0);
+            const over = CalibrateAIReviewerConfidence(2.5, stats, stats);
+            expect(over).toBeLessThanOrEqual(1);
+            expect(over).toBeGreaterThan(0);
+        });
+    });
+
+    describe('LoadOverruleCalibrationContext (local few-shot + cross-graph counts-only zero text leak)', () => {
+        it('loads local overrule examples and queries cross-graph with ONLY non-text columns', async () => {
+            const capturedParams: Array<{ EntityName?: string; Fields?: string[]; ExtraFilter?: string }> = [];
+            const mockRunViews = vi.fn().mockImplementation(async (paramsList: Array<{ EntityName?: string; Fields?: string[]; ExtraFilter?: string }>) => {
+                capturedParams.push(...paramsList);
+                return [
+                    {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: 'p-local-1',
+                                ProposalType: 'Create Canon Concept',
+                                Title: 'Overruled Local Concept',
+                                Claim: 'Claim that human rejected',
+                                AIReviewerDecision: 'Approve',
+                                Status: 'Rejected',
+                                HumanOverruleReason: 'Lacks CFO sign-off for financial KPIs',
+                            },
+                            {
+                                ID: 'p-local-2',
+                                ProposalType: 'Create Canon Concept',
+                                Title: 'Agreed Local Concept',
+                                Claim: 'Claim that human approved',
+                                AIReviewerDecision: 'Approve',
+                                Status: 'Applied',
+                                HumanOverruleReason: null,
+                            },
+                            {
+                                ID: 'p-local-3',
+                                ProposalType: 'Create Canon Concept',
+                                Title: 'Second Overruled Local Concept',
+                                Claim: 'AI rejected but human approved',
+                                AIReviewerDecision: 'Reject',
+                                Status: 'Approved',
+                                HumanOverruleReason: 'Acceptable exception for regional taxonomy',
+                            },
+                        ],
+                    },
+                    {
+                        Success: true,
+                        Results: [
+                            { ID: 'p-other-1', AIReviewerDecision: 'Approve', Status: 'Applied' },
+                            { ID: 'p-other-2', AIReviewerDecision: 'Approve', Status: 'Approved' },
+                            { ID: 'p-other-3', AIReviewerDecision: 'Reject', Status: 'Rejected' },
+                            { ID: 'p-other-4', AIReviewerDecision: 'Approve', Status: 'Rejected' },
+                        ],
+                    },
+                ];
+            });
+
+            vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+                RunViews: mockRunViews,
+            } as unknown as RunView);
+
+            const mockProvider = {
+                EntityByName: (name: string) => (name === 'MJ: Graphs' ? { ID: GRAPHS_ENTITY_ID } : undefined),
+            } as unknown as IMetadataProvider;
+
+            const ctx = await LoadOverruleCalibrationContext(
+                GRAPH_A_ID,
+                'Create Canon Concept',
+                TEST_USER,
+                mockProvider,
+                { MaxFewShotExamples: 1 },
+            );
+
+            expect(capturedParams).toHaveLength(2);
+            // Cross-graph query MUST NOT request any text fields (zero cross-graph text leak!)
+            const crossQuery = capturedParams[1];
+            expect(crossQuery.Fields).toEqual(['ID', 'AIReviewerDecision', 'Status']);
+            expect(crossQuery.ExtraFilter).toContain(`[PrimaryScopeRecordID] <> '${GRAPH_A_ID}'`);
+            for (const forbiddenField of ['Title', 'Claim', 'ProposedPayload', 'HumanOverruleReason', 'ReviewBrief', 'AIReviewerRationale']) {
+                expect(crossQuery.Fields).not.toContain(forbiddenField);
+            }
+
+            // Few-shot examples strictly from local graph and capped to MaxFewShotExamples=1
+            expect(ctx.FewShotExamples).toHaveLength(1);
+            expect(ctx.FewShotExamples[0].ProposalID).toBe('p-local-1');
+            expect(ctx.FewShotExamples[0].HumanOverruleReason).toBe('Lacks CFO sign-off for financial KPIs');
+
+            // Local graph stats: 3 decided, 1 agreed, 2 overruled
+            expect(ctx.GraphStats).toEqual({ TotalDecided: 3, AgreedCount: 1, OverruledCount: 2 });
+            // Cross-graph stats: 4 decided, 3 agreed, 1 overruled
+            expect(ctx.CrossGraphStats).toEqual({ TotalDecided: 4, AgreedCount: 3, OverruledCount: 1 });
+        });
+    });
+
+    describe('ManagedPromptCanonAIReviewerModel', () => {
+        it('executes managed prompt Canon Proposal AI Review with explicit model override', async () => {
+            vi.spyOn(AIEngine, 'Instance', 'get').mockReturnValue({
+                Loaded: true,
+                Prompts: [{ ID: 'prompt-1', Name: CANON_PROPOSAL_AI_REVIEW_PROMPT_NAME }],
+            } as unknown as AIEngine);
+
+            const executePrompt = vi.fn().mockResolvedValue({
+                success: true,
+                result: JSON.stringify({
+                    Decision: 'Needs Revision',
+                    Confidence: 0.72,
+                    Rationale: 'Missing scope boundary for international subsidiaries.',
+                    CaseFor: ['Clear core metric formula'],
+                    CaseAgainst: ['Ambiguous regional scope'],
+                }),
+                modelInfo: { modelId: REVIEWER_MODEL_ID },
+            });
+
+            const model = new ManagedPromptCanonAIReviewerModel({
+                RunnerFactory: () => ({ ExecutePrompt: executePrompt }) as unknown as AIPromptRunner,
+            });
+
+            const out = await model.Review({
+                ProposalID: PROPOSAL_ID,
+                ProposalType: 'Create Canon Concept',
+                Title: 'Define Qualified Pipeline',
+                Claim: 'Stage 2+ opps only',
+                TargetSummary: 'Sales Canon',
+                ProposedPayload: '{}',
+                ImpactLevel: 'Medium',
+                ConfidenceScore: 0.8,
+                EvidenceLinks: [],
+                Dependents: [],
+                ReviewerModelID: REVIEWER_MODEL_ID,
+                OverruleFewShotExamples: [],
+                ContextUser: TEST_USER,
+            });
+
+            expect(executePrompt).toHaveBeenCalledTimes(1);
+            const calledParams = executePrompt.mock.calls[0][0] as { override?: { modelId?: string } };
+            expect(calledParams.override?.modelId).toBe(REVIEWER_MODEL_ID);
+            expect(out.Decision).toBe('Needs Revision');
+            expect(out.Confidence).toBe(0.72);
+            expect(out.ActualModelID).toBe(REVIEWER_MODEL_ID);
+            expect(out.CaseFor).toEqual(['Clear core metric formula']);
+            expect(out.CaseAgainst).toEqual(['Ambiguous regional scope']);
+        });
+    });
+
+    describe('ReviewCanonProposalWithAI & RecordHumanOverrule', () => {
+        it('stamps reviewer columns, calibrated confidence, and blind-sampled brief onto proposal and saves', async () => {
+            const proposal = makeMockProposal();
+            const receivedInputs: CanonAIReviewModelInput[] = [];
+            const fakeReviewer: ICanonAIReviewerModel = {
+                Review: async (input) => {
+                    receivedInputs.push(input);
+                    return {
+                        Decision: 'Approve',
+                        Rationale: 'Consistent with prior board guidance.',
+                        Confidence: 0.9,
+                        CaseFor: ['Direct citation from policy'],
+                        CaseAgainst: ['Minor wording overlap with legacy KPI'],
+                        ActualModelID: REVIEWER_MODEL_ID,
+                    };
+                },
+            };
+
+            const reviewedAt = new Date('2026-12-02T22:00:00Z');
+            const result = await ReviewCanonProposalWithAI({
+                Proposal: proposal,
+                GraphID: GRAPH_A_ID,
+                ReviewerModelID: REVIEWER_MODEL_ID,
+                TargetSummary: 'Sales Canon -> Qualified Pipeline',
+                ReviewerModel: fakeReviewer,
+                CalibrationContext: {
+                    GraphID: GRAPH_A_ID,
+                    DecisionClass: 'Create Canon Concept',
+                    FewShotExamples: [
+                        {
+                            ProposalID: 'prev-1',
+                            ProposalType: 'Create Canon Concept',
+                            Title: 'Old Metric',
+                            Claim: 'Old claim',
+                            AIReviewerDecision: 'Approve',
+                            HumanOutcome: 'Rejected',
+                            HumanOverruleReason: 'Needs finance owner approval',
+                        },
+                    ],
+                    GraphStats: { TotalDecided: 10, AgreedCount: 6, OverruledCount: 4 },
+                    CrossGraphStats: { TotalDecided: 100, AgreedCount: 90, OverruledCount: 10 },
+                },
+                BlindSampleRate: 1, // Force blind sample to verify hiding in ReviewBrief
+                ReviewedAt: reviewedAt,
+                ContextUser: TEST_USER,
+            });
+
+            expect(receivedInputs).toHaveLength(1);
+            expect(receivedInputs[0].OverruleFewShotExamples).toHaveLength(1);
+            expect(proposal.AIReviewerModelID).toBe(REVIEWER_MODEL_ID);
+            expect(proposal.AIReviewerDecision).toBe('Approve');
+            expect(proposal.AIReviewerRationale).toBe('Consistent with prior board guidance.');
+            expect(proposal.AIReviewerConfidence).toBe(result.CalibratedConfidence);
+            expect(result.CalibratedConfidence).toBeLessThan(0.9);
+            expect(proposal.AIReviewedAt).toEqual(reviewedAt);
+            expect(proposal.Save).toHaveBeenCalledTimes(1);
+
+            const storedBrief = JSON.parse(proposal.ReviewBrief ?? '{}') as CanonReviewBrief;
+            expect(storedBrief.IsRecommendationHidden).toBe(true);
+            expect(storedBrief.DisplayedRecommendation).toBeNull();
+            expect(storedBrief.Recommendation?.CalibratedConfidence).toBe(result.CalibratedConfidence);
+            expect(result.MarkdownBrief).toContain('Blind Review Sample (D41)');
+        });
+
+        it('throws if reviewer model fails over and reports ActualModelID equal to ProposingModelID', async () => {
+            const proposal = makeMockProposal();
+            const badFailoverReviewer: ICanonAIReviewerModel = {
+                Review: async () => ({
+                    Decision: 'Approve',
+                    Rationale: 'Oops fell back',
+                    Confidence: 0.8,
+                    CaseFor: [],
+                    CaseAgainst: [],
+                    ActualModelID: PROPOSING_MODEL_ID,
+                }),
+            };
+
+            await expect(
+                ReviewCanonProposalWithAI({
+                    Proposal: proposal,
+                    GraphID: GRAPH_A_ID,
+                    ReviewerModelID: REVIEWER_MODEL_ID,
+                    TargetSummary: 'Sales Canon',
+                    ReviewerModel: badFailoverReviewer,
+                    CalibrationContext: {
+                        GraphID: GRAPH_A_ID,
+                        DecisionClass: 'Create Canon Concept',
+                        FewShotExamples: [],
+                        GraphStats: { TotalDecided: 0, AgreedCount: 0, OverruledCount: 0 },
+                        CrossGraphStats: { TotalDecided: 0, AgreedCount: 0, OverruledCount: 0 },
+                    },
+                    ContextUser: TEST_USER,
+                }),
+            ).rejects.toThrow(/must not equal ProposingModelID/);
+            expect(proposal.Save).not.toHaveBeenCalled();
+        });
+
+        it('records HumanOverruleReason when human disagrees, skips when human agrees, and rejects empty reason', async () => {
+            const proposal = makeMockProposal({ AIReviewerDecision: 'Approve' });
+
+            const agreeRes = await RecordHumanOverrule(proposal, 'Approve', 'ignored', TEST_USER);
+            expect(agreeRes).toEqual({ IsOverrule: false, OverruleReason: null, Saved: false });
+            expect(proposal.HumanOverruleReason).toBeNull();
+            expect(proposal.Save).not.toHaveBeenCalled();
+
+            await expect(RecordHumanOverrule(proposal, 'Reject', '   ', TEST_USER)).rejects.toThrow(
+                /non-empty overruleReason is required/,
+            );
+
+            const overruleRes = await RecordHumanOverrule(
+                proposal,
+                'Reject',
+                'Contradicts Q4 revenue recognition guidance.',
+                TEST_USER,
+            );
+            expect(overruleRes).toEqual({
+                IsOverrule: true,
+                OverruleReason: 'Contradicts Q4 revenue recognition guidance.',
+                Saved: true,
+            });
+            expect(proposal.HumanOverruleReason).toBe('Contradicts Q4 revenue recognition guidance.');
+            expect(proposal.Save).toHaveBeenCalledTimes(1);
+        });
+    });
+});

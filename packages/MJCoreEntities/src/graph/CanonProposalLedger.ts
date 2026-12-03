@@ -23,6 +23,7 @@ import {
     type ExecuteSQLOptions,
     type IMetadataProvider,
     LogError,
+    LogWarning,
     RunInEntityTransaction,
     RunView,
     ServerOperationScopeManager,
@@ -1206,9 +1207,18 @@ export async function RunWithInMemoryProposalLock<T>(
     }
 }
 
+/** Locked answer snapshot read from `MJ: AI Agent Requests` inside an active transaction (Finding 577). */
+export interface LockedAgentRequestAnswer {
+    readonly ID: string;
+    readonly Status: MJAIAgentRequestEntity['Status'];
+    readonly ResponseData: MJAIAgentRequestEntity['ResponseData'];
+    readonly Response: MJAIAgentRequestEntity['Response'];
+    readonly Comments: MJAIAgentRequestEntity['Comments'];
+}
+
 /**
- * Module-private helper (Finding 553) that locks and reads the stored `Status` column of a single
- * row by `ID` inside an active `RunInEntityTransaction` (Findings 480, 499, 533, 534, 543).
+ * Module-private helper (Findings 553 & 577) that locks and reads selected columns of a single
+ * row by `ID` inside an active `RunInEntityTransaction` (Findings 480, 499, 533, 534, 543, 577).
  *
  * On SQL providers, resolves `SchemaName`/`BaseTable` from `provider.EntityByName(entityName)`
  * (falling back to `provider.ConfigData.MJCoreSchemaName` only if entity metadata omits `SchemaName`,
@@ -1216,15 +1226,16 @@ export async function RunWithInMemoryProposalLock<T>(
  * a parameterized row-locking `SELECT` (`WITH (UPDLOCK, ROWLOCK)` / `FOR UPDATE`), and fails closed
  * on missing metadata/quoting, invalid UUID, SQL failure, or missing row.
  */
-async function lockAndReadRecordStatusInTx<TStatus extends string>(
+async function lockAndReadRecordColumnsInTx<TRow>(
     entityName: string,
     fallbackTableName: string,
+    columns: readonly string[],
     recordID: string,
     readUser: UserInfo,
     provider: IMetadataProvider,
     recordLabel: string,
     operationLabel: string,
-): Promise<TStatus> {
+): Promise<TRow> {
     if (HasExecuteSQLProvider(provider)) {
         if (!IsValidUUID(recordID)) {
             throw new Error(`${recordLabel} ID '${recordID}' is not a valid UUID; refusing ${operationLabel}.`);
@@ -1239,16 +1250,16 @@ async function lockAndReadRecordStatusInTx<TStatus extends string>(
         const baseTable = entityInfo?.BaseTable?.trim() || fallbackTableName;
         const tableRef = quoteSqlSchemaAndTable(provider, schema, baseTable, entityName, operationLabel);
         const colId = quoteSqlCol(provider, 'ID', entityName, operationLabel);
-        const colStatus = quoteSqlCol(provider, 'Status', entityName, operationLabel);
+        const selectCols = columns.map((c) => quoteSqlCol(provider, c, entityName, operationLabel)).join(', ');
         const p0 = sqlParamPlaceholder(provider, 0, entityName, operationLabel);
         const lockSql =
             provider.PlatformKey === 'postgresql'
-                ? `SELECT ${colId}, ${colStatus} FROM ${tableRef} WHERE ${colId} = ${p0} FOR UPDATE`
-                : `SELECT ${colId}, ${colStatus} FROM ${tableRef} WITH (UPDLOCK, ROWLOCK) WHERE ${colId} = ${p0}`;
+                ? `SELECT ${selectCols} FROM ${tableRef} WHERE ${colId} = ${p0} FOR UPDATE`
+                : `SELECT ${selectCols} FROM ${tableRef} WITH (UPDLOCK, ROWLOCK) WHERE ${colId} = ${p0}`;
 
-        let rows: Array<{ ID: string; Status: TStatus }>;
+        let rows: Array<TRow>;
         try {
-            rows = await provider.ExecuteSQL<{ ID: string; Status: TStatus }>(
+            rows = await provider.ExecuteSQL<TRow>(
                 lockSql,
                 [recordID],
                 { isMutation: false, ignoreLogging: true },
@@ -1256,19 +1267,19 @@ async function lockAndReadRecordStatusInTx<TStatus extends string>(
             );
         } catch (err: unknown) {
             const msg = err instanceof Error ? err.message : String(err);
-            LogError(`lockAndReadRecordStatusInTx: locked status read failed for ${recordLabel} '${recordID}': ${msg}`);
+            LogError(`lockAndReadRecordColumnsInTx: locked read failed for ${recordLabel} '${recordID}': ${msg}`);
             throw new Error(`Failed locking ${recordLabel} '${recordID}' during ${operationLabel}: ${msg}`);
         }
         if (!Array.isArray(rows) || rows.length === 0) {
             throw new Error(`${recordLabel} '${recordID}' could not be locked or was not found during ${operationLabel}.`);
         }
-        return rows[0].Status;
+        return rows[0];
     }
 
-    const res = await RunView.FromMetadataProvider(provider).RunView<{ ID: string; Status: TStatus }>(
+    const res = await RunView.FromMetadataProvider(provider).RunView<TRow>(
         {
             EntityName: entityName,
-            Fields: ['ID', 'Status'],
+            Fields: [...columns],
             ExtraFilter: `[ID] = '${EscapeSQLString(recordID)}'`,
             MaxRows: 1,
             ResultType: 'simple',
@@ -1278,14 +1289,36 @@ async function lockAndReadRecordStatusInTx<TStatus extends string>(
     );
     if (!res.Success) {
         throw new Error(
-            `Failed verifying stored status for ${recordLabel} '${recordID}' during ${operationLabel}: ${res.ErrorMessage ?? 'unknown error'}`,
+            `Failed verifying stored state for ${recordLabel} '${recordID}' during ${operationLabel}: ${res.ErrorMessage ?? 'unknown error'}`,
         );
     }
     const stored = res.Results?.[0];
     if (!stored) {
         throw new Error(`${recordLabel} '${recordID}' could not be reloaded from storage during ${operationLabel}.`);
     }
-    return stored.Status;
+    return stored;
+}
+
+async function lockAndReadRecordStatusInTx<TStatus extends string>(
+    entityName: string,
+    fallbackTableName: string,
+    recordID: string,
+    readUser: UserInfo,
+    provider: IMetadataProvider,
+    recordLabel: string,
+    operationLabel: string,
+): Promise<TStatus> {
+    const row = await lockAndReadRecordColumnsInTx<{ ID: string; Status: TStatus }>(
+        entityName,
+        fallbackTableName,
+        ['ID', 'Status'],
+        recordID,
+        readUser,
+        provider,
+        recordLabel,
+        operationLabel,
+    );
+    return row.Status;
 }
 
 /** Shared locked status read for `MJ: AI Agent Learning Cycle Proposals` (Findings 499, 533 & 553). */
@@ -1322,6 +1355,39 @@ export function LockAndReadAgentRequestStatusInTx(
         'governance request',
         operationLabel,
     );
+}
+
+/**
+ * Shared locked answer read for `MJ: AI Agent Requests` inside an active transaction (Finding 577):
+ * locks the row (`WITH (UPDLOCK, ROWLOCK)` / `FOR UPDATE` on SQL providers) and selects `ID`,
+ * `Status`, `ResponseData`, `Response`, and `Comments` so settlement computes the decision
+ * strictly from persisted storage rather than trusting caller-supplied in-memory fields.
+ */
+export async function LockAndReadAgentRequestAnswerInTx(
+    requestID: string,
+    readUser: UserInfo,
+    provider: IMetadataProvider,
+    operationLabel: 'settlement' | 'withdrawal',
+): Promise<LockedAgentRequestAnswer> {
+    const row = await lockAndReadRecordColumnsInTx<
+        Partial<LockedAgentRequestAnswer> & { ID: string; Status: MJAIAgentRequestEntity['Status'] }
+    >(
+        AGENT_REQUESTS_ENTITY,
+        'AIAgentRequest',
+        ['ID', 'Status', 'ResponseData', 'Response', 'Comments'],
+        requestID,
+        readUser,
+        provider,
+        'governance request',
+        operationLabel,
+    );
+    return {
+        ID: row.ID,
+        Status: row.Status,
+        ResponseData: typeof row.ResponseData === 'string' ? row.ResponseData : null,
+        Response: typeof row.Response === 'string' ? row.Response : null,
+        Comments: typeof row.Comments === 'string' ? row.Comments : null,
+    };
 }
 
 const SUPPORTED_GRAPH_PROPOSAL_TYPES: ReadonlySet<string> = new Set([
@@ -1363,7 +1429,9 @@ async function verifyActiveGraphExists(
             return false;
         }
         return graph.Status === 'Active';
-    } catch {
+    } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        LogWarning(`CanonProposalLedger.verifyActiveGraphExists failed for graph '${graphID}': ${msg}`);
         return false;
     }
 }
@@ -1600,6 +1668,9 @@ async function resolveAuditRequestCreatorFromRecordChanges(
         adminUser,
     );
     if (!res.Success) {
+        LogWarning(
+            `CanonProposalLedger.resolveAuditRequestCreatorFromRecordChanges failed for request '${trimmedId}': ${res.ErrorMessage ?? 'unknown error'}`,
+        );
         return null;
     }
     const creatorUserID = res.Results?.[0]?.UserID;

@@ -22,6 +22,8 @@ import {
     EvaluateAuthorizationChecks,
     GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION,
     GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION,
+    GRAPH_PROPOSAL_AI_REVIEWER_APPROVAL_OPERATION,
+    GRAPH_PROPOSAL_POLICY_APPROVAL_OPERATION,
     GraphEngine,
     IsGraphDataProvider,
     MJGraphEdgeEntity,
@@ -249,6 +251,8 @@ export interface GraphEdgeApprovalInput {
      * server operation scope for this caller ({@link IsInGraphPipelineApprovalScope}).
      */
     readonly InPipelineApprovalScope: boolean;
+    /** Non-human approval mode authorized by an active Slice 5.3 proposal promotion scope (`'Policy' | 'AI Reviewer'`). */
+    readonly ProposalAutoApprovalMode?: 'Policy' | 'AI Reviewer' | null;
 }
 
 /**
@@ -290,25 +294,14 @@ export function IsPipelinePolicyApprovedCreate(input: GraphEdgeApprovalInput): b
     return input.InPipelineApprovalScope && !input.IsSaved && input.Origin === 'Inferred' && input.NextStatus === 'Approved';
 }
 
-/**
- * Pure fail-closed gate for approval decisions on `MJ: Graph Edges` (see {@link GraphEdgeSaveNeedsApproval}).
- *
- * The caller must hold `Graph: Approve Edges` (or an ancestor) through `EvaluateAuthorizationChecks`,
- * MJ's role-based evaluation, whatever the edge's `Origin`. There is no bypass for any user type: an
- * authorization that is not seeded, an empty authorization list, or a missing caller all deny,
- * because each of them means nobody has been granted the right.
- *
- * The one exception is {@link IsPipelinePolicyApprovedCreate}. The Content Pipeline `Graph` stage
- * (`EntityGraphOverlayStore.UpsertEdges`) saves as the run's user: the scheduler's user, whoever ran
- * the Record Process on demand, or whoever uploaded the document, most of whom hold no
- * `Graph: Approve Edges`. Its `Approved` status is not that user's decision but the content source's
- * configured `GraphOverlay.ConceptTaxonomyMode`, so tying it to the run user would break `auto-grow`
- * for every run but a developer's. The stage therefore saves inside a server operation scope instead,
- * which no API caller can enter (see {@link GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION}). Such an edge is
- * not stamped as reviewed: no person reviewed it.
- */
+/** True when a Slice 5.3 proposal promotion scope promotes an unapproved edge to `Approved` or `Provisional` without editing identity/content (D42). */
+export function IsProposalAutoApprovedEdgeTransition(input: GraphEdgeApprovalInput): boolean {
+    return input.ProposalAutoApprovalMode != null && isApprovedOrProvisionalEdgeStatus(input.NextStatus) && (!input.IsSaved || input.PreviousStatus === 'Proposed') && !input.IdentityChanged && !input.ContentChanged;
+}
+
+/** Pure fail-closed gate for approval decisions on `MJ: Graph Edges` (see {@link GraphEdgeSaveNeedsApproval}). */
 export function EvaluateGraphEdgeApproval(input: GraphEdgeApprovalInput): GraphEdgeApprovalVerdict {
-    if (!GraphEdgeSaveNeedsApproval(input) || IsPipelinePolicyApprovedCreate(input)) {
+    if (!GraphEdgeSaveNeedsApproval(input) || IsPipelinePolicyApprovedCreate(input) || IsProposalAutoApprovedEdgeTransition(input)) {
         return { Error: null, ShouldStampReview: false };
     }
     const denial = ApproveEdgesDenialReason(input.User, input.Authorizations);
@@ -405,6 +398,22 @@ export function IsInGraphPipelineApprovalScope(user: UserInfo | undefined): bool
         return false;
     }
     return ServerOperationScopeManager.Instance.IsOperationActive([GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION], GRAPH_EDGES_ENTITY_NAME, user);
+}
+
+/** Returns `'AI Reviewer'` or `'Policy'` when inside a Slice 5.3 non-human proposal approval scope bound to this edge (D42). */
+export function ResolveGraphEdgeProposalAutoApprovalMode(
+    edgeId: string | null | undefined,
+    isSaved: boolean,
+    user: UserInfo | undefined,
+): 'Policy' | 'AI Reviewer' | null {
+    if (!user) return null;
+    const match = (op: string): boolean => {
+        const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame([op], GRAPH_EDGES_ENTITY_NAME, user);
+        return Boolean(frame && frame.source === 'ServerEngine' && (!isSaved || (frame.targetRecordId != null && edgeId != null && UUIDsEqual(frame.targetRecordId, edgeId))));
+    };
+    if (match(GRAPH_PROPOSAL_AI_REVIEWER_APPROVAL_OPERATION)) return 'AI Reviewer';
+    if (match(GRAPH_PROPOSAL_POLICY_APPROVAL_OPERATION)) return 'Policy';
+    return null;
 }
 
 /**
@@ -600,6 +609,7 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
             User: this.ContextCurrentUser,
             Authorizations: provider.Authorizations,
             InPipelineApprovalScope: IsInGraphPipelineApprovalScope(this.ContextCurrentUser),
+            ProposalAutoApprovalMode: ResolveGraphEdgeProposalAutoApprovalMode(this.ID, this.IsSaved, this.ContextCurrentUser),
         };
         const approval = await this.evaluateApprovalAsync(approvalInput, provider);
         if (approval.Error) {
@@ -663,6 +673,7 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
                 User: this.ContextCurrentUser,
                 Authorizations: provider.Authorizations,
                 InPipelineApprovalScope: IsInGraphPipelineApprovalScope(this.ContextCurrentUser),
+                ProposalAutoApprovalMode: ResolveGraphEdgeProposalAutoApprovalMode(this.ID, this.IsSaved, this.ContextCurrentUser),
             };
             const approval = await this.evaluateApprovalAsync(approvalInput, provider);
             if (approval.Error) {
@@ -788,7 +799,7 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
         approvalInput: GraphEdgeApprovalInput,
         provider: GraphDataProvider,
     ): Promise<GraphEdgeApprovalVerdict> {
-        if (!GraphEdgeSaveNeedsApproval(approvalInput) || IsPipelinePolicyApprovedCreate(approvalInput)) {
+        if (!GraphEdgeSaveNeedsApproval(approvalInput) || IsPipelinePolicyApprovedCreate(approvalInput) || IsProposalAutoApprovedEdgeTransition(approvalInput)) {
             return { Error: null, ShouldStampReview: false };
         }
         const globalDenial = ApproveEdgesDenialReason(approvalInput.User, approvalInput.Authorizations);
@@ -808,7 +819,7 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
         if (IsSetByTransactionVariable(this, ['GraphID'])) {
             return new ValidationErrorInfo('GraphID', 'GraphID on MJ: Graph Edges cannot be bound via transaction variables.', this.GraphID, ValidationErrorType.Failure);
         }
-        if (IsInGraphPipelineApprovalScope(this.ContextCurrentUser)) {
+        if (IsInGraphPipelineApprovalScope(this.ContextCurrentUser) || ResolveGraphEdgeProposalAutoApprovalMode(this.ID, this.IsSaved, this.ContextCurrentUser) !== null) {
             return null;
         }
         return CheckGraphUseAuthorization(this.ContextCurrentUser, CollectAffectedGraphIds(this), provider);
@@ -923,13 +934,18 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
         const leavingApproved = this.IsSaved && isApprovedOrProvisionalEdgeStatus(input.PreviousStatus) && !enteringOrStayingApproved;
 
         if (enteringOrStayingApproved) {
-            if (IsPipelinePolicyApprovedCreate(input)) {
+            const autoMode = IsPipelinePolicyApprovedCreate(input)
+                ? 'Policy'
+                : IsProposalAutoApprovedEdgeTransition(input)
+                  ? input.ProposalAutoApprovalMode ?? null
+                  : null;
+            if (autoMode) {
                 const now = new Date();
-                this.ApprovalMode = 'Policy';
+                this.ApprovalMode = autoMode;
                 this.ApprovedByUserID = null;
                 this.ApprovedAt = now;
                 this._serverStampedApproval = {
-                    ApprovalMode: 'Policy',
+                    ApprovalMode: autoMode,
                     ApprovedByUserID: null,
                     ApprovedAtMs: now.getTime(),
                 };

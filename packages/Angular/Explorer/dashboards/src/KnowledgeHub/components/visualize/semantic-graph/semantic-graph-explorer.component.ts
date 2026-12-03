@@ -89,6 +89,9 @@ export interface GraphRecordOpenRequest {
     RecordID: string;
 }
 
+/** Active view-mode tab inside the Semantic Graph Explorer workspace (Slice 5.4). */
+export type SemanticGraphExplorerTab = 'canvas' | 'review-queue' | 'fleet-view';
+
 /** Emitted when a concept node is selected so the host can update agent context or drilldown. */
 export interface GraphConceptSelection {
     NodeID: string;
@@ -145,6 +148,7 @@ export class SemanticGraphExplorerComponent extends BaseAngularComponent impleme
     public OnlyCanonGraphs = false;
     public ActiveConceptTypeFilter: string | null = null;
     public LayoutMode: GraphLayoutMode = 'force';
+    public ActiveTab: SemanticGraphExplorerTab = 'canvas';
     private authorityTiersById = new Map<string, MJGraphAuthorityTierEntity>();
 
     /** Edge / Node Overlay Toggles */
@@ -186,6 +190,34 @@ export class SemanticGraphExplorerComponent extends BaseAngularComponent impleme
     /** True for local sample previews or when the current user holds `Graph: Approve Edges`. */
     public get CanApproveSelectedGraph(): boolean {
         return Boolean(this.SelectedGraph?.IsSample) || CanUserApproveGraph(this.ProviderToUse?.CurrentUser, this.ProviderToUse?.Authorizations);
+    }
+
+    public get GraphNameByIDMap(): ReadonlyMap<string, string> {
+        const map = new Map<string, string>();
+        for (const g of this.GraphOptions) {
+            map.set(g.ID, g.Name);
+            map.set(NormalizeUUID(g.ID), g.Name);
+        }
+        return map;
+    }
+
+    public SetActiveTab(tab: SemanticGraphExplorerTab): void {
+        if (this.ActiveTab !== tab) {
+            this.ActiveTab = tab;
+            this.cdr.detectChanges();
+        }
+    }
+
+    public async OnFleetGraphSelected(graphId: string): Promise<void> {
+        this.ActiveTab = 'canvas';
+        await this.SelectGraph(graphId);
+        this.cdr.detectChanges();
+    }
+
+    public async OnReviewQueueSettled(): Promise<void> {
+        if (this.SelectedGraph && !this.SelectedGraph.IsSample) {
+            await this.LoadSelectedGraphData();
+        }
     }
 
     public async SelectGraph(graphId: string): Promise<void> {

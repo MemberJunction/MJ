@@ -111,6 +111,18 @@ import {
   SemanticGraphExplorerComponent,
   LoadSemanticGraphExplorerComponent
 } from './KnowledgeHub/components/visualize/semantic-graph/semantic-graph-explorer.component';
+import {
+  CanonReviewQueueComponent,
+  LoadCanonReviewQueueComponent
+} from './KnowledgeHub/components/visualize/semantic-graph/canon-review-queue.component';
+import {
+  CanonFleetViewComponent,
+  LoadCanonFleetViewComponent
+} from './KnowledgeHub/components/visualize/semantic-graph/canon-fleet-view.component';
+import {
+  CanonDeleteWarningComponent,
+  LoadCanonDeleteWarningComponent
+} from './KnowledgeHub/components/visualize/semantic-graph/canon-delete-warning.component';
 import { RecordDrilldownComponent } from './KnowledgeHub/components/visualize/record-drilldown/record-drilldown.component';
 import {
   SchedulingResourceComponent,
@@ -175,6 +187,9 @@ import { GraphViewComponent } from '@memberjunction/ng-graph-view';
     VisualizeResourceComponent,
     TagCloudComponent,
     SemanticGraphExplorerComponent,
+    CanonReviewQueueComponent,
+    CanonFleetViewComponent,
+    CanonDeleteWarningComponent,
     RecordDrilldownComponent,
     SchedulingResourceComponent,
     AnalyticsResourceComponent,
@@ -283,6 +298,9 @@ import { GraphViewComponent } from '@memberjunction/ng-graph-view';
     ClusterVisualizationResourceComponent,
     VisualizeResourceComponent,
     SemanticGraphExplorerComponent,
+    CanonReviewQueueComponent,
+    CanonFleetViewComponent,
+    CanonDeleteWarningComponent,
     SchedulingResourceComponent,
     AnalyticsResourceComponent,
     FeaturePipelinesResourceComponent,
@@ -315,6 +333,9 @@ export class AIDashboardsModule {
         LoadClusterVisualizationResource();
         LoadVisualizeResource();
         LoadSemanticGraphExplorerComponent();
+        LoadCanonReviewQueueComponent();
+        LoadCanonFleetViewComponent();
+        LoadCanonDeleteWarningComponent();
         LoadSchedulingResource();
         LoadAnalyticsResource();
         LoadFeaturePipelinesResource();

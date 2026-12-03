@@ -1,0 +1,77 @@
+@if (Visible && (IsChecking || HasWarnings || CheckError)) {
+  @if (Mode === 'dialog') {
+    <div class="delete-warning-backdrop" role="dialog" aria-modal="true" aria-labelledby="canon-delete-warning-title">
+      <div class="delete-warning-dialog">
+        <div class="delete-warning-header">
+          <i class="fa-solid fa-triangle-exclamation delete-warning-icon"></i>
+          <div>
+            <h4 id="canon-delete-warning-title" class="delete-warning-title">
+              Sole Source for Approved Canon Concepts (D43)
+            </h4>
+            @if (DocumentDisplayName) {
+              <div class="delete-warning-subtitle">Document: {{ DocumentDisplayName }}</div>
+            }
+          </div>
+        </div>
+
+        <div class="delete-warning-body">
+          @if (IsChecking) {
+            <mj-loading text="Checking Canon provenance references..."></mj-loading>
+          } @else if (CheckError) {
+            <div class="delete-warning-error">{{ CheckError }}</div>
+          } @else {
+            <p class="delete-warning-summary">
+              This document is the <strong>only remaining SourcedFrom source</strong> for
+              {{ AffectedConcepts.length }} approved {{ AffectedConcepts.length === 1 ? 'concept' : 'concepts' }}.
+              Deleting is allowed — affected concepts will be <strong>kept</strong> (never auto-deprecated) and queued for steward review.
+            </p>
+
+            <ul class="affected-concept-list">
+              @for (concept of AffectedConcepts; track concept.ConceptID) {
+                <li class="affected-concept-row">
+                  <div class="affected-concept-top">
+                    <button type="button" class="concept-link-btn" (click)="OnOpenConcept(concept.ConceptID)">
+                      {{ concept.ConceptName }}
+                    </button>
+                    <span class="concept-graph-chip">{{ concept.GraphName }}</span>
+                    @if (concept.ApprovalMode) {
+                      <span class="concept-mode-chip">{{ concept.ApprovalMode }}</span>
+                    }
+                  </div>
+                  <div class="affected-concept-note">{{ concept.WarningMessage }}</div>
+                </li>
+              }
+            </ul>
+          }
+        </div>
+
+        <!-- MJ Convention: Destructive/Confirm action on the LEFT, Cancel on the RIGHT -->
+        <div class="delete-warning-footer">
+          <button mjButton variant="danger" size="sm" [disabled]="IsChecking" (click)="OnConfirmDelete()">
+            <i class="fa-solid fa-trash"></i>
+            Delete Document Anyway
+          </button>
+          <button mjButton variant="outline" size="sm" (click)="OnCancelDelete()">
+            Cancel
+          </button>
+        </div>
+      </div>
+    </div>
+  } @else {
+    <div class="delete-warning-banner" role="alert">
+      <div class="delete-warning-header">
+        <i class="fa-solid fa-triangle-exclamation delete-warning-icon"></i>
+        <span class="delete-warning-title">
+          Sole source for {{ AffectedConcepts.length }} approved {{ AffectedConcepts.length === 1 ? 'concept' : 'concepts' }} — deleting will queue steward review without blocking deletion.
+        </span>
+      </div>
+      <div class="banner-concepts">
+        @for (concept of AffectedConcepts; track concept.ConceptID) {
+          <button type="button" class="concept-link-pill" (click)="OnOpenConcept(concept.ConceptID)">
+            {{ concept.ConceptName }} ({{ concept.GraphName }})
+          </button>
+        }
+      </div>
+    </div>
+  }
+}

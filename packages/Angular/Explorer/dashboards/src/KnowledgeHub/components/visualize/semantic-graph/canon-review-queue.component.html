@@ -1,0 +1,303 @@
+<div class="canon-review-queue">
+  <header class="queue-toolbar">
+    <div class="queue-toolbar-left">
+      <h3 class="queue-title">
+        <i class="fa-solid fa-inbox"></i>
+        Stewards' Review Queue
+      </h3>
+      <span class="queue-count-pill">{{ VisibleItems.length }} pending</span>
+    </div>
+
+    <div class="queue-toolbar-controls">
+      <div class="impact-filter-group" role="group" aria-label="Filter by impact level">
+        <button type="button" class="impact-filter-btn" [class.active]="ImpactFilter === 'All'" (click)="SetImpactFilter('All')">All</button>
+        <button type="button" class="impact-filter-btn impact-critical" [class.active]="ImpactFilter === 'Critical'" (click)="SetImpactFilter('Critical')">Critical</button>
+        <button type="button" class="impact-filter-btn impact-high" [class.active]="ImpactFilter === 'High'" (click)="SetImpactFilter('High')">High</button>
+        <button type="button" class="impact-filter-btn impact-medium" [class.active]="ImpactFilter === 'Medium'" (click)="SetImpactFilter('Medium')">Medium</button>
+        <button type="button" class="impact-filter-btn impact-low" [class.active]="ImpactFilter === 'Low'" (click)="SetImpactFilter('Low')">Low</button>
+      </div>
+
+      @if (SelectedGraphID) {
+        <button
+          type="button"
+          class="graph-scope-btn"
+          [class.active]="FilterBySelectedGraph"
+          (click)="ToggleSelectedGraphFilter()">
+          <i class="fa-solid fa-filter"></i>
+          Selected Graph Only
+        </button>
+      }
+
+      <button mjButton variant="outline" size="sm" [disabled]="IsLoading || IsSettling" (click)="LoadQueue()">
+        <i class="fa-solid fa-rotate-right"></i>
+        Refresh
+      </button>
+    </div>
+  </header>
+
+  @if (LoadError) {
+    <div class="queue-banner queue-banner--error" role="alert">
+      <i class="fa-solid fa-triangle-exclamation"></i>
+      <span>{{ LoadError }}</span>
+    </div>
+  }
+
+  @if (StatusBanner) {
+    <div class="queue-banner queue-banner--success" role="status">
+      <i class="fa-solid fa-circle-check"></i>
+      <span>{{ StatusBanner }}</span>
+    </div>
+  }
+
+  @if (IsLoading) {
+    <div class="queue-loading">
+      <mj-loading text="Loading Canon proposal review queue..."></mj-loading>
+    </div>
+  } @else if (VisibleItems.length === 0) {
+    <div class="queue-empty">
+      <i class="fa-solid fa-check-double queue-empty-icon"></i>
+      <div class="queue-empty-title">No pending Canon review requests</div>
+      <div class="queue-empty-subtitle">All proposals matching your current filter have been settled.</div>
+    </div>
+  } @else {
+    <div class="queue-workspace">
+      <!-- Left Column: D67 Similar-Request Batches + Impact-Ordered Queue List -->
+      <section class="queue-list-pane">
+        @if (BatchGroups.length > 0) {
+          <div class="batch-groups-section">
+            <div class="section-heading">
+              <i class="fa-solid fa-layer-group"></i>
+              Similar Request Batches (Suggestion Only — D67)
+            </div>
+            @for (group of BatchGroups; track group.GroupID) {
+              <div class="batch-group-card">
+                <div class="batch-group-header">
+                  <button type="button" class="batch-group-toggle" (click)="ToggleGroupExpanded(group.GroupID)">
+                    <i class="fa-solid" [class.fa-chevron-down]="ExpandedGroupIDs.has(group.GroupID)" [class.fa-chevron-right]="!ExpandedGroupIDs.has(group.GroupID)"></i>
+                    <span class="batch-group-label">{{ group.Label }}</span>
+                  </button>
+                  @if (group.BatchEligible) {
+                    <button
+                      mjButton
+                      variant="primary"
+                      size="sm"
+                      [disabled]="IsSettling"
+                      (click)="BatchSettleGroup(group, 'Approved')">
+                      <i class="fa-solid fa-check-double"></i>
+                      Approve All ({{ group.Items.length }})
+                    </button>
+                  } @else {
+                    <span class="batch-manual-tag">Review Individually</span>
+                  }
+                </div>
+                <div class="batch-group-note">
+                  Suggested cluster — each request is recorded singly on approval; nothing is auto-merged.
+                </div>
+                @if (ExpandedGroupIDs.has(group.GroupID)) {
+                  <div class="batch-group-members">
+                    @for (member of group.Items; track member.RequestID) {
+                      <button type="button" class="batch-member-row" (click)="SelectItem(member)">
+                        <span>{{ member.Title }}</span>
+                        <span class="confidence-chip">{{ FormatConfidencePercent(member.ConfidenceScore) }}</span>
+                      </button>
+                    }
+                  </div>
+                }
+              </div>
+            }
+          </div>
+        }
+
+        <div class="section-heading">
+          <i class="fa-solid fa-arrow-down-wide-short"></i>
+          Ordered by Impact (Critical → Low)
+        </div>
+        <div class="queue-items-list">
+          @for (item of VisibleItems; track item.RequestID) {
+            <button
+              type="button"
+              class="queue-item-card"
+              [class.selected]="SelectedItem?.RequestID === item.RequestID"
+              (click)="SelectItem(item)">
+              <div class="queue-item-top">
+                <span class="impact-pill" [attr.data-impact]="item.ImpactLevel || 'None'">
+                  {{ item.ImpactLevel || 'Unscored' }}
+                </span>
+                @if (item.IsProvisional) {
+                  <span class="provisional-badge">[Provisional]</span>
+                }
+                <span class="proposal-type-chip">{{ item.ProposalType }}</span>
+                <span class="confidence-chip">{{ FormatConfidencePercent(item.ConfidenceScore) }}</span>
+              </div>
+              <div class="queue-item-title">{{ item.Title }}</div>
+              <div class="queue-item-meta">
+                <span>{{ item.GraphName }}</span>
+                @if (item.ReviewByDate) {
+                  <span class="review-by-date">Review by {{ item.ReviewByDate | date:'mediumDate' }}</span>
+                }
+                @if (item.Brief.IsRecommendationHidden) {
+                  <span class="blind-chip"><i class="fa-solid fa-eye-slash"></i> Blind sample</span>
+                }
+              </div>
+            </button>
+          }
+        </div>
+      </section>
+
+      <!-- Right Column: Structured ReviewBrief + Settlement Controls -->
+      @if (SelectedItem; as active) {
+        <section class="brief-detail-pane">
+          <div class="brief-header">
+            <div class="brief-badges">
+              <span class="impact-pill" [attr.data-impact]="active.ImpactLevel || 'None'">
+                {{ active.ImpactLevel || 'Unscored' }} Impact
+              </span>
+              @if (active.IsProvisional) {
+                <span class="provisional-badge">[Provisional]</span>
+              }
+              <span class="proposal-type-chip">{{ active.ProposalType }}</span>
+              <span class="confidence-chip">Confidence {{ FormatConfidencePercent(active.ConfidenceScore) }}</span>
+            </div>
+            <h4 class="brief-title">{{ active.Title }}</h4>
+            <div class="brief-submeta">
+              <span>Graph: <strong>{{ active.GraphName }}</strong></span>
+              <span>Requested: {{ active.RequestedAt | date:'short' }}</span>
+              @if (active.ReviewByDate) {
+                <span class="review-by-date">Provisional review deadline: {{ active.ReviewByDate | date:'mediumDate' }}</span>
+              }
+            </div>
+          </div>
+
+          <div class="brief-section">
+            <div class="brief-section-label">What Is Proposed</div>
+            <p class="brief-body-text">{{ active.Brief.ProposalSummary }}</p>
+            @if (active.Brief.TargetSummary) {
+              <div class="brief-target-note">{{ active.Brief.TargetSummary }}</div>
+            }
+          </div>
+
+          @if (active.Brief.IsRecommendationHidden) {
+            <div class="blind-sample-callout" role="note">
+              <i class="fa-solid fa-eye-slash"></i>
+              <div>
+                <strong>Blind Calibration Sample (D41):</strong> The AI reviewer recommendation is intentionally hidden on this request so human agreement rates remain unbiased.
+              </div>
+            </div>
+          } @else if (active.Brief.DisplayedRecommendation; as rec) {
+            <div class="ai-recommendation-box">
+              <div class="ai-rec-header">
+                <span><i class="fa-solid fa-robot"></i> AI Reviewer Recommendation: <strong>{{ rec.Decision }}</strong></span>
+                @if (rec.CalibratedConfidence !== null) {
+                  <span class="confidence-chip">Calibrated {{ FormatConfidencePercent(rec.CalibratedConfidence) }}</span>
+                } @else if (rec.Confidence !== null) {
+                  <span class="confidence-chip">{{ FormatConfidencePercent(rec.Confidence) }}</span>
+                }
+              </div>
+              @if (rec.Rationale) {
+                <p class="brief-body-text">{{ rec.Rationale }}</p>
+              }
+            </div>
+          }
+
+          @if (active.Brief.CaseFor.length > 0 || active.Brief.CaseAgainst.length > 0) {
+            <div class="pros-cons-grid">
+              <div class="brief-section">
+                <div class="brief-section-label">Case For</div>
+                <ul class="brief-list">
+                  @for (point of active.Brief.CaseFor; track point) {
+                    <li>{{ point }}</li>
+                  }
+                </ul>
+              </div>
+              <div class="brief-section">
+                <div class="brief-section-label">Case Against / Risks</div>
+                @if (active.Brief.CaseAgainst.length > 0) {
+                  <ul class="brief-list">
+                    @for (point of active.Brief.CaseAgainst; track point) {
+                      <li>{{ point }}</li>
+                    }
+                  </ul>
+                } @else {
+                  <div class="brief-muted">No counter-arguments recorded.</div>
+                }
+              </div>
+            </div>
+          }
+
+          @if (active.Brief.EvidenceLinks.length > 0) {
+            <div class="brief-section">
+              <div class="brief-section-label">Evidence Links ({{ active.Brief.EvidenceLinks.length }})</div>
+              <div class="evidence-list">
+                @for (ev of active.Brief.EvidenceLinks; track ev.SourceRecordID + ev.Label) {
+                  <button
+                    type="button"
+                    class="evidence-link-card"
+                    (click)="OpenEvidenceRecord(ev.SourceEntityName, ev.SourceRecordID)">
+                    <div class="evidence-link-top">
+                      <strong>{{ ev.Label }}</strong>
+                      @if (ev.AuthorityTier) {
+                        <span class="tier-chip">{{ ev.AuthorityTier }}</span>
+                      }
+                    </div>
+                    @if (ev.Excerpt) {
+                      <div class="evidence-excerpt">{{ ev.Excerpt }}</div>
+                    }
+                  </button>
+                }
+              </div>
+            </div>
+          }
+
+          @if (active.Brief.Dependents.length > 0) {
+            <div class="brief-section">
+              <div class="brief-section-label">Dependents ({{ active.Brief.Dependents.length }})</div>
+              <div class="dependents-list">
+                @for (dep of active.Brief.Dependents; track dep.ID + dep.Relationship) {
+                  <span class="dependent-pill">{{ dep.Kind }}: {{ dep.Name }} ({{ dep.Relationship }})</span>
+                }
+              </div>
+            </div>
+          }
+
+          @if (active.Brief.RawMarkdownFallback) {
+            <div class="brief-section">
+              <div class="brief-section-label">Review Brief</div>
+              <pre class="brief-markdown">{{ active.Brief.RawMarkdownFallback }}</pre>
+            </div>
+          }
+
+          <!-- Steward Decision & Human Overrule Reason Capture -->
+          <div class="decision-footer">
+            <label class="overrule-label" for="canon-overrule-reason">
+              Steward Notes / Human Overrule Reason
+              @if (!active.Brief.IsRecommendationHidden && active.Brief.DisplayedRecommendation) {
+                <span class="overrule-hint">(required when overruling AI recommendation)</span>
+              }
+            </label>
+            <textarea
+              id="canon-overrule-reason"
+              class="overrule-textarea"
+              rows="2"
+              [(ngModel)]="HumanOverruleReasonInput"
+              placeholder="Explain why you agree, modify, or overrule the AI reviewer recommendation..."></textarea>
+
+            <div class="decision-actions">
+              <button mjButton variant="primary" size="sm" [disabled]="IsSettling" (click)="SettleSingleItem(active, 'Approved')">
+                <i class="fa-solid fa-check"></i>
+                Approve
+              </button>
+              <button mjButton variant="outline" size="sm" [disabled]="IsSettling" (click)="SettleSingleItem(active, 'Provisional')">
+                <i class="fa-solid fa-clock"></i>
+                Mark Provisional
+              </button>
+              <button mjButton variant="danger" size="sm" [disabled]="IsSettling" (click)="SettleSingleItem(active, 'Rejected')">
+                <i class="fa-solid fa-xmark"></i>
+                Reject
+              </button>
+            </div>
+          </div>
+        </section>
+      }
+    </div>
+  }
+</div>
