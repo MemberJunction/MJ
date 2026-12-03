@@ -17,7 +17,7 @@ function makeEntity(init: {
     SchemaName: string;
     BaseTable: string;
     BaseView: string;
-    Fields: Array<{ Name: string; IsVirtual?: boolean; IsPrimaryKey?: boolean; SQLFullType?: string }>;
+    Fields: Array<{ Name: string; IsVirtual?: boolean; IsPrimaryKey?: boolean; SQLFullType?: string; Type?: string }>;
     Permissions?: EntityPermissionInfo[];
 }): EntityInfo {
     const entity = new EntityInfo({
@@ -33,7 +33,7 @@ function makeEntity(init: {
             IsVirtual: Boolean(f.IsVirtual),
             IsPrimaryKey: Boolean(f.IsPrimaryKey),
             SQLFullType: f.SQLFullType ?? 'UNIQUEIDENTIFIER',
-            Type: 'uniqueidentifier',
+            Type: f.Type ?? 'uniqueidentifier',
         })),
         configurable: true,
     });
@@ -152,7 +152,7 @@ describe('ReconcileRLSEnforcement (CodeGen pass)', () => {
                 Fields: [
                     { Name: 'ID', IsPrimaryKey: true },
                     { Name: 'UserID' },
-                    { Name: 'User', IsVirtual: true },
+                    { Name: 'User', IsVirtual: true, Type: 'nvarchar' },
                 ],
                 Permissions: [
                     new EntityPermissionInfo({
