@@ -1,5 +1,17 @@
 # @memberjunction/ng-whiteboard
 
+## 5.51.6
+
+### Patch Changes
+
+- cc1a862: Security fix in whiteboard export and board loading (backport of #5582).
+- Updated dependencies [8dcd058]
+- Updated dependencies [cae3fed]
+  - @memberjunction/global@5.51.6
+  - @memberjunction/ng-code-editor@5.51.6
+  - @memberjunction/ng-markdown@5.51.6
+  - @memberjunction/ng-ui-components@5.51.6
+
 ## 5.51.5
 
 ### Patch Changes

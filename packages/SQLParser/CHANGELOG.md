@@ -1,5 +1,12 @@
 # @memberjunction/sql-parser
 
+## 5.51.6
+
+### Patch Changes
+
+- 14adf22: Security fix in TestQuerySQL and the dashboard WebURL panel (backport of #5817 and its follow-up #5851).
+  - @memberjunction/sql-dialect@5.51.6
+
 ## 5.51.5
 
 ### Patch Changes

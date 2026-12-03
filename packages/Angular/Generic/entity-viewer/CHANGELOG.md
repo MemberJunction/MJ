@@ -1,5 +1,46 @@
 # @memberjunction/ng-entity-viewer
 
+## 5.51.6
+
+### Patch Changes
+
+- 45b82a2: Reveal hover-gated row actions on keyboard focus, and stop a card collapsing under
+  its own content.
+  - `view-selector` and `home-dashboard` gated row/pin actions on `:hover` alone. At
+    `opacity: 0` they were pointer-only — invisible to a tabbing keyboard user and
+    unreachable without a mouse. Added `:focus-within`.
+  - `ps-catalog` cards had no `flex-shrink: 0`. The default shrink compressed the guide
+    card below its own content at 1280x720 (46px vs 166px) and the overflow landed
+    _behind_ the `position: relative` gallery cards, making filter chips genuinely
+    unclickable.
+
+  Note: roughly 20 other stylesheets still gate row actions on `:hover` alone. Not
+  addressed here — worth a dedicated sweep.
+
+- Updated dependencies [8dcd058]
+- Updated dependencies [cae3fed]
+- Updated dependencies [59125f5]
+- Updated dependencies [c892e54]
+- Updated dependencies [fade0f4]
+- Updated dependencies [dc33c7f]
+  - @memberjunction/global@5.51.6
+  - @memberjunction/core@5.51.6
+  - @memberjunction/export-engine@5.51.6
+  - @memberjunction/actions-base@5.51.6
+  - @memberjunction/ng-base-types@5.51.6
+  - @memberjunction/ng-entity-action-ux@5.51.6
+  - @memberjunction/ng-list-management@5.51.6
+  - @memberjunction/ng-map-view@5.51.6
+  - @memberjunction/ng-notifications@5.51.6
+  - @memberjunction/ng-record-changes@5.51.6
+  - @memberjunction/ng-shared-generic@5.51.6
+  - @memberjunction/core-entities@5.51.6
+  - @memberjunction/ng-filter-builder@5.51.6
+  - @memberjunction/ng-timeline@5.51.6
+  - @memberjunction/ng-export-service@5.51.6
+  - @memberjunction/ng-pagination@5.51.6
+  - @memberjunction/ng-ui-components@5.51.6
+
 ## 5.51.5
 
 ### Patch Changes

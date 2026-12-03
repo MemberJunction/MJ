@@ -1,5 +1,92 @@
 # @memberjunction/ng-dashboards
 
+## 5.51.6
+
+### Patch Changes
+
+- 594c8b1: Fix escaping order in string handling flagged by CodeQL: Google Drive queries escape backslashes before quotes, and folder lookups, file-type filters and provider-specific values are escaped too (a name with a quote no longer breaks the query), skill frontmatter and `WWW-Authenticate` descriptions escape backslashes, Component Studio emits valid accessors for non-identifier display fields and quotes field names as string literals, HTML entity decoders decode each entity once (`&amp;lt;` stays `&lt;`), the mobile HTML renderer drops out-of-range numeric entities instead of throwing, new-user domain patterns treat regex metacharacters literally, and two no-op replaces in the LinkedIn article action are removed.
+- 45b82a2: Reveal hover-gated row actions on keyboard focus, and stop a card collapsing under
+  its own content.
+  - `view-selector` and `home-dashboard` gated row/pin actions on `:hover` alone. At
+    `opacity: 0` they were pointer-only — invisible to a tabbing keyboard user and
+    unreachable without a mouse. Added `:focus-within`.
+  - `ps-catalog` cards had no `flex-shrink: 0`. The default shrink compressed the guide
+    card below its own content at 1280x720 (46px vs 166px) and the overflow landed
+    _behind_ the `position: relative` gallery cards, making filter chips genuinely
+    unclickable.
+
+  Note: roughly 20 other stylesheets still gate row actions on `:hover` alone. Not
+  addressed here — worth a dedicated sweep.
+
+- 8b24082: Testing dashboard: Submit on the Review tab now saves the review. The feedback record did not get the required reviewer, so the save failed in the browser with no message. The current user is now set as the reviewer, and a failed save writes its reason to the console. The Review queue, the feedback numbers and the run history now read saved reviews. Their queries filtered on `CreatedAt`, a field that the feedback record does not have, so a reviewed item stayed in the queue.
+- Updated dependencies [14adf22]
+- Updated dependencies [8dcd058]
+- Updated dependencies [cae3fed]
+- Updated dependencies [45b82a2]
+- Updated dependencies [59125f5]
+- Updated dependencies [c892e54]
+- Updated dependencies [fade0f4]
+- Updated dependencies [dc33c7f]
+  - @memberjunction/ng-dashboard-viewer@5.51.6
+  - @memberjunction/global@5.51.6
+  - @memberjunction/ng-conversations@5.51.6
+  - @memberjunction/ng-entity-viewer@5.51.6
+  - @memberjunction/core@5.51.6
+  - @memberjunction/export-engine@5.51.6
+  - @memberjunction/ai-engine-base@5.51.6
+  - @memberjunction/ai-core-plus@5.51.6
+  - @memberjunction/tag-engine-base@5.51.6
+  - @memberjunction/api-keys-base@5.51.6
+  - @memberjunction/actions-base@5.51.6
+  - @memberjunction/ng-base-application@5.51.6
+  - @memberjunction/ng-core-entity-forms@5.51.6
+  - @memberjunction/ng-explorer-settings@5.51.6
+  - @memberjunction/ng-shared@5.51.6
+  - @memberjunction/ng-testing@5.51.6
+  - @memberjunction/ng-action-gallery@5.51.6
+  - @memberjunction/ng-actions@5.51.6
+  - @memberjunction/ng-agent-requests@5.51.6
+  - @memberjunction/ng-agents@5.51.6
+  - @memberjunction/ng-ai-test-harness@5.51.6
+  - @memberjunction/ng-archive-manager@5.51.6
+  - @memberjunction/ng-base-forms@5.51.6
+  - @memberjunction/ng-base-types@5.51.6
+  - @memberjunction/ng-clustering@5.51.6
+  - @memberjunction/ng-code-editor@5.51.6
+  - @memberjunction/ng-composer@5.51.6
+  - @memberjunction/ng-container-directives@5.51.6
+  - @memberjunction/ng-credentials@5.51.6
+  - @memberjunction/ng-entity-relationship-diagram@5.51.6
+  - @memberjunction/ng-list-management@5.51.6
+  - @memberjunction/ng-map-view@5.51.6
+  - @memberjunction/ng-notifications@5.51.6
+  - @memberjunction/ng-query-viewer@5.51.6
+  - @memberjunction/ng-react@5.51.6
+  - @memberjunction/ng-record-process-studio@5.51.6
+  - @memberjunction/ng-resource-permissions@5.51.6
+  - @memberjunction/ng-scheduling@5.51.6
+  - @memberjunction/ng-search@5.51.6
+  - @memberjunction/ng-shared-generic@5.51.6
+  - @memberjunction/ng-trees@5.51.6
+  - @memberjunction/ng-user-routines@5.51.6
+  - @memberjunction/ng-versions@5.51.6
+  - @memberjunction/credentials@5.51.6
+  - @memberjunction/graphql-dataprovider@5.51.6
+  - @memberjunction/integration-engine-base@5.51.6
+  - @memberjunction/core-entities@5.51.6
+  - @memberjunction/templates-base-types@5.51.6
+  - @memberjunction/testing-engine-base@5.51.6
+  - @memberjunction/ng-filter-builder@5.51.6
+  - @memberjunction/ng-media-player@5.51.6
+  - @memberjunction/interactive-component-types@5.51.6
+  - @memberjunction/ng-export-service@5.51.6
+  - @memberjunction/predictive-studio-core@5.51.6
+  - @memberjunction/ng-markdown@5.51.6
+  - @memberjunction/ng-ui-components@5.51.6
+  - @memberjunction/ng-word-cloud@5.51.6
+  - @memberjunction/lists-base@5.51.6
+  - @memberjunction/theme-engine@5.51.6
+
 ## 5.51.5
 
 ### Patch Changes

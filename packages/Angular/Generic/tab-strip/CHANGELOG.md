@@ -1,5 +1,11 @@
 # Change Log - @memberjunction/ng-tabstrip
 
+## 5.51.6
+
+### Patch Changes
+
+- @memberjunction/ng-container-directives@5.51.6
+
 ## 5.51.5
 
 ### Patch Changes

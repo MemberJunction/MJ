@@ -1,5 +1,32 @@
 # Change Log - @memberjunction/core
 
+## 5.51.6
+
+### Patch Changes
+
+- 59125f5: fix: the metadata dataset is read on the pool regardless of the ambient transaction (backport of the #4514 half of MJ#4517)
+
+  `ExecuteSQLOptions` and `ExecuteSQLBatchOptions` gain `ignoreAmbientTransaction`, honored by both providers: the statement runs on the pool even while an ambient transaction is open. `GetDatasetByName` and `GetDatasetStatusByName` set it for `MJ_Metadata` only — that dataset is loaded by a timer-driven refresh that is not part of any caller's unit of work — while every other dataset keeps joining the ambient transaction so a caller that writes and then loads inside one transaction still sees its own rows. The commit-through-queue half of MJ#4517 (#4454) is not part of this backport.
+
+- c892e54: fix: a failed metadata dataset read no longer replaces loaded metadata with an empty set, and a member-change refresh waits for the ambient transaction (backport of MJ#4509)
+
+  `GetDatasetByName` treated a thrown data batch as an empty result: every uncached item reported Success with zero rows, the empty rows were written through to the cache, and for `MJ_Metadata` the provider installed a metadata cache with no entities, after which every `EntityByName` in the process failed until restart. A batch failure (a dropped connection, a request timeout) now fails the affected items and the dataset, carrying the error in `Status`, and caches nothing. `GetAllMetadata` additionally refuses an `Entities` item with no rows, keeping the metadata already loaded. The debounced refresh that runs after a write to a metadata-member entity now waits while the provider has a transaction open (`MetadataMemberRefreshMustWait`), re-arming its window for up to `MaxMetadataMemberRefreshWaits` windows (ten seconds by default) before it is dropped until the next member write, so it reads committed data instead of blocking on the transaction's locks or reading the pre-commit snapshot. Fixes MJ#4486.
+
+- dc33c7f: A transaction opened on a shared database provider no longer captures unrelated callers (#4786; backport of MJ#4798).
+
+  The transaction now belongs to the async scope that began it (tracked with `AsyncLocalStorage`, `TransactionAffinity` in `GenericDatabaseProvider`): that scope and everything it starts run on the transaction; any other caller on the same provider instance — another request on the global `Metadata.Provider`, a background timer — runs on the pool. Previously every query issued through the instance while `_transaction` was set ran inside it, so an unrelated read ran on the transaction's connection (SQL Server: "Requests can only be made in the LoggedIn state", leaving metadata empty after a failed refresh) and an unrelated write was rolled back with it.
+  - SQL Server (`ExecuteSQL`, `ExecuteSQLBatch`) and PostgreSQL (`ExecuteSQL`, `RunColocatedSQL`) route to the transaction only for callers in its scope; `ignoreAmbientTransaction` keeps working inside the scope. PostgreSQL's read-only and statement-timeout protections now follow the caller, not the instance.
+  - SQL Server savepoint SQL always reaches the handle, whichever scope settles a frame.
+  - A caller outside the scope that _begins_ a transaction while one is open still joins it as a savepoint; it stays in that transaction until the owner ends it.
+  - SQL Server defers an after-save AI action only for a save made inside the caller's own transaction; an unrelated caller's save already committed on the pool, so its action is queued now.
+  - The debounced metadata refresh after a member-entity write waits for the open transaction to end (MJ#4486, backported alongside), then runs outside every transaction on the instance, so its reads go to the pool even if a transaction begins in between.
+  - Identical RunViews are deduplicated only within the same transaction scope.
+
+- Updated dependencies [8dcd058]
+- Updated dependencies [cae3fed]
+  - @memberjunction/global@5.51.6
+  - @memberjunction/sql-dialect@5.51.6
+
 ## 5.51.5
 
 ### Patch Changes

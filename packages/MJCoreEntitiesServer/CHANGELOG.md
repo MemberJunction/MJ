@@ -1,5 +1,42 @@
 # @memberjunction/core-entities-server
 
+## 5.51.6
+
+### Patch Changes
+
+- Updated dependencies [14adf22]
+- Updated dependencies [8dcd058]
+- Updated dependencies [cae3fed]
+- Updated dependencies [59125f5]
+- Updated dependencies [c892e54]
+- Updated dependencies [fade0f4]
+- Updated dependencies [dc33c7f]
+- Updated dependencies [fade0f4]
+  - @memberjunction/sql-parser@5.51.6
+  - @memberjunction/global@5.51.6
+  - @memberjunction/integration-engine@5.51.6
+  - @memberjunction/core@5.51.6
+  - @memberjunction/generic-database-provider@5.51.6
+  - @memberjunction/sqlserver-dataprovider@5.51.6
+  - @memberjunction/ai-engine-base@5.51.6
+  - @memberjunction/ai@5.51.6
+  - @memberjunction/ai-core-plus@5.51.6
+  - @memberjunction/aiengine@5.51.6
+  - @memberjunction/tag-engine@5.51.6
+  - @memberjunction/ai-prompts@5.51.6
+  - @memberjunction/ai-vectordb@5.51.6
+  - @memberjunction/ai-vector-dupe@5.51.6
+  - @memberjunction/ai-vectors-memory@5.51.6
+  - @memberjunction/actions-base@5.51.6
+  - @memberjunction/doc-utils@5.51.6
+  - @memberjunction/integration-pk-classifier@5.51.6
+  - @memberjunction/core-entities@5.51.6
+  - @memberjunction/scheduling-engine@5.51.6
+  - @memberjunction/ai-provider-bundle@5.51.6
+  - @memberjunction/predictive-studio-core@5.51.6
+  - @memberjunction/sql-converter@5.51.6
+  - @memberjunction/sql-dialect@5.51.6
+
 ## 5.51.5
 
 ### Patch Changes

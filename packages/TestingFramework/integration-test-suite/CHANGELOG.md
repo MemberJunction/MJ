@@ -1,5 +1,56 @@
 # @memberjunction/integration-test-suite
 
+## 5.51.6
+
+### Patch Changes
+
+- Updated dependencies [8dcd058]
+- Updated dependencies [594c8b1]
+- Updated dependencies [cae3fed]
+- Updated dependencies [59125f5]
+- Updated dependencies [c892e54]
+- Updated dependencies [dc33c7f]
+  - @memberjunction/global@5.51.6
+  - @memberjunction/metadata-sync@5.51.6
+  - @memberjunction/ai-agents@5.51.6
+  - @memberjunction/core@5.51.6
+  - @memberjunction/sqlserver-dataprovider@5.51.6
+  - @memberjunction/codegen-lib@5.51.6
+  - @memberjunction/ai-engine-base@5.51.6
+  - @memberjunction/ai@5.51.6
+  - @memberjunction/ai-core-plus@5.51.6
+  - @memberjunction/aiengine@5.51.6
+  - @memberjunction/predictive-studio@5.51.6
+  - @memberjunction/ai-prompts@5.51.6
+  - @memberjunction/ai-bridge-base@5.51.6
+  - @memberjunction/ai-bridge-server@5.51.6
+  - @memberjunction/api-keys@5.51.6
+  - @memberjunction/actions-base@5.51.6
+  - @memberjunction/actions@5.51.6
+  - @memberjunction/communication-types@5.51.6
+  - @memberjunction/communication-engine@5.51.6
+  - @memberjunction/notifications@5.51.6
+  - @memberjunction/communication-ms-graph@5.51.6
+  - @memberjunction/communication-expo-push@5.51.6
+  - @memberjunction/communication-gmail@5.51.6
+  - @memberjunction/communication-sendgrid@5.51.6
+  - @memberjunction/communication-twilio@5.51.6
+  - @memberjunction/content-autotagging@5.51.6
+  - @memberjunction/conversations-runtime@5.51.6
+  - @memberjunction/graphql-dataprovider@5.51.6
+  - @memberjunction/core-entities@5.51.6
+  - @memberjunction/open-app-engine@5.51.6
+  - @memberjunction/query-processor@5.51.6
+  - @memberjunction/record-set-processor-base@5.51.6
+  - @memberjunction/record-set-processor@5.51.6
+  - @memberjunction/redis-provider@5.51.6
+  - @memberjunction/scheduling-engine@5.51.6
+  - @memberjunction/search-engine@5.51.6
+  - @memberjunction/templates-base-types@5.51.6
+  - @memberjunction/templates@5.51.6
+  - @memberjunction/testing-integration@5.51.6
+  - @memberjunction/predictive-studio-core@5.51.6
+
 ## 5.51.5
 
 ### Patch Changes

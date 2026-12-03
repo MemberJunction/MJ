@@ -1,5 +1,12 @@
 # @memberjunction/ng-export-service
 
+## 5.51.6
+
+### Patch Changes
+
+- Updated dependencies [fade0f4]
+  - @memberjunction/export-engine@5.51.6
+
 ## 5.51.5
 
 ### Patch Changes

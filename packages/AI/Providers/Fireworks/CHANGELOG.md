@@ -1,5 +1,14 @@
 # @memberjunction/ai-fireworks
 
+## 5.51.6
+
+### Patch Changes
+
+- Updated dependencies [8dcd058]
+- Updated dependencies [cae3fed]
+  - @memberjunction/global@5.51.6
+  - @memberjunction/ai@5.51.6
+
 ## 5.51.5
 
 ### Patch Changes

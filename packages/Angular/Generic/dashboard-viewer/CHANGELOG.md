@@ -1,5 +1,28 @@
 # @memberjunction/ng-dashboard-viewer
 
+## 5.51.6
+
+### Patch Changes
+
+- 14adf22: Security fix in TestQuerySQL and the dashboard WebURL panel (backport of #5817 and its follow-up #5851).
+- Updated dependencies [8dcd058]
+- Updated dependencies [cae3fed]
+- Updated dependencies [45b82a2]
+- Updated dependencies [59125f5]
+- Updated dependencies [c892e54]
+- Updated dependencies [dc33c7f]
+  - @memberjunction/global@5.51.6
+  - @memberjunction/ng-entity-viewer@5.51.6
+  - @memberjunction/core@5.51.6
+  - @memberjunction/ng-artifacts@5.51.6
+  - @memberjunction/ng-base-types@5.51.6
+  - @memberjunction/ng-map-view@5.51.6
+  - @memberjunction/ng-query-viewer@5.51.6
+  - @memberjunction/ng-shared-generic@5.51.6
+  - @memberjunction/ng-trees@5.51.6
+  - @memberjunction/core-entities@5.51.6
+  - @memberjunction/ng-ui-components@5.51.6
+
 ## 5.51.5
 
 ### Patch Changes

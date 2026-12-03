@@ -1,5 +1,18 @@
 # @memberjunction/ng-feedback
 
+## 5.51.6
+
+### Patch Changes
+
+- Updated dependencies [59125f5]
+- Updated dependencies [c892e54]
+- Updated dependencies [dc33c7f]
+  - @memberjunction/core@5.51.6
+  - @memberjunction/ng-base-types@5.51.6
+  - @memberjunction/ng-shared-generic@5.51.6
+  - @memberjunction/graphql-dataprovider@5.51.6
+  - @memberjunction/ng-ui-components@5.51.6
+
 ## 5.51.5
 
 ### Patch Changes

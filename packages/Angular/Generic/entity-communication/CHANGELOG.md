@@ -1,5 +1,26 @@
 # Change Log - @memberjunction/ng-entity-communications
 
+## 5.51.6
+
+### Patch Changes
+
+- Updated dependencies [8dcd058]
+- Updated dependencies [cae3fed]
+- Updated dependencies [59125f5]
+- Updated dependencies [c892e54]
+- Updated dependencies [dc33c7f]
+  - @memberjunction/global@5.51.6
+  - @memberjunction/core@5.51.6
+  - @memberjunction/ng-shared@5.51.6
+  - @memberjunction/ng-container-directives@5.51.6
+  - @memberjunction/ng-shared-generic@5.51.6
+  - @memberjunction/communication-types@5.51.6
+  - @memberjunction/entity-communications-base@5.51.6
+  - @memberjunction/entity-communications-client@5.51.6
+  - @memberjunction/core-entities@5.51.6
+  - @memberjunction/templates-base-types@5.51.6
+  - @memberjunction/ng-ui-components@5.51.6
+
 ## 5.51.5
 
 ### Patch Changes

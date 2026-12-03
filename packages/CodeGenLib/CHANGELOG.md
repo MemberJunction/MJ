@@ -1,5 +1,44 @@
 # Change Log - @memberjunction/codegen-lib
 
+## 5.51.6
+
+### Patch Changes
+
+- Updated dependencies [14adf22]
+- Updated dependencies [8dcd058]
+- Updated dependencies [cae3fed]
+- Updated dependencies [59125f5]
+- Updated dependencies [c892e54]
+- Updated dependencies [fade0f4]
+- Updated dependencies [dc33c7f]
+- Updated dependencies [fade0f4]
+  - @memberjunction/sql-parser@5.51.6
+  - @memberjunction/global@5.51.6
+  - @memberjunction/core@5.51.6
+  - @memberjunction/generic-database-provider@5.51.6
+  - @memberjunction/sqlserver-dataprovider@5.51.6
+  - @memberjunction/postgresql-dataprovider@5.51.6
+  - @memberjunction/external-data-sources@5.51.6
+  - @memberjunction/core-entities-server@5.51.6
+  - @memberjunction/ai@5.51.6
+  - @memberjunction/ai-core-plus@5.51.6
+  - @memberjunction/aiengine@5.51.6
+  - @memberjunction/ai-prompts@5.51.6
+  - @memberjunction/actions-base@5.51.6
+  - @memberjunction/actions@5.51.6
+  - @memberjunction/cli-core@5.51.6
+  - @memberjunction/external-data-source-mongodb@5.51.6
+  - @memberjunction/external-data-source-mysql@5.51.6
+  - @memberjunction/external-data-source-oracle@5.51.6
+  - @memberjunction/external-data-source-postgres@5.51.6
+  - @memberjunction/external-data-source-sqlserver@5.51.6
+  - @memberjunction/external-data-source-snowflake@5.51.6
+  - @memberjunction/core-entities@5.51.6
+  - @memberjunction/server-bootstrap-lite@5.51.6
+  - @memberjunction/ai-provider-bundle@5.51.6
+  - @memberjunction/config@5.51.6
+  - @memberjunction/sql-dialect@5.51.6
+
 ## 5.51.5
 
 ### Patch Changes

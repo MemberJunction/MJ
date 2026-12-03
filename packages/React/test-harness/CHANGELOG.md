@@ -1,5 +1,28 @@
 # @memberjunction/react-test-harness
 
+## 5.51.6
+
+### Patch Changes
+
+- Updated dependencies [14adf22]
+- Updated dependencies [8dcd058]
+- Updated dependencies [cae3fed]
+- Updated dependencies [59125f5]
+- Updated dependencies [c892e54]
+- Updated dependencies [dc33c7f]
+  - @memberjunction/sql-parser@5.51.6
+  - @memberjunction/global@5.51.6
+  - @memberjunction/react-runtime@5.51.6
+  - @memberjunction/core@5.51.6
+  - @memberjunction/core-entities-server@5.51.6
+  - @memberjunction/react-linter@5.51.6
+  - @memberjunction/ai-core-plus@5.51.6
+  - @memberjunction/aiengine@5.51.6
+  - @memberjunction/ai-vectors-memory@5.51.6
+  - @memberjunction/core-entities@5.51.6
+  - @memberjunction/interactive-component-types@5.51.6
+  - @memberjunction/sql-dialect@5.51.6
+
 ## 5.51.5
 
 ### Patch Changes

@@ -1,5 +1,57 @@
 # Change Log - @memberjunction/core-actions
 
+## 5.51.6
+
+### Patch Changes
+
+- 594c8b1: Fix escaping order in string handling flagged by CodeQL: Google Drive queries escape backslashes before quotes, and folder lookups, file-type filters and provider-specific values are escaped too (a name with a quote no longer breaks the query), skill frontmatter and `WWW-Authenticate` descriptions escape backslashes, Component Studio emits valid accessors for non-identifier display fields and quotes field names as string literals, HTML entity decoders decode each entity once (`&amp;lt;` stays `&lt;`), the mobile HTML renderer drops out-of-range numeric entities instead of throwing, new-user domain patterns treat regex metacharacters literally, and two no-op replaces in the LinkedIn article action are removed.
+- fade0f4: Security hardening sweep: Data Mapper refuses templates that reach JavaScript internals (SSTI defense) and drops nunjucks function globals; HTTP Request action strips credential headers on cross-origin redirects; /media serves only passive content types inline (attachment otherwise) and adds Referrer-Policy: no-referrer; REST transport now enforces API-key scopes (entity:create/update/delete, view:run, view:batch) like GraphQL, including on the entity list route; multi-tenancy header mode rejects requests that omit the tenant header instead of degrading to an unscoped session (admin roles and the system user exempt); MCP server stops accepting API keys from query strings and compares the system key in constant time; CSV export neutralizes leading formula characters in text cells (signed numbers stay as they are); user-search terms refuse structural SQL characters when a UserSearchParamFormatAPI format splices the term outside a string literal.
+- Updated dependencies [8dcd058]
+- Updated dependencies [594c8b1]
+- Updated dependencies [cae3fed]
+- Updated dependencies [59125f5]
+- Updated dependencies [c892e54]
+- Updated dependencies [fade0f4]
+- Updated dependencies [dc33c7f]
+- Updated dependencies [fade0f4]
+  - @memberjunction/global@5.51.6
+  - @memberjunction/external-change-detection@5.51.6
+  - @memberjunction/storage@5.51.6
+  - @memberjunction/ai-agents@5.51.6
+  - @memberjunction/integration-engine@5.51.6
+  - @memberjunction/core@5.51.6
+  - @memberjunction/generic-database-provider@5.51.6
+  - @memberjunction/sqlserver-dataprovider@5.51.6
+  - @memberjunction/export-engine@5.51.6
+  - @memberjunction/core-entities-server@5.51.6
+  - @memberjunction/react-linter@5.51.6
+  - @memberjunction/ai-agent-manager@5.51.6
+  - @memberjunction/ai-engine-base@5.51.6
+  - @memberjunction/clustering-engine@5.51.6
+  - @memberjunction/ai@5.51.6
+  - @memberjunction/ai-core-plus@5.51.6
+  - @memberjunction/aiengine@5.51.6
+  - @memberjunction/ai-mcp-client@5.51.6
+  - @memberjunction/ai-prompts@5.51.6
+  - @memberjunction/ai-betty-bot@5.51.6
+  - @memberjunction/ai-vector-sync@5.51.6
+  - @memberjunction/actions-base@5.51.6
+  - @memberjunction/code-execution@5.51.6
+  - @memberjunction/actions@5.51.6
+  - @memberjunction/communication-types@5.51.6
+  - @memberjunction/communication-engine@5.51.6
+  - @memberjunction/content-autotagging@5.51.6
+  - @memberjunction/lists@5.51.6
+  - @memberjunction/core-entities@5.51.6
+  - @memberjunction/record-set-processor-base@5.51.6
+  - @memberjunction/record-set-processor@5.51.6
+  - @memberjunction/search-engine@5.51.6
+  - @memberjunction/esignature@5.51.6
+  - @memberjunction/geo-core@5.51.6
+  - @memberjunction/interactive-component-types@5.51.6
+  - @memberjunction/lists-base@5.51.6
+  - @memberjunction/sql-dialect@5.51.6
+
 ## 5.51.5
 
 ### Patch Changes

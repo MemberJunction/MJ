@@ -1,5 +1,18 @@
 # Change Log - @memberjunction/ng-auth-services
 
+## 5.51.6
+
+### Patch Changes
+
+- df7ea5f: Security fix in the Microsoft (MSAL) sign-in session restore.
+- Updated dependencies [8dcd058]
+- Updated dependencies [cae3fed]
+- Updated dependencies [59125f5]
+- Updated dependencies [c892e54]
+- Updated dependencies [dc33c7f]
+  - @memberjunction/global@5.51.6
+  - @memberjunction/core@5.51.6
+
 ## 5.51.5
 
 ### Patch Changes

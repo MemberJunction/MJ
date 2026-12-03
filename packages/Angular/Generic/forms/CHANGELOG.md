@@ -1,5 +1,13 @@
 # @memberjunction/ng-forms
 
+## 5.51.6
+
+### Patch Changes
+
+- @memberjunction/ai-core-plus@5.51.6
+- @memberjunction/ng-markdown@5.51.6
+- @memberjunction/ng-ui-components@5.51.6
+
 ## 5.51.5
 
 ### Patch Changes

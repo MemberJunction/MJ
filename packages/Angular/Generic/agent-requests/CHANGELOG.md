@@ -1,5 +1,22 @@
 # @memberjunction/ng-agent-requests
 
+## 5.51.6
+
+### Patch Changes
+
+- Updated dependencies [8dcd058]
+- Updated dependencies [cae3fed]
+- Updated dependencies [59125f5]
+- Updated dependencies [c892e54]
+- Updated dependencies [dc33c7f]
+  - @memberjunction/global@5.51.6
+  - @memberjunction/core@5.51.6
+  - @memberjunction/ai-core-plus@5.51.6
+  - @memberjunction/ng-notifications@5.51.6
+  - @memberjunction/ng-shared-generic@5.51.6
+  - @memberjunction/core-entities@5.51.6
+  - @memberjunction/ng-forms@5.51.6
+
 ## 5.51.5
 
 ### Patch Changes

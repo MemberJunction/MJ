@@ -1,5 +1,30 @@
 # @memberjunction/metadata-sync
 
+## 5.51.6
+
+### Patch Changes
+
+- 8dcd058: Security fix for resolver and REST filter inputs, access token checks, field transform expressions, component registry auth defaults, and client media and script URLs (backport of #6034).
+- Updated dependencies [8dcd058]
+- Updated dependencies [cae3fed]
+- Updated dependencies [59125f5]
+- Updated dependencies [c892e54]
+- Updated dependencies [fade0f4]
+- Updated dependencies [dc33c7f]
+- Updated dependencies [fade0f4]
+  - @memberjunction/global@5.51.6
+  - @memberjunction/core@5.51.6
+  - @memberjunction/generic-database-provider@5.51.6
+  - @memberjunction/sqlserver-dataprovider@5.51.6
+  - @memberjunction/postgresql-dataprovider@5.51.6
+  - @memberjunction/core-entities-server@5.51.6
+  - @memberjunction/cli-core@5.51.6
+  - @memberjunction/graphql-dataprovider@5.51.6
+  - @memberjunction/core-entities@5.51.6
+  - @memberjunction/server-bootstrap-lite@5.51.6
+  - @memberjunction/config@5.51.6
+  - @memberjunction/sql-dialect@5.51.6
+
 ## 5.51.5
 
 ### Patch Changes

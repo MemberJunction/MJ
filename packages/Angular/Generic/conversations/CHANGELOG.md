@@ -1,5 +1,45 @@
 # @memberjunction/ng-conversations
 
+## 5.51.6
+
+### Patch Changes
+
+- 8dcd058: Security fix for resolver and REST filter inputs, access token checks, field transform expressions, component registry auth defaults, and client media and script URLs (backport of #6034).
+- Updated dependencies [8dcd058]
+- Updated dependencies [cae3fed]
+- Updated dependencies [59125f5]
+- Updated dependencies [c892e54]
+- Updated dependencies [dc33c7f]
+- Updated dependencies [cc1a862]
+  - @memberjunction/global@5.51.6
+  - @memberjunction/core@5.51.6
+  - @memberjunction/ng-whiteboard@5.51.6
+  - @memberjunction/ai-agent-client@5.51.6
+  - @memberjunction/ai-engine-base@5.51.6
+  - @memberjunction/ai@5.51.6
+  - @memberjunction/ai-core-plus@5.51.6
+  - @memberjunction/ai-realtime-client@5.51.6
+  - @memberjunction/ng-testing@5.51.6
+  - @memberjunction/ng-agent-client@5.51.6
+  - @memberjunction/ng-artifacts@5.51.6
+  - @memberjunction/ng-base-types@5.51.6
+  - @memberjunction/ng-code-editor@5.51.6
+  - @memberjunction/ng-composer@5.51.6
+  - @memberjunction/ng-container-directives@5.51.6
+  - @memberjunction/ng-notifications@5.51.6
+  - @memberjunction/ng-resource-permissions@5.51.6
+  - @memberjunction/ng-shared-generic@5.51.6
+  - @memberjunction/ng-tasks@5.51.6
+  - @memberjunction/ng-user-routines@5.51.6
+  - @memberjunction/conversations-runtime@5.51.6
+  - @memberjunction/graphql-dataprovider@5.51.6
+  - @memberjunction/core-entities@5.51.6
+  - @memberjunction/ng-media-player@5.51.6
+  - @memberjunction/interactive-component-types@5.51.6
+  - @memberjunction/ng-forms@5.51.6
+  - @memberjunction/ng-markdown@5.51.6
+  - @memberjunction/ng-ui-components@5.51.6
+
 ## 5.51.5
 
 ### Patch Changes

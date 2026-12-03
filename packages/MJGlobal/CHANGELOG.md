@@ -1,5 +1,12 @@
 # Change Log - @memberjunction/global
 
+## 5.51.6
+
+### Patch Changes
+
+- 8dcd058: Security fix for resolver and REST filter inputs, access token checks, field transform expressions, component registry auth defaults, and client media and script URLs (backport of #6034).
+- cae3fed: Security fix in `SafeExpressionEvaluator` and field-rule / integration formula expressions (backport of #5583). Adds `SafeExpressionEvaluator.ScreenExpression(expression, allowedIdentifiers)`, `APPROVED_EXPRESSION_GLOBALS`, and an optional `contextKeys` argument to `validateSyntax`.
+
 ## 5.51.5
 
 ## 5.51.4

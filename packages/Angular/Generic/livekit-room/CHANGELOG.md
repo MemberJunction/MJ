@@ -1,5 +1,14 @@
 # @memberjunction/ng-livekit-room
 
+## 5.51.6
+
+### Patch Changes
+
+- Updated dependencies [cc1a862]
+  - @memberjunction/ng-whiteboard@5.51.6
+  - @memberjunction/livekit-room-core@5.51.6
+  - @memberjunction/ng-ui-components@5.51.6
+
 ## 5.51.5
 
 ### Patch Changes
