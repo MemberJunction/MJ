@@ -151,4 +151,23 @@ describe('PostgreSQLDataProvider — transaction scope affinity (#4786)', () => 
             vi.useRealTimers();
         }
     });
+    it('a failed outermost BEGIN releases the client and leaves no handle behind, so a later metadata refresh does not wait', async () => {
+        vi.useFakeTimers();
+        try {
+            const refresh = vi.spyOn(provider, 'Refresh').mockResolvedValue(true);
+            const arm = (): void => (provider as unknown as { scheduleMetadataMemberRefresh(): void }).scheduleMetadataMemberRefresh();
+            vi.mocked(client.query).mockRejectedValueOnce(new Error('connection lost'));
+
+            await expect(provider.BeginTransaction()).rejects.toThrow('connection lost');
+            expect(client.release).toHaveBeenCalledTimes(1);
+            expect((provider as unknown as { _transaction: unknown })._transaction).toBeNull();
+            expect(provider.IsInTransaction).toBe(false);
+
+            arm(); // as a member-entity save does
+            await vi.advanceTimersByTimeAsync(PostgreSQLDataProvider.MetadataDatasetRefreshDebounceMs + 1);
+            expect(refresh).toHaveBeenCalledTimes(1);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
 });

@@ -555,8 +555,16 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
 
         try {
             if (this._transactionDepth === 1) {
-                this._transaction = await this._connectionManager.AcquireClient();
-                await this._transaction.query('BEGIN');
+                // Published only once BEGIN succeeds: a failed BEGIN releases the client and leaves no
+                // handle behind, or IsInTransaction and MetadataMemberRefreshMustWait stay true forever.
+                const client = await this._connectionManager.AcquireClient();
+                try {
+                    await client.query('BEGIN');
+                } catch (e) {
+                    this.releaseClientAfterFailedBegin(client);
+                    throw e;
+                }
+                this._transaction = client;
                 this._affinity.OpenEpoch();
                 this._affinity.Bind(membership);
             } else {
@@ -583,6 +591,15 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             if (bumpedCounter) this._savepointCounter--;
             if (depthIncreased) this._transactionDepth--;
             throw e;
+        }
+    }
+
+    /** Releases a client whose BEGIN failed; a release error is logged so the BEGIN error stays the one thrown. */
+    private releaseClientAfterFailedBegin(client: pg.PoolClient): void {
+        try {
+            client.release();
+        } catch (releaseError) {
+            LogError(releaseError);
         }
     }
 

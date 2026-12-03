@@ -2398,8 +2398,11 @@ IF ${varName} IS NOT NULL
 
       if (this._transactionDepth === 1) {
         // First transaction - actually begin using mssql Transaction object
-        this._transaction = new sql.Transaction(this._pool);
-        await this._transaction.begin();
+        // Published only once begin() succeeds: a failed begin must leave no handle behind, or
+        // MetadataMemberRefreshMustWait stays true and every later metadata refresh is dropped.
+        const transaction = new sql.Transaction(this._pool);
+        await transaction.begin();
+        this._transaction = transaction;
         this._affinity.OpenEpoch();
         this._affinity.Bind(membership);
         

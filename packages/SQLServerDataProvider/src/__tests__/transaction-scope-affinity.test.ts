@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import * as sql from 'mssql';
 vi.mock('mssql', async () => (await import('./helpers/mock-mssql')).createMockMssqlModule());
 import { SQLServerDataProvider } from '../SQLServerDataProvider';
-import { mssqlState, MockConnectionPool } from './helpers/mock-mssql';
+import { mssqlState, MockConnectionPool, MockTransaction } from './helpers/mock-mssql';
 
 /**
  * #4786 — a transaction open on a shared provider belongs to the async scope that began it. An
@@ -196,6 +196,37 @@ describe('SQLServerDataProvider — transaction scope affinity (#4786)', () => {
       await vi.advanceTimersByTimeAsync(windowMs + 1);
       expect(probe.refreshes).toEqual([{ depth: 0, member: false }]);
     } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('a failed outermost begin leaves no handle behind, so a later metadata refresh does not wait', async () => {
+    vi.useFakeTimers();
+    try {
+      class FailedBeginProbe extends SQLServerDataProvider {
+        public refreshes = 0;
+        public override async Refresh(): Promise<boolean> {
+          this.refreshes++;
+          return true;
+        }
+        public ArmMetadataRefresh(): void {
+          this.scheduleMetadataMemberRefresh(); // as a member-entity save does
+        }
+      }
+      const probe = new FailedBeginProbe();
+      const surface = probe as unknown as ProviderTestSurface;
+      surface._pool = new MockConnectionPool() as unknown as sql.ConnectionPool;
+      surface.initializeQueueProcessor();
+      vi.spyOn(MockTransaction.prototype, 'begin').mockRejectedValueOnce(new Error('connection lost'));
+
+      await expect(probe.BeginTransaction()).rejects.toThrow('connection lost');
+      expect(surface._transaction ?? null).toBeNull();
+      expect(probe.inTransaction).toBe(false);
+
+      probe.ArmMetadataRefresh();
+      await vi.advanceTimersByTimeAsync(SQLServerDataProvider.MetadataDatasetRefreshDebounceMs + 1);
+      expect(probe.refreshes).toBe(1);
+    } finally {
+      vi.restoreAllMocks();
       vi.useRealTimers();
     }
   });
