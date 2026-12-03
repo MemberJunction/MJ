@@ -102,6 +102,7 @@ import { EntityActionEngineServer } from '@memberjunction/actions';
 import { ActionResult } from '@memberjunction/actions-base';
 import { EncryptionEngine } from '@memberjunction/encryption';
 import { ClientClauseScreen, type ClientClauseScreeningProvider } from './clientClauseScreen.js';
+import { TransactionAffinity } from './TransactionAffinity.js';
 import { GeoCodeSyncService, GeocodeResult } from '@memberjunction/geo-core';
 
 /**
@@ -150,6 +151,43 @@ const GEO_EXTENDED_TYPES = new Set([
 
 export abstract class GenericDatabaseProvider extends DatabaseProviderBase implements ClientClauseScreeningProvider {
     // Composition engine is now owned by RenderPipeline
+
+    /**************************************************************************/
+    // Transaction scope affinity (#4786)
+    /**************************************************************************/
+
+    /**
+     * Which async scope the open transaction belongs to (#4786). On this line each subclass owns its
+     * BeginTransaction / CommitTransaction / RollbackTransaction, so they drive it: Claim before the
+     * first await of a begin, OpenEpoch + Bind once BEGIN succeeds, Bind after a nested savepoint,
+     * Release when a begin fails, CloseEpoch when the transaction ends.
+     */
+    protected readonly _affinity = new TransactionAffinity();
+
+    /**
+     * Whether the calling async scope is part of this provider's ambient transaction (#4786). A shared
+     * provider's open transaction belongs to the scope that began it and its descendants; every other
+     * caller must run on the pool, as if no transaction were open. Subclasses consult this — not merely
+     * "is a handle open" — before routing a statement to the transaction handle.
+     */
+    protected IsCallerInAmbientTransaction(): boolean {
+        return this._affinity.IsCallerMember;
+    }
+
+    /** Members of the open transaction share RunViews only with each other (see {@link ProviderBase.RunViewDedupScope}). */
+    protected override get RunViewDedupScope(): string {
+        return this.IsCallerInAmbientTransaction() ? `tx:${this._affinity.CurrentEpoch}` : '';
+    }
+
+    /**
+     * The member-change refresh is timer-driven, and the timer inherits the membership of the write
+     * that armed it (#4786). Metadata reads are not part of anyone's unit of work, so run the whole
+     * refresh outside every transaction on this instance: its reads go to the pool even when the
+     * write that armed it is still inside an open transaction.
+     */
+    protected override async RefreshAfterMetadataMemberChange(): Promise<boolean> {
+        return this._affinity.RunDetached(() => super.RefreshAfterMetadataMemberChange());
+    }
 
     /**************************************************************************/
     // Local Storage Provider — Server-Side Cache Backend

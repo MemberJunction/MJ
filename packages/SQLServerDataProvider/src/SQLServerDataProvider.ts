@@ -968,7 +968,9 @@ export class SQLServerDataProvider
    * processed after transaction commit (see processDeferredTasks).
    */
   protected override EnqueueAfterSaveAIAction(params: EntityAIActionParams, user: UserInfo): void {
-    if (this.isTransactionActive) {
+    // Only a member's save is part of the open transaction; an unrelated caller's save already
+    // committed on the pool, so its task must not wait on (or be dropped with) that transaction (#4786).
+    if (this.IsCallerInAmbientTransaction()) {
       this._deferredTasks.push({ type: 'Entity AI Action', data: params, options: null, user });
     } else {
       QueueManager.AddTask('Entity AI Action', params, null, user);
@@ -1798,7 +1800,7 @@ export class SQLServerDataProvider
    * @remarks
    * - Always creates a new Request object for each query to avoid "EREQINPROG" errors
    * - Handles both positional (?) and named (@param) parameter styles
-   * - Automatically uses active transaction if one exists, otherwise uses connection pool
+   * - Uses the ambient transaction when the caller is part of it (#4786), otherwise uses connection pool
    * - Handles SQL logging in parallel with query execution
    * - Provides automatic retry with pool connection if transaction fails
    * 
@@ -1827,8 +1829,8 @@ export class SQLServerDataProvider
     
     if (connectionSource instanceof sql.Transaction) {
       transaction = connectionSource;
-    } else if (!connectionSource && !loggingOptions?.ignoreAmbientTransaction) {
-      // Use instance transaction
+    } else if (!connectionSource && !loggingOptions?.ignoreAmbientTransaction && this.IsCallerInAmbientTransaction()) {
+      // A caller outside the open transaction's scope runs on the pool as if none were open (#4786).
       transaction = this._transaction;
     }
     
@@ -2126,7 +2128,9 @@ export class SQLServerDataProvider
       // Create execution context
       const context: SQLExecutionContext = {
         pool: this._pool,
-        transaction: options?.ignoreAmbientTransaction ? null : this._transaction,
+        // Joins the ambient transaction only when the caller opted in (default) AND is in its scope
+        // (#4786); a caller outside that scope runs on the pool as if none were open.
+        transaction: !options?.ignoreAmbientTransaction && this.IsCallerInAmbientTransaction() ? this._transaction : null,
         logSqlStatement: this._logSqlStatement.bind(this),
         clearTransaction: () => { 
           this._transaction = null;
@@ -2373,6 +2377,8 @@ IF ${varName} IS NOT NULL
   }
 
   public async BeginTransaction() {
+    // Claimed before the first await: see TransactionAffinity.Claim for why (#4786).
+    const membership = this._affinity.Claim();
     try {
       this._transactionDepth++;
 
@@ -2380,6 +2386,8 @@ IF ${varName} IS NOT NULL
         // First transaction - actually begin using mssql Transaction object
         this._transaction = new sql.Transaction(this._pool);
         await this._transaction.begin();
+        this._affinity.OpenEpoch();
+        this._affinity.Bind(membership);
         
         // Emit transaction state change
         this._transactionState$.next(true);
@@ -2388,14 +2396,19 @@ IF ${varName} IS NOT NULL
         const savepointName = `SavePoint_${++this._savepointCounter}`;
         this._savepointStack.push(savepointName);
         
-        // Create savepoint for nested transaction
-        await this.ExecuteSQL(`SAVE TRANSACTION ${savepointName}`, null, {
+        // Create savepoint for nested transaction. Savepoint SQL is the provider's own bookkeeping:
+        // it must reach the handle whichever scope issues it (#4786).
+        await this._affinity.RunAsMember(() => this.ExecuteSQL(`SAVE TRANSACTION ${savepointName}`, null, {
           description: `Creating savepoint ${savepointName} at depth ${this._transactionDepth}`,
           ignoreLogging: true
-        });
+        }));
+        // Only once the savepoint exists: a begin that failed to join must not route its caller to the handle.
+        this._affinity.Bind(membership);
       }
     } catch (e) {
       this._transactionDepth--; // Restore depth on error
+      // A no-op for a membership already bound (a member's failed nested begin): see TransactionAffinity.Release.
+      this._affinity.Release(membership);
       LogError(e);
       throw e; // force caller to handle
     }
@@ -2422,6 +2435,7 @@ IF ${varName} IS NOT NULL
         this._savepointStack = [];
         this._savepointCounter = 0;
         
+        this._affinity.CloseEpoch(); // every membership in the ended transaction is now stale (#4786)
         // Emit transaction state change
         this._transactionState$.next(false);
         
@@ -2446,6 +2460,7 @@ IF ${varName} IS NOT NULL
           this._transaction = null;
           this._savepointStack = [];
           this._savepointCounter = 0;
+          this._affinity.CloseEpoch(); // every membership in the ended transaction is now stale (#4786)
           this._transactionState$.next(false);
         }
       }
@@ -2474,6 +2489,7 @@ IF ${varName} IS NOT NULL
         this._savepointStack = [];
         this._savepointCounter = 0;
         
+        this._affinity.CloseEpoch(); // every membership in the ended transaction is now stale (#4786)
         // Emit transaction state change
         this._transactionState$.next(false);
         
@@ -2490,10 +2506,10 @@ IF ${varName} IS NOT NULL
           throw new Error('Savepoint stack mismatch - no savepoint to rollback to');
         }
         
-        await this.ExecuteSQL(`ROLLBACK TRANSACTION ${savepointName}`, null, {
+        await this._affinity.RunAsMember(() => this.ExecuteSQL(`ROLLBACK TRANSACTION ${savepointName}`, null, {
           description: `Rolling back to savepoint ${savepointName}`,
           ignoreLogging: true
-        });
+        }));
         
         this._savepointStack.pop();
         this._transactionDepth--;
@@ -2505,6 +2521,7 @@ IF ${varName} IS NOT NULL
         this._transactionDepth = 0;
         this._savepointStack = [];
         this._savepointCounter = 0;
+        this._affinity.CloseEpoch(); // every membership in the ended transaction is now stale (#4786)
         this._transactionState$.next(false);
       }
       
