@@ -1,5 +1,28 @@
 # @memberjunction/generic-database-provider
 
+## 6.1.9
+
+### Patch Changes
+
+- 3445812: Loading a record, and the row-level security check on one, now refuse a value for a numeric primary key that is not a number, with a clear error, instead of failing later in the database. Cleaning up geocodes after a delete now handles a key containing a quote.
+- d163340: Security hardening sweep: Data Mapper refuses templates that reach JavaScript internals (SSTI defense) and drops nunjucks function globals; HTTP Request action strips credential headers on cross-origin redirects; /media serves only passive content types inline (attachment otherwise) and adds Referrer-Policy: no-referrer; /media/upload-stage verifies the upload token before buffering the request body; REST transport now enforces API-key scopes (entity:create/update/delete, view:run, view:batch) like GraphQL, including on the entity list route; multi-tenancy header mode rejects requests that omit the tenant header instead of degrading to an unscoped session (admin roles and the system user exempt); MCP server stops accepting API keys from query strings and compares the system key in constant time; CSV export neutralizes leading formula characters in text cells (signed numbers stay as they are); user-search terms refuse structural SQL characters when a UserSearchParamFormatAPI format splices the term outside a string literal.
+- d163340: Security fix for user search: on entities with a field that uses UserSearchParamFormatAPI with the term spliced into SQL unquoted, the search term must now be a plain number. Quoted formats and the built-in search are unchanged.
+- Updated dependencies [c6b174b]
+- Updated dependencies [146e8da]
+  - @memberjunction/sql-parser@6.1.9
+  - @memberjunction/global@6.1.9
+  - @memberjunction/aiengine@6.1.9
+  - @memberjunction/ai-vectors-memory@6.1.9
+  - @memberjunction/actions-base@6.1.9
+  - @memberjunction/actions@6.1.9
+  - @memberjunction/encryption@6.1.9
+  - @memberjunction/core@6.1.9
+  - @memberjunction/core-entities@6.1.9
+  - @memberjunction/queue@6.1.9
+  - @memberjunction/query-processor@6.1.9
+  - @memberjunction/geo-core@6.1.9
+  - @memberjunction/sql-dialect@6.1.9
+
 ## 6.1.8
 
 ### Patch Changes

@@ -1,5 +1,66 @@
 # @memberjunction/integration-test-suite
 
+## 6.1.9
+
+### Patch Changes
+
+- Updated dependencies [0bb8c3c]
+- Updated dependencies [146e8da]
+- Updated dependencies [b334a84]
+- Updated dependencies [3445812]
+- Updated dependencies [d163340]
+- Updated dependencies [e09b378]
+- Updated dependencies [d163340]
+  - @memberjunction/storage@6.1.9
+  - @memberjunction/ai-agents@6.1.9
+  - @memberjunction/global@6.1.9
+  - @memberjunction/ai-core-plus@6.1.9
+  - @memberjunction/ai-agent-harness@6.1.9
+  - @memberjunction/generic-database-provider@6.1.9
+  - @memberjunction/sqlserver-dataprovider@6.1.9
+  - @memberjunction/codegen-lib@6.1.9
+  - @memberjunction/aiengine@6.1.9
+  - @memberjunction/content-autotagging@6.1.9
+  - @memberjunction/search-engine@6.1.9
+  - @memberjunction/server-bootstrap-lite@6.1.9
+  - @memberjunction/predictive-studio@6.1.9
+  - @memberjunction/record-set-processor@6.1.9
+  - @memberjunction/scheduling-engine@6.1.9
+  - @memberjunction/task-graph@6.1.9
+  - @memberjunction/testing-engine@6.1.9
+  - @memberjunction/ai-engine-base@6.1.9
+  - @memberjunction/ai@6.1.9
+  - @memberjunction/ai-prompts@6.1.9
+  - @memberjunction/ai-bridge-base@6.1.9
+  - @memberjunction/ai-bridge-server@6.1.9
+  - @memberjunction/api-keys@6.1.9
+  - @memberjunction/actions-base@6.1.9
+  - @memberjunction/actions@6.1.9
+  - @memberjunction/auth-providers@6.1.9
+  - @memberjunction/communication-types@6.1.9
+  - @memberjunction/communication-engine@6.1.9
+  - @memberjunction/notifications@6.1.9
+  - @memberjunction/communication-ms-graph@6.1.9
+  - @memberjunction/communication-expo-push@6.1.9
+  - @memberjunction/communication-gmail@6.1.9
+  - @memberjunction/communication-sendgrid@6.1.9
+  - @memberjunction/communication-twilio@6.1.9
+  - @memberjunction/conversations-runtime@6.1.9
+  - @memberjunction/graphql-dataprovider@6.1.9
+  - @memberjunction/core@6.1.9
+  - @memberjunction/core-entities@6.1.9
+  - @memberjunction/queue@6.1.9
+  - @memberjunction/metadata-sync@6.1.9
+  - @memberjunction/open-app-engine@6.1.9
+  - @memberjunction/query-processor@6.1.9
+  - @memberjunction/record-set-processor-base@6.1.9
+  - @memberjunction/redis-provider@6.1.9
+  - @memberjunction/templates-base-types@6.1.9
+  - @memberjunction/templates@6.1.9
+  - @memberjunction/testing-integration@6.1.9
+  - @memberjunction/unit-testing@6.1.9
+  - @memberjunction/predictive-studio-core@6.1.9
+
 ## 6.1.8
 
 ### Patch Changes

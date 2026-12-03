@@ -1,5 +1,116 @@
 # Change Log - @memberjunction/server
 
+## 6.1.9
+
+### Patch Changes
+
+- c6b174b: Security fix in TestQuerySQL, the integration webhook sender, and the dashboard WebURL panel (backport of #5817 and its follow-up #5851).
+- 0bb8c3c: Fix escaping order in string handling flagged by CodeQL: Google Drive queries escape backslashes before quotes, and folder lookups, file-type filters and provider-specific values are escaped too (a name with a quote no longer breaks the query), skill frontmatter and `WWW-Authenticate` descriptions escape backslashes, Component Studio emits valid accessors for non-identifier display fields and quotes field names as string literals, HTML entity decoders decode each entity once (`&amp;lt;` stays `&lt;`), the mobile HTML renderer drops out-of-range numeric entities instead of throwing, new-user domain patterns treat regex metacharacters literally, and two no-op replaces in the LinkedIn article action are removed.
+- f37df40: Security fix: live-room tokens, agent starts in a named room, and live-room invites now check that the caller belongs in the room (the owner of an agent session in it, or a user invited to it). Rooms with no live agent stay open.
+- cc37f75: Magic-link redemption no longer creates an application's first Application Roles row, so an application open to everyone stays open; an allowlisted application still gets the invited role once. The role lookup filter is escaped. Backport of the #3537 part of #6295.
+- d163340: REST API-key scope checks now run the same check as the GraphQL resolvers: the key is looked up as the system user and a `full_access` key passes. Looking the key up as the key's own user answered 403 "API key not found" on REST writes and views for any user who cannot read `MJ: API Keys`.
+- d163340: Security hardening sweep: Data Mapper refuses templates that reach JavaScript internals (SSTI defense) and drops nunjucks function globals; HTTP Request action strips credential headers on cross-origin redirects; /media serves only passive content types inline (attachment otherwise) and adds Referrer-Policy: no-referrer; /media/upload-stage verifies the upload token before buffering the request body; REST transport now enforces API-key scopes (entity:create/update/delete, view:run, view:batch) like GraphQL, including on the entity list route; multi-tenancy header mode rejects requests that omit the tenant header instead of degrading to an unscoped session (admin roles and the system user exempt); MCP server stops accepting API keys from query strings and compares the system key in constant time; CSV export neutralizes leading formula characters in text cells (signed numbers stay as they are); user-search terms refuse structural SQL characters when a UserSearchParamFormatAPI format splices the term outside a string literal.
+- d104517: Security fix for multi-tenancy header mode: REST requests now run with the request's tenant context, as GraphQL requests do.
+- Updated dependencies [c6b174b]
+- Updated dependencies [0bb8c3c]
+- Updated dependencies [146e8da]
+- Updated dependencies [3445812]
+- Updated dependencies [d163340]
+- Updated dependencies [e09b378]
+- Updated dependencies [d163340]
+- Updated dependencies [3162699]
+  - @memberjunction/sql-parser@6.1.9
+  - @memberjunction/storage@6.1.9
+  - @memberjunction/ai-agents@6.1.9
+  - @memberjunction/core-actions@6.1.9
+  - @memberjunction/actions-bizapps-social@6.1.9
+  - @memberjunction/global@6.1.9
+  - @memberjunction/ai-core-plus@6.1.9
+  - @memberjunction/integration-engine@6.1.9
+  - @memberjunction/generic-database-provider@6.1.9
+  - @memberjunction/postgresql-dataprovider@6.1.9
+  - @memberjunction/network-utils@6.1.9
+  - @memberjunction/sqlserver-dataprovider@6.1.9
+  - @memberjunction/core-entities-server@6.1.9
+  - @memberjunction/codegen-lib@6.1.9
+  - @memberjunction/aiengine@6.1.9
+  - @memberjunction/search-engine@6.1.9
+  - @memberjunction/esignature@6.1.9
+  - @memberjunction/ai-agent-manager@6.1.9
+  - @memberjunction/scheduling-engine@6.1.9
+  - @memberjunction/task-graph@6.1.9
+  - @memberjunction/testing-engine@6.1.9
+  - @memberjunction/ai-agent-manager-actions@6.1.9
+  - @memberjunction/ai-engine-base@6.1.9
+  - @memberjunction/clustering-engine@6.1.9
+  - @memberjunction/computer-use@6.1.9
+  - @memberjunction/ai@6.1.9
+  - @memberjunction/tag-engine@6.1.9
+  - @memberjunction/tag-engine-base@6.1.9
+  - @memberjunction/ai-mcp-client@6.1.9
+  - @memberjunction/computer-use-engine@6.1.9
+  - @memberjunction/ai-prompts@6.1.9
+  - @memberjunction/ai-bridge-base@6.1.9
+  - @memberjunction/ai-bridge-ringcentral@6.1.9
+  - @memberjunction/ai-bridge-teams@6.1.9
+  - @memberjunction/ai-bridge-twilio@6.1.9
+  - @memberjunction/ai-bridge-vonage@6.1.9
+  - @memberjunction/ai-bridge-server@6.1.9
+  - @memberjunction/remote-browser-base@6.1.9
+  - @memberjunction/remote-browser-cdp@6.1.9
+  - @memberjunction/remote-browser-selfhost@6.1.9
+  - @memberjunction/remote-browser-server@6.1.9
+  - @memberjunction/ai-vectordb@6.1.9
+  - @memberjunction/ai-vectors-pinecone@6.1.9
+  - @memberjunction/ai-vector-sync@6.1.9
+  - @memberjunction/api-keys@6.1.9
+  - @memberjunction/actions-apollo@6.1.9
+  - @memberjunction/actions-base@6.1.9
+  - @memberjunction/actions-bizapps-accounting@6.1.9
+  - @memberjunction/actions-bizapps-crm@6.1.9
+  - @memberjunction/actions-bizapps-formbuilders@6.1.9
+  - @memberjunction/actions-bizapps-lms@6.1.9
+  - @memberjunction/actions@6.1.9
+  - @memberjunction/auth-providers@6.1.9
+  - @memberjunction/communication-types@6.1.9
+  - @memberjunction/communication-engine@6.1.9
+  - @memberjunction/entity-communications-base@6.1.9
+  - @memberjunction/entity-communications-server@6.1.9
+  - @memberjunction/notifications@6.1.9
+  - @memberjunction/communication-ms-graph@6.1.9
+  - @memberjunction/communication-sendgrid@6.1.9
+  - @memberjunction/component-registry-client-sdk@6.1.9
+  - @memberjunction/credentials@6.1.9
+  - @memberjunction/doc-utils@6.1.9
+  - @memberjunction/encryption@6.1.9
+  - @memberjunction/external-change-detection@6.1.9
+  - @memberjunction/graphql-dataprovider@6.1.9
+  - @memberjunction/integration-engine-base@6.1.9
+  - @memberjunction/integration-progress-artifacts@6.1.9
+  - @memberjunction/integration-schema-builder@6.1.9
+  - @memberjunction/lists@6.1.9
+  - @memberjunction/livekit-room-server@6.1.9
+  - @memberjunction/core@6.1.9
+  - @memberjunction/core-entities@6.1.9
+  - @memberjunction/data-context@6.1.9
+  - @memberjunction/data-context-server@6.1.9
+  - @memberjunction/queue@6.1.9
+  - @memberjunction/record-comparison@6.1.9
+  - @memberjunction/redis-provider@6.1.9
+  - @memberjunction/scheduling-actions@6.1.9
+  - @memberjunction/scheduling-engine-base@6.1.9
+  - @memberjunction/scheduling-base-types@6.1.9
+  - @memberjunction/schema-engine@6.1.9
+  - @memberjunction/server-extensions-core@6.1.9
+  - @memberjunction/templates@6.1.9
+  - @memberjunction/testing-engine-base@6.1.9
+  - @memberjunction/version-history@6.1.9
+  - @memberjunction/ai-provider-bundle@6.1.9
+  - @memberjunction/interactive-component-types@6.1.9
+  - @memberjunction/config@6.1.9
+  - @memberjunction/lists-base@6.1.9
+  - @memberjunction/sql-dialect@6.1.9
+
 ## 6.1.8
 
 ### Patch Changes

@@ -1,5 +1,20 @@
 # @memberjunction/ai-agent-harness
 
+## 6.1.9
+
+### Patch Changes
+
+- b334a84: Security fix in agent harness turn output (backport #6639).
+- Updated dependencies [0bb8c3c]
+- Updated dependencies [146e8da]
+  - @memberjunction/ai-agents@6.1.9
+  - @memberjunction/global@6.1.9
+  - @memberjunction/ai-core-plus@6.1.9
+  - @memberjunction/ai@6.1.9
+  - @memberjunction/core@6.1.9
+  - @memberjunction/core-entities@6.1.9
+  - @memberjunction/templates@6.1.9
+
 ## 6.1.8
 
 ### Patch Changes

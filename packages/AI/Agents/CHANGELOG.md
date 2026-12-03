@@ -1,5 +1,30 @@
 # @memberjunction/ai-agents
 
+## 6.1.9
+
+### Patch Changes
+
+- 0bb8c3c: Fix escaping order in string handling flagged by CodeQL: Google Drive queries escape backslashes before quotes, and folder lookups, file-type filters and provider-specific values are escaped too (a name with a quote no longer breaks the query), skill frontmatter and `WWW-Authenticate` descriptions escape backslashes, Component Studio emits valid accessors for non-identifier display fields and quotes field names as string literals, HTML entity decoders decode each entity once (`&amp;lt;` stays `&lt;`), the mobile HTML renderer drops out-of-range numeric entities instead of throwing, new-user domain patterns treat regex metacharacters literally, and two no-op replaces in the LinkedIn article action are removed.
+- Updated dependencies [0bb8c3c]
+- Updated dependencies [146e8da]
+  - @memberjunction/storage@6.1.9
+  - @memberjunction/global@6.1.9
+  - @memberjunction/ai-core-plus@6.1.9
+  - @memberjunction/aiengine@6.1.9
+  - @memberjunction/search-engine@6.1.9
+  - @memberjunction/ai-engine-base@6.1.9
+  - @memberjunction/ai@6.1.9
+  - @memberjunction/ai-prompts@6.1.9
+  - @memberjunction/ai-reranker@6.1.9
+  - @memberjunction/ai-vector-dupe@6.1.9
+  - @memberjunction/ai-vector-sync@6.1.9
+  - @memberjunction/actions-base@6.1.9
+  - @memberjunction/actions@6.1.9
+  - @memberjunction/core@6.1.9
+  - @memberjunction/core-entities@6.1.9
+  - @memberjunction/templates@6.1.9
+  - @memberjunction/context-crush@6.1.9
+
 ## 6.1.8
 
 ### Patch Changes

@@ -1,5 +1,15 @@
 # Change Log - @memberjunction/ai-betty-bot
 
+## 6.1.9
+
+### Patch Changes
+
+- Updated dependencies [146e8da]
+- Updated dependencies [d163340]
+  - @memberjunction/global@6.1.9
+  - @memberjunction/network-utils@6.1.9
+  - @memberjunction/ai@6.1.9
+
 ## 6.1.8
 
 ### Patch Changes

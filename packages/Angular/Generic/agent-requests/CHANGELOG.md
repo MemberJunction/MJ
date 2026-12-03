@@ -1,5 +1,19 @@
 # @memberjunction/ng-agent-requests
 
+## 6.1.9
+
+### Patch Changes
+
+- Updated dependencies [146e8da]
+  - @memberjunction/global@6.1.9
+  - @memberjunction/ai-core-plus@6.1.9
+  - @memberjunction/ng-base-types@6.1.9
+  - @memberjunction/ng-notifications@6.1.9
+  - @memberjunction/ng-shared-generic@6.1.9
+  - @memberjunction/core@6.1.9
+  - @memberjunction/core-entities@6.1.9
+  - @memberjunction/ng-forms@6.1.9
+
 ## 6.1.8
 
 ### Patch Changes

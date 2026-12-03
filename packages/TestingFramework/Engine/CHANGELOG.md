@@ -1,5 +1,21 @@
 # @memberjunction/testing-engine
 
+## 6.1.9
+
+### Patch Changes
+
+- Updated dependencies [0bb8c3c]
+- Updated dependencies [146e8da]
+  - @memberjunction/ai-agents@6.1.9
+  - @memberjunction/global@6.1.9
+  - @memberjunction/ai-core-plus@6.1.9
+  - @memberjunction/aiengine@6.1.9
+  - @memberjunction/ai@6.1.9
+  - @memberjunction/ai-prompts@6.1.9
+  - @memberjunction/core@6.1.9
+  - @memberjunction/core-entities@6.1.9
+  - @memberjunction/testing-engine-base@6.1.9
+
 ## 6.1.8
 
 ### Patch Changes

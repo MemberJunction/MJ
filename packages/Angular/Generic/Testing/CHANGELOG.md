@@ -1,5 +1,21 @@
 # @memberjunction/ng-testing
 
+## 6.1.9
+
+### Patch Changes
+
+- Updated dependencies [146e8da]
+  - @memberjunction/global@6.1.9
+  - @memberjunction/ng-base-types@6.1.9
+  - @memberjunction/ng-code-editor@6.1.9
+  - @memberjunction/ng-container-directives@6.1.9
+  - @memberjunction/ng-notifications@6.1.9
+  - @memberjunction/graphql-dataprovider@6.1.9
+  - @memberjunction/core@6.1.9
+  - @memberjunction/core-entities@6.1.9
+  - @memberjunction/testing-engine-base@6.1.9
+  - @memberjunction/ng-ui-components@6.1.9
+
 ## 6.1.8
 
 ### Patch Changes

@@ -1,5 +1,30 @@
 # Change Log - @memberjunction/sqlserver-dataprovider
 
+## 6.1.9
+
+### Patch Changes
+
+- e09b378: A save on SQL Server now refuses a value in a numeric field that is not a number, with a clear error, instead of failing later in the database. A delete now renders its primary key the same way as a save, so a key containing a quote works.
+- Updated dependencies [146e8da]
+- Updated dependencies [3445812]
+- Updated dependencies [d163340]
+- Updated dependencies [d163340]
+  - @memberjunction/global@6.1.9
+  - @memberjunction/generic-database-provider@6.1.9
+  - @memberjunction/aiengine@6.1.9
+  - @memberjunction/ai@6.1.9
+  - @memberjunction/ai-vectordb@6.1.9
+  - @memberjunction/ai-vector-dupe@6.1.9
+  - @memberjunction/actions-base@6.1.9
+  - @memberjunction/actions@6.1.9
+  - @memberjunction/encryption@6.1.9
+  - @memberjunction/core@6.1.9
+  - @memberjunction/core-entities@6.1.9
+  - @memberjunction/queue@6.1.9
+  - @memberjunction/query-processor@6.1.9
+  - @memberjunction/ai-provider-bundle@6.1.9
+  - @memberjunction/sql-dialect@6.1.9
+
 ## 6.1.8
 
 ### Patch Changes

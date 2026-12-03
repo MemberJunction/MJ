@@ -1,5 +1,12 @@
 # @memberjunction/field-rules-transforms
 
+## 6.1.9
+
+### Patch Changes
+
+- Updated dependencies [146e8da]
+  - @memberjunction/global@6.1.9
+
 ## 6.1.8
 
 ### Patch Changes

@@ -1,5 +1,21 @@
 # Change Log - @memberjunction/aiengine
 
+## 6.1.9
+
+### Patch Changes
+
+- Updated dependencies [0bb8c3c]
+- Updated dependencies [146e8da]
+  - @memberjunction/storage@6.1.9
+  - @memberjunction/global@6.1.9
+  - @memberjunction/ai-core-plus@6.1.9
+  - @memberjunction/ai-engine-base@6.1.9
+  - @memberjunction/ai@6.1.9
+  - @memberjunction/ai-vectors-memory@6.1.9
+  - @memberjunction/actions-base@6.1.9
+  - @memberjunction/core@6.1.9
+  - @memberjunction/core-entities@6.1.9
+
 ## 6.1.8
 
 ### Patch Changes

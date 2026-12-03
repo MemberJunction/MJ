@@ -1,5 +1,34 @@
 # @memberjunction/ng-bootstrap-lite
 
+## 6.1.9
+
+### Patch Changes
+
+- Updated dependencies [c6b174b]
+- Updated dependencies [146e8da]
+- Updated dependencies [db745f5]
+- Updated dependencies [05dd21c]
+  - @memberjunction/ng-dashboard-viewer@6.1.9
+  - @memberjunction/ai-core-plus@6.1.9
+  - @memberjunction/ng-entity-viewer@6.1.9
+  - @memberjunction/ng-auth-services@6.1.9
+  - @memberjunction/ng-explorer-core@6.1.9
+  - @memberjunction/ai-engine-base@6.1.9
+  - @memberjunction/ai-realtime-client@6.1.9
+  - @memberjunction/ai-vectors-memory@6.1.9
+  - @memberjunction/actions-base@6.1.9
+  - @memberjunction/ng-core-entity-forms@6.1.9
+  - @memberjunction/ng-shared@6.1.9
+  - @memberjunction/ng-artifacts@6.1.9
+  - @memberjunction/ng-conversations@6.1.9
+  - @memberjunction/ng-entity-action-ux@6.1.9
+  - @memberjunction/ng-file-storage@6.1.9
+  - @memberjunction/communication-types@6.1.9
+  - @memberjunction/entity-communications-base@6.1.9
+  - @memberjunction/graphql-dataprovider@6.1.9
+  - @memberjunction/core@6.1.9
+  - @memberjunction/core-entities@6.1.9
+
 ## 6.1.8
 
 ### Patch Changes

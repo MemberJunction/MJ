@@ -1,5 +1,12 @@
 # @memberjunction/ai-bridge-livekit-native
 
+## 6.1.9
+
+### Patch Changes
+
+- @memberjunction/ai-bridge-livekit@6.1.9
+- @memberjunction/core@6.1.9
+
 ## 6.1.8
 
 ### Patch Changes

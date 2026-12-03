@@ -1,5 +1,12 @@
 # @memberjunction/interactive-component-types
 
+## 6.1.9
+
+### Patch Changes
+
+- @memberjunction/ai-vectors-memory@6.1.9
+- @memberjunction/core@6.1.9
+
 ## 6.1.8
 
 ### Patch Changes

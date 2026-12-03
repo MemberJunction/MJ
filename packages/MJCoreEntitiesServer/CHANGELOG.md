@@ -1,5 +1,44 @@
 # @memberjunction/core-entities-server
 
+## 6.1.9
+
+### Patch Changes
+
+- 3162699: Security fix in Widget Guest row filters (backport #6165).
+- Updated dependencies [c6b174b]
+- Updated dependencies [146e8da]
+- Updated dependencies [3445812]
+- Updated dependencies [d163340]
+- Updated dependencies [e09b378]
+- Updated dependencies [d163340]
+  - @memberjunction/sql-parser@6.1.9
+  - @memberjunction/global@6.1.9
+  - @memberjunction/ai-core-plus@6.1.9
+  - @memberjunction/integration-engine@6.1.9
+  - @memberjunction/generic-database-provider@6.1.9
+  - @memberjunction/sqlserver-dataprovider@6.1.9
+  - @memberjunction/aiengine@6.1.9
+  - @memberjunction/scheduling-engine@6.1.9
+  - @memberjunction/ai-engine-base@6.1.9
+  - @memberjunction/ai@6.1.9
+  - @memberjunction/tag-engine@6.1.9
+  - @memberjunction/ai-prompts@6.1.9
+  - @memberjunction/ai-vectordb@6.1.9
+  - @memberjunction/ai-vector-dupe@6.1.9
+  - @memberjunction/ai-vectors-memory@6.1.9
+  - @memberjunction/actions-base@6.1.9
+  - @memberjunction/communication-types@6.1.9
+  - @memberjunction/communication-engine@6.1.9
+  - @memberjunction/doc-utils@6.1.9
+  - @memberjunction/integration-pk-classifier@6.1.9
+  - @memberjunction/core@6.1.9
+  - @memberjunction/core-entities@6.1.9
+  - @memberjunction/templates@6.1.9
+  - @memberjunction/ai-provider-bundle@6.1.9
+  - @memberjunction/predictive-studio-core@6.1.9
+  - @memberjunction/sql-converter@6.1.9
+  - @memberjunction/sql-dialect@6.1.9
+
 ## 6.1.8
 
 ### Patch Changes

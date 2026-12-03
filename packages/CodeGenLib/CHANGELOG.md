@@ -1,5 +1,45 @@
 # Change Log - @memberjunction/codegen-lib
 
+## 6.1.9
+
+### Patch Changes
+
+- Updated dependencies [c6b174b]
+- Updated dependencies [146e8da]
+- Updated dependencies [3445812]
+- Updated dependencies [d163340]
+- Updated dependencies [e09b378]
+- Updated dependencies [d163340]
+- Updated dependencies [3162699]
+  - @memberjunction/sql-parser@6.1.9
+  - @memberjunction/global@6.1.9
+  - @memberjunction/ai-core-plus@6.1.9
+  - @memberjunction/generic-database-provider@6.1.9
+  - @memberjunction/postgresql-dataprovider@6.1.9
+  - @memberjunction/sqlserver-dataprovider@6.1.9
+  - @memberjunction/core-entities-server@6.1.9
+  - @memberjunction/external-data-sources@6.1.9
+  - @memberjunction/aiengine@6.1.9
+  - @memberjunction/server-bootstrap-lite@6.1.9
+  - @memberjunction/ai@6.1.9
+  - @memberjunction/ai-prompts@6.1.9
+  - @memberjunction/actions-base@6.1.9
+  - @memberjunction/actions@6.1.9
+  - @memberjunction/cli-core@6.1.9
+  - @memberjunction/external-data-source-databricks@6.1.9
+  - @memberjunction/external-data-source-mongodb@6.1.9
+  - @memberjunction/external-data-source-mysql@6.1.9
+  - @memberjunction/external-data-source-oracle@6.1.9
+  - @memberjunction/external-data-source-postgres@6.1.9
+  - @memberjunction/external-data-source-sqlserver@6.1.9
+  - @memberjunction/external-data-source-snowflake@6.1.9
+  - @memberjunction/core@6.1.9
+  - @memberjunction/core-entities@6.1.9
+  - @memberjunction/query-processor@6.1.9
+  - @memberjunction/ai-provider-bundle@6.1.9
+  - @memberjunction/config@6.1.9
+  - @memberjunction/sql-dialect@6.1.9
+
 ## 6.1.8
 
 ### Patch Changes

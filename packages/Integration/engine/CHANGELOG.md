@@ -1,5 +1,18 @@
 # @memberjunction/integration-engine
 
+## 6.1.9
+
+### Patch Changes
+
+- 146e8da: Security fix in `SafeExpressionEvaluator` and field-rule / integration formula expressions (backport of #5583). Adds `SafeExpressionEvaluator.ScreenExpression(expression, allowedIdentifiers)`, `APPROVED_EXPRESSION_GLOBALS`, and an optional `contextKeys` argument to `validateSyntax`.
+- Updated dependencies [146e8da]
+  - @memberjunction/global@6.1.9
+  - @memberjunction/integration-engine-base@6.1.9
+  - @memberjunction/integration-pk-classifier@6.1.9
+  - @memberjunction/integration-progress-artifacts@6.1.9
+  - @memberjunction/core@6.1.9
+  - @memberjunction/core-entities@6.1.9
+
 ## 6.1.8
 
 ### Patch Changes

@@ -21,14 +21,14 @@
     "typescript": "^5.9.3"
   },
   "dependencies": {
-    "@memberjunction/actions-base": "6.1.8",
-    "@memberjunction/actions": "6.1.8",
-    "@memberjunction/global": "6.1.8",
-    "@memberjunction/core": "6.1.8",
-    "@memberjunction/core-entities": "6.1.8",
-    "@memberjunction/core-entities-server": "6.1.8",
-    "@memberjunction/ai": "6.1.8",
-    "@memberjunction/aiengine": "6.1.8",
+    "@memberjunction/actions-base": "6.1.9",
+    "@memberjunction/actions": "6.1.9",
+    "@memberjunction/global": "6.1.9",
+    "@memberjunction/core": "6.1.9",
+    "@memberjunction/core-entities": "6.1.9",
+    "@memberjunction/core-entities-server": "6.1.9",
+    "@memberjunction/ai": "6.1.9",
+    "@memberjunction/aiengine": "6.1.9",
     "zod": "^3.25.0"
   },
   "repository": {

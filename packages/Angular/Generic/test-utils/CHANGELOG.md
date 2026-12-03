@@ -1,5 +1,11 @@
 # @memberjunction/ng-test-utils
 
+## 6.1.9
+
+### Patch Changes
+
+- @memberjunction/core@6.1.9
+
 ## 6.1.8
 
 ### Patch Changes

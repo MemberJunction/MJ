@@ -1,5 +1,21 @@
 # Change Log - @memberjunction/actions-content-autotag
 
+## 6.1.9
+
+### Patch Changes
+
+- Updated dependencies [0bb8c3c]
+- Updated dependencies [146e8da]
+- Updated dependencies [d163340]
+  - @memberjunction/core-actions@6.1.9
+  - @memberjunction/global@6.1.9
+  - @memberjunction/content-autotagging@6.1.9
+  - @memberjunction/ai-vector-sync@6.1.9
+  - @memberjunction/actions-base@6.1.9
+  - @memberjunction/actions@6.1.9
+  - @memberjunction/core@6.1.9
+  - @memberjunction/core-entities@6.1.9
+
 ## 6.1.8
 
 ### Patch Changes

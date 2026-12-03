@@ -1,5 +1,90 @@
 # @memberjunction/ng-dashboards
 
+## 6.1.9
+
+### Patch Changes
+
+- 0bb8c3c: Fix escaping order in string handling flagged by CodeQL: Google Drive queries escape backslashes before quotes, and folder lookups, file-type filters and provider-specific values are escaped too (a name with a quote no longer breaks the query), skill frontmatter and `WWW-Authenticate` descriptions escape backslashes, Component Studio emits valid accessors for non-identifier display fields and quotes field names as string literals, HTML entity decoders decode each entity once (`&amp;lt;` stays `&lt;`), the mobile HTML renderer drops out-of-range numeric entities instead of throwing, new-user domain patterns treat regex metacharacters literally, and two no-op replaces in the LinkedIn article action are removed.
+- db745f5: Reveal hover-gated row actions on keyboard focus, and stop a card collapsing under
+  its own content.
+  - `view-selector` and `home-dashboard` gated row/pin actions on `:hover` alone. At
+    `opacity: 0` they were pointer-only — invisible to a tabbing keyboard user and
+    unreachable without a mouse. Added `:focus-within`.
+  - `ps-catalog` cards had no `flex-shrink: 0`. The default shrink compressed the guide
+    card below its own content at 1280x720 (46px vs 166px) and the overflow landed
+    _behind_ the `position: relative` gallery cards, making filter chips genuinely
+    unclickable.
+
+  Note: roughly 20 other stylesheets still gate row actions on `:hover` alone. Not
+  addressed here — worth a dedicated sweep.
+
+- e1191cf: Testing dashboard: Submit on the Review tab now saves the review. The feedback record did not get the required reviewer, so the save failed in the browser with no message. The current user is now set as the reviewer, and a failed save writes its reason to the console. The Review queue, the feedback numbers and the run history now read saved reviews. Their queries filtered on `CreatedAt`, a field that the feedback record does not have, so a reviewed item stayed in the queue.
+- Updated dependencies [c6b174b]
+- Updated dependencies [146e8da]
+- Updated dependencies [db745f5]
+- Updated dependencies [d163340]
+  - @memberjunction/ng-dashboard-viewer@6.1.9
+  - @memberjunction/global@6.1.9
+  - @memberjunction/ai-core-plus@6.1.9
+  - @memberjunction/ng-entity-viewer@6.1.9
+  - @memberjunction/export-engine@6.1.9
+  - @memberjunction/ai-engine-base@6.1.9
+  - @memberjunction/tag-engine-base@6.1.9
+  - @memberjunction/api-keys-base@6.1.9
+  - @memberjunction/actions-base@6.1.9
+  - @memberjunction/ng-base-application@6.1.9
+  - @memberjunction/ng-core-entity-forms@6.1.9
+  - @memberjunction/ng-explorer-settings@6.1.9
+  - @memberjunction/ng-shared@6.1.9
+  - @memberjunction/ng-testing@6.1.9
+  - @memberjunction/ng-action-gallery@6.1.9
+  - @memberjunction/ng-actions@6.1.9
+  - @memberjunction/ng-agent-requests@6.1.9
+  - @memberjunction/ng-agents@6.1.9
+  - @memberjunction/ng-ai-test-harness@6.1.9
+  - @memberjunction/ng-archive-manager@6.1.9
+  - @memberjunction/ng-base-forms@6.1.9
+  - @memberjunction/ng-base-types@6.1.9
+  - @memberjunction/ng-clustering@6.1.9
+  - @memberjunction/ng-code-editor@6.1.9
+  - @memberjunction/ng-composer@6.1.9
+  - @memberjunction/ng-container-directives@6.1.9
+  - @memberjunction/ng-conversations@6.1.9
+  - @memberjunction/ng-credentials@6.1.9
+  - @memberjunction/ng-entity-relationship-diagram@6.1.9
+  - @memberjunction/ng-list-management@6.1.9
+  - @memberjunction/ng-map-view@6.1.9
+  - @memberjunction/ng-notifications@6.1.9
+  - @memberjunction/ng-query-viewer@6.1.9
+  - @memberjunction/ng-react@6.1.9
+  - @memberjunction/ng-record-process-studio@6.1.9
+  - @memberjunction/ng-resource-permissions@6.1.9
+  - @memberjunction/ng-scheduling@6.1.9
+  - @memberjunction/ng-search@6.1.9
+  - @memberjunction/ng-shared-generic@6.1.9
+  - @memberjunction/ng-task-graph-editor@6.1.9
+  - @memberjunction/ng-trees@6.1.9
+  - @memberjunction/ng-user-routines@6.1.9
+  - @memberjunction/ng-versions@6.1.9
+  - @memberjunction/credentials@6.1.9
+  - @memberjunction/graphql-dataprovider@6.1.9
+  - @memberjunction/integration-engine-base@6.1.9
+  - @memberjunction/core@6.1.9
+  - @memberjunction/core-entities@6.1.9
+  - @memberjunction/templates-base-types@6.1.9
+  - @memberjunction/testing-engine-base@6.1.9
+  - @memberjunction/ng-export-service@6.1.9
+  - @memberjunction/interactive-component-types@6.1.9
+  - @memberjunction/ng-media-player@6.1.9
+  - @memberjunction/ng-tabstrip@6.1.9
+  - @memberjunction/ng-filter-builder@6.1.9
+  - @memberjunction/ng-markdown@6.1.9
+  - @memberjunction/ng-ui-components@6.1.9
+  - @memberjunction/ng-word-cloud@6.1.9
+  - @memberjunction/predictive-studio-core@6.1.9
+  - @memberjunction/lists-base@6.1.9
+  - @memberjunction/theme-engine@6.1.9
+
 ## 6.1.8
 
 ### Patch Changes

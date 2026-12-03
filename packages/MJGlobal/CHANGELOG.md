@@ -1,5 +1,11 @@
 # Change Log - @memberjunction/global
 
+## 6.1.9
+
+### Patch Changes
+
+- 146e8da: Security fix in `SafeExpressionEvaluator` and field-rule / integration formula expressions (backport of #5583). Adds `SafeExpressionEvaluator.ScreenExpression(expression, allowedIdentifiers)`, `APPROVED_EXPRESSION_GLOBALS`, and an optional `contextKeys` argument to `validateSyntax`.
+
 ## 6.1.8
 
 ## 6.1.7

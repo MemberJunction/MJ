@@ -1,5 +1,23 @@
 # @memberjunction/notifications
 
+## 6.1.9
+
+### Patch Changes
+
+- Updated dependencies [146e8da]
+- Updated dependencies [3445812]
+- Updated dependencies [d163340]
+- Updated dependencies [e09b378]
+- Updated dependencies [d163340]
+  - @memberjunction/global@6.1.9
+  - @memberjunction/generic-database-provider@6.1.9
+  - @memberjunction/sqlserver-dataprovider@6.1.9
+  - @memberjunction/communication-types@6.1.9
+  - @memberjunction/communication-engine@6.1.9
+  - @memberjunction/core@6.1.9
+  - @memberjunction/core-entities@6.1.9
+  - @memberjunction/templates@6.1.9
+
 ## 6.1.8
 
 ### Patch Changes

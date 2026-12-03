@@ -1,5 +1,12 @@
 # @memberjunction/sql-parser
 
+## 6.1.9
+
+### Patch Changes
+
+- c6b174b: Security fix in TestQuerySQL, the integration webhook sender, and the dashboard WebURL panel (backport of #5817 and its follow-up #5851).
+  - @memberjunction/sql-dialect@6.1.9
+
 ## 6.1.8
 
 ### Patch Changes

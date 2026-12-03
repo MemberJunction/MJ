@@ -1,5 +1,12 @@
 # @memberjunction/ng-export-service
 
+## 6.1.9
+
+### Patch Changes
+
+- Updated dependencies [d163340]
+  - @memberjunction/export-engine@6.1.9
+
 ## 6.1.8
 
 ### Patch Changes

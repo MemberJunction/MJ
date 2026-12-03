@@ -1,5 +1,27 @@
 # @memberjunction/telephony-adapters
 
+## 6.1.9
+
+### Patch Changes
+
+- Updated dependencies [0bb8c3c]
+- Updated dependencies [146e8da]
+- Updated dependencies [3445812]
+- Updated dependencies [d163340]
+- Updated dependencies [d163340]
+  - @memberjunction/ai-agents@6.1.9
+  - @memberjunction/global@6.1.9
+  - @memberjunction/generic-database-provider@6.1.9
+  - @memberjunction/ai-bridge-base@6.1.9
+  - @memberjunction/ai-bridge-ringcentral@6.1.9
+  - @memberjunction/ai-bridge-teams@6.1.9
+  - @memberjunction/ai-bridge-twilio@6.1.9
+  - @memberjunction/ai-bridge-vonage@6.1.9
+  - @memberjunction/ai-bridge-server@6.1.9
+  - @memberjunction/core@6.1.9
+  - @memberjunction/core-entities@6.1.9
+  - @memberjunction/server-extensions-core@6.1.9
+
 ## 6.1.8
 
 ### Patch Changes

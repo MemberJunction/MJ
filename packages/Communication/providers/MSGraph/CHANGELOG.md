@@ -1,5 +1,20 @@
 # Change Log - @memberjunction/communication-ms-graph
 
+## 6.1.9
+
+### Patch Changes
+
+- Updated dependencies [146e8da]
+- Updated dependencies [e09b378]
+  - @memberjunction/global@6.1.9
+  - @memberjunction/sqlserver-dataprovider@6.1.9
+  - @memberjunction/aiengine@6.1.9
+  - @memberjunction/ai@6.1.9
+  - @memberjunction/communication-types@6.1.9
+  - @memberjunction/core@6.1.9
+  - @memberjunction/core-entities@6.1.9
+  - @memberjunction/ai-provider-bundle@6.1.9
+
 ## 6.1.8
 
 ### Patch Changes

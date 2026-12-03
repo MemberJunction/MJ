@@ -1,5 +1,15 @@
 # @memberjunction/ng-feedback
 
+## 6.1.9
+
+### Patch Changes
+
+- @memberjunction/ng-base-types@6.1.9
+- @memberjunction/ng-shared-generic@6.1.9
+- @memberjunction/graphql-dataprovider@6.1.9
+- @memberjunction/core@6.1.9
+- @memberjunction/ng-ui-components@6.1.9
+
 ## 6.1.8
 
 ### Patch Changes

@@ -1,5 +1,21 @@
 # @memberjunction/postgresql-dataprovider
 
+## 6.1.9
+
+### Patch Changes
+
+- 3445812: Loading a record, and the row-level security check on one, now refuse a value for a numeric primary key that is not a number, with a clear error, instead of failing later in the database. Cleaning up geocodes after a delete now handles a key containing a quote.
+- Updated dependencies [146e8da]
+- Updated dependencies [3445812]
+- Updated dependencies [d163340]
+- Updated dependencies [d163340]
+  - @memberjunction/global@6.1.9
+  - @memberjunction/generic-database-provider@6.1.9
+  - @memberjunction/ai-vectordb@6.1.9
+  - @memberjunction/core@6.1.9
+  - @memberjunction/query-processor@6.1.9
+  - @memberjunction/sql-dialect@6.1.9
+
 ## 6.1.8
 
 ### Patch Changes

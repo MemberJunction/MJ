@@ -1,5 +1,18 @@
 # @memberjunction/livekit-room-server
 
+## 6.1.9
+
+### Patch Changes
+
+- Updated dependencies [146e8da]
+  - @memberjunction/global@6.1.9
+  - @memberjunction/ai@6.1.9
+  - @memberjunction/ai-bridge-base@6.1.9
+  - @memberjunction/ai-bridge-livekit@6.1.9
+  - @memberjunction/ai-bridge-server@6.1.9
+  - @memberjunction/core@6.1.9
+  - @memberjunction/core-entities@6.1.9
+
 ## 6.1.8
 
 ### Patch Changes

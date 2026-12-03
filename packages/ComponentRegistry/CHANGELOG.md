@@ -1,5 +1,18 @@
 # @memberjunction/component-registry-server
 
+## 6.1.9
+
+### Patch Changes
+
+- Updated dependencies [146e8da]
+- Updated dependencies [e09b378]
+  - @memberjunction/global@6.1.9
+  - @memberjunction/sqlserver-dataprovider@6.1.9
+  - @memberjunction/core@6.1.9
+  - @memberjunction/core-entities@6.1.9
+  - @memberjunction/interactive-component-types@6.1.9
+  - @memberjunction/dynamic-packages@6.1.9
+
 ## 6.1.8
 
 ### Patch Changes

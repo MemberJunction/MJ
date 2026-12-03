@@ -1,5 +1,24 @@
 # @memberjunction/ng-query-viewer
 
+## 6.1.9
+
+### Patch Changes
+
+- Updated dependencies [146e8da]
+- Updated dependencies [d163340]
+  - @memberjunction/global@6.1.9
+  - @memberjunction/export-engine@6.1.9
+  - @memberjunction/ng-base-types@6.1.9
+  - @memberjunction/ng-code-editor@6.1.9
+  - @memberjunction/ng-notifications@6.1.9
+  - @memberjunction/ng-shared-generic@6.1.9
+  - @memberjunction/core@6.1.9
+  - @memberjunction/core-entities@6.1.9
+  - @memberjunction/ng-export-service@6.1.9
+  - @memberjunction/ng-markdown@6.1.9
+  - @memberjunction/ng-ui-components@6.1.9
+  - @memberjunction/ng-pagination@6.1.9
+
 ## 6.1.8
 
 ### Patch Changes

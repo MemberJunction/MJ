@@ -1,5 +1,7 @@
 # @memberjunction/theme-engine
 
+## 6.1.9
+
 ## 6.1.8
 
 ## 6.1.7

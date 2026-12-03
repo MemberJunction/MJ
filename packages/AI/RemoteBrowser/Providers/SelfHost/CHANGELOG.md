@@ -1,5 +1,16 @@
 # @memberjunction/remote-browser-selfhost
 
+## 6.1.9
+
+### Patch Changes
+
+- Updated dependencies [146e8da]
+  - @memberjunction/global@6.1.9
+  - @memberjunction/computer-use@6.1.9
+  - @memberjunction/remote-browser-base@6.1.9
+  - @memberjunction/remote-browser-cdp@6.1.9
+  - @memberjunction/core@6.1.9
+
 ## 6.1.8
 
 ### Patch Changes
