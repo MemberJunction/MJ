@@ -7451,9 +7451,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         return found;
     }
 
-    /** True when `query` or `sqlToInspect` reads `MJ: Record Changes` (Finding 428). */
-    private queryTouchesRecordChanges(query: MJQueryEntityExtended, sqlToInspect?: string): boolean {
-        if (!this.IsPostRunViewProtectedEntity('MJ: Record Changes')) {
+    /** True when `query` or `sqlToInspect` reads `MJ: Record Changes` (Finding 428 / 811). */
+    private queryTouchesRecordChanges(
+        query: MJQueryEntityExtended,
+        sqlToInspect?: string,
+        requireRegisteredHook: boolean = true,
+    ): boolean {
+        if (requireRegisteredHook && !this.IsPostRunViewProtectedEntity('MJ: Record Changes')) {
             return false;
         }
         const entitiesById = IndexByUUID(this.Entities);
@@ -7504,10 +7508,37 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         contextUser?: UserInfo,
     ): Promise<Record<string, unknown>[]> {
         const user = contextUser || this.CurrentUser;
-        if (!user || GenericDatabaseProvider.isSystemOrOwnerUser(user)) {
+        if (!user || WellKnownUserSource.Instance.IsSystemUser(user)) {
             return rows;
         }
-        if (!this.queryTouchesRecordChanges(query, renderedSQL)) {
+        // Decision A50 / Finding 811: check whether the query reads vwRecordChanges unconditionally
+        // (even before PostRunView hook registration) so Owner queries NEVER expose blind-review rows.
+        if (!this.queryTouchesRecordChanges(query, renderedSQL, false)) {
+            return rows;
+        }
+        const blindEntity = this.EntityByName('MJ: AI Agent Proposal Blind Reviews');
+        if (GenericDatabaseProvider.isSystemOrOwnerUser(user)) {
+            if (!blindEntity) {
+                return rows;
+            }
+            const blindIdLower = blindEntity.ID.trim().toLowerCase();
+            if (rows.length > 0 && !('EntityID' in rows[0]) && !('entityid' in rows[0])) {
+                const sqlLower = renderedSQL.toLowerCase();
+                const excludesBlind =
+                    sqlLower.includes(blindIdLower) &&
+                    (sqlLower.includes('<>') || sqlLower.includes('!=') || sqlLower.includes('not in'));
+                if (!excludesBlind) {
+                    this.logQueryRunRefusal(query, user, { deniedEntities: ['MJ: AI Agent Proposal Blind Reviews'] });
+                    throw new Error(this.queryRunRefusalMessage(requestedLabel));
+                }
+                return rows;
+            }
+            return rows.filter((row) => {
+                const eid = row['EntityID'] ?? row['entityid'];
+                return typeof eid !== 'string' || !UUIDsEqual(eid, blindEntity.ID);
+            });
+        }
+        if (!this.IsPostRunViewProtectedEntity('MJ: Record Changes')) {
             return rows;
         }
         const rowFilter = GetRecordChangeQueryRowFilter();
@@ -7532,6 +7563,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 throw new Error(this.queryRunRefusalMessage(requestedLabel));
             }
             if (!WellKnownUserSource.Instance.IsSystemUser(user)) {
+                const rawSql = typeof query.GetPlatformSQL === 'function' ? query.GetPlatformSQL(this.PlatformKey) : (query.SQL ?? '');
+                if (ClientClauseScreen.ContainsDynamicSQL(rawSql, this.Dialect)) {
+                    this.logQueryRunRefusal(query, user, {
+                        deniedEntities: [],
+                        unrecognizedRelationRefusal: 'dynamic SQL execution (EXEC/EXECUTE/sp_executesql/DO) is prohibited in saved queries (Finding 809)',
+                    });
+                    throw new Error(this.queryRunRefusalMessage(requestedLabel));
+                }
                 const systemOnlyEntities = this.findSystemOnlyEntitiesInQuery(query);
                 if (systemOnlyEntities.length > 0) {
                     this.logQueryRunRefusal(query, user, { deniedEntities: systemOnlyEntities });
@@ -7749,6 +7788,29 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * its denied columns dropped instead of being refused.
      */
     private checkRenderedQuery(query: MJQueryEntityExtended, renderedSQL: string, user: UserInfo, logRefusal = true): QueryRunCheckResult {
+        // Decision A50 / Findings 771 & 809: unconditionally refuse dynamic SQL and any reference
+        // to server-only blind-review tables for ALL non-system callers (including Owner & role-list queries).
+        if (!WellKnownUserSource.Instance.IsSystemUser(user)) {
+            if (ClientClauseScreen.ContainsDynamicSQL(renderedSQL, this.Dialect)) {
+                const refusal: QueryRunCheckResult = {
+                    canRun: false,
+                    deniedEntities: [],
+                    unrecognizedRelationRefusal: 'dynamic SQL execution (EXEC/EXECUTE/sp_executesql/DO) is prohibited in saved queries (Finding 809)',
+                };
+                if (logRefusal) {
+                    this.logQueryRunRefusal(query, user, refusal);
+                }
+                return refusal;
+            }
+            const systemOnlyEntities = this.findSystemOnlyEntitiesInQuery(query, renderedSQL);
+            if (systemOnlyEntities.length > 0) {
+                const refusal: QueryRunCheckResult = { canRun: false, deniedEntities: systemOnlyEntities };
+                if (logRefusal) {
+                    this.logQueryRunRefusal(query, user, refusal);
+                }
+                return refusal;
+            }
+        }
         // Finding 401 (388) & Finding 470: refuse rendered SQL that touches any PostRunView-protected
         // entity OR references any relation unrecognized in entity metadata (including Approved queries,
         // role-list queries, and composed/templated queries) for non-Owner, non-system callers.
@@ -8983,7 +9045,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         params: RunQueryParams,
         contextUser?: UserInfo,
     ): Promise<{ rows: Record<string, unknown>[]; totalRowCount: number; executionTime: number }> {
-        const usePaging = QueryPagingEngine.ShouldPage(params.StartRow, params.MaxRows);
+        const syntheticAdhocQuery = { ID: 'adhoc', Name: 'Ad-Hoc Query', QueryEntities: [] } as unknown as MJQueryEntityExtended;
+        const preRenderTouchesRC =
+            !IsSystemUser(contextUser) && this.queryTouchesRecordChanges(syntheticAdhocQuery, params.SQL ?? '');
+        const usePaging = !preRenderTouchesRC && QueryPagingEngine.ShouldPage(params.StartRow, params.MaxRows);
         const startRow = QueryPagingEngine.ResolveStartRow(params.StartRow);
         const rendered = RenderPipeline.Run(params.SQL!, {
             Platform: this.PlatformKey as DatabasePlatform,
@@ -8997,7 +9062,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const options = this.adhocSQLOptions(params);
         if (!usePaging) {
             const { result, executionTime } = await this.executeQueryWithTiming(rendered.FinalSQL, contextUser, undefined, options);
-            const { paginatedResult, totalRowCount } = this.applyQueryPagination(result, params);
+            const filteredResult = await this.filterRecordChangeQueryRowsIfNeeded(
+                syntheticAdhocQuery,
+                rendered.Trace.AfterTemplates,
+                result,
+                'Ad-Hoc Query',
+                contextUser,
+            );
+            const { paginatedResult, totalRowCount } = this.applyQueryPagination(filteredResult, params);
             return { rows: paginatedResult, totalRowCount, executionTime };
         }
         const start = Date.now();
@@ -9005,7 +9077,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             this.ExecuteSQL<Record<string, unknown>>(rendered.FinalSQL, undefined, options, contextUser),
             this.countAdhocRows(rendered.PagingResult?.CountSQL ?? null, options, contextUser),
         ]);
-        const rows = dataResult ?? [];
+        const rows = await this.filterRecordChangeQueryRowsIfNeeded(
+            syntheticAdhocQuery,
+            rendered.Trace.AfterTemplates,
+            dataResult ?? [],
+            'Ad-Hoc Query',
+            contextUser,
+        );
         return { rows, totalRowCount: total ?? startRow + rows.length, executionTime: Date.now() - start };
     }
 
@@ -9779,6 +9857,12 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         pkNeedsQuotes: boolean,
         user: UserInfo | undefined,
     ): string | null {
+        if (
+            GenericDatabaseProvider.SYSTEM_ONLY_POST_RUN_VIEW_ENTITIES.has(relEntityInfo.Name.trim().toLowerCase()) &&
+            (!user || !WellKnownUserSource.Instance.IsSystemUser(user))
+        ) {
+            return null;
+        }
         if (user && !relEntityInfo.GetUserPermisions(user)?.CanRead) {
             return null;
         }
@@ -10226,11 +10310,23 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             return { Filter: '', RowFilter: '', Refusal: `Invalid ItemFilter for dataset item '${code}': contains one or more forbidden keywords` };
         }
         const filter = whereClause && clientFilter ? `${whereClause} AND (${clientFilter})` : (whereClause || clientFilter);
+        const entityName = String(item['Entity']);
+        // Decision A50 / Finding 801: unconditionally refuse server-only blind review store on Datasets
+        // for every non-system caller (including Owner), regardless of CanRead grants.
+        if (
+            GenericDatabaseProvider.SYSTEM_ONLY_POST_RUN_VIEW_ENTITIES.has(entityName.trim().toLowerCase()) &&
+            (!contextUser || !WellKnownUserSource.Instance.IsSystemUser(contextUser))
+        ) {
+            return {
+                Filter: '',
+                RowFilter: '',
+                Refusal: `Access denied: ${entityName} is a server-only D41 blind-sample holdout store and cannot be read via Datasets by non-system callers (Decision A50).`,
+            };
+        }
         if (!contextUser || datasetName === GenericDatabaseProvider._mjMetadataDatasetName) {
             return { Filter: filter, RowFilter: '', Refusal: null };
         }
 
-        const entityName = String(item['Entity']);
         const entity = this.EntityByName(entityName);
         if (!entity) {
             return { Filter: filter, RowFilter: '', Refusal: `Entity '${entityName}' of dataset item '${code}' not found in metadata` };

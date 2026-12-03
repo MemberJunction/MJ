@@ -225,7 +225,7 @@ import {
     SQLServerVectorDatabase,
 } from '@memberjunction/ai-vectors-sqlserver';
 
-// @memberjunction/core-entities (571 classes)
+// @memberjunction/core-entities (572 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -293,6 +293,7 @@ import {
     MJAIAgentPermissionEntity,
     MJAIAgentPersonaEntity,
     MJAIAgentPromptEntity,
+    MJAIAgentProposalBlindReviewEntity,
     MJAIAgentRelationshipEntity,
     MJAIAgentRequestEntity,
     MJAIAgentRequestTypeEntity,
@@ -1302,7 +1303,7 @@ import {
     UserRoutineDispatcherDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (124 classes)
+// @memberjunction/core-entities-server (125 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1317,10 +1318,10 @@ import {
     MJAIAgentExampleEntityServer,
     MJAIAgentLearningCycleProposalEntityServer,
     MJAIAgentLearningCycleProposalSourceEntityServer,
-    MJAIAgentProposalBlindReviewEntityServer,
     MJAIAgentModalityEntityServer,
     MJAIAgentNoteEntityServer,
     MJAIAgentPersonaEntityServer,
+    MJAIAgentProposalBlindReviewEntityServer,
     MJAIAgentRelationshipEntityServer,
     MJAIAgentSessionBridgeEntityServer,
     MJAIAgentSessionBridgeParticipantEntityServer,
@@ -1431,7 +1432,7 @@ import {
     QueryRefreshExtractionServerOperation,
 } from '@memberjunction/core-entities-server';
 
-// @memberjunction/core-actions (209 classes)
+// @memberjunction/core-actions (210 classes)
 import {
     APIRateLimiterAction,
     ActionSmithAgent,
@@ -1600,6 +1601,7 @@ import {
     RetryAction,
     ReverseGeocodeAction,
     RevertInteractiveFormAction,
+    ReviewCanonProposalsAction,
     RevokeListInvitationAction,
     RunAdhocQueryAction,
     RunClusterAnalysisAction,
@@ -1878,6 +1880,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAIAgentPermissionEntity,
     MJAIAgentPersonaEntity,
     MJAIAgentPromptEntity,
+    MJAIAgentProposalBlindReviewEntity,
     MJAIAgentRelationshipEntity,
     MJAIAgentRequestEntity,
     MJAIAgentRequestTypeEntity,
@@ -1945,11 +1948,11 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAPIKeyUsageLogEntity,
     MJAPIScopeEntity,
     MJAccessControlRuleEntity,
-    MJAccessControlRuleEntityExtended,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJAccessControlRuleEntityExtended,
     MJActionAuthorizationEntity,
     MJActionCategoryEntity,
     MJActionContextEntity,
@@ -2149,11 +2152,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJFileEntity,
     MJFileEntityRecordLinkEntity,
     MJFileStorageAccountEntity,
-    MJFileStorageAccountPermissionEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJFileStorageAccountPermissionEntity,
     MJFileStorageProviderEntity,
     MJFormChromeRuleEntity,
     MJGeneratedCodeCategoryEntity,
@@ -2353,11 +2356,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJUserRecordLogEntity,
     MJUserRoleEntity,
     MJUserRoutineEntity,
-    MJUserRoutineRecipientEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJUserRoutineRecipientEntity,
     MJUserRoutineRunEntity,
     MJUserSettingEntity,
     MJUserViewCategoryEntity,
@@ -2557,11 +2560,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJFeaturePipelineVersionEntityExtended,
     MJRecordProcessEntityExtended,
     GeocodioGeocodingProvider,
-    GoogleGeocodingProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    GoogleGeocodingProvider,
     HereGeocodingProvider,
     DatabaseWellKnownUserSource,
     MemberJunctionConnector,
@@ -2761,15 +2764,15 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJAIAgentEntityServer,
     MJAIAgentExampleEntityServer,
     MJAIAgentLearningCycleProposalEntityServer,
-    MJAIAgentLearningCycleProposalSourceEntityServer,
-    MJAIAgentProposalBlindReviewEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    MJAIAgentLearningCycleProposalSourceEntityServer,
     MJAIAgentModalityEntityServer,
     MJAIAgentNoteEntityServer,
     MJAIAgentPersonaEntityServer,
+    MJAIAgentProposalBlindReviewEntityServer,
     MJAIAgentRelationshipEntityServer,
     MJAIAgentSessionBridgeEntityServer,
     MJAIAgentSessionBridgeParticipantEntityServer,
@@ -2965,12 +2968,12 @@ const CLASS_REGISTRATIONS_5: any[] = [
     GetFormContributionsForEntityAction,
     GetGraphContextAction,
     GetListRecordsAction,
-    GetMetadataAction,
-    GetMyAgentContextAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    GetMetadataAction,
+    GetMyAgentContextAction,
     GetMyCalendarAndAvailabilityAction,
     GetObjectAction,
     GetRecordAction,
@@ -3049,6 +3052,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     RetryAction,
     ReverseGeocodeAction,
     RevertInteractiveFormAction,
+    ReviewCanonProposalsAction,
     RevokeListInvitationAction,
     RunAdhocQueryAction,
     RunClusterAnalysisAction,
@@ -3173,7 +3177,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1386;
+export const CLASS_REGISTRATIONS_COUNT = 1388;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

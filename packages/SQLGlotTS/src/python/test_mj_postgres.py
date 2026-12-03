@@ -1291,6 +1291,14 @@ if _rv["sql"] or _rv["unhandled"] or [d["kind"] for d in _rv["dropped"]] != ["SP
 else:
     print("ok   sp_refreshview is accounted as an SP-REFRESHVIEW drop naming the view")
 
+# --- Findings 795, 812 & 867: INSERT ... SELECT boolean coercion (preserves integer columns) ---
+check("INSERT ... SELECT coerces known BIT columns to TRUE/FALSE while keeping INT columns numeric",
+      "CREATE TABLE ${flyway:defaultSchema}.SampleMeta (IsUnique BIT NOT NULL, IsPrimaryKey BIT NOT NULL, Sequence INT NOT NULL);\nGO\n"
+      "INSERT INTO ${flyway:defaultSchema}.SampleMeta (IsUnique, IsPrimaryKey, Sequence) "
+      "SELECT 1, 0, 1 WHERE NOT EXISTS (SELECT 1 FROM ${flyway:defaultSchema}.SampleMeta);",
+      must_contain=['SELECT TRUE, FALSE, 1'],
+      must_not_contain=['SELECT 1, 0, 1', 'SELECT TRUE, FALSE, TRUE'])
+
 check_exp_attribute_references()
 
 

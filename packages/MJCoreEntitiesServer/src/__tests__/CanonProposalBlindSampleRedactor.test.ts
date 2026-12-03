@@ -167,19 +167,44 @@ describe('Decision A50 Blind Review Server-Only Isolation & Guards (Findings 728
         expect(scopedAllowed).toBe(true);
     });
 
-    it('Decision A50 (Findings 752 & 771): injects SQL exclusion on MJ: Record Changes even for Owner & count_only, and strips blind review rows', async () => {
-        // Explicit Record Changes filter targeting blind review EntityID is refused in PreRunView
-        await expect(
-            GraphRecordChangesPreRunViewHook(
-                {
-                    EntityName: 'MJ: Record Changes',
-                    ExtraFilter: `[EntityID] = '${BLIND_ENTITY_ID}'`,
-                    ResultType: 'simple',
-                },
-                OWNER_USER,
-                mockProvider,
-            ),
-        ).rejects.toThrow(/server-only D41 blind-sample holdout store/i);
+    it('Decision A50 (Findings 752, 771 & 810): neutralizes explicit blind Record Changes filter cleanly (no throw), injects SQL exclusion even for Owner & count_only, and strips blind review rows', async () => {
+        // Finding 810: explicit Record Changes filter targeting blind review EntityID neutralizes in PreRunView (no throw)
+        // and returns clean failed RunViewResult in PostRunView!
+        const blockedParams = await GraphRecordChangesPreRunViewHook(
+            {
+                EntityName: 'MJ: Record Changes',
+                ExtraFilter: `[EntityID] = '${BLIND_ENTITY_ID}'`,
+                ResultType: 'simple',
+            },
+            OWNER_USER,
+            mockProvider,
+        );
+        expect(blockedParams.ExtraFilter).toBe('1 = 0');
+        expect(blockedParams.MaxRows).toBe(0);
+        const blockedPost = await GraphRecordChangesPostRunViewHook(
+            blockedParams,
+            {
+                Success: true,
+                Results: [],
+                UserViewObject: null,
+                RowCount: 0,
+                TotalRowCount: 0,
+                ExecutionTime: 1,
+                ErrorMessage: '',
+            },
+            OWNER_USER,
+            mockProvider,
+        );
+        expect(blockedPost.Success).toBe(false);
+        expect(blockedPost.ErrorMessage).toMatch(/server-only D41 blind-sample holdout store/i);
+
+        // Finding 810: blind PreRunView hook with missing provider does NOT neutralize unrelated RunViews without EntityName
+        const unrelatedNoProvider = await CanonProposalBlindReviewPreRunViewHook(
+            { ViewID: '00000000-0000-0000-0000-000000000099', ResultType: 'simple' },
+            STEWARD_USER,
+            undefined,
+        );
+        expect(unrelatedNoProvider.ExtraFilter).toBeUndefined();
 
         // Finding 771: even count_only query as Owner gets SQL predicate excluding blindEntity.ID!
         const ownerCountPre = await GraphRecordChangesPreRunViewHook(

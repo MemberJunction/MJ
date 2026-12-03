@@ -11,20 +11,17 @@
  */
 
 import {
-    type BaseEntity,
     type DatabasePlatform,
     type IMetadataProvider,
-    RunView,
-    ServerOperationScopeManager,
     type UserInfo,
     WellKnownUserSource,
 } from '@memberjunction/core';
-import { EscapeSQLString, IsValidUUID, SafeJSONParse, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { IsValidUUID, SafeJSONParse, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type { MJAIAgentLearningCycleProposalEntity } from '../generated/entity_subclasses';
 
 /**
- * Strongly typed record shape for the API-excluded (`IncludeInAPI = false`) server-only
- * `MJ: AI Agent Proposal Blind Reviews` holdout table (Decision A50 / Findings 752 & 791).
+ * Strongly typed record shape for the server-only
+ * `MJ: AI Agent Proposal Blind Reviews` holdout table (Decision A50 / A52 / Findings 752 & 791).
  */
 export interface CanonProposalBlindReviewRecord {
     ID: string;
@@ -35,10 +32,6 @@ export interface CanonProposalBlindReviewRecord {
     RecommendationJSON: string;
     RevealedAt: Date | null;
 }
-
-type MockBlindReviewEntityObject = BaseEntity & CanonProposalBlindReviewRecord;
-
-const BLIND_REVIEW_SERVER_OP_KEY = 'CanonProposal.BlindReviewStore';
 
 interface BlindSqlExtension {
     ExecuteSQL<T = Record<string, unknown>>(
@@ -51,14 +44,35 @@ interface BlindSqlExtension {
     QuoteIdentifier?: (name: string) => string;
     QuoteSchemaAndView?: (schemaName: string, objectName: string) => string;
     BuildParameterPlaceholder?: (index: number) => string;
+    SupportsEntityTransactions?: boolean;
+    IsInEntityTransaction?: () => boolean;
 }
 
 type BlindSqlProvider = IMetadataProvider & BlindSqlExtension;
 
-function asBlindSqlProvider(provider: IMetadataProvider): BlindSqlProvider | null {
-    return 'ExecuteSQL' in provider && typeof (provider as Partial<BlindSqlExtension>).ExecuteSQL === 'function'
-        ? (provider as BlindSqlProvider)
-        : null;
+function requireBlindSqlProvider(provider: IMetadataProvider | null | undefined, operationLabel: string): BlindSqlProvider {
+    if (!provider) {
+        throw new Error(
+            `Cannot execute ${operationLabel}: metadata provider is required (Decision A50 / Finding 781).`,
+        );
+    }
+    if (!('ExecuteSQL' in provider) || typeof (provider as Partial<BlindSqlExtension>).ExecuteSQL !== 'function') {
+        throw new Error(
+            `Cannot execute ${operationLabel}: provider lacks ExecuteSQL for server-only '${PROPOSAL_BLIND_REVIEW_ENTITY}' store (Decision A50 / Finding 868).`,
+        );
+    }
+    const sqlProvider = provider as BlindSqlProvider;
+    if (sqlProvider.SupportsEntityTransactions !== true) {
+        throw new Error(
+            `Cannot execute ${operationLabel}: provider must support entity transactions for atomic '${PROPOSAL_BLIND_REVIEW_ENTITY}' access (Decision A50 / Finding 781).`,
+        );
+    }
+    if (typeof sqlProvider.IsInEntityTransaction === 'function' && !sqlProvider.IsInEntityTransaction()) {
+        throw new Error(
+            `Cannot execute ${operationLabel}: '${PROPOSAL_BLIND_REVIEW_ENTITY}' must be accessed inside an active entity transaction (Decision A50 / Finding 781).`,
+        );
+    }
+    return sqlProvider;
 }
 
 function resolveBlindReviewTableMeta(provider: BlindSqlProvider, operationLabel: string): {
@@ -347,13 +361,9 @@ export interface RevealedBlindReviewPayload {
 }
 
 /**
- * Decision A50 (Findings 752, 771, 781 & 791): inserts the withheld blind-sample AI review row into
- * `AIAgentProposalBlindReview` inside the active entity transaction.
- *
- * On SQL providers, uses parameterized `ExecuteSQL` directly against the base table so the entity
- * can remain completely API-locked (`IncludeInAPI = false`, `Allow*API = false`, zero role grants,
- * zero `RecordChange` rows). On in-memory unit-test mock providers lacking `ExecuteSQL`, falls back
- * to `GetEntityObject` inside the server-engine authority frame.
+ * Decision A50 / A52 (Findings 752, 771, 781 & 868): inserts the withheld blind-sample AI review
+ * row into `AIAgentProposalBlindReview` inside the active entity transaction using parameterized
+ * `ExecuteSQL`. Fails closed when entity metadata, `ExecuteSQL`, or transaction support is missing.
  */
 export async function InsertBlindReviewInTx(params: {
     readonly ProposalID: string;
@@ -365,175 +375,109 @@ export async function InsertBlindReviewInTx(params: {
     readonly Provider: IMetadataProvider;
 }): Promise<void> {
     const { ProposalID, ContextUser, Provider } = params;
-    if (!Provider.EntityByName?.(PROPOSAL_BLIND_REVIEW_ENTITY)) {
+    const sqlProvider = requireBlindSqlProvider(Provider, `blind review insert for proposal '${ProposalID}'`);
+    if (!sqlProvider.EntityByName?.(PROPOSAL_BLIND_REVIEW_ENTITY)) {
         throw new Error(
             `Cannot store blind review for proposal '${ProposalID}': '${PROPOSAL_BLIND_REVIEW_ENTITY}' entity metadata is unavailable (Decision A50 / Finding 781).`,
         );
     }
-    const systemUser = (await WellKnownUserSource.Instance.GetSystemUser(Provider)) ?? ContextUser;
-    const sqlProvider = asBlindSqlProvider(Provider);
-    if (sqlProvider) {
-        if (!IsValidUUID(ProposalID)) {
-            throw new Error(`Invalid ProposalID '${ProposalID}' when storing blind review (Decision A50).`);
-        }
-        const { tableRef, qCol, p } = resolveBlindReviewTableMeta(sqlProvider, 'blind review insert');
-        const insertSql =
-            `INSERT INTO ${tableRef} ` +
-            `(${qCol('ProposalID')}, ${qCol('AIReviewerDecision')}, ${qCol('AIReviewerRationale')}, ${qCol('AIReviewerConfidence')}, ${qCol('RecommendationJSON')}) ` +
-            `VALUES (${p(0)}, ${p(1)}, ${p(2)}, ${p(3)}, ${p(4)})`;
-        await sqlProvider.ExecuteSQL(
-            insertSql,
-            [
-                ProposalID,
-                params.AIReviewerDecision,
-                params.AIReviewerRationale,
-                params.AIReviewerConfidence,
-                params.RecommendationJSON,
-            ],
-            { isMutation: true, ignoreLogging: true },
-            systemUser,
-        );
-        return;
+    if (!IsValidUUID(ProposalID)) {
+        throw new Error(`Invalid ProposalID '${ProposalID}' when storing blind review (Decision A50).`);
     }
-
-    await ServerOperationScopeManager.Instance.RunWithAuthority(
-        {
-            operationKey: BLIND_REVIEW_SERVER_OP_KEY,
-            source: 'ServerEngine',
-            allowedEntities: [PROPOSAL_BLIND_REVIEW_ENTITY],
-            userId: systemUser.ID,
-            targetRecordId: ProposalID,
-        },
-        async () => {
-            const blindRec = await Provider.GetEntityObject<MockBlindReviewEntityObject>(
-                PROPOSAL_BLIND_REVIEW_ENTITY,
-                systemUser,
-            );
-            blindRec.NewRecord();
-            blindRec.ProposalID = ProposalID;
-            blindRec.AIReviewerDecision = params.AIReviewerDecision;
-            blindRec.AIReviewerRationale = params.AIReviewerRationale;
-            blindRec.AIReviewerConfidence = params.AIReviewerConfidence;
-            blindRec.RecommendationJSON = params.RecommendationJSON;
-            if (!(await blindRec.Save())) {
-                throw new Error(
-                    `Failed saving server-only blind review record for proposal '${ProposalID}': ${blindRec.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-                );
-            }
-        },
+    const systemUser = (await WellKnownUserSource.Instance.GetSystemUser(sqlProvider)) ?? ContextUser;
+    const { tableRef, qCol, p } = resolveBlindReviewTableMeta(sqlProvider, 'blind review insert');
+    const insertSql =
+        `INSERT INTO ${tableRef} ` +
+        `(${qCol('ProposalID')}, ${qCol('AIReviewerDecision')}, ${qCol('AIReviewerRationale')}, ${qCol('AIReviewerConfidence')}, ${qCol('RecommendationJSON')}) ` +
+        `VALUES (${p(0)}, ${p(1)}, ${p(2)}, ${p(3)}, ${p(4)})`;
+    await sqlProvider.ExecuteSQL(
+        insertSql,
+        [
+            ProposalID,
+            params.AIReviewerDecision,
+            params.AIReviewerRationale,
+            params.AIReviewerConfidence,
+            params.RecommendationJSON,
+        ],
+        { isMutation: true, ignoreLogging: true },
+        systemUser,
     );
 }
 
 /**
- * Decision A50 (Findings 752, 771, 781 & 791): for blind-sampled proposals
+ * Decision A50 / A52 (Findings 752, 771, 781, 806 & 868): for blind-sampled proposals
  * (`ClassifyReviewBriefBlindSample === 'blind'`), locks and reads the withheld row from
  * `AIAgentProposalBlindReview` inside the settlement transaction, stamps `RevealedAt`, and returns
- * the revealed fields + spliced `ReviewBrief`. Fails closed (throws) when entity metadata or the
- * blind row is missing; returns `null` immediately for non-blind proposals.
+ * the revealed fields + spliced `ReviewBrief`.
+ *
+ * Fails closed (throws) when:
+ * - `ReviewBrief` is unparseable JSON and `aiReviewedAt` is set (Finding 806) — never silently treats
+ *   a corrupted brief as "not blind";
+ * - provider, `ExecuteSQL`, transaction support, entity metadata, or the blind vault row is missing.
+ * Returns `null` immediately for verified non-blind proposals.
  */
 export async function RevealBlindReviewInTx(
     proposalID: string,
     lockedReviewBrief: string | null,
     contextUser: UserInfo,
     provider: IMetadataProvider,
+    aiReviewedAt?: Date | string | null,
 ): Promise<RevealedBlindReviewPayload | null> {
-    if (ClassifyReviewBriefBlindSample(lockedReviewBrief) !== 'blind') {
+    const classification = ClassifyReviewBriefBlindSample(lockedReviewBrief);
+    if (classification === 'invalid' && aiReviewedAt != null) {
+        throw new Error(
+            `Cannot settle proposal '${proposalID}': ReviewBrief is unparseable JSON while AIReviewedAt is set; refusing to assume non-blind (Decision A50 / Finding 806).`,
+        );
+    }
+    if (classification !== 'blind') {
         return null;
     }
-    if (!provider.EntityByName?.(PROPOSAL_BLIND_REVIEW_ENTITY)) {
+    const sqlProvider = requireBlindSqlProvider(provider, `blind review reveal for proposal '${proposalID}'`);
+    if (!sqlProvider.EntityByName?.(PROPOSAL_BLIND_REVIEW_ENTITY)) {
         throw new Error(
             `Cannot settle blind-sampled proposal '${proposalID}': '${PROPOSAL_BLIND_REVIEW_ENTITY}' entity metadata is unavailable (Decision A50 / Finding 781).`,
         );
     }
-    const systemUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? contextUser;
-    const sqlProvider = asBlindSqlProvider(provider);
-    if (sqlProvider) {
-        if (!IsValidUUID(proposalID)) {
-            throw new Error(`Invalid ProposalID '${proposalID}' during blind review reveal (Decision A50).`);
-        }
-        const { tableRef, qCol, p } = resolveBlindReviewTableMeta(sqlProvider, 'blind review reveal');
-        const cols = [
-            qCol('ID'),
-            qCol('AIReviewerDecision'),
-            qCol('AIReviewerRationale'),
-            qCol('AIReviewerConfidence'),
-            qCol('RecommendationJSON'),
-        ].join(', ');
-        const selectSql =
-            sqlProvider.PlatformKey === 'postgresql'
-                ? `SELECT ${cols} FROM ${tableRef} WHERE ${qCol('ProposalID')} = ${p(0)} FOR UPDATE`
-                : `SELECT ${cols} FROM ${tableRef} WITH (UPDLOCK, ROWLOCK) WHERE ${qCol('ProposalID')} = ${p(0)}`;
-        const rows = await sqlProvider.ExecuteSQL<{
-            ID: string;
-            AIReviewerDecision: MJAIAgentLearningCycleProposalEntity['AIReviewerDecision'];
-            AIReviewerRationale: string | null;
-            AIReviewerConfidence: number | null;
-            RecommendationJSON: string;
-        }>(selectSql, [proposalID], { isMutation: false, ignoreLogging: true }, systemUser);
-        const blindRow = Array.isArray(rows) ? rows[0] : undefined;
-        if (!blindRow) {
-            throw new Error(
-                `Cannot settle blind-sampled proposal '${proposalID}': server-only blind review record is missing from '${PROPOSAL_BLIND_REVIEW_ENTITY}' (Decision A50 / Finding 781).`,
-            );
-        }
-        const updateSql = `UPDATE ${tableRef} SET ${qCol('RevealedAt')} = ${p(0)} WHERE ${qCol('ID')} = ${p(1)}`;
-        await sqlProvider.ExecuteSQL(
-            updateSql,
-            [new Date(), blindRow.ID],
-            { isMutation: true, ignoreLogging: true },
-            systemUser,
-        );
-        return {
-            AIReviewerDecision: blindRow.AIReviewerDecision,
-            AIReviewerRationale: blindRow.AIReviewerRationale ?? null,
-            AIReviewerConfidence: blindRow.AIReviewerConfidence != null ? Number(blindRow.AIReviewerConfidence) : null,
-            ReviewBrief: SpliceBlindRecommendationIntoReviewBrief(lockedReviewBrief, blindRow.RecommendationJSON),
-        };
+    if (!IsValidUUID(proposalID)) {
+        throw new Error(`Invalid ProposalID '${proposalID}' during blind review reveal (Decision A50).`);
     }
-
-    return ServerOperationScopeManager.Instance.RunWithAuthority(
-        {
-            operationKey: BLIND_REVIEW_SERVER_OP_KEY,
-            source: 'ServerEngine',
-            allowedEntities: [PROPOSAL_BLIND_REVIEW_ENTITY],
-            userId: systemUser.ID,
-            targetRecordId: proposalID,
-        },
-        async () => {
-            const rv = RunView.FromMetadataProvider(provider);
-            const res = await rv.RunView<MockBlindReviewEntityObject>(
-                {
-                    EntityName: PROPOSAL_BLIND_REVIEW_ENTITY,
-                    ExtraFilter: `[ProposalID] = '${EscapeSQLString(proposalID)}'`,
-                    MaxRows: 1,
-                    ResultType: 'entity_object',
-                    BypassCache: true,
-                },
-                systemUser,
-            );
-            if (!res.Success) {
-                throw new Error(
-                    `Failed loading server-only blind review record for proposal '${proposalID}' during settlement: ${res.ErrorMessage ?? 'unknown error'}`,
-                );
-            }
-            const blindRow = res.Results?.[0];
-            if (!blindRow) {
-                throw new Error(
-                    `Cannot settle blind-sampled proposal '${proposalID}': server-only blind review record is missing from '${PROPOSAL_BLIND_REVIEW_ENTITY}' (Decision A50 / Finding 781).`,
-                );
-            }
-            blindRow.RevealedAt = new Date();
-            if (!(await blindRow.Save())) {
-                throw new Error(
-                    `Failed stamping RevealedAt on blind review '${blindRow.ID}' for proposal '${proposalID}': ${blindRow.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-                );
-            }
-            return {
-                AIReviewerDecision: blindRow.AIReviewerDecision,
-                AIReviewerRationale: blindRow.AIReviewerRationale,
-                AIReviewerConfidence: blindRow.AIReviewerConfidence,
-                ReviewBrief: SpliceBlindRecommendationIntoReviewBrief(lockedReviewBrief, blindRow.RecommendationJSON),
-            };
-        },
+    const systemUser = (await WellKnownUserSource.Instance.GetSystemUser(sqlProvider)) ?? contextUser;
+    const { tableRef, qCol, p } = resolveBlindReviewTableMeta(sqlProvider, 'blind review reveal');
+    const cols = [
+        qCol('ID'),
+        qCol('AIReviewerDecision'),
+        qCol('AIReviewerRationale'),
+        qCol('AIReviewerConfidence'),
+        qCol('RecommendationJSON'),
+    ].join(', ');
+    const selectSql =
+        sqlProvider.PlatformKey === 'postgresql'
+            ? `SELECT ${cols} FROM ${tableRef} WHERE ${qCol('ProposalID')} = ${p(0)} FOR UPDATE`
+            : `SELECT ${cols} FROM ${tableRef} WITH (UPDLOCK, ROWLOCK) WHERE ${qCol('ProposalID')} = ${p(0)}`;
+    const rows = await sqlProvider.ExecuteSQL<{
+        ID: string;
+        AIReviewerDecision: MJAIAgentLearningCycleProposalEntity['AIReviewerDecision'];
+        AIReviewerRationale: string | null;
+        AIReviewerConfidence: number | null;
+        RecommendationJSON: string;
+    }>(selectSql, [proposalID], { isMutation: false, ignoreLogging: true }, systemUser);
+    const blindRow = Array.isArray(rows) ? rows[0] : undefined;
+    if (!blindRow) {
+        throw new Error(
+            `Cannot settle blind-sampled proposal '${proposalID}': server-only blind review record is missing from '${PROPOSAL_BLIND_REVIEW_ENTITY}' (Decision A50 / Finding 781).`,
+        );
+    }
+    const updateSql = `UPDATE ${tableRef} SET ${qCol('RevealedAt')} = ${p(0)} WHERE ${qCol('ID')} = ${p(1)}`;
+    await sqlProvider.ExecuteSQL(
+        updateSql,
+        [new Date(), blindRow.ID],
+        { isMutation: true, ignoreLogging: true },
+        systemUser,
     );
+    return {
+        AIReviewerDecision: blindRow.AIReviewerDecision,
+        AIReviewerRationale: blindRow.AIReviewerRationale ?? null,
+        AIReviewerConfidence: blindRow.AIReviewerConfidence != null ? Number(blindRow.AIReviewerConfidence) : null,
+        ReviewBrief: SpliceBlindRecommendationIntoReviewBrief(lockedReviewBrief, blindRow.RecommendationJSON),
+    };
 }

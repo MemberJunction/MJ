@@ -1,11 +1,11 @@
 [
   {
     "_comments": [
-      "Server-only D41 blind-sample AI reviewer holdout store (Decision A50 / Finding 752): no Record Change history, no caching, no user search, no public API rows/mutations, and zero client role permissions."
+      "Server-only D41 blind-sample AI reviewer holdout store (Decision A50 / A52 / Finding 752): IncludeInAPI=true so CodeGen emits the entity subclass for codegen-tail & FK-delete coverage gates, while all 5 Allow*API flags are false, AllowCaching=false, TrackRecordChanges=false, zero client role permissions, and unconditional code-level refusals block every non-system caller (including Owner)."
     ],
     "fields": {
       "Name": "MJ: AI Agent Proposal Blind Reviews",
-      "IncludeInAPI": false,
+      "IncludeInAPI": true,
       "AllowAllRowsAPI": false,
       "AllowCreateAPI": false,
       "AllowUpdateAPI": false,
@@ -26,10 +26,6 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Proposal Blind Reviews&RoleID=@lookup:MJ: Roles.Name=UI"
-          },
-          "sync": {
-            "lastModified": "2026-12-03T11:37:53.013Z",
-            "checksum": "5d5a75ff1826cde843d30029d92b97a98de3463d95ab65ce7f048abbdab9ed01"
           }
         },
         {
@@ -41,10 +37,6 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Proposal Blind Reviews&RoleID=@lookup:MJ: Roles.Name=Developer"
-          },
-          "sync": {
-            "lastModified": "2026-12-03T11:37:53.033Z",
-            "checksum": "5d5a75ff1826cde843d30029d92b97a98de3463d95ab65ce7f048abbdab9ed01"
           }
         },
         {
@@ -56,25 +48,17 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Proposal Blind Reviews&RoleID=@lookup:MJ: Roles.Name=Integration"
-          },
-          "sync": {
-            "lastModified": "2026-12-03T11:37:53.045Z",
-            "checksum": "5d5a75ff1826cde843d30029d92b97a98de3463d95ab65ce7f048abbdab9ed01"
           }
         }
       ]
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent Proposal Blind Reviews"
-    },
-    "sync": {
-      "lastModified": "2026-12-03T11:37:52.970Z",
-      "checksum": "0dd4dc35a74aea1ca526ce9c3ff299f4510001d851efa87de363d0183e243daf"
     }
   },
   {
     "_comments": [
-      "Hide incoming AI Agent Proposal Blind Reviews relationship from Proposal forms and API bundles (Decision A50)."
+      "Hide incoming AI Agent Proposal Blind Reviews relationship from Proposal forms and API bundles (Decision A50 / A52)."
     ],
     "fields": {
       "Name": "MJ: AI Agent Learning Cycle Proposals"
@@ -88,10 +72,6 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Relationships.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Learning Cycle Proposals&RelatedEntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Proposal Blind Reviews&RelatedEntityJoinField=ProposalID"
-          },
-          "sync": {
-            "lastModified": "2026-12-03T11:37:53.086Z",
-            "checksum": "1c7da65e84981d09a839496a681e6536417994d223c638146a16fe0ad67c3087"
           }
         }
       ]

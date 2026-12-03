@@ -11,7 +11,7 @@
  * @module @memberjunction/core-entities
  */
 
-import { LogError, RunView, ServerOperationScopeManager, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { DatabaseProviderBase, LogError, RunView, ServerOperationScopeManager, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { EscapeSQLString, NormalizeUUID, UUIDMap, UUIDSet } from '@memberjunction/global';
 import type {
     MJAIAgentLearningCycleProposalEntity,
@@ -395,11 +395,12 @@ async function collectExpiredProvisionalCandidates(input: {
     let hasMore = false;
 
     for (;;) {
+        const pageStart = currentStart;
         const page = await loadDueAppliedProvisionalProposalsPage(
             input.GraphID,
             input.GraphsEntityID,
             input.Now,
-            currentStart,
+            pageStart,
             input.MaxRows,
             input.ContextUser,
             input.Provider,
@@ -409,7 +410,6 @@ async function collectExpiredProvisionalCandidates(input: {
         if (page.rows.length === 0) {
             break;
         }
-        currentStart += page.rows.length;
 
         const stillProvisional = await filterTargetsStillProvisionalAndUnextended(
             input.GraphID,
@@ -419,7 +419,20 @@ async function collectExpiredProvisionalCandidates(input: {
             input.ContextUser,
             input.Provider,
         );
+        // Finding 834: map verified candidates back to their exact source row index so if
+        // candidates reach MaxRows mid-page, NextStartRow points to the FIRST unconsumed row
+        // (zero due items skipped between pages!).
+        const verifiedByProposalId = new Map<string, ProposalExpiryCandidate>();
         for (const cand of stillProvisional) {
+            verifiedByProposalId.set(NormalizeUUID(cand.ID), cand);
+        }
+
+        let consumedRows = page.rows.length;
+        for (let i = 0; i < page.rows.length; i++) {
+            const cand = verifiedByProposalId.get(NormalizeUUID(page.rows[i].ID));
+            if (!cand) {
+                continue;
+            }
             const key = `${cand.IsConcept ? 'c' : 'e'}:${NormalizeUUID(cand.TargetID)}`;
             const problemKey = `canon:provisional-expiry:${cand.IsConcept ? 'concept' : 'edge'}:${NormalizeUUID(cand.TargetID)}`;
             if (input.OpenProblemKeys.has(problemKey)) {
@@ -430,22 +443,24 @@ async function collectExpiredProvisionalCandidates(input: {
                 continue;
             }
             if (!seenTargetKeys.has(key)) {
+                if (candidates.length >= input.MaxRows) {
+                    consumedRows = i;
+                    hasMore = true;
+                    break;
+                }
                 seenTargetKeys.add(key);
                 candidates.push(cand);
             }
         }
+        currentStart = pageStart + consumedRows;
         if (candidates.length >= input.MaxRows || !page.hasMore) {
             break;
         }
     }
 
     const sorted = candidates.sort((a, b) => a.ReviewByDate.getTime() - b.ReviewByDate.getTime());
-    const bounded = sorted.slice(0, input.MaxRows);
-    if (sorted.length > input.MaxRows) {
-        hasMore = true;
-    }
     return {
-        Candidates: bounded,
+        Candidates: sorted,
         CheckedCount: checkedCount,
         SkippedAlreadyOpenCount: skippedAlreadyOpen,
         HasMore: hasMore,
@@ -650,6 +665,27 @@ async function loadDueAppliedProvisionalProposalsPage(
     const scopeClause = graphsEntityId ? `[PrimaryScopeEntityID] = '${EscapeSQLString(graphsEntityId)}' AND ` : '';
     const escapedGraph = EscapeSQLString(graphId);
     const escapedNow = EscapeSQLString(now.toISOString());
+
+    // Finding 843: on SQL database providers, push target Status = 'Provisional' into the due query
+    // so already-ratified or retired Applied proposals are not rescanned on every batch run.
+    let targetStillProvisionalClause = `([AppliedGraphConceptID] IS NOT NULL OR [AppliedGraphEdgeID] IS NOT NULL)`;
+    if (provider instanceof DatabaseProviderBase) {
+        const conceptEnt = provider.EntityByName(CONCEPTS_ENTITY);
+        const edgeEnt = provider.EntityByName(EDGES_ENTITY);
+        if (conceptEnt?.BaseView && conceptEnt.SchemaName && edgeEnt?.BaseView && edgeEnt.SchemaName) {
+            const cView = provider.QuoteSchemaAndView(conceptEnt.SchemaName, conceptEnt.BaseView);
+            const eView = provider.QuoteSchemaAndView(edgeEnt.SchemaName, edgeEnt.BaseView);
+            const qId = provider.QuoteIdentifier('ID');
+            const qGraphId = provider.QuoteIdentifier('GraphID');
+            const qStatus = provider.QuoteIdentifier('Status');
+            const qConceptId = provider.QuoteIdentifier('AppliedGraphConceptID');
+            const qEdgeId = provider.QuoteIdentifier('AppliedGraphEdgeID');
+            targetStillProvisionalClause =
+                `((${qConceptId} IS NOT NULL AND EXISTS (SELECT 1 FROM ${cView} gc WHERE gc.${qId} = ${qConceptId} AND gc.${qGraphId} = '${escapedGraph}' AND gc.${qStatus} = 'Provisional')) ` +
+                `OR (${qEdgeId} IS NOT NULL AND EXISTS (SELECT 1 FROM ${eView} ge WHERE ge.${qId} = ${qEdgeId} AND ge.${qGraphId} = '${escapedGraph}' AND ge.${qStatus} = 'Provisional')))`;
+        }
+    }
+
     const res = await rv.RunView<DueProposalRow>(
         {
             EntityName: PROPOSAL_LEDGER_ENTITY,
@@ -657,7 +693,7 @@ async function loadDueAppliedProvisionalProposalsPage(
             ExtraFilter:
                 `${scopeClause}[PrimaryScopeRecordID] = '${escapedGraph}' AND [Status] = 'Applied' ` +
                 `AND [ReviewByDate] IS NOT NULL AND [ReviewByDate] <= '${escapedNow}' ` +
-                `AND ([AppliedGraphConceptID] IS NOT NULL OR [AppliedGraphEdgeID] IS NOT NULL)`,
+                `AND ${targetStillProvisionalClause}`,
             OrderBy: 'ReviewByDate ASC, ID ASC',
             StartRow: startRow,
             MaxRows: maxRows + 1,

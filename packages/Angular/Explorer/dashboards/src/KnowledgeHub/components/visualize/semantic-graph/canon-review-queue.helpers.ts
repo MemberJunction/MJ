@@ -88,6 +88,8 @@ export interface CanonReviewQueueViewItem {
     readonly AIReviewState?: MJAIAgentLearningCycleProposalEntity['AIReviewState'];
     readonly AIReviewAttemptCount?: number;
     readonly AIReviewLastError?: string | null;
+    /** True when the signed-in user holds `Approve` on the proposal's graph (or is Owner) — gates Reset AI Review (Finding 842). */
+    readonly CanApprove?: boolean;
     readonly Brief: ParsedCanonReviewBrief;
 }
 
@@ -162,6 +164,7 @@ export interface FleetGraphGroup {
     readonly GraphType: string;
     readonly IsCanon: boolean;
     readonly CanApprove: boolean;
+    readonly HistoryTruncated?: boolean;
     readonly TotalDecisions: number;
     readonly Rows: FleetDecisionClassMatrixRow[];
 }

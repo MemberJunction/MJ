@@ -26,6 +26,7 @@ import type {
   MJAIAgentPermissionEntityType,
   MJAIAgentPersonaEntityType,
   MJAIAgentPromptEntityType,
+  MJAIAgentProposalBlindReviewEntityType,
   MJAIAgentRelationshipEntityType,
   MJAIAgentRequestTypeEntityType,
   MJAIAgentRequestEntityType,
@@ -9048,6 +9049,221 @@ export class MJAIAgentRequestTypeEntity extends BaseEntity<MJAIAgentRequestTypeE
     }
     set RequiresResponse(value: boolean) {
         this.Set('RequiresResponse', value);
+    }
+}
+
+
+/**
+ * MJ: AI Agent Proposal Blind Reviews - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: AIAgentProposalBlindReview
+ * * Base View: vwAIAgentProposalBlindReviews
+ * * @description Server-only D41 blind-sample AI review holdout store (Decision A50). Holds the AI reviewer decision, rationale, confidence, and brief recommendation off the client-readable proposal ledger row until human settlement copies them onto AIAgentLearningCycleProposal inside the settlement transaction.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: AI Agent Proposal Blind Reviews')
+export class MJAIAgentProposalBlindReviewEntity extends BaseEntity<MJAIAgentProposalBlindReviewEntityType> {
+    /**
+    * Loads the MJ: AI Agent Proposal Blind Reviews record from the database
+    * @param ID: string - primary key value to load the MJ: AI Agent Proposal Blind Reviews record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJAIAgentProposalBlindReviewEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * MJ: AI Agent Proposal Blind Reviews - AllowCreateAPI and AllowUpdateAPI are both set to 0 in the database.  Save is not allowed, so this method is generated to override the base class method and throw an error. To enable save for this entity, set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.
+    * @public
+    * @method
+    * @override
+    * @memberof MJAIAgentProposalBlindReviewEntity
+    * @throws {Error} - Save is not allowed for MJ: AI Agent Proposal Blind Reviews, to enable it set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.
+    */
+    public override async Save(options?: EntitySaveOptions) : Promise<boolean> {
+        throw new Error('Save is not allowed for MJ: AI Agent Proposal Blind Reviews, to enable it set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.');
+    }
+
+    /**
+    * MJ: AI Agent Proposal Blind Reviews - AllowDeleteAPI is set to 0 in the database.  Delete is not allowed, so this method is generated to override the base class method and throw an error. To enable delete for this entity, set AllowDeleteAPI to 1 in the database.
+    * @public
+    * @method
+    * @override
+    * @memberof MJAIAgentProposalBlindReviewEntity
+    * @throws {Error} - Delete is not allowed for MJ: AI Agent Proposal Blind Reviews, to enable it set AllowDeleteAPI to 1 in the database.
+    */
+    public override async Delete(): Promise<boolean> {
+        throw new Error('Delete is not allowed for MJ: AI Agent Proposal Blind Reviews, to enable it set AllowDeleteAPI to 1 in the database.');
+    }
+
+    /**
+    * Validate() method override for MJ: AI Agent Proposal Blind Reviews entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * AIReviewerConfidence: AI reviewer confidence must be between 0 and 1 when provided.
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateAIReviewerConfidenceRange(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * AI reviewer confidence must be between 0 and 1 when provided.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateAIReviewerConfidenceRange(result: ValidationResult) {
+    	if (this.AIReviewerConfidence != null && (this.AIReviewerConfidence < 0 || this.AIReviewerConfidence > 1)) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"AIReviewerConfidence",
+    			"AI reviewer confidence must be between 0 and 1.",
+    			this.AIReviewerConfidence,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    * * Description: Primary key of the server-only blind-sample AI review record.
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: ProposalID
+    * * Display Name: Proposal
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Agent Learning Cycle Proposals (vwAIAgentLearningCycleProposals.ID)
+    * * Description: Foreign key (1:1 unique) to the blind-sampled AIAgentLearningCycleProposal row.
+    */
+    get ProposalID(): string {
+        return this.Get('ProposalID');
+    }
+    set ProposalID(value: string) {
+        this.Set('ProposalID', value);
+    }
+
+    /**
+    * * Field Name: AIReviewerDecision
+    * * Display Name: AI Reviewer Decision
+    * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Approve
+    *   * Needs Revision
+    *   * Reject
+    * * Description: Withheld AI reviewer decision (Approve, Reject, Needs Revision) copied onto AIAgentLearningCycleProposal upon settlement.
+    */
+    get AIReviewerDecision(): 'Approve' | 'Needs Revision' | 'Reject' {
+        return this.Get('AIReviewerDecision');
+    }
+    set AIReviewerDecision(value: 'Approve' | 'Needs Revision' | 'Reject') {
+        this.Set('AIReviewerDecision', value);
+    }
+
+    /**
+    * * Field Name: AIReviewerRationale
+    * * Display Name: AI Reviewer Rationale
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Withheld AI reviewer rationale copied onto AIAgentLearningCycleProposal upon settlement.
+    */
+    get AIReviewerRationale(): string | null {
+        return this.Get('AIReviewerRationale');
+    }
+    set AIReviewerRationale(value: string | null) {
+        this.Set('AIReviewerRationale', value);
+    }
+
+    /**
+    * * Field Name: AIReviewerConfidence
+    * * Display Name: AI Reviewer Confidence
+    * * SQL Data Type: decimal(5, 4)
+    * * Description: Withheld AI reviewer calibrated confidence score in [0, 1] copied onto AIAgentLearningCycleProposal upon settlement.
+    */
+    get AIReviewerConfidence(): number | null {
+        return this.Get('AIReviewerConfidence');
+    }
+    set AIReviewerConfidence(value: number | null) {
+        this.Set('AIReviewerConfidence', value);
+    }
+
+    /**
+    * * Field Name: RecommendationJSON
+    * * Display Name: Recommendation JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Serialized CanonReviewBriefRecommendation JSON spliced back into AIAgentLearningCycleProposal.ReviewBrief upon settlement.
+    */
+    get RecommendationJSON(): string {
+        return this.Get('RecommendationJSON');
+    }
+    set RecommendationJSON(value: string) {
+        this.Set('RecommendationJSON', value);
+    }
+
+    /**
+    * * Field Name: RevealedAt
+    * * Display Name: Revealed At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when this blind review was revealed and copied onto AIAgentLearningCycleProposal inside the settlement transaction.
+    */
+    get RevealedAt(): Date | null {
+        return this.Get('RevealedAt');
+    }
+    set RevealedAt(value: Date | null) {
+        this.Set('RevealedAt', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: Proposal
+    * * Display Name: Proposal Content
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Proposal(): string | null {
+        return this.Get('Proposal');
     }
 }
 

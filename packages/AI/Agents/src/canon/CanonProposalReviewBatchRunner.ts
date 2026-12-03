@@ -6,53 +6,31 @@
  */
 
 import {
-    CompositeKey,
-    LogError,
-    RunInEntityTransaction,
-    RunView,
-    ServerOperationScopeManager,
-    type IMetadataProvider,
-    type UserInfo,
+    CompositeKey, LogError, RunInEntityTransaction, RunView, ServerOperationScopeManager,
+    type IMetadataProvider, type UserInfo,
 } from '@memberjunction/core';
 import {
-    ApplyAutomaticProposalPromotion,
-    ComputeDecisionClassAutonomySuggestionsFromSettings,
-    EvaluateHumanAIAgreement,
-    FormatDecisionClassKey,
-    GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
-    GRAPH_PROPOSAL_REVIEW_RESET_OPERATION,
-    GraphEngine,
-    LockAndReadProposalRowInTx,
-    ProcessExpiredProvisionalProposals,
-    PROPOSAL_LEDGER_ENTITY,
-    RunWithInMemoryProposalLock,
-    type AutomaticProposalPromotionResult,
-    type DecisionClassAgreementRecord,
-    type DecisionClassAutonomySuggestion,
-    type ExpiredProvisionalProcessingResult,
-    type MJAIAgentLearningCycleProposalEntity,
-    type MJGraphDecisionClassEntity,
+    ApplyAutomaticProposalPromotion, ComputeDecisionClassAutonomySuggestionsFromSettings,
+    EvaluateHumanAIAgreement, FormatDecisionClassKey, GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
+    GRAPH_PROPOSAL_REVIEW_RESET_OPERATION, GraphEngine, LockAndReadProposalRowInTx,
+    ProcessExpiredProvisionalProposals, PROPOSAL_LEDGER_ENTITY, RunWithInMemoryProposalLock,
+    type AutomaticProposalPromotionResult, type DecisionClassAgreementRecord,
+    type DecisionClassAutonomySuggestion, type ExpiredProvisionalProcessingResult,
+    type MJAIAgentLearningCycleProposalEntity, type MJGraphDecisionClassEntity,
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
-    GetConfiguredCanonReviewerModelIDs,
-    ResolveIndependentReviewerModelID,
-    ReviewCanonProposalWithAI,
-    type ICanonAIReviewerModel,
-    type ReviewCanonProposalWithAIResult,
+    BLIND_SAMPLE_REVIEW_FAILURE_MESSAGE, BlindCalibrationReviewError,
+    GetConfiguredCanonReviewerModelIDs, ResolveIndependentReviewerModelID, ReviewCanonProposalWithAI,
+    type ICanonAIReviewerModel, type ReviewCanonProposalWithAIResult,
 } from './CanonProposalAIReviewer';
 import {
-    LoadConceptTypesById,
-    LoadHumanSettledRequestIds,
-    LoadProposalDependentsForReview,
-    LoadProposalEvidenceLinksForReview,
-    ReadCanonReviewBatchCaps,
-    type CanonProposalReviewBatchCaps,
+    LoadConceptTypesById, LoadHumanSettledRequestIds, LoadProposalDependentsForReview,
+    LoadProposalEvidenceLinksForReview, ReadCanonReviewBatchCaps, type CanonProposalReviewBatchCaps,
 } from './CanonProposalReviewBatchHelpers';
 
 const GRAPHS_ENTITY = 'MJ: Graphs';
 const GRAPH_DECISION_CLASSES_ENTITY = 'MJ: Graph Decision Classes';
-const MAX_EXPIRY_PAGES_PER_GRAPH = 1000; // Safety ceiling when draining HasMore pages per graph (Finding 783)
 
 type TransactableProvider = Parameters<typeof RunInEntityTransaction>[0];
 
@@ -279,7 +257,7 @@ export async function RunCanonProposalReviewBatch(
           };
 
     const expiryOutcome = runProvisionalExpiry
-        ? await executeProvisionalExpiryStage(uniqueGraphIds, now, contextUser, provider)
+        ? await executeProvisionalExpiryStage(uniqueGraphIds, now, caps.MaxExpiryPagesPerGraph, contextUser, provider)
         : { Results: [] as ExpiredProvisionalProcessingResult[], Errors: [] as CanonProposalReviewExpiryError[] };
 
     const autonomy = await computeReadOnlyAutonomySuggestions(uniqueGraphIds, caps.MaxAutonomyHistoryRows, contextUser, provider);
@@ -468,6 +446,8 @@ async function processSingleProposalInBatch(input: {
             EvidenceLinks: evidenceResult.Links,
             EvidenceLinksTruncated: evidenceResult.Truncated,
             TotalEvidenceLinksCount: evidenceResult.TotalCount,
+            ExcerptsWithheld: evidenceResult.ExcerptsWithheld,
+            ExcerptsWithheldReason: evidenceResult.ExcerptsWithheldReason,
             Dependents: dependentsResult.Dependents,
             DependentsTruncated: dependentsResult.Truncated,
             TotalDependentsCount: dependentsResult.TotalCount,
@@ -478,15 +458,21 @@ async function processSingleProposalInBatch(input: {
             Provider: provider,
         });
     } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        LogError(`RunCanonProposalReviewBatch: failed reviewing proposal '${proposal.ID}': ${msg}`);
+        const isBlindFailure = err instanceof BlindCalibrationReviewError;
+        const rawMsg = err instanceof Error ? err.message : String(err);
+        // Finding 836: never persist raw prompt-runner error text or confidence values on blind items.
+        const clientSafeMsg = isBlindFailure ? BLIND_SAMPLE_REVIEW_FAILURE_MESSAGE : rawMsg;
+        LogError(
+            `RunCanonProposalReviewBatch: failed reviewing proposal '${proposal.ID}': ${isBlindFailure ? BLIND_SAMPLE_REVIEW_FAILURE_MESSAGE : rawMsg}`,
+        );
         const recorded = await recordFailedReviewAttemptOnProposal(
             proposal.ID,
             input.PriorAttempts,
             caps.MaxReviewAttempts,
-            msg,
+            clientSafeMsg,
             contextUser,
             provider,
+            isBlindFailure,
         );
         return {
             ProposalID: proposal.ID,
@@ -497,7 +483,9 @@ async function processSingleProposalInBatch(input: {
             TargetStatus: null,
             AttemptCount: recorded.AttemptCount,
             AttemptCapReached: recorded.CapReached,
-            ErrorMessage: recorded.SaveError ? `${msg} (attempt state save failed: ${recorded.SaveError})` : msg,
+            ErrorMessage: recorded.SaveError
+                ? `${clientSafeMsg} (attempt state save failed: ${recorded.SaveError})`
+                : clientSafeMsg,
         };
     }
 
@@ -540,6 +528,7 @@ async function processSingleProposalInBatch(input: {
 async function executeProvisionalExpiryStage(
     uniqueGraphIds: readonly string[],
     now: Date,
+    maxExpiryPagesPerGraph: number,
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<{ readonly Results: ExpiredProvisionalProcessingResult[]; readonly Errors: CanonProposalReviewExpiryError[] }> {
@@ -547,18 +536,19 @@ async function executeProvisionalExpiryStage(
     const errors: CanonProposalReviewExpiryError[] = [];
     for (const gid of uniqueGraphIds) {
         try {
-            // Finding 783: follow HasMore across pages until exhausted so large graphs never starve,
-            // recording an explicit error if the safety page cap is reached while HasMore remains true.
+            // Findings 783, 833 & 869: drain HasMore across pages up to the configured setting cap,
+            // avoiding duplicate page-cap error when paging stops due to a non-advancing StartRow.
             let startRow = 0;
             let checkedTotal = 0;
             let expiredTotal = 0;
             let skippedTotal = 0;
             let maxRowsCap = 100;
             let hasMore = false;
+            let stoppedOnNoAdvance = false;
             const raisedProposalIDs: string[] = [];
             const raisedApprovalRequestIDs: string[] = [];
 
-            for (let pageIndex = 0; pageIndex < MAX_EXPIRY_PAGES_PER_GRAPH; pageIndex++) {
+            for (let pageIndex = 0; pageIndex < maxExpiryPagesPerGraph; pageIndex++) {
                 const pageRes = await ProcessExpiredProvisionalProposals(gid, contextUser, provider, {
                     Now: now,
                     StartRow: startRow,
@@ -575,6 +565,7 @@ async function executeProvisionalExpiryStage(
                 }
                 const nextStart = pageRes.NextStartRow ?? startRow + pageRes.MaxRowsCap;
                 if (nextStart <= startRow) {
+                    stoppedOnNoAdvance = true;
                     errors.push({
                         GraphID: gid,
                         ErrorMessage: `Provisional expiry paging stopped: StartRow did not advance past ${startRow} while HasMore remained true.`,
@@ -583,10 +574,10 @@ async function executeProvisionalExpiryStage(
                 }
                 startRow = nextStart;
             }
-            if (hasMore) {
+            if (hasMore && !stoppedOnNoAdvance) {
                 errors.push({
                     GraphID: gid,
-                    ErrorMessage: `Provisional expiry reached maximum page cap (${MAX_EXPIRY_PAGES_PER_GRAPH}) while more due items remained (Finding 783).`,
+                    ErrorMessage: `Provisional expiry reached maximum page cap (${maxExpiryPagesPerGraph}) while more due items remained (Finding 783/833).`,
                 });
             }
             results.push({
@@ -609,8 +600,9 @@ async function executeProvisionalExpiryStage(
 }
 
 /**
- * Finding 755: reloads stored proposal state under lock/transaction, increments `AIReviewAttemptCount`,
- * sets `AIReviewState` (`'Retrying'` or `'Failed'`) and `AIReviewLastError`, and verifies `Save()`.
+ * Finding 755 & 836: reloads stored proposal state under lock/transaction, increments `AIReviewAttemptCount`,
+ * sets `AIReviewState` (`'Retrying'` or `'Failed'`) and `AIReviewLastError` (redacted for blind samples),
+ * and verifies `Save()`.
  */
 async function recordFailedReviewAttemptOnProposal(
     proposalId: string,
@@ -619,6 +611,7 @@ async function recordFailedReviewAttemptOnProposal(
     errorMessage: string,
     contextUser: UserInfo,
     provider: IMetadataProvider,
+    isBlindFailure = false,
 ): Promise<{ readonly AttemptCount: number; readonly CapReached: boolean; readonly SaveError?: string }> {
     let nextAttempt = fallbackPriorAttempts + 1;
     let capReached = nextAttempt >= maxAttempts;
@@ -645,7 +638,9 @@ async function recordFailedReviewAttemptOnProposal(
         }
         fresh.AIReviewAttemptCount = nextAttempt;
         fresh.AIReviewState = capReached ? 'Failed' : 'Retrying';
-        fresh.AIReviewLastError = errorMessage.slice(0, 1000);
+        fresh.AIReviewLastError = isBlindFailure
+            ? BLIND_SAMPLE_REVIEW_FAILURE_MESSAGE
+            : errorMessage.slice(0, 1000);
         const saved = await ServerOperationScopeManager.Instance.RunWithAuthority(
             {
                 operationKey: GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,

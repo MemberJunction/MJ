@@ -176,6 +176,8 @@ export interface ReviewCanonProposalWithAIParams {
     readonly EvidenceLinks?: readonly CanonReviewBriefEvidenceLink[];
     readonly EvidenceLinksTruncated?: boolean;
     readonly TotalEvidenceLinksCount?: number;
+    readonly ExcerptsWithheld?: boolean;
+    readonly ExcerptsWithheldReason?: string | null;
     readonly Dependents?: readonly CanonReviewBriefDependent[];
     readonly DependentsTruncated?: boolean;
     readonly TotalDependentsCount?: number;
@@ -430,12 +432,70 @@ function parseDecisionClassKey(decisionClass: string | null): {
     };
 }
 
-/**
- * Loads D41 overrule calibration context for a proposal's target graph (Findings 595, 596, 739, 753, 768, 787 & 788):
- * - Keys decision classes with the single canonical {@link FormatDecisionClassKey} shared by Fleet View & Batch Advisor.
- * - Counts ONLY human-settled rows via canonical {@link EvaluateHumanAIAgreement} (excluding Policy / AI Reviewer auto-promotions and system user).
- * - Cross-graph calibration queries ONLY non-text columns (counts-only) with zero proposal text leak.
- */
+/** Fixed client-safe failure message persisted to `AIReviewLastError` for blind items (Finding 836). */
+export const BLIND_SAMPLE_REVIEW_FAILURE_MESSAGE =
+    'AI review failed for blind calibration sample; details withheld (Decision A50).';
+
+/** Error tagging failures on D41 blind calibration samples so raw details never leak (Finding 836). */
+export class BlindCalibrationReviewError extends Error {
+    public readonly IsBlindSample = true;
+    public readonly CauseDetail: string;
+    public constructor(causeMessage: string) {
+        super(BLIND_SAMPLE_REVIEW_FAILURE_MESSAGE);
+        this.name = 'BlindCalibrationReviewError';
+        this.CauseDetail = causeMessage;
+    }
+}
+
+async function loadCalibrationHistoryRows(input: {
+    readonly GraphID: string;
+    readonly ProposalTypeFilter: string | null;
+    readonly MaxHistoryRows: number;
+    readonly ContextUser: UserInfo;
+    readonly Provider: IMetadataProvider;
+}): Promise<{ readonly LocalRows: LocalProposalHistoryRow[]; readonly CrossRows: CrossGraphProposalCountRow[] }> {
+    const graphsEntityId = input.Provider.EntityByName?.(GRAPHS_ENTITY)?.ID ?? null;
+    const scopeEntityClause = graphsEntityId ? `[PrimaryScopeEntityID] = '${EscapeSQLString(graphsEntityId)}' AND ` : '';
+    const decisionClassClause = input.ProposalTypeFilter ? ` AND [ProposalType] = '${EscapeSQLString(input.ProposalTypeFilter)}'` : '';
+    const escapedGraphId = EscapeSQLString(input.GraphID);
+    const settledClause = `[AIReviewerDecision] IS NOT NULL AND [Status] IN ('Approved', 'Applied', 'Rejected')`;
+    const rv = RunView.FromMetadataProvider(input.Provider);
+    const [localRes, crossRes] = await ServerOperationScopeManager.Instance.RunWithAuthority(
+        { operationKey: GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION, source: 'ServerEngine', allowedEntities: [PROPOSAL_LEDGER_ENTITY], userId: input.ContextUser.ID },
+        () =>
+            rv.RunViews(
+                [
+                    {
+                        EntityName: PROPOSAL_LEDGER_ENTITY,
+                        Fields: ['ID', 'ProposalType', 'AppliedGraphConceptID', 'Title', 'Claim', 'AIReviewerDecision', 'Status', 'HumanOverruleReason', 'ReviewBrief', 'ApprovalRequestID', 'PromotionRoute'],
+                        ExtraFilter: `${scopeEntityClause}[PrimaryScopeRecordID] = '${escapedGraphId}' AND ${settledClause}${decisionClassClause}`,
+                        OrderBy: '__mj_UpdatedAt DESC',
+                        MaxRows: input.MaxHistoryRows,
+                        ResultType: 'simple',
+                    },
+                    {
+                        EntityName: PROPOSAL_LEDGER_ENTITY,
+                        Fields: ['ID', 'ProposalType', 'AppliedGraphConceptID', 'AIReviewerDecision', 'Status', 'ApprovalRequestID', 'PromotionRoute'],
+                        ExtraFilter: `${scopeEntityClause}[PrimaryScopeRecordID] IS NOT NULL AND [PrimaryScopeRecordID] <> '${escapedGraphId}' AND ${settledClause}${decisionClassClause}`,
+                        OrderBy: '__mj_UpdatedAt DESC',
+                        MaxRows: input.MaxHistoryRows,
+                        ResultType: 'simple',
+                    },
+                ],
+                input.ContextUser,
+            ),
+    );
+    // Finding 839: fail closed on history read errors instead of degrading to empty calibration stats.
+    if (!localRes.Success) {
+        throw new Error(`CanonProposalAIReviewer: failed loading local overrule history for graph '${input.GraphID}': ${localRes.ErrorMessage ?? 'unknown error'}`);
+    }
+    if (!crossRes.Success) {
+        throw new Error(`CanonProposalAIReviewer: failed loading cross-graph agreement stats for graph '${input.GraphID}': ${crossRes.ErrorMessage ?? 'unknown error'}`);
+    }
+    return { LocalRows: (localRes.Results ?? []) as LocalProposalHistoryRow[], CrossRows: (crossRes.Results ?? []) as CrossGraphProposalCountRow[] };
+}
+
+/** Loads D41 overrule calibration context (Findings 595, 596, 739, 753, 768, 787, 788, 832, 839 & 840). */
 export async function LoadOverruleCalibrationContext(
     graphId: string,
     decisionClass: string | null | undefined,
@@ -464,114 +524,33 @@ export async function LoadOverruleCalibrationContext(
     const configuredMaxFewShot =
         options?.MaxFewShotExamples !== undefined
             ? options.MaxFewShotExamples
-            : await ReadCanonKnowledgeHubNumericSetting(
-                  CANON_MAX_OVERRULE_FEW_SHOT_SETTING_KEY,
-                  DEFAULT_MAX_OVERRULE_FEW_SHOT_EXAMPLES,
-                  0,
-                  MAX_OVERRULE_FEW_SHOT_EXAMPLES_LIMIT,
-                  true,
-                  contextUser,
-                  resolvedProvider,
-              );
+            : await ReadCanonKnowledgeHubNumericSetting(CANON_MAX_OVERRULE_FEW_SHOT_SETTING_KEY, DEFAULT_MAX_OVERRULE_FEW_SHOT_EXAMPLES, 0, MAX_OVERRULE_FEW_SHOT_EXAMPLES_LIMIT, true, contextUser, resolvedProvider);
     const configuredMaxHistory =
         options?.MaxHistoryRows !== undefined
             ? options.MaxHistoryRows
-            : await ReadCanonKnowledgeHubNumericSetting(
-                  CANON_MAX_CALIBRATION_HISTORY_SETTING_KEY,
-                  DEFAULT_MAX_CALIBRATION_HISTORY_ROWS,
-                  1,
-                  5000, // Hard sanity ceiling on calibration history scan rows
-                  true,
-                  contextUser,
-                  resolvedProvider,
-              );
+            : await ReadCanonKnowledgeHubNumericSetting(CANON_MAX_CALIBRATION_HISTORY_SETTING_KEY, DEFAULT_MAX_CALIBRATION_HISTORY_ROWS, 1, 5000, true, contextUser, resolvedProvider);
     const maxFewShot = Math.max(0, Math.min(MAX_OVERRULE_FEW_SHOT_EXAMPLES_LIMIT, Math.floor(configuredMaxFewShot)));
     const maxHistoryRows = Math.max(1, Math.floor(configuredMaxHistory));
 
     const parsedClass = parseDecisionClassKey(normalizedClass);
-    const graphsEntityId = resolvedProvider.EntityByName?.(GRAPHS_ENTITY)?.ID ?? null;
-    const scopeEntityClause = graphsEntityId
-        ? `[PrimaryScopeEntityID] = '${EscapeSQLString(graphsEntityId)}' AND `
-        : '';
-    const decisionClassClause = parsedClass.ProposalType
-        ? ` AND [ProposalType] = '${EscapeSQLString(parsedClass.ProposalType)}'`
-        : '';
-    const escapedGraphId = EscapeSQLString(trimmedGraphId);
-    const settledClause = `[AIReviewerDecision] IS NOT NULL AND [Status] IN ('Approved', 'Applied', 'Rejected')`;
+    const history = await loadCalibrationHistoryRows({
+        GraphID: trimmedGraphId,
+        ProposalTypeFilter: parsedClass.ProposalType,
+        MaxHistoryRows: maxHistoryRows,
+        ContextUser: contextUser,
+        Provider: resolvedProvider,
+    });
+    let localRows = history.LocalRows;
+    let crossRows = history.CrossRows;
 
-    const rv = RunView.FromMetadataProvider(resolvedProvider);
-    const [localRes, crossRes] = await ServerOperationScopeManager.Instance.RunWithAuthority(
-        {
-            operationKey: GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
-            source: 'ServerEngine',
-            allowedEntities: [PROPOSAL_LEDGER_ENTITY],
-            userId: contextUser.ID,
-        },
-        () =>
-            rv.RunViews(
-                [
-                    {
-                        EntityName: PROPOSAL_LEDGER_ENTITY,
-                        Fields: [
-                            'ID',
-                            'ProposalType',
-                            'AppliedGraphConceptID',
-                            'Title',
-                            'Claim',
-                            'AIReviewerDecision',
-                            'Status',
-                            'HumanOverruleReason',
-                            'ReviewBrief',
-                            'ApprovalRequestID',
-                            'PromotionRoute',
-                        ],
-                        ExtraFilter: `${scopeEntityClause}[PrimaryScopeRecordID] = '${escapedGraphId}' AND ${settledClause}${decisionClassClause}`,
-                        OrderBy: '__mj_UpdatedAt DESC',
-                        MaxRows: maxHistoryRows,
-                        ResultType: 'simple',
-                    },
-                    {
-                        // D41 privacy boundary: cross-graph query requests ONLY non-text columns (counts-only).
-                        EntityName: PROPOSAL_LEDGER_ENTITY,
-                        Fields: ['ID', 'ProposalType', 'AppliedGraphConceptID', 'AIReviewerDecision', 'Status', 'ApprovalRequestID', 'PromotionRoute'],
-                        ExtraFilter: `${scopeEntityClause}[PrimaryScopeRecordID] IS NOT NULL AND [PrimaryScopeRecordID] <> '${escapedGraphId}' AND ${settledClause}${decisionClassClause}`,
-                        OrderBy: '__mj_UpdatedAt DESC',
-                        MaxRows: maxHistoryRows,
-                        ResultType: 'simple',
-                    },
-                ],
-                contextUser,
-            ),
-    );
-
-    if (!localRes.Success) {
-        LogWarning(
-            `CanonProposalAIReviewer: failed loading local overrule history for graph '${trimmedGraphId}': ${localRes.ErrorMessage ?? 'unknown error'}`,
-        );
-    }
-    if (!crossRes.Success) {
-        LogWarning(
-            `CanonProposalAIReviewer: failed loading cross-graph agreement stats for graph '${trimmedGraphId}': ${crossRes.ErrorMessage ?? 'unknown error'}`,
-        );
-    }
-
-    let localRows = localRes.Success ? (localRes.Results as LocalProposalHistoryRow[]) : [];
-    let crossRows = crossRes.Success ? (crossRes.Results as CrossGraphProposalCountRow[]) : [];
-
-    // Finding 788: filter by canonical FormatDecisionClassKey(ProposalType, ConceptType) when a decision class is specified.
-    if (normalizedClass && parsedClass.HasConceptTypeSuffix && parsedClass.ProposalType) {
+    // Findings 788 & 840: filter BOTH typed and untyped class keys via canonical FormatDecisionClassKey
+    // so an untyped class key ("Create Canon Concept") never counts typed rows ("Create Canon Concept:Policy").
+    if (normalizedClass && parsedClass.ProposalType) {
         const conceptIds = Array.from(
-            new UUIDSet(
-                [...localRows, ...crossRows]
-                    .map((r) => r.AppliedGraphConceptID)
-                    .filter((id): id is string => typeof id === 'string' && id.trim().length > 0),
-            ),
+            new UUIDSet([...localRows, ...crossRows].map((r) => r.AppliedGraphConceptID).filter((id): id is string => typeof id === 'string' && id.trim().length > 0)),
         );
         const conceptTypeById = await LoadConceptTypesById(conceptIds, contextUser, resolvedProvider);
-        const normalizedTarget = FormatDecisionClassKey(
-            parsedClass.ProposalType as CanonReviewProposalType,
-            parsedClass.ConceptType,
-        ).toLowerCase();
+        const normalizedTarget = FormatDecisionClassKey(parsedClass.ProposalType as CanonReviewProposalType, parsedClass.ConceptType).toLowerCase();
         const matchesClass = (row: { ProposalType?: CanonReviewProposalType; AppliedGraphConceptID?: string | null }): boolean => {
             const pType = row.ProposalType ?? (parsedClass.ProposalType as CanonReviewProposalType);
             const cType = row.AppliedGraphConceptID ? (conceptTypeById.Get(row.AppliedGraphConceptID) ?? null) : null;
@@ -581,28 +560,17 @@ export async function LoadOverruleCalibrationContext(
         crossRows = crossRows.filter(matchesClass);
     }
 
-    // Findings 753 & 787: identify genuine human-settled requests (excluding auto-promotions & system user).
-    // Throws on read failure — never falls back to PromotionRoute label alone.
     const allRequestIds = Array.from(
-        new UUIDSet(
-            [...localRows, ...crossRows]
-                .map((r) => r.ApprovalRequestID)
-                .filter((id): id is string => typeof id === 'string' && id.trim().length > 0),
-        ),
+        new UUIDSet([...localRows, ...crossRows].map((r) => r.ApprovalRequestID).filter((id): id is string => typeof id === 'string' && id.trim().length > 0)),
     );
     const humanRequestIds = await LoadHumanSettledRequestIds(allRequestIds, contextUser, resolvedProvider);
 
     const fewShotExamples: CanonOverruleFewShotExample[] = [];
     for (const row of localRows) {
-        if (fewShotExamples.length >= maxFewShot) {
-            break;
-        }
+        if (fewShotExamples.length >= maxFewShot) break;
         const reason = row.HumanOverruleReason?.trim() ?? '';
         const evalResult = EvaluateHumanAIAgreement(row, { HumanSettledRequestIds: humanRequestIds });
-        // Findings 596, 741 & 753: only genuine human disagreements enter few-shot memory.
-        if (!reason || !evalResult.IsHumanSettled || evalResult.AgreedWithAI !== false || !evalResult.HumanOutcome || !row.AIReviewerDecision) {
-            continue;
-        }
+        if (!reason || !evalResult.IsHumanSettled || evalResult.AgreedWithAI !== false || !evalResult.HumanOutcome || !row.AIReviewerDecision) continue;
         fewShotExamples.push({
             ProposalID: row.ID,
             ProposalType: row.ProposalType,
@@ -878,39 +846,45 @@ export async function ReviewCanonProposalWithAI(
               : ShouldHideRecommendationForBlindSample(proposal.ID, blindSampleRate);
 
     const reviewerModel = params.ReviewerModel ?? new ManagedPromptCanonAIReviewerModel();
-    const modelOutput = await reviewerModel.Review({
-        ProposalID: proposal.ID,
-        ProposalType: proposal.ProposalType,
-        Title: proposal.Title,
-        Claim: proposal.Claim,
-        TargetSummary: params.TargetSummary,
-        ProposedPayload: proposal.ProposedPayload,
-        ImpactLevel: proposal.ImpactLevel,
-        ConfidenceScore: proposal.ConfidenceScore,
-        EvidenceLinks: params.EvidenceLinks ?? [],
-        Dependents: params.Dependents ?? [],
-        ReviewerModelID: params.ReviewerModelID,
-        OverruleFewShotExamples: calibrationContext.FewShotExamples,
-        IsBlindSample: isBlindSample,
-        ContextUser: params.ContextUser,
-    });
-
-    if (!modelOutput.ActualModelID?.trim()) {
-        throw new Error(
-            `CanonProposalAIReviewer: reviewer model runner did not report ActualModelID for proposal '${proposal.ID}'; refusing to stamp review without verified model separation (D33/A7).`,
-        );
-    }
-    AssertDistinctReviewerModel(proposingModelId, modelOutput.ActualModelID);
-
-    if (
-        typeof modelOutput.Confidence !== 'number' ||
-        !Number.isFinite(modelOutput.Confidence) ||
-        modelOutput.Confidence < 0 ||
-        modelOutput.Confidence > 1
-    ) {
-        throw new Error(
-            `CanonProposalAIReviewer: reviewer model returned invalid Confidence '${String(modelOutput.Confidence)}' for proposal '${proposal.ID}' (must be a finite number in [0, 1]).`,
-        );
+    let modelOutput: CanonAIReviewModelOutput;
+    try {
+        modelOutput = await reviewerModel.Review({
+            ProposalID: proposal.ID,
+            ProposalType: proposal.ProposalType,
+            Title: proposal.Title,
+            Claim: proposal.Claim,
+            TargetSummary: params.TargetSummary,
+            ProposedPayload: proposal.ProposedPayload,
+            ImpactLevel: proposal.ImpactLevel,
+            ConfidenceScore: proposal.ConfidenceScore,
+            EvidenceLinks: params.EvidenceLinks ?? [],
+            Dependents: params.Dependents ?? [],
+            ReviewerModelID: params.ReviewerModelID,
+            OverruleFewShotExamples: calibrationContext.FewShotExamples,
+            IsBlindSample: isBlindSample,
+            ContextUser: params.ContextUser,
+        });
+        if (!modelOutput.ActualModelID?.trim()) {
+            throw new Error(
+                `CanonProposalAIReviewer: reviewer model runner did not report ActualModelID for proposal '${proposal.ID}'; refusing to stamp review without verified model separation (D33/A7).`,
+            );
+        }
+        AssertDistinctReviewerModel(proposingModelId, modelOutput.ActualModelID);
+        if (
+            typeof modelOutput.Confidence !== 'number' ||
+            !Number.isFinite(modelOutput.Confidence) ||
+            modelOutput.Confidence < 0 ||
+            modelOutput.Confidence > 1
+        ) {
+            throw new Error(
+                `CanonProposalAIReviewer: reviewer model returned invalid Confidence '${String(modelOutput.Confidence)}' for proposal '${proposal.ID}' (must be a finite number in [0, 1]).`,
+            );
+        }
+    } catch (err: unknown) {
+        if (isBlindSample) {
+            throw new BlindCalibrationReviewError(err instanceof Error ? err.message : String(err));
+        }
+        throw err;
     }
     const rawConfidence = modelOutput.Confidence;
     const localStatsForCalibration =
@@ -926,7 +900,7 @@ export async function ReviewCanonProposalWithAI(
             : undefined,
     );
 
-    const effectiveReviewerModelId = modelOutput.ActualModelID.trim();
+    const effectiveReviewerModelId = modelOutput.ActualModelID!.trim();
     const brief = BuildCanonReviewBrief({
         ProposalID: proposal.ID,
         ProposalType: proposal.ProposalType,
@@ -936,6 +910,8 @@ export async function ReviewCanonProposalWithAI(
         EvidenceLinks: params.EvidenceLinks,
         EvidenceLinksTruncated: params.EvidenceLinksTruncated,
         TotalEvidenceLinksCount: params.TotalEvidenceLinksCount,
+        ExcerptsWithheld: params.ExcerptsWithheld,
+        ExcerptsWithheldReason: params.ExcerptsWithheldReason,
         Dependents: params.Dependents,
         DependentsTruncated: params.DependentsTruncated,
         TotalDependentsCount: params.TotalDependentsCount,
@@ -955,17 +931,24 @@ export async function ReviewCanonProposalWithAI(
     });
 
     if (params.SaveProposal !== false) {
-        await PersistCanonAIReviewStampAtomically({
-            Proposal: proposal,
-            Brief: brief,
-            EffectiveReviewerModelID: effectiveReviewerModelId,
-            Decision: modelOutput.Decision,
-            Rationale: modelOutput.Rationale,
-            CalibratedConfidence: calibratedConfidence,
-            ReviewedAt: params.ReviewedAt ?? new Date(),
-            ContextUser: params.ContextUser,
-            Provider: params.Provider,
-        });
+        try {
+            await PersistCanonAIReviewStampAtomically({
+                Proposal: proposal,
+                Brief: brief,
+                EffectiveReviewerModelID: effectiveReviewerModelId,
+                Decision: modelOutput.Decision,
+                Rationale: modelOutput.Rationale,
+                CalibratedConfidence: calibratedConfidence,
+                ReviewedAt: params.ReviewedAt ?? new Date(),
+                ContextUser: params.ContextUser,
+                Provider: params.Provider,
+            });
+        } catch (err: unknown) {
+            if (isBlindSample) {
+                throw new BlindCalibrationReviewError(err instanceof Error ? err.message : String(err));
+            }
+            throw err;
+        }
     }
 
     const autoPromotionResult = await tryAutoPromoteAfterAIReview(params, brief, modelOutput.Decision);

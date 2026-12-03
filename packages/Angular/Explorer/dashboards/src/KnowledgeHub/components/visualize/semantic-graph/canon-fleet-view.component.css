@@ -280,3 +280,22 @@
 .muted-dash {
   color: var(--mj-text-muted);
 }
+
+.fleet-banner--warning {
+  background: var(--mj-status-warning-bg);
+  border: 1px solid var(--mj-status-warning-border, var(--mj-status-warning));
+  color: var(--mj-status-warning-text, var(--mj-status-warning));
+}
+
+.truncated-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 9999px;
+  background: var(--mj-status-warning-bg);
+  border: 1px solid var(--mj-status-warning-border, var(--mj-status-warning));
+  color: var(--mj-status-warning-text, var(--mj-status-warning));
+}

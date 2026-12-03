@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { RunView, WellKnownUserSource, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import * as CoreEntitiesModule from '@memberjunction/core-entities';
 import type { MJAIAgentLearningCycleProposalEntity } from '@memberjunction/core-entities';
 import { AIEngine } from '@memberjunction/aiengine';
 import type { AIPromptRunner } from '@memberjunction/ai-prompts';
@@ -65,6 +66,10 @@ function makeMockProposal(
 describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
     beforeEach(() => {
         vi.restoreAllMocks();
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue({
+            ID: '00000000-0000-4000-8000-000000000000',
+            Name: 'System',
+        } as UserInfo);
     });
 
     describe('AssertDistinctReviewerModel (strict model separation, Findings 594 & 730)', () => {
@@ -297,6 +302,107 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
             // Cross-graph stats: 4 decided, 3 agreed, 1 overruled
             expect(ctx.CrossGraphStats).toEqual({ TotalDecided: 4, AgreedCount: 3, OverruledCount: 1 });
         });
+
+        it('Findings 839 & 840: fails closed on history/system-user read errors and excludes typed rows from untyped class keys', async () => {
+            const mockProvider = {
+                EntityByName: (name: string) =>
+                    name === 'MJ: Graphs'
+                        ? { ID: GRAPHS_ENTITY_ID }
+                        : name === 'MJ: Graph Concepts' || name === 'MJ: AI Agent Requests'
+                          ? { ID: `ent:${name}`, Name: name }
+                          : undefined,
+            } as unknown as IMetadataProvider;
+
+            // Finding 840: untyped class key 'Create Canon Concept' MUST NOT include rows whose concept has ConceptType='Policy'
+            vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+                RunViews: vi.fn().mockResolvedValue([
+                    {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: 'p-untyped',
+                                ProposalType: 'Create Canon Concept',
+                                AppliedGraphConceptID: null,
+                                Title: 'Untyped Concept',
+                                Claim: 'No concept type yet',
+                                AIReviewerDecision: 'Approve',
+                                Status: 'Applied',
+                                ApprovalRequestID: 'req-u1',
+                                PromotionRoute: 'Human',
+                            },
+                            {
+                                ID: 'p-typed-policy',
+                                ProposalType: 'Create Canon Concept',
+                                AppliedGraphConceptID: 'c-pol-only',
+                                Title: 'Typed Policy',
+                                Claim: 'Should not leak into untyped class',
+                                AIReviewerDecision: 'Approve',
+                                Status: 'Rejected',
+                                ApprovalRequestID: 'req-u2',
+                                PromotionRoute: 'Human',
+                                HumanOverruleReason: 'Policy reason',
+                            },
+                        ],
+                    },
+                    { Success: true, Results: [] },
+                ]),
+                RunView: vi.fn().mockImplementation(async (p: { EntityName: string }) => {
+                    if (p.EntityName === 'MJ: Graph Concepts') {
+                        return { Success: true, Results: [{ ID: 'c-pol-only', ConceptType: 'Policy' }] };
+                    }
+                    if (p.EntityName === 'MJ: AI Agent Requests') {
+                        return {
+                            Success: true,
+                            Results: [
+                                { ID: 'req-u1', ResponseByUserID: TEST_USER.ID },
+                                { ID: 'req-u2', ResponseByUserID: TEST_USER.ID },
+                            ],
+                        };
+                    }
+                    return { Success: true, Results: [] };
+                }),
+            } as unknown as RunView);
+
+            const untypedCtx = await LoadOverruleCalibrationContext(GRAPH_A_ID, 'Create Canon Concept', TEST_USER, mockProvider);
+            expect(untypedCtx.GraphStats).toEqual({ TotalDecided: 1, AgreedCount: 1, OverruledCount: 0 });
+            expect(untypedCtx.FewShotExamples).toHaveLength(0);
+
+            // Finding 839: failed local history RunView throws instead of returning empty calibration stats
+            vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+                RunViews: vi.fn().mockResolvedValue([
+                    { Success: false, Results: [], ErrorMessage: 'db timeout' },
+                    { Success: true, Results: [] },
+                ]),
+            } as unknown as RunView);
+            await expect(
+                LoadOverruleCalibrationContext(GRAPH_A_ID, 'Create Canon Concept', TEST_USER, mockProvider),
+            ).rejects.toThrow(/failed loading local overrule history/i);
+
+            // Finding 839: unresolved system user fails closed instead of miscounting system settlements as human
+            vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValueOnce(null);
+            vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+                RunViews: vi.fn().mockResolvedValue([
+                    {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: 'p-sys-check',
+                                ProposalType: 'Create Canon Concept',
+                                AppliedGraphConceptID: null,
+                                AIReviewerDecision: 'Approve',
+                                Status: 'Applied',
+                                ApprovalRequestID: 'req-sys-1',
+                                PromotionRoute: 'Human',
+                            },
+                        ],
+                    },
+                    { Success: true, Results: [] },
+                ]),
+            } as unknown as RunView);
+            await expect(
+                LoadOverruleCalibrationContext(GRAPH_A_ID, 'Create Canon Concept', TEST_USER, mockProvider),
+            ).rejects.toThrow(/system user/i);
+        });
     });
 
     describe('ManagedPromptCanonAIReviewerModel', () => {
@@ -352,46 +458,48 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
         });
     });
 
-    describe('ReviewCanonProposalWithAI (Decision A50 & Findings 752–768)', () => {
-        it('Decision A50 (Finding 752): blind sample writes secret verdict to server-only vault, keeps AIReviewerModelID visible, leaves ledger verdict null, and never auto-promotes', async () => {
-            const proposal = makeMockProposal();
-            const savedBlindRecords: Array<Partial<CanonProposalBlindReviewRecord>> = [];
+    describe('ReviewCanonProposalWithAI (Decision A50 & Findings 752–861)', () => {
+        it('Decision A50 (Findings 752, 807, 836, 861 & 868): blind sample writes secret verdict via SQL in tx, never auto-promotes (while non-blind twin DOES), and redacts blind failures', async () => {
+            const CONCEPT_TARGET_ID = 'cccccccc-0000-4000-8000-000000000099';
+            const proposal = makeMockProposal({ AppliedGraphConceptID: CONCEPT_TARGET_ID });
+            const sqlCalls: Array<{ sql: string; params: unknown[] }> = [];
             const commitMock = vi.fn().mockResolvedValue(undefined);
             const beginTxMock = vi.fn().mockResolvedValue({
                 Commit: commitMock,
                 Rollback: vi.fn().mockResolvedValue(undefined),
             });
-            const mockProvider = {
+            const makeTxSqlProvider = (proposalIdForLock: string): IMetadataProvider => ({
+                PlatformKey: 'sqlserver',
                 SupportsEntityTransactions: true,
+                IsInEntityTransaction: () => true,
                 BeginEntityTransaction: beginTxMock,
-                EntityByName: (name: string) =>
-                    name === PROPOSAL_BLIND_REVIEW_ENTITY ? { ID: 'ent-blind', Name: name } : undefined,
-                GetEntityObject: vi.fn().mockImplementation(async (entityName: string) => {
-                    if (entityName === PROPOSAL_BLIND_REVIEW_ENTITY) {
-                        const blindStub = {
-                            ProposalID: '',
-                            AIReviewerDecision: null as CanonProposalBlindReviewRecord['AIReviewerDecision'] | null,
-                            AIReviewerRationale: null as string | null,
-                            AIReviewerConfidence: null as number | null,
-                            RecommendationJSON: null as string | null,
-                            LatestResult: { CompleteMessage: '' },
-                            NewRecord: vi.fn(),
-                            Save: vi.fn().mockImplementation(async () => {
-                                savedBlindRecords.push({
-                                    ProposalID: blindStub.ProposalID,
-                                    AIReviewerDecision: blindStub.AIReviewerDecision,
-                                    AIReviewerRationale: blindStub.AIReviewerRationale,
-                                    AIReviewerConfidence: blindStub.AIReviewerConfidence,
-                                    RecommendationJSON: blindStub.RecommendationJSON,
-                                });
-                                return true;
-                            }),
-                        };
-                        return blindStub;
+                QuoteIdentifier: (c: string) => `[${c}]`,
+                QuoteSchemaAndView: (s: string, t: string) => `[${s}].[${t}]`,
+                BuildParameterPlaceholder: (idx: number) => `@p${idx}`,
+                EntityByName: (name: string) => {
+                    if (name === PROPOSAL_BLIND_REVIEW_ENTITY) {
+                        return { ID: 'ent-blind', Name: name, SchemaName: '__mj', BaseTable: 'AIAgentProposalBlindReview' };
                     }
-                    throw new Error(`Unexpected GetEntityObject(${entityName})`);
+                    if (name === 'MJ: AI Agent Learning Cycle Proposals') {
+                        return { ID: 'ent-prop', Name: name, SchemaName: '__mj', BaseTable: 'AIAgentLearningCycleProposal' };
+                    }
+                    return undefined;
+                },
+                ExecuteSQL: vi.fn().mockImplementation(async (sql: string, params: unknown[] = []) => {
+                    sqlCalls.push({ sql, params });
+                    if (sql.includes('AIAgentLearningCycleProposal') && sql.includes('SELECT')) {
+                        return [{ ID: proposalIdForLock, Status: 'Awaiting Approval', AIReviewedAt: null }];
+                    }
+                    return [];
                 }),
-            } as unknown as IMetadataProvider;
+            }) as unknown as IMetadataProvider;
+
+            const mockProvider = makeTxSqlProvider(PROPOSAL_ID);
+            const autoPromoteSpy = vi.spyOn(CoreEntitiesModule, 'ApplyAutomaticProposalPromotion').mockResolvedValue({
+                Promoted: true,
+                TargetStatus: 'Approved',
+                Route: 'Approved by Policy',
+            } as unknown as Awaited<ReturnType<typeof CoreEntitiesModule.ApplyAutomaticProposalPromotion>>);
 
             const receivedInputs: CanonAIReviewModelInput[] = [];
             const fakeReviewer: ICanonAIReviewerModel = {
@@ -408,6 +516,25 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
                 },
             };
 
+            const sharedCalibration = {
+                GraphID: GRAPH_A_ID,
+                DecisionClass: 'Create Canon Concept',
+                FewShotExamples: [
+                    {
+                        ProposalID: 'prev-1',
+                        ProposalType: 'Create Canon Concept' as const,
+                        Title: 'Old Metric',
+                        Claim: 'Old claim',
+                        AIReviewerDecision: 'Approve' as const,
+                        HumanOutcome: 'Rejected' as const,
+                        HumanOverruleReason: 'Needs finance owner approval',
+                    },
+                ],
+                GraphStats: { TotalDecided: 10, AgreedCount: 6, OverruledCount: 4 },
+                BlindSampleStats: { TotalDecided: 2, AgreedCount: 1, OverruledCount: 1 },
+                CrossGraphStats: { TotalDecided: 100, AgreedCount: 90, OverruledCount: 10 },
+            };
+
             const reviewedAt = new Date('2026-12-02T22:00:00Z');
             const result = await ReviewCanonProposalWithAI({
                 Proposal: proposal,
@@ -415,26 +542,9 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
                 ReviewerModelID: REVIEWER_MODEL_ID,
                 TargetSummary: 'Sales Canon -> Qualified Pipeline',
                 ReviewerModel: fakeReviewer,
-                CalibrationContext: {
-                    GraphID: GRAPH_A_ID,
-                    DecisionClass: 'Create Canon Concept',
-                    FewShotExamples: [
-                        {
-                            ProposalID: 'prev-1',
-                            ProposalType: 'Create Canon Concept',
-                            Title: 'Old Metric',
-                            Claim: 'Old claim',
-                            AIReviewerDecision: 'Approve',
-                            HumanOutcome: 'Rejected',
-                            HumanOverruleReason: 'Needs finance owner approval',
-                        },
-                    ],
-                    GraphStats: { TotalDecided: 10, AgreedCount: 6, OverruledCount: 4 },
-                    BlindSampleStats: { TotalDecided: 2, AgreedCount: 1, OverruledCount: 1 },
-                    CrossGraphStats: { TotalDecided: 100, AgreedCount: 90, OverruledCount: 10 },
-                },
+                CalibrationContext: sharedCalibration,
                 BlindSampleRate: 1, // Force blind sample -> Decision A50 vault isolation!
-                AutoPromoteAfterReview: true, // Finding 753: blind sample MUST NEVER auto-promote!
+                AutoPromoteAfterReview: true, // Finding 753/861: blind sample MUST NEVER auto-promote even with target ID!
                 ReviewedAt: reviewedAt,
                 ContextUser: TEST_USER,
                 Provider: mockProvider,
@@ -442,7 +552,6 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
 
             expect(receivedInputs).toHaveLength(1);
             expect(receivedInputs[0].OverruleFewShotExamples).toHaveLength(1);
-            // Decision A50: AIReviewerModelID stays visible on ledger; secret verdict lives strictly in blind vault!
             expect(proposal.AIReviewerModelID).toBe(REVIEWER_MODEL_ID);
             expect(proposal.AIReviewerDecision).toBeNull();
             expect(proposal.AIReviewerRationale).toBeNull();
@@ -450,19 +559,21 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
             expect(result.CalibratedConfidence).toBeLessThan(0.9);
             expect(proposal.AIReviewedAt).toEqual(reviewedAt);
             expect(proposal.Save).toHaveBeenCalledTimes(1);
-            // Findings 781 & 786: prove entity transaction wrapped the stamp AND blind item never auto-promotes!
             expect(beginTxMock).toHaveBeenCalledTimes(1);
             expect(commitMock).toHaveBeenCalledTimes(1);
             expect(receivedInputs[0].IsBlindSample).toBe(true);
+            // Finding 861: blind item did NOT call ApplyAutomaticProposalPromotion even though AppliedGraphConceptID is set!
+            expect(autoPromoteSpy).not.toHaveBeenCalled();
             expect(result.AutoPromotionResult).toBeNull();
 
-            // Verify secret verdict persisted to server-only MJ: AI Agent Proposal Blind Reviews
-            expect(savedBlindRecords).toHaveLength(1);
-            expect(savedBlindRecords[0].ProposalID).toBe(PROPOSAL_ID);
-            expect(savedBlindRecords[0].AIReviewerDecision).toBe('Approve');
-            expect(savedBlindRecords[0].AIReviewerRationale).toBe('Consistent with prior board guidance.');
-            expect(savedBlindRecords[0].AIReviewerConfidence).toBe(result.CalibratedConfidence);
-            expect(savedBlindRecords[0].RecommendationJSON).toContain('Consistent with prior board guidance.');
+            // Verify secret verdict persisted to server-only AIAgentProposalBlindReview via parameterized SQL
+            const insertCall = sqlCalls.find((c) => c.sql.includes('INSERT INTO') && c.sql.includes('AIAgentProposalBlindReview'));
+            expect(insertCall).toBeTruthy();
+            expect(insertCall!.params[0]).toBe(PROPOSAL_ID);
+            expect(insertCall!.params[1]).toBe('Approve');
+            expect(insertCall!.params[2]).toBe('Consistent with prior board guidance.');
+            expect(insertCall!.params[3]).toBe(result.CalibratedConfidence);
+            expect(String(insertCall!.params[4])).toContain('Consistent with prior board guidance.');
 
             // Ledger ReviewBrief holds IsRecommendationHidden=true and Recommendation=null (zero secret data!)
             const storedBrief = JSON.parse(proposal.ReviewBrief ?? '{}') as CanonReviewBrief;
@@ -471,7 +582,44 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
             expect(storedBrief.Recommendation).toBeNull();
             expect(result.MarkdownBrief).toContain('Blind Review Sample (D41)');
 
-            // Findings 781 & 786: fail closed when provider lacks entity transactions OR blind-review entity is missing!
+            // Finding 861: non-blind TWIN with identical target ID DOES call ApplyAutomaticProposalPromotion!
+            const nonBlindProposal = makeMockProposal({ ID: '99999999-9999-4999-8999-999999999991', AppliedGraphConceptID: CONCEPT_TARGET_ID });
+            const nonBlindResult = await ReviewCanonProposalWithAI({
+                Proposal: nonBlindProposal,
+                GraphID: GRAPH_A_ID,
+                ReviewerModelID: REVIEWER_MODEL_ID,
+                TargetSummary: 'Sales Canon -> Qualified Pipeline',
+                ReviewerModel: fakeReviewer,
+                CalibrationContext: sharedCalibration,
+                BlindSampleRate: 0, // Non-blind twin!
+                AutoPromoteAfterReview: true,
+                ReviewedAt: reviewedAt,
+                ContextUser: TEST_USER,
+                Provider: makeTxSqlProvider(nonBlindProposal.ID),
+            });
+            expect(autoPromoteSpy).toHaveBeenCalledTimes(1);
+            expect(nonBlindResult.AutoPromotionResult?.Promoted).toBe(true);
+
+            // Finding 836: failure on a blind sample throws BlindCalibrationReviewError with fixed message (no secret confidence leak!)
+            await expect(
+                ReviewCanonProposalWithAI({
+                    Proposal: makeMockProposal({ ID: '99999999-9999-4999-8999-999999999992' }),
+                    GraphID: GRAPH_A_ID,
+                    ReviewerModelID: REVIEWER_MODEL_ID,
+                    TargetSummary: 'Blind fail',
+                    ReviewerModel: {
+                        Review: async () => {
+                            throw new Error('SECRET_CONFIDENCE_1.42_AND_DECISION_APPROVE');
+                        },
+                    },
+                    CalibrationContext: sharedCalibration,
+                    BlindSampleRate: 1,
+                    ContextUser: TEST_USER,
+                    Provider: mockProvider,
+                }),
+            ).rejects.toThrow(/blind calibration sample; details withheld/i);
+
+            // Findings 781 & 807: fail closed when provider lacks entity transactions OR lacks ExecuteSQL!
             const nonTxProvider = { EntityByName: () => ({ ID: 'ent-blind', Name: PROPOSAL_BLIND_REVIEW_ENTITY }) } as unknown as IMetadataProvider;
             await expect(
                 ReviewCanonProposalWithAI({
@@ -499,26 +647,27 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
                 BeginEntityTransaction: vi.fn(),
                 EntityByName: () => undefined,
             } as unknown as IMetadataProvider;
-            await expect(
-                ReviewCanonProposalWithAI({
-                    Proposal: makeMockProposal(),
+            const missingEntityErr = await ReviewCanonProposalWithAI({
+                Proposal: makeMockProposal(),
+                GraphID: GRAPH_A_ID,
+                ReviewerModelID: REVIEWER_MODEL_ID,
+                TargetSummary: 'T',
+                ReviewerModel: fakeReviewer,
+                CalibrationContext: {
                     GraphID: GRAPH_A_ID,
-                    ReviewerModelID: REVIEWER_MODEL_ID,
-                    TargetSummary: 'T',
-                    ReviewerModel: fakeReviewer,
-                    CalibrationContext: {
-                        GraphID: GRAPH_A_ID,
-                        DecisionClass: 'Create Canon Concept',
-                        FewShotExamples: [],
-                        GraphStats: { TotalDecided: 0, AgreedCount: 0, OverruledCount: 0 },
-                        BlindSampleStats: { TotalDecided: 0, AgreedCount: 0, OverruledCount: 0 },
-                        CrossGraphStats: { TotalDecided: 0, AgreedCount: 0, OverruledCount: 0 },
-                    },
-                    BlindSampleRate: 1,
-                    ContextUser: TEST_USER,
-                    Provider: missingBlindEntityProvider,
-                }),
-            ).rejects.toThrow(/entity metadata is unavailable/i);
+                    DecisionClass: 'Create Canon Concept',
+                    FewShotExamples: [],
+                    GraphStats: { TotalDecided: 0, AgreedCount: 0, OverruledCount: 0 },
+                    BlindSampleStats: { TotalDecided: 0, AgreedCount: 0, OverruledCount: 0 },
+                    CrossGraphStats: { TotalDecided: 0, AgreedCount: 0, OverruledCount: 0 },
+                },
+                BlindSampleRate: 1,
+                ContextUser: TEST_USER,
+                Provider: missingBlindEntityProvider,
+            }).catch((e: unknown) => e);
+            expect(missingEntityErr).toBeInstanceOf(Error);
+            expect((missingEntityErr as Error).message).toMatch(/blind calibration sample; details withheld/i);
+            expect(String((missingEntityErr as { CauseDetail?: unknown }).CauseDetail)).toMatch(/entity metadata is unavailable/i);
         });
 
         it('throws if reviewer model fails over and reports ActualModelID equal to ProposingModelID', async () => {

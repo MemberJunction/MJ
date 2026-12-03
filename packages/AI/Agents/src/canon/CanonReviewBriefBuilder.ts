@@ -97,6 +97,10 @@ export interface CanonReviewBrief {
     readonly EvidenceLinksTruncated?: boolean;
     /** Total evidence links before cap truncation, when known (Finding 733). */
     readonly TotalEvidenceLinksCount?: number;
+    /** True when one or more evidence excerpts were withheld due to graph/proposer access policy (Finding 837). */
+    readonly ExcerptsWithheld?: boolean;
+    /** Reason evidence excerpts were withheld, surfaced to the reviewer (Finding 837). */
+    readonly ExcerptsWithheldReason?: string | null;
     /** True when the downstream dependents list was truncated at the configured cap (Finding 733). */
     readonly DependentsTruncated?: boolean;
     /** Total downstream dependents before cap truncation, when known (Finding 733). */
@@ -115,6 +119,8 @@ export interface BuildCanonReviewBriefInput {
     readonly EvidenceLinks?: readonly CanonReviewBriefEvidenceLink[];
     readonly EvidenceLinksTruncated?: boolean;
     readonly TotalEvidenceLinksCount?: number;
+    readonly ExcerptsWithheld?: boolean;
+    readonly ExcerptsWithheldReason?: string | null;
     readonly Dependents?: readonly CanonReviewBriefDependent[];
     readonly DependentsTruncated?: boolean;
     readonly TotalDependentsCount?: number;
@@ -252,6 +258,8 @@ export function BuildCanonReviewBrief(input: BuildCanonReviewBriefInput): CanonR
         EvidenceLinks: evidenceLinks,
         ...(input.EvidenceLinksTruncated !== undefined ? { EvidenceLinksTruncated: input.EvidenceLinksTruncated } : {}),
         ...(input.TotalEvidenceLinksCount !== undefined ? { TotalEvidenceLinksCount: input.TotalEvidenceLinksCount } : {}),
+        ...(input.ExcerptsWithheld !== undefined ? { ExcerptsWithheld: input.ExcerptsWithheld } : {}),
+        ...(input.ExcerptsWithheldReason !== undefined ? { ExcerptsWithheldReason: input.ExcerptsWithheldReason } : {}),
         Dependents: dependents,
         ...(input.DependentsTruncated !== undefined ? { DependentsTruncated: input.DependentsTruncated } : {}),
         ...(input.TotalDependentsCount !== undefined ? { TotalDependentsCount: input.TotalDependentsCount } : {}),
@@ -316,6 +324,9 @@ export function RenderCanonReviewBriefMarkdown(
 
     if (brief.EvidenceLinks.length > 0) {
         const lines = ['## Evidence Links'];
+        if (brief.ExcerptsWithheld) {
+            lines.push(`> **Notice:** ${brief.ExcerptsWithheldReason || 'One or more evidence excerpts were withheld due to graph or scope access boundaries.'}`);
+        }
         for (const ev of brief.EvidenceLinks) {
             const tier = ev.AuthorityTier ? ` | Authority: ${ev.AuthorityTier}` : '';
             const label = ev.Label || ev.SourceRecordID;

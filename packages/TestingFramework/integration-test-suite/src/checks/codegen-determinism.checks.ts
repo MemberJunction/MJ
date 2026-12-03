@@ -51,15 +51,10 @@ function asZodObject(candidate: unknown): ZodLikeObject | undefined {
 /** The core-entities package as a name → export map (for `<ClassName>Entity` / `<ClassName>Schema` lookups). */
 const coreEntityExports: Record<string, unknown> = CoreEntities as unknown as Record<string, unknown>;
 
-/**
- * All live entities in the core schema that CodeGen emits into MJCoreEntities.
- * Matches `RunCodeGenBase.runFileGenerationPhase` (`e.IncludeInAPI && e.SchemaName === '__mj'`):
- * server-only internal tables with `IncludeInAPI = false` (e.g. `MJ: AI Agent Proposal Blind Reviews`,
- * Decision A50) are intentionally excluded from generated client/API artifacts.
- */
+/** All live entities in the core schema (the schema MJCoreEntities is generated from). */
 function coreEntities(ctx: IntegrationCheckContext): EntityInfo[] {
     const schema = ctx.Schema ?? '__mj';
-    const entities = ctx.Provider.Entities.filter(e => e.SchemaName === schema && e.IncludeInAPI);
+    const entities = ctx.Provider.Entities.filter(e => e.SchemaName === schema);
     // Anti-vacuity: a core MJ install has hundreds of __mj entities. A tiny result means the
     // filter (or the provider bootstrap) is broken, and every downstream assertion would be vacuous.
     Assert(entities.length > 100, `expected >100 '${schema}' entities in live metadata, got ${entities.length} — check bundle preconditions`);

@@ -552,6 +552,33 @@ export class ClientClauseScreen {
         'mj: ai agent proposal blind reviews',
     ]);
 
+    /**
+     * Finding 809: detects dynamic SQL execution keywords (`EXEC`, `EXECUTE`, `sp_executesql`,
+     * PostgreSQL anonymous `DO` block) outside comments and string literals using dialect-aware
+     * lexing so a saved query cannot smuggle reads of server-only tables via string concatenation.
+     */
+    public static ContainsDynamicSQL(sql: string, dialect: SQLParserDialect): boolean {
+        if (!sql || sql.trim().length === 0) {
+            return false;
+        }
+        const tokens = SignificantTokens(LexSQL(sql, dialect));
+        for (let i = 0; i < tokens.length; i++) {
+            const tok = tokens[i];
+            const prev = i > 0 ? tokens[i - 1] : undefined;
+            if (prev?.Text === '.') {
+                continue;
+            }
+            const upper = tok.Text.toUpperCase();
+            if (upper === 'EXEC' || upper === 'EXECUTE' || upper === 'SP_EXECUTESQL') {
+                return true;
+            }
+            if (upper === 'DO' && (i === 0 || prev?.Text === ';')) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static AssertUnscopedRead(entity: EntityInfo, user: UserInfo, label: string): void {
         if (
             ClientClauseScreen.SYSTEM_ONLY_ENTITIES.has(entity.Name.trim().toLowerCase()) &&

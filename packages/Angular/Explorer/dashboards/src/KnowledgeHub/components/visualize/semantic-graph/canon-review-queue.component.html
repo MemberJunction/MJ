@@ -183,7 +183,7 @@
                   <div class="ai-review-error-detail">{{ active.AIReviewLastError }}</div>
                 }
               </div>
-              @if (active.AIReviewState === 'Failed') {
+              @if (active.AIReviewState === 'Failed' && active.CanApprove !== false) {
                 <button
                   mjButton
                   variant="outline"

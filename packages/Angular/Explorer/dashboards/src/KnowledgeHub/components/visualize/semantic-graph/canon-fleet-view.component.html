@@ -31,6 +31,16 @@
     </div>
   }
 
+  @if (HistoryTruncated) {
+    <div class="fleet-banner fleet-banner--warning" role="status">
+      <i class="fa-solid fa-clock-rotate-left"></i>
+      <span>
+        Showing the most recent {{ HistoryLimitPerGraph }} settled proposals per graph.
+        Agreement rates and counts are truncated for: <strong>{{ TruncatedGraphNames.join(', ') }}</strong>.
+      </span>
+    </div>
+  }
+
   @if (IsLoading) {
     <div class="fleet-loading">
       <mj-loading text="Loading readable graph decision classes..."></mj-loading>
@@ -55,6 +65,11 @@
             </button>
             <div class="fleet-graph-meta">
               <span>{{ group.TotalDecisions }} total decisions</span>
+              @if (group.HistoryTruncated) {
+                <span class="truncated-pill" [title]="'Rates computed from the latest ' + HistoryLimitPerGraph + ' settled proposals'">
+                  <i class="fa-solid fa-scissors"></i> Latest {{ HistoryLimitPerGraph }}
+                </span>
+              }
               @if (group.CanApprove) {
                 <span class="approver-pill"><i class="fa-solid fa-key"></i> Approver</span>
               } @else {

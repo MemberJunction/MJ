@@ -1,62 +1,22 @@
 import {
-    EntityInfo,
-    FormatVisibilityNodeKey,
-    GetDataHooks,
-    IMetadataProvider,
-    LogError,
-    Metadata,
-    PostRunViewHook,
-    PreRunViewHook,
-    RegisterDataHook,
-    RegisterPostRunViewProtectedEntity,
-    RegisterRecordChangeQueryRowFilter,
-    ResolveVisibility,
-    RunView,
-    RunViewParams,
-    RunViewResult,
-    UserInfo,
-    WellKnownUserSource,
-    type RecordChangeQueryRowFilterResult,
-    type VisibilityNodeRef,
+    EntityInfo, FormatVisibilityNodeKey, GetDataHooks, IMetadataProvider, LogError, Metadata,
+    PostRunViewHook, PreRunViewHook, RegisterDataHook, RegisterPostRunViewProtectedEntity,
+    RegisterRecordChangeQueryRowFilter, ResolveVisibility, RunView, RunViewParams, RunViewResult,
+    UserInfo, WellKnownUserSource, type RecordChangeQueryRowFilterResult, type VisibilityNodeRef,
 } from '@memberjunction/core';
 import { EscapeSQLString, GetGlobalObjectStore, IsValidUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
-import {
-    GraphEngine,
-    GraphPermissionProvider,
-    LoadCoreVisibilityRules,
-    PROPOSAL_BLIND_REVIEW_ENTITY,
-} from '@memberjunction/core-entities';
-import {
-    EntityNamesMatch,
-    ExtractSingleUuidFieldFromFilter,
-    ResolveTargetEntityNameAsync,
-    StripSyntheticFieldsFromRow,
-} from './ArtifactSecurityHookHelpers';
+import { GraphEngine, GraphPermissionProvider, LoadCoreVisibilityRules, PROPOSAL_BLIND_REVIEW_ENTITY } from '@memberjunction/core-entities';
+import { EntityNamesMatch, ExtractSingleUuidFieldFromFilter, ResolveTargetEntityNameAsync, StripSyntheticFieldsFromRow } from './ArtifactSecurityHookHelpers';
 import { IsProtectedHookExemptUser, IsProtectedHookSystemUser, QuoteSqlColumnForProvider } from './ProtectedEntityReadHookHelper';
+import { BLIND_REVIEW_ACCESS_DENIED_MESSAGE, FilterBlindReviewRecordChangeRows } from './CanonProposalBlindSampleRedactor';
 import {
-    BLIND_REVIEW_ACCESS_DENIED_MESSAGE,
-    FilterBlindReviewRecordChangeRows,
-} from './CanonProposalBlindSampleRedactor';
-import {
-    BuildRecordChangeEntityFieldNamesSet,
-    ExtractConceptEndpointsFromEdgeChangePayloads,
-    ExtractGraphIdsFromRecordChangePayloads,
-    ExtractParentIdsFromConceptChangePayloads,
-    ExtractSingleRecordIdFromChange,
-    ReadRecordChangeRowField,
-    RECORD_CHANGE_SECURITY_FIELDS,
-    REDACTED_RECORD_CHANGE_ALLOWED_FIELDS,
-    RedactRecordChangeRowByAllowList,
-    SanitizeGraphRecordChangeQueryRow,
-    SanitizeNonGraphRecordChangeQueryRow,
-    StripParentNameFromRecordChangePayload,
+    BuildRecordChangeEntityFieldNamesSet, ExtractConceptEndpointsFromEdgeChangePayloads, ExtractGraphIdsFromRecordChangePayloads,
+    ExtractParentIdsFromConceptChangePayloads, ExtractSingleRecordIdFromChange, ReadRecordChangeRowField,
+    RECORD_CHANGE_SECURITY_FIELDS, REDACTED_RECORD_CHANGE_ALLOWED_FIELDS, RedactRecordChangeRowByAllowList,
+    SanitizeGraphRecordChangeQueryRow, SanitizeNonGraphRecordChangeQueryRow, StripParentNameFromRecordChangePayload,
 } from './GraphRecordChangePayloadHelpers';
 
-export {
-    ExtractGraphIdsFromRecordChangePayloads,
-    ExtractSingleRecordIdFromChange,
-    REDACTED_RECORD_CHANGE_ALLOWED_FIELDS,
-};
+export { ExtractGraphIdsFromRecordChangePayloads, ExtractSingleRecordIdFromChange, REDACTED_RECORD_CHANGE_ALLOWED_FIELDS };
 
 const RECORD_CHANGES_ENTITY_NAME = 'MJ: Record Changes';
 
@@ -76,33 +36,27 @@ const REQUIRED_SECURITY_FIELDS = RECORD_CHANGE_SECURITY_FIELDS;
 
 const GLOBAL_KEY_INTERNAL_PARAMS = '__MJ_INTERNAL_GRAPH_RC_SECURITY_PARAMS__';
 const GLOBAL_KEY_ORIGINAL_FIELDS = '__MJ_ORIGINAL_GRAPH_RC_FIELDS_BY_PARAMS__';
+const GLOBAL_KEY_BLIND_BLOCKED_RC_PARAMS = '__MJ_BLIND_BLOCKED_GRAPH_RC_PARAMS__';
 
 function getInternalParamsSet(): WeakSet<object> {
     const store = GetGlobalObjectStore();
-    if (store) {
-        const existing = store[GLOBAL_KEY_INTERNAL_PARAMS];
-        if (existing instanceof WeakSet) {
-            return existing;
-        }
-        const created = new WeakSet<object>();
-        store[GLOBAL_KEY_INTERNAL_PARAMS] = created;
-        return created;
-    }
-    return new WeakSet<object>();
+    if (!store) return new WeakSet<object>();
+    if (!(store[GLOBAL_KEY_INTERNAL_PARAMS] instanceof WeakSet)) store[GLOBAL_KEY_INTERNAL_PARAMS] = new WeakSet<object>();
+    return store[GLOBAL_KEY_INTERNAL_PARAMS] as WeakSet<object>;
+}
+
+function getBlindBlockedRecordChangesSet(): WeakSet<RunViewParams> {
+    const store = GetGlobalObjectStore();
+    if (!store) return new WeakSet<RunViewParams>();
+    if (!(store[GLOBAL_KEY_BLIND_BLOCKED_RC_PARAMS] instanceof WeakSet)) store[GLOBAL_KEY_BLIND_BLOCKED_RC_PARAMS] = new WeakSet<RunViewParams>();
+    return store[GLOBAL_KEY_BLIND_BLOCKED_RC_PARAMS] as WeakSet<RunViewParams>;
 }
 
 function getOriginalFieldsMap(): WeakMap<RunViewParams, string[]> {
     const store = GetGlobalObjectStore();
-    if (store) {
-        const existing = store[GLOBAL_KEY_ORIGINAL_FIELDS];
-        if (existing instanceof WeakMap) {
-            return existing;
-        }
-        const created = new WeakMap<RunViewParams, string[]>();
-        store[GLOBAL_KEY_ORIGINAL_FIELDS] = created;
-        return created;
-    }
-    return new WeakMap<RunViewParams, string[]>();
+    if (!store) return new WeakMap<RunViewParams, string[]>();
+    if (!(store[GLOBAL_KEY_ORIGINAL_FIELDS] instanceof WeakMap)) store[GLOBAL_KEY_ORIGINAL_FIELDS] = new WeakMap<RunViewParams, string[]>();
+    return store[GLOBAL_KEY_ORIGINAL_FIELDS] as WeakMap<RunViewParams, string[]>;
 }
 
 function resolveProvider(hookProvider: IMetadataProvider | undefined, contextUser: UserInfo | undefined): IMetadataProvider | null {
@@ -607,13 +561,16 @@ export const GraphRecordChangesPreRunViewHook: PreRunViewHook = async (
     if (!entityName || !EntityNamesMatch(entityName, RECORD_CHANGES_ENTITY_NAME, provider)) {
         return params;
     }
-    // Decision A50 (Findings 752 & 771): block any Record Changes query explicitly targeting the
-    // server-only blind review entity, AND unconditionally exclude blind-review rows in SQL for
-    // EVERY non-system caller (including Owner and count_only / ChangesJSON probes!).
+    // Decision A50 (Findings 752, 771 & 810): block any Record Changes query explicitly targeting the
+    // server-only blind review entity via clean neutralization (never throwing out of PreRunView),
+    // AND unconditionally exclude blind-review rows in SQL for EVERY non-system caller (including
+    // Owner and count_only / ChangesJSON probes!).
     const blindEntity = provider.EntityByName(PROPOSAL_BLIND_REVIEW_ENTITY);
     const filteredEntityId = ExtractSingleUuidFieldFromFilter(params.ExtraFilter, 'EntityID');
     if (blindEntity && filteredEntityId && UUIDsEqual(filteredEntityId, blindEntity.ID)) {
-        throw new Error(BLIND_REVIEW_ACCESS_DENIED_MESSAGE);
+        const blocked: RunViewParams = { ...params, ExtraFilter: '1 = 0', MaxRows: 0, BypassCache: true };
+        getBlindBlockedRecordChangesSet().add(blocked);
+        return blocked;
     }
     if (blindEntity) {
         const entityIdCol = QuoteSqlColumnForProvider(provider, 'EntityID');
@@ -672,6 +629,18 @@ export const GraphRecordChangesPostRunViewHook: PostRunViewHook = async (
     const originalFieldsMap = getOriginalFieldsMap();
     const originalFields = originalFieldsMap.get(params);
     originalFieldsMap.delete(params);
+
+    if (params && getBlindBlockedRecordChangesSet().has(params)) {
+        getBlindBlockedRecordChangesSet().delete(params);
+        return {
+            ...results,
+            Success: false,
+            ErrorMessage: BLIND_REVIEW_ACCESS_DENIED_MESSAGE,
+            Results: [],
+            RowCount: 0,
+            TotalRowCount: 0,
+        };
+    }
 
     if (!results?.Success || getInternalParamsSet().has(params)) {
         return results;

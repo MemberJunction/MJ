@@ -216,6 +216,7 @@ export class CanonReviewQueueComponent extends BaseAngularComponent implements O
             }
 
             const readableGraphCache = new UUIDMap<boolean>();
+            const approvableGraphCache = new UUIDMap<boolean>();
             const items: CanonReviewQueueViewItem[] = [];
 
             for (const req of openRequests) {
@@ -223,6 +224,7 @@ export class CanonReviewQueueComponent extends BaseAngularComponent implements O
                 if (!proposal) continue;
 
                 const graphId = proposal.PrimaryScopeRecordID?.trim() || null;
+                let canApprove = (user?.Type ?? '').toLowerCase() === 'owner';
                 if (graphId) {
                     let canRead = readableGraphCache.Get(graphId);
                     if (canRead === undefined) {
@@ -230,6 +232,12 @@ export class CanonReviewQueueComponent extends BaseAngularComponent implements O
                         readableGraphCache.Set(graphId, canRead);
                     }
                     if (!canRead) continue;
+                    let cachedApprove = approvableGraphCache.Get(graphId);
+                    if (cachedApprove === undefined) {
+                        cachedApprove = await GraphEngine.Instance.CanUserApproveGraph(user, graphId, provider);
+                        approvableGraphCache.Set(graphId, cachedApprove);
+                    }
+                    canApprove = cachedApprove;
                 }
 
                 const brief = ParseCanonReviewBrief(proposal.ReviewBrief, {
@@ -265,6 +273,7 @@ export class CanonReviewQueueComponent extends BaseAngularComponent implements O
                     AIReviewState: proposal.AIReviewState ?? null,
                     AIReviewAttemptCount: proposal.AIReviewAttemptCount ?? 0,
                     AIReviewLastError: proposal.AIReviewLastError ?? null,
+                    CanApprove: canApprove,
                     Brief: brief,
                 });
             }
@@ -318,7 +327,7 @@ export class CanonReviewQueueComponent extends BaseAngularComponent implements O
      * action (`ResetProposalID`, `RunAIReview: false`, `RunProvisionalExpiry: false`, Finding 782).
      */
     public async ResetFailedAIReview(item: CanonReviewQueueViewItem): Promise<void> {
-        if (this.IsResettingAIReview || item.AIReviewState !== 'Failed') {
+        if (this.IsResettingAIReview || item.AIReviewState !== 'Failed' || item.CanApprove === false) {
             return;
         }
         this.IsResettingAIReview = true;
@@ -327,7 +336,6 @@ export class CanonReviewQueueComponent extends BaseAngularComponent implements O
         this.cdr.detectChanges();
 
         try {
-            this.ResetAIReviewRequested.emit({ ProposalID: item.ProposalID, GraphName: item.GraphName });
             let result: { Success: boolean; Message?: string };
             if (this.ResetAIReviewHandler) {
                 result = await this.ResetAIReviewHandler(item.ProposalID, item.GraphName);
@@ -365,6 +373,8 @@ export class CanonReviewQueueComponent extends BaseAngularComponent implements O
                 this.LoadError = result.Message || 'Failed to reset AI review state.';
                 return;
             }
+            // Finding 842: emit event only AFTER the reset action succeeds.
+            this.ResetAIReviewRequested.emit({ ProposalID: item.ProposalID, GraphName: item.GraphName });
             this.StatusBanner = `Reset AI review state for "${item.Title}" to Pending.`;
             await this.LoadQueue();
         } catch (err) {

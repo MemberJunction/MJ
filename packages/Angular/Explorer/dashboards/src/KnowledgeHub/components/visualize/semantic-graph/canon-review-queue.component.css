@@ -498,3 +498,42 @@
   align-items: center;
   gap: 8px;
 }
+
+.ai-status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  border: 1px solid var(--mj-border-default);
+  background: var(--mj-bg-surface-sunken);
+  color: var(--mj-text-secondary);
+}
+
+.ai-status-chip[data-ai-state='Failed'] {
+  border-color: var(--mj-status-error-border, var(--mj-status-error));
+  background: var(--mj-status-error-bg);
+  color: var(--mj-status-error-text, var(--mj-status-error));
+}
+
+.ai-status-chip[data-ai-state='Retrying'] {
+  border-color: var(--mj-status-warning-border, var(--mj-status-warning));
+  background: var(--mj-status-warning-bg);
+  color: var(--mj-status-warning-text, var(--mj-status-warning));
+}
+
+.ai-review-error-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ai-review-error-detail {
+  font-size: 11.5px;
+  color: var(--mj-text-secondary);
+  word-break: break-word;
+}

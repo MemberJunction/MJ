@@ -47,6 +47,7 @@ import {
 } from '@memberjunction/core';
 import {
     GRAPH_PROPOSAL_BLIND_REVIEW_OPERATION,
+    MJAIAgentProposalBlindReviewEntity,
     PROPOSAL_BLIND_REVIEW_ENTITY,
 } from '@memberjunction/core-entities';
 import { GetGlobalObjectStore, RegisterClass, UUIDsEqual } from '@memberjunction/global';
@@ -116,8 +117,9 @@ export const CanonProposalBlindReviewPreRunViewHook: PreRunViewHook = async (
     const rawEntityName = typeof params.EntityName === 'string' ? params.EntityName.trim() : '';
     const provider = hookProvider ?? contextUser?.OwningProvider ?? Metadata.Provider;
     if (!provider) {
-        // Finding 792: fail closed when no provider resolves and target is blind reviews or an unresolved view.
-        if ((!rawEntityName || isBlindReviewEntityName(rawEntityName, null)) && !IsAuthorizedForBlindReviewStore(contextUser)) {
+        // Finding 792 & 810: fail closed when no provider resolves ONLY for explicit blind-review requests
+        // (never neutralize unrelated RunView calls that omit EntityName, e.g. ViewID/ViewName lookups).
+        if (rawEntityName && isBlindReviewEntityName(rawEntityName, null) && !IsAuthorizedForBlindReviewStore(contextUser)) {
             const blocked: RunViewParams = { ...params, ExtraFilter: '1 = 0', MaxRows: 0, BypassCache: true };
             getBlindBlockedParamsSet().add(blocked);
             return blocked;
@@ -244,7 +246,7 @@ export function FilterBlindReviewRecordChangeRows(
 }
 
 @RegisterClass(BaseEntity, PROPOSAL_BLIND_REVIEW_ENTITY)
-export class MJAIAgentProposalBlindReviewEntityServer extends BaseEntity {
+export class MJAIAgentProposalBlindReviewEntityServer extends MJAIAgentProposalBlindReviewEntity {
     public override get DefaultSkipAsyncValidation(): boolean {
         return false;
     }
@@ -279,14 +281,14 @@ export class MJAIAgentProposalBlindReviewEntityServer extends BaseEntity {
         if (!IsAuthorizedForBlindReviewStore(this.ContextCurrentUser)) {
             return this.refuseOperation(this.IsSaved ? 'update' : 'create');
         }
-        return super.Save(options);
+        return BaseEntity.prototype.Save.call(this, options);
     }
 
     public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
         if (!IsAuthorizedForBlindReviewStore(this.ContextCurrentUser)) {
             return this.refuseOperation('delete');
         }
-        return super.Delete(options);
+        return BaseEntity.prototype.Delete.call(this, options);
     }
 
     private refuseOperation(type: 'create' | 'update' | 'delete'): boolean {

@@ -27,6 +27,7 @@ import {
     ProviderType,
     RecordMergeResult,
     UserInfo,
+    WellKnownUserSource,
     type CompositeKey,
     type DatasetResultType,
     type DatasetStatusResultType,
@@ -41,6 +42,7 @@ import {
     type ScoredCandidate,
     type TransactionGroupBase,
 } from '@memberjunction/core';
+import { GraphQLActionClient } from '@memberjunction/graphql-dataprovider';
 import {
     AGENT_REQUESTS_ENTITY,
     GraphEngine,
@@ -125,6 +127,8 @@ class MockDashboardProvider extends ProviderBase {
         this.entityMap.set('MJ: Graphs', { ID: ENTITY_GRAPHS, Name: 'MJ: Graphs' } as EntityInfo);
         this.entityMap.set('MJ: Graph Concepts', { ID: ENTITY_CONCEPTS, Name: 'MJ: Graph Concepts' } as EntityInfo);
         this.entityMap.set('MJ: Content Items', { ID: ENTITY_DOCS, Name: 'MJ: Content Items' } as EntityInfo);
+        this.entityMap.set('MJ: Applications', { ID: makeUuid('E2000000', 1), Name: 'MJ: Applications' } as EntityInfo);
+        this.entityMap.set('MJ: Application Settings', { ID: makeUuid('E2000000', 2), Name: 'MJ: Application Settings' } as EntityInfo);
     }
 
     public override get ProviderType(): ProviderType {
@@ -322,6 +326,7 @@ describe('Wave 5 Slice 5.4: Stewards Review Queue, D41 Fleet View & D43 Delete W
     beforeEach(() => {
         vi.restoreAllMocks();
         vi.clearAllMocks();
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(makeUser('00000000-0000-4000-8000-000000000000'));
     });
 
     describe('Pure Review Queue, Fleet View & D43 Helpers', () => {
@@ -516,6 +521,7 @@ describe('Wave 5 Slice 5.4: Stewards Review Queue, D41 Fleet View & D43 Delete W
     describe('CanonReviewQueueComponent', () => {
         it('loads impact-ordered items, labels Provisional, enforces overrule reason, and batch-approves recording each row singly', async () => {
             vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockResolvedValue(true);
+            vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockResolvedValue(true);
 
             const reqRows = [
                 { ID: makeUuid('10000001', 1), Status: 'Requested', Request: 'Low 1', RequestTypeID: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID, Priority: 25, RequestedAt: new Date('2026-12-01T00:01:00Z'), ResponseSchema: null },
@@ -564,12 +570,17 @@ describe('Wave 5 Slice 5.4: Stewards Review Queue, D41 Fleet View & D43 Delete W
             expect(comp.VisibleItems).toHaveLength(0);
         });
 
-        it('Findings 782 & 785: surfaces AIReviewState failure label, resets failed review, and requires/sends extensionReason separately on Ratify Provisional Item', async () => {
+        it('Findings 782, 785, 842 & 870: surfaces AIReviewState failure label, invokes real GraphQLActionClient reset path gated by CanApprove, and requires/sends extensionReason separately', async () => {
             vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockResolvedValue(true);
+            vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockResolvedValue(true);
 
             const ratReqId = makeUuid('10000002', 1);
             const ratPropId = makeUuid('20000002', 1);
+            const actionId = makeUuid('30000002', 1);
             const provider = new MockDashboardProvider(makeUser(USER_STEWARD), (params) => {
+                if (params.EntityName === 'MJ: Actions') {
+                    return makeOkResult([{ ID: actionId }]);
+                }
                 if (params.EntityName === AGENT_REQUESTS_ENTITY) {
                     return makeOkResult([
                         { ID: ratReqId, Status: 'Requested', Request: 'Ratify', RequestTypeID: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID, Priority: 60, RequestedAt: new Date('2026-12-01T00:00:00Z'), ResponseSchema: null },
@@ -606,18 +617,58 @@ describe('Wave 5 Slice 5.4: Stewards Review Queue, D41 Fleet View & D43 Delete W
 
             const comp = new CanonReviewQueueComponent();
             comp.Provider = provider.AsMetadataProvider();
-            const resetSpy = vi.fn().mockResolvedValue({ Success: true, Message: 'Reset OK' });
-            comp.ResetAIReviewHandler = resetSpy;
+            comp.GraphNameByID = new Map([[GRAPH_A, 'Core Canon']]);
+            // Finding 870: exercise the REAL ResetFailedAIReview path (NO ResetAIReviewHandler override!)
+            const runActionSpy = vi
+                .spyOn(GraphQLActionClient.prototype, 'RunAction')
+                .mockResolvedValueOnce({
+                    Success: false,
+                    Message: 'Reset denied',
+                    ResultCode: 'FAILED',
+                    Params: [],
+                    RunParams: { Action: undefined as never, ContextUser: undefined as never, Filters: [], Params: [] },
+                })
+                .mockResolvedValueOnce({
+                    Success: true,
+                    Message: 'Reset OK',
+                    ResultCode: 'SUCCESS',
+                    Params: [],
+                    RunParams: { Action: undefined as never, ContextUser: undefined as never, Filters: [], Params: [] },
+                });
+            const resetEmitted: Array<{ ProposalID: string; GraphName: string }> = [];
+            comp.ResetAIReviewRequested.subscribe((ev) => resetEmitted.push(ev));
             await comp.ngOnInit();
 
             expect(comp.VisibleItems).toHaveLength(1);
             const item = comp.VisibleItems[0];
+            expect(item.CanApprove).toBe(true);
             expect(comp.FormatAIReviewStatus(item)).toContain('AI Review Failed (3 attempts)');
             expect(comp.IsRatificationProposal(item)).toBe(true);
 
-            // Finding 782: ResetFailedAIReview triggers ResetAIReviewHandler with ProposalID
+            // Finding 842: failed reset MUST NOT emit ResetAIReviewRequested
             await comp.ResetFailedAIReview(item);
-            expect(resetSpy).toHaveBeenCalledWith(ratPropId, expect.any(String));
+            expect(runActionSpy).toHaveBeenCalledTimes(1);
+            expect(resetEmitted).toHaveLength(0);
+            expect(comp.LoadError).toContain('Reset denied');
+
+            // Findings 782, 842 & 870: successful real GraphQLActionClient reset emits ONLY after Success
+            await comp.ResetFailedAIReview(item);
+            expect(runActionSpy).toHaveBeenCalledTimes(2);
+            const [calledActionId, calledParams] = runActionSpy.mock.calls[1];
+            expect(calledActionId).toBe(actionId);
+            expect(calledParams).toEqual(
+                expect.arrayContaining([
+                    expect.objectContaining({ Name: 'ResetProposalID', Value: ratPropId }),
+                    expect.objectContaining({ Name: 'RunAIReview', Value: 'false' }),
+                    expect.objectContaining({ Name: 'RunProvisionalExpiry', Value: 'false' }),
+                    expect.objectContaining({ Name: 'GraphName', Value: 'Core Canon' }),
+                ]),
+            );
+            expect(resetEmitted).toEqual([{ ProposalID: ratPropId, GraphName: 'Core Canon' }]);
+
+            // Finding 842: non-approver cannot trigger ResetFailedAIReview
+            await comp.ResetFailedAIReview({ ...item, CanApprove: false });
+            expect(runActionSpy).toHaveBeenCalledTimes(2);
 
             // Finding 785: extending Provisional ratification without ExtensionReasonInput is blocked
             await comp.SettleSingleItem(item, 'Provisional');
@@ -720,6 +771,87 @@ describe('Wave 5 Slice 5.4: Stewards Review Queue, D41 Fleet View & D43 Delete W
             await fleet.ngOnInit();
             expect(fleet.LoadError).toContain('request store offline');
             expect(fleet.GraphGroups).toHaveLength(0);
+        });
+
+        it('Findings 835 & 839: bounds settled history per graph using setting cap, exposes truncation banner metadata without starving quiet graphs, and fails closed when system user is unresolved', async () => {
+            vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockResolvedValue(true);
+            vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockResolvedValue(true);
+
+            const GRAPH_QUIET = makeUuid('A1000000', 99);
+            const busyRows = Array.from({ length: 11 }, (_, i) => ({
+                PrimaryScopeRecordID: GRAPH_A,
+                ProposalType: 'Add Synonym',
+                Status: 'Applied',
+                AIReviewerDecision: 'Approve',
+                ApprovalRequestID: makeUuid('72000001', i + 1),
+                PromotionRoute: 'Human',
+                AppliedGraphConceptID: null,
+                HumanOverruleReason: null,
+                ReviewBrief: JSON.stringify({ IsRecommendationHidden: true }),
+            }));
+            const quietRows = Array.from({ length: 2 }, (_, i) => ({
+                PrimaryScopeRecordID: GRAPH_QUIET,
+                ProposalType: 'Add Synonym',
+                Status: 'Applied',
+                AIReviewerDecision: 'Approve',
+                ApprovalRequestID: makeUuid('72000002', i + 1),
+                PromotionRoute: 'Human',
+                AppliedGraphConceptID: null,
+                HumanOverruleReason: null,
+                ReviewBrief: JSON.stringify({ IsRecommendationHidden: true }),
+            }));
+            const allReqIds = [...busyRows, ...quietRows].map((r) => ({ ID: r.ApprovalRequestID, ResponseByUserID: USER_STEWARD }));
+
+            const provider = new MockDashboardProvider(makeUser(USER_STEWARD), (params) => {
+                if (params.EntityName === 'MJ: Graphs') {
+                    return makeOkResult([
+                        { ID: GRAPH_A, Name: 'Busy Canon', GraphType: 'Canon', Status: 'Active' },
+                        { ID: GRAPH_QUIET, Name: 'Quiet Canon', GraphType: 'Canon', Status: 'Active' },
+                    ]);
+                }
+                if (params.EntityName === 'MJ: Applications') {
+                    return makeOkResult([{ ID: makeUuid('A9000000', 1) }]);
+                }
+                if (params.EntityName === 'MJ: Application Settings') {
+                    return makeOkResult([{ Value: '10' }]);
+                }
+                if (params.EntityName === 'MJ: Graph Decision Classes') {
+                    return makeOkResult([]);
+                }
+                if (params.EntityName === 'MJ: AI Agent Learning Cycle Proposals') {
+                    const filterStr = typeof params.ExtraFilter === 'string' ? params.ExtraFilter : '';
+                    if (filterStr.includes(GRAPH_A)) return makeOkResult(busyRows);
+                    if (filterStr.includes(GRAPH_QUIET)) return makeOkResult(quietRows);
+                    return makeOkResult([]);
+                }
+                if (params.EntityName === AGENT_REQUESTS_ENTITY) {
+                    return makeOkResult(allReqIds);
+                }
+                return makeOkResult([]);
+            });
+
+            const fleet = new CanonFleetViewComponent();
+            fleet.Provider = provider.AsMetadataProvider();
+            await fleet.ngOnInit();
+
+            expect(fleet.LoadError).toBeNull();
+            expect(fleet.HistoryLimitPerGraph).toBe(10);
+            expect(fleet.HistoryTruncated).toBe(true);
+            expect(fleet.TruncatedGraphNames).toEqual(['Busy Canon']);
+            const busyGroup = fleet.GraphGroups.find((g) => UUIDsEqual(g.GraphID, GRAPH_A));
+            const quietGroup = fleet.GraphGroups.find((g) => UUIDsEqual(g.GraphID, GRAPH_QUIET));
+            expect(busyGroup?.HistoryTruncated).toBe(true);
+            expect(busyGroup?.TotalDecisions).toBe(10);
+            expect(quietGroup?.HistoryTruncated).toBe(false);
+            expect(quietGroup?.TotalDecisions).toBe(2);
+
+            // Finding 839: unresolved system user fails closed instead of miscounting system settlements as human
+            vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValueOnce(null);
+            const failSysFleet = new CanonFleetViewComponent();
+            failSysFleet.Provider = provider.AsMetadataProvider();
+            await failSysFleet.ngOnInit();
+            expect(failSysFleet.LoadError).toContain('system user');
+            expect(failSysFleet.GraphGroups).toHaveLength(0);
         });
     });
 

@@ -74,10 +74,6 @@ export class ReviewCanonProposalsAction extends BaseAction {
             await CanonGraphEngine.Instance.EnsureConfigured(params.ContextUser, provider);
 
             const resetProposalId = GetGraphActionString(params, 'ResetProposalID');
-            if (resetProposalId) {
-                await ResetFailedCanonProposalReview(resetProposalId, params.ContextUser, provider);
-            }
-
             const graphName = GetGraphActionString(params, 'GraphName');
             const proposalId = GetGraphActionString(params, 'ProposalID');
             const hasExplicitMax = params.Params?.some((p) => p.Name === 'MaxProposals' && p.Value != null && String(p.Value).trim() !== '');
@@ -85,6 +81,33 @@ export class ReviewCanonProposalsAction extends BaseAction {
             const autoPromote = GetGraphActionBoolean(params, 'AutoPromote', true);
             const runAIReview = GetGraphActionBoolean(params, 'RunAIReview', true);
             const runProvisionalExpiry = GetGraphActionBoolean(params, 'RunProvisionalExpiry', true);
+
+            let resetCommitted = false;
+            if (resetProposalId) {
+                await ResetFailedCanonProposalReview(resetProposalId, params.ContextUser, provider);
+                resetCommitted = true;
+                // Finding 842: when caller requested reset-only (RunAIReview=false, RunProvisionalExpiry=false),
+                // return immediately after committing the reset so a batch step cannot report a false failure.
+                if (!runAIReview && !runProvisionalExpiry) {
+                    SetGraphActionOutput(params, 'ReviewedCount', 0);
+                    SetGraphActionOutput(params, 'AutoPromotedCount', 0);
+                    SetGraphActionOutput(params, 'ExpiredProvisionalRaisedCount', 0);
+                    return {
+                        Success: true,
+                        ResultCode: 'SUCCESS',
+                        Message: `Reset AI review state for proposal '${resetProposalId}' to Pending.`,
+                        ReviewedCount: 0,
+                        AutoPromotedCount: 0,
+                        FailedCount: 0,
+                        SkippedCount: 0,
+                        AttemptCapReachedCount: 0,
+                        PendingRemainingCount: 0,
+                        NonGraphScopeCount: 0,
+                        FailedReviewCount: 0,
+                        ExpiredProvisionalRaisedCount: 0,
+                    };
+                }
+            }
 
             const graphIds: string[] = [];
             if (graphName) {
@@ -138,13 +161,15 @@ export class ReviewCanonProposalsAction extends BaseAction {
             SetGraphActionOutput(params, 'AutoPromotedCount', batchResult.AutoPromotedCount);
             SetGraphActionOutput(params, 'ExpiredProvisionalRaisedCount', expiredRaisedCount);
 
-            // Finding 732: surface both AI-review failures AND provisional-expiry errors as PARTIAL_FAILURE.
+            // Finding 732 & 842: surface both AI-review failures AND provisional-expiry errors as PARTIAL_FAILURE,
+            // clearly noting if ResetProposalID already committed before a batch failure.
             const hasFailures = batchResult.FailedCount > 0 || batchResult.ExpiryErrors.length > 0;
+            const resetPrefix = resetCommitted ? `Reset proposal '${resetProposalId}' to Pending; ` : '';
             return {
                 Success: !hasFailures,
                 ResultCode: hasFailures ? 'PARTIAL_FAILURE' : 'SUCCESS',
                 Message:
-                    `Reviewed ${batchResult.ReviewedCount} proposal(s) (${batchResult.AutoPromotedCount} auto-promoted, ` +
+                    `${resetPrefix}Reviewed ${batchResult.ReviewedCount} proposal(s) (${batchResult.AutoPromotedCount} auto-promoted, ` +
                     `${batchResult.FailedCount} failed, ${batchResult.PendingRemainingCount} pending remaining); ` +
                     `raised ${expiredRaisedCount} expired-Provisional ratification request(s)` +
                     (batchResult.ExpiryErrors.length > 0 ? ` (${batchResult.ExpiryErrors.length} expiry error(s)).` : '.'),

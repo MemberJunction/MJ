@@ -353,8 +353,9 @@ function revealBlindReviewInTx(
     lockedReviewBrief: string | null,
     contextUser: UserInfo,
     provider: IMetadataProvider,
+    aiReviewedAt?: Date | string | null,
 ): Promise<RevealedBlindReviewPatch | null> {
-    return RevealBlindReviewInTx(proposalID, lockedReviewBrief, contextUser, provider);
+    return RevealBlindReviewInTx(proposalID, lockedReviewBrief, contextUser, provider, aiReviewedAt);
 }
 
 /**
@@ -796,12 +797,13 @@ async function settleCanonProposalInternal(
                     contextUser,
                     provider,
                 );
-                // Decision A50 (Finding 752): reveal server-only blind review inside the settlement transaction.
+                // Decision A50 (Findings 752 & 806): reveal server-only blind review inside the settlement transaction.
                 const revealedBlindReview = await revealBlindReviewInTx(
                     proposal.ID,
                     lockedStoredProposal.ReviewBrief,
                     contextUser,
                     provider,
+                    lockedStoredProposal.AIReviewedAt ?? proposal.AIReviewedAt,
                 );
                 const effectiveStoredProposal: LockedCanonProposalRow = revealedBlindReview
                     ? {

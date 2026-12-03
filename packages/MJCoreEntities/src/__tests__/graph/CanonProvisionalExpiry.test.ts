@@ -317,18 +317,45 @@ describe('CanonProvisionalExpiry (Findings 609, 742, 746, 760–765 & 770)', () 
         vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValue(false);
         await expect(ProcessExpiredProvisionalProposals(GRAPH_ID, TEST_USER, makeProvider())).rejects.toThrow(/lacks Use permission/i);
 
-        // 2. Failed DB read throws (never silently returns 0)
+        // 2. Failed DB reads throw across ALL query stages (Finding 865: due proposals, open-problem keys,
+        // status re-verify, future extensions, origin proposal sources, and role-member paging!)
         vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValue(true);
-        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
-            RunView: vi.fn().mockImplementation(async (params: { EntityName: string }) => {
-                if (params.EntityName === 'MJ: Applications') return { Success: true, Results: [{ ID: 'app-kh' }] };
-                if (params.EntityName === 'MJ: Application Settings') return { Success: true, Results: [] };
-                return { Success: false, ErrorMessage: 'db unavailable' };
-            }),
-        } as unknown as RunView);
-        await expect(ProcessExpiredProvisionalProposals(GRAPH_ID, TEST_USER, makeProvider())).rejects.toThrow(/db unavailable/i);
+        const failAtStage = async (predicate: (p: { EntityName: string; ExtraFilter?: string }) => boolean, errMsg: string): Promise<void> => {
+            vi.spyOn(ScoringResolverModule, 'ResolveAuthoritativeProposalFacts').mockResolvedValue({
+                SourceKind: 'OrganizingPolicy',
+                DerivedSourceTrustCeiling: 'Approved Canon',
+                DistinctUserCount: 1,
+                SourcesVerifiedFromDb: true,
+                SourceApproverUserID: null,
+                SourceApproverRoleID: APPROVER_ROLE_ID,
+                TargetConceptStatus: 'Provisional',
+                TargetEdgeStatus: null,
+            } as unknown as Awaited<ReturnType<typeof ScoringResolverModule.ResolveAuthoritativeProposalFacts>>);
+            vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+                RunView: vi.fn().mockImplementation(async (p: { EntityName: string; ExtraFilter?: string }) => {
+                    if (p.EntityName === 'MJ: Applications') return { Success: true, Results: [{ ID: 'app-kh' }] };
+                    if (p.EntityName === 'MJ: Application Settings') return { Success: true, Results: [] };
+                    if (predicate(p)) return { Success: false, ErrorMessage: errMsg };
+                    if (p.EntityName === LedgerModule.PROPOSAL_LEDGER_ENTITY && p.ExtraFilter?.includes('[ReviewByDate] <=')) {
+                        return {
+                            Success: true,
+                            Results: [{ ID: 'p-f1', Title: 'Due', Claim: 'C', ReviewByDate: new Date('2026-12-01T00:00:00Z'), AppliedGraphConceptID: CONCEPT_EXPIRED_ID, AppliedGraphEdgeID: null }],
+                        };
+                    }
+                    if (p.EntityName === 'MJ: Graph Concepts') return { Success: true, Results: [{ ID: CONCEPT_EXPIRED_ID }] };
+                    return { Success: true, Results: [] };
+                }),
+            } as unknown as RunView);
+            await expect(ProcessExpiredProvisionalProposals(GRAPH_ID, TEST_USER, makeProvider(), { Now: new Date('2026-12-03T12:00:00Z') })).rejects.toThrow(errMsg);
+        };
+        await failAtStage((p) => p.EntityName === LedgerModule.PROPOSAL_LEDGER_ENTITY && Boolean(p.ExtraFilter?.includes('[ReviewByDate] <=')), 'due query failed');
+        await failAtStage((p) => p.EntityName === LedgerModule.PROPOSAL_LEDGER_ENTITY && Boolean(p.ExtraFilter?.includes('canon:provisional-expiry:')), 'open-problem keys failed');
+        await failAtStage((p) => p.EntityName === 'MJ: Graph Concepts', 'status re-verify failed');
+        await failAtStage((p) => p.EntityName === LedgerModule.PROPOSAL_LEDGER_ENTITY && Boolean(p.ExtraFilter?.includes('[ReviewByDate] >')), 'extension check failed');
+        await failAtStage((p) => p.EntityName === LedgerModule.PROPOSAL_SOURCE_ENTITY, 'origin sources failed');
+        await failAtStage((p) => p.EntityName === 'MJ: User Roles', 'role-member paging failed');
 
-        // 3. HasMore + CheckedCount + NextStartRow when more due items remain than MaxRows
+        // 3. Findings 783 & 834: mid-page MaxRows cutoff returns NextStartRow pointing to the FIRST dropped candidate (no skipped items!)
         vi.spyOn(ScoringResolverModule, 'ResolveAuthoritativeProposalFacts').mockResolvedValue({
             SourceKind: 'ReferenceDocumentation',
             DerivedSourceTrustCeiling: 'Verified Active',
@@ -339,40 +366,61 @@ describe('CanonProvisionalExpiry (Findings 609, 742, 746, 760–765 & 770)', () 
             TargetConceptStatus: 'Provisional',
             TargetEdgeStatus: null,
         } as unknown as Awaited<ReturnType<typeof ScoringResolverModule.ResolveAuthoritativeProposalFacts>>);
-        vi.spyOn(LedgerModule, 'RecordCanonProposal').mockResolvedValue({
-            ProposalID: 'rat-paged-1',
-            ApprovalRequestID: 'req-paged-1',
-            ClaimHash: 'h1',
-            Status: 'Awaiting Approval',
-        } as unknown as Awaited<ReturnType<typeof LedgerModule.RecordCanonProposal>>);
+        let raiseSeq = 0;
+        vi.spyOn(LedgerModule, 'RecordCanonProposal').mockImplementation(async () => {
+            raiseSeq++;
+            return {
+                ProposalID: `rat-paged-${raiseSeq}`,
+                ApprovalRequestID: `req-paged-${raiseSeq}`,
+                ClaimHash: `h${raiseSeq}`,
+                Status: 'Awaiting Approval',
+            } as unknown as Awaited<ReturnType<typeof LedgerModule.RecordCanonProposal>>;
+        });
 
         const now = new Date('2026-12-03T12:00:00Z');
         vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
-            RunView: vi.fn().mockImplementation(async (params: { EntityName: string; ExtraFilter?: string }) => {
+            RunView: vi.fn().mockImplementation(async (params: { EntityName: string; ExtraFilter?: string; StartRow?: number }) => {
                 if (params.EntityName === 'MJ: Applications') return { Success: true, Results: [{ ID: 'app-kh' }] };
                 if (params.EntityName === 'MJ: Application Settings') return { Success: true, Results: [] };
                 if (params.EntityName === LedgerModule.PROPOSAL_LEDGER_ENTITY && params.ExtraFilter?.includes('[ReviewByDate] <=')) {
-                    // MaxRows=1 asks for MaxRows+1=2 rows -> returning 2 sets HasMore=true!
+                    // Page 0 returns 2 rows (1 non-provisional skipped + 1 valid), Page 1 returns 2 valid rows ->
+                    // With MaxRows=2, candidate #2 is at page1[0] (offset 2), and page1[1] (offset 3) is the FIRST dropped candidate!
+                    if ((params.StartRow ?? 0) === 0) {
+                        return {
+                            Success: true,
+                            Results: [
+                                { ID: 'p-skip-ratified', Title: 'Already Ratified', Claim: 'S', ReviewByDate: new Date('2026-11-29T00:00:00Z'), AppliedGraphConceptID: CONCEPT_ALREADY_OPEN_ID, AppliedGraphEdgeID: null },
+                                { ID: 'p-due-1', Title: 'Due 1', Claim: 'C1', ReviewByDate: new Date('2026-12-01T00:00:00Z'), AppliedGraphConceptID: CONCEPT_EXPIRED_ID, AppliedGraphEdgeID: null },
+                                { ID: 'p-due-2', Title: 'Due 2', Claim: 'C2', ReviewByDate: new Date('2026-12-02T00:00:00Z'), AppliedGraphConceptID: CONCEPT_PAGE2_EXPIRED_ID, AppliedGraphEdgeID: null },
+                            ],
+                        };
+                    }
                     return {
                         Success: true,
                         Results: [
-                            { ID: 'p-due-1', Title: 'Due 1', Claim: 'C1', ReviewByDate: new Date('2026-12-01T00:00:00Z'), AppliedGraphConceptID: CONCEPT_EXPIRED_ID, AppliedGraphEdgeID: null },
                             { ID: 'p-due-2', Title: 'Due 2', Claim: 'C2', ReviewByDate: new Date('2026-12-02T00:00:00Z'), AppliedGraphConceptID: CONCEPT_PAGE2_EXPIRED_ID, AppliedGraphEdgeID: null },
+                            { ID: 'p-due-3', Title: 'Due 3', Claim: 'C3', ReviewByDate: new Date('2026-12-02T12:00:00Z'), AppliedGraphConceptID: null, AppliedGraphEdgeID: EDGE_EXPIRED_ID },
                         ],
                     };
                 }
                 if (params.EntityName === 'MJ: Graph Concepts') {
-                    return { Success: true, Results: [{ ID: CONCEPT_EXPIRED_ID }] };
+                    const out = [];
+                    if (params.ExtraFilter?.includes(CONCEPT_EXPIRED_ID)) out.push({ ID: CONCEPT_EXPIRED_ID });
+                    if (params.ExtraFilter?.includes(CONCEPT_PAGE2_EXPIRED_ID)) out.push({ ID: CONCEPT_PAGE2_EXPIRED_ID });
+                    return { Success: true, Results: out };
+                }
+                if (params.EntityName === 'MJ: Graph Edges') {
+                    return { Success: true, Results: [{ ID: EDGE_EXPIRED_ID }] };
                 }
                 return { Success: true, Results: [] };
             }),
         } as unknown as RunView);
 
-        const paged = await ProcessExpiredProvisionalProposals(GRAPH_ID, TEST_USER, makeProvider(), { Now: now, MaxRows: 1 });
-        expect(paged.CheckedCount).toBe(1);
+        const paged = await ProcessExpiredProvisionalProposals(GRAPH_ID, TEST_USER, makeProvider(), { Now: now, MaxRows: 2 });
+        expect(paged.RaisedProposalIDs).toEqual(['rat-paged-1', 'rat-paged-2']);
         expect(paged.HasMore).toBe(true);
-        expect(paged.NextStartRow).toBe(1);
-        expect(paged.RaisedProposalIDs).toEqual(['rat-paged-1']);
+        // Finding 834: offset 3 is p-due-3 (the first dropped candidate), NOT offset 4!
+        expect(paged.NextStartRow).toBe(3);
     });
 
     it('Findings 761, 762, 764 & 765: settles Ratify Provisional Item (Approve, Extend with/without reason, Reject, non-Provisional refusal, spoofed Revise Concept, Needs Revision without reason)', async () => {
