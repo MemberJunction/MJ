@@ -33648,6 +33648,95 @@ export const MJMeetingSchema = z.object({
 export type MJMeetingEntityType = z.infer<typeof MJMeetingSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Messaging Bots
+ */
+export const MJMessagingBotSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Platform: z.literal('Teams').describe(`
+        * * Field Name: Platform
+        * * Display Name: Platform
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Teams
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Teams
+        * * Description: Chat platform of the bot. Only Teams is supported.`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Name of the bot shown in MJ, for example MJ Bot or Sage.`),
+    AgentID: z.string().nullable().describe(`
+        * * Field Name: AgentID
+        * * Display Name: Agent ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agents (vwAIAgents.ID)
+        * * Description: Agent that the bot serves. Null for the main bot.`),
+    AppID: z.string().describe(`
+        * * Field Name: AppID
+        * * Display Name: App ID
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Microsoft App ID of the Azure Bot. It is also the Teams app ID.`),
+    CredentialID: z.string().describe(`
+        * * Field Name: CredentialID
+        * * Display Name: Credential ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Credentials (vwCredentials.ID)
+        * * Description: Azure Service Principal credential that holds the bot's tenant ID, client ID and client secret. The bot row holds no secret.`),
+    Path: z.string().nullable().describe(`
+        * * Field Name: Path
+        * * Display Name: Path
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Last part of the agent bot's messaging endpoint, for example sage in /webhook/teams/sage. Lowercase letters, digits and hyphens. Null for the main bot.`),
+    Status: z.union([z.literal('Active'), z.literal('Disabled')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Disabled
+        * * Description: Active bots run in MJAPI. Disabled bots do not, and their endpoint returns 404.`),
+    AppVersion: z.string().describe(`
+        * * Field Name: AppVersion
+        * * Display Name: App Version
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: 1.0.0
+        * * Description: Version of the last Teams app package built for the bot. Each package build raises the patch number.`),
+    AppSettings: z.any().nullable().describe(`
+        * * Field Name: AppSettings
+        * * Display Name: App Settings
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJMessagingBotEntity_IMessagingBotAppSettings
+        * * Description: JSON (IMessagingBotAppSettings): Teams app names, descriptions, color icon, scopes and file upload permission. Empty fields use defaults from the agent and the publisher details.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Agent: z.string().nullable().describe(`
+        * * Field Name: Agent
+        * * Display Name: Agent
+        * * SQL Data Type: nvarchar(255)`),
+    Credential: z.string().nullable().describe(`
+        * * Field Name: Credential
+        * * Display Name: Credential
+        * * SQL Data Type: nvarchar(200)`),
+});
+
+export type MJMessagingBotEntityType = z.infer<typeof MJMessagingBotSchema>;
+
+/**
  * zod schema definition for the entity MJ: Number Pools
  */
 export const MJNumberPoolSchema = z.object({

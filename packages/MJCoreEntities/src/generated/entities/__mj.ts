@@ -344,6 +344,7 @@ import type {
   MJMaterializedResultEntityType,
   MJMeetingParticipantEntityType,
   MJMeetingEntityType,
+  MJMessagingBotEntityType,
   MJNumberPoolEntityType,
   MJOAuthAuthServerMetadataCacheEntityType,
   MJOAuthAuthorizationStateEntityType,
@@ -95313,6 +95314,252 @@ export class MJMeetingEntity extends BaseEntity<MJMeetingEntityType> {
     */
     get Conversation(): string | null {
         return this.Get('Conversation');
+    }
+}
+
+
+/** Teams app fields for one messaging bot. Empty fields use defaults from the agent and the publisher details. */
+export interface MJMessagingBotEntity_IMessagingBotAppSettings {
+    /** Short app name, at most 30 characters. Default: the agent name, or "MemberJunction" for the main bot. */
+    ShortName?: string | null;
+    /** Full app name, at most 100 characters. */
+    FullName?: string | null;
+    /** Short description, at most 80 characters. */
+    ShortDescription?: string | null;
+    /** Full description, at most 4000 characters. */
+    FullDescription?: string | null;
+    /** Color icon: a 192×192 PNG as base64, without a data: prefix. Default: the MJ icon. */
+    ColorIconPngBase64?: string | null;
+    /** Where people can use the app. Default: personal and team. */
+    Scopes?: Array<'personal' | 'team' | 'groupChat'> | null;
+    /** Asks Teams for permission to read files that people attach. Default: false. */
+    RequestFileUploadPermission?: boolean | null;
+}
+
+/**
+ * MJ: Messaging Bots - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: MessagingBot
+ * * Base View: vwMessagingBots
+ * * @description A chat platform bot that MJAPI runs. A row with no AgentID is the platform's main bot, which serves every agent the user can run and sends notification DMs and scheduled-job alerts. A row with an AgentID is an agent bot that serves that agent only.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Messaging Bots')
+export class MJMessagingBotEntity extends BaseEntity<MJMessagingBotEntityType> {
+    /**
+    * Loads the MJ: Messaging Bots record from the database
+    * @param ID: string - primary key value to load the MJ: Messaging Bots record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJMessagingBotEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: Platform
+    * * Display Name: Platform
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Teams
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Teams
+    * * Description: Chat platform of the bot. Only Teams is supported.
+    */
+    get Platform(): 'Teams' {
+        return this.Get('Platform');
+    }
+    set Platform(value: 'Teams') {
+        this.Set('Platform', value);
+    }
+
+    /**
+    * * Field Name: Name
+    * * Display Name: Name
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Name of the bot shown in MJ, for example MJ Bot or Sage.
+    */
+    get Name(): string {
+        return this.Get('Name');
+    }
+    set Name(value: string) {
+        this.Set('Name', value);
+    }
+
+    /**
+    * * Field Name: AgentID
+    * * Display Name: Agent ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Agents (vwAIAgents.ID)
+    * * Description: Agent that the bot serves. Null for the main bot.
+    */
+    get AgentID(): string | null {
+        return this.Get('AgentID');
+    }
+    set AgentID(value: string | null) {
+        this.Set('AgentID', value);
+    }
+
+    /**
+    * * Field Name: AppID
+    * * Display Name: App ID
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Microsoft App ID of the Azure Bot. It is also the Teams app ID.
+    */
+    get AppID(): string {
+        return this.Get('AppID');
+    }
+    set AppID(value: string) {
+        this.Set('AppID', value);
+    }
+
+    /**
+    * * Field Name: CredentialID
+    * * Display Name: Credential ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Credentials (vwCredentials.ID)
+    * * Description: Azure Service Principal credential that holds the bot's tenant ID, client ID and client secret. The bot row holds no secret.
+    */
+    get CredentialID(): string {
+        return this.Get('CredentialID');
+    }
+    set CredentialID(value: string) {
+        this.Set('CredentialID', value);
+    }
+
+    /**
+    * * Field Name: Path
+    * * Display Name: Path
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Last part of the agent bot's messaging endpoint, for example sage in /webhook/teams/sage. Lowercase letters, digits and hyphens. Null for the main bot.
+    */
+    get Path(): string | null {
+        return this.Get('Path');
+    }
+    set Path(value: string | null) {
+        this.Set('Path', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Disabled
+    * * Description: Active bots run in MJAPI. Disabled bots do not, and their endpoint returns 404.
+    */
+    get Status(): 'Active' | 'Disabled' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Active' | 'Disabled') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: AppVersion
+    * * Display Name: App Version
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: 1.0.0
+    * * Description: Version of the last Teams app package built for the bot. Each package build raises the patch number.
+    */
+    get AppVersion(): string {
+        return this.Get('AppVersion');
+    }
+    set AppVersion(value: string) {
+        this.Set('AppVersion', value);
+    }
+
+    /**
+    * * Field Name: AppSettings
+    * * Display Name: App Settings
+    * * SQL Data Type: nvarchar(MAX)
+    * * JSON Type: MJMessagingBotEntity_IMessagingBotAppSettings
+    * * Description: JSON (IMessagingBotAppSettings): Teams app names, descriptions, color icon, scopes and file upload permission. Empty fields use defaults from the agent and the publisher details.
+    */
+    get AppSettings(): string | null {
+        return this.Get('AppSettings');
+    }
+    set AppSettings(value: string | null) {
+        this.Set('AppSettings', value);
+    }
+
+    /**
+    * Typed accessor for AppSettings — a live view of the parsed JSON as MJMessagingBotEntity_IMessagingBotAppSettings.
+    * Edits made through it, at any depth (`obj.a.b = 1`, `arr.push(x)`, `delete obj.k`), update the
+    * underlying AppSettings field, so it becomes dirty and Save() persists them. If the raw value changes by
+    * any other route (Load, Set, revert) the next read re-parses, and objects obtained earlier are
+    * detached: writing through one throws. To clone, structuredClone or postMessage the value use
+    * ToPlainJSON() from @memberjunction/core.
+    */
+    get AppSettingsObject(): MJMessagingBotEntity_IMessagingBotAppSettings | null {
+        return this.GetJSONFieldObject<MJMessagingBotEntity_IMessagingBotAppSettings>('AppSettings');
+    }
+    set AppSettingsObject(value: MJMessagingBotEntity_IMessagingBotAppSettings | null) {
+        this.SetJSONFieldObject<MJMessagingBotEntity_IMessagingBotAppSettings>('AppSettings', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: Agent
+    * * Display Name: Agent
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Agent(): string | null {
+        return this.Get('Agent');
+    }
+
+    /**
+    * * Field Name: Credential
+    * * Display Name: Credential
+    * * SQL Data Type: nvarchar(200)
+    */
+    get Credential(): string | null {
+        return this.Get('Credential');
     }
 }
 
