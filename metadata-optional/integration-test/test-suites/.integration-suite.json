@@ -3044,6 +3044,17 @@
             "lastModified": "2026-12-03T23:24:35.879Z",
             "checksum": "3323bb6aa909b8b3aaa8866a0c56af1d8193f92e43716d8fa2d40e6450474e48"
           }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT218 - Agent Relationship Mapping",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "304E756A-3C61-4CC6-B818-F9C90169B6DD"
+          }
         }
       ]
     },
