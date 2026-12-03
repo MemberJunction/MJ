@@ -368,6 +368,7 @@ async function verifyW5P1OverruleAndCalibration(
     lookups: Wave5Lookups,
     graphA: MJGraphEntity,
     graphB: MJGraphEntity,
+    trustedSource: W5P2SharedControlSource,
     proposalA: MJAIAgentLearningCycleProposalEntity,
     proposer: UserInfo,
     steward: UserInfo,
@@ -405,6 +406,7 @@ async function verifyW5P1OverruleAndCalibration(
         ProblemKey: `w5p1:b:${suffix}`,
         ProposingModelID: lookups.ModelAID,
         SourceTrustCeiling: 'Verified Active',
+        Sources: [trustedSource.SourceInput],
         ProposerUser: proposer,
     });
     const propB = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, ctx.User);
@@ -537,6 +539,7 @@ async function runW5P1Check(ctx: IntegrationCheckContext): Promise<void> {
             `w5p1-trusted-${suffix}`,
             { Enabled: true, SourceTrustTier: 'Verified Active' },
             tracker,
+            [proposer],
         );
         const conceptA = await CreateWave5Concept(
             ctx,
@@ -592,7 +595,7 @@ async function runW5P1Check(ctx: IntegrationCheckContext): Promise<void> {
             proposalA,
             suffix,
         );
-        await verifyW5P1OverruleAndCalibration(ctx, lookups, graphA, graphB, reviewedProposalA, proposer, steward, suffix, tracker);
+        await verifyW5P1OverruleAndCalibration(ctx, lookups, graphA, graphB, w5p1TrustedSource, reviewedProposalA, proposer, steward, suffix, tracker);
         await verifyW5P1PreA42AuditWithdrawal(ctx, lookups, proposer, suffix, tracker);
     } catch (err: unknown) {
         failed = true;
@@ -633,6 +636,7 @@ async function runW5P2Check(ctx: IntegrationCheckContext): Promise<void> {
             `w5p2-trusted-${suffix}`,
             { Enabled: true, SourceTrustTier: 'Verified Active' },
             tracker,
+            [proposer],
         );
         const extOptInRow = await VerifyW5P2FrozenTests9And12(
             ctx,
@@ -693,7 +697,12 @@ async function verifyW5P3Slice54BatchAndFleet(
     lookups: Wave5Lookups,
     suffix: string,
     tracker: Wave5TeardownTracker,
-): Promise<{ readonly GraphA: MJGraphEntity; readonly Proposer: UserInfo; readonly Steward: UserInfo }> {
+): Promise<{
+    readonly GraphA: MJGraphEntity;
+    readonly Proposer: UserInfo;
+    readonly Steward: UserInfo;
+    readonly TrustedSource: W5P2SharedControlSource;
+}> {
     const graphA = await CreateWave5Graph(ctx, lookups, `W5P3 Fleet Graph A ${suffix}`, tracker);
     const graphB = await CreateWave5Graph(ctx, lookups, `W5P3 Fleet Graph B ${suffix}`, tracker);
 
@@ -713,6 +722,7 @@ async function verifyW5P3Slice54BatchAndFleet(
         `w5p3-trusted-${suffix}`,
         { Enabled: true, SourceTrustTier: 'Verified Active' },
         tracker,
+        [proposer],
     );
     const batchRecords: Array<{ readonly ConceptID: string; readonly ProposalID: string; readonly RequestID: string }> = [];
     for (let i = 0; i < BATCH_SETTLEMENT_PROPOSAL_COUNT; i++) {
@@ -835,13 +845,14 @@ async function verifyW5P3Slice54BatchAndFleet(
         'D41 Fleet: reader MUST NOT see unreadable Graph B decision class',
     );
 
-    return { GraphA: graphA, Proposer: proposer, Steward: steward };
+    return { GraphA: graphA, Proposer: proposer, Steward: steward, TrustedSource: w5p3TrustedSource };
 }
 
 async function verifyW5P3Slice55ReplayAndHoldout(
     ctx: IntegrationCheckContext,
     lookups: Wave5Lookups,
     graphA: MJGraphEntity,
+    trustedSource: W5P2SharedControlSource,
     proposer: UserInfo,
     suffix: string,
     tracker: Wave5TeardownTracker,
@@ -867,6 +878,7 @@ async function verifyW5P3Slice55ReplayAndHoldout(
         ProblemKey: `w5p3:replay:${suffix}`,
         ProposingModelID: lookups.ModelAID,
         SourceTrustCeiling: 'Verified Active',
+        Sources: [trustedSource.SourceInput],
         ProposerUser: proposer,
     });
     const replayProp = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, ctx.User);
@@ -1122,8 +1134,8 @@ async function runW5P3Check(ctx: IntegrationCheckContext): Promise<void> {
     let failed = false;
 
     try {
-        const { GraphA, Proposer } = await verifyW5P3Slice54BatchAndFleet(ctx, lookups, suffix, tracker);
-        await verifyW5P3Slice55ReplayAndHoldout(ctx, lookups, GraphA, Proposer, suffix, tracker);
+        const { GraphA, Proposer, TrustedSource } = await verifyW5P3Slice54BatchAndFleet(ctx, lookups, suffix, tracker);
+        await verifyW5P3Slice55ReplayAndHoldout(ctx, lookups, GraphA, TrustedSource, Proposer, suffix, tracker);
         await verifyW5P3Slice56ContradictionSweep(ctx, lookups, suffix, tracker);
     } catch (err: unknown) {
         failed = true;

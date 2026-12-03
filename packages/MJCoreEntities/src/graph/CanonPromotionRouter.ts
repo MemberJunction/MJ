@@ -287,7 +287,7 @@ export function EvaluateD32AutoApprovalBlock(input: D32AutoApprovalCheckInput): 
     if (input.ExternalAudienceGraph === true && input.AllowAutoApprovalForExternalAudience !== true) {
         triggered.push('ExternalAudienceGraph');
         reasons.push(
-            'D32 hard floor: external-audience graphs block auto-approval unless AllowAutoApprovalForExternalAudience is explicitly enabled.',
+            "D32 hard floor: external-audience graphs block auto-approval unless a human steward explicitly enables the 'Graph:ExternalAudience' row in MJ: Graph Decision Classes (Mode = 'Auto' or 'Auto With Audit').",
         );
     }
 
@@ -600,6 +600,7 @@ async function evaluateLockedProposalPromotionRouteInTx(
             AppliedGraphEdgeID: stored.AppliedGraphEdgeID,
             ProposedPayload: stored.ProposedPayload,
             DistinctUserCount: stored.DistinctUserCount,
+            ProposerUserID: stored.UserID,
         },
         provider,
     );
@@ -650,12 +651,14 @@ async function applyTargetStatusAutoPromotionInTx(
         route.ApprovalMode === 'Policy'
             ? GRAPH_PROPOSAL_POLICY_APPROVAL_OPERATION
             : GRAPH_PROPOSAL_AI_REVIEWER_APPROVAL_OPERATION;
+    // Finding 663 (646): bind frame.userId to the real requesting actingUser (NOT system writerUser)
+    // so entity-server verification strictly enforces frameUserId === actingUserId and actingUser Use permission.
     await ServerOperationScopeManager.Instance.RunWithAuthority(
         {
             operationKey,
             source: 'ServerEngine',
             allowedEntities: [targetEntityName],
-            userId: writerUser.ID,
+            userId: actingUser.ID,
             targetRecordId: targetRecordID,
             operationToken: FormatAutoPromotionOperationToken(stored.ID, actingUser.ID),
         },

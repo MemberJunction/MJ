@@ -434,8 +434,9 @@ describe('CanonPromotionRouter — D41 Read-Only Autonomy Suggestions (Finding 6
 });
 
 describe('CanonPromotionRouter — D42 / D31 (FT #10) ApplyAutomaticProposalPromotion (Findings 587, 590, 591, 592)', () => {
-    it('Frozen Test #10 + Finding 590: locks proposal in tx, verifies A36 Use + A43 status, resolves DB facts, stamps non-human ApprovalMode, and closes ApprovalRequestID as Approved (ResponseByUserID=null)', async () => {
-        const REQUEST_ID = '44444444-4444-4444-8444-444444444499';
+    const REQUEST_ID = '44444444-4444-4444-8444-444444444499';
+
+    function buildAutoPromotionFixture() {
         const observedFrames: string[] = [];
         let observedToken = '';
         let closedRequestInsideScope = false;
@@ -528,6 +529,7 @@ describe('CanonPromotionRouter — D42 / D31 (FT #10) ApplyAutomaticProposalProm
                         Success: true,
                         Results: [{
                             ID: proposal.ID,
+                            UserID: PROPOSER_USER.ID,
                             Status: proposal.Status,
                             ProposalType: proposal.ProposalType,
                             SourceTrustCeiling: proposal.SourceTrustCeiling,
@@ -563,18 +565,18 @@ describe('CanonPromotionRouter — D42 / D31 (FT #10) ApplyAutomaticProposalProm
                         Results: [{ ID: 'ps-1', SourceEntityID: 'e-MJ: Content Item Chunks', SourceRecordID: 'cc-1' }],
                     };
                 }
-                if (params.EntityName === 'MJ: Content Item Chunks') {
-                    return { Success: true, Results: [{ ID: 'cc-1', ContentItemID: 'ci-1' }] };
-                }
-                if (params.EntityName === 'MJ: Content Items') {
-                    return { Success: true, Results: [{ ID: 'ci-1', ContentSourceID: 'cs-1' }] };
-                }
+                if (params.EntityName === 'MJ: Content Item Chunks') return { Success: true, Results: [{ ID: 'cc-1', ContentItemID: 'ci-1' }] };
+                if (params.EntityName === 'MJ: Content Items') return { Success: true, Results: [{ ID: 'ci-1', ContentSourceID: 'cs-1' }] };
                 if (params.EntityName === 'MJ: Content Sources') {
                     return {
                         Success: true,
-                        Results: [
-                            { ID: 'cs-1', Configuration: JSON.stringify({ GraphOverlay: { Enabled: true, SourceTrustTier: 'Verified Active' } }) },
-                        ],
+                        Results: [{ ID: 'cs-1', Configuration: JSON.stringify({ GraphOverlay: { Enabled: true, SourceTrustTier: 'Verified Active' } }) }],
+                    };
+                }
+                if (params.EntityName === 'MJ: Users') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: PROPOSER_USER.ID, Name: PROPOSER_USER.Name, Email: 'p@test.local', Type: 'User', IsActive: true }],
                     };
                 }
                 return { Success: true, Results: [], TotalRowCount: 0, RowCount: 0 };
@@ -587,50 +589,63 @@ describe('CanonPromotionRouter — D42 / D31 (FT #10) ApplyAutomaticProposalProm
             }),
         } as unknown as IMetadataProvider;
 
+        return {
+            provider,
+            proposal,
+            conceptState,
+            requestState,
+            getObservedFrames: () => observedFrames,
+            getObservedToken: () => observedToken,
+            didCloseRequestInsideScope: () => closedRequestInsideScope,
+        };
+    }
+
+    it('Frozen Test #10 + Finding 590: locks proposal in tx, verifies A36 Use + A43 status, resolves DB facts, stamps non-human ApprovalMode, and closes ApprovalRequestID as Approved (ResponseByUserID=null)', async () => {
+        const fx = buildAutoPromotionFixture();
         vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(OWNER_USER);
         const useSpy = vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValue(true);
 
         try {
             // 1. Non-transactional provider -> refused (Finding 590)
-            const nonTxProvider = { ...provider, SupportsEntityTransactions: false } as unknown as IMetadataProvider;
+            const nonTxProvider = { ...fx.provider, SupportsEntityTransactions: false } as unknown as IMetadataProvider;
             await expect(
-                ApplyAutomaticProposalPromotion({ Proposal: proposal, Now: FIXED_NOW }, STEWARD_USER, nonTxProvider),
+                ApplyAutomaticProposalPromotion({ Proposal: fx.proposal, Now: FIXED_NOW }, STEWARD_USER, nonTxProvider),
             ).rejects.toThrow(/entity-transaction-capable provider/i);
 
             // 2. User lacking Use permission -> refused (A36 / Finding 590)
             useSpy.mockResolvedValueOnce(false);
             await expect(
-                ApplyAutomaticProposalPromotion({ Proposal: proposal, Now: FIXED_NOW }, PROPOSER_USER, provider),
+                ApplyAutomaticProposalPromotion({ Proposal: fx.proposal, Now: FIXED_NOW }, PROPOSER_USER, fx.provider),
             ).rejects.toThrow(/lacks Use permission/i);
 
             // 3. Deprecated target concept -> refused (A43 / Finding 590)
-            conceptState.Status = 'Deprecated';
+            fx.conceptState.Status = 'Deprecated';
             await expect(
-                ApplyAutomaticProposalPromotion({ Proposal: proposal, Now: FIXED_NOW }, STEWARD_USER, provider),
+                ApplyAutomaticProposalPromotion({ Proposal: fx.proposal, Now: FIXED_NOW }, STEWARD_USER, fx.provider),
             ).rejects.toThrow(/Cannot auto-promote/i);
-            conceptState.Status = 'Proposed';
+            fx.conceptState.Status = 'Proposed';
 
             // 4. Legitimate Auto promotion succeeds, binds operationToken, and closes ApprovalRequestID as Approved (ResponseByUserID=null)
             const res = await ApplyAutomaticProposalPromotion(
-                { Proposal: proposal, Now: FIXED_NOW },
+                { Proposal: fx.proposal, Now: FIXED_NOW },
                 STEWARD_USER,
-                provider,
+                fx.provider,
             );
 
             expect(res.Promoted).toBe(true);
             expect(res.TargetStatus).toBe('Approved');
             expect(res.ApprovalMode).toBe('AI Reviewer');
-            expect(observedFrames).toEqual([GRAPH_PROPOSAL_AI_REVIEWER_APPROVAL_OPERATION]);
-            expect(observedToken).toBe(`${PROPOSAL_ID}|${STEWARD_USER.ID}`);
-            expect(conceptState.Status).toBe('Approved');
-            expect(conceptState.ApprovalMode).toBe('AI Reviewer');
-            expect(conceptState.ApprovedByUserID).toBeNull();
-            expect(proposal.Status).toBe('Applied');
-            expect(proposal.PromotionRoute).toBe('Approved by Policy');
-            expect(closedRequestInsideScope).toBe(true);
-            expect(requestState.Status).toBe('Approved');
-            expect(requestState.ResponseByUserID).toBeNull();
-            expect(requestState.ResponseData).toContain('"automaticPromotion":true');
+            expect(fx.getObservedFrames()).toEqual([GRAPH_PROPOSAL_AI_REVIEWER_APPROVAL_OPERATION]);
+            expect(fx.getObservedToken()).toBe(`${PROPOSAL_ID}|${STEWARD_USER.ID}`);
+            expect(fx.conceptState.Status).toBe('Approved');
+            expect(fx.conceptState.ApprovalMode).toBe('AI Reviewer');
+            expect(fx.conceptState.ApprovedByUserID).toBeNull();
+            expect(fx.proposal.Status).toBe('Applied');
+            expect(fx.proposal.PromotionRoute).toBe('Approved by Policy');
+            expect(fx.didCloseRequestInsideScope()).toBe(true);
+            expect(fx.requestState.Status).toBe('Approved');
+            expect(fx.requestState.ResponseByUserID).toBeNull();
+            expect(fx.requestState.ResponseData).toContain('"automaticPromotion":true');
         } finally {
             vi.restoreAllMocks();
         }
@@ -730,6 +745,21 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
                     const match = Array.from(proposalsById.values()).find((p) => filterStr.includes(p.ID));
                     return { Success: true, Results: match ? [{ ID: match.ID, Status: match.Status }] : [] };
                 }
+                if (params.EntityName === 'MJ: AI Agent Learning Cycle Proposal Sources') {
+                    return { Success: true, Results: [{ ID: 'ps-1', SourceEntityID: 'e-MJ: Content Item Chunks', SourceRecordID: 'chunk-1' }] };
+                }
+                if (params.EntityName === 'MJ: Content Item Chunks') {
+                    return { Success: true, Results: [{ ID: 'chunk-1', ContentItemID: 'item-1' }] };
+                }
+                if (params.EntityName === 'MJ: Content Items') {
+                    return { Success: true, Results: [{ ID: 'item-1', ContentSourceID: 'cs-1' }] };
+                }
+                if (params.EntityName === 'MJ: Content Sources') {
+                    return { Success: true, Results: [{ ID: 'cs-1', Configuration: JSON.stringify({ GraphOverlay: { Enabled: true, SourceTrustTier: 'Verified Active' } }) }] };
+                }
+                if (params.EntityName === 'MJ: Users') {
+                    return { Success: true, Results: [{ ID: PROPOSER_USER.ID, Name: PROPOSER_USER.Name, Email: 'p@test.local', Type: 'User', IsActive: true }] };
+                }
                 return { Success: true, Results: [] };
             }),
             GetEntityObject: vi.fn().mockImplementation(async (name: string) => {
@@ -793,30 +823,68 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
         }
     });
 
-    it('Findings 610, 636, 644 & 647: reads autonomy-suggestion settings from Application Settings, fails closed on unset OrganizingPolicy approver, and throws if auto-promoted approval request is missing or closed', async () => {
-        // 1. Finding 644 / 610: ReadAutonomySuggestionThresholds & ComputeDecisionClassAutonomySuggestionsFromSettings read configured host settings
+    it('Findings 610, 636, 644, 647, 664, 668 & 672: reads Knowledge Hub autonomy settings, logs out-of-range/failed reads, blocks Graph:ExternalAudience internally, fails closed on unset approver, names Graph:ExternalAudience in D32, and throws if auto-promoted request is closed', async () => {
+        // 1. Finding 644 / 664: scopes MJ: Application Settings by Knowledge Hub ApplicationID and blocks Graph:ExternalAudience regardless of D32Blocked=false
+        const seenSettingsFilters: string[] = [];
         const settingsProvider = {
             EntityByName: (name: string) =>
-                name === 'MJ: Application Settings' ? { ID: 'e-settings', Name: name } : undefined,
-            RunView: vi.fn().mockResolvedValue({
-                Success: true,
-                Results: [
-                    { Name: 'canon.autonomySuggestion.minDecisionCount', Value: '15' },
-                    { Name: 'canon.autonomySuggestion.minAgreementRate', Value: '0.85' },
-                ],
+                name === 'MJ: Application Settings' || name === 'MJ: Applications'
+                    ? { ID: `e-${name}`, Name: name }
+                    : undefined,
+            RunView: vi.fn().mockImplementation(async (params: RunViewParams) => {
+                if (params.EntityName === 'MJ: Applications') {
+                    return { Success: true, Results: [{ ID: 'app-kh' }] };
+                }
+                seenSettingsFilters.push(String(params.ExtraFilter ?? ''));
+                return {
+                    Success: true,
+                    Results: [
+                        { Name: 'canon.autonomySuggestion.minDecisionCount', Value: '15' },
+                        { Name: 'canon.autonomySuggestion.minAgreementRate', Value: '0.85' },
+                    ],
+                };
             }),
         } as unknown as IMetadataProvider;
         const thresholds = await ReadAutonomySuggestionThresholds(OWNER_USER, settingsProvider);
         expect(thresholds).toEqual({ MinDecisionCount: 15, MinAgreementRate: 0.85 });
+        expect(seenSettingsFilters[0]).toContain("[ApplicationID] = 'app-kh'");
+
         const suggestions = await ComputeDecisionClassAutonomySuggestionsFromSettings(
-            [{ GraphID: GRAPH_ID, DecisionClass: 'Add Synonym', CurrentMode: 'Review', DecisionCount: 20, AgreementCount: 18 }],
+            [
+                { GraphID: GRAPH_ID, DecisionClass: 'Add Synonym', CurrentMode: 'Review', DecisionCount: 20, AgreementCount: 18 },
+                { GraphID: GRAPH_ID, DecisionClass: 'Graph:ExternalAudience', CurrentMode: 'Review', DecisionCount: 100, AgreementCount: 100, D32Blocked: false },
+                { GraphID: GRAPH_ID, DecisionClass: 'Create Canon Concept:Policy', CurrentMode: 'Review', DecisionCount: 100, AgreementCount: 100, D32Blocked: false },
+            ],
             OWNER_USER,
             settingsProvider,
         );
         expect(suggestions[0].ShouldSuggest).toBe(true);
         expect(suggestions[0].SuggestedMode).toBe('Auto With Audit');
+        expect(suggestions[1].ShouldSuggest).toBe(false);
+        expect(suggestions[2].ShouldSuggest).toBe(false);
 
-        // 2. Finding 636: CanUserActAsDesignatedSourceApprover fails CLOSED when neither user nor role approver is configured
+        // Finding 664: failed settings read & out-of-range settings log via LogError instead of failing silently
+        const badSettingsProvider = {
+            EntityByName: (name: string) => (name === 'MJ: Application Settings' ? { ID: 'e-s', Name: name } : undefined),
+            RunView: vi.fn().mockResolvedValue({ Success: false, ErrorMessage: 'DB timeout' }),
+        } as unknown as IMetadataProvider;
+        expect(await ReadAutonomySuggestionThresholds(OWNER_USER, badSettingsProvider)).toEqual({
+            MinDecisionCount: 50,
+            MinAgreementRate: 0.95,
+        });
+
+        // 2. Finding 668: D32 external-audience reason names 'Graph:ExternalAudience' (not AllowAutoApprovalForExternalAudience)
+        const extBlock = EvaluateD32AutoApprovalBlock({
+            ProposalType: 'Create Canon Concept',
+            ConceptTypeName: 'Term',
+            ExternalAudienceGraph: true,
+            AllowAutoApprovalForExternalAudience: false,
+        });
+        expect(extBlock.Blocked).toBe(true);
+        expect(extBlock.Reasons.join(' ')).toContain('Graph:ExternalAudience');
+        expect(extBlock.Reasons.join(' ')).not.toContain('AllowAutoApprovalForExternalAudience');
+
+        // 3. Finding 636: CanUserActAsDesignatedSourceApprover fails CLOSED when neither user nor role approver is configured
         const noApproverResult = await CanUserActAsDesignatedSourceApprover(
             STEWARD_USER,
             GRAPH_ID,
@@ -824,5 +892,65 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
             settingsProvider,
         );
         expect(noApproverResult).toBe(false);
+
+        // 4. Finding 647 / 672: ApplyAutomaticProposalPromotion throws if linked ApprovalRequestID is already closed
+        const closedReqId = 'aaaa1111-1111-4111-8111-111111111199';
+        const closedReqProposal = {
+            ID: PROPOSAL_ID,
+            ProposalType: 'Create Canon Concept',
+            Status: 'Awaiting Approval',
+            UserID: PROPOSER_USER.ID,
+            AppliedGraphConceptID: CONCEPT_ID,
+            AppliedGraphEdgeID: null,
+            ApprovalRequestID: closedReqId,
+            ProposingModelID: MODEL_A_ID,
+            AIReviewerModelID: MODEL_B_ID,
+            AIReviewerDecision: 'Approve',
+            SourceTrustCeiling: 'Verified Active',
+            DistinctUserCount: 2,
+            ProposedPayload: JSON.stringify({ graphId: GRAPH_ID }),
+            InnerLoad: vi.fn().mockResolvedValue(true),
+            Save: vi.fn().mockResolvedValue(true),
+        } as unknown as MJAIAgentLearningCycleProposalEntity;
+        const closedReqProvider = {
+            ProviderType: 'Database',
+            SupportsEntityTransactions: true,
+            BeginEntityTransaction: vi.fn().mockResolvedValue({ Commit: vi.fn(), Rollback: vi.fn() }),
+            EntityByName: (name: string) => ({ ID: `e-${name}`, Name: name }),
+            RunView: vi.fn().mockImplementation(async (p: RunViewParams) => {
+                if (p.EntityName === 'MJ: AI Agent Learning Cycle Proposals') return { Success: true, Results: [closedReqProposal] };
+                if (p.EntityName === 'MJ: Graph Decision Classes') {
+                    return {
+                        Success: true,
+                        Results: [
+                            { GraphID: GRAPH_ID, DecisionClass: 'Create Canon Concept:Term', Mode: 'Auto' },
+                            { GraphID: GRAPH_ID, DecisionClass: GRAPH_EXTERNAL_AUDIENCE_DECISION_CLASS, Mode: 'Auto' },
+                        ],
+                    };
+                }
+                if (p.EntityName === 'MJ: AI Agent Learning Cycle Proposal Sources') return { Success: true, Results: [{ ID: 'ps-1', SourceEntityID: 'e-MJ: Content Item Chunks', SourceRecordID: 'chunk-1' }] };
+                if (p.EntityName === 'MJ: Content Item Chunks') return { Success: true, Results: [{ ID: 'chunk-1', ContentItemID: 'item-1' }] };
+                if (p.EntityName === 'MJ: Content Items') return { Success: true, Results: [{ ID: 'item-1', ContentSourceID: 'cs-1' }] };
+                if (p.EntityName === 'MJ: Content Sources') return { Success: true, Results: [{ ID: 'cs-1', Configuration: JSON.stringify({ GraphOverlay: { Enabled: true, SourceTrustTier: 'Verified Active' } }) }] };
+                if (p.EntityName === 'MJ: Users') return { Success: true, Results: [{ ID: PROPOSER_USER.ID, Name: PROPOSER_USER.Name, Email: 'p@test.local', Type: 'User', IsActive: true }] };
+                return { Success: true, Results: [] };
+            }),
+            GetEntityObject: vi.fn().mockImplementation(async (name: string) => {
+                if (name === 'MJ: Graph Concepts') return { ID: CONCEPT_ID, GraphID: GRAPH_ID, ConceptType: 'Term', Status: 'Proposed', InnerLoad: async () => true, Save: async () => true };
+                if (name === 'MJ: AI Agent Learning Cycle Proposals') return closedReqProposal;
+                if (name === 'MJ: AI Agent Requests') return { ID: closedReqId, Status: 'Rejected', InnerLoad: async () => true, Save: async () => true };
+                throw new Error(`Unexpected ${name}`);
+            }),
+        } as unknown as IMetadataProvider;
+        const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(OWNER_USER);
+        const useSpy = vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValue(true);
+        try {
+            await expect(
+                ApplyAutomaticProposalPromotion({ Proposal: closedReqProposal, Now: FIXED_NOW }, STEWARD_USER, closedReqProvider),
+            ).rejects.toThrow(/expected 'Requested'/i);
+        } finally {
+            sysSpy.mockRestore();
+            useSpy.mockRestore();
+        }
     });
 });

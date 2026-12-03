@@ -58,7 +58,10 @@ import {
 import { EvaluateAuthorizationChecks } from '../custom/operations/EvaluateAuthorizationChecks';
 import { AI_AGENT_NOTE_CANON_PROMOTION_OPERATION } from './canon-members/CoreCanonMemberAdapters';
 import { CanUserActAsDesignatedSourceApprover, ComputeProvisionalReviewByDate } from './CanonPromotionRouter';
-import { ResolveAuthoritativeProposalFacts } from './CanonProposalScoringInputsResolver';
+import {
+    EvaluateD61ProposalPolicy,
+    ResolveAuthoritativeProposalFacts,
+} from './CanonProposalScoringInputsResolver';
 import { GRAPH_PROPOSAL_SETTLEMENT_OPERATION, GraphEngine } from './GraphEngine';
 
 const CONCEPT_ENTITY = 'MJ: Graph Concepts';
@@ -211,6 +214,7 @@ function isOwnerOrGlobalGraphApprover(contextUser: UserInfo, provider: IMetadata
 async function authorizeProposalSettlement(
     proposal: MJAIAgentLearningCycleProposalEntity,
     rawPayload: ProposalJsonObject,
+    decision: ProposalSettlementDecision,
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<void> {
@@ -226,26 +230,36 @@ async function authorizeProposalSettlement(
                 );
             }
         }
-        // Slice 5.3 / D61 (Findings 586 & 636): ALWAYS resolve authoritative facts and check stored
-        // PromotionRoute from DB — never trust the caller's in-memory proposal.PromotionRoute!
+        // Slice 5.3 / D61 (Findings 586, 636 & 658): ALWAYS reload stored proposal from DB (throw if missing —
+        // never fall back to caller object) and enforce the single canonical EvaluateD61ProposalPolicy rule!
         const storedProposal = await provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(
             PROPOSAL_LEDGER_ENTITY,
             readUser,
         );
         const storedLoaded = await storedProposal.InnerLoad(CompositeKey.FromID(proposal.ID)); // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
-        const storedRoute = storedLoaded ? storedProposal.PromotionRoute : proposal.PromotionRoute;
+        if (!storedLoaded) {
+            const msg = `Cannot settle proposal '${proposal.ID}': stored proposal row could not be loaded from ${PROPOSAL_LEDGER_ENTITY}.`;
+            LogError(`LearningCycleProposalMaterializer: ${msg}`);
+            throw new Error(msg);
+        }
         const facts = await ResolveAuthoritativeProposalFacts(
             {
                 ProposalID: proposal.ID,
-                ProposalType: storedLoaded ? storedProposal.ProposalType : proposal.ProposalType,
+                ProposalType: storedProposal.ProposalType,
                 GraphID: resolved.GraphIDs[0],
-                AppliedGraphConceptID: storedLoaded ? storedProposal.AppliedGraphConceptID : proposal.AppliedGraphConceptID,
-                AppliedGraphEdgeID: storedLoaded ? storedProposal.AppliedGraphEdgeID : proposal.AppliedGraphEdgeID,
-                ProposedPayload: storedLoaded ? storedProposal.ProposedPayload : proposal.ProposedPayload,
+                AppliedGraphConceptID: storedProposal.AppliedGraphConceptID,
+                AppliedGraphEdgeID: storedProposal.AppliedGraphEdgeID,
+                ProposedPayload: storedProposal.ProposedPayload,
+                ProposerUserID: storedProposal.UserID,
             },
             provider,
         );
-        if (storedRoute === 'Named Owner' || facts.SourceKind === 'OrganizingPolicy') {
+        const d61 = EvaluateD61ProposalPolicy({
+            SourceKind: facts.SourceKind,
+            HasDocumentSource: facts.HasDocumentSource,
+            DistinctUserCount: facts.DerivedDistinctUserCount,
+        });
+        if (d61.DefaultPromotionRoute === 'Named Owner' || storedProposal.PromotionRoute === 'Named Owner') {
             if (!facts.SourceApproverUserID && !facts.SourceApproverRoleID) {
                 throw new Error(
                     `OrganizingPolicy proposal '${proposal.ID}' cannot be settled until a steward configures SourceApproverUserID or SourceApproverRoleID on its Content Source (D61).`,
@@ -263,6 +277,21 @@ async function authorizeProposalSettlement(
             if (!isDesignated) {
                 throw new Error(
                     `User '${contextUser.Name || contextUser.ID}' is not a designated source approver (D61 Named Owner) for proposal '${proposal.ID}'.`,
+                );
+            }
+        }
+        if (decision !== 'Rejected') {
+            if (!d61.EligibleForApprovalOffering) {
+                throw new Error(
+                    `Proposal '${proposal.ID}' cannot be settled as '${decision}': ${d61.OfferingReason} (D61).`,
+                );
+            }
+            const targetNotYetProvisional =
+                (facts.TargetConceptStatus != null && facts.TargetConceptStatus !== 'Provisional') ||
+                (facts.TargetEdgeStatus != null && facts.TargetEdgeStatus !== 'Provisional');
+            if (d61.DefaultPromotionRoute === 'Provisional' && decision === 'Approved' && targetNotYetProvisional) {
+                throw new Error(
+                    `ProcessDocumentation proposal '${proposal.ID}' follows the D61 Provisional route and must be settled as 'Provisional' before ratification to 'Approved'.`,
                 );
             }
         }
@@ -661,8 +690,8 @@ async function settleCanonProposalInternal(
         );
     }
 
-    // Findings 416 (A34) & 463: derive target graph / authorization strictly on the server before mutating.
-    await authorizeProposalSettlement(proposal, rawPayload, contextUser, provider);
+    // Findings 416 (A34), 463 & 658: derive target graph / D61 authorization strictly on the server before mutating.
+    await authorizeProposalSettlement(proposal, rawPayload, decision, contextUser, provider);
 
     // Findings 480, 499 & 533: on SQL providers, cross-process atomicity is enforced inside the
     // transaction by the shared row-locking SQL read (WITH (UPDLOCK, ROWLOCK) / FOR UPDATE).

@@ -1,30 +1,37 @@
 /**
  * @fileoverview Authoritative stored-source fact resolver for Canon proposals
- * (Findings 634, 636, 638, 643, 652).
+ * (Findings 634, 636, 638, 643, 652, 657, 658, 659, 670).
  *
- * Reads persisted source rows (Content Sources/Items/Chunks, AI Agent Notes, Conversation
- * Details/Conversations, AI Agent Runs, Graph Concepts, and Graph Edges) via batched `RunViews`
- * as the system user to derive:
- * - `DerivedSourceTrustCeiling`: monotonic minimum trust tier from actual stored rows (NEVER
- *   caller-supplied `SourceTrustCeiling` or `TrustTier`, Finding 634).
- * - `DerivedDistinctUserCount`: count of distinct real `UserID`s across stored source rows
- *   (NEVER caller-supplied `DistinctUserCount`, Finding 636).
- * - `SourceAuthorityTierID` / `SourceAuthorityTierName`: authority tier configured on stored
- *   Content Sources (NEVER caller payload `authorityTierId`, Finding 638).
- * - `ExplicitSourceKind`, `SourceApproverUserID`, `SourceApproverRoleID`, `HasDocumentSource`,
- *   `HasEmployeeStatementSource`, `EvidenceSourceCount`.
+ * Reads persisted source rows via batched `RunViews` as the system user AND verifies proposer
+ * readability on every cited source before allowing it to contribute trust, document backing,
+ * authority tier, or distinct human authors:
+ * - `DerivedSourceTrustCeiling`: monotonic minimum trust tier across stored rows; ANY absent
+ *   trust fact, missing row, unreadable row, or non-Approved/non-canonical row fails closed to
+ *   `'Untrusted External'` (Finding 657).
+ * - `DerivedDistinctUserCount`: count of distinct real stored statement authors (from
+ *   `MJ: Record Changes` `Type = 'Create'` on readable `MJ: AI Agent Notes`, plus server-verified
+ *   `Role = 'User'` `UserID` on readable `MJ: Conversation Details`; NEVER client-set
+ *   `AIAgentNote.UserID` scope or `AIAgentRun.UserID`; Finding 658).
+ * - `HasDocumentSource`: `true` ONLY when at least one cited Content Item / Chunk exists AND is
+ *   readable by the proposer (Finding 658).
+ * - `SourcedFrom` edges: `'Approved'` only, matched case-insensitively (`LOWER([SourceRecordID])`)
+ *   for PostgreSQL parity (Findings 657 & 659).
  *
  * @module @memberjunction/core-entities
  */
 
 import {
+    FormatVisibilityNodeKey,
     LogError,
+    ResolveVisibility,
     RunView,
+    UserInfo,
+    UserRoleInfo,
     type IMetadataProvider,
     type RunViewParams,
-    type UserInfo,
+    type VisibilityNodeRef,
 } from '@memberjunction/core';
-import { EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type {
     MJAIAgentLearningCycleProposalSourceEntity,
     MJAIAgentNoteEntity,
@@ -33,9 +40,10 @@ import type {
     MJContentItemEntity,
     MJContentSourceEntity,
     MJConversationDetailEntity,
-    MJConversationEntity,
     MJGraphConceptEntity,
     MJGraphEdgeEntity,
+    MJUserEntity,
+    MJUserRoleEntity,
 } from '../generated/entity_subclasses';
 import type { CanonScorerSourceTrustCeiling } from './CanonProposalScorer';
 import {
@@ -51,8 +59,10 @@ const CONTENT_ITEM_CHUNKS_ENTITY = 'MJ: Content Item Chunks';
 const CONTENT_SOURCES_ENTITY = 'MJ: Content Sources';
 const AGENT_NOTES_ENTITY = 'MJ: AI Agent Notes';
 const CONVERSATION_DETAILS_ENTITY = 'MJ: Conversation Details';
-const CONVERSATIONS_ENTITY = 'MJ: Conversations';
 const AGENT_RUNS_ENTITY = 'MJ: AI Agent Runs';
+const RECORD_CHANGES_ENTITY = 'MJ: Record Changes';
+const USERS_ENTITY = 'MJ: Users';
+const USER_ROLES_ENTITY = 'MJ: User Roles';
 
 const TRUST_TIER_RANK: Record<CanonScorerSourceTrustCeiling, number> = {
     'Untrusted External': 0,
@@ -86,9 +96,11 @@ export interface ResolveProposalSourceFactsInput {
     readonly AppliedGraphConceptID?: string | null;
     readonly AppliedGraphEdgeID?: string | null;
     readonly PendingSources?: readonly PendingProposalSourceRef[] | null;
+    readonly ProposerUserID?: string | null;
+    readonly ProposerUser?: UserInfo | null;
 }
 
-/** Complete authoritative source-derived facts for one proposal (Findings 634, 636, 638). */
+/** Complete authoritative source-derived facts for one proposal (Findings 634, 636, 638, 657, 658). */
 export interface ResolvedProposalSourceFacts {
     readonly HasDocumentSource: boolean;
     readonly HasEmployeeStatementSource: boolean;
@@ -101,6 +113,25 @@ export interface ResolvedProposalSourceFacts {
     readonly DerivedDistinctUserCount: number;
     readonly EvidenceSourceCount: number;
     readonly SourcesVerifiedFromDb: boolean;
+    /** Authoritative derived trust tier per `PendingSources` index for `TrustTierAtSnapshot` stamping (Finding 657). */
+    readonly DerivedTrustTierByPendingIndex: ReadonlyMap<number, CanonScorerSourceTrustCeiling>;
+}
+
+type TrackedSourceCategory =
+    | 'contentItem'
+    | 'contentChunk'
+    | 'note'
+    | 'convDetail'
+    | 'agentRun'
+    | 'concept'
+    | 'edge'
+    | 'opaque'
+    | 'self';
+
+interface TrackedPendingEntry {
+    readonly index: number;
+    readonly category: TrackedSourceCategory;
+    readonly recordId: string | null;
 }
 
 interface SourceBuckets {
@@ -111,6 +142,7 @@ interface SourceBuckets {
     readonly agentRunIds: UUIDSet;
     readonly conceptIds: UUIDSet;
     readonly edgeIds: UUIDSet;
+    readonly pendingEntries: TrackedPendingEntry[];
     hasEmployeeStatementSource: boolean;
     hasOpaqueOtherSource: boolean;
     evidenceSourceCount: number;
@@ -129,6 +161,16 @@ interface KnownSourceEntityIds {
 interface ProviderWithRunView extends IMetadataProvider {
     RunView?: unknown;
     RunViews?: unknown;
+}
+
+interface ReadabilitySets {
+    readonly items: UUIDSet;
+    readonly chunks: UUIDSet;
+    readonly notes: UUIDSet;
+    readonly convDetails: UUIDSet;
+    readonly agentRuns: UUIDSet;
+    readonly concepts: UUIDSet;
+    readonly edges: UUIDSet;
 }
 
 function canRunView(provider: IMetadataProvider): boolean {
@@ -169,9 +211,22 @@ function createEmptySourceBuckets(): SourceBuckets {
         agentRunIds: new UUIDSet(),
         conceptIds: new UUIDSet(),
         edgeIds: new UUIDSet(),
+        pendingEntries: [],
         hasEmployeeStatementSource: false,
         hasOpaqueOtherSource: false,
         evidenceSourceCount: 0,
+    };
+}
+
+function createEmptyReadabilitySets(): ReadabilitySets {
+    return {
+        items: new UUIDSet(),
+        chunks: new UUIDSet(),
+        notes: new UUIDSet(),
+        convDetails: new UUIDSet(),
+        agentRuns: new UUIDSet(),
+        concepts: new UUIDSet(),
+        edges: new UUIDSet(),
     };
 }
 
@@ -182,74 +237,122 @@ function classifyEntityRecordSource(
     appliedConceptId: string | null,
     appliedEdgeId: string | null,
     buckets: SourceBuckets,
-): void {
-    const trimmedRec = recordId?.trim();
+): { readonly category: TrackedSourceCategory; readonly recordId: string | null } {
+    const trimmedRec = recordId?.trim() || null;
     if (!entityId?.trim() || !trimmedRec) {
-        return;
+        buckets.hasOpaqueOtherSource = true;
+        return { category: 'opaque', recordId: null };
     }
     if (entityIds.items && UUIDsEqual(entityId, entityIds.items)) {
         buckets.contentItemIds.Add(trimmedRec);
-    } else if (entityIds.chunks && UUIDsEqual(entityId, entityIds.chunks)) {
+        return { category: 'contentItem', recordId: trimmedRec };
+    }
+    if (entityIds.chunks && UUIDsEqual(entityId, entityIds.chunks)) {
         buckets.contentChunkIds.Add(trimmedRec);
-    } else if (entityIds.notes && UUIDsEqual(entityId, entityIds.notes)) {
+        return { category: 'contentChunk', recordId: trimmedRec };
+    }
+    if (entityIds.notes && UUIDsEqual(entityId, entityIds.notes)) {
         buckets.noteIds.Add(trimmedRec);
         buckets.hasEmployeeStatementSource = true;
-    } else if (entityIds.convDetails && UUIDsEqual(entityId, entityIds.convDetails)) {
+        return { category: 'note', recordId: trimmedRec };
+    }
+    if (entityIds.convDetails && UUIDsEqual(entityId, entityIds.convDetails)) {
         buckets.conversationDetailIds.Add(trimmedRec);
         buckets.hasEmployeeStatementSource = true;
-    } else if (entityIds.agentRuns && UUIDsEqual(entityId, entityIds.agentRuns)) {
-        buckets.agentRunIds.Add(trimmedRec);
-    } else if (entityIds.concepts && UUIDsEqual(entityId, entityIds.concepts)) {
-        if (!appliedConceptId || !UUIDsEqual(trimmedRec, appliedConceptId)) {
-            buckets.conceptIds.Add(trimmedRec);
-        }
-    } else if (entityIds.edges && UUIDsEqual(entityId, entityIds.edges)) {
-        if (!appliedEdgeId || !UUIDsEqual(trimmedRec, appliedEdgeId)) {
-            buckets.edgeIds.Add(trimmedRec);
-        }
-    } else {
-        buckets.hasOpaqueOtherSource = true;
+        return { category: 'convDetail', recordId: trimmedRec };
     }
+    if (entityIds.agentRuns && UUIDsEqual(entityId, entityIds.agentRuns)) {
+        buckets.agentRunIds.Add(trimmedRec);
+        return { category: 'agentRun', recordId: trimmedRec };
+    }
+    if (entityIds.concepts && UUIDsEqual(entityId, entityIds.concepts)) {
+        if (appliedConceptId && UUIDsEqual(trimmedRec, appliedConceptId)) {
+            return { category: 'self', recordId: trimmedRec };
+        }
+        buckets.conceptIds.Add(trimmedRec);
+        return { category: 'concept', recordId: trimmedRec };
+    }
+    if (entityIds.edges && UUIDsEqual(entityId, entityIds.edges)) {
+        if (appliedEdgeId && UUIDsEqual(trimmedRec, appliedEdgeId)) {
+            return { category: 'self', recordId: trimmedRec };
+        }
+        buckets.edgeIds.Add(trimmedRec);
+        return { category: 'edge', recordId: trimmedRec };
+    }
+    buckets.hasOpaqueOtherSource = true;
+    return { category: 'opaque', recordId: trimmedRec };
 }
 
 function classifyPendingSource(
     src: PendingProposalSourceRef,
+    index: number,
     entityIds: KnownSourceEntityIds,
     appliedConceptId: string | null,
     appliedEdgeId: string | null,
     buckets: SourceBuckets,
 ): void {
     switch (src.Kind) {
-        case 'Note':
+        case 'Note': {
             buckets.hasEmployeeStatementSource = true;
-            if (src.NoteID?.trim()) {
-                buckets.noteIds.Add(src.NoteID.trim());
+            const id = src.NoteID?.trim() || null;
+            if (id) {
+                buckets.noteIds.Add(id);
             }
-            break;
-        case 'ConversationDetail':
+            buckets.pendingEntries.push({ index, category: 'note', recordId: id });
+            return;
+        }
+        case 'ConversationDetail': {
             buckets.hasEmployeeStatementSource = true;
-            if (src.ConversationDetailID?.trim()) {
-                buckets.conversationDetailIds.Add(src.ConversationDetailID.trim());
+            const id = src.ConversationDetailID?.trim() || null;
+            if (id) {
+                buckets.conversationDetailIds.Add(id);
             }
-            break;
-        case 'AgentRun':
-            if (src.AgentRunID?.trim()) {
-                buckets.agentRunIds.Add(src.AgentRunID.trim());
+            buckets.pendingEntries.push({ index, category: 'convDetail', recordId: id });
+            return;
+        }
+        case 'AgentRun': {
+            const id = src.AgentRunID?.trim() || null;
+            if (id) {
+                buckets.agentRunIds.Add(id);
             }
-            break;
-        case 'GraphConcept':
-            if (src.GraphConceptID?.trim() && (!appliedConceptId || !UUIDsEqual(src.GraphConceptID.trim(), appliedConceptId))) {
-                buckets.conceptIds.Add(src.GraphConceptID.trim());
+            buckets.pendingEntries.push({ index, category: 'agentRun', recordId: id });
+            return;
+        }
+        case 'GraphConcept': {
+            const id = src.GraphConceptID?.trim() || null;
+            if (id && appliedConceptId && UUIDsEqual(id, appliedConceptId)) {
+                buckets.pendingEntries.push({ index, category: 'self', recordId: id });
+                return;
             }
-            break;
-        case 'GraphEdge':
-            if (src.GraphEdgeID?.trim() && (!appliedEdgeId || !UUIDsEqual(src.GraphEdgeID.trim(), appliedEdgeId))) {
-                buckets.edgeIds.Add(src.GraphEdgeID.trim());
+            if (id) {
+                buckets.conceptIds.Add(id);
             }
-            break;
-        case 'Record':
-            classifyEntityRecordSource(src.EntityID, src.RecordID, entityIds, appliedConceptId, appliedEdgeId, buckets);
-            break;
+            buckets.pendingEntries.push({ index, category: 'concept', recordId: id });
+            return;
+        }
+        case 'GraphEdge': {
+            const id = src.GraphEdgeID?.trim() || null;
+            if (id && appliedEdgeId && UUIDsEqual(id, appliedEdgeId)) {
+                buckets.pendingEntries.push({ index, category: 'self', recordId: id });
+                return;
+            }
+            if (id) {
+                buckets.edgeIds.Add(id);
+            }
+            buckets.pendingEntries.push({ index, category: 'edge', recordId: id });
+            return;
+        }
+        case 'Record': {
+            const tracked = classifyEntityRecordSource(
+                src.EntityID,
+                src.RecordID,
+                entityIds,
+                appliedConceptId,
+                appliedEdgeId,
+                buckets,
+            );
+            buckets.pendingEntries.push({ index, category: tracked.category, recordId: tracked.recordId });
+        }
     }
 }
 
@@ -311,86 +414,137 @@ async function runBatchedViewsOrThrow(
     return out;
 }
 
-function formatSqlInList(ids: UUIDSet): string {
-    return Array.from(ids)
-        .map((id) => `'${EscapeSQLString(id)}'`)
-        .join(', ');
+const MAX_ID_QUERY_CHUNK_SIZE = 500; // Bounds known-ID IN(...) queries so we never set IgnoreMaxRows on MJ: Graph Concepts (Finding 674)
+
+function chunkIdList(ids: UUIDSet): string[][] {
+    const all = Array.from(ids);
+    const chunks: string[][] = [];
+    for (let i = 0; i < all.length; i += MAX_ID_QUERY_CHUNK_SIZE) {
+        chunks.push(all.slice(i, i + MAX_ID_QUERY_CHUNK_SIZE));
+    }
+    return chunks;
 }
 
+function formatIdChunkInList(chunk: readonly string[]): string {
+    return chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+}
+
+function formatLowerIdChunkInList(chunk: readonly string[]): string {
+    return chunk.map((id) => `'${EscapeSQLString(id.toLowerCase())}'`).join(', ');
+}
+
+function pushChunkedIdSpecs(
+    specs: Array<{ readonly key: string; readonly params: RunViewParams }>,
+    keyPrefix: string,
+    entityName: string,
+    fields: string[],
+    ids: UUIDSet,
+    filterBuilder: (chunk: readonly string[]) => string = (chunk) => `[ID] IN (${formatIdChunkInList(chunk)})`,
+): void {
+    const chunks = chunkIdList(ids);
+    for (let i = 0; i < chunks.length; i++) {
+        specs.push({
+            key: chunks.length === 1 ? keyPrefix : `${keyPrefix}:${i}`,
+            params: {
+                EntityName: entityName,
+                Fields: fields,
+                ExtraFilter: filterBuilder(chunks[i]),
+                MaxRows: chunks[i].length,
+                SkipTotalRowCount: true,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+        });
+    }
+}
+
+function collectChunkedBatchRows<T>(
+    batch: Map<string, readonly Record<string, unknown>[]>,
+    keyPrefix: string,
+): T[] {
+    const out: T[] = [];
+    for (const [k, rows] of batch) {
+        if (k === keyPrefix || k.startsWith(`${keyPrefix}:`)) {
+            out.push(...(rows as T[]));
+        }
+    }
+    return out;
+}
+
+/** Fail-closed Content Source trust derivation (Finding 657): absent SourceTrustTier ALWAYS fails closed. */
 function deriveContentSourceTrustTier(policy: ReturnType<typeof ResolveGraphOverlaySourcePolicy>): CanonScorerSourceTrustCeiling {
-    if (policy.SourceTrustTier) {
-        return policy.SourceTrustTier;
-    }
-    if (!policy.Enabled) {
-        return 'Untrusted External';
-    }
-    if (policy.SourceKind === 'OrganizingPolicy') {
-        return 'Approved Canon';
-    }
-    if (policy.SourceKind === 'EmployeeStatement') {
-        return 'Provisional User';
-    }
-    return 'Verified Active';
+    return policy.SourceTrustTier ?? 'Untrusted External';
 }
 
+/** Fail-closed Concept trust derivation (Finding 657): only Approved concepts carry Approved Canon trust. */
 function deriveConceptTrustTier(status: MJGraphConceptEntity['Status'] | undefined): CanonScorerSourceTrustCeiling {
-    if (status === 'Approved') {
-        return 'Approved Canon';
-    }
-    if (status === 'Provisional') {
-        return 'Verified Active';
-    }
-    if (status === 'Proposed' || status === 'Draft') {
-        return 'Provisional User';
-    }
-    return 'Untrusted External';
+    return status === 'Approved' ? 'Approved Canon' : 'Untrusted External';
 }
 
+/** Fail-closed Edge trust derivation (Finding 657): only Approved edges carry Approved Canon trust. */
 function deriveEdgeTrustTier(status: MJGraphEdgeEntity['Status'] | undefined): CanonScorerSourceTrustCeiling {
-    if (status === 'Approved') {
-        return 'Approved Canon';
-    }
-    if (status === 'Provisional') {
-        return 'Verified Active';
-    }
-    if (status === 'Proposed') {
-        return 'Provisional User';
-    }
-    return 'Untrusted External';
+    return status === 'Approved' ? 'Approved Canon' : 'Untrusted External';
 }
 
+/** Fail-closed Note trust derivation (Finding 657): only Active canonical notes carry Approved Canon trust. */
 function deriveNoteTrustTier(note: Pick<MJAIAgentNoteEntity, 'IsCanonical' | 'Status'>): CanonScorerSourceTrustCeiling {
-    if (note.IsCanonical === true && note.Status === 'Active') {
-        return 'Approved Canon';
-    }
-    if (note.Status === 'Active') {
-        return 'Verified Active';
-    }
-    if (note.Status === 'Provisional') {
-        return 'Provisional User';
-    }
-    return 'Untrusted External';
+    return note.IsCanonical === true && note.Status === 'Active' ? 'Approved Canon' : 'Untrusted External';
 }
 
-async function collectInitialSourceReferencesOrThrow(
+async function resolveProposerUserFromBatch(
+    input: ResolveProposalSourceFactsInput,
+    stage1Batch: Map<string, readonly Record<string, unknown>[]>,
+    provider: IMetadataProvider,
+): Promise<UserInfo | null> {
+    if (input.ProposerUser?.ID && input.ProposerUser.IsActive !== false) {
+        return input.ProposerUser;
+    }
+    const proposerId = input.ProposerUserID?.trim() || null;
+    if (!proposerId) {
+        return null;
+    }
+    if (provider.CurrentUser?.ID && UUIDsEqual(provider.CurrentUser.ID, proposerId) && provider.CurrentUser.IsActive !== false) {
+        return provider.CurrentUser;
+    }
+    const userRow = (stage1Batch.get('proposerUser') ?? [])[0] as
+        | Pick<MJUserEntity, 'ID' | 'Name' | 'Email' | 'FirstName' | 'LastName' | 'Type' | 'IsActive'>
+        | undefined;
+    if (!userRow?.ID || userRow.IsActive === false) {
+        return null;
+    }
+    const roleRows = (stage1Batch.get('proposerUserRoles') ?? []) as Array<Pick<MJUserRoleEntity, 'UserID' | 'RoleID' | 'Role'>>;
+    const roles = roleRows.map((r) => new UserRoleInfo({ UserID: r.UserID, RoleID: r.RoleID, Role: r.Role ?? '' }));
+    return new UserInfo(provider, {
+        ID: userRow.ID,
+        Name: userRow.Name,
+        Email: userRow.Email,
+        FirstName: userRow.FirstName ?? undefined,
+        LastName: userRow.LastName ?? undefined,
+        Type: userRow.Type,
+        IsActive: userRow.IsActive,
+        UserRoles: roles,
+    });
+}
+
+async function collectStage1RefsAndProposerOrThrow(
     input: ResolveProposalSourceFactsInput,
     entityIds: KnownSourceEntityIds,
     readUser: UserInfo,
     provider: IMetadataProvider,
-): Promise<{ readonly buckets: SourceBuckets; readonly readFromDb: boolean }> {
+): Promise<{ readonly buckets: SourceBuckets; readonly proposerUser: UserInfo | null; readonly readFromDb: boolean }> {
     const buckets = createEmptySourceBuckets();
     const appliedConceptId = input.AppliedGraphConceptID?.trim() || null;
     const appliedEdgeId = input.AppliedGraphEdgeID?.trim() || null;
 
     if (input.PendingSources) {
         buckets.evidenceSourceCount = input.PendingSources.length;
-        for (const src of input.PendingSources) {
-            classifyPendingSource(src, entityIds, appliedConceptId, appliedEdgeId, buckets);
+        for (let i = 0; i < input.PendingSources.length; i++) {
+            classifyPendingSource(input.PendingSources[i], i, entityIds, appliedConceptId, appliedEdgeId, buckets);
         }
     }
 
     if (!canRunView(provider)) {
-        return { buckets, readFromDb: false };
+        return { buckets, proposerUser: input.ProposerUser ?? null, readFromDb: false };
     }
 
     const specs: Array<{ readonly key: string; readonly params: RunViewParams }> = [];
@@ -416,6 +570,7 @@ async function collectInitialSourceReferencesOrThrow(
             },
         });
     }
+    // Findings 657 & 659: Approved SourcedFrom edges ONLY, matched case-insensitively on PostgreSQL.
     if (appliedConceptId && provider.EntityByName?.(EDGES_ENTITY)) {
         specs.push({
             key: 'sourcedFromEdges',
@@ -423,14 +578,45 @@ async function collectInitialSourceReferencesOrThrow(
                 EntityName: EDGES_ENTITY,
                 Fields: ['TargetEntityID', 'TargetRecordID'],
                 ExtraFilter:
-                    `[SourceRecordID] = '${EscapeSQLString(appliedConceptId)}' ` +
+                    `LOWER([SourceRecordID]) = '${EscapeSQLString(appliedConceptId.toLowerCase())}' ` +
                     `AND [EdgeType] = 'SourcedFrom' ` +
-                    `AND [Status] IN ('Approved', 'Provisional', 'Proposed')`,
+                    `AND [Status] = 'Approved'`,
                 IgnoreMaxRows: true,
                 ResultType: 'simple',
                 BypassCache: true,
             },
         });
+    }
+    const needsProposerLookup =
+        !input.ProposerUser?.ID &&
+        Boolean(input.ProposerUserID?.trim()) &&
+        !(provider.CurrentUser?.ID && UUIDsEqual(provider.CurrentUser.ID, input.ProposerUserID!.trim()));
+    if (needsProposerLookup && provider.EntityByName?.(USERS_ENTITY)) {
+        const safeUid = EscapeSQLString(input.ProposerUserID!.trim());
+        specs.push({
+            key: 'proposerUser',
+            params: {
+                EntityName: USERS_ENTITY,
+                Fields: ['ID', 'Name', 'Email', 'FirstName', 'LastName', 'Type', 'IsActive'],
+                ExtraFilter: `[ID] = '${safeUid}'`,
+                MaxRows: 1,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+        });
+        if (provider.EntityByName?.(USER_ROLES_ENTITY)) {
+            specs.push({
+                key: 'proposerUserRoles',
+                params: {
+                    EntityName: USER_ROLES_ENTITY,
+                    Fields: ['UserID', 'RoleID', 'Role'],
+                    ExtraFilter: `[UserID] = '${safeUid}'`,
+                    IgnoreMaxRows: true,
+                    ResultType: 'simple',
+                    BypassCache: true,
+                },
+            });
+        }
     }
 
     const batch = await runBatchedViewsOrThrow(specs, readUser, provider);
@@ -446,90 +632,252 @@ async function collectInitialSourceReferencesOrThrow(
             classifyPersistedProposalSourceRow(row, entityIds, appliedConceptId, appliedEdgeId, buckets);
         }
     }
-
     const sfRows = (batch.get('sourcedFromEdges') ?? []) as Array<Pick<MJGraphEdgeEntity, 'TargetEntityID' | 'TargetRecordID'>>;
     for (const row of sfRows) {
         classifyEntityRecordSource(row.TargetEntityID, row.TargetRecordID, entityIds, appliedConceptId, appliedEdgeId, buckets);
     }
 
-    return { buckets, readFromDb: true };
+    const proposerUser = await resolveProposerUserFromBatch(input, batch, provider);
+    return { buckets, proposerUser, readFromDb: true };
 }
 
-interface ContentSourcePolicySummary {
+async function resolveProposerReadabilityAsync(
+    buckets: SourceBuckets,
+    proposerUser: UserInfo | null,
+    provider: IMetadataProvider,
+): Promise<ReadabilitySets> {
+    const out = createEmptyReadabilitySets();
+    const groups: ReadonlyArray<{ readonly entityName: string; readonly ids: UUIDSet; readonly target: UUIDSet }> = [
+        { entityName: CONTENT_ITEMS_ENTITY, ids: buckets.contentItemIds, target: out.items },
+        { entityName: CONTENT_ITEM_CHUNKS_ENTITY, ids: buckets.contentChunkIds, target: out.chunks },
+        { entityName: AGENT_NOTES_ENTITY, ids: buckets.noteIds, target: out.notes },
+        { entityName: CONVERSATION_DETAILS_ENTITY, ids: buckets.conversationDetailIds, target: out.convDetails },
+        { entityName: AGENT_RUNS_ENTITY, ids: buckets.agentRunIds, target: out.agentRuns },
+        { entityName: CONCEPTS_ENTITY, ids: buckets.conceptIds, target: out.concepts },
+        { entityName: EDGES_ENTITY, ids: buckets.edgeIds, target: out.edges },
+    ];
+    const activeGroups = groups.filter((g) => g.ids.Size > 0);
+    if (activeGroups.length === 0 || !proposerUser || !canRunView(provider)) {
+        return out;
+    }
+
+    const visRefs: VisibilityNodeRef[] = [];
+    const visTargets = new Map<string, { readonly id: string; readonly target: UUIDSet }>();
+    const fallbackSpecs: Array<{ readonly target: UUIDSet; readonly params: RunViewParams }> = [];
+
+    for (const grp of activeGroups) {
+        const meta = provider.EntityByName?.(grp.entityName);
+        if (!meta) {
+            continue;
+        }
+        if (typeof meta.GetUserPermisions === 'function') {
+            for (const id of grp.ids) {
+                const ref: VisibilityNodeRef = { EntityName: grp.entityName, EntityID: meta.ID, RecordID: id };
+                visRefs.push(ref);
+                visTargets.set(FormatVisibilityNodeKey(ref, provider), { id, target: grp.target });
+            }
+        } else {
+            for (const chunk of chunkIdList(grp.ids)) {
+                fallbackSpecs.push({
+                    target: grp.target,
+                    params: {
+                        EntityName: grp.entityName,
+                        Fields: ['ID'], // pk-filter-ok: activeGroups queries only MJ core single-PK ID entities
+                        ExtraFilter: `[ID] IN (${formatIdChunkInList(chunk)})`, // pk-filter-ok: activeGroups queries only MJ core single-PK ID entities
+                        MaxRows: chunk.length,
+                        SkipTotalRowCount: true,
+                        ResultType: 'simple',
+                        BypassCache: true,
+                    },
+                });
+            }
+        }
+    }
+
+    if (visRefs.length > 0) {
+        const decisions = await ResolveVisibility(visRefs, proposerUser, {
+            Provider: provider,
+            Caller: 'CanonProposalSourceFactsResolver',
+            SkipAuditLog: true,
+        });
+        for (const [key, entry] of visTargets) {
+            if (decisions.get(key)?.Outcome === 'Allowed') {
+                entry.target.Add(entry.id);
+            }
+        }
+    }
+
+    if (fallbackSpecs.length > 0) {
+        const rv = RunView.FromMetadataProvider(provider);
+        const hasBatch = typeof (provider as ProviderWithRunView).RunViews === 'function';
+        const results = hasBatch
+            ? await rv.RunViews<{ ID?: string }>(fallbackSpecs.map((s) => s.params), proposerUser)
+            : await Promise.all(fallbackSpecs.map((s) => rv.RunView<{ ID?: string }>(s.params, proposerUser)));
+        for (let i = 0; i < fallbackSpecs.length; i++) {
+            const res = results[i];
+            if (!res?.Success) {
+                continue;
+            }
+            for (const row of res.Results ?? []) {
+                if (typeof row.ID === 'string' && row.ID.trim()) {
+                    fallbackSpecs[i].target.Add(row.ID.trim());
+                }
+            }
+        }
+    }
+
+    return out;
+}
+
+function buildStage2ReadSpecs(
+    buckets: SourceBuckets,
+    entityIds: KnownSourceEntityIds,
+    provider: IMetadataProvider,
+): Array<{ readonly key: string; readonly params: RunViewParams }> {
+    const specs: Array<{ readonly key: string; readonly params: RunViewParams }> = [];
+    if (buckets.contentChunkIds.Size > 0 && provider.EntityByName?.(CONTENT_ITEM_CHUNKS_ENTITY)) {
+        pushChunkedIdSpecs(specs, 'chunks', CONTENT_ITEM_CHUNKS_ENTITY, ['ID', 'ContentItemID'], buckets.contentChunkIds);
+    }
+    if (buckets.contentItemIds.Size > 0 && provider.EntityByName?.(CONTENT_ITEMS_ENTITY)) {
+        pushChunkedIdSpecs(specs, 'directItems', CONTENT_ITEMS_ENTITY, ['ID', 'ContentSourceID'], buckets.contentItemIds);
+    }
+    if (buckets.noteIds.Size > 0 && provider.EntityByName?.(AGENT_NOTES_ENTITY)) {
+        pushChunkedIdSpecs(specs, 'notes', AGENT_NOTES_ENTITY, ['ID', 'IsCanonical', 'Status'], buckets.noteIds);
+        // Finding 658: count stored creator from MJ: Record Changes (Type = 'Create'), NEVER client-set Note.UserID!
+        // RecordChanges.RecordID stores either bare '<uuid>' or CompositeKey-formatted 'ID|<uuid>'.
+        if (entityIds.notes && provider.EntityByName?.(RECORD_CHANGES_ENTITY)) {
+            const notesEntityId = EscapeSQLString(entityIds.notes);
+            pushChunkedIdSpecs(
+                specs,
+                'noteCreators',
+                RECORD_CHANGES_ENTITY,
+                ['RecordID', 'UserID'],
+                buckets.noteIds,
+                (chunk) => {
+                    const candidates = chunk
+                        .flatMap((id) => {
+                            const lower = EscapeSQLString(id.trim().toLowerCase());
+                            return [`'${lower}'`, `'id|${lower}'`];
+                        })
+                        .join(', ');
+                    return `[EntityID] = '${notesEntityId}' AND [Type] = 'Create' AND LOWER([RecordID]) IN (${candidates})`;
+                },
+            );
+        }
+    }
+    if (buckets.conversationDetailIds.Size > 0 && provider.EntityByName?.(CONVERSATION_DETAILS_ENTITY)) {
+        pushChunkedIdSpecs(specs, 'convDetails', CONVERSATION_DETAILS_ENTITY, ['ID', 'Role', 'UserID'], buckets.conversationDetailIds);
+    }
+    if (buckets.agentRunIds.Size > 0 && provider.EntityByName?.(AGENT_RUNS_ENTITY)) {
+        pushChunkedIdSpecs(specs, 'agentRuns', AGENT_RUNS_ENTITY, ['ID', 'Status'], buckets.agentRunIds);
+    }
+    if (buckets.conceptIds.Size > 0 && provider.EntityByName?.(CONCEPTS_ENTITY)) {
+        // Finding 674: strictly bounded MaxRows (NEVER IgnoreMaxRows) on MJ: Graph Concepts!
+        pushChunkedIdSpecs(specs, 'concepts', CONCEPTS_ENTITY, ['ID', 'Status'], buckets.conceptIds);
+    }
+    if (buckets.edgeIds.Size > 0 && provider.EntityByName?.(EDGES_ENTITY)) {
+        pushChunkedIdSpecs(specs, 'edges', EDGES_ENTITY, ['ID', 'Status'], buckets.edgeIds);
+    }
+    return specs;
+}
+
+interface ContentSourceResolutionResult {
+    readonly HasReadableDocumentSource: boolean;
     readonly ExplicitSourceKind: CanonSourceKind | null;
     readonly SourceApproverUserID: string | null;
     readonly SourceApproverRoleID: string | null;
     readonly SourceAuthorityTierID: string | null;
     readonly SourceAuthorityTierName: string | null;
     readonly TrustTiers: readonly CanonScorerSourceTrustCeiling[];
+    readonly ChunkTrustMap: UUIDMap<CanonScorerSourceTrustCeiling>;
+    readonly ItemTrustMap: UUIDMap<CanonScorerSourceTrustCeiling>;
 }
 
-async function resolveContentSourcesOrThrow(
-    contentItemIds: UUIDSet,
-    contentChunkIds: UUIDSet,
+async function resolveContentSourcesFromStage2OrThrow(
+    buckets: SourceBuckets,
+    readable: ReadabilitySets,
+    stage2Batch: Map<string, readonly Record<string, unknown>[]>,
     readUser: UserInfo,
     provider: IMetadataProvider,
-): Promise<ContentSourcePolicySummary> {
-    const resolvedItemIds = new UUIDSet();
-    for (const id of contentItemIds) {
-        resolvedItemIds.Add(id);
-    }
+): Promise<ContentSourceResolutionResult> {
+    const chunkTrustMap = new UUIDMap<CanonScorerSourceTrustCeiling>();
+    const itemTrustMap = new UUIDMap<CanonScorerSourceTrustCeiling>();
     const trustTiers: CanonScorerSourceTrustCeiling[] = [];
-    if (contentChunkIds.Size > 0 && provider.EntityByName?.(CONTENT_ITEM_CHUNKS_ENTITY)) {
-        const chunkBatch = await runBatchedViewsOrThrow(
-            [
-                {
-                    key: 'chunks',
-                    params: {
-                        EntityName: CONTENT_ITEM_CHUNKS_ENTITY,
-                        Fields: ['ID', 'ContentItemID'],
-                        ExtraFilter: `[ID] IN (${formatSqlInList(contentChunkIds)})`,
-                        IgnoreMaxRows: true,
-                        ResultType: 'simple',
-                        BypassCache: true,
-                    },
-                },
-            ],
-            readUser,
-            provider,
-        );
-        const rows = (chunkBatch.get('chunks') ?? []) as Array<Pick<MJContentItemChunkEntity, 'ID' | 'ContentItemID'>>;
-        if (rows.length < contentChunkIds.Size) {
+
+    const chunkRows = collectChunkedBatchRows<Pick<MJContentItemChunkEntity, 'ID' | 'ContentItemID'>>(stage2Batch, 'chunks');
+    const chunkById = IndexByUUID(chunkRows);
+    const directItemRows = collectChunkedBatchRows<Pick<MJContentItemEntity, 'ID' | 'ContentSourceID'>>(stage2Batch, 'directItems');
+
+    const chunkToItem = new UUIDMap<string>();
+    const extraItemIds = new UUIDSet();
+    let readableDocCount = 0;
+
+    for (const chunkId of buckets.contentChunkIds) {
+        const row = chunkById.Get(chunkId);
+        if (!row || !readable.chunks.Has(chunkId)) {
+            chunkTrustMap.Set(chunkId, 'Untrusted External');
+            trustTiers.push('Untrusted External');
+            continue;
+        }
+        readableDocCount++;
+        if (row.ContentItemID?.trim()) {
+            const itemId = row.ContentItemID.trim();
+            chunkToItem.Set(chunkId, itemId);
+            if (!buckets.contentItemIds.Has(itemId)) {
+                extraItemIds.Add(itemId);
+            }
+        } else {
+            chunkTrustMap.Set(chunkId, 'Untrusted External');
             trustTiers.push('Untrusted External');
         }
-        for (const row of rows) {
-            if (row.ContentItemID?.trim()) {
-                resolvedItemIds.Add(row.ContentItemID.trim());
-            }
+    }
+
+    const allItemRows: Array<Pick<MJContentItemEntity, 'ID' | 'ContentSourceID'>> = [...directItemRows];
+    if (extraItemIds.Size > 0 && provider.EntityByName?.(CONTENT_ITEMS_ENTITY)) {
+        const extraSpecs: Array<{ readonly key: string; readonly params: RunViewParams }> = [];
+        pushChunkedIdSpecs(extraSpecs, 'chunkItems', CONTENT_ITEMS_ENTITY, ['ID', 'ContentSourceID'], extraItemIds);
+        const extraBatch = await runBatchedViewsOrThrow(extraSpecs, readUser, provider);
+        allItemRows.push(...collectChunkedBatchRows<Pick<MJContentItemEntity, 'ID' | 'ContentSourceID'>>(extraBatch, 'chunkItems'));
+    }
+
+    const itemById = new UUIDMap<Pick<MJContentItemEntity, 'ID' | 'ContentSourceID'>>();
+    for (const r of allItemRows) {
+        if (r.ID) {
+            itemById.Set(r.ID, r);
         }
     }
 
     const contentSourceIds = new UUIDSet();
-    if (resolvedItemIds.Size > 0 && provider.EntityByName?.(CONTENT_ITEMS_ENTITY)) {
-        const itemBatch = await runBatchedViewsOrThrow(
-            [
-                {
-                    key: 'items',
-                    params: {
-                        EntityName: CONTENT_ITEMS_ENTITY,
-                        Fields: ['ID', 'ContentSourceID'],
-                        ExtraFilter: `[ID] IN (${formatSqlInList(resolvedItemIds)})`,
-                        IgnoreMaxRows: true,
-                        ResultType: 'simple',
-                        BypassCache: true,
-                    },
-                },
-            ],
-            readUser,
-            provider,
-        );
-        const rows = (itemBatch.get('items') ?? []) as Array<Pick<MJContentItemEntity, 'ID' | 'ContentSourceID'>>;
-        if (rows.length < resolvedItemIds.Size) {
+    for (const itemId of buckets.contentItemIds) {
+        const row = itemById.Get(itemId);
+        if (!row || !readable.items.Has(itemId)) {
+            itemTrustMap.Set(itemId, 'Untrusted External');
+            trustTiers.push('Untrusted External');
+            continue;
+        }
+        readableDocCount++;
+        if (row.ContentSourceID?.trim()) {
+            contentSourceIds.Add(row.ContentSourceID.trim());
+        } else {
+            itemTrustMap.Set(itemId, 'Untrusted External');
             trustTiers.push('Untrusted External');
         }
-        for (const row of rows) {
-            if (row.ContentSourceID?.trim()) {
-                contentSourceIds.Add(row.ContentSourceID.trim());
+    }
+    for (const [, itemId] of chunkToItem) {
+        const row = itemById.Get(itemId);
+        if (row?.ContentSourceID?.trim()) {
+            contentSourceIds.Add(row.ContentSourceID.trim());
+        }
+    }
+
+    const csPolicyById = new UUIDMap<ReturnType<typeof ResolveGraphOverlaySourcePolicy>>();
+    if (contentSourceIds.Size > 0 && provider.EntityByName?.(CONTENT_SOURCES_ENTITY)) {
+        const csSpecs: Array<{ readonly key: string; readonly params: RunViewParams }> = [];
+        pushChunkedIdSpecs(csSpecs, 'contentSources', CONTENT_SOURCES_ENTITY, ['ID', 'Configuration'], contentSourceIds);
+        const csBatch = await runBatchedViewsOrThrow(csSpecs, readUser, provider);
+        for (const cs of collectChunkedBatchRows<Pick<MJContentSourceEntity, 'ID' | 'Configuration'>>(csBatch, 'contentSources')) {
+            if (cs.ID) {
+                csPolicyById.Set(cs.ID, ResolveGraphOverlaySourcePolicy(cs.Configuration));
             }
         }
     }
@@ -540,226 +888,175 @@ async function resolveContentSourcesOrThrow(
     let authorityTierId: string | null = null;
     let authorityTierName: string | null = null;
 
-    if (contentSourceIds.Size > 0 && provider.EntityByName?.(CONTENT_SOURCES_ENTITY)) {
-        const csBatch = await runBatchedViewsOrThrow(
-            [
-                {
-                    key: 'contentSources',
-                    params: {
-                        EntityName: CONTENT_SOURCES_ENTITY,
-                        Fields: ['ID', 'Configuration'],
-                        ExtraFilter: `[ID] IN (${formatSqlInList(contentSourceIds)})`,
-                        IgnoreMaxRows: true,
-                        ResultType: 'simple',
-                        BypassCache: true,
-                    },
-                },
-            ],
-            readUser,
-            provider,
-        );
-        const rows = (csBatch.get('contentSources') ?? []) as Array<Pick<MJContentSourceEntity, 'ID' | 'Configuration'>>;
-        if (rows.length < contentSourceIds.Size) {
-            trustTiers.push('Untrusted External');
+    const recordPolicy = (csId: string | null | undefined): CanonScorerSourceTrustCeiling => {
+        const policy = csId ? csPolicyById.Get(csId) : undefined;
+        if (!policy) {
+            return 'Untrusted External';
         }
-        for (const cs of rows) {
-            const policy = ResolveGraphOverlaySourcePolicy(cs.Configuration);
-            trustTiers.push(deriveContentSourceTrustTier(policy));
-            if (
-                policy.SourceKind &&
-                (!strictestKind || SOURCE_KIND_STRICTNESS[policy.SourceKind] > SOURCE_KIND_STRICTNESS[strictestKind])
-            ) {
-                strictestKind = policy.SourceKind;
-            }
-            if (!approverUserId && policy.SourceApproverUserID) {
-                approverUserId = policy.SourceApproverUserID;
-            }
-            if (!approverRoleId && policy.SourceApproverRoleID) {
-                approverRoleId = policy.SourceApproverRoleID;
-            }
-            if (!authorityTierId && policy.AuthorityTierID) {
-                authorityTierId = policy.AuthorityTierID;
-            }
-            if (!authorityTierName && policy.AuthorityTier) {
-                authorityTierName = policy.AuthorityTier;
-            }
+        if (
+            policy.SourceKind &&
+            (!strictestKind || SOURCE_KIND_STRICTNESS[policy.SourceKind] > SOURCE_KIND_STRICTNESS[strictestKind])
+        ) {
+            strictestKind = policy.SourceKind;
+        }
+        if (!approverUserId && policy.SourceApproverUserID) {
+            approverUserId = policy.SourceApproverUserID;
+        }
+        if (!approverRoleId && policy.SourceApproverRoleID) {
+            approverRoleId = policy.SourceApproverRoleID;
+        }
+        if (!authorityTierId && policy.AuthorityTierID) {
+            authorityTierId = policy.AuthorityTierID;
+        }
+        if (!authorityTierName && policy.AuthorityTier) {
+            authorityTierName = policy.AuthorityTier;
+        }
+        return deriveContentSourceTrustTier(policy);
+    };
+
+    for (const [chunkId, itemId] of chunkToItem) {
+        const tier = recordPolicy(itemById.Get(itemId)?.ContentSourceID);
+        chunkTrustMap.Set(chunkId, tier);
+        trustTiers.push(tier);
+    }
+    for (const itemId of buckets.contentItemIds) {
+        if (!itemTrustMap.Has(itemId)) {
+            const tier = recordPolicy(itemById.Get(itemId)?.ContentSourceID);
+            itemTrustMap.Set(itemId, tier);
+            trustTiers.push(tier);
         }
     }
 
     return {
+        HasReadableDocumentSource: readableDocCount > 0,
         ExplicitSourceKind: strictestKind,
         SourceApproverUserID: approverUserId,
         SourceApproverRoleID: approverRoleId,
         SourceAuthorityTierID: authorityTierId,
         SourceAuthorityTierName: authorityTierName,
         TrustTiers: trustTiers,
+        ChunkTrustMap: chunkTrustMap,
+        ItemTrustMap: itemTrustMap,
     };
 }
 
-function buildDirectSourceReadSpecs(
-    buckets: SourceBuckets,
-    provider: IMetadataProvider,
-): Array<{ readonly key: string; readonly params: RunViewParams }> {
-    const specs: Array<{ readonly key: string; readonly params: RunViewParams }> = [];
-    if (buckets.noteIds.Size > 0 && provider.EntityByName?.(AGENT_NOTES_ENTITY)) {
-        specs.push({
-            key: 'notes',
-            params: {
-                EntityName: AGENT_NOTES_ENTITY,
-                Fields: ['ID', 'IsCanonical', 'Status', 'UserID'],
-                ExtraFilter: `[ID] IN (${formatSqlInList(buckets.noteIds)})`,
-                IgnoreMaxRows: true,
-                ResultType: 'simple',
-                BypassCache: true,
-            },
-        });
-    }
-    if (buckets.conversationDetailIds.Size > 0 && provider.EntityByName?.(CONVERSATION_DETAILS_ENTITY)) {
-        specs.push({
-            key: 'convDetails',
-            params: {
-                EntityName: CONVERSATION_DETAILS_ENTITY,
-                Fields: ['ID', 'ConversationID', 'UserID'],
-                ExtraFilter: `[ID] IN (${formatSqlInList(buckets.conversationDetailIds)})`,
-                IgnoreMaxRows: true,
-                ResultType: 'simple',
-                BypassCache: true,
-            },
-        });
-    }
-    if (buckets.agentRunIds.Size > 0 && provider.EntityByName?.(AGENT_RUNS_ENTITY)) {
-        specs.push({
-            key: 'agentRuns',
-            params: {
-                EntityName: AGENT_RUNS_ENTITY,
-                Fields: ['ID', 'Status', 'UserID'],
-                ExtraFilter: `[ID] IN (${formatSqlInList(buckets.agentRunIds)})`,
-                IgnoreMaxRows: true,
-                ResultType: 'simple',
-                BypassCache: true,
-            },
-        });
-    }
-    if (buckets.conceptIds.Size > 0 && provider.EntityByName?.(CONCEPTS_ENTITY)) {
-        specs.push({
-            key: 'concepts',
-            params: {
-                EntityName: CONCEPTS_ENTITY,
-                Fields: ['ID', 'Status'],
-                ExtraFilter: `[ID] IN (${formatSqlInList(buckets.conceptIds)})`,
-                IgnoreMaxRows: true,
-                ResultType: 'simple',
-                BypassCache: true,
-            },
-        });
-    }
-    if (buckets.edgeIds.Size > 0 && provider.EntityByName?.(EDGES_ENTITY)) {
-        specs.push({
-            key: 'edges',
-            params: {
-                EntityName: EDGES_ENTITY,
-                Fields: ['ID', 'Status'],
-                ExtraFilter: `[ID] IN (${formatSqlInList(buckets.edgeIds)})`,
-                IgnoreMaxRows: true,
-                ResultType: 'simple',
-                BypassCache: true,
-            },
-        });
-    }
-    return specs;
+interface DirectSourceAggregationResult {
+    readonly TrustTiers: readonly CanonScorerSourceTrustCeiling[];
+    readonly DistinctUserIds: UUIDSet;
+    readonly NoteTrustMap: UUIDMap<CanonScorerSourceTrustCeiling>;
+    readonly ConceptTrustMap: UUIDMap<CanonScorerSourceTrustCeiling>;
+    readonly EdgeTrustMap: UUIDMap<CanonScorerSourceTrustCeiling>;
 }
 
-async function aggregateDirectSourceRowsOrThrow(
+function aggregateDirectSourcesFromStage2(
     buckets: SourceBuckets,
-    directBatch: Map<string, readonly Record<string, unknown>[]>,
-    trustTiers: CanonScorerSourceTrustCeiling[],
-    distinctUserIds: UUIDSet,
-    readUser: UserInfo,
-    provider: IMetadataProvider,
-): Promise<void> {
-    const noteRows = (directBatch.get('notes') ?? []) as Array<Pick<MJAIAgentNoteEntity, 'ID' | 'IsCanonical' | 'Status' | 'UserID'>>;
-    if (buckets.noteIds.Size > 0 && noteRows.length < buckets.noteIds.Size) {
-        trustTiers.push('Untrusted External');
+    readable: ReadabilitySets,
+    stage2Batch: Map<string, readonly Record<string, unknown>[]>,
+): DirectSourceAggregationResult {
+    const trustTiers: CanonScorerSourceTrustCeiling[] = [];
+    const distinctUserIds = new UUIDSet();
+    const noteTrustMap = new UUIDMap<CanonScorerSourceTrustCeiling>();
+    const conceptTrustMap = new UUIDMap<CanonScorerSourceTrustCeiling>();
+    const edgeTrustMap = new UUIDMap<CanonScorerSourceTrustCeiling>();
+
+    // Map note ID -> Record Changes Create UserID (Finding 658: real stored creator, NEVER client-set Note.UserID)
+    const creatorByNoteId = new Map<string, string>();
+    for (const rc of collectChunkedBatchRows<{ RecordID?: string; UserID?: string }>(stage2Batch, 'noteCreators')) {
+        if (rc.RecordID?.trim() && rc.UserID?.trim()) {
+            const rawRecId = rc.RecordID.trim();
+            const bareId = rawRecId.toLowerCase().startsWith('id|') ? rawRecId.slice(3).trim() : rawRecId;
+            creatorByNoteId.set(NormalizeUUID(bareId), rc.UserID.trim());
+        }
     }
-    for (const row of noteRows) {
-        trustTiers.push(deriveNoteTrustTier(row));
-        if (row.UserID?.trim()) {
+
+    const noteById = IndexByUUID(collectChunkedBatchRows<Pick<MJAIAgentNoteEntity, 'ID' | 'IsCanonical' | 'Status'>>(stage2Batch, 'notes'));
+    for (const noteId of buckets.noteIds) {
+        const row = noteById.Get(noteId);
+        if (!row || !readable.notes.Has(noteId)) {
+            noteTrustMap.Set(noteId, 'Untrusted External');
+            trustTiers.push('Untrusted External');
+            continue;
+        }
+        const tier = deriveNoteTrustTier(row);
+        noteTrustMap.Set(noteId, tier);
+        trustTiers.push(tier);
+        const creatorId = creatorByNoteId.get(NormalizeUUID(noteId));
+        if (creatorId) {
+            distinctUserIds.Add(creatorId);
+        }
+    }
+
+    // Finding 657 & 658: ConversationDetail always fails closed on trust ('Untrusted External');
+    // count server-verified Role='User' UserIDs only for readable details.
+    const convById = IndexByUUID(collectChunkedBatchRows<Pick<MJConversationDetailEntity, 'ID' | 'Role' | 'UserID'>>(stage2Batch, 'convDetails'));
+    for (const cdId of buckets.conversationDetailIds) {
+        trustTiers.push('Untrusted External');
+        const row = convById.Get(cdId);
+        if (row && readable.convDetails.Has(cdId) && row.Role?.trim().toLowerCase() === 'user' && row.UserID?.trim()) {
             distinctUserIds.Add(row.UserID.trim());
         }
     }
 
-    const convDetailRows = (directBatch.get('convDetails') ?? []) as Array<
-        Pick<MJConversationDetailEntity, 'ID' | 'ConversationID' | 'UserID'>
-    >;
-    if (buckets.conversationDetailIds.Size > 0 && convDetailRows.length < buckets.conversationDetailIds.Size) {
+    // Finding 657 & 658: AgentRun always fails closed on trust ('Untrusted External') and NEVER counts as an employee author.
+    for (let i = 0; i < buckets.agentRunIds.Size; i++) {
         trustTiers.push('Untrusted External');
     }
-    const missingConvIds = new UUIDSet();
-    for (const row of convDetailRows) {
-        trustTiers.push('Provisional User');
-        if (row.UserID?.trim()) {
-            distinctUserIds.Add(row.UserID.trim());
-        } else if (row.ConversationID?.trim()) {
-            missingConvIds.Add(row.ConversationID.trim());
-        }
+
+    const conceptById = IndexByUUID(collectChunkedBatchRows<Pick<MJGraphConceptEntity, 'ID' | 'Status'>>(stage2Batch, 'concepts'));
+    for (const conceptId of buckets.conceptIds) {
+        const row = conceptById.Get(conceptId);
+        const tier = row && readable.concepts.Has(conceptId) ? deriveConceptTrustTier(row.Status) : 'Untrusted External';
+        conceptTrustMap.Set(conceptId, tier);
+        trustTiers.push(tier);
     }
-    if (missingConvIds.Size > 0 && provider.EntityByName?.(CONVERSATIONS_ENTITY)) {
-        const convBatch = await runBatchedViewsOrThrow(
-            [
-                {
-                    key: 'conversations',
-                    params: {
-                        EntityName: CONVERSATIONS_ENTITY,
-                        Fields: ['ID', 'UserID'],
-                        ExtraFilter: `[ID] IN (${formatSqlInList(missingConvIds)})`,
-                        IgnoreMaxRows: true,
-                        ResultType: 'simple',
-                        BypassCache: true,
-                    },
-                },
-            ],
-            readUser,
-            provider,
-        );
-        for (const row of (convBatch.get('conversations') ?? []) as Array<Pick<MJConversationEntity, 'ID' | 'UserID'>>) {
-            if (row.UserID?.trim()) {
-                distinctUserIds.Add(row.UserID.trim());
+
+    const edgeById = IndexByUUID(collectChunkedBatchRows<Pick<MJGraphEdgeEntity, 'ID' | 'Status'>>(stage2Batch, 'edges'));
+    for (const edgeId of buckets.edgeIds) {
+        const row = edgeById.Get(edgeId);
+        const tier = row && readable.edges.Has(edgeId) ? deriveEdgeTrustTier(row.Status) : 'Untrusted External';
+        edgeTrustMap.Set(edgeId, tier);
+        trustTiers.push(tier);
+    }
+
+    return {
+        TrustTiers: trustTiers,
+        DistinctUserIds: distinctUserIds,
+        NoteTrustMap: noteTrustMap,
+        ConceptTrustMap: conceptTrustMap,
+        EdgeTrustMap: edgeTrustMap,
+    };
+}
+
+function buildPendingSourceTrustMap(
+    buckets: SourceBuckets,
+    contentResult: ContentSourceResolutionResult,
+    directResult: DirectSourceAggregationResult,
+): Map<number, CanonScorerSourceTrustCeiling> {
+    const out = new Map<number, CanonScorerSourceTrustCeiling>();
+    for (const entry of buckets.pendingEntries) {
+        let tier: CanonScorerSourceTrustCeiling = 'Untrusted External';
+        if (entry.recordId) {
+            if (entry.category === 'contentChunk') {
+                tier = contentResult.ChunkTrustMap.Get(entry.recordId) ?? 'Untrusted External';
+            } else if (entry.category === 'contentItem') {
+                tier = contentResult.ItemTrustMap.Get(entry.recordId) ?? 'Untrusted External';
+            } else if (entry.category === 'note') {
+                tier = directResult.NoteTrustMap.Get(entry.recordId) ?? 'Untrusted External';
+            } else if (entry.category === 'concept') {
+                tier = directResult.ConceptTrustMap.Get(entry.recordId) ?? 'Untrusted External';
+            } else if (entry.category === 'edge') {
+                tier = directResult.EdgeTrustMap.Get(entry.recordId) ?? 'Untrusted External';
             }
         }
+        out.set(entry.index, tier);
     }
-
-    const runRows = (directBatch.get('agentRuns') ?? []) as Array<Pick<MJAIAgentRunEntity, 'ID' | 'Status' | 'UserID'>>;
-    if (buckets.agentRunIds.Size > 0 && runRows.length < buckets.agentRunIds.Size) {
-        trustTiers.push('Untrusted External');
-    }
-    for (const row of runRows) {
-        trustTiers.push(row.Status === 'Completed' ? 'Verified Active' : 'Provisional User');
-        if (row.UserID?.trim()) {
-            distinctUserIds.Add(row.UserID.trim());
-        }
-    }
-
-    const conceptRows = (directBatch.get('concepts') ?? []) as Array<Pick<MJGraphConceptEntity, 'ID' | 'Status'>>;
-    if (buckets.conceptIds.Size > 0 && conceptRows.length < buckets.conceptIds.Size) {
-        trustTiers.push('Untrusted External');
-    }
-    for (const row of conceptRows) {
-        trustTiers.push(deriveConceptTrustTier(row.Status));
-    }
-
-    const edgeRows = (directBatch.get('edges') ?? []) as Array<Pick<MJGraphEdgeEntity, 'ID' | 'Status'>>;
-    if (buckets.edgeIds.Size > 0 && edgeRows.length < buckets.edgeIds.Size) {
-        trustTiers.push('Untrusted External');
-    }
-    for (const row of edgeRows) {
-        trustTiers.push(deriveEdgeTrustTier(row.Status));
-    }
+    return out;
 }
 
 /**
- * Resolves all stored source facts (trust ceiling, distinct real users, document backing,
- * Content Source D61 policy & authority tier) via batched system-user queries (Findings 634,
- * 636, 638, 643, 652).
+ * Resolves all stored source facts (trust ceiling, distinct real authors, readable document backing,
+ * Content Source D61 policy & authority tier) via batched system-user queries + proposer visibility
+ * enforcement (Findings 634, 636, 638, 643, 652, 657, 658, 659, 670).
  */
 export async function ResolveProposalSourceFactsOrThrow(
     input: ResolveProposalSourceFactsInput,
@@ -767,12 +1064,16 @@ export async function ResolveProposalSourceFactsOrThrow(
     provider: IMetadataProvider,
 ): Promise<ResolvedProposalSourceFacts> {
     const entityIds = buildKnownSourceEntityIds(provider);
-    const { buckets, readFromDb } = await collectInitialSourceReferencesOrThrow(input, entityIds, readUser, provider);
-    const hasDocumentSource = buckets.contentItemIds.Size > 0 || buckets.contentChunkIds.Size > 0;
+    const { buckets, proposerUser, readFromDb } = await collectStage1RefsAndProposerOrThrow(
+        input,
+        entityIds,
+        readUser,
+        provider,
+    );
 
     if (!readFromDb) {
         return {
-            HasDocumentSource: hasDocumentSource,
+            HasDocumentSource: false,
             HasEmployeeStatementSource: buckets.hasEmployeeStatementSource,
             ExplicitSourceKind: null,
             SourceApproverUserID: null,
@@ -783,44 +1084,43 @@ export async function ResolveProposalSourceFactsOrThrow(
             DerivedDistinctUserCount: 0,
             EvidenceSourceCount: buckets.evidenceSourceCount,
             SourcesVerifiedFromDb: false,
+            DerivedTrustTierByPendingIndex: new Map(),
         };
     }
 
-    const trustTiers: CanonScorerSourceTrustCeiling[] = [];
-    const distinctUserIds = new UUIDSet();
-    if (buckets.hasOpaqueOtherSource) {
-        trustTiers.push('Untrusted External');
-    }
-
-    const specs = buildDirectSourceReadSpecs(buckets, provider);
-    const [directBatch, contentPolicy] = await Promise.all([
-        runBatchedViewsOrThrow(specs, readUser, provider),
-        hasDocumentSource
-            ? resolveContentSourcesOrThrow(buckets.contentItemIds, buckets.contentChunkIds, readUser, provider)
-            : Promise.resolve<ContentSourcePolicySummary>({
-                  ExplicitSourceKind: null,
-                  SourceApproverUserID: null,
-                  SourceApproverRoleID: null,
-                  SourceAuthorityTierID: null,
-                  SourceAuthorityTierName: null,
-                  TrustTiers: [],
-              }),
+    const stage2Specs = buildStage2ReadSpecs(buckets, entityIds, provider);
+    const [stage2Batch, readable] = await Promise.all([
+        runBatchedViewsOrThrow(stage2Specs, readUser, provider),
+        resolveProposerReadabilityAsync(buckets, proposerUser, provider),
     ]);
 
-    trustTiers.push(...contentPolicy.TrustTiers);
-    await aggregateDirectSourceRowsOrThrow(buckets, directBatch, trustTiers, distinctUserIds, readUser, provider);
+    const contentResult = await resolveContentSourcesFromStage2OrThrow(
+        buckets,
+        readable,
+        stage2Batch,
+        readUser,
+        provider,
+    );
+    const directResult = aggregateDirectSourcesFromStage2(buckets, readable, stage2Batch);
+
+    const allTrustTiers: CanonScorerSourceTrustCeiling[] = [
+        ...(buckets.hasOpaqueOtherSource ? (['Untrusted External'] as const) : []),
+        ...contentResult.TrustTiers,
+        ...directResult.TrustTiers,
+    ];
 
     return {
-        HasDocumentSource: hasDocumentSource,
+        HasDocumentSource: contentResult.HasReadableDocumentSource,
         HasEmployeeStatementSource: buckets.hasEmployeeStatementSource,
-        ExplicitSourceKind: contentPolicy.ExplicitSourceKind,
-        SourceApproverUserID: contentPolicy.SourceApproverUserID,
-        SourceApproverRoleID: contentPolicy.SourceApproverRoleID,
-        SourceAuthorityTierID: contentPolicy.SourceAuthorityTierID,
-        SourceAuthorityTierName: contentPolicy.SourceAuthorityTierName,
-        DerivedSourceTrustCeiling: monotonicMinTrust(trustTiers),
-        DerivedDistinctUserCount: distinctUserIds.Size,
+        ExplicitSourceKind: contentResult.ExplicitSourceKind,
+        SourceApproverUserID: contentResult.SourceApproverUserID,
+        SourceApproverRoleID: contentResult.SourceApproverRoleID,
+        SourceAuthorityTierID: contentResult.SourceAuthorityTierID,
+        SourceAuthorityTierName: contentResult.SourceAuthorityTierName,
+        DerivedSourceTrustCeiling: monotonicMinTrust(allTrustTiers),
+        DerivedDistinctUserCount: directResult.DistinctUserIds.Size,
         EvidenceSourceCount: buckets.evidenceSourceCount,
         SourcesVerifiedFromDb: true,
+        DerivedTrustTierByPendingIndex: buildPendingSourceTrustMap(buckets, contentResult, directResult),
     };
 }

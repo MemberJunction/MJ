@@ -24,7 +24,7 @@ import { Metadata } from "./metadata";
 import { RunView, RunViewParams, GetServerSecurityPredicates, IsMaterializedDataSource, ExtractRunViewParameterNames } from "../views/runView";
 import { DatabasePlatform, PlatformSQL, IsPlatformSQL } from "./platformSQL";
 import { Observable, Subscription } from "rxjs";
-import { GetDataHooks, GetPostRunViewProtectedEntities, IsPostRunViewProtectedEntity, PreRunViewHook, PostRunViewHook } from "./dataHooks";
+import { GetDataHooks, IsPostRunViewProtectedEntity, PreRunViewHook, PostRunViewHook } from "./dataHooks";
 import { TransformSimpleObjectToEntityObject } from "./util";
 import { LoadRelatedRecordsBatched } from "./relatedRecordBatchLoader";
 import { ContextToken, GetLocalTimeZone } from "./contextTokens";
@@ -3521,18 +3521,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         // CacheLocal:false is the server-side opt-out from the RunView cache (read AND write). A
         // linger hit would hand back rows that were themselves served from that cache, so the
         // opt-out has to cover the dedup window as well.
-        // PostRunView-protected entities enforce per-caller ACL/provenance filtering inside
-        // PostRunView hooks from sibling permission/flag tables (e.g. D31 PublishNonHumanApprovals,
-        // Graph Permissions, Artifact Permissions) whose mutations never touch this entity's
-        // timestamps; a dedup-linger hit would serve stale visibility decisions across a live toggle.
-        return params.some(
-            p =>
-                p.SaveViewResults === true ||
-                p.BypassCache === true ||
-                p.CacheLocal === false ||
-                (typeof p.EntityName === 'string' && IsPostRunViewProtectedEntity(p.EntityName)) ||
-                (!p.EntityName && (Boolean(p.ViewID) || Boolean(p.ViewName) || p.ViewEntity != null) && GetPostRunViewProtectedEntities().size > 0),
-        );
+        return params.some(p => p.SaveViewResults === true || p.BypassCache === true || p.CacheLocal === false);
     }
 
     /**

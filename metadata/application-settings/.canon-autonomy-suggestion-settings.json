@@ -7,7 +7,7 @@
       "Comments": "D41 read-only autonomy suggestion threshold (Findings 610 & 644): minimum historical human decisions for a decision class before suggesting an autonomy upgrade."
     },
     "primaryKey": {
-      "ID": "8B6E4A7C-9D3E-4F12-A5B8-1C2D3E4F5A60"
+      "ID": "A647520D-986F-448D-A1D3-52D9363FC291"
     }
   },
   {
@@ -18,7 +18,7 @@
       "Comments": "D41 read-only autonomy suggestion threshold (Findings 610 & 644): minimum strictly-greater-than human-AI agreement rate (0..1) before suggesting an autonomy upgrade."
     },
     "primaryKey": {
-      "ID": "9C7F5B8D-AE4F-4023-B6C9-2D3E4F5A6B71"
+      "ID": "3AE24257-8011-4B25-912A-C4008C8A1CA6"
     }
   }
 ]

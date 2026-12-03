@@ -11,9 +11,26 @@
 
 import { LogError, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { EscapeSQLString } from '@memberjunction/global';
-import type { MJApplicationSettingEntity, MJGraphDecisionClassEntity } from '../generated/entity_subclasses';
+import type { MJApplicationEntity, MJApplicationSettingEntity, MJGraphDecisionClassEntity } from '../generated/entity_subclasses';
 
 const APPLICATION_SETTINGS_ENTITY = 'MJ: Application Settings';
+const APPLICATIONS_ENTITY = 'MJ: Applications';
+const KNOWLEDGE_HUB_APP_NAME = 'Knowledge Hub';
+const EXTERNAL_AUDIENCE_DECISION_CLASS_LOWER = 'graph:externalaudience';
+const INTERNALLY_BLOCKED_DECISION_CLASS_SUBSTRINGS = [':policy', ':process', 'resolve graph contradiction'] as const;
+
+/**
+ * Returns true when `decisionClass` is ALWAYS ineligible for automatic approval suggestions
+ * (D32 hard floor or `Graph:ExternalAudience` opt-in gate; Finding 664), regardless of caller's
+ * `D32Blocked` hint.
+ */
+export function IsDecisionClassBlockedFromAutonomySuggestion(decisionClass: string | null | undefined): boolean {
+    const norm = decisionClass?.trim().toLowerCase() ?? '';
+    if (!norm || norm === EXTERNAL_AUDIENCE_DECISION_CLASS_LOWER) {
+        return true;
+    }
+    return INTERNALLY_BLOCKED_DECISION_CLASS_SUBSTRINGS.some((token) => norm.includes(token));
+}
 
 /** Entity-derived decision class autonomy mode union (`'Auto' | 'Auto With Audit' | 'Review'`). */
 export type AutonomyAdvisorDecisionClassMode = MJGraphDecisionClassEntity['Mode'];
@@ -91,7 +108,7 @@ export function ComputeDecisionClassAutonomySuggestion(
             agreementRate = Math.max(0, Math.min(1, rec.AgreementCount / decisionCount));
         }
 
-        if (rec.D32Blocked === true) {
+        if (rec.D32Blocked === true || IsDecisionClassBlockedFromAutonomySuggestion(rec.DecisionClass)) {
             return {
                 GraphID: rec.GraphID,
                 DecisionClass: rec.DecisionClass,
@@ -100,7 +117,7 @@ export function ComputeDecisionClassAutonomySuggestion(
                 DecisionCount: decisionCount,
                 AgreementRate: agreementRate,
                 ShouldSuggest: false,
-                Reason: 'Decision class is subject to D32 hard floor and cannot be suggested for automatic approval.',
+                Reason: 'Decision class is subject to D32 hard floor or external-audience steward gate and cannot be suggested for automatic approval.',
             };
         }
         if (rec.CurrentMode === 'Auto') {
@@ -142,10 +159,39 @@ export function ComputeDecisionClassAutonomySuggestion(
     });
 }
 
+async function resolveKnowledgeHubApplicationId(
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<string | null> {
+    if (!provider.EntityByName?.(APPLICATIONS_ENTITY)) {
+        return null;
+    }
+    const rv = RunView.FromMetadataProvider(provider);
+    const appRes = await rv.RunView<Pick<MJApplicationEntity, 'ID'>>(
+        {
+            EntityName: APPLICATIONS_ENTITY,
+            Fields: ['ID'],
+            ExtraFilter: `[Name] = '${EscapeSQLString(KNOWLEDGE_HUB_APP_NAME)}'`,
+            MaxRows: 1,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        contextUser,
+    );
+    if (!appRes.Success) {
+        LogError(
+            `CanonAutonomySuggestionAdvisor: failed resolving ApplicationID for '${KNOWLEDGE_HUB_APP_NAME}': ${appRes.ErrorMessage ?? 'unknown error'}`,
+        );
+        return null;
+    }
+    return appRes.Results?.[0]?.ID?.trim() || null;
+}
+
 /**
- * Reads D41 autonomy-suggestion thresholds (`AUTONOMY_SUGGESTION_SETTING_KEYS`) from
- * `MJ: Application Settings`, falling back to operational defaults (`50` decisions, `0.95`
- * agreement rate) when unset or invalid (Findings 610 & 644).
+ * Reads D41 autonomy-suggestion thresholds (`AUTONOMY_SUGGESTION_SETTING_KEYS`) scoped to the
+ * `Knowledge Hub` application in `MJ: Application Settings`, logging any read error or out-of-range
+ * value and falling back to operational defaults (`50` decisions, `0.95` agreement rate)
+ * (Findings 610, 644 & 664).
  */
 export async function ReadAutonomySuggestionThresholds(
     contextUser: UserInfo,
@@ -159,33 +205,47 @@ export async function ReadAutonomySuggestionThresholds(
         return defaults;
     }
     try {
+        const appId = await resolveKnowledgeHubApplicationId(contextUser, provider);
         const rv = RunView.FromMetadataProvider(provider);
         const countKey = EscapeSQLString(AUTONOMY_SUGGESTION_SETTING_KEYS.MinDecisionCount);
         const rateKey = EscapeSQLString(AUTONOMY_SUGGESTION_SETTING_KEYS.MinAgreementRate);
+        const appClause = appId ? ` AND [ApplicationID] = '${EscapeSQLString(appId)}'` : '';
         const res = await rv.RunView<Pick<MJApplicationSettingEntity, 'Name' | 'Value'>>(
             {
                 EntityName: APPLICATION_SETTINGS_ENTITY,
                 Fields: ['Name', 'Value'],
-                ExtraFilter: `[Name] IN ('${countKey}', '${rateKey}')`,
+                ExtraFilter: `[Name] IN ('${countKey}', '${rateKey}')${appClause}`,
                 ResultType: 'simple',
                 BypassCache: true,
             },
             contextUser,
         );
         if (!res.Success || !res.Results) {
+            LogError(
+                `CanonAutonomySuggestionAdvisor.ReadAutonomySuggestionThresholds: failed reading '${APPLICATION_SETTINGS_ENTITY}'; using defaults: ${res.ErrorMessage ?? 'unknown error'}`,
+            );
             return defaults;
         }
         let minCount = defaults.MinDecisionCount;
         let minRate = defaults.MinAgreementRate;
         for (const row of res.Results) {
             const parsed = Number(row.Value);
-            if (!Number.isFinite(parsed)) {
-                continue;
-            }
-            if (row.Name === AUTONOMY_SUGGESTION_SETTING_KEYS.MinDecisionCount && parsed > 0) {
-                minCount = Math.floor(parsed);
-            } else if (row.Name === AUTONOMY_SUGGESTION_SETTING_KEYS.MinAgreementRate && parsed > 0 && parsed < 1) {
-                minRate = parsed;
+            if (row.Name === AUTONOMY_SUGGESTION_SETTING_KEYS.MinDecisionCount) {
+                if (Number.isFinite(parsed) && parsed > 0) {
+                    minCount = Math.floor(parsed);
+                } else {
+                    LogError(
+                        `CanonAutonomySuggestionAdvisor: ignoring out-of-range '${row.Name}' value '${String(row.Value)}' (must be > 0); using default ${defaults.MinDecisionCount}.`,
+                    );
+                }
+            } else if (row.Name === AUTONOMY_SUGGESTION_SETTING_KEYS.MinAgreementRate) {
+                if (Number.isFinite(parsed) && parsed > 0 && parsed < 1) {
+                    minRate = parsed;
+                } else {
+                    LogError(
+                        `CanonAutonomySuggestionAdvisor: ignoring out-of-range '${row.Name}' value '${String(row.Value)}' (must be in (0, 1)); using default ${defaults.MinAgreementRate}.`,
+                    );
+                }
             }
         }
         return { MinDecisionCount: minCount, MinAgreementRate: minRate };

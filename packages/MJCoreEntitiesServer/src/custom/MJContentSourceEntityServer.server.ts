@@ -7,6 +7,11 @@
 
 import {
     BaseEntity,
+    BaseEntityResult,
+    EntitySaveOptions,
+    IMetadataProvider,
+    LogError,
+    ServerOperationScopeManager,
     ValidationErrorInfo,
     ValidationErrorType,
     ValidationResult,
@@ -14,10 +19,50 @@ import {
 import {
     IsGraphBuildingEnabled,
     MJContentSourceEntity,
+    ResolveGraphOverlaySourcePolicy,
     ResolveGraphOverlayTargetGraphIDs,
     ValidateGraphOverlayConfigShape,
+    type GraphOverlaySourcePolicy,
 } from '@memberjunction/core-entities';
-import { RegisterClass } from '@memberjunction/global';
+import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { CheckGraphApproveAuthorization, IsGraphOwnerUser } from './graphPermissionGuard';
+
+/** Refusal message when a caller without Owner / per-graph Approve modifies authority-sensitive GraphOverlay keys (Finding 657). */
+export const CONTENT_SOURCE_AUTHORITY_CONFIG_DENIED_MESSAGE =
+    'Setting or modifying GraphOverlay authority keys (SourceTrustTier, SourceKind, AuthorityTierID, AuthorityTier, SourceApproverUserID, SourceApproverRoleID) on MJ: Content Sources requires a direct person request from an Owner or a user holding Approve permission on every target graph; agent runs and non-approvers are refused (Finding 657).';
+
+function hasAnyAuthorityOverlaySetting(policy: GraphOverlaySourcePolicy): boolean {
+    return Boolean(
+        policy.SourceTrustTier ||
+            policy.SourceKind ||
+            policy.AuthorityTierID ||
+            policy.AuthorityTier ||
+            policy.SourceApproverUserID ||
+            policy.SourceApproverRoleID,
+    );
+}
+
+function didAuthorityOverlayKeysChange(
+    prevConfig: string | null | undefined,
+    nextConfig: string | null | undefined,
+): boolean {
+    const prev = ResolveGraphOverlaySourcePolicy(prevConfig);
+    const next = ResolveGraphOverlaySourcePolicy(nextConfig);
+    const sameUuid = (a: string | null, b: string | null): boolean =>
+        (a === null && b === null) || (a !== null && b !== null && UUIDsEqual(a, b));
+    return (
+        prev.SourceTrustTier !== next.SourceTrustTier ||
+        prev.SourceKind !== next.SourceKind ||
+        !sameUuid(prev.AuthorityTierID, next.AuthorityTierID) ||
+        prev.AuthorityTier !== next.AuthorityTier ||
+        !sameUuid(prev.SourceApproverUserID, next.SourceApproverUserID) ||
+        !sameUuid(prev.SourceApproverRoleID, next.SourceApproverRoleID)
+    );
+}
+
+function isMetadataProvider(provider: unknown): provider is IMetadataProvider {
+    return Boolean(provider && typeof provider === 'object' && 'ProviderType' in provider);
+}
 
 /** Required canonical `ContentSource.Configuration` shape included in validation messages (Finding 155). */
 export const CANONICAL_CONTENT_SOURCE_GRAPH_OVERLAY_SHAPE =
@@ -75,6 +120,10 @@ export function ValidateContentSourceGraphOverlayConfig(
  */
 @RegisterClass(BaseEntity, 'MJ: Content Sources')
 export class MJContentSourceEntityServer extends MJContentSourceEntity {
+    public override get DefaultSkipAsyncValidation(): boolean {
+        return false;
+    }
+
     public override Validate(): ValidationResult {
         const result = super.Validate();
         const shouldValidateConfiguration =
@@ -100,5 +149,95 @@ export class MJContentSourceEntityServer extends MJContentSourceEntity {
             }
         }
         return result;
+    }
+
+    public override async ValidateAsync(): Promise<ValidationResult> {
+        const result = await super.ValidateAsync();
+        const authErr = await this.evaluateAuthorityOverlayGuardAsync();
+        if (authErr) {
+            result.Errors.push(authErr);
+            result.Success = false;
+        }
+        return result;
+    }
+
+    public override async Save(options?: EntitySaveOptions): Promise<boolean> {
+        if (options?.ReplayOnly || options?.SkipAsyncValidation) {
+            const authErr = await this.evaluateAuthorityOverlayGuardAsync();
+            if (authErr) {
+                const res = new BaseEntityResult();
+                res.Success = false;
+                res.Type = this.IsSaved ? 'update' : 'create';
+                res.StartedAt = new Date();
+                res.EndedAt = new Date();
+                res.Message = authErr.Message;
+                this.ResultHistory.push(res);
+                return false;
+            }
+        }
+        return super.Save(options);
+    }
+
+    /**
+     * Finding 657: writing authority-sensitive `Configuration.GraphOverlay` keys (`SourceTrustTier`,
+     * `SourceKind`, `AuthorityTierID`, `AuthorityTier`, `SourceApproverUserID`, `SourceApproverRoleID`)
+     * requires a direct person CRUD request from an Owner or a user holding per-graph `Approve` on
+     * every target graph (Owner-only if no target graph is configured).
+     */
+    private async evaluateAuthorityOverlayGuardAsync(): Promise<ValidationErrorInfo | null> {
+        const configField = this.GetFieldByName('Configuration');
+        const nextPolicy = ResolveGraphOverlaySourcePolicy(this.Configuration);
+        const isCreateWithAuthority = !this.IsSaved && hasAnyAuthorityOverlaySetting(nextPolicy);
+        const rawOldConfig = typeof configField?.OldValue === 'string' ? configField.OldValue : null;
+        const isUpdateChangingAuthority =
+            this.IsSaved &&
+            configField?.Dirty === true &&
+            didAuthorityOverlayKeysChange(rawOldConfig, this.Configuration);
+        const isGraphRetargetWithAuthority =
+            this.IsSaved &&
+            this.GetFieldByName('GraphID')?.Dirty === true &&
+            hasAnyAuthorityOverlaySetting(nextPolicy);
+        if (!isCreateWithAuthority && !isUpdateChangingAuthority && !isGraphRetargetWithAuthority) {
+            return null;
+        }
+
+        const fail = (): ValidationErrorInfo =>
+            new ValidationErrorInfo(
+                'Configuration',
+                CONTENT_SOURCE_AUTHORITY_CONFIG_DENIED_MESSAGE,
+                this.Configuration,
+                ValidationErrorType.Failure,
+            );
+
+        if (!ServerOperationScopeManager.Instance.IsInDirectClientCrud()) {
+            return fail();
+        }
+        const user = this.ContextCurrentUser;
+        if (!user || !user.ID || user.IsActive === false) {
+            return fail();
+        }
+        if (IsGraphOwnerUser(user)) {
+            return null;
+        }
+        const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
+        const targetGraphIds = ResolveGraphOverlayTargetGraphIDs(this.GraphID, this.Configuration);
+        if (!provider || !provider.EntityByName?.('MJ: Graph Permissions') || targetGraphIds.length === 0) {
+            return fail();
+        }
+        try {
+            const denial = await CheckGraphApproveAuthorization(
+                user,
+                targetGraphIds,
+                provider,
+                'requires per-graph Approve permission on this graph',
+            );
+            return denial ? fail() : null;
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            LogError(
+                `MJContentSourceEntityServer: per-graph Approve check failed closed for graph(s) [${targetGraphIds.join(', ')}]: ${msg}`,
+            );
+            return fail();
+        }
     }
 }

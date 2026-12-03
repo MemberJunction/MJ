@@ -3061,7 +3061,6 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             Fields: Array.from(fields),
             OrderBy: `[${pkField}]`,
             ResultType: 'simple',
-            BypassCache: true, // Visibility reads must bypass RunView & dedup-linger caches so live flag/permission toggles (e.g. D31 PublishNonHumanApprovals) take effect immediately
         };
     }
 

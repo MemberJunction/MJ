@@ -646,11 +646,18 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Findings 500, 501 & 508)',
                 { ID: 'p17', EntityID: PROPOSALS_ENTITY_ID, Name: 'SourceTrustCeiling', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 17, AllowUpdateAPI: true, AllowsNull: true },
             ],
         });
+        const CHUNKS_ENTITY_ID = '44444444-4444-4444-8444-444444444443';
+        const CHUNK_ID = '55555555-5555-4555-8555-555555555555';
         const ents = [
             new EntityInfo({ ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs', BaseTable: 'Graph', BaseView: 'vwGraphs' }),
             new EntityInfo({ ID: CONCEPTS_ENTITY_ID, Name: 'MJ: Graph Concepts', BaseTable: 'GraphConcept', BaseView: 'vwGraphConcepts' }),
             new EntityInfo({ ID: EDGES_ENTITY_ID, Name: 'MJ: Graph Edges', BaseTable: 'GraphEdge', BaseView: 'vwGraphEdges' }),
             new EntityInfo({ ID: PERMS_ENTITY_ID, Name: 'MJ: Graph Permissions', BaseTable: 'GraphPermission', BaseView: 'vwGraphPermissions' }),
+            new EntityInfo({ ID: CHUNKS_ENTITY_ID, Name: 'MJ: Content Item Chunks', BaseTable: 'ContentItemChunk', BaseView: 'vwContentItemChunks' }),
+            new EntityInfo({ ID: 'e-citems', Name: 'MJ: Content Items', BaseTable: 'ContentItem', BaseView: 'vwContentItems' }),
+            new EntityInfo({ ID: 'e-csrcs', Name: 'MJ: Content Sources', BaseTable: 'ContentSource', BaseView: 'vwContentSources' }),
+            new EntityInfo({ ID: 'e-users', Name: 'MJ: Users', BaseTable: 'User', BaseView: 'vwUsers' }),
+            new EntityInfo({ ID: 'e-psrc', Name: 'MJ: AI Agent Learning Cycle Proposal Sources', BaseTable: 'AIAgentLearningCycleProposalSource', BaseView: 'vwAIAgentLearningCycleProposalSources' }),
             new EntityInfo({ ID: 'e-req', Name: AGENT_REQUESTS_ENTITY, BaseTable: 'AIAgentRequest', BaseView: 'vwAIAgentRequests' }),
             proposalEntityInfo,
         ];
@@ -698,8 +705,38 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Findings 500, 501 & 508)',
                         : savedRequests;
                     return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
                 }
+                if (params.EntityName === 'MJ: Content Item Chunks') {
+                    return { Success: true, Results: [{ ID: CHUNK_ID, ContentItemID: 'ci-501' }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                if (params.EntityName === 'MJ: Content Items') {
+                    return { Success: true, Results: [{ ID: 'ci-501', ContentSourceID: 'cs-501' }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                if (params.EntityName === 'MJ: Content Sources') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: 'cs-501', Configuration: JSON.stringify({ GraphOverlay: { Enabled: true, SourceTrustTier: 'Verified Active' } }) }],
+                        RowCount: 1,
+                        TotalRowCount: 1,
+                        ExecutionTime: 0,
+                        ErrorMessage: '',
+                        UserViewRunID: '',
+                    };
+                }
+                if (params.EntityName === 'MJ: Users') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: proposer.ID, Name: proposer.Name, Email: proposer.Email, Type: proposer.Type, IsActive: true }],
+                        RowCount: 1,
+                        TotalRowCount: 1,
+                        ExecutionTime: 0,
+                        ErrorMessage: '',
+                        UserViewRunID: '',
+                    };
+                }
                 return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
             },
+            RunViews: async (paramsList: RunViewParams[]): Promise<RunViewResult[]> =>
+                Promise.all(paramsList.map((p) => (provider as unknown as { RunView: (rp: RunViewParams) => Promise<RunViewResult> }).RunView(p))),
             GetEntityObject: async (entityName: string, user?: UserInfo) => {
                 if (entityName === 'MJ: Graph Concepts') {
                     const obj = {
@@ -769,6 +806,14 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Findings 500, 501 & 508)',
                         LatestResult: null,
                     };
                     return reqObj;
+                }
+                if (entityName === 'MJ: AI Agent Learning Cycle Proposal Sources') {
+                    return {
+                        ID: '',
+                        NewRecord: () => undefined,
+                        Save: async () => true,
+                        LatestResult: null,
+                    };
                 }
                 if (entityName === PROPOSAL_LEDGER_ENTITY) {
                     const p = new MJAIAgentLearningCycleProposalEntityServer(proposalEntityInfo, provider as unknown as IMetadataProvider);
@@ -921,6 +966,7 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Findings 500, 501 & 508)',
                 ProblemKey: 'canon:legit-ledger-bind',
                 AppliedGraphConceptID: CONCEPT_ID,
                 ProposedPayload: { graphId: GRAPH_ID, conceptId: CONCEPT_ID },
+                Sources: [{ Kind: 'Record', EntityID: '44444444-4444-4444-8444-444444444443', RecordID: '55555555-5555-4555-8555-555555555555', Role: 'Other', TrustTier: 'Verified Active' }],
                 ReviewRequest: {
                     RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
                     RequestText: 'Canon proposal review required.',

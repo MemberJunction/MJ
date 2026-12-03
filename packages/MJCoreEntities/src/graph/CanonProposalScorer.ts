@@ -13,6 +13,7 @@
  * @module @memberjunction/core-entities
  */
 
+import { LogError } from '@memberjunction/core';
 import type { MJAIAgentLearningCycleProposalEntity } from '../generated/entity_subclasses';
 
 /**
@@ -111,11 +112,12 @@ export interface NormalizedProposalImpactInputs {
 }
 
 /**
- * Provenance classification for each confidence signal persisted in `ConfidenceInputs` (Findings 625 & 638):
+ * Provenance classification for each confidence signal persisted in `ConfidenceInputs` (Findings 625, 638 & 671):
  * - `'Read'`: authoritatively read from stored database rows / locked server columns.
  * - `'Asserted'`: caller/model-supplied hint or default persisted for transparency (never trusted for D32/D61).
+ * - `'Absent'`: optional read-only signal had no persisted value (`null`) at scoring time.
  */
-export type ProposalConfidenceSignalOrigin = 'Read' | 'Asserted';
+export type ProposalConfidenceSignalOrigin = 'Read' | 'Asserted' | 'Absent';
 
 /** Per-field provenance map persisted inside `ConfidenceInputs.SignalProvenance` (Finding 638). */
 export interface ProposalConfidenceSignalProvenanceMap {
@@ -562,40 +564,45 @@ export function ExtractPreservedAssertedScoringSignals(
     if (!confidenceInputsJson || confidenceInputsJson.trim().length === 0) {
         return null;
     }
+    let parsed: Partial<NormalizedProposalConfidenceInputs>;
     try {
-        const parsed = JSON.parse(confidenceInputsJson) as Partial<NormalizedProposalConfidenceInputs>;
-        if (!parsed || typeof parsed !== 'object') {
-            return null;
-        }
-        const extractionConfidence =
-            typeof parsed.ExtractionConfidence === 'number' && Number.isFinite(parsed.ExtractionConfidence)
-                ? parsed.ExtractionConfidence
-                : null;
-        const crossModelAgreementCount =
-            typeof parsed.CrossModelAgreementCount === 'number' && Number.isFinite(parsed.CrossModelAgreementCount)
-                ? parsed.CrossModelAgreementCount
-                : null;
-        const isSingleModelOutlier =
-            typeof parsed.IsSingleModelOutlier === 'boolean' ? parsed.IsSingleModelOutlier : null;
-        const classHistoricalAgreementRate =
-            typeof parsed.ClassHistoricalAgreementRate === 'number' && Number.isFinite(parsed.ClassHistoricalAgreementRate)
-                ? parsed.ClassHistoricalAgreementRate
-                : null;
-        if (
-            extractionConfidence === null &&
-            crossModelAgreementCount === null &&
-            isSingleModelOutlier === null &&
-            classHistoricalAgreementRate === null
-        ) {
-            return null;
-        }
-        return {
-            ExtractionConfidence: extractionConfidence,
-            CrossModelAgreementCount: crossModelAgreementCount,
-            IsSingleModelOutlier: isSingleModelOutlier,
-            ClassHistoricalAgreementRate: classHistoricalAgreementRate,
-        };
-    } catch {
+        parsed = JSON.parse(confidenceInputsJson) as Partial<NormalizedProposalConfidenceInputs>;
+    } catch (err: unknown) {
+        const msg = `ExtractPreservedAssertedScoringSignals: stored ConfidenceInputs JSON is corrupt and cannot be parsed for Draft rescore: ${err instanceof Error ? err.message : String(err)}`;
+        LogError(msg);
+        throw new Error(msg);
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        const msg = 'ExtractPreservedAssertedScoringSignals: stored ConfidenceInputs JSON must be an object.';
+        LogError(msg);
+        throw new Error(msg);
+    }
+    const extractionConfidence =
+        typeof parsed.ExtractionConfidence === 'number' && Number.isFinite(parsed.ExtractionConfidence)
+            ? parsed.ExtractionConfidence
+            : null;
+    const crossModelAgreementCount =
+        typeof parsed.CrossModelAgreementCount === 'number' && Number.isFinite(parsed.CrossModelAgreementCount)
+            ? parsed.CrossModelAgreementCount
+            : null;
+    const isSingleModelOutlier =
+        typeof parsed.IsSingleModelOutlier === 'boolean' ? parsed.IsSingleModelOutlier : null;
+    const classHistoricalAgreementRate =
+        typeof parsed.ClassHistoricalAgreementRate === 'number' && Number.isFinite(parsed.ClassHistoricalAgreementRate)
+            ? parsed.ClassHistoricalAgreementRate
+            : null;
+    if (
+        extractionConfidence === null &&
+        crossModelAgreementCount === null &&
+        isSingleModelOutlier === null &&
+        classHistoricalAgreementRate === null
+    ) {
         return null;
     }
+    return {
+        ExtractionConfidence: extractionConfidence,
+        CrossModelAgreementCount: crossModelAgreementCount,
+        IsSingleModelOutlier: isSingleModelOutlier,
+        ClassHistoricalAgreementRate: classHistoricalAgreementRate,
+    };
 }

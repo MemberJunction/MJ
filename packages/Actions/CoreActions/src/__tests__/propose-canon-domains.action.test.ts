@@ -199,10 +199,14 @@ describe('ProposeCanonDomainsAction', () => {
 
         proposeSpy.mockResolvedValue([proposal]);
         vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(null);
-        const failClosed = await run([{ Name: 'DryRun', Value: false }], fakeProvider([]));
+        const failClosedSaved: Array<Record<string, unknown>> = [];
+        const failClosed = await run([{ Name: 'DryRun', Value: false }], fakeProvider(failClosedSaved));
         expect(failClosed.Success).toBe(false);
-        expect(failClosed.ResultCode).toBe('UNEXPECTED_ERROR');
+        expect(failClosed.ResultCode).toBe('CONFIGURATION_ERROR');
         expect(failClosed.ConceptsCreated).toBe(0);
+        expect(failClosed.EdgesCreated).toBe(0);
+        expect(failClosedSaved).toHaveLength(0);
         expect(failClosed.Message).toMatch(/System user is unavailable/i);
+        expect(failClosed.Message).toMatch(/Remedy:/i);
     });
 });

@@ -1,4 +1,4 @@
-import { RunInEntityTransaction, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { RunInEntityTransaction, WellKnownUserSource, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import type { MJGraphConceptEntity, MJGraphEdgeEntity, MJGraphEntity } from '../generated/entity_subclasses';
 import {
@@ -83,6 +83,12 @@ export async function SaveDomainProposals(
         EdgeApprovalRequestIDs: [],
     };
     try {
+        if (proposals.length > 0 && !(await WellKnownUserSource.Instance.GetSystemUser(provider))) {
+            throw new DomainProposalSaveError(
+                'System user is unavailable — cannot record Canon domain proposals without a server system user.',
+                saved,
+            );
+        }
         for (const proposal of proposals) {
             // A server provider exposes entity transactions; a client one runs the work as-is.
             const one = await RunInEntityTransaction(provider as TransactableProvider, () => saveOne(graph, proposal, lookups, user, provider));

@@ -6,6 +6,7 @@ import { ServerOperationScopeManager, UserInfo, WellKnownUserSource, type IMetad
 import type { MJGraphAuthorityTierEntity } from '../../generated/entity_subclasses';
 import {
     ComputeProposalImpactAndConfidence,
+    ExtractPreservedAssertedScoringSignals,
     GRAPH_PROPOSAL_SCORE_STAMP_OPERATION,
     SerializeDeterministicProposalJson,
     StampProposalImpactAndConfidence,
@@ -438,6 +439,149 @@ describe('Slice 5.1 end-to-end wiring & Findings 625, 626, 627, 630', () => {
             ).rejects.toThrow(/failed/i);
         } finally {
             vi.restoreAllMocks();
+        }
+    });
+
+    it('Findings 657, 658, 659, 665, 671 & 673: fail-closed absent trust, proposer readability, Record Changes creator count, LOWER() PG filters, corrupt JSON throw, Absent provenance, and directional PartOf/IsA', async () => {
+        // Finding 665: corrupt ConfidenceInputs JSON throws & logs (never silently returns null)
+        expect(() => ExtractPreservedAssertedScoringSignals('{not-valid-json')).toThrow(/corrupt/i);
+        expect(() => ExtractPreservedAssertedScoringSignals('[]')).toThrow(/must be an object/i);
+        expect(ExtractPreservedAssertedScoringSignals(JSON.stringify({ ExtractionConfidence: 0.87 }))?.ExtractionConfidence).toBe(0.87);
+
+        // Finding 658: 0-source proposal resolves to EmployeeStatement (never permissive GeneralReference)
+        expect(DeriveDefaultSourceKindFromAuthorityTier(null, null, false, false, false)).toBe('EmployeeStatement');
+
+        const graphId = '11111111-1111-4111-8111-111111111111';
+        const conceptId = '22222222-2222-4222-8222-222222222222';
+        const chunkId = '33333333-3333-4333-8333-333333333333';
+        const note1Id = '44444444-4444-4444-8444-444444444441';
+        const note2Id = '44444444-4444-4444-8444-444444444442';
+        const sysUser = { ID: '99999999-9999-4999-8999-999999999999', Type: 'Owner', IsActive: true } as unknown as UserInfo;
+        const proposerUser = { ID: '88888888-8888-4888-8888-888888888888', Type: 'User', IsActive: true } as unknown as UserInfo;
+        const seenFilters: string[] = [];
+
+        const makeMockProvider = (opts: {
+            readonly proposerCanReadChunk: boolean;
+            readonly contentSourceConfig: Record<string, unknown>;
+            readonly noteCreatorIds: readonly string[];
+            readonly conceptAuthorityTierId?: string | null;
+        }): IMetadataProvider => {
+            const runViewFn = async (params: { EntityName?: string; ExtraFilter?: string }, user?: UserInfo) => {
+                const filter = params.ExtraFilter ?? '';
+                seenFilters.push(`${params.EntityName}:${filter}`);
+                if (params.EntityName === 'MJ: Content Item Chunks') {
+                    if (user?.ID === proposerUser.ID && !opts.proposerCanReadChunk) {
+                        return { Success: true, Results: [], TotalRowCount: 0, RowCount: 0 };
+                    }
+                    return { Success: true, Results: [{ ID: chunkId, ContentItemID: 'item-1' }], TotalRowCount: 1, RowCount: 1 };
+                }
+                if (params.EntityName === 'MJ: Content Items') {
+                    return { Success: true, Results: [{ ID: 'item-1', ContentSourceID: 'cs-1' }], TotalRowCount: 1, RowCount: 1 };
+                }
+                if (params.EntityName === 'MJ: Content Sources') {
+                    return { Success: true, Results: [{ ID: 'cs-1', Configuration: JSON.stringify({ GraphOverlay: opts.contentSourceConfig }) }], TotalRowCount: 1, RowCount: 1 };
+                }
+                if (params.EntityName === 'MJ: AI Agent Notes') {
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: note1Id, IsCanonical: false, Status: 'Active' },
+                            { ID: note2Id, IsCanonical: false, Status: 'Active' },
+                        ],
+                        TotalRowCount: 2,
+                        RowCount: 2,
+                    };
+                }
+                if (params.EntityName === 'MJ: Record Changes') {
+                    return {
+                        Success: true,
+                        Results: opts.noteCreatorIds.map((uid, idx) => ({ RecordID: idx === 0 ? note1Id : note2Id, UserID: uid })),
+                        TotalRowCount: opts.noteCreatorIds.length,
+                        RowCount: opts.noteCreatorIds.length,
+                    };
+                }
+                if (params.EntityName === 'MJ: Graph Authority Tiers') {
+                    return { Success: true, Results: [{ ID: 'tier-ref', Name: 'Reference', Rank: 20 }], TotalRowCount: 1, RowCount: 1 };
+                }
+                return { Success: true, Results: [], TotalRowCount: 0, RowCount: 0 };
+            };
+            return {
+                EntityByName: (name: string) => ({ ID: `e-${name}`, Name: name }),
+                RunView: runViewFn,
+                RunViews: async (list: Array<{ EntityName?: string; ExtraFilter?: string }>, user?: UserInfo) =>
+                    Promise.all(list.map((p) => runViewFn(p, user))),
+                GetEntityObject: async () => ({
+                    GraphID: graphId,
+                    ConceptTypeID: 'ct-term',
+                    ConceptType: 'Term',
+                    AuthorityTierID: opts.conceptAuthorityTierId ?? null,
+                    Status: 'Proposed',
+                    InnerLoad: async () => true,
+                }),
+            } as unknown as IMetadataProvider;
+        };
+
+        const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+        try {
+            // 1. Finding 657: Enabled Content Source with ABSENT SourceTrustTier fails closed -> Untrusted External
+            const absentTier = await ResolveCanonProposalScoringInput(
+                {
+                    ProposalType: 'Create Canon Concept',
+                    GraphID: graphId,
+                    AppliedGraphConceptID: conceptId,
+                    PendingSources: [{ Kind: 'Record', EntityID: 'e-MJ: Content Item Chunks', RecordID: chunkId }],
+                    ProposerUser: proposerUser,
+                },
+                proposerUser,
+                makeMockProvider({ proposerCanReadChunk: true, contentSourceConfig: { Enabled: true, SourceKind: 'OrganizingPolicy' }, noteCreatorIds: [] }),
+            );
+            expect(absentTier.Facts.DerivedSourceTrustCeiling).toBe('Untrusted External');
+            // Finding 671: absent ReplayWinDelta & SourceAuthorityTierRank have 'Absent' provenance
+            expect(absentTier.ScoringInput.SignalProvenance?.ReplayWinDelta).toBe('Absent');
+            expect(absentTier.ScoringInput.SignalProvenance?.SourceAuthorityTierRank).toBe('Absent');
+            // Finding 659 & 673: LOWER() used on polymorphic edge filters, Status = 'Approved' on SourcedFrom, PartOf/IsA excluded from outgoing dep count
+            expect(seenFilters.some((f) => f.includes("LOWER([SourceRecordID])") && f.includes("[Status] = 'Approved'"))).toBe(true);
+            expect(seenFilters.some((f) => f.includes("'DependsOn', 'PartOf', 'IsA'"))).toBe(true);
+
+            // 2. Finding 657 & 658: Unreadable chunk fails closed -> HasDocumentSource = false & Untrusted External
+            const unreadable = await ResolveAuthoritativeProposalFacts(
+                {
+                    ProposalType: 'Create Canon Concept',
+                    GraphID: graphId,
+                    AppliedGraphConceptID: conceptId,
+                    PendingSources: [{ Kind: 'Record', EntityID: 'e-MJ: Content Item Chunks', RecordID: chunkId }],
+                    ProposerUser: proposerUser,
+                },
+                makeMockProvider({ proposerCanReadChunk: false, contentSourceConfig: { Enabled: true, SourceTrustTier: 'Verified Active' }, noteCreatorIds: [] }),
+            );
+            expect(unreadable.HasDocumentSource).toBe(false);
+            expect(unreadable.DerivedSourceTrustCeiling).toBe('Untrusted External');
+
+            // 3. Finding 658: Target concept's Reference tier does NOT override note-sourced EmployeeStatement kind,
+            //    and Record Changes Create creator count counts 1 distinct creator when same user created both notes!
+            const noteOnRef = await ResolveAuthoritativeProposalFacts(
+                {
+                    ProposalType: 'Revise Concept',
+                    GraphID: graphId,
+                    AppliedGraphConceptID: conceptId,
+                    PendingSources: [
+                        { Kind: 'Note', NoteID: note1Id },
+                        { Kind: 'Note', NoteID: note2Id },
+                    ],
+                    ProposerUser: proposerUser,
+                },
+                makeMockProvider({
+                    proposerCanReadChunk: true,
+                    contentSourceConfig: { Enabled: true },
+                    noteCreatorIds: [proposerUser.ID, proposerUser.ID],
+                    conceptAuthorityTierId: 'tier-ref',
+                }),
+            );
+            expect(noteOnRef.SourceKind).toBe('EmployeeStatement');
+            expect(noteOnRef.DerivedDistinctUserCount).toBe(1);
+            expect(noteOnRef.DerivedSourceTrustCeiling).toBe('Untrusted External');
+        } finally {
+            sysSpy.mockRestore();
         }
     });
 });

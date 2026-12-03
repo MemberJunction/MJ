@@ -31,6 +31,9 @@ import {
     type MJAIAgentLearningCycleProposalEntity,
     type MJAIAgentNoteEntity,
     type MJAIAgentRequestEntity,
+    type MJAIAgentRunEntity,
+    type MJConversationDetailEntity,
+    type MJConversationEntity,
     type MJGraphConceptEntity,
     type MJGraphDecisionClassEntity,
     type MJGraphEdgeEntity,
@@ -70,6 +73,8 @@ export interface Wave5Lookups {
     readonly ConceptsEntityID: string;
     readonly ChunksEntityID: string;
     readonly NotesEntityID: string;
+    readonly ConversationDetailsEntityID: string;
+    readonly AgentRunsEntityID: string;
     readonly DeveloperRoleID: string;
     readonly UIRoleID: string;
     readonly ModelAID: string;
@@ -156,6 +161,8 @@ export async function ResolveWave5Lookups(ctx: IntegrationCheckContext): Promise
     const conceptsEntityID = ctx.Provider.EntityByName('MJ: Graph Concepts')?.ID;
     const chunksEntityID = ctx.Provider.EntityByName('MJ: Content Item Chunks')?.ID;
     const notesEntityID = ctx.Provider.EntityByName('MJ: AI Agent Notes')?.ID;
+    const conversationDetailsEntityID = ctx.Provider.EntityByName('MJ: Conversation Details')?.ID;
+    const agentRunsEntityID = ctx.Provider.EntityByName('MJ: AI Agent Runs')?.ID;
 
     const artifactTypeID = artifactTypes.Results?.[0]?.ID;
     const envID = envs.Results?.[0]?.ID;
@@ -185,6 +192,8 @@ export async function ResolveWave5Lookups(ctx: IntegrationCheckContext): Promise
                 conceptsEntityID &&
                 chunksEntityID &&
                 notesEntityID &&
+                conversationDetailsEntityID &&
+                agentRunsEntityID &&
                 artifactTypeID &&
                 envID &&
                 contentSourceTypeID &&
@@ -208,6 +217,8 @@ export async function ResolveWave5Lookups(ctx: IntegrationCheckContext): Promise
         ConceptsEntityID: conceptsEntityID!,
         ChunksEntityID: chunksEntityID!,
         NotesEntityID: notesEntityID!,
+        ConversationDetailsEntityID: conversationDetailsEntityID!,
+        AgentRunsEntityID: agentRunsEntityID!,
         DeveloperRoleID: developerRoleID!,
         UIRoleID: uiRoleID!,
         ModelAID: modelA!,
@@ -600,6 +611,7 @@ export async function CreateWave5ThrowawayAgentAndNote(
     tracker: Wave5TeardownTracker,
     authorUserId?: string | null,
     noteStatus: MJAIAgentNoteEntity['Status'] = 'Pending',
+    creatorUser: UserInfo = ctx.User,
 ): Promise<{ readonly Agent: MJAIAgentEntity; readonly Note: MJAIAgentNoteEntity }> {
     const agent = await ctx.Provider.GetEntityObject<MJAIAgentEntity>('MJ: AI Agents', ctx.User);
     agent.NewRecord();
@@ -612,7 +624,7 @@ export async function CreateWave5ThrowawayAgentAndNote(
         await agent.Delete();
     });
 
-    const note = await ctx.Provider.GetEntityObject<MJAIAgentNoteEntity>('MJ: AI Agent Notes', ctx.User);
+    const note = await ctx.Provider.GetEntityObject<MJAIAgentNoteEntity>('MJ: AI Agent Notes', creatorUser);
     note.NewRecord();
     note.AgentID = agent.ID;
     note.AgentNoteTypeID = lookups.AiNoteTypeID;
@@ -634,6 +646,68 @@ export async function CreateWave5ThrowawayAgentAndNote(
     });
 
     return { Agent: agent, Note: note };
+}
+
+export async function CreateWave5ConversationDetail(
+    ctx: IntegrationCheckContext,
+    authorUser: UserInfo,
+    message: string,
+    suffix: string,
+    tracker: Wave5TeardownTracker,
+): Promise<{ readonly ConversationID: string; readonly ConversationDetailID: string }> {
+    const conv = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', authorUser);
+    conv.NewRecord();
+    conv.Name = `W5P Conv ${suffix} ${W5P_FIXTURE_TAG}`;
+    conv.UserID = authorUser.ID;
+    Assert(await conv.Save(), `Failed creating W5P conversation: ${conv.LatestResult?.CompleteMessage ?? ''}`);
+    tracker.Cleanups.push(async () => {
+        await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Conversations', conv.ID);
+        const reloaded = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', ctx.User);
+        if (await reloaded.InnerLoad(CompositeKey.FromID(conv.ID))) { // first-pk-ok: MJ: Conversations single PK ID
+            await reloaded.Delete();
+        }
+    });
+
+    const detail = await ctx.Provider.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', authorUser);
+    detail.NewRecord();
+    detail.ConversationID = conv.ID;
+    detail.Role = 'User';
+    detail.UserID = authorUser.ID;
+    detail.Message = message;
+    detail.HiddenToUser = false;
+    Assert(await detail.Save(), `Failed creating W5P conversation detail: ${detail.LatestResult?.CompleteMessage ?? ''}`);
+    tracker.Cleanups.push(async () => {
+        await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Conversation Details', detail.ID);
+        const reloaded = await ctx.Provider.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', ctx.User);
+        if (await reloaded.InnerLoad(CompositeKey.FromID(detail.ID))) { // first-pk-ok: MJ: Conversation Details single PK ID
+            await reloaded.Delete();
+        }
+    });
+    return { ConversationID: conv.ID, ConversationDetailID: detail.ID };
+}
+
+export async function CreateWave5AgentRun(
+    ctx: IntegrationCheckContext,
+    agentID: string,
+    runUser: UserInfo,
+    tracker: Wave5TeardownTracker,
+): Promise<string> {
+    const run = await ctx.Provider.GetEntityObject<MJAIAgentRunEntity>('MJ: AI Agent Runs', ctx.User);
+    run.NewRecord();
+    run.AgentID = agentID;
+    run.UserID = runUser.ID;
+    run.Status = 'Completed';
+    run.StartedAt = new Date();
+    run.CompletedAt = new Date();
+    Assert(await run.Save(), `Failed creating W5P agent run: ${run.LatestResult?.CompleteMessage ?? ''}`);
+    tracker.Cleanups.push(async () => {
+        await DeleteRecordChangesForEntityRecord(ctx, 'MJ: AI Agent Runs', run.ID);
+        const reloaded = await ctx.Provider.GetEntityObject<MJAIAgentRunEntity>('MJ: AI Agent Runs', ctx.User);
+        if (await reloaded.InnerLoad(CompositeKey.FromID(run.ID))) { // first-pk-ok: MJ: AI Agent Runs single PK ID
+            await reloaded.Delete();
+        }
+    });
+    return run.ID;
 }
 
 export async function CleanupWave5Fixtures(

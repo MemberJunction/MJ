@@ -574,7 +574,6 @@ function buildReadableKeysParams(
         ResultType: 'simple',
         MaxRows: validKeys.length,
         SkipTotalRowCount: true,
-        BypassCache: true, // Visibility checks must observe live DB permissions/flags without dedup-linger staleness
     };
 }
 

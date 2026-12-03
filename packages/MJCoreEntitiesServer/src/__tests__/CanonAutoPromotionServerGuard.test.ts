@@ -85,6 +85,7 @@ interface GuardFixtureOptions {
     readonly ContradictsApproved?: boolean;
     readonly SupersedesApproved?: boolean;
     readonly CanUse?: boolean;
+    readonly FailUserRolesRead?: boolean;
 }
 
 function buildGuardFixture(opts: GuardFixtureOptions = {}) {
@@ -97,6 +98,7 @@ function buildGuardFixture(opts: GuardFixtureOptions = {}) {
     const sourceTrustTier = opts.SourceTrustTier ?? 'Verified Active';
     const proposalRecord = {
         ID: PROPOSAL_ID,
+        UserID: ACTING_USER_ID,
         Status: opts.ProposalStatus ?? 'Awaiting Approval',
         ProposalType: isEdge ? 'Create Graph Edge' : 'Create Canon Concept',
         SourceTrustCeiling: sourceTrustTier,
@@ -188,6 +190,20 @@ function buildGuardFixture(opts: GuardFixtureOptions = {}) {
             }
             return { Success: true, Results: conflictRows, RowCount: conflictRows.length, TotalRowCount: conflictRows.length };
         }
+        if (params.EntityName === 'MJ: Users') {
+            const rows = [
+                { ID: ACTING_USER_ID, Name: ACTING_USER.Name, Email: ACTING_USER.Email, Type: ACTING_USER.Type, IsActive: true },
+                { ID: OTHER_USER_ID, Name: OTHER_USER.Name, Email: OTHER_USER.Email, Type: OTHER_USER.Type, IsActive: true },
+                { ID: SYS_USER_ID, Name: SYS_USER.Name, Email: SYS_USER.Email, Type: SYS_USER.Type, IsActive: true },
+            ].filter((u) => !filter || filter.toLowerCase().includes(u.ID.toLowerCase()));
+            return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length };
+        }
+        if (params.EntityName === 'MJ: User Roles') {
+            if (opts.FailUserRolesRead) {
+                return { Success: false, ErrorMessage: 'Simulated User Roles DB read failure', Results: [], RowCount: 0, TotalRowCount: 0 };
+            }
+            return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0 };
+        }
         if (params.EntityName === 'MJ: Graph Concepts' && (opts.ContradictsApproved || opts.SupersedesApproved || opts.EdgeTouchesApproved) && filter.includes(APPROVED_CONCEPT_ID)) {
             return { Success: true, Results: [{ ID: APPROVED_CONCEPT_ID, Status: 'Approved' }], RowCount: 1, TotalRowCount: 1 };
         }
@@ -220,7 +236,7 @@ describe('CanonAutoPromotionServerGuard (Findings 587, 588, 590, 593, 634, 635, 
         vi.restoreAllMocks();
     });
 
-    it('Finding 588 & 646: refuses unsaved (!IsSaved) records and non-Owner frame.userId mismatch', async () => {
+    it('Finding 588, 646 & 663: refuses unsaved creates, missing/mismatched frameUserId (including Owner!), mismatched EntityContextUserID, and failed MJ: User Roles read', async () => {
         const { provider, token } = buildGuardFixture();
 
         await ServerOperationScopeManager.Instance.RunWithAuthority(
@@ -228,7 +244,7 @@ describe('CanonAutoPromotionServerGuard (Findings 587, 588, 590, 593, 634, 635, 
                 operationKey: GRAPH_PROPOSAL_AI_REVIEWER_APPROVAL_OPERATION,
                 source: 'ServerEngine',
                 allowedEntities: ['MJ: Graph Concepts'],
-                userId: SYS_USER_ID,
+                userId: ACTING_USER_ID,
                 targetRecordId: CONCEPT_ID,
                 operationToken: token,
             },
@@ -236,72 +252,118 @@ describe('CanonAutoPromotionServerGuard (Findings 587, 588, 590, 593, 634, 635, 
                 expect(ResolveProposalAutoApprovalScope('MJ: Graph Concepts', CONCEPT_ID, false, SYS_USER)).toEqual({
                     Mode: 'AI Reviewer',
                     OperationToken: token,
-                    FrameUserID: SYS_USER_ID,
+                    FrameUserID: ACTING_USER_ID,
                 });
                 expect(ResolveProposalAutoApprovalScope('MJ: Graph Concepts', CONCEPT_ID, true, SYS_USER)).toEqual({
                     Mode: 'AI Reviewer',
                     OperationToken: token,
-                    FrameUserID: SYS_USER_ID,
+                    FrameUserID: ACTING_USER_ID,
                 });
             },
         );
 
         const unsavedErr = await VerifyAutoApprovalInEntityServerAsync(
-            { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: false, PreviousStatus: null, NextStatus: 'Approved' },
+            { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: false, PreviousStatus: null, NextStatus: 'Approved', EntityContextUserID: SYS_USER_ID },
             'AI Reviewer',
             token,
             provider,
-            SYS_USER_ID,
+            ACTING_USER_ID,
         );
         expect(unsavedErr?.Message).toContain('cannot create new concept records');
 
-        // Finding 646: non-Owner frameUserId !== token ActingUserID -> refused!
+        // Finding 646: non-Owner frameUserId !== token ActingUserID -> refused
         const mismatchErr = await VerifyAutoApprovalInEntityServerAsync(
-            { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved' },
+            { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved', EntityContextUserID: SYS_USER_ID },
             'AI Reviewer',
             token,
             provider,
             OTHER_USER_ID,
         );
         expect(mismatchErr?.Message).toMatch(/does not match token acting user/i);
+
+        // Finding 663: Owner/system frameUserId !== token ActingUserID -> STILL refused (no Owner skip!)
+        const ownerMismatchErr = await VerifyAutoApprovalInEntityServerAsync(
+            { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved', EntityContextUserID: SYS_USER_ID },
+            'AI Reviewer',
+            token,
+            provider,
+            SYS_USER_ID,
+        );
+        expect(ownerMismatchErr?.Message).toMatch(/does not match token acting user/i);
+
+        // Finding 663: missing frameUserId -> refused
+        const missingFrameErr = await VerifyAutoApprovalInEntityServerAsync(
+            { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved', EntityContextUserID: SYS_USER_ID },
+            'AI Reviewer',
+            token,
+            provider,
+            undefined,
+        );
+        expect(missingFrameErr?.Message).toMatch(/must specify userId matching the acting user/i);
+
+        // Finding 663: EntityContextUserID neither frameUserId nor system user -> refused
+        const wrongCtxErr = await VerifyAutoApprovalInEntityServerAsync(
+            { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved', EntityContextUserID: OTHER_USER_ID },
+            'AI Reviewer',
+            token,
+            provider,
+            ACTING_USER_ID,
+        );
+        expect(wrongCtxErr?.Message).toMatch(/entity context user.*does not match/i);
+
+        // Finding 663: failed MJ: User Roles read logs via LogError and fails closed
+        vi.restoreAllMocks();
+        const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const failRoles = buildGuardFixture({ FailUserRolesRead: true });
+        (failRoles.provider as unknown as { CurrentUser: UserInfo }).CurrentUser = SYS_USER;
+        vi.spyOn(UserCache.Instance, 'Users', 'get').mockReturnValue([]);
+        const roleFailErr = await VerifyAutoApprovalInEntityServerAsync(
+            { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved', EntityContextUserID: SYS_USER_ID },
+            'AI Reviewer',
+            failRoles.token,
+            failRoles.provider,
+            ACTING_USER_ID,
+        );
+        expect(roleFailErr?.Message).toMatch(/could not be resolved/i);
+        expect(errSpy).toHaveBeenCalled();
     });
 
     it('Finding 590 (A36 & A43): refuses Deprecated start status and acting user lacking graph Use permission', async () => {
         const { provider, token } = buildGuardFixture();
 
         const depErr = await VerifyAutoApprovalInEntityServerAsync(
-            { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Deprecated', NextStatus: 'Approved' },
+            { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Deprecated', NextStatus: 'Approved', EntityContextUserID: SYS_USER_ID },
             'AI Reviewer',
             token,
             provider,
-            SYS_USER_ID,
+            ACTING_USER_ID,
         );
         expect(depErr?.Message).toMatch(/Deprecated/i);
 
         vi.restoreAllMocks();
         const noUse = buildGuardFixture({ CanUse: false });
         const useErr = await VerifyAutoApprovalInEntityServerAsync(
-            { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved' },
+            { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved', EntityContextUserID: SYS_USER_ID },
             'AI Reviewer',
             noUse.token,
             noUse.provider,
-            SYS_USER_ID,
+            ACTING_USER_ID,
         );
         expect(useErr?.Message).toMatch(/lacks Use permission/i);
     });
 
-    it('Findings 587, 593 & 640 (Frozen Test #9): refuses BOTH concepts AND edges in default Review mode', async () => {
+    it('Findings 587, 593, 640 & 660 (Frozen Test #9): refuses BOTH concepts AND edges in default Review mode with exact reason', async () => {
         const conceptFx = buildGuardFixture({
             DecisionClasses: [{ GraphID: GRAPH_ID, DecisionClass: GRAPH_EXTERNAL_AUDIENCE_DECISION_CLASS, Mode: 'Auto' }],
         });
         const conceptErr = await VerifyAutoApprovalInEntityServerAsync(
-            { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved' },
+            { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved', EntityContextUserID: SYS_USER_ID },
             'AI Reviewer',
             conceptFx.token,
             conceptFx.provider,
-            SYS_USER_ID,
+            ACTING_USER_ID,
         );
-        expect(conceptErr?.Message).toMatch(/Review/i);
+        expect(conceptErr?.Message).toMatch(/D30 Review mode: no concept or edge may become Approved or Provisional without a person/i);
 
         vi.restoreAllMocks();
         const edgeFx = buildGuardFixture({
@@ -309,48 +371,48 @@ describe('CanonAutoPromotionServerGuard (Findings 587, 588, 590, 593, 634, 635, 
             DecisionClasses: [{ GraphID: GRAPH_ID, DecisionClass: GRAPH_EXTERNAL_AUDIENCE_DECISION_CLASS, Mode: 'Auto' }],
         });
         const edgeErr = await VerifyAutoApprovalInEntityServerAsync(
-            { Kind: 'Edge', ID: EDGE_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved' },
+            { Kind: 'Edge', ID: EDGE_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved', EntityContextUserID: SYS_USER_ID },
             'AI Reviewer',
             edgeFx.token,
             edgeFx.provider,
-            SYS_USER_ID,
+            ACTING_USER_ID,
         );
-        expect(edgeErr?.Message).toMatch(/Review/i);
+        expect(edgeErr?.Message).toMatch(/D30 Review mode: no concept or edge may become Approved or Provisional without a person/i);
     });
 
-    it('Findings 587, 634, 635, 637 & 640 (Frozen Test #11): refuses all D32 hard-floor DB facts for concepts AND edges', async () => {
+    it('Findings 587, 634, 635, 637, 640 & 660 (Frozen Test #11): refuses all D32 hard-floor DB facts for concepts AND edges', async () => {
         // 1. Policy concept
         let fx = buildGuardFixture({ ConceptType: 'Policy' });
         let err = await VerifyAutoApprovalInEntityServerAsync(
-            { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved' },
+            { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved', EntityContextUserID: SYS_USER_ID },
             'AI Reviewer',
             fx.token,
             fx.provider,
-            SYS_USER_ID,
+            ACTING_USER_ID,
         );
-        expect(err?.Message).toMatch(/Policy/i);
+        expect(err?.Message).toMatch(/D32 hard floor: concept type 'Policy'/i);
 
         // 2. Process concept
         vi.restoreAllMocks();
         fx = buildGuardFixture({ ConceptType: 'Process' });
         err = await VerifyAutoApprovalInEntityServerAsync(
-            { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved' },
+            { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved', EntityContextUserID: SYS_USER_ID },
             'AI Reviewer',
             fx.token,
             fx.provider,
-            SYS_USER_ID,
+            ACTING_USER_ID,
         );
-        expect(err?.Message).toMatch(/Process/i);
+        expect(err?.Message).toMatch(/D32 hard floor: concept type 'Process'/i);
 
         // 3. Contradicts Approved concept
         vi.restoreAllMocks();
         fx = buildGuardFixture({ ContradictsApproved: true });
         err = await VerifyAutoApprovalInEntityServerAsync(
-            { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved' },
+            { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved', EntityContextUserID: SYS_USER_ID },
             'AI Reviewer',
             fx.token,
             fx.provider,
-            SYS_USER_ID,
+            ACTING_USER_ID,
         );
         expect(err?.Message).toMatch(/contradicting or superseding/i);
 
@@ -358,22 +420,22 @@ describe('CanonAutoPromotionServerGuard (Findings 587, 588, 590, 593, 634, 635, 
         vi.restoreAllMocks();
         fx = buildGuardFixture({ SupersedesApproved: true });
         err = await VerifyAutoApprovalInEntityServerAsync(
-            { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved' },
+            { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved', EntityContextUserID: SYS_USER_ID },
             'AI Reviewer',
             fx.token,
             fx.provider,
-            SYS_USER_ID,
+            ACTING_USER_ID,
         );
         expect(err?.Message).toMatch(/contradicting or superseding/i);
 
         vi.restoreAllMocks();
         fx = buildGuardFixture({ TargetKind: 'Edge', EdgeType: 'Supersedes', EdgeTouchesApproved: true });
         err = await VerifyAutoApprovalInEntityServerAsync(
-            { Kind: 'Edge', ID: EDGE_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved' },
+            { Kind: 'Edge', ID: EDGE_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved', EntityContextUserID: SYS_USER_ID },
             'AI Reviewer',
             fx.token,
             fx.provider,
-            SYS_USER_ID,
+            ACTING_USER_ID,
         );
         expect(err?.Message).toMatch(/contradicting or superseding/i);
 
@@ -381,22 +443,22 @@ describe('CanonAutoPromotionServerGuard (Findings 587, 588, 590, 593, 634, 635, 
         vi.restoreAllMocks();
         fx = buildGuardFixture({ SourceTrustTier: 'Untrusted External' });
         err = await VerifyAutoApprovalInEntityServerAsync(
-            { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved' },
+            { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved', EntityContextUserID: SYS_USER_ID },
             'AI Reviewer',
             fx.token,
             fx.provider,
-            SYS_USER_ID,
+            ACTING_USER_ID,
         );
         expect(err?.Message).toMatch(/Untrusted External/i);
 
         vi.restoreAllMocks();
         fx = buildGuardFixture({ TargetKind: 'Edge', SourceTrustTier: 'Untrusted External' });
         err = await VerifyAutoApprovalInEntityServerAsync(
-            { Kind: 'Edge', ID: EDGE_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved' },
+            { Kind: 'Edge', ID: EDGE_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved', EntityContextUserID: SYS_USER_ID },
             'AI Reviewer',
             fx.token,
             fx.provider,
-            SYS_USER_ID,
+            ACTING_USER_ID,
         );
         expect(err?.Message).toMatch(/Untrusted External/i);
 
@@ -406,11 +468,11 @@ describe('CanonAutoPromotionServerGuard (Findings 587, 588, 590, 593, 634, 635, 
             DecisionClasses: [{ GraphID: GRAPH_ID, DecisionClass: 'Create Canon Concept:Term', Mode: 'Auto' }],
         });
         err = await VerifyAutoApprovalInEntityServerAsync(
-            { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved' },
+            { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved', EntityContextUserID: SYS_USER_ID },
             'AI Reviewer',
             fx.token,
             fx.provider,
-            SYS_USER_ID,
+            ACTING_USER_ID,
         );
         expect(err?.Message).toMatch(/external-audience/i);
 
@@ -423,24 +485,24 @@ describe('CanonAutoPromotionServerGuard (Findings 587, 588, 590, 593, 634, 635, 
             ],
         });
         err = await VerifyAutoApprovalInEntityServerAsync(
-            { Kind: 'Edge', ID: EDGE_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved' },
+            { Kind: 'Edge', ID: EDGE_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved', EntityContextUserID: SYS_USER_ID },
             'AI Reviewer',
             fx.token,
             fx.provider,
-            SYS_USER_ID,
+            ACTING_USER_ID,
         );
         expect(err?.Message).toMatch(/external-audience/i);
     });
 
-    it('Findings 587, 593 & 640 (Frozen Test #10): approves legitimate Auto / Auto With Audit / Policy concept & edge when every DB invariant passes', async () => {
-        // AI Reviewer + Auto
+    it('Findings 587, 593, 640 & 663 (Frozen Test #10): approves legitimate Auto / Auto With Audit / Policy concept & edge when system writer uses acting-user frameUserId', async () => {
+        // AI Reviewer + Auto (writer = SYS_USER_ID, frameUserId = ACTING_USER_ID)
         let fx = buildGuardFixture();
         let err = await VerifyAutoApprovalInEntityServerAsync(
-            { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved' },
+            { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved', EntityContextUserID: SYS_USER_ID },
             'AI Reviewer',
             fx.token,
             fx.provider,
-            SYS_USER_ID,
+            ACTING_USER_ID,
         );
         expect(err).toBeNull();
 
@@ -453,11 +515,11 @@ describe('CanonAutoPromotionServerGuard (Findings 587, 588, 590, 593, 634, 635, 
             ],
         });
         err = await VerifyAutoApprovalInEntityServerAsync(
-            { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved' },
+            { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved', EntityContextUserID: ACTING_USER_ID },
             'Policy',
             fx.token,
             fx.provider,
-            SYS_USER_ID,
+            ACTING_USER_ID,
         );
         expect(err).toBeNull();
 
@@ -465,11 +527,11 @@ describe('CanonAutoPromotionServerGuard (Findings 587, 588, 590, 593, 634, 635, 
         vi.restoreAllMocks();
         fx = buildGuardFixture({ TargetKind: 'Edge' });
         err = await VerifyAutoApprovalInEntityServerAsync(
-            { Kind: 'Edge', ID: EDGE_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved' },
+            { Kind: 'Edge', ID: EDGE_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved', EntityContextUserID: SYS_USER_ID },
             'AI Reviewer',
             fx.token,
             fx.provider,
-            SYS_USER_ID,
+            ACTING_USER_ID,
         );
         expect(err).toBeNull();
     });

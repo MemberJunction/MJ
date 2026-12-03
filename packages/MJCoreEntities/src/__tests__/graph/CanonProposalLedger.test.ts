@@ -48,7 +48,7 @@ import {
     PROPOSAL_LEDGER_ENTITY,
     RaiseCanonSourceRetractionReview,
     RaiseCanonSourceRetractionReviews,
-    RecordCanonProposal,
+    RecordCanonProposal as RawRecordCanonProposal,
     ResolveAuthoritativeProposalTargetGraphIDs,
     WithdrawCanonGovernanceRequest,
     WithdrawCanonProposal,
@@ -67,6 +67,7 @@ import { SaveDomainProposals } from '../../graph/DomainProposalWriter';
 import { GRAPH_PROPOSAL_SETTLEMENT_OPERATION, GraphEngine } from '../../graph/GraphEngine';
 import type {
     MJAIAgentLearningCycleProposalEntity,
+    MJAIAgentLearningCycleProposalSourceEntity,
     MJAIAgentRequestEntity,
     MJGraphConceptEntity,
     MJGraphEdgeEntity,
@@ -84,6 +85,22 @@ const CHUNKS_ENTITY_ID = '44444444-4444-4444-8444-444444444443';
 const ENTITIES_ENTITY_ID = '44444444-4444-4444-8444-444444444444';
 const PROPOSALS_ENTITY_ID = '44444444-4444-4444-8444-444444444445';
 const PERMISSIONS_ENTITY_ID = '44444444-4444-4444-8444-444444444446';
+
+/**
+ * Default readable document chunk source attached to legacy Wave 4 ledger tests that
+ * exercise settlement/withdrawal/dedup flows without explicitly specifying `Sources`
+ * (Finding 658: 0-source proposals are held as `EmployeeStatement` in `Draft`).
+ */
+const DEFAULT_DOC_SOURCES: NonNullable<Parameters<typeof RawRecordCanonProposal>[0]['Sources']> = [
+    { Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Other', TrustTier: 'Verified Active' },
+];
+
+const RecordCanonProposal: typeof RawRecordCanonProposal = (input, user, provider) =>
+    RawRecordCanonProposal(
+        input.Sources !== undefined ? input : { ...input, Sources: [...DEFAULT_DOC_SOURCES] },
+        user,
+        provider,
+    );
 
 const PROPOSER_USER = {
     ID: '88888888-8888-4888-8888-888888888888',
@@ -232,6 +249,10 @@ function makeInMemoryProvider(opts?: {
         { ID: CONCEPTS_ENTITY_ID, Name: 'MJ: Graph Concepts', PrimaryKeys: pk },
         { ID: '44444444-4444-4444-8444-444444444448', Name: 'MJ: Graph Edges', PrimaryKeys: pk },
         { ID: CHUNKS_ENTITY_ID, Name: 'MJ: Content Item Chunks', PrimaryKeys: pk },
+        { ID: '44444444-4444-4444-8444-44444444444a', Name: 'MJ: Content Items', PrimaryKeys: pk },
+        { ID: '44444444-4444-4444-8444-44444444444b', Name: 'MJ: Content Sources', PrimaryKeys: pk },
+        { ID: '44444444-4444-4444-8444-44444444444c', Name: 'MJ: Users', PrimaryKeys: pk },
+        { ID: '44444444-4444-4444-8444-44444444444d', Name: 'MJ: AI Agent Learning Cycle Proposal Sources', PrimaryKeys: pk },
         { ID: ENTITIES_ENTITY_ID, Name: 'MJ: Entities', PrimaryKeys: pk },
         { ID: PERMISSIONS_ENTITY_ID, Name: 'MJ: Graph Permissions', PrimaryKeys: pk },
         { ID: '44444444-4444-4444-8444-444444444447', Name: 'MJ: AI Agent Requests', PrimaryKeys: pk, SchemaName: 'custom_mj', BaseTable: 'AIAgentRequest' },
@@ -369,11 +390,14 @@ function makeInMemoryProvider(opts?: {
         return rec;
     };
 
-    const seedChunk = (id: string) => {
-        const rec = createRecord(chunks, 'chunk', { ID: id });
+    const seedChunk = (id: string, contentItemId = 'ci-default') => {
+        const rec = createRecord(chunks, 'chunk', { ID: id, ContentItemID: contentItemId });
         chunks.set(id, rec);
         return rec;
     };
+    seedChunk(CHUNK_ID, 'ci-default');
+    seedChunk('chunk-1', 'ci-untrusted');
+    seedChunk('chunk-process', 'ci-process');
 
     const seedNote = (id: string, fields: Record<string, string | number | boolean | Date | null>) => {
         const rec = createRecord(notes, 'note', { ID: id, ...fields });
@@ -481,8 +505,54 @@ function makeInMemoryProvider(opts?: {
                 return { Success: true, Results: graphPermissions, RowCount: graphPermissions.length, TotalRowCount: graphPermissions.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
             }
             if (params.EntityName === 'MJ: Content Item Chunks') {
-                const m = /\[ID\] = '([^']+)'/.exec(filter);
-                const rows = Array.from(chunks.values()).filter((c) => !m || c.ID === m[1]);
+                const eqMatch = /\[ID\] = '([^']+)'/.exec(filter);
+                const inMatch = /\[ID\] IN \(([^)]+)\)/.exec(filter);
+                let rows = Array.from(chunks.values());
+                if (eqMatch) {
+                    rows = rows.filter((c) => c.ID.toLowerCase() === eqMatch[1].toLowerCase());
+                } else if (inMatch) {
+                    const ids = Array.from(inMatch[1].matchAll(/'([^']+)'/g)).map((x) => x[1].toLowerCase());
+                    rows = rows.filter((c) => ids.includes(c.ID.toLowerCase()));
+                }
+                return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            }
+            if (params.EntityName === 'MJ: Content Items') {
+                const items = [
+                    { ID: 'ci-default', ContentSourceID: 'cs-default' },
+                    { ID: 'ci-untrusted', ContentSourceID: 'cs-untrusted' },
+                    { ID: 'ci-process', ContentSourceID: 'cs-process' },
+                ];
+                const inMatch = /\[ID\] IN \(([^)]+)\)/.exec(filter);
+                const rows = inMatch
+                    ? items.filter((it) => Array.from(inMatch[1].matchAll(/'([^']+)'/g)).map((x) => x[1].toLowerCase()).includes(it.ID.toLowerCase()))
+                    : items;
+                return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            }
+            if (params.EntityName === 'MJ: Content Sources') {
+                const csrcs = [
+                    { ID: 'cs-default', Configuration: JSON.stringify({ GraphOverlay: { Enabled: true, SourceTrustTier: 'Verified Active' } }) },
+                    { ID: 'cs-untrusted', Configuration: JSON.stringify({ GraphOverlay: { Enabled: true, SourceTrustTier: 'Untrusted External' } }) },
+                    { ID: 'cs-process', Configuration: JSON.stringify({ GraphOverlay: { Enabled: true, SourceTrustTier: 'Verified Active', SourceKind: 'ProcessDocumentation' } }) },
+                ];
+                const inMatch = /\[ID\] IN \(([^)]+)\)/.exec(filter);
+                const rows = inMatch
+                    ? csrcs.filter((cs) => Array.from(inMatch[1].matchAll(/'([^']+)'/g)).map((x) => x[1].toLowerCase()).includes(cs.ID.toLowerCase()))
+                    : csrcs;
+                return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            }
+            if (params.EntityName === 'MJ: Users') {
+                const allUsers = [PROPOSER_USER, OWNER_STEWARD, APPROVE_STEWARD, USE_ONLY_USER];
+                const rows = allUsers
+                    .filter((u) => !filter || filter.toLowerCase().includes(u.ID.toLowerCase()))
+                    .map((u) => ({ ID: u.ID, Name: u.Name, Email: `${u.Name}@example.com`, Type: u.Type, IsActive: true }));
+                return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            }
+            if (params.EntityName === 'MJ: AI Agent Learning Cycle Proposal Sources') {
+                let rows = Array.from(sources.values());
+                const propMatch = /\[ProposalID\] = '([^']+)'/.exec(filter);
+                if (propMatch) {
+                    rows = rows.filter((s) => String(s.ProposalID ?? '').toLowerCase() === propMatch[1].toLowerCase());
+                }
                 return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
             }
             if (params.EntityName === 'MJ: Graph Edges') {
@@ -578,6 +648,8 @@ function makeInMemoryProvider(opts?: {
             }
             return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
         },
+        RunViews: async (paramsList: RunViewParams[], contextUser?: UserInfo) =>
+            Promise.all(paramsList.map((p) => (provider as unknown as { RunView: (rp: RunViewParams, u?: UserInfo) => Promise<unknown> }).RunView(p, contextUser))),
         GetEntityObject: async (entityName: string) => {
             if (entityName === PROPOSAL_LEDGER_ENTITY) return createRecord(proposals, 'proposal');
             if (entityName === 'MJ: AI Agent Learning Cycle Proposal Sources') return createRecord(sources, 'source');
@@ -1752,6 +1824,11 @@ describe('LearningCycleProposalMaterializer', () => {
             env.proposals.delete(recorded.ProposalID);
             stored.ID = VALID_PROPOSAL_UUID;
             env.proposals.set(VALID_PROPOSAL_UUID, stored);
+            for (const src of env.sources.values()) {
+                if (src.ProposalID === recorded.ProposalID) {
+                    src.ProposalID = VALID_PROPOSAL_UUID;
+                }
+            }
             recorded.Proposal.ID = VALID_PROPOSAL_UUID;
 
             const capturedQueries: Array<{ sql: string; params?: unknown[] }> = [];
@@ -2830,6 +2907,11 @@ describe('LearningCycleProposalMaterializer', () => {
         origReqRow.ID = VALID_REQ_ID;
         sqlEnv.proposals.set(VALID_PROP_ID, origPropRow);
         sqlEnv.requests.set(VALID_REQ_ID, origReqRow);
+        for (const src of sqlEnv.sources.values()) {
+            if (src.ProposalID === rec543.ProposalID) {
+                src.ProposalID = VALID_PROP_ID;
+            }
+        }
         rec543.Proposal.ID = VALID_PROP_ID;
         rec543.Proposal.ApprovalRequestID = VALID_REQ_ID;
 
@@ -3434,6 +3516,14 @@ describe('LearningCycleProposalMaterializer', () => {
             prop.Claim = fields.Claim;
             prop.ProposedPayload = fields.ProposedPayload;
             await prop.Save();
+            const src = await env.provider.GetEntityObject<MJAIAgentLearningCycleProposalSourceEntity>(
+                'MJ: AI Agent Learning Cycle Proposal Sources',
+                PROPOSER_USER,
+            );
+            src.ProposalID = fields.ID;
+            src.SourceEntityID = CHUNKS_ENTITY_ID;
+            src.SourceRecordID = CHUNK_ID;
+            await src.Save();
             return prop;
         };
 
@@ -3508,5 +3598,79 @@ describe('LearningCycleProposalMaterializer', () => {
             asHuman(() => SettleCanonProposal(edgeMissingScopeProp, 'Approved', APPROVE_STEWARD, env.provider)),
         ).rejects.toThrow(/lacks required graph scope.*brand-new edge creation/i);
         expect(env.edges.size).toBe(edgeCountBefore);
+    });
+
+    it('Findings 657 & 658: holds 0-source proposals as EmployeeStatement Draft, stores derived TrustTierAtSnapshot, and enforces D61 ProcessDocumentation Provisional-first on settlement', async () => {
+        const env = makeInMemoryProvider();
+        env.seedConcept(CONCEPT_ID, { GraphID: GRAPH_ID, Name: 'Workflow Concept', Status: 'Proposed', Description: 'Desc' });
+
+        // 1. 0-source proposal is held in Draft with no approval request (EmployeeStatement D61)
+        const unsourced = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Create Canon Concept',
+                SamplerStrategy: 'Cross User Pattern',
+                GraphID: GRAPH_ID,
+                Title: 'Unsourced Employee Statement',
+                Claim: 'Single employee claim with no cited sources.',
+                Rationale: 'Test',
+                ProblemKey: 'canon:unsourced-658',
+                AppliedGraphConceptID: CONCEPT_ID,
+                ProposedPayload: { graphId: GRAPH_ID, conceptId: CONCEPT_ID },
+                Sources: [],
+                ReviewRequest: { RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME, RequestText: 'Review' },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        expect(unsourced.Proposal.Status).toBe('Draft');
+        expect(unsourced.ApprovalRequestID).toBeNull();
+
+        // 2. Caller-forged TrustTier='Approved Canon' on an Untrusted External chunk stores derived 'Untrusted External'
+        const forgedTier = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Create Canon Concept',
+                SamplerStrategy: 'Document Extraction',
+                GraphID: GRAPH_ID,
+                Title: 'Forged TrustTier Source',
+                Claim: 'Claim backed by untrusted external chunk.',
+                Rationale: 'Test',
+                ProblemKey: 'canon:forged-tier-657',
+                AppliedGraphConceptID: CONCEPT_ID,
+                ProposedPayload: { graphId: GRAPH_ID, conceptId: CONCEPT_ID },
+                Sources: [{ Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: 'chunk-1', Role: 'Other', TrustTier: 'Approved Canon' }],
+                ReviewRequest: { RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME, RequestText: 'Review' },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        expect(forgedTier.SourceIDs).toHaveLength(1);
+        expect(env.sources.get(forgedTier.SourceIDs[0])?.TrustTierAtSnapshot).toBe('Untrusted External');
+        expect(forgedTier.Proposal.SourceTrustCeiling).toBe('Untrusted External');
+
+        // 3. ProcessDocumentation source: direct 'Approved' settlement refused before 'Provisional', while 'Provisional' succeeds
+        const procDoc = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Create Canon Concept',
+                SamplerStrategy: 'Document Extraction',
+                GraphID: GRAPH_ID,
+                Title: 'Process Doc Proposal',
+                Claim: 'SOP step documented in process wiki.',
+                Rationale: 'Test',
+                ProblemKey: 'canon:procdoc-658',
+                AppliedGraphConceptID: CONCEPT_ID,
+                ProposedPayload: { graphId: GRAPH_ID, conceptId: CONCEPT_ID },
+                Sources: [{ Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: 'chunk-process', Role: 'Other', TrustTier: 'Verified Active' }],
+                ReviewRequest: { RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME, RequestText: 'Review' },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        expect(procDoc.Proposal.Status).toBe('Awaiting Approval');
+        await expect(
+            asHuman(() => SettleCanonProposal(procDoc.Proposal, 'Approved', APPROVE_STEWARD, env.provider)),
+        ).rejects.toThrow(/must be settled as 'Provisional' before ratification to 'Approved'/i);
+        const provResult = await asHuman(() => SettleCanonProposal(procDoc.Proposal, 'Provisional', APPROVE_STEWARD, env.provider));
+        expect(provResult.Settled).toBe(true);
+        expect(env.concepts.get(CONCEPT_ID)!.Status).toBe('Provisional');
     });
 });

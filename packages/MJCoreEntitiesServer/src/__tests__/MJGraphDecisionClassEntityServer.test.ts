@@ -181,6 +181,7 @@ function makeProvider(options?: { readonly EdgeClassMode?: 'Auto' | 'Review'; re
     const proposalsById: Record<string, Record<string, unknown>> = {
         [CONCEPT_PROPOSAL_ID]: {
             ID: CONCEPT_PROPOSAL_ID,
+            UserID: NON_APPROVER_USER.ID,
             Status: 'Awaiting Approval',
             ProposalType: 'Create Canon Concept',
             SourceTrustCeiling: 'Verified Active',
@@ -194,6 +195,7 @@ function makeProvider(options?: { readonly EdgeClassMode?: 'Auto' | 'Review'; re
         },
         [POLICY_PROPOSAL_ID]: {
             ID: POLICY_PROPOSAL_ID,
+            UserID: NON_APPROVER_USER.ID,
             Status: 'Awaiting Approval',
             ProposalType: 'Create Canon Concept',
             SourceTrustCeiling: 'Verified Active',
@@ -207,6 +209,7 @@ function makeProvider(options?: { readonly EdgeClassMode?: 'Auto' | 'Review'; re
         },
         [EDGE_PROPOSAL_ID]: {
             ID: EDGE_PROPOSAL_ID,
+            UserID: NON_APPROVER_USER.ID,
             Status: 'Awaiting Approval',
             ProposalType: 'Create Graph Edge',
             SourceTrustCeiling: 'Verified Active',
@@ -262,6 +265,23 @@ function makeProvider(options?: { readonly EdgeClassMode?: 'Auto' | 'Review'; re
                 RowCount: 1,
                 TotalRowCount: 1,
             };
+        }
+        if (params.EntityName === 'MJ: Users') {
+            return {
+                Success: true,
+                Results: [NON_APPROVER_USER, OWNER_USER, APPROVER_USER].map((u) => ({
+                    ID: u.ID,
+                    Name: u.Name,
+                    Email: `${u.Name}@example.com`,
+                    Type: u.Type,
+                    IsActive: true,
+                })),
+                RowCount: 3,
+                TotalRowCount: 3,
+            };
+        }
+        if (params.EntityName === 'MJ: User Roles') {
+            return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0 };
         }
         return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0 };
     });
@@ -446,13 +466,11 @@ describe('Slice 5.3 D42 non-human approval scopes on MJGraphConceptEntityServer 
         vi.restoreAllMocks();
     });
 
-    it('stamps ApprovalMode=Policy / AI Reviewer with ApprovedByUserID=null inside verified bound scope, while refusing missing operationToken, client-supplied stamps, and wrong record IDs', async () => {
+    it('stamps ApprovalMode=AI Reviewer / Policy with ApprovedByUserID=null on verified bound concept scopes and refuses missing tokens or wrong target IDs', async () => {
         const provider = makeProvider();
         const conceptToken = FormatAutoPromotionOperationToken(CONCEPT_PROPOSAL_ID, NON_APPROVER_USER.ID);
         const policyToken = FormatAutoPromotionOperationToken(POLICY_PROPOSAL_ID, NON_APPROVER_USER.ID);
-        const edgeToken = FormatAutoPromotionOperationToken(EDGE_PROPOSAL_ID, NON_APPROVER_USER.ID);
 
-        // 1. Concept promoted under AI Reviewer scope
         const concept = new MJGraphConceptEntityServer();
         concept.ID = CONCEPT_ID;
         concept.GraphID = GRAPH_ID;
@@ -495,7 +513,7 @@ describe('Slice 5.3 D42 non-human approval scopes on MJGraphConceptEntityServer 
         );
         expect(noToken.Success).toBe(false);
 
-        // Matching targetRecordId + valid bound operationToken + verified DB proposal succeeds and stamps server-only columns
+        // Matching targetRecordId + valid bound operationToken + verified DB proposal succeeds
         const aiApproved = await ServerOperationScopeManager.Instance.RunWithAuthority(
             {
                 operationKey: GRAPH_PROPOSAL_AI_REVIEWER_APPROVAL_OPERATION,
@@ -512,7 +530,7 @@ describe('Slice 5.3 D42 non-human approval scopes on MJGraphConceptEntityServer 
         expect(concept.ApprovedByUserID).toBeNull();
         expect(concept.ApprovedAt).toBeInstanceOf(Date);
 
-        // 2. Concept promoted under Policy scope
+        // Concept promoted under Policy scope
         const policyConcept = new MJGraphConceptEntityServer();
         policyConcept.ID = CONCEPT_ID;
         policyConcept.GraphID = GRAPH_ID;
@@ -539,8 +557,13 @@ describe('Slice 5.3 D42 non-human approval scopes on MJGraphConceptEntityServer 
         expect(policyConcept.ApprovalMode).toBe('Policy');
         expect(policyConcept.ApprovedByUserID).toBeNull();
         expect(policyConcept.ApprovedAt).toBeInstanceOf(Date);
+    });
 
-        // 3. Client-supplied ApprovalMode is STILL refused even inside the scope
+    it('refuses client-supplied ApprovalMode inside scope and enforces Use permission on unsaved Draft creates inside auto-approval frames', async () => {
+        const provider = makeProvider();
+        const conceptToken = FormatAutoPromotionOperationToken(CONCEPT_PROPOSAL_ID, NON_APPROVER_USER.ID);
+        const policyToken = FormatAutoPromotionOperationToken(POLICY_PROPOSAL_ID, NON_APPROVER_USER.ID);
+
         const forged = new MJGraphConceptEntityServer();
         forged.ID = CONCEPT_ID;
         forged.GraphID = GRAPH_ID;
@@ -571,7 +594,33 @@ describe('Slice 5.3 D42 non-human approval scopes on MJGraphConceptEntityServer 
         expect(forgedRes.Success).toBe(false);
         expect(forgedRes.Errors[0].Source).toBe('ApprovalMode');
 
-        // 4. Edge promoted under AI Reviewer scope via Save({ SkipAsyncValidation: true })
+        // Finding 645: unsaved Draft concept create inside auto-approval frame STILL enforces Use permission
+        vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValueOnce(false);
+        const unsavedDraft = new MJGraphConceptEntityServer();
+        unsavedDraft.ID = OTHER_CONCEPT_ID;
+        unsavedDraft.GraphID = GRAPH_ID;
+        unsavedDraft.IsSaved = false;
+        unsavedDraft.Status = 'Draft';
+        unsavedDraft.ContextCurrentUser = NON_APPROVER_USER;
+        unsavedDraft.ProviderToUse = provider;
+        const unsavedDraftRes = await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_AI_REVIEWER_APPROVAL_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: ['MJ: Graph Concepts'],
+                userId: NON_APPROVER_USER.ID,
+                targetRecordId: CONCEPT_ID,
+                operationToken: conceptToken,
+            },
+            () => unsavedDraft.ValidateAsync(),
+        );
+        expect(unsavedDraftRes.Success).toBe(false);
+    });
+
+    it('stamps ApprovalMode=AI Reviewer on edges via Save(SkipAsyncValidation) and refuses edges in Review mode with exact reason (Findings 640 & 660)', async () => {
+        const provider = makeProvider();
+        const edgeToken = FormatAutoPromotionOperationToken(EDGE_PROPOSAL_ID, NON_APPROVER_USER.ID);
+
         const edge = new MJGraphEdgeEntityServer();
         edge.ID = EDGE_ID;
         edge.GraphID = GRAPH_ID;
@@ -599,7 +648,7 @@ describe('Slice 5.3 D42 non-human approval scopes on MJGraphConceptEntityServer 
         expect(edge.ApprovedByUserID).toBeNull();
         expect(edge.ApprovedAt).toBeInstanceOf(Date);
 
-        // 5. Finding 640 (Frozen Test #9 on MJGraphEdgeEntityServer): edge in Review mode is REFUSED by entity server!
+        // Frozen Test #9 on MJGraphEdgeEntityServer: edge in Review mode is REFUSED with exact reason
         const reviewProvider = makeProvider({ EdgeClassMode: 'Review' });
         const reviewEdge = new MJGraphEdgeEntityServer();
         reviewEdge.ID = EDGE_ID;
@@ -624,28 +673,6 @@ describe('Slice 5.3 D42 non-human approval scopes on MJGraphConceptEntityServer 
             () => reviewEdge.Save({ SkipAsyncValidation: true }),
         );
         expect(reviewEdgeSaved).toBe(false);
-        expect(reviewEdge.LatestResult?.CompleteMessage ?? '').toMatch(/Review/i);
-
-        // 6. Finding 645: unsaved Draft concept create inside auto-approval frame STILL enforces Use permission!
-        vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValueOnce(false);
-        const unsavedDraft = new MJGraphConceptEntityServer();
-        unsavedDraft.ID = OTHER_CONCEPT_ID;
-        unsavedDraft.GraphID = GRAPH_ID;
-        unsavedDraft.IsSaved = false;
-        unsavedDraft.Status = 'Draft';
-        unsavedDraft.ContextCurrentUser = NON_APPROVER_USER;
-        unsavedDraft.ProviderToUse = provider;
-        const unsavedDraftRes = await ServerOperationScopeManager.Instance.RunWithAuthority(
-            {
-                operationKey: GRAPH_PROPOSAL_AI_REVIEWER_APPROVAL_OPERATION,
-                source: 'ServerEngine',
-                allowedEntities: ['MJ: Graph Concepts'],
-                userId: NON_APPROVER_USER.ID,
-                targetRecordId: CONCEPT_ID,
-                operationToken: conceptToken,
-            },
-            () => unsavedDraft.ValidateAsync(),
-        );
-        expect(unsavedDraftRes.Success).toBe(false);
+        expect(reviewEdge.LatestResult?.CompleteMessage ?? '').toMatch(/D30 Review mode: no concept or edge may become Approved or Provisional without a person/i);
     });
 });

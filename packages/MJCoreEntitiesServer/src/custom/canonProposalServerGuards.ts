@@ -438,6 +438,8 @@ export async function ComputeAndStampServerScoreAsync(
                 AppliedGraphConceptID: entity.AppliedGraphConceptID ?? null,
                 AppliedGraphEdgeID: entity.AppliedGraphEdgeID ?? null,
                 ProposedPayload: entity.ProposedPayload ?? null,
+                ProposerUser: entity.UserID && !UUIDsEqual(entity.UserID, entity.ContextCurrentUser.ID) ? null : entity.ContextCurrentUser,
+                ProposerUserID: entity.UserID ?? entity.ContextCurrentUser.ID,
                 ReplayWinDelta: entity.ReplayWinDelta ?? null,
                 ScoringSignals: preservedSignals,
             },

@@ -10,7 +10,7 @@
  * @module @memberjunction/integration-test-suite
  */
 
-import { CompositeKey, ServerOperationScopeManager, type UserInfo } from '@memberjunction/core';
+import { CompositeKey, RunView, ServerOperationScopeManager, type UserInfo } from '@memberjunction/core';
 import {
     ApplyAutomaticProposalPromotion,
     FindProposalsForGraphConcept,
@@ -49,6 +49,11 @@ import {
     CreateW5P2SourceChunk,
     type W5P2SharedControlSource,
 } from './canon-wave5-promotion-w5p2.helpers';
+import {
+    VerifyFinding657LiveLocks,
+    VerifyFinding658ProcessDocumentationProvisionalFirst,
+    VerifyFinding662D32MatrixAndSourceKinds,
+} from './canon-wave5-promotion-w5p2-matrix.helpers';
 
 async function assertConceptD32Blocked(
     ctx: IntegrationCheckContext,
@@ -144,7 +149,14 @@ export async function VerifyW5P2FrozenTest11D32Blocks(
         Sources: [trustedSource.SourceInput],
         ProposerUser: proposer,
     });
-    await assertConceptD32Blocked(ctx, policyConcept.ID, policyProp, proposer, /Policy/i, 'FT #11(1) Policy');
+    await assertConceptD32Blocked(
+        ctx,
+        policyConcept.ID,
+        policyProp,
+        proposer,
+        /D32 hard floor: concept type 'Policy'/i,
+        'FT #11(1) Policy',
+    );
 
     const processConcept = await CreateWave5Concept(
         ctx,
@@ -168,18 +180,39 @@ export async function VerifyW5P2FrozenTest11D32Blocks(
         Sources: [trustedSource.SourceInput],
         ProposerUser: proposer,
     });
-    await assertConceptD32Blocked(ctx, processConcept.ID, processProp, proposer, /Process/i, 'FT #11(2) Process');
+    await assertConceptD32Blocked(
+        ctx,
+        processConcept.ID,
+        processProp,
+        proposer,
+        /D32 hard floor: concept type 'Process'/i,
+        'FT #11(2) Process',
+    );
 
-    // 2. Real stored Untrusted External Content Source (Findings 634 & 640) -> blocks BOTH concept AND edge!
+    // 2. Real stored Untrusted External Content Source (Findings 634, 640 & 657) -> blocks BOTH concept AND edge!
     await verifyD32UntrustedStoredSource(ctx, lookups, graph, proposer, suffix, tracker);
 
-    // 3. Real DB Contradicts AND Supersedes edges to Approved concept (Findings 635 & 640) -> blocks concepts AND edges!
+    // 3. Real DB Contradicts AND Supersedes edges (including mixed-case UUIDs, Findings 635, 640 & 659) -> blocks concepts AND edges!
     await verifyD32ContradictsAndSupersedes(ctx, lookups, graph, trustedSource, proposer, suffix, tracker);
 
-    // 4. External-audience fail-closed (missing row & Review) AND steward opt-in Auto unlocking SAME concept (Findings 637 & 640)!
+    // 4. External-audience fail-closed (missing row & Review) on BOTH concept AND edge + steward opt-in Auto (Findings 637, 640 & 662)!
     await verifyD32ExternalAudienceFailClosedAndOptIn(ctx, lookups, graph, trustedSource, extOptInRow, proposer, steward, suffix, tracker);
 
-    // 5. Finding 590 (A43): Deprecated target concept MUST refuse auto-promotion
+    // 5. Finding 662 matrix: Auto With Audit, Policy approval mode, PublishNonHumanApprovals=true, Resolve Graph Contradiction, & all 4 untrusted source kinds!
+    await VerifyFinding662D32MatrixAndSourceKinds(
+        ctx,
+        lookups,
+        graph,
+        trustedSource,
+        policyConcept.ID,
+        policyProp,
+        proposer,
+        steward,
+        suffix,
+        tracker,
+    );
+
+    // 6. Finding 590 (A43): Deprecated target concept MUST refuse auto-promotion
     await verifyA43DeprecatedRefused(ctx, lookups, graph, trustedSource, proposer, suffix, tracker);
 }
 
@@ -197,7 +230,10 @@ async function verifyD32UntrustedStoredSource(
         `untrusted-${suffix}`,
         { Enabled: true, SourceTrustTier: 'Untrusted External' },
         tracker,
+        [proposer],
     );
+    // Finding 657: pass caller-forged TrustTier='Approved Canon' — server MUST derive & persist 'Untrusted External'!
+    const forgedUntrustedInput = { ...untrustedSource.SourceInput, TrustTier: 'Approved Canon' as const };
     const untrustedConcept = await CreateWave5Concept(
         ctx,
         lookups,
@@ -242,10 +278,27 @@ async function verifyD32UntrustedStoredSource(
         Title: untrustedConcept.Name,
         Claim: 'Claim from real stored Untrusted External source.',
         ProblemKey: `w5p2:d32:untrusted:${suffix}`,
-        Sources: [untrustedSource.SourceInput],
+        Sources: [forgedUntrustedInput],
         ProposerUser: proposer,
     });
     AssertEqual(untrustedProp.SourceTrustCeiling, 'Untrusted External', 'Finding 634: server must derive Untrusted External from stored Content Source');
+    const srcRv = RunView.FromMetadataProvider(ctx.Provider);
+    const storedSrcRes = await srcRv.RunView<{ TrustTierAtSnapshot: string | null }>(
+        {
+            EntityName: 'MJ: AI Agent Learning Cycle Proposal Sources',
+            Fields: ['TrustTierAtSnapshot'],
+            ExtraFilter: `[ProposalID] = '${untrustedProp.ID}'`,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        ctx.User,
+    );
+    Assert(storedSrcRes.Success && storedSrcRes.Results.length === 1, 'Finding 657: stored proposal source row must load');
+    AssertEqual(
+        storedSrcRes.Results[0].TrustTierAtSnapshot,
+        'Untrusted External',
+        'Finding 657: TrustTierAtSnapshot must store server-derived Untrusted External (ignoring forged Approved Canon)',
+    );
     await assertConceptD32Blocked(ctx, untrustedConcept.ID, untrustedProp, proposer, /Untrusted External/i, 'FT #11(3) Untrusted concept');
 
     const { Proposal: untrustedEdgeProp } = await CreateAIReviewedEdgeProposal(ctx, lookups, {
@@ -254,7 +307,7 @@ async function verifyD32UntrustedStoredSource(
         Title: `Untrusted Edge ${suffix}`,
         Claim: 'Edge from real stored Untrusted External source.',
         ProblemKey: `w5p2:d32:untrusted-edge:${suffix}`,
-        Sources: [untrustedSource.SourceInput],
+        Sources: [forgedUntrustedInput],
         ProposerUser: proposer,
     });
     await assertEdgeD32Blocked(ctx, untrustedEdge.ID, untrustedEdgeProp, proposer, /Untrusted External/i, 'FT #11(3) Untrusted edge');
@@ -297,14 +350,16 @@ async function verifyD32ContradictsAndSupersedes(
         },
         tracker,
     );
+    // Finding 659: store opposite-cased UUID strings in polymorphic SourceRecordID / TargetRecordID
+    // to prove PG case-sensitive string comparisons cannot miss Contradicts edges!
     const contraEdge = await CreateWave5Edge(
         ctx,
         lookups,
         {
             GraphID: graph.ID,
             EdgeTypeID: lookups.ContradictsEdgeTypeID,
-            SourceConceptID: contraConcept.ID,
-            TargetConceptID: approvedConcept.ID,
+            SourceConceptID: contraConcept.ID.toUpperCase(),
+            TargetConceptID: approvedConcept.ID.toLowerCase(),
             Status: 'Proposed',
         },
         tracker,
@@ -414,7 +469,42 @@ async function verifyD32ExternalAudienceFailClosedAndOptIn(
         ProposerUser: proposer,
     });
 
-    // (a) Mode = 'Review' -> blocked with external-audience reason
+    const extPeer = await CreateWave5Concept(
+        ctx,
+        lookups,
+        {
+            GraphID: graph.ID,
+            ConceptTypeID: lookups.TermConceptTypeID,
+            Name: `W5P2 D32 External Peer ${suffix}`,
+            Description: 'Endpoint for external-audience Edge check (Finding 662).',
+            Status: 'Proposed',
+            Origin: 'Inferred',
+        },
+        tracker,
+    );
+    const extEdge = await CreateWave5Edge(
+        ctx,
+        lookups,
+        {
+            GraphID: graph.ID,
+            EdgeTypeID: lookups.RelatedToEdgeTypeID,
+            SourceConceptID: extConcept.ID,
+            TargetConceptID: extPeer.ID,
+            Status: 'Proposed',
+        },
+        tracker,
+    );
+    const { Proposal: extEdgeProp } = await CreateAIReviewedEdgeProposal(ctx, lookups, {
+        GraphID: graph.ID,
+        EdgeID: extEdge.ID,
+        Title: `W5P2 D32 External Edge ${suffix}`,
+        Claim: 'External-audience edge claim.',
+        ProblemKey: `w5p2:d32:external-edge:${suffix}`,
+        Sources: [trustedSource.SourceInput],
+        ProposerUser: proposer,
+    });
+
+    // (a) Mode = 'Review' -> blocked with external-audience reason on BOTH concept AND edge (Finding 662)
     const rowHandle = await ctx.Provider.GetEntityObject<MJGraphDecisionClassEntity>('MJ: Graph Decision Classes', steward);
     Assert(await rowHandle.InnerLoad(CompositeKey.FromID(extOptInRow.ID)), 'FT #11(5): Graph:ExternalAudience must reload'); // first-pk-ok: MJ: Graph Decision Classes single PK ID
     rowHandle.Mode = 'Review';
@@ -422,16 +512,18 @@ async function verifyD32ExternalAudienceFailClosedAndOptIn(
         await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => rowHandle.Save()),
         'FT #11(5): steward switching Graph:ExternalAudience to Review must succeed',
     );
-    await assertConceptD32Blocked(ctx, extConcept.ID, extProp, proposer, /external-audience/i, 'FT #11(5a) ExternalAudience=Review');
+    await assertConceptD32Blocked(ctx, extConcept.ID, extProp, proposer, /external-audience/i, 'FT #11(5a) ExternalAudience=Review concept');
+    await assertEdgeD32Blocked(ctx, extEdge.ID, extEdgeProp, proposer, /external-audience/i, 'FT #11(5a) ExternalAudience=Review edge');
 
-    // (b) Missing Graph:ExternalAudience row -> STILL blocked (fail closed per A44 / Finding 637!)
+    // (b) Missing Graph:ExternalAudience row -> STILL blocked (fail closed per A44 / Finding 637 & 662!)
     Assert(
         await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => rowHandle.Delete()),
         'FT #11(5): steward deleting Graph:ExternalAudience row must succeed',
     );
-    await assertConceptD32Blocked(ctx, extConcept.ID, extProp, proposer, /external-audience/i, 'FT #11(5b) Missing ExternalAudience row');
+    await assertConceptD32Blocked(ctx, extConcept.ID, extProp, proposer, /external-audience/i, 'FT #11(5b) Missing ExternalAudience concept');
+    await assertEdgeD32Blocked(ctx, extEdge.ID, extEdgeProp, proposer, /external-audience/i, 'FT #11(5b) Missing ExternalAudience edge');
 
-    // (c) Steward re-adds Graph:ExternalAudience = 'Auto' -> SAME concept NOW SUCCEEDS (proves opt-in unlocks!)
+    // (c) Steward re-adds Graph:ExternalAudience = 'Auto' -> SAME concept & edge NOW SUCCEED (proves opt-in unlocks!)
     const reOptIn = await SaveDecisionClassRow(
         ctx,
         {
@@ -445,7 +537,9 @@ async function verifyD32ExternalAudienceFailClosedAndOptIn(
     );
     Assert(reOptIn.Saved, 'FT #11(5c): steward saving Graph:ExternalAudience=Auto must succeed on both PG and SQL Server');
     const unlocked = await ApplyAutomaticProposalPromotion({ Proposal: extProp }, proposer, ctx.Provider);
-    AssertEqual(unlocked.Promoted, true, 'FT #11(5c): steward opt-in Graph:ExternalAudience=Auto MUST unlock the same proposal');
+    AssertEqual(unlocked.Promoted, true, 'FT #11(5c): steward opt-in Graph:ExternalAudience=Auto MUST unlock the same concept');
+    const unlockedEdge = await ApplyAutomaticProposalPromotion({ Proposal: extEdgeProp }, proposer, ctx.Provider);
+    AssertEqual(unlockedEdge.Promoted, true, 'FT #11(5c): steward opt-in Graph:ExternalAudience=Auto MUST unlock the same edge');
 }
 
 async function verifyA43DeprecatedRefused(
@@ -511,7 +605,8 @@ export async function VerifyW5P2D61D28D54(
     tracker: Wave5TeardownTracker,
 ): Promise<void> {
     await verifyD61OrganizingPolicyDesignatedApprover(ctx, lookups, graph, proposer, steward, suffix, tracker);
-    const { Note: candidateNote } = await verifyD61EmployeeStatementHoldAndCounterCases(
+    await VerifyFinding658ProcessDocumentationProvisionalFirst(ctx, lookups, graph, proposer, steward, suffix, tracker);
+    const { Note: candidateNote, HeldDraftProposalID } = await verifyD61EmployeeStatementHoldAndCounterCases(
         ctx,
         lookups,
         graph,
@@ -520,6 +615,7 @@ export async function VerifyW5P2D61D28D54(
         suffix,
         tracker,
     );
+    await VerifyFinding657LiveLocks(ctx, lookups, graph, HeldDraftProposalID, proposer, steward, suffix, tracker);
     await verifyD28ProvisionalAndD54NotePromotion(ctx, lookups, graph, trustedSource, candidateNote, proposer, steward, suffix, tracker);
 }
 
@@ -554,6 +650,7 @@ async function verifyD61OrganizingPolicyDesignatedApprover(
             SourceApproverUserID: designatedApprover.ID,
         },
         tracker,
+        [proposer],
     );
     const orgConcept = await CreateWave5Concept(
         ctx,
@@ -578,10 +675,11 @@ async function verifyD61OrganizingPolicyDesignatedApprover(
         ProposerUser: proposer,
     });
     AssertEqual(orgProp.PromotionRoute, 'Named Owner', 'D61: OrganizingPolicy Content Source must stamp PromotionRoute = Named Owner');
-    AssertEqual(
-        (await ApplyAutomaticProposalPromotion({ Proposal: orgProp }, proposer, ctx.Provider)).Promoted,
-        false,
-        'D61: OrganizingPolicy must never auto-promote',
+    const orgPromo = await ApplyAutomaticProposalPromotion({ Proposal: orgProp }, proposer, ctx.Provider);
+    AssertEqual(orgPromo.Promoted, false, 'D61: OrganizingPolicy must never auto-promote');
+    Assert(
+        /OrganizingPolicy|Named Owner/i.test(orgPromo.Route.Reasons.join(' ')),
+        `D61 Finding 660: OrganizingPolicy auto-promotion refusal must cite OrganizingPolicy/Named Owner (got: ${orgPromo.Route.Reasons.join(' ')})`,
     );
 
     // Non-designated steward (who DOES hold Approve on graph!) MUST be refused
@@ -611,6 +709,7 @@ async function verifyD61OrganizingPolicyDesignatedApprover(
         `org-unset-${suffix}`,
         { Enabled: true, SourceKind: 'OrganizingPolicy', SourceTrustTier: 'Approved Canon' },
         tracker,
+        [proposer],
     );
     const unsetConcept = await CreateWave5Concept(
         ctx,
@@ -656,7 +755,7 @@ async function verifyD61EmployeeStatementHoldAndCounterCases(
     proposer: UserInfo,
     suffix: string,
     tracker: Wave5TeardownTracker,
-): Promise<{ readonly Note: MJAIAgentNoteEntity }> {
+): Promise<{ readonly Note: MJAIAgentNoteEntity; readonly HeldDraftProposalID: string }> {
     const secondEmployee = await CreateWave5User(
         ctx,
         lookups.DeveloperRoleID,
@@ -673,7 +772,20 @@ async function verifyD61EmployeeStatementHoldAndCounterCases(
         tracker,
         proposer.ID,
         'Pending',
+        proposer,
     );
+    // Finding 658: Note created by SAME proposer with spoofed UserID = secondEmployee.ID MUST still count as 1 creator!
+    const { Note: noteSpoofedScope } = await CreateWave5ThrowawayAgentAndNote(
+        ctx,
+        lookups,
+        graph.ID,
+        `${suffix}-spoof`,
+        tracker,
+        secondEmployee.ID,
+        'Active',
+        proposer,
+    );
+    // Real second note created by secondEmployee (recorded in MJ: Record Changes as secondEmployee.ID!)
     const { Note: noteUser2 } = await CreateWave5ThrowawayAgentAndNote(
         ctx,
         lookups,
@@ -682,6 +794,7 @@ async function verifyD61EmployeeStatementHoldAndCounterCases(
         tracker,
         secondEmployee.ID,
         'Active',
+        secondEmployee,
     );
 
     const empConcept = await CreateWave5Concept(
@@ -698,7 +811,7 @@ async function verifyD61EmployeeStatementHoldAndCounterCases(
         tracker,
     );
 
-    // (a) Single user note WITHOUT document — even with spoofed DistinctUserCount: 5! — stays Draft & refuses client submit!
+    // (a) Two notes created by SAME user (second has spoofed note.UserID!) + spoofed DistinctUserCount: 5 -> STILL DistinctUserCount=1 & Draft!
     const empHeld = await RecordCanonProposal(
         {
             ProposalType: 'Create Canon Concept',
@@ -706,12 +819,15 @@ async function verifyD61EmployeeStatementHoldAndCounterCases(
             GraphID: graph.ID,
             Title: empConcept.Name,
             Claim: 'Unbacked single-user employee statement.',
-            Rationale: 'Single note without document backing.',
+            Rationale: 'Single creator with spoofed note.UserID scope.',
             ProblemKey: `w5p2:d61:emp-held:${suffix}`,
             SourceTrustCeiling: 'Approved Canon',
-            DistinctUserCount: 5, // Spoofed — server MUST count real stored source UserIDs (= 1)
+            DistinctUserCount: 5, // Spoofed — server MUST count real MJ: Record Changes Create UserIDs (= 1)
             AppliedGraphConceptID: empConcept.ID,
-            Sources: [{ Kind: 'Note', NoteID: noteUser1.ID, Role: 'Other', TrustTier: 'Verified Active' }],
+            Sources: [
+                { Kind: 'Note', NoteID: noteUser1.ID, Role: 'Other', TrustTier: 'Verified Active' },
+                { Kind: 'Note', NoteID: noteSpoofedScope.ID, Role: 'Other', TrustTier: 'Verified Active' },
+            ],
             ProposedPayload: { graphId: graph.ID, conceptId: empConcept.ID },
             ReviewRequest: {
                 RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
@@ -726,8 +842,8 @@ async function verifyD61EmployeeStatementHoldAndCounterCases(
         proposer,
         ctx.Provider,
     );
-    AssertEqual(empHeld.Proposal.Status, 'Draft', 'D61 Finding 636: unbacked single-user Note MUST be held in Draft even with spoofed DistinctUserCount=5');
-    AssertEqual(empHeld.Proposal.DistinctUserCount, 1, 'D61 Finding 636: server must derive real DistinctUserCount=1 from stored note');
+    AssertEqual(empHeld.Proposal.Status, 'Draft', 'D61 Finding 658: spoofed note.UserID by single creator MUST stay held in Draft');
+    AssertEqual(empHeld.Proposal.DistinctUserCount, 1, 'D61 Finding 658: server must derive real DistinctUserCount=1 from RecordChanges Create UserID');
     AssertEqual(empHeld.ApprovalRequestID, null, 'D61: held EmployeeStatement must NOT raise an ApprovalRequestID');
 
     // Client attempting Draft -> Awaiting Approval on held EmployeeStatement MUST be refused by entity server!
@@ -808,7 +924,7 @@ async function verifyD61EmployeeStatementHoldAndCounterCases(
     AssertEqual(empTwoUsers.Proposal.DistinctUserCount, 2, 'D61 Finding 642: server must count DistinctUserCount=2 from 2 stored Notes');
     Assert(Boolean(empTwoUsers.ApprovalRequestID), 'D61 Finding 642: 2-user EmployeeStatement MUST create ApprovalRequestID');
 
-    return { Note: noteUser1 };
+    return { Note: noteUser1, HeldDraftProposalID: empHeld.ProposalID };
 }
 
 async function verifyD28ProvisionalAndD54NotePromotion(

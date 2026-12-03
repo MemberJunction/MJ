@@ -26,6 +26,7 @@ import {
     ComputeCanonProposalClaimHash,
     GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
     GRAPH_PROPOSAL_BIND_APPROVAL_REQUEST_OPERATION,
+    GRAPH_PROPOSAL_CREATE_INITIAL_SOURCES_OPERATION,
     GRAPH_PROPOSAL_DETACH_TARGET_OPERATION,
     GRAPH_PROPOSAL_SCORE_STAMP_OPERATION,
     GRAPH_PROPOSAL_SETTLEMENT_OPERATION,
@@ -82,66 +83,70 @@ function makeUser(id: string, type = 'User'): UserInfo {
     });
 }
 
-function makeProvider(
-    proposalRows: Array<Record<string, unknown>> = [],
-    options?: { plainObjectWithoutDbBase?: boolean; dialect?: DatabasePlatform },
-): IMetadataProvider {
-    const dialect: DatabasePlatform = options?.dialect ?? 'sqlserver';
-    const ents = [
+function buildProposalEntityInfo(): EntityInfo {
+    return new EntityInfo({
+        ID: 'e-prop',
+        Name: LEARNING_CYCLE_PROPOSALS_ENTITY,
+        BaseTable: 'AIAgentLearningCycleProposal',
+        BaseView: 'vwAIAgentLearningCycleProposals',
+        Fields: [
+            { ID: 'fp1', EntityID: 'e-prop', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1, AllowUpdateAPI: false },
+            { ID: 'fp2', EntityID: 'e-prop', Name: 'Status', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 2, AllowUpdateAPI: true },
+            { ID: 'fp3', EntityID: 'e-prop', Name: 'ProposalType', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 3, AllowUpdateAPI: true },
+            { ID: 'fp4', EntityID: 'e-prop', Name: 'Title', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 4, AllowUpdateAPI: true },
+            { ID: 'fp5', EntityID: 'e-prop', Name: 'Claim', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 5, AllowUpdateAPI: true },
+            { ID: 'fp6', EntityID: 'e-prop', Name: 'ProposedPayload', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 6, AllowUpdateAPI: true },
+            { ID: 'fp7', EntityID: 'e-prop', Name: 'AppliedGraphConceptID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 7, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'fp8', EntityID: 'e-prop', Name: 'ApprovalRequestID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 8, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'fp9', EntityID: 'e-prop', Name: 'UserID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 9, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'fp10', EntityID: 'e-prop', Name: 'ClaimHash', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 10, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'fp11', EntityID: 'e-prop', Name: 'ProblemKey', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 11, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'fp12', EntityID: 'e-prop', Name: 'PrimaryScopeEntityID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 12, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'fp13', EntityID: 'e-prop', Name: 'PrimaryScopeRecordID', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 13, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'fp14', EntityID: 'e-prop', Name: 'AppliedGraphEdgeID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 14, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'fp15', EntityID: 'e-prop', Name: 'ImpactLevel', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 15, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'fp16', EntityID: 'e-prop', Name: 'ImpactInputs', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 16, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'fp17', EntityID: 'e-prop', Name: 'ConfidenceScore', Type: 'decimal', IsPrimaryKey: false, Sequence: 17, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'fp18', EntityID: 'e-prop', Name: 'ConfidenceInputs', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 18, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'fp19', EntityID: 'e-prop', Name: 'ProposingModelID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 19, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'fp20', EntityID: 'e-prop', Name: 'AIReviewerModelID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 20, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'fp21', EntityID: 'e-prop', Name: 'AIReviewerDecision', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 21, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'fp22', EntityID: 'e-prop', Name: 'AIReviewerRationale', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 22, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'fp23', EntityID: 'e-prop', Name: 'AIReviewerConfidence', Type: 'decimal', IsPrimaryKey: false, Sequence: 23, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'fp24', EntityID: 'e-prop', Name: 'AIReviewedAt', Type: 'datetimeoffset', IsPrimaryKey: false, Sequence: 24, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'fp25', EntityID: 'e-prop', Name: 'ReviewBrief', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 25, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'fp26', EntityID: 'e-prop', Name: 'PromotionRoute', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 26, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'fp27', EntityID: 'e-prop', Name: 'HumanOverruleReason', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 27, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'fp28', EntityID: 'e-prop', Name: 'DistinctUserCount', Type: 'int', IsPrimaryKey: false, Sequence: 28, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'fp29', EntityID: 'e-prop', Name: 'SourceTrustCeiling', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 29, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'fp30', EntityID: 'e-prop', Name: 'ReviewByDate', Type: 'datetimeoffset', IsPrimaryKey: false, Sequence: 30, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'fp31', EntityID: 'e-prop', Name: 'AppliedAt', Type: 'datetimeoffset', IsPrimaryKey: false, Sequence: 31, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'fp32', EntityID: 'e-prop', Name: 'CrossModelAgreementCount', Type: 'int', IsPrimaryKey: false, Sequence: 32, AllowUpdateAPI: true, AllowsNull: false },
+            { ID: 'fp33', EntityID: 'e-prop', Name: 'IsSingleModelOutlier', Type: 'bit', IsPrimaryKey: false, Sequence: 33, AllowUpdateAPI: true, AllowsNull: false },
+            { ID: 'fp34', EntityID: 'e-prop', Name: 'GateProbability', Type: 'decimal', IsPrimaryKey: false, Sequence: 34, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'fp35', EntityID: 'e-prop', Name: 'FalsifierVerdict', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 35, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'fp36', EntityID: 'e-prop', Name: 'FalsifierCritique', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 36, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'fp37', EntityID: 'e-prop', Name: 'VerificationMethod', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 37, AllowUpdateAPI: true, AllowsNull: false },
+            { ID: 'fp38', EntityID: 'e-prop', Name: 'ReplayTrialsCount', Type: 'int', IsPrimaryKey: false, Sequence: 38, AllowUpdateAPI: true, AllowsNull: false },
+            { ID: 'fp39', EntityID: 'e-prop', Name: 'ReplayWinsCount', Type: 'int', IsPrimaryKey: false, Sequence: 39, AllowUpdateAPI: true, AllowsNull: false },
+            { ID: 'fp40', EntityID: 'e-prop', Name: 'ReplayLossesCount', Type: 'int', IsPrimaryKey: false, Sequence: 40, AllowUpdateAPI: true, AllowsNull: false },
+            { ID: 'fp41', EntityID: 'e-prop', Name: 'ReplayWinDelta', Type: 'decimal', IsPrimaryKey: false, Sequence: 41, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'fp42', EntityID: 'e-prop', Name: 'QueryCheckPassed', Type: 'bit', IsPrimaryKey: false, Sequence: 42, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'fp43', EntityID: 'e-prop', Name: 'VerificationEvidence', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 43, AllowUpdateAPI: true, AllowsNull: true },
+        ],
+    });
+}
+
+function buildSecurityTestEntities(): EntityInfo[] {
+    return [
         new EntityInfo({ ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs', BaseTable: 'Graph', BaseView: 'vwGraphs' }),
         new EntityInfo({ ID: CONCEPTS_ENTITY_ID, Name: 'MJ: Graph Concepts', BaseTable: 'GraphConcept', BaseView: 'vwGraphConcepts' }),
         new EntityInfo({ ID: 'e-edges', Name: 'MJ: Graph Edges', BaseTable: 'GraphEdge', BaseView: 'vwGraphEdges' }),
-        new EntityInfo({
-            ID: 'e-prop',
-            Name: LEARNING_CYCLE_PROPOSALS_ENTITY,
-            BaseTable: 'AIAgentLearningCycleProposal',
-            BaseView: 'vwAIAgentLearningCycleProposals',
-            Fields: [
-                { ID: 'fp1', EntityID: 'e-prop', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1, AllowUpdateAPI: false },
-                { ID: 'fp2', EntityID: 'e-prop', Name: 'Status', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 2, AllowUpdateAPI: true },
-                { ID: 'fp3', EntityID: 'e-prop', Name: 'ProposalType', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 3, AllowUpdateAPI: true },
-                { ID: 'fp4', EntityID: 'e-prop', Name: 'Title', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 4, AllowUpdateAPI: true },
-                { ID: 'fp5', EntityID: 'e-prop', Name: 'Claim', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 5, AllowUpdateAPI: true },
-                { ID: 'fp6', EntityID: 'e-prop', Name: 'ProposedPayload', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 6, AllowUpdateAPI: true },
-                { ID: 'fp7', EntityID: 'e-prop', Name: 'AppliedGraphConceptID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 7, AllowUpdateAPI: true, AllowsNull: true },
-                { ID: 'fp8', EntityID: 'e-prop', Name: 'ApprovalRequestID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 8, AllowUpdateAPI: true, AllowsNull: true },
-                { ID: 'fp9', EntityID: 'e-prop', Name: 'UserID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 9, AllowUpdateAPI: true, AllowsNull: true },
-                { ID: 'fp10', EntityID: 'e-prop', Name: 'ClaimHash', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 10, AllowUpdateAPI: true, AllowsNull: true },
-                { ID: 'fp11', EntityID: 'e-prop', Name: 'ProblemKey', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 11, AllowUpdateAPI: true, AllowsNull: true },
-                { ID: 'fp12', EntityID: 'e-prop', Name: 'PrimaryScopeEntityID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 12, AllowUpdateAPI: true, AllowsNull: true },
-                { ID: 'fp13', EntityID: 'e-prop', Name: 'PrimaryScopeRecordID', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 13, AllowUpdateAPI: true, AllowsNull: true },
-                { ID: 'fp14', EntityID: 'e-prop', Name: 'AppliedGraphEdgeID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 14, AllowUpdateAPI: true, AllowsNull: true },
-                { ID: 'fp15', EntityID: 'e-prop', Name: 'ImpactLevel', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 15, AllowUpdateAPI: true, AllowsNull: true },
-                { ID: 'fp16', EntityID: 'e-prop', Name: 'ImpactInputs', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 16, AllowUpdateAPI: true, AllowsNull: true },
-                { ID: 'fp17', EntityID: 'e-prop', Name: 'ConfidenceScore', Type: 'decimal', IsPrimaryKey: false, Sequence: 17, AllowUpdateAPI: true, AllowsNull: true },
-                { ID: 'fp18', EntityID: 'e-prop', Name: 'ConfidenceInputs', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 18, AllowUpdateAPI: true, AllowsNull: true },
-                { ID: 'fp19', EntityID: 'e-prop', Name: 'ProposingModelID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 19, AllowUpdateAPI: true, AllowsNull: true },
-                { ID: 'fp20', EntityID: 'e-prop', Name: 'AIReviewerModelID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 20, AllowUpdateAPI: true, AllowsNull: true },
-                { ID: 'fp21', EntityID: 'e-prop', Name: 'AIReviewerDecision', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 21, AllowUpdateAPI: true, AllowsNull: true },
-                { ID: 'fp22', EntityID: 'e-prop', Name: 'AIReviewerRationale', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 22, AllowUpdateAPI: true, AllowsNull: true },
-                { ID: 'fp23', EntityID: 'e-prop', Name: 'AIReviewerConfidence', Type: 'decimal', IsPrimaryKey: false, Sequence: 23, AllowUpdateAPI: true, AllowsNull: true },
-                { ID: 'fp24', EntityID: 'e-prop', Name: 'AIReviewedAt', Type: 'datetimeoffset', IsPrimaryKey: false, Sequence: 24, AllowUpdateAPI: true, AllowsNull: true },
-                { ID: 'fp25', EntityID: 'e-prop', Name: 'ReviewBrief', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 25, AllowUpdateAPI: true, AllowsNull: true },
-                { ID: 'fp26', EntityID: 'e-prop', Name: 'PromotionRoute', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 26, AllowUpdateAPI: true, AllowsNull: true },
-                { ID: 'fp27', EntityID: 'e-prop', Name: 'HumanOverruleReason', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 27, AllowUpdateAPI: true, AllowsNull: true },
-                { ID: 'fp28', EntityID: 'e-prop', Name: 'DistinctUserCount', Type: 'int', IsPrimaryKey: false, Sequence: 28, AllowUpdateAPI: true, AllowsNull: true },
-                { ID: 'fp29', EntityID: 'e-prop', Name: 'SourceTrustCeiling', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 29, AllowUpdateAPI: true, AllowsNull: true },
-                { ID: 'fp30', EntityID: 'e-prop', Name: 'ReviewByDate', Type: 'datetimeoffset', IsPrimaryKey: false, Sequence: 30, AllowUpdateAPI: true, AllowsNull: true },
-                { ID: 'fp31', EntityID: 'e-prop', Name: 'AppliedAt', Type: 'datetimeoffset', IsPrimaryKey: false, Sequence: 31, AllowUpdateAPI: true, AllowsNull: true },
-                { ID: 'fp32', EntityID: 'e-prop', Name: 'CrossModelAgreementCount', Type: 'int', IsPrimaryKey: false, Sequence: 32, AllowUpdateAPI: true, AllowsNull: false },
-                { ID: 'fp33', EntityID: 'e-prop', Name: 'IsSingleModelOutlier', Type: 'bit', IsPrimaryKey: false, Sequence: 33, AllowUpdateAPI: true, AllowsNull: false },
-                { ID: 'fp34', EntityID: 'e-prop', Name: 'GateProbability', Type: 'decimal', IsPrimaryKey: false, Sequence: 34, AllowUpdateAPI: true, AllowsNull: true },
-                { ID: 'fp35', EntityID: 'e-prop', Name: 'FalsifierVerdict', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 35, AllowUpdateAPI: true, AllowsNull: true },
-                { ID: 'fp36', EntityID: 'e-prop', Name: 'FalsifierCritique', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 36, AllowUpdateAPI: true, AllowsNull: true },
-                { ID: 'fp37', EntityID: 'e-prop', Name: 'VerificationMethod', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 37, AllowUpdateAPI: true, AllowsNull: false },
-                { ID: 'fp38', EntityID: 'e-prop', Name: 'ReplayTrialsCount', Type: 'int', IsPrimaryKey: false, Sequence: 38, AllowUpdateAPI: true, AllowsNull: false },
-                { ID: 'fp39', EntityID: 'e-prop', Name: 'ReplayWinsCount', Type: 'int', IsPrimaryKey: false, Sequence: 39, AllowUpdateAPI: true, AllowsNull: false },
-                { ID: 'fp40', EntityID: 'e-prop', Name: 'ReplayLossesCount', Type: 'int', IsPrimaryKey: false, Sequence: 40, AllowUpdateAPI: true, AllowsNull: false },
-                { ID: 'fp41', EntityID: 'e-prop', Name: 'ReplayWinDelta', Type: 'decimal', IsPrimaryKey: false, Sequence: 41, AllowUpdateAPI: true, AllowsNull: true },
-                { ID: 'fp42', EntityID: 'e-prop', Name: 'QueryCheckPassed', Type: 'bit', IsPrimaryKey: false, Sequence: 42, AllowUpdateAPI: true, AllowsNull: true },
-                { ID: 'fp43', EntityID: 'e-prop', Name: 'VerificationEvidence', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 43, AllowUpdateAPI: true, AllowsNull: true },
-            ],
-        }),
+        new EntityInfo({ ID: 'e-chunks', Name: 'MJ: Content Item Chunks', BaseTable: 'ContentItemChunk', BaseView: 'vwContentItemChunks' }),
+        new EntityInfo({ ID: 'e-citems', Name: 'MJ: Content Items', BaseTable: 'ContentItem', BaseView: 'vwContentItems' }),
+        new EntityInfo({ ID: 'e-csrcs', Name: 'MJ: Content Sources', BaseTable: 'ContentSource', BaseView: 'vwContentSources' }),
+        new EntityInfo({ ID: 'e-users', Name: 'MJ: Users', BaseTable: 'User', BaseView: 'vwUsers' }),
+        buildProposalEntityInfo(),
         new EntityInfo({
             ID: 'e-psrc',
             Name: LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY,
@@ -158,11 +163,65 @@ function makeProvider(
         new EntityInfo({ ID: 'e-ctx', Name: AI_AGENT_CONTEXT_ITEMS_ENTITY, BaseTable: 'AIAgentContextItem', BaseView: 'vwAIAgentContextItems' }),
         new EntityInfo({ ID: 'e-req', Name: AGENT_REQUESTS_ENTITY, BaseTable: 'AIAgentRequest', BaseView: 'vwAIAgentRequests' }),
     ];
+}
+
+function makeMockConceptLoader() {
+    const conceptObj = {
+        ID: '',
+        GraphID: '',
+        Status: 'Approved',
+        ConceptType: 'Term',
+        ConceptTypeID: 'ct-term',
+        AuthorityTierID: null as string | null,
+        InnerLoad: async (key: CoreModule.CompositeKey) => {
+            const id = String(key.KeyValuePairs[0]?.Value ?? '').toLowerCase();
+            if (id === CONCEPT_ALLOWED.toLowerCase()) {
+                conceptObj.ID = id;
+                conceptObj.GraphID = GRAPH_1;
+                conceptObj.Status = 'Approved';
+                conceptObj.ConceptType = 'Policy';
+                return true;
+            }
+            if (id === CONCEPT_HIDDEN.toLowerCase()) {
+                conceptObj.ID = id;
+                conceptObj.GraphID = GRAPH_1;
+                conceptObj.Status = 'Proposed';
+                conceptObj.ConceptType = 'Term';
+                return true;
+            }
+            if (id === CONCEPT_RETRACTED.toLowerCase()) {
+                conceptObj.ID = id;
+                conceptObj.GraphID = GRAPH_1;
+                conceptObj.Status = 'Deprecated';
+                conceptObj.ConceptType = 'Term';
+                return true;
+            }
+            return false;
+        },
+    };
+    return conceptObj;
+}
+
+function makeProvider(
+    proposalRows: Array<Record<string, unknown>> = [],
+    options?: { plainObjectWithoutDbBase?: boolean; dialect?: DatabasePlatform },
+): IMetadataProvider {
+    const dialect: DatabasePlatform = options?.dialect ?? 'sqlserver';
+    const ents = buildSecurityTestEntities();
     const requestRows = [
         { ID: VALID_OPEN_REQ_ID, Status: 'Requested', RequestTypeID: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID, RequestType: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME },
         { ID: CLOSED_REQ_ID, Status: 'Approved', RequestTypeID: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID, RequestType: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME },
         { ID: NON_CANON_REQ_ID, Status: 'Requested', RequestTypeID: '99999999-9999-4999-8999-999999999999', RequestType: 'General Agent Question' },
     ];
+    const ok = (Results: unknown[]): RunViewResult => ({
+        Success: true,
+        Results,
+        RowCount: Results.length,
+        TotalRowCount: Results.length,
+        ExecutionTime: 0,
+        ErrorMessage: '',
+        UserViewRunID: '',
+    });
     const baseObj = {
         ProviderType: 'Database',
         PlatformKey: dialect,
@@ -177,42 +236,7 @@ function makeProvider(
         QuoteSchemaAndView: (schema: string, obj: string) =>
             dialect === 'postgresql' ? `"${schema}"."${obj}"` : `[${schema}].[${obj}]`,
         GetEntityObject: async (entityName: string) => {
-            if (entityName === 'MJ: Graph Concepts') {
-                const conceptObj = {
-                    ID: '',
-                    GraphID: '',
-                    Status: 'Approved',
-                    ConceptType: 'Term',
-                    ConceptTypeID: 'ct-term',
-                    AuthorityTierID: null as string | null,
-                    InnerLoad: async (key: CoreModule.CompositeKey) => {
-                        const id = String(key.KeyValuePairs[0]?.Value ?? '').toLowerCase();
-                        if (id === CONCEPT_ALLOWED.toLowerCase()) {
-                            conceptObj.ID = id;
-                            conceptObj.GraphID = GRAPH_1;
-                            conceptObj.Status = 'Approved';
-                            conceptObj.ConceptType = 'Policy';
-                            return true;
-                        }
-                        if (id === CONCEPT_HIDDEN.toLowerCase()) {
-                            conceptObj.ID = id;
-                            conceptObj.GraphID = GRAPH_1;
-                            conceptObj.Status = 'Proposed';
-                            conceptObj.ConceptType = 'Term';
-                            return true;
-                        }
-                        if (id === CONCEPT_RETRACTED.toLowerCase()) {
-                            conceptObj.ID = id;
-                            conceptObj.GraphID = GRAPH_1;
-                            conceptObj.Status = 'Deprecated';
-                            conceptObj.ConceptType = 'Term';
-                            return true;
-                        }
-                        return false;
-                    },
-                };
-                return conceptObj;
-            }
+            if (entityName === 'MJ: Graph Concepts') return makeMockConceptLoader();
             throw new Error(`Unexpected GetEntityObject '${entityName}'`);
         },
         RunView: async (params: RunViewParams): Promise<RunViewResult> => {
@@ -220,45 +244,47 @@ function makeProvider(
             if (params.EntityName === LEARNING_CYCLE_PROPOSALS_ENTITY) {
                 let rows = [...proposalRows];
                 const idMatch = /(?:\[ID\]|"ID") = '([^']+)'/.exec(filter);
-                if (idMatch) {
-                    rows = rows.filter((r) => String(r['ID']).toLowerCase() === idMatch[1].toLowerCase());
-                }
+                if (idMatch) rows = rows.filter((r) => String(r['ID']).toLowerCase() === idMatch[1].toLowerCase());
                 const hashMatch = /(?:\[ClaimHash\]|"ClaimHash") = '([^']+)'/.exec(filter);
-                if (hashMatch) {
-                    rows = rows.filter((r) => String(r['ClaimHash'] ?? '').toLowerCase() === hashMatch[1].toLowerCase());
-                }
+                if (hashMatch) rows = rows.filter((r) => String(r['ClaimHash'] ?? '').toLowerCase() === hashMatch[1].toLowerCase());
                 if (filter.includes("[Status] = 'Rejected'") || filter.includes('"Status" = \'Rejected\'')) {
                     rows = rows.filter((r) => r['Status'] === 'Rejected');
                 }
-                return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                return ok(rows);
+            }
+            if (params.EntityName === LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY) {
+                if (filter.toLowerCase().includes(PROPOSAL_DRAFT.toLowerCase())) {
+                    return ok([{ ID: 'ps-draft-1', ProposalID: PROPOSAL_DRAFT, SourceEntityID: 'e-chunks', SourceRecordID: 'cc-draft-1' }]);
+                }
+                return ok([]);
+            }
+            if (params.EntityName === 'MJ: Content Item Chunks') return ok([{ ID: 'cc-draft-1', ContentItemID: 'ci-draft-1' }]);
+            if (params.EntityName === 'MJ: Content Items') return ok([{ ID: 'ci-draft-1', ContentSourceID: 'cs-draft-1' }]);
+            if (params.EntityName === 'MJ: Content Sources') {
+                return ok([{ ID: 'cs-draft-1', Configuration: JSON.stringify({ GraphOverlay: { Enabled: true, SourceTrustTier: 'Verified Active' } }) }]);
+            }
+            if (params.EntityName === 'MJ: Users') {
+                return ok([
+                    { ID: PROPOSER_ID, Name: 'Proposer', Email: 'proposer@example.com', Type: 'User', IsActive: true },
+                    { ID: READER_ID, Name: 'Reader', Email: 'reader@example.com', Type: 'User', IsActive: true },
+                    { ID: APPROVER_ID, Name: 'Approver', Email: 'approver@example.com', Type: 'User', IsActive: true },
+                ]);
             }
             if (params.EntityName === AGENT_REQUESTS_ENTITY) {
                 const idMatch = /(?:\[ID\]|"ID") = '([^']+)'/.exec(filter);
-                const rows = idMatch
-                    ? requestRows.filter((r) => r.ID.toLowerCase() === idMatch[1].toLowerCase())
-                    : requestRows;
-                return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                return ok(idMatch ? requestRows.filter((r) => r.ID.toLowerCase() === idMatch[1].toLowerCase()) : requestRows);
             }
             if (params.EntityName === 'MJ: Graph Concepts') {
-                return {
-                    Success: true,
-                    Results: [
-                        { ID: CONCEPT_ALLOWED, GraphID: GRAPH_1, Status: 'Approved' },
-                        { ID: CONCEPT_HIDDEN, GraphID: GRAPH_1, Status: 'Proposed' },
-                        { ID: CONCEPT_RETRACTED, GraphID: GRAPH_1, Status: 'Deprecated' },
-                    ],
-                    RowCount: 3,
-                    TotalRowCount: 3,
-                    ExecutionTime: 0,
-                    ErrorMessage: '',
-                    UserViewRunID: '',
-                };
+                return ok([
+                    { ID: CONCEPT_ALLOWED, GraphID: GRAPH_1, Status: 'Approved' },
+                    { ID: CONCEPT_HIDDEN, GraphID: GRAPH_1, Status: 'Proposed' },
+                    { ID: CONCEPT_RETRACTED, GraphID: GRAPH_1, Status: 'Deprecated' },
+                ]);
             }
-            return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            return ok([]);
         },
-        RunViews: async (paramsList: RunViewParams[]): Promise<RunViewResult[]> => {
-            return Promise.all(paramsList.map((p) => baseObj.RunView(p)));
-        },
+        RunViews: async (paramsList: RunViewParams[]): Promise<RunViewResult[]> =>
+            Promise.all(paramsList.map((p) => baseObj.RunView(p))),
     };
     if (!options?.plainObjectWithoutDbBase) {
         Object.setPrototypeOf(baseObj, DatabaseProviderBase.prototype);
@@ -1405,5 +1431,92 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Finding 421 / Frozen Test 
                 expect((await aiStamp.ValidateAsync()).Success).toBe(false);
             },
         );
+    });
+
+    it('Finding 657 & 665: locks proposal sources to initial server creation on unreviewed proposals only and fails loudly on corrupt ConfidenceInputs JSON', async () => {
+        const provider = makeProvider([
+            { ID: PROPOSAL_DRAFT, Status: 'Draft', AIReviewerDecision: null, AIReviewedAt: null },
+            { ID: PROPOSAL_A, Status: 'Awaiting Approval', AIReviewerDecision: 'Approve', AIReviewedAt: new Date() },
+        ]);
+        const propMeta = provider.EntityByName(LEARNING_CYCLE_PROPOSALS_ENTITY)!;
+        const srcMeta = provider.EntityByName(LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY)!;
+        const proposer = makeUser(PROPOSER_ID);
+        vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValue(true);
+
+        // 1. Direct client create on Proposal Sources is REFUSED even when parent proposal is Draft
+        const directSrc = new MJAIAgentLearningCycleProposalSourceEntityServer(srcMeta, provider);
+        directSrc.NewRecord();
+        directSrc.ContextCurrentUser = proposer;
+        directSrc.ProposalID = PROPOSAL_DRAFT;
+        directSrc.SourceEntityID = 'e-chunks';
+        directSrc.SourceRecordID = 'cc-draft-1';
+        expect((await directSrc.ValidateAsync()).Success).toBe(false);
+
+        // 2. Scoped initial create on unreviewed Draft proposal SUCCEEDS
+        await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_CREATE_INITIAL_SOURCES_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY],
+                targetRecordId: PROPOSAL_DRAFT,
+            },
+            async () => {
+                expect((await directSrc.ValidateAsync()).Success).toBe(true);
+            },
+        );
+
+        // 3. Scoped initial create on already AI-reviewed proposal is REFUSED
+        const lateSrc = new MJAIAgentLearningCycleProposalSourceEntityServer(srcMeta, provider);
+        lateSrc.NewRecord();
+        lateSrc.ContextCurrentUser = proposer;
+        lateSrc.ProposalID = PROPOSAL_A;
+        lateSrc.SourceEntityID = 'e-chunks';
+        lateSrc.SourceRecordID = 'cc-draft-1';
+        await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_CREATE_INITIAL_SOURCES_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY],
+                targetRecordId: PROPOSAL_A,
+            },
+            async () => {
+                expect((await lateSrc.ValidateAsync()).Success).toBe(false);
+            },
+        );
+
+        // 4. Direct client update on saved Proposal Source (outside detach scope) is REFUSED
+        const updateSrc = new MJAIAgentLearningCycleProposalSourceEntityServer(srcMeta, provider);
+        updateSrc.ContextCurrentUser = proposer;
+        await updateSrc.LoadFromData({
+            ID: 'ps-draft-1',
+            ProposalID: PROPOSAL_DRAFT,
+            SourceEntityID: 'e-chunks',
+            SourceRecordID: 'cc-draft-1',
+        });
+        updateSrc.SourceRecordID = 'cc-tampered';
+        expect((await updateSrc.ValidateAsync()).Success).toBe(false);
+
+        // 5. Finding 665: corrupt ConfidenceInputs JSON on Draft rescore logs and throws loudly
+        const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const corruptDraft = new MJAIAgentLearningCycleProposalEntityServer(propMeta, provider);
+        corruptDraft.ContextCurrentUser = proposer;
+        await corruptDraft.LoadFromData({
+            ID: PROPOSAL_DRAFT,
+            Status: 'Draft',
+            UserID: PROPOSER_ID,
+            ProposalType: 'Add Synonym',
+            PrimaryScopeEntityID: GRAPHS_ENTITY_ID,
+            PrimaryScopeRecordID: GRAPH_1,
+            AppliedGraphConceptID: CONCEPT_HIDDEN,
+            ProblemKey: 'canon:corrupt-conf',
+            Claim: 'Claim',
+            ConfidenceInputs: '{corrupt-json',
+        });
+        corruptDraft.ProposalType = 'Deprecate Concept';
+        corruptDraft.Status = 'Awaiting Approval';
+        const corruptRes = await corruptDraft.ValidateAsync();
+        expect(corruptRes.Success).toBe(false);
+        expect(corruptRes.Errors[0]?.Message).toMatch(/stored ConfidenceInputs JSON is corrupt/i);
+        expect(errSpy).toHaveBeenCalled();
     });
 });

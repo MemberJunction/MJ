@@ -1,12 +1,12 @@
 /**
  * @fileoverview Authoritative entity-server verifier for Slice 5.3 automatic promotion
  * (`GRAPH_PROPOSAL_POLICY_APPROVAL_OPERATION` / `GRAPH_PROPOSAL_AI_REVIEWER_APPROVAL_OPERATION`),
- * shared by `MJGraphConceptEntityServer` and `MJGraphEdgeEntityServer` (Findings 587, 588, 590, 593).
+ * shared by `MJGraphConceptEntityServer` and `MJGraphEdgeEntityServer` (Findings 587, 588, 590, 593, 646, 663, 669).
  *
  * Enforces D30 (`!== 'Review'`, Frozen Test #9), D32 hard floors (Frozen Test #11), D61 source
- * rules, A36 acting-user `Use` permission, A43 target status (`Proposed`/`Draft` only), and
- * 1:1 proposal binding strictly from stored DB facts at the entity-server write boundary —
- * never trusting whoever opened the operation frame.
+ * rules, A36 acting-user `Use` permission, A43 target status (`Proposed`/`Draft` only), strict
+ * `frame.userId === parsedToken.ActingUserID` binding (no Owner bypass; Finding 663), and 1:1
+ * proposal binding strictly from stored DB facts at the entity-server write boundary.
  *
  * @module @memberjunction/core-entities-server
  */
@@ -43,7 +43,7 @@ import {
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
 
-/** Resolved Slice 5.3 auto-approval scope carrying mode, bound `operationToken`, and `frame.userId` (Findings 587, 588, 646). */
+/** Resolved Slice 5.3 auto-approval scope carrying mode, bound `operationToken`, and `frame.userId` (Findings 587, 588, 646, 663). */
 export interface GraphProposalAutoApprovalScope {
     readonly Mode: CanonNonHumanApprovalMode;
     readonly OperationToken: string;
@@ -51,8 +51,11 @@ export interface GraphProposalAutoApprovalScope {
 }
 
 /**
- * Resolves an active Slice 5.3 non-human proposal approval scope for a SAVED graph concept/edge
- * matching `targetRecordId` and carrying a non-empty `operationToken` (Findings 587, 588, 646).
+ * Resolves an active Slice 5.3 non-human proposal approval scope for a graph concept/edge.
+ * Does NOT pre-filter by `entity.ContextCurrentUser` so `CanonPromotionRouter` can bind
+ * `frame.userId = actingUser.ID` while executing DB writes as the system user; `VerifyAutoApprovalInEntityServerAsync`
+ * strictly enforces `frame.userId === parsedToken.ActingUserID` AND `entityContextUser in {frame.userId, systemUser}`
+ * (Findings 587, 588, 646 & 663).
  */
 export function ResolveProposalAutoApprovalScope(
     entityName: 'MJ: Graph Concepts' | 'MJ: Graph Edges',
@@ -64,12 +67,12 @@ export function ResolveProposalAutoApprovalScope(
         return null;
     }
     const match = (op: string): { readonly token: string; readonly frameUserId: string | null } | null => {
-        const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame([op], entityName, user);
+        const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame([op], entityName);
         if (!frame || frame.source !== 'ServerEngine' || frame.operationToken == null) {
             return null;
         }
         // Finding 588: still resolve the scope for unsaved (!isSaved) records so VerifyAutoApprovalInEntityServerAsync
-        // ALWAYS runs and unconditionally refuses creating new concepts/edges inside an auto-approval scope (even for Owners/Developers).
+        // ALWAYS runs and unconditionally refuses creating new concepts/edges inside an auto-approval scope.
         if (!isSaved) {
             return { token: frame.operationToken, frameUserId: frame.userId ?? null };
         }
@@ -98,6 +101,8 @@ export interface EntityServerAutoApprovalTarget {
     readonly IsSaved: boolean;
     readonly PreviousStatus: MJGraphConceptEntity['Status'] | MJGraphEdgeEntity['Status'] | null;
     readonly NextStatus: MJGraphConceptEntity['Status'] | MJGraphEdgeEntity['Status'] | null | undefined;
+    /** Optional `ContextCurrentUser.ID` on the entity being saved; verified against `{frameUserId, systemUser.ID}` (Finding 663). */
+    readonly EntityContextUserID?: string | null;
 }
 
 function failAutoApproval(message: string, statusValue: unknown): ValidationErrorInfo {
@@ -117,6 +122,7 @@ async function resolveActingUserForUseCheck(
         return provider.CurrentUser;
     }
     if (typeof (provider as { RunView?: unknown }).RunView !== 'function' || !provider.EntityByName?.('MJ: Users')) {
+        LogError(`canonAutoPromotionServerGuard: cannot resolve user '${actingUserId}' because MJ: Users metadata/RunView is unavailable.`);
         return null;
     }
     const rv = RunView.FromMetadataProvider(provider);
@@ -132,7 +138,11 @@ async function resolveActingUserForUseCheck(
         },
         readUser,
     );
-    const row = userRes.Success ? userRes.Results?.[0] : undefined;
+    if (!userRes.Success) {
+        LogError(`canonAutoPromotionServerGuard: failed reading MJ: Users for '${actingUserId}': ${userRes.ErrorMessage ?? 'unknown error'}`);
+        return null;
+    }
+    const row = userRes.Results?.[0];
     if (!row?.ID || row.IsActive === false) {
         return null;
     }
@@ -149,10 +159,13 @@ async function resolveActingUserForUseCheck(
             },
             readUser,
         );
-        if (rolesRes.Success && rolesRes.Results) {
-            for (const r of rolesRes.Results) {
-                userRoles.push(new UserRoleInfo({ UserID: r.UserID, RoleID: r.RoleID, Role: r.Role ?? '' }));
-            }
+        // Finding 663: NEVER swallow a failed roles read — log and fail closed!
+        if (!rolesRes.Success) {
+            LogError(`canonAutoPromotionServerGuard: failed reading MJ: User Roles for '${actingUserId}': ${rolesRes.ErrorMessage ?? 'unknown error'}`);
+            return null;
+        }
+        for (const r of rolesRes.Results ?? []) {
+            userRoles.push(new UserRoleInfo({ UserID: r.UserID, RoleID: r.RoleID, Role: r.Role ?? '' }));
         }
     }
     return new UserInfo(provider, {
@@ -167,6 +180,14 @@ async function resolveActingUserForUseCheck(
     });
 }
 
+/**
+ * Finding 646 & 663: enforces THREE non-vacuous user-binding invariants:
+ * 1. `frame.userId` MUST be present and MUST strictly equal `parsedToken.ActingUserID` (NO Owner bypass).
+ * 2. When `target.EntityContextUserID` is supplied, the saving entity's context user MUST be either
+ *    the bound `frame.userId` or the resolved server `systemUser`.
+ * 3. The bound acting user MUST resolve cleanly (failed `MJ: Users`/`MJ: User Roles` reads fail closed)
+ *    and MUST hold `Use` permission on `target.GraphID`.
+ */
 async function verifyAutoApprovalUsersAndUseAsync(
     target: EntityServerAutoApprovalTarget,
     autoMode: CanonNonHumanApprovalMode,
@@ -176,33 +197,29 @@ async function verifyAutoApprovalUsersAndUseAsync(
     provider: IMetadataProvider,
 ): Promise<ValidationErrorInfo | null> {
     const effectiveFrameUserId = frameUserId?.trim() || null;
-    if (effectiveFrameUserId) {
-        const frameUser = await resolveActingUserForUseCheck(effectiveFrameUserId, readUser, provider);
-        if (!frameUser) {
-            return failAutoApproval(
-                `Automatic ${autoMode} promotion refused: frame user '${effectiveFrameUserId}' could not be resolved for graph Use authorization (Finding 646).`,
-                target.NextStatus,
-            );
-        }
-        const frameUserIsOwner = frameUser.Type?.trim().toLowerCase() === 'owner';
-        if (!frameUserIsOwner && !UUIDsEqual(effectiveFrameUserId, actingUserId)) {
-            return failAutoApproval(
-                `Automatic ${autoMode} promotion refused: non-system frame user '${effectiveFrameUserId}' does not match token acting user '${actingUserId}' (Finding 646).`,
-                target.NextStatus,
-            );
-        }
-        const frameCanUse = await GraphEngine.Instance.CanUserUseGraph(frameUser, target.GraphID!, provider);
-        if (!frameCanUse) {
-            return failAutoApproval(
-                `Automatic ${autoMode} promotion refused: frame user '${frameUser.Name || frameUser.ID}' lacks Use permission on graph '${target.GraphID}' (Finding 646).`,
-                target.NextStatus,
-            );
-        }
+    if (!effectiveFrameUserId) {
+        return failAutoApproval(
+            `Automatic ${autoMode} promotion refused: server operation frame must specify userId matching the acting user (Finding 663).`,
+            target.NextStatus,
+        );
+    }
+    if (!UUIDsEqual(effectiveFrameUserId, actingUserId)) {
+        return failAutoApproval(
+            `Automatic ${autoMode} promotion refused: frame user '${effectiveFrameUserId}' does not match token acting user '${actingUserId}' (Finding 663).`,
+            target.NextStatus,
+        );
+    }
+    const entityUserId = target.EntityContextUserID?.trim() || null;
+    if (entityUserId && !UUIDsEqual(entityUserId, effectiveFrameUserId) && !UUIDsEqual(entityUserId, readUser.ID)) {
+        return failAutoApproval(
+            `Automatic ${autoMode} promotion refused: saving entity context user '${entityUserId}' does not match frame user '${effectiveFrameUserId}' or system user (Finding 663).`,
+            target.NextStatus,
+        );
     }
     const actingUser = await resolveActingUserForUseCheck(actingUserId, readUser, provider);
     if (!actingUser) {
         return failAutoApproval(
-            `Automatic ${autoMode} promotion refused: acting user '${actingUserId}' could not be resolved for graph Use authorization (A36).`,
+            `Automatic ${autoMode} promotion refused: acting user '${actingUserId}' could not be resolved for graph Use authorization (A36 / Finding 663).`,
             target.NextStatus,
         );
     }
@@ -216,18 +233,10 @@ async function verifyAutoApprovalUsersAndUseAsync(
     return null;
 }
 
-/**
- * Verifies every D30, D32, D61, A36, and A43 invariant directly against stored database facts
- * before permitting a non-human proposal auto-approval transition on `MJ: Graph Concepts` or
- * `MJ: Graph Edges` (Findings 587, 588, 590, 593, 646).
- */
-export async function VerifyAutoApprovalInEntityServerAsync(
+function validateTargetPreconditions(
     target: EntityServerAutoApprovalTarget,
     autoMode: CanonNonHumanApprovalMode,
-    operationToken: string | null | undefined,
-    provider: IMetadataProvider,
-    frameUserId?: string | null,
-): Promise<ValidationErrorInfo | null> {
+): ValidationErrorInfo | null {
     // Finding 588: promotion NEVER creates new records; refuse unsaved rows unconditionally.
     if (!target.IsSaved || !target.ID?.trim()) {
         return failAutoApproval(
@@ -241,7 +250,6 @@ export async function VerifyAutoApprovalInEntityServerAsync(
             target.NextStatus,
         );
     }
-    // A43 / Finding 590: only unapproved Draft/Proposed targets may be auto-promoted (never Deprecated/Rejected).
     const isValidStartStatus =
         target.Kind === 'Concept'
             ? target.PreviousStatus != null && EDITABLE_CONCEPT_STATUSES.has(target.PreviousStatus as MJGraphConceptEntity['Status'])
@@ -252,7 +260,148 @@ export async function VerifyAutoApprovalInEntityServerAsync(
             target.NextStatus,
         );
     }
+    return null;
+}
 
+async function loadAndVerifyBoundProposalAsync(
+    target: EntityServerAutoApprovalTarget,
+    autoMode: CanonNonHumanApprovalMode,
+    proposalId: string,
+    readUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<{ readonly proposal: MJAIAgentLearningCycleProposalEntity | null; readonly error: ValidationErrorInfo | null }> {
+    const proposal = await provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, readUser);
+    if (!(await proposal.InnerLoad(CompositeKey.FromID(proposalId)))) { // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
+        return {
+            proposal: null,
+            error: failAutoApproval(`Automatic ${autoMode} promotion refused: bound proposal '${proposalId}' was not found.`, target.NextStatus),
+        };
+    }
+    if (proposal.Status !== 'Awaiting Approval') {
+        return {
+            proposal: null,
+            error: failAutoApproval(
+                `Automatic ${autoMode} promotion refused: bound proposal '${proposal.ID}' has stored status '${proposal.Status}', expected 'Awaiting Approval'.`,
+                target.NextStatus,
+            ),
+        };
+    }
+    const boundTargetId = target.Kind === 'Concept' ? proposal.AppliedGraphConceptID : proposal.AppliedGraphEdgeID;
+    if (!boundTargetId || !UUIDsEqual(boundTargetId, target.ID!)) {
+        return {
+            proposal: null,
+            error: failAutoApproval(
+                `Automatic ${autoMode} promotion refused: proposal '${proposal.ID}' does not target ${target.Kind.toLowerCase()} '${target.ID}'.`,
+                target.NextStatus,
+            ),
+        };
+    }
+    return { proposal, error: null };
+}
+
+async function verifyD30D32D61PolicyInServerAsync(
+    target: EntityServerAutoApprovalTarget,
+    autoMode: CanonNonHumanApprovalMode,
+    proposal: MJAIAgentLearningCycleProposalEntity,
+    readUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<ValidationErrorInfo | null> {
+    const facts = await ResolveAuthoritativeProposalFacts(
+        {
+            ProposalID: proposal.ID,
+            ProposalType: proposal.ProposalType,
+            GraphID: target.GraphID,
+            AppliedGraphConceptID: proposal.AppliedGraphConceptID,
+            AppliedGraphEdgeID: proposal.AppliedGraphEdgeID,
+            ProposedPayload: proposal.ProposedPayload,
+            ProposerUserID: proposal.UserID,
+        },
+        provider,
+    );
+    if (!facts.GraphID || !UUIDsEqual(facts.GraphID, target.GraphID!)) {
+        return failAutoApproval(
+            `Automatic ${autoMode} promotion refused: proposal '${proposal.ID}' authoritative graph '${facts.GraphID ?? 'none'}' does not match target graph '${target.GraphID}'.`,
+            target.NextStatus,
+        );
+    }
+
+    const d32 = EvaluateD32AutoApprovalBlock({
+        ProposalType: proposal.ProposalType,
+        ConceptTypeName: facts.ConceptTypeName,
+        ContradictsApproved: facts.ContradictsApproved,
+        SupersedesApproved: facts.SupersedesApproved,
+        EdgeTypeName: facts.TargetEdgeTypeName,
+        EdgeTouchesApprovedConcept: facts.TargetEdgeTouchesApprovedConcept,
+        SourceTrustCeiling: facts.DerivedSourceTrustCeiling,
+        ExternalAudienceGraph: facts.ExternalAudienceGraph,
+        AllowAutoApprovalForExternalAudience: facts.AllowAutoApprovalForExternalAudience,
+    });
+    if (d32.Blocked) {
+        return failAutoApproval(
+            `Automatic ${autoMode} promotion blocked at entity server by D32 hard floor: ${d32.Reasons.join(' ')}`,
+            target.NextStatus,
+        );
+    }
+
+    const mode = await ResolveGraphDecisionClassMode(
+        target.GraphID!,
+        proposal.ProposalType,
+        facts.ConceptTypeName,
+        readUser,
+        provider,
+    );
+    const route = EvaluatePromotionRoute({
+        ProposalType: proposal.ProposalType,
+        ConceptTypeName: facts.ConceptTypeName,
+        DecisionClassMode: mode,
+        SourceKind: facts.SourceKind,
+        SourceApproverUserID: facts.SourceApproverUserID,
+        SourceApproverRoleID: facts.SourceApproverRoleID,
+        HasDocumentSource: facts.HasDocumentSource,
+        DistinctUserCount: facts.DerivedDistinctUserCount,
+        SourceTrustCeiling: facts.DerivedSourceTrustCeiling,
+        ContradictsApproved: facts.ContradictsApproved,
+        SupersedesApproved: facts.SupersedesApproved,
+        EdgeTypeName: facts.TargetEdgeTypeName,
+        EdgeTouchesApprovedConcept: facts.TargetEdgeTouchesApprovedConcept,
+        ExternalAudienceGraph: facts.ExternalAudienceGraph,
+        AllowAutoApprovalForExternalAudience: facts.AllowAutoApprovalForExternalAudience,
+        ProposingModelID: proposal.ProposingModelID,
+        AIReviewerModelID: proposal.AIReviewerModelID,
+        AIReviewerDecision: proposal.AIReviewerDecision,
+        PreferredNonHumanApprovalMode: autoMode,
+    });
+    if (!route.CanAutoPromote) {
+        return failAutoApproval(
+            `Automatic ${autoMode} promotion refused at entity server: ${route.Reasons.join(' ')}`,
+            target.NextStatus,
+        );
+    }
+    if (target.NextStatus !== route.TargetStatus) {
+        return failAutoApproval(
+            `Automatic ${autoMode} promotion refused: target status '${target.NextStatus ?? ''}' does not match routed status '${route.TargetStatus}'.`,
+            target.NextStatus,
+        );
+    }
+    return null;
+}
+
+/**
+ * Verifies every D30, D32, D61, A36, A43, and `frame.userId` binding invariant directly against
+ * stored database facts before permitting a non-human proposal auto-approval transition on
+ * `MJ: Graph Concepts` or `MJ: Graph Edges` (Findings 587, 588, 590, 593, 646, 663, 669).
+ */
+export async function VerifyAutoApprovalInEntityServerAsync(
+    target: EntityServerAutoApprovalTarget,
+    autoMode: CanonNonHumanApprovalMode,
+    operationToken: string | null | undefined,
+    provider: IMetadataProvider,
+    frameUserId?: string | null,
+): Promise<ValidationErrorInfo | null> {
+    const preErr = validateTargetPreconditions(target, autoMode);
+    if (preErr) {
+        return preErr;
+    }
     const parsedToken = ParseAutoPromotionOperationToken(operationToken);
     if (!parsedToken) {
         return failAutoApproval(
@@ -260,31 +409,19 @@ export async function VerifyAutoApprovalInEntityServerAsync(
             target.NextStatus,
         );
     }
-
     try {
         const readUser = await ResolveSystemReadUserOrThrow(provider);
-        const proposal = await provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, readUser);
-        if (!(await proposal.InnerLoad(CompositeKey.FromID(parsedToken.ProposalID)))) { // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
-            return failAutoApproval(
-                `Automatic ${autoMode} promotion refused: bound proposal '${parsedToken.ProposalID}' was not found.`,
-                target.NextStatus,
-            );
+        const { proposal, error: propErr } = await loadAndVerifyBoundProposalAsync(
+            target,
+            autoMode,
+            parsedToken.ProposalID,
+            readUser,
+            provider,
+        );
+        if (propErr || !proposal) {
+            return propErr;
         }
-        if (proposal.Status !== 'Awaiting Approval') {
-            return failAutoApproval(
-                `Automatic ${autoMode} promotion refused: bound proposal '${proposal.ID}' has stored status '${proposal.Status}', expected 'Awaiting Approval'.`,
-                target.NextStatus,
-            );
-        }
-        const boundTargetId = target.Kind === 'Concept' ? proposal.AppliedGraphConceptID : proposal.AppliedGraphEdgeID;
-        if (!boundTargetId || !UUIDsEqual(boundTargetId, target.ID)) {
-            return failAutoApproval(
-                `Automatic ${autoMode} promotion refused: proposal '${proposal.ID}' does not target ${target.Kind.toLowerCase()} '${target.ID}'.`,
-                target.NextStatus,
-            );
-        }
-
-        const useAuthErr = await verifyAutoApprovalUsersAndUseAsync(
+        const useErr = await verifyAutoApprovalUsersAndUseAsync(
             target,
             autoMode,
             parsedToken.ActingUserID,
@@ -292,90 +429,10 @@ export async function VerifyAutoApprovalInEntityServerAsync(
             readUser,
             provider,
         );
-        if (useAuthErr) {
-            return useAuthErr;
+        if (useErr) {
+            return useErr;
         }
-
-        // Findings 587, 591, 593, 634, 636: resolve ALL D30, D32, and D61 facts strictly from stored DB rows.
-        const facts = await ResolveAuthoritativeProposalFacts(
-            {
-                ProposalID: proposal.ID,
-                ProposalType: proposal.ProposalType,
-                GraphID: target.GraphID,
-                AppliedGraphConceptID: proposal.AppliedGraphConceptID,
-                AppliedGraphEdgeID: proposal.AppliedGraphEdgeID,
-                ProposedPayload: proposal.ProposedPayload,
-            },
-            provider,
-        );
-        if (!facts.GraphID || !UUIDsEqual(facts.GraphID, target.GraphID)) {
-            return failAutoApproval(
-                `Automatic ${autoMode} promotion refused: proposal '${proposal.ID}' authoritative graph '${facts.GraphID ?? 'none'}' does not match target graph '${target.GraphID}'.`,
-                target.NextStatus,
-            );
-        }
-
-        // D32 hard floor (Frozen Test #11) — strictly from stored source trust & graph facts (Findings 634, 635, 637)
-        const d32 = EvaluateD32AutoApprovalBlock({
-            ProposalType: proposal.ProposalType,
-            ConceptTypeName: facts.ConceptTypeName,
-            ContradictsApproved: facts.ContradictsApproved,
-            SupersedesApproved: facts.SupersedesApproved,
-            EdgeTypeName: facts.TargetEdgeTypeName,
-            EdgeTouchesApprovedConcept: facts.TargetEdgeTouchesApprovedConcept,
-            SourceTrustCeiling: facts.DerivedSourceTrustCeiling,
-            ExternalAudienceGraph: facts.ExternalAudienceGraph,
-            AllowAutoApprovalForExternalAudience: facts.AllowAutoApprovalForExternalAudience,
-        });
-        if (d32.Blocked) {
-            return failAutoApproval(
-                `Automatic ${autoMode} promotion blocked at entity server by D32 hard floor: ${d32.Reasons.join(' ')}`,
-                target.NextStatus,
-            );
-        }
-
-        // D30 decision class lookup (Frozen Test #9)
-        const mode = await ResolveGraphDecisionClassMode(
-            target.GraphID,
-            proposal.ProposalType,
-            facts.ConceptTypeName,
-            readUser,
-            provider,
-        );
-        const route = EvaluatePromotionRoute({
-            ProposalType: proposal.ProposalType,
-            ConceptTypeName: facts.ConceptTypeName,
-            DecisionClassMode: mode,
-            SourceKind: facts.SourceKind,
-            SourceApproverUserID: facts.SourceApproverUserID,
-            SourceApproverRoleID: facts.SourceApproverRoleID,
-            HasDocumentSource: facts.HasDocumentSource,
-            DistinctUserCount: facts.DerivedDistinctUserCount,
-            SourceTrustCeiling: facts.DerivedSourceTrustCeiling,
-            ContradictsApproved: facts.ContradictsApproved,
-            SupersedesApproved: facts.SupersedesApproved,
-            EdgeTypeName: facts.TargetEdgeTypeName,
-            EdgeTouchesApprovedConcept: facts.TargetEdgeTouchesApprovedConcept,
-            ExternalAudienceGraph: facts.ExternalAudienceGraph,
-            AllowAutoApprovalForExternalAudience: facts.AllowAutoApprovalForExternalAudience,
-            ProposingModelID: proposal.ProposingModelID,
-            AIReviewerModelID: proposal.AIReviewerModelID,
-            AIReviewerDecision: proposal.AIReviewerDecision,
-            PreferredNonHumanApprovalMode: autoMode,
-        });
-        if (!route.CanAutoPromote) {
-            return failAutoApproval(
-                `Automatic ${autoMode} promotion refused at entity server: ${route.Reasons.join(' ')}`,
-                target.NextStatus,
-            );
-        }
-        if (target.NextStatus !== route.TargetStatus) {
-            return failAutoApproval(
-                `Automatic ${autoMode} promotion refused: target status '${target.NextStatus ?? ''}' does not match routed status '${route.TargetStatus}'.`,
-                target.NextStatus,
-            );
-        }
-        return null;
+        return await verifyD30D32D61PolicyInServerAsync(target, autoMode, proposal, readUser, provider);
     } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
         LogError(`VerifyAutoApprovalInEntityServerAsync failed closed for ${target.Kind} '${target.ID}': ${msg}`);

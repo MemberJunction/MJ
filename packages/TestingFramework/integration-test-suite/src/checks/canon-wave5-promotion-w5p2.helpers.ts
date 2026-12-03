@@ -9,7 +9,7 @@
  * @module @memberjunction/integration-test-suite
  */
 
-import { CompositeKey, RunView, ServerOperationScopeManager, type UserInfo } from '@memberjunction/core';
+import { CompositeKey, ProviderBase, RunView, ServerOperationScopeManager, type UserInfo } from '@memberjunction/core';
 import {
     ApplyAutomaticProposalPromotion,
     FormatAutoPromotionOperationToken,
@@ -34,7 +34,7 @@ import { ReviewCanonProposalWithAI, type ICanonAIReviewerModel } from '@memberju
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { Assert, AssertEqual } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext } from '@memberjunction/testing-integration';
-import { CreateArtifactWithChunk } from './canon-wave3-access-control.fixtures';
+import { CreateArtifactWithChunk, ShareArtifactWithUser } from './canon-wave3-access-control.fixtures';
 import {
     CreateWave5Concept,
     CreateWave5ContentSource,
@@ -77,6 +77,7 @@ export async function CreateW5P2SourceChunk(
     label: string,
     graphOverlay: Readonly<Record<string, unknown>>,
     tracker: Wave5TeardownTracker,
+    readableByUsers: readonly UserInfo[] = [],
 ): Promise<W5P2SharedControlSource> {
     const contentSourceID = await CreateWave5ContentSource(ctx, lookups, label, graphOverlay, tracker);
     const artifact = await CreateArtifactWithChunk(
@@ -86,6 +87,9 @@ export async function CreateW5P2SourceChunk(
         `W5P2 Source Doc ${label}`,
         tracker.Cleanups,
     );
+    for (const u of readableByUsers) {
+        await ShareArtifactWithUser(ctx, artifact.Artifact.ID, u.ID, tracker.Cleanups);
+    }
     return {
         ContentSourceID: contentSourceID,
         ChunkID: artifact.ChunkID,
@@ -100,7 +104,7 @@ export async function CreateW5P2SourceChunk(
 }
 
 /**
- * Finding 587/593/641 attack helper: opens a raw auto-approval frame directly against
+ * Finding 587/593/641/663 attack helper: opens a raw auto-approval frame directly against
  * `MJGraphConceptEntityServer.Save()` and returns BOTH `Saved` and `CompleteMessage`.
  */
 export async function AttemptRawConceptAutoApprovalSave(
@@ -109,6 +113,7 @@ export async function AttemptRawConceptAutoApprovalSave(
     proposalID: string,
     actingUserID: string,
     mode: CanonNonHumanApprovalMode = 'AI Reviewer',
+    overrideFrameUserID?: string,
 ): Promise<RawAutoApprovalAttemptResult> {
     const concept = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
     Assert(
@@ -125,7 +130,7 @@ export async function AttemptRawConceptAutoApprovalSave(
             operationKey,
             source: 'ServerEngine',
             allowedEntities: ['MJ: Graph Concepts'],
-            userId: ctx.User.ID,
+            userId: overrideFrameUserID ?? actingUserID,
             targetRecordId: conceptID,
             operationToken: FormatAutoPromotionOperationToken(proposalID, actingUserID),
         },
@@ -135,7 +140,7 @@ export async function AttemptRawConceptAutoApprovalSave(
 }
 
 /**
- * Finding 587/640/641 attack helper: opens a raw auto-approval frame directly against
+ * Finding 587/640/641/663 attack helper: opens a raw auto-approval frame directly against
  * `MJGraphEdgeEntityServer.Save()` and returns BOTH `Saved` and `CompleteMessage`.
  */
 export async function AttemptRawEdgeAutoApprovalSave(
@@ -144,6 +149,7 @@ export async function AttemptRawEdgeAutoApprovalSave(
     proposalID: string,
     actingUserID: string,
     mode: CanonNonHumanApprovalMode = 'AI Reviewer',
+    overrideFrameUserID?: string,
 ): Promise<RawAutoApprovalAttemptResult> {
     const edge = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', ctx.User);
     Assert(
@@ -160,7 +166,7 @@ export async function AttemptRawEdgeAutoApprovalSave(
             operationKey,
             source: 'ServerEngine',
             allowedEntities: ['MJ: Graph Edges'],
-            userId: ctx.User.ID,
+            userId: overrideFrameUserID ?? actingUserID,
             targetRecordId: edgeID,
             operationToken: FormatAutoPromotionOperationToken(proposalID, actingUserID),
         },
@@ -365,32 +371,33 @@ export async function VerifyW5P2FrozenTests9And12(
         ProposerUser: proposer,
     });
 
-    // Concept FT #9: router + raw entity server refuse with explicit Review reason
+    // Concept FT #9: router + raw entity server refuse with exact D30 Review mode reason (Finding 660)
+    const reviewModePhrase = 'D30 Review mode: no concept or edge may become Approved or Provisional without a person';
     const conceptPromo = await ApplyAutomaticProposalPromotion({ Proposal: ft9ConceptProp }, proposer, ctx.Provider);
     AssertEqual(conceptPromo.Promoted, false, 'FT #9 concept: router must refuse in Review mode');
     Assert(
-        conceptPromo.Route.Reasons.join(' ').includes('Review'),
-        `FT #9 concept: router refusal must name Review mode (got: ${conceptPromo.Route.Reasons.join(' ')})`,
+        conceptPromo.Route.Reasons.join(' ').includes(reviewModePhrase),
+        `FT #9 concept: router refusal must name exact Review mode (got: ${conceptPromo.Route.Reasons.join(' ')})`,
     );
     const conceptRaw = await AttemptRawConceptAutoApprovalSave(ctx, ft9Concept.ID, ft9ConceptProp.ID, proposer.ID);
     AssertEqual(conceptRaw.Saved, false, 'FT #9 concept: raw entity-server frame must refuse in Review mode');
     Assert(
-        conceptRaw.Message.includes('Review'),
-        `FT #9 concept: entity-server message must name Review mode (got: ${conceptRaw.Message})`,
+        conceptRaw.Message.includes(reviewModePhrase),
+        `FT #9 concept: entity-server message must name exact Review mode (got: ${conceptRaw.Message})`,
     );
 
-    // Edge FT #9 (Finding 640): router + raw MJGraphEdgeEntityServer refuse with explicit Review reason
+    // Edge FT #9 (Findings 640 & 660): router + raw MJGraphEdgeEntityServer refuse with exact D30 Review mode reason
     const edgePromo = await ApplyAutomaticProposalPromotion({ Proposal: ft9EdgeProp }, proposer, ctx.Provider);
     AssertEqual(edgePromo.Promoted, false, 'FT #9 edge: router must refuse in Review mode');
     Assert(
-        edgePromo.Route.Reasons.join(' ').includes('Review'),
-        `FT #9 edge: router refusal must name Review mode (got: ${edgePromo.Route.Reasons.join(' ')})`,
+        edgePromo.Route.Reasons.join(' ').includes(reviewModePhrase),
+        `FT #9 edge: router refusal must name exact Review mode (got: ${edgePromo.Route.Reasons.join(' ')})`,
     );
     const edgeRaw = await AttemptRawEdgeAutoApprovalSave(ctx, ft9Edge.ID, ft9EdgeProp.ID, proposer.ID);
     AssertEqual(edgeRaw.Saved, false, 'FT #9 edge: raw MJGraphEdgeEntityServer frame must refuse in Review mode');
     Assert(
-        edgeRaw.Message.includes('Review'),
-        `FT #9 edge: entity-server message must name Review mode (got: ${edgeRaw.Message})`,
+        edgeRaw.Message.includes(reviewModePhrase),
+        `FT #9 edge: entity-server message must name exact Review mode (got: ${edgeRaw.Message})`,
     );
 
     // Finding 588: unsaved concept create inside auto-approval frame MUST be refused unconditionally
@@ -443,12 +450,17 @@ async function verifyFrozenTest12DecisionClassGate(
     Assert(Boolean(MJGraphDecisionClassEntityServer), 'MJGraphDecisionClassEntityServer class must be loaded');
     const termClassKey = FormatDecisionClassKey('Create Canon Concept', 'Term');
 
+    // Finding 660: FT #12(a) uses the EXACT same steward user as the positive control, varying ONLY InsideClientBoundary
     const nonClient = await SaveDecisionClassRow(
         ctx,
-        { GraphID: graph.ID, DecisionClass: termClassKey, Mode: 'Auto', ActingUser: ctx.User, InsideClientBoundary: false },
+        { GraphID: graph.ID, DecisionClass: termClassKey, Mode: 'Auto', ActingUser: steward, InsideClientBoundary: false },
         tracker,
     );
     AssertEqual(nonClient.Saved, false, 'FT #12(a): creating Graph Decision Class outside client boundary must be refused');
+    Assert(
+        /direct person request|Approve permission/i.test(nonClient.Entity.LatestResult?.CompleteMessage ?? ''),
+        `FT #12(a) nonClient refusal must explain human Approve gate (got: ${nonClient.Entity.LatestResult?.CompleteMessage ?? ''})`,
+    );
 
     const serverWork = await SaveDecisionClassRow(
         ctx,
@@ -456,6 +468,10 @@ async function verifyFrozenTest12DecisionClassGate(
         tracker,
     );
     AssertEqual(serverWork.Saved, false, 'FT #12(a): creating Graph Decision Class inside RunAsServerWork must be refused');
+    Assert(
+        /direct person request|Approve permission/i.test(serverWork.Entity.LatestResult?.CompleteMessage ?? ''),
+        `FT #12(a) serverWork refusal must explain human Approve gate (got: ${serverWork.Entity.LatestResult?.CompleteMessage ?? ''})`,
+    );
 
     const nonApprover = await SaveDecisionClassRow(
         ctx,
@@ -463,6 +479,10 @@ async function verifyFrozenTest12DecisionClassGate(
         tracker,
     );
     AssertEqual(nonApprover.Saved, false, 'FT #12(b): user lacking Approve on graph must be refused');
+    Assert(
+        /direct person request|Approve permission/i.test(nonApprover.Entity.LatestResult?.CompleteMessage ?? ''),
+        `FT #12(b) nonApprover refusal must explain human Approve gate (got: ${nonApprover.Entity.LatestResult?.CompleteMessage ?? ''})`,
+    );
 
     // Positive control (Finding 641): once steward sets Auto on Term & Edge, the EXACT SAME proposals now succeed!
     const stewardTerm = await SaveDecisionClassRow(
@@ -483,6 +503,21 @@ async function verifyFrozenTest12DecisionClassGate(
     AssertEqual(reloadedDc.Mode, 'Auto', 'FT #12: persisted Mode must be Auto');
     Assert(UUIDsEqual(reloadedDc.LastChangedByUserID, steward.ID), 'FT #12: server must stamp LastChangedByUserID');
     Assert(reloadedDc.LastChangedAt != null, 'FT #12: server must stamp LastChangedAt');
+
+    // Finding 663: raw frame with Owner frame.userId !== token actingUserID MUST be refused even under Mode=Auto!
+    const ownerFrameMismatch = await AttemptRawConceptAutoApprovalSave(
+        ctx,
+        ft9ConceptProp.AppliedGraphConceptID!,
+        ft9ConceptProp.ID,
+        proposer.ID,
+        'AI Reviewer',
+        ctx.User.ID,
+    );
+    AssertEqual(ownerFrameMismatch.Saved, false, 'Finding 663: Owner frame.userId mismatch MUST be refused');
+    Assert(
+        /does not match token acting user/i.test(ownerFrameMismatch.Message),
+        `Finding 663: refusal must cite frame user mismatch (got: ${ownerFrameMismatch.Message})`,
+    );
 
     const ctrlConcept = await ApplyAutomaticProposalPromotion({ Proposal: ft9ConceptProp }, proposer, ctx.Provider);
     AssertEqual(ctrlConcept.Promoted, true, 'FT #9 positive control: identical Term proposal MUST succeed under Mode=Auto');
@@ -562,7 +597,8 @@ export async function VerifyW5P2FrozenTest10(
         await assertReaderConceptVisibility(ctx, lookups, ft10Concept.ID, secretTermName, secretTermDesc, readerUser, true);
     } finally {
         graphHandle.PublishNonHumanApprovals = false;
-        await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => graphHandle.Save());
+        const restored = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => graphHandle.Save());
+        Assert(restored, `FT #10 (Finding 672): restoring PublishNonHumanApprovals=false failed: ${graphHandle.LatestResult?.CompleteMessage ?? ''}`);
         await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
     }
 
@@ -579,36 +615,53 @@ async function assertReaderConceptVisibility(
     readerUser: UserInfo,
     expectedVisible: boolean,
 ): Promise<void> {
-    await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
-    const conceptRef = { EntityName: 'MJ: Graph Concepts', EntityID: lookups.ConceptsEntityID, RecordID: conceptID };
-    const filtered = await GraphEngine.Instance.FilterNodesForUser([conceptRef], readerUser, undefined, {
-        Provider: ctx.Provider,
-    });
-    const inFiltered = Array.from(filtered.values()).some((n) => UUIDsEqual(n.RecordID, conceptID));
-    AssertEqual(
-        inFiltered,
-        expectedVisible,
-        `FT #10 (D31): GraphEngine visibility must be ${String(expectedVisible)} when PublishNonHumanApprovals=${String(expectedVisible)}`,
-    );
+    // Finding 656: isolate FT #10's immediate GraphEngine.Config(true) + visibility + RunView re-query
+    // from ProviderBase's separate DedupLingerMs cache window without modifying @memberjunction/core in Wave 5.
+    const prevLingerMs = ProviderBase.DedupLingerMs;
+    ProviderBase.DedupLingerMs = 0;
+    try {
+        await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
+        const conceptRef = { EntityName: 'MJ: Graph Concepts', EntityID: lookups.ConceptsEntityID, RecordID: conceptID };
+        const filtered = await GraphEngine.Instance.FilterNodesForUser([conceptRef], readerUser, undefined, {
+            Provider: ctx.Provider,
+        });
+        const inFiltered = Array.from(filtered.values()).some((n) => UUIDsEqual(n.RecordID, conceptID));
+        AssertEqual(
+            inFiltered,
+            expectedVisible,
+            `FT #10 (D31): GraphEngine visibility must be ${String(expectedVisible)} when PublishNonHumanApprovals=${String(expectedVisible)}`,
+        );
 
-    const rv = RunView.FromMetadataProvider(ctx.Provider);
-    const plainRes = await rv.RunView<{ ID: string; Name: string; Description: string | null }>(
-        {
-            EntityName: 'MJ: Graph Concepts',
-            Fields: ['ID', 'Name', 'Description'],
-            ExtraFilter: `[ID] = '${EscapeSQLString(conceptID)}'`,
-            ResultType: 'simple',
-            BypassCache: true,
-        },
-        readerUser,
-    );
-    Assert(plainRes.Success, `FT #10 plain RunView failed: ${plainRes.ErrorMessage}`);
-    const plainJson = JSON.stringify(plainRes.Results);
-    AssertEqual(
-        plainJson.includes(secretName) && plainJson.includes(secretDesc),
-        expectedVisible,
-        `FT #10 (D31): plain RunView visibility must be ${String(expectedVisible)} when PublishNonHumanApprovals=${String(expectedVisible)}`,
-    );
+        const rv = RunView.FromMetadataProvider(ctx.Provider);
+        const plainRes = await rv.RunView<{ ID: string; Name: string; Description: string | null }>(
+            {
+                EntityName: 'MJ: Graph Concepts',
+                Fields: ['ID', 'Name', 'Description'],
+                ExtraFilter: `[ID] = '${EscapeSQLString(conceptID)}'`,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            readerUser,
+        );
+        Assert(plainRes.Success, `FT #10 plain RunView failed: ${plainRes.ErrorMessage}`);
+        const plainJson = JSON.stringify(plainRes.Results);
+        // Finding 661: when hidden, assert BOTH 0 rows AND neither secretName nor secretDesc leaked!
+        if (expectedVisible) {
+            AssertEqual(plainRes.Results.length, 1, 'FT #10 (D31): expected 1 visible row when PublishNonHumanApprovals=true');
+            Assert(
+                plainJson.includes(secretName) && plainJson.includes(secretDesc),
+                'FT #10 (D31): visible row must contain both Name and Description',
+            );
+        } else {
+            AssertEqual(plainRes.Results.length, 0, 'FT #10 (D31): expected 0 visible rows when PublishNonHumanApprovals=false');
+            Assert(
+                !plainJson.includes(secretName) && !plainJson.includes(secretDesc),
+                'FT #10 (D31 / Finding 661): hidden concept must leak neither Name nor Description',
+            );
+        }
+    } finally {
+        ProviderBase.DedupLingerMs = prevLingerMs;
+    }
 }
 
 async function verifyPolicyModeAndAutoWithAudit(

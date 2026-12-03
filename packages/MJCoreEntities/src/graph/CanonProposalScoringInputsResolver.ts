@@ -159,6 +159,9 @@ export interface ResolveProposalScoringInputParams {
     readonly ProposedPayload?: Record<string, unknown> | string | null;
     /** Unsaved sources being attached in the same `RecordCanonProposal` transaction. */
     readonly PendingSources?: readonly PendingProposalSourceRef[] | null;
+    /** Optional proposer user or ID used to verify proposer readability of cited sources (Finding 657/658). */
+    readonly ProposerUser?: UserInfo | null;
+    readonly ProposerUserID?: string | null;
     /** Optional stored row values for locked verification columns (Finding 638). */
     readonly StoredCrossModelAgreementCount?: number | null;
     readonly StoredIsSingleModelOutlier?: boolean | null;
@@ -201,6 +204,8 @@ export interface AuthoritativeProposalFacts {
     readonly DerivedDistinctUserCount: number;
     readonly EvidenceSourceCount: number;
     readonly SourcesVerifiedFromDb: boolean;
+    /** Server-derived trust tier per `PendingSources` index for `TrustTierAtSnapshot` stamping (Finding 657). */
+    readonly DerivedTrustTierByPendingIndex: ReadonlyMap<number, CanonScorerSourceTrustCeiling>;
 }
 
 interface ProviderWithRunView extends IMetadataProvider {
@@ -346,15 +351,22 @@ export async function ResolveSystemReadUserOrThrow(provider: IMetadataProvider):
 }
 
 /**
- * Maps an `MJ: Graph Authority Tiers` name/rank to the default D61 {@link CanonSourceKind}
- * when no explicit `GraphOverlay.SourceKind` is configured on a linked Content Source (Finding 591).
+ * Maps a source's `MJ: Graph Authority Tiers` name/rank to the default D61 {@link CanonSourceKind}
+ * when no explicit `GraphOverlay.SourceKind` is configured on a linked Content Source (Findings 591 & 658).
+ *
+ * Fail-closed rule (Finding 658): when a proposal has zero readable source rows (`hasAnySource === false`),
+ * it NEVER defaults to permissive `'GeneralReference'` — it resolves to `'EmployeeStatement'` so D61 holds it in Draft.
  */
 export function DeriveDefaultSourceKindFromAuthorityTier(
     tierName: string | null | undefined,
     tierRank: number | null | undefined,
     hasDocumentSource: boolean,
     hasEmployeeStatementSource = false,
+    hasAnySource = true,
 ): CanonSourceKind {
+    if (!hasAnySource && !hasDocumentSource) {
+        return 'EmployeeStatement';
+    }
     const normName = tierName?.trim().toLowerCase() ?? '';
     if (normName === 'bylaws' || normName === 'board policy') {
         return 'OrganizingPolicy';
@@ -562,131 +574,222 @@ async function loadEdgeInfoOrThrow(
     };
 }
 
-async function resolveConceptTypeNameOrThrow(
-    conceptTypeId: string | null,
-    readUser: UserInfo,
-    provider: IMetadataProvider,
-): Promise<string | null> {
-    if (!conceptTypeId || !canRunView(provider) || !provider.EntityByName?.(CONCEPT_TYPES_ENTITY)) {
-        return null;
-    }
-    const res = await RunView.FromMetadataProvider(provider).RunView<Pick<MJGraphConceptTypeEntity, 'ID' | 'Name'>>(
-        {
-            EntityName: CONCEPT_TYPES_ENTITY,
-            Fields: ['ID', 'Name'],
-            ExtraFilter: `[ID] = '${EscapeSQLString(conceptTypeId)}'`,
-            MaxRows: 1,
-            ResultType: 'simple',
-        },
-        readUser,
-    );
-    if (!res.Success) {
-        const msg = `Failed resolving concept type '${conceptTypeId}': ${res.ErrorMessage}`;
-        LogError(`CanonProposalScoringInputsResolver: ${msg}`);
-        throw new Error(msg);
-    }
-    return res.Results?.[0]?.Name?.trim() || null;
-}
-
-async function resolveAuthorityTierOrThrow(
-    authorityTierId: string | null,
-    authorityTierName: string | null,
-    readUser: UserInfo,
-    provider: IMetadataProvider,
-): Promise<{ readonly Name: string | null; readonly Rank: number | null }> {
-    if ((!authorityTierId && !authorityTierName) || !canRunView(provider) || !provider.EntityByName?.(AUTHORITY_TIERS_ENTITY)) {
-        return { Name: authorityTierName, Rank: null };
-    }
-    const filter = authorityTierId
-        ? `[ID] = '${EscapeSQLString(authorityTierId)}'`
-        : `[Name] = '${EscapeSQLString(authorityTierName!)}'`;
-    const res = await RunView.FromMetadataProvider(provider).RunView<Pick<MJGraphAuthorityTierEntity, 'ID' | 'Name' | 'Rank'>>(
-        {
-            EntityName: AUTHORITY_TIERS_ENTITY,
-            Fields: ['ID', 'Name', 'Rank'],
-            ExtraFilter: filter,
-            MaxRows: 1,
-            ResultType: 'simple',
-        },
-        readUser,
-    );
-    if (!res.Success) {
-        const msg = `Failed resolving authority tier '${authorityTierId ?? authorityTierName}': ${res.ErrorMessage}`;
-        LogError(`CanonProposalScoringInputsResolver: ${msg}`);
-        throw new Error(msg);
-    }
-    const row = res.Results?.[0];
-    return {
-        Name: row?.Name?.trim() || authorityTierName || null,
-        Rank: typeof row?.Rank === 'number' && Number.isFinite(row.Rank) ? row.Rank : null,
-    };
-}
-
-/**
- * Counts downstream dependent structural edges via `ResultType: 'count_only'` (excluding provenance,
- * conflict/lifecycle edges, and the concept's own outgoing `DependsOn` edges — Findings 630 & 653)
- * and checks whether any active `Contradicts` OR `Supersedes` edge connects `conceptId` to an
- * `Approved` concept (Findings 625, 627, 635, 652).
- */
-async function resolveConceptEdgeFactsOrThrow(
-    conceptId: string,
-    readUser: UserInfo,
-    provider: IMetadataProvider,
-): Promise<{
+interface Stage2BatchResult {
+    readonly ConceptTypeName: string | null;
+    readonly ConceptAuthorityTier: { readonly Name: string | null; readonly Rank: number | null };
+    readonly SourceAuthorityTier: { readonly Name: string | null; readonly Rank: number | null };
     readonly DependentCount: number;
-    readonly ContradictsApproved: boolean;
-    readonly SupersedesApproved: boolean;
-}> {
-    if (!canRunView(provider) || !provider.EntityByName?.(EDGES_ENTITY)) {
-        return { DependentCount: 0, ContradictsApproved: false, SupersedesApproved: false };
+    readonly ConflictRows: readonly Pick<
+        MJGraphEdgeEntity,
+        'EdgeType' | 'SourceEntityID' | 'SourceRecordID' | 'TargetEntityID' | 'TargetRecordID'
+    >[];
+    readonly ExternalPolicy: GraphExternalAudiencePolicy;
+}
+
+const MAX_CONCEPT_ID_CHUNK_SIZE = 500; // Bounds known-ID IN(...) queries on MJ: Graph Concepts (Finding 674)
+
+function buildStage2Specs(params: {
+    readonly effectiveConceptTypeId: string | null;
+    readonly conceptTypeAlreadyKnown: boolean;
+    readonly conceptAuthorityTierId: string | null;
+    readonly sourceAuthorityTierId: string | null;
+    readonly sourceAuthorityTierName: string | null;
+    readonly appliedConceptId: string | null;
+    readonly graphId: string | null;
+    readonly provider: IMetadataProvider;
+}): Array<{ readonly key: string; readonly params: RunViewParams }> {
+    const { provider } = params;
+    const specs: Array<{ readonly key: string; readonly params: RunViewParams }> = [];
+    if (!params.conceptTypeAlreadyKnown && params.effectiveConceptTypeId && provider.EntityByName?.(CONCEPT_TYPES_ENTITY)) {
+        specs.push({
+            key: 'conceptType',
+            params: {
+                EntityName: CONCEPT_TYPES_ENTITY,
+                Fields: ['ID', 'Name'],
+                ExtraFilter: `[ID] = '${EscapeSQLString(params.effectiveConceptTypeId)}'`,
+                MaxRows: 1,
+                ResultType: 'simple',
+            },
+        });
     }
-    const safeId = EscapeSQLString(conceptId);
-    const excludedList = NON_DEPENDENT_EDGE_TYPES.map((t) => `'${t}'`).join(', ');
+    if (params.conceptAuthorityTierId && provider.EntityByName?.(AUTHORITY_TIERS_ENTITY)) {
+        specs.push({
+            key: 'conceptAuthorityTier',
+            params: {
+                EntityName: AUTHORITY_TIERS_ENTITY,
+                Fields: ['ID', 'Name', 'Rank'],
+                ExtraFilter: `[ID] = '${EscapeSQLString(params.conceptAuthorityTierId)}'`,
+                MaxRows: 1,
+                ResultType: 'simple',
+            },
+        });
+    }
+    if ((params.sourceAuthorityTierId || params.sourceAuthorityTierName) && provider.EntityByName?.(AUTHORITY_TIERS_ENTITY)) {
+        const filter = params.sourceAuthorityTierId
+            ? `[ID] = '${EscapeSQLString(params.sourceAuthorityTierId)}'`
+            : `[Name] = '${EscapeSQLString(params.sourceAuthorityTierName!)}'`;
+        specs.push({
+            key: 'sourceAuthorityTier',
+            params: {
+                EntityName: AUTHORITY_TIERS_ENTITY,
+                Fields: ['ID', 'Name', 'Rank'],
+                ExtraFilter: filter,
+                MaxRows: 1,
+                ResultType: 'simple',
+            },
+        });
+    }
+    if (params.appliedConceptId && provider.EntityByName?.(EDGES_ENTITY)) {
+        // Findings 653, 659 & 673: case-insensitive LOWER() match for PG; exclude outgoing DependsOn/PartOf/IsA.
+        const safeLower = EscapeSQLString(params.appliedConceptId.toLowerCase());
+        const excludedList = NON_DEPENDENT_EDGE_TYPES.map((t) => `'${t}'`).join(', ');
+        specs.push({
+            key: 'depCount',
+            params: {
+                EntityName: EDGES_ENTITY,
+                ExtraFilter:
+                    `((LOWER([TargetRecordID]) = '${safeLower}' AND [EdgeType] NOT IN (${excludedList})) ` +
+                    `OR (LOWER([SourceRecordID]) = '${safeLower}' AND [EdgeType] NOT IN (${excludedList}, 'DependsOn', 'PartOf', 'IsA'))) ` +
+                    `AND [Status] IN ('Approved', 'Provisional', 'Proposed')`,
+                ResultType: 'count_only',
+                BypassCache: true,
+            },
+        });
+        specs.push({
+            key: 'conflictEdges',
+            params: {
+                EntityName: EDGES_ENTITY,
+                Fields: ['EdgeType', 'SourceEntityID', 'SourceRecordID', 'TargetEntityID', 'TargetRecordID'],
+                ExtraFilter:
+                    `(LOWER([SourceRecordID]) = '${safeLower}' OR LOWER([TargetRecordID]) = '${safeLower}') ` +
+                    `AND [EdgeType] IN ('Contradicts', 'Supersedes') ` +
+                    `AND [Status] IN ('Approved', 'Provisional', 'Proposed')`,
+                IgnoreMaxRows: true,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+        });
+    }
+    if (params.graphId && provider.EntityByName?.(GRAPH_DECISION_CLASSES_ENTITY)) {
+        specs.push({
+            key: 'externalAudience',
+            params: {
+                EntityName: GRAPH_DECISION_CLASSES_ENTITY,
+                Fields: ['DecisionClass', 'Mode'],
+                ExtraFilter: `[GraphID] = '${EscapeSQLString(params.graphId)}' AND [DecisionClass] = '${EscapeSQLString(GRAPH_EXTERNAL_AUDIENCE_DECISION_CLASS)}'`,
+                MaxRows: 1,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+        });
+    }
+    return specs;
+}
+
+/** Executes all stage-2 metadata/edge/decision-class lookups in ONE batched `RunViews` call (Finding 670). */
+async function resolveStage2FactsInOneBatchOrThrow(
+    params: {
+        readonly effectiveConceptTypeId: string | null;
+        readonly knownConceptTypeName: string | null;
+        readonly conceptAuthorityTierId: string | null;
+        readonly sourceAuthorityTierId: string | null;
+        readonly sourceAuthorityTierName: string | null;
+        readonly appliedConceptId: string | null;
+        readonly graphId: string | null;
+    },
+    readUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<Stage2BatchResult> {
+    const defaultExternal: GraphExternalAudiencePolicy = {
+        ExternalAudienceGraph: true,
+        AllowAutoApprovalForExternalAudience: false,
+        ExplicitExternalAudienceGraph: false,
+    };
+    if (!canRunView(provider)) {
+        return {
+            ConceptTypeName: params.knownConceptTypeName,
+            ConceptAuthorityTier: { Name: null, Rank: null },
+            SourceAuthorityTier: { Name: params.sourceAuthorityTierName, Rank: null },
+            DependentCount: 0,
+            ConflictRows: [],
+            ExternalPolicy: defaultExternal,
+        };
+    }
+
+    const specs = buildStage2Specs({
+        effectiveConceptTypeId: params.effectiveConceptTypeId,
+        conceptTypeAlreadyKnown: Boolean(params.knownConceptTypeName),
+        conceptAuthorityTierId: params.conceptAuthorityTierId,
+        sourceAuthorityTierId: params.sourceAuthorityTierId,
+        sourceAuthorityTierName: params.sourceAuthorityTierName,
+        appliedConceptId: params.appliedConceptId,
+        graphId: params.graphId,
+        provider,
+    });
     const rv = RunView.FromMetadataProvider(provider);
-    const depParams: RunViewParams = {
-        EntityName: EDGES_ENTITY,
-        ExtraFilter:
-            `(([TargetRecordID] = '${safeId}' AND [EdgeType] NOT IN (${excludedList})) ` +
-            `OR ([SourceRecordID] = '${safeId}' AND [EdgeType] NOT IN (${excludedList}, 'DependsOn'))) ` +
-            `AND [Status] IN ('Approved', 'Provisional', 'Proposed')`,
-        ResultType: 'count_only',
-        BypassCache: true,
-    };
-    const conflictParams: RunViewParams = {
-        EntityName: EDGES_ENTITY,
-        Fields: ['EdgeType', 'SourceEntityID', 'SourceRecordID', 'TargetEntityID', 'TargetRecordID'],
-        ExtraFilter:
-            `([SourceRecordID] = '${safeId}' OR [TargetRecordID] = '${safeId}') ` +
-            `AND [EdgeType] IN ('Contradicts', 'Supersedes') ` +
-            `AND [Status] IN ('Approved', 'Provisional', 'Proposed')`,
-        IgnoreMaxRows: true,
-        ResultType: 'simple',
-        BypassCache: true,
-    };
-
     const hasBatch = typeof (provider as ProviderWithRunView).RunViews === 'function';
-    const [depRes, conflictRes] = hasBatch
-        ? await rv.RunViews<Record<string, unknown>>([depParams, conflictParams], readUser)
-        : await Promise.all([rv.RunView<Record<string, unknown>>(depParams, readUser), rv.RunView<Record<string, unknown>>(conflictParams, readUser)]);
+    const results =
+        specs.length === 0
+            ? []
+            : hasBatch
+              ? await rv.RunViews<Record<string, unknown>>(specs.map((s) => s.params), readUser)
+              : await Promise.all(specs.map((s) => rv.RunView<Record<string, unknown>>(s.params, readUser)));
 
-    if (!depRes?.Success) {
-        const msg = `Failed counting dependent edges for concept '${conceptId}': ${depRes?.ErrorMessage ?? 'unknown error'}`;
-        LogError(`CanonProposalScoringInputsResolver: ${msg}`);
-        throw new Error(msg);
-    }
-    if (!conflictRes?.Success) {
-        const msg = `Failed reading Contradicts/Supersedes edges for concept '${conceptId}': ${conflictRes?.ErrorMessage ?? 'unknown error'}`;
-        LogError(`CanonProposalScoringInputsResolver: ${msg}`);
-        throw new Error(msg);
+    const byKey = new Map<string, { readonly Results: readonly Record<string, unknown>[]; readonly TotalRowCount: number }>();
+    for (let i = 0; i < specs.length; i++) {
+        const res = results[i];
+        if (!res?.Success) {
+            const msg = `Failed stage-2 read '${specs[i].key}' (${specs[i].params.EntityName}): ${res?.ErrorMessage ?? 'unknown error'}`;
+            LogError(`CanonProposalScoringInputsResolver: ${msg}`);
+            throw new Error(msg);
+        }
+        byKey.set(specs[i].key, { Results: res.Results ?? [], TotalRowCount: res.TotalRowCount ?? 0 });
     }
 
+    const ctRow = byKey.get('conceptType')?.Results[0] as Pick<MJGraphConceptTypeEntity, 'Name'> | undefined;
+    const catRow = byKey.get('conceptAuthorityTier')?.Results[0] as Pick<MJGraphAuthorityTierEntity, 'Name' | 'Rank'> | undefined;
+    const satRow = byKey.get('sourceAuthorityTier')?.Results[0] as Pick<MJGraphAuthorityTierEntity, 'Name' | 'Rank'> | undefined;
+    const extRow = byKey.get('externalAudience')?.Results[0] as Pick<MJGraphDecisionClassEntity, 'Mode'> | undefined;
+    const extPolicy: GraphExternalAudiencePolicy = extRow
+        ? {
+              ExternalAudienceGraph: true,
+              AllowAutoApprovalForExternalAudience: extRow.Mode === 'Auto' || extRow.Mode === 'Auto With Audit',
+              ExplicitExternalAudienceGraph: !(extRow.Mode === 'Auto' || extRow.Mode === 'Auto With Audit'),
+          }
+        : defaultExternal;
+
+    return {
+        ConceptTypeName: params.knownConceptTypeName ?? ctRow?.Name?.trim() ?? null,
+        ConceptAuthorityTier: {
+            Name: catRow?.Name?.trim() || null,
+            Rank: typeof catRow?.Rank === 'number' && Number.isFinite(catRow.Rank) ? catRow.Rank : null,
+        },
+        SourceAuthorityTier: {
+            Name: satRow?.Name?.trim() || params.sourceAuthorityTierName || null,
+            Rank: typeof satRow?.Rank === 'number' && Number.isFinite(satRow.Rank) ? satRow.Rank : null,
+        },
+        DependentCount: byKey.get('depCount')?.TotalRowCount ?? 0,
+        ConflictRows: (byKey.get('conflictEdges')?.Results ?? []) as Array<
+            Pick<MJGraphEdgeEntity, 'EdgeType' | 'SourceEntityID' | 'SourceRecordID' | 'TargetEntityID' | 'TargetRecordID'>
+        >,
+        ExternalPolicy: extPolicy,
+    };
+}
+
+async function resolveApprovedConflictFlagsOrThrow(
+    conceptId: string,
+    conflictRows: readonly Pick<
+        MJGraphEdgeEntity,
+        'EdgeType' | 'SourceEntityID' | 'SourceRecordID' | 'TargetEntityID' | 'TargetRecordID'
+    >[],
+    readUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<{ readonly ContradictsApproved: boolean; readonly SupersedesApproved: boolean }> {
     const conceptsEntityId = provider.EntityByName?.(CONCEPTS_ENTITY)?.ID ?? null;
     const contradictsIds = new UUIDSet();
     const supersedesIds = new UUIDSet();
     const allCounterpartIds = new UUIDSet();
-    for (const row of (conflictRes.Results ?? []) as Array<
-        Pick<MJGraphEdgeEntity, 'EdgeType' | 'SourceEntityID' | 'SourceRecordID' | 'TargetEntityID' | 'TargetRecordID'>
-    >) {
+    for (const row of conflictRows) {
         const otherIsTarget = UUIDsEqual(row.SourceRecordID, conceptId);
         const otherEntityId = otherIsTarget ? row.TargetEntityID : row.SourceEntityID;
         const otherRecordId = otherIsTarget ? row.TargetRecordID : row.SourceRecordID;
@@ -695,33 +798,41 @@ async function resolveConceptEdgeFactsOrThrow(
         }
         const trimmedOther = otherRecordId.trim();
         allCounterpartIds.Add(trimmedOther);
-        const typeLower = row.EdgeType?.trim().toLowerCase() ?? '';
-        if (typeLower === SUPERSEDES_EDGE_TYPE_LOWER) {
+        if ((row.EdgeType?.trim().toLowerCase() ?? '') === SUPERSEDES_EDGE_TYPE_LOWER) {
             supersedesIds.Add(trimmedOther);
         } else {
             contradictsIds.Add(trimmedOther);
         }
     }
-
+    if (allCounterpartIds.Size === 0 || !canRunView(provider) || !provider.EntityByName?.(CONCEPTS_ENTITY)) {
+        return { ContradictsApproved: false, SupersedesApproved: false };
+    }
+    // Finding 674: strictly bounded MaxRows (chunked, NEVER IgnoreMaxRows) on MJ: Graph Concepts!
+    const ids = Array.from(allCounterpartIds);
+    const rv = RunView.FromMetadataProvider(provider);
+    const chunkParams: RunViewParams[] = [];
+    for (let i = 0; i < ids.length; i += MAX_CONCEPT_ID_CHUNK_SIZE) {
+        const chunk = ids.slice(i, i + MAX_CONCEPT_ID_CHUNK_SIZE);
+        const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+        chunkParams.push({
+            EntityName: CONCEPTS_ENTITY,
+            Fields: ['ID'],
+            ExtraFilter: `[ID] IN (${inList}) AND [Status] = 'Approved'`,
+            MaxRows: chunk.length,
+            SkipTotalRowCount: true,
+            ResultType: 'simple',
+            BypassCache: true,
+        });
+    }
+    const hasBatch = typeof (provider as ProviderWithRunView).RunViews === 'function';
+    const appResults = hasBatch
+        ? await rv.RunViews<Pick<MJGraphConceptEntity, 'ID'>>(chunkParams, readUser)
+        : await Promise.all(chunkParams.map((p) => rv.RunView<Pick<MJGraphConceptEntity, 'ID'>>(p, readUser)));
     let contradictsApproved = false;
     let supersedesApproved = false;
-    if (allCounterpartIds.Size > 0 && provider.EntityByName?.(CONCEPTS_ENTITY)) {
-        const inList = Array.from(allCounterpartIds)
-            .map((id) => `'${EscapeSQLString(id)}'`)
-            .join(', ');
-        const appRes = await rv.RunView<Pick<MJGraphConceptEntity, 'ID'>>(
-            {
-                EntityName: CONCEPTS_ENTITY,
-                Fields: ['ID'],
-                ExtraFilter: `[ID] IN (${inList}) AND [Status] = 'Approved'`,
-                IgnoreMaxRows: true,
-                ResultType: 'simple',
-                BypassCache: true,
-            },
-            readUser,
-        );
-        if (!appRes.Success) {
-            const msg = `Failed verifying approved counterparts of Contradicts/Supersedes edges for concept '${conceptId}': ${appRes.ErrorMessage}`;
+    for (const appRes of appResults) {
+        if (!appRes?.Success) {
+            const msg = `Failed verifying approved counterparts of Contradicts/Supersedes edges for concept '${conceptId}': ${appRes?.ErrorMessage ?? 'unknown error'}`;
             LogError(`CanonProposalScoringInputsResolver: ${msg}`);
             throw new Error(msg);
         }
@@ -734,18 +845,29 @@ async function resolveConceptEdgeFactsOrThrow(
             }
         }
     }
+    return { ContradictsApproved: contradictsApproved, SupersedesApproved: supersedesApproved };
+}
 
-    return {
-        DependentCount: depRes.TotalRowCount ?? 0,
-        ContradictsApproved: contradictsApproved,
-        SupersedesApproved: supersedesApproved,
-    };
+function selectHigherAuthorityTier(
+    a: { readonly Name: string | null; readonly Rank: number | null },
+    b: { readonly Name: string | null; readonly Rank: number | null },
+): { readonly Name: string | null; readonly Rank: number | null } {
+    if (a.Rank != null && b.Rank != null) {
+        return b.Rank > a.Rank ? b : a;
+    }
+    if (a.Rank != null) {
+        return a;
+    }
+    if (b.Rank != null) {
+        return b;
+    }
+    return a.Name ? a : b;
 }
 
 /**
  * Resolves ALL authoritative DB facts for a proposal (shared across Slice 5.1 scorer,
  * Slice 5.3 router, Proposal Ledger, and `MJGraphConceptEntityServer`/`MJGraphEdgeEntityServer` —
- * Findings 587, 591, 624, 625, 627, 630, 631, 634-638, 652-654).
+ * Findings 587, 591, 624, 625, 627, 630, 631, 634-638, 652-654, 657-659, 670, 673, 674).
  */
 export async function ResolveAuthoritativeProposalFacts(
     params: ResolveProposalScoringInputParams,
@@ -772,6 +894,8 @@ export async function ResolveAuthoritativeProposalFacts(
                 AppliedGraphConceptID: appliedConceptId,
                 AppliedGraphEdgeID: appliedEdgeId,
                 PendingSources: params.PendingSources,
+                ProposerUser: params.ProposerUser ?? null,
+                ProposerUserID: params.ProposerUserID ?? readStringField(payload, ['proposedByUserId', 'proposedByUserID']),
             },
             readUser,
             provider,
@@ -790,58 +914,65 @@ export async function ResolveAuthoritativeProposalFacts(
         );
     }
 
-    // Finding 638: NEVER read authorityTierId from caller ProposedPayload; derive strictly from
-    // stored target concept or stored Content Source configuration!
     const effectiveConceptTypeId = conceptInfo?.conceptTypeId ?? readStringField(payload, ['conceptTypeId', 'conceptTypeID']);
-    const effectiveAuthorityTierId = conceptInfo?.authorityTierId ?? sourceFacts.SourceAuthorityTierID;
-    const effectiveAuthorityTierName = effectiveAuthorityTierId ? null : sourceFacts.SourceAuthorityTierName;
+    const stage2 = await resolveStage2FactsInOneBatchOrThrow(
+        {
+            effectiveConceptTypeId,
+            knownConceptTypeName: conceptInfo?.conceptTypeName ?? null,
+            conceptAuthorityTierId: conceptInfo?.authorityTierId ?? null,
+            sourceAuthorityTierId: sourceFacts.SourceAuthorityTierID,
+            sourceAuthorityTierName: sourceFacts.SourceAuthorityTierName,
+            appliedConceptId,
+            graphId: authoritativeGraphId,
+        },
+        readUser,
+        provider,
+    );
 
-    const [conceptTypeName, authorityTier, conceptEdgeFacts, externalPolicy] = await Promise.all([
-        conceptInfo?.conceptTypeName
-            ? Promise.resolve(conceptInfo.conceptTypeName)
-            : resolveConceptTypeNameOrThrow(effectiveConceptTypeId, readUser, provider),
-        resolveAuthorityTierOrThrow(effectiveAuthorityTierId, effectiveAuthorityTierName, readUser, provider),
-        appliedConceptId
-            ? resolveConceptEdgeFactsOrThrow(appliedConceptId, readUser, provider)
-            : Promise.resolve({ DependentCount: 0, ContradictsApproved: false, SupersedesApproved: false }),
-        ResolveGraphExternalAudiencePolicy(authoritativeGraphId, readUser, provider),
-    ]);
+    const conflictFlags = appliedConceptId
+        ? await resolveApprovedConflictFlagsOrThrow(appliedConceptId, stage2.ConflictRows, readUser, provider)
+        : { ContradictsApproved: false, SupersedesApproved: false };
 
     const edgeTypeLower = edgeInfo?.edgeTypeName?.toLowerCase() ?? '';
     const contradictsApproved =
         params.ProposalType === 'Resolve Graph Contradiction' ||
-        conceptEdgeFacts.ContradictsApproved ||
+        conflictFlags.ContradictsApproved ||
         (edgeTypeLower === CONTRADICTS_EDGE_TYPE_LOWER && edgeInfo?.touchesApprovedConcept === true);
 
     const supersedesApproved =
         (SUPERSEDING_PROPOSAL_TYPES.has(params.ProposalType) && conceptInfo?.status === 'Approved') ||
-        conceptEdgeFacts.SupersedesApproved ||
+        conflictFlags.SupersedesApproved ||
         (edgeTypeLower === SUPERSEDES_EDGE_TYPE_LOWER && edgeInfo?.touchesApprovedConcept === true);
 
+    // Finding 658: D61 SourceKind is decided strictly by the SOURCE (never overridden by the target concept's tier),
+    // and proposals with 0 sources fail closed to 'EmployeeStatement' rather than permissive 'GeneralReference'.
+    const hasAnySource = sourceFacts.EvidenceSourceCount > 0 || sourceFacts.HasDocumentSource;
     const resolvedSourceKind =
         sourceFacts.ExplicitSourceKind ??
         DeriveDefaultSourceKindFromAuthorityTier(
-            authorityTier.Name,
-            authorityTier.Rank,
+            stage2.SourceAuthorityTier.Name,
+            stage2.SourceAuthorityTier.Rank,
             sourceFacts.HasDocumentSource,
             sourceFacts.HasEmployeeStatementSource,
+            hasAnySource,
         );
+    const impactAuthorityTier = selectHigherAuthorityTier(stage2.ConceptAuthorityTier, stage2.SourceAuthorityTier);
 
     return {
         GraphID: authoritativeGraphId,
-        ConceptTypeName: conceptTypeName,
-        AuthorityTierName: authorityTier.Name,
-        AuthorityTierRank: authorityTier.Rank,
+        ConceptTypeName: stage2.ConceptTypeName,
+        AuthorityTierName: impactAuthorityTier.Name,
+        AuthorityTierRank: impactAuthorityTier.Rank,
         TargetConceptStatus: conceptInfo?.status ?? null,
         TargetEdgeTypeName: edgeInfo?.edgeTypeName ?? null,
         TargetEdgeStatus: edgeInfo?.status ?? null,
         TargetEdgeTouchesApprovedConcept: edgeInfo?.touchesApprovedConcept === true,
-        DependentCount: conceptEdgeFacts.DependentCount,
+        DependentCount: stage2.DependentCount,
         ContradictsApproved: contradictsApproved,
         SupersedesApproved: supersedesApproved,
-        ExternalAudienceGraph: externalPolicy.ExternalAudienceGraph,
-        AllowAutoApprovalForExternalAudience: externalPolicy.AllowAutoApprovalForExternalAudience,
-        ExplicitExternalAudienceGraph: externalPolicy.ExplicitExternalAudienceGraph,
+        ExternalAudienceGraph: stage2.ExternalPolicy.ExternalAudienceGraph,
+        AllowAutoApprovalForExternalAudience: stage2.ExternalPolicy.AllowAutoApprovalForExternalAudience,
+        ExplicitExternalAudienceGraph: stage2.ExternalPolicy.ExplicitExternalAudienceGraph,
         SourceKind: resolvedSourceKind,
         SourceApproverUserID: sourceFacts.SourceApproverUserID,
         SourceApproverRoleID: sourceFacts.SourceApproverRoleID,
@@ -850,20 +981,28 @@ export async function ResolveAuthoritativeProposalFacts(
         DerivedDistinctUserCount: sourceFacts.DerivedDistinctUserCount,
         EvidenceSourceCount: sourceFacts.EvidenceSourceCount,
         SourcesVerifiedFromDb: sourceFacts.SourcesVerifiedFromDb,
+        DerivedTrustTierByPendingIndex: sourceFacts.DerivedTrustTierByPendingIndex,
     };
 }
 
 /**
  * Builds the deterministic D29 {@link ProposalScoringInput} from {@link ResolveAuthoritativeProposalFacts},
- * recording honest per-field `SignalProvenance` (`'Read'` iff derived from stored DB rows/locked columns;
- * `'Asserted'` for caller/extractor hints — Findings 625 & 638).
+ * recording honest per-field `SignalProvenance` (`'Read'` iff derived from stored DB rows/locked columns,
+ * `'Absent'` when an optional read-only signal is null, `'Asserted'` for caller hints — Findings 625, 638 & 671).
  */
 export async function ResolveCanonProposalScoringInput(
     params: ResolveProposalScoringInputParams,
-    _contextUser: UserInfo,
+    contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<{ readonly ScoringInput: ProposalScoringInput; readonly Facts: AuthoritativeProposalFacts }> {
-    const facts = await ResolveAuthoritativeProposalFacts(params, provider);
+    const facts = await ResolveAuthoritativeProposalFacts(
+        {
+            ...params,
+            ProposerUser: params.ProposerUser ?? contextUser,
+            ProposerUserID: params.ProposerUserID ?? contextUser?.ID ?? null,
+        },
+        provider,
+    );
     const payload = parsePayloadObject(params.ProposedPayload);
     const signals = params.ScoringSignals ?? null;
 
@@ -879,8 +1018,8 @@ export async function ResolveCanonProposalScoringInput(
         EvidenceSourceCount: facts.SourcesVerifiedFromDb ? 'Read' : 'Asserted',
         ExtractionConfidence: 'Asserted',
         IsSingleModelOutlier: outlierFromStored ? 'Read' : 'Asserted',
-        ReplayWinDelta: 'Read',
-        SourceAuthorityTierRank: 'Read',
+        ReplayWinDelta: params.ReplayWinDelta != null ? 'Read' : 'Absent',
+        SourceAuthorityTierRank: facts.AuthorityTierRank != null ? 'Read' : 'Absent',
         SourceTrustCeiling: facts.SourcesVerifiedFromDb ? 'Read' : 'Asserted',
     };
 

@@ -1037,28 +1037,47 @@ export class MJAIAgentLearningCycleProposalSourceEntityServer extends MJAIAgentL
             const detachFrame =
                 scopeMgr.GetActiveOperationFrame([GRAPH_PROPOSAL_DETACH_TARGET_OPERATION], LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY) ??
                 scopeMgr.GetActiveOperationFrame([GRAPH_PROPOSAL_DETACH_TARGET_OPERATION], LEARNING_CYCLE_PROPOSALS_ENTITY);
-            // Finding 494: REQUIRE a non-empty targetRecordId matching the stored ProposalID.
-            if (detachFrame?.targetRecordId && UUIDsEqual(detachFrame.targetRecordId, storedProposalId)) {
+            // Findings 494 & 657: ProposalSource updates are strictly server-only (detach target with matching ProposalID).
+            if (
+                detachFrame &&
+                detachFrame.source === 'ServerEngine' &&
+                detachFrame.targetRecordId &&
+                UUIDsEqual(detachFrame.targetRecordId, storedProposalId)
+            ) {
                 return null;
             }
-        } else {
-            const createSourcesFrame = scopeMgr.GetActiveOperationFrame(
-                [GRAPH_PROPOSAL_CREATE_INITIAL_SOURCES_OPERATION],
-                LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY,
-            );
-            if (createSourcesFrame?.targetRecordId && UUIDsEqual(createSourcesFrame.targetRecordId, effectiveProposalId)) {
-                return null;
-            }
-        }
-
-        const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
-        if (!provider) {
             return new ValidationErrorInfo(
                 'ProposalID',
-                'Unable to verify parent proposal freeze state before modifying proposal source.',
+                'MJ: AI Agent Learning Cycle Proposal Sources rows are server-managed and cannot be updated directly by clients (Finding 657).',
                 this.ProposalID,
                 ValidationErrorType.Failure,
             );
+        }
+
+        // Finding 657: ProposalSource creates are strictly server-only via RecordCanonProposal's
+        // GRAPH_PROPOSAL_CREATE_INITIAL_SOURCES_OPERATION scope — NEVER direct client writes — and
+        // NEVER permitted on an already-reviewed or terminal proposal.
+        const createSourcesFrame = scopeMgr.GetActiveOperationFrame(
+            [GRAPH_PROPOSAL_CREATE_INITIAL_SOURCES_OPERATION],
+            LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY,
+        );
+        if (
+            !createSourcesFrame ||
+            createSourcesFrame.source !== 'ServerEngine' ||
+            !createSourcesFrame.targetRecordId ||
+            !UUIDsEqual(createSourcesFrame.targetRecordId, effectiveProposalId)
+        ) {
+            return new ValidationErrorInfo(
+                'ProposalID',
+                'MJ: AI Agent Learning Cycle Proposal Sources rows are server-managed and cannot be created directly by clients (Finding 657).',
+                this.ProposalID,
+                ValidationErrorType.Failure,
+            );
+        }
+
+        const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
+        if (!provider || typeof (provider as { RunView?: unknown }).RunView !== 'function') {
+            return null;
         }
         const readUser = this.ContextCurrentUser
             ? await resolveSystemReadUser(provider, this.ContextCurrentUser)
@@ -1066,40 +1085,43 @@ export class MJAIAgentLearningCycleProposalSourceEntityServer extends MJAIAgentL
         if (!readUser) {
             return new ValidationErrorInfo(
                 'ProposalID',
-                'Unable to resolve user context to verify parent proposal freeze state.',
+                'Unable to resolve user context to verify parent proposal state before attaching source.',
                 this.ProposalID,
                 ValidationErrorType.Failure,
             );
         }
-
         const pParams: RunViewParams = {
             EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY,
-            Fields: ['ID', 'Status', 'ApprovalRequestID'],
+            Fields: ['ID', 'Status', 'AIReviewedAt'],
             ExtraFilter: `${quoteColForProvider(provider, 'ID')} = '${EscapeSQLString(effectiveProposalId)}'`,
             MaxRows: 1,
             ResultType: 'simple',
+            BypassCache: true,
         };
         proposalHooks.MarkInternalParams(pParams);
         const pRes = await RunView.FromMetadataProvider(provider).RunView<{
             ID: string;
             Status: string;
-            ApprovalRequestID: string | null;
+            AIReviewedAt: Date | string | null;
         }>(pParams, readUser);
         const parent = pRes.Success ? pRes.Results?.[0] : undefined;
         if (!pRes.Success || !parent) {
             return new ValidationErrorInfo(
                 'ProposalID',
-                'Unable to load parent proposal to verify freeze state for proposal source.',
+                'Unable to load parent proposal to verify state before attaching source.',
                 this.ProposalID,
                 ValidationErrorType.Failure,
             );
         }
-        const isFrozen =
-            parent.Status !== 'Draft' || Boolean(parent.ApprovalRequestID && parent.ApprovalRequestID.trim().length > 0);
-        if (isFrozen) {
+        const isTerminalOrReviewed =
+            parent.AIReviewedAt != null ||
+            parent.Status === 'Applied' ||
+            parent.Status === 'Rejected' ||
+            parent.Status === 'Rolled Back';
+        if (isTerminalOrReviewed) {
             return new ValidationErrorInfo(
                 'ProposalID',
-                `Proposal sources are frozen while the parent proposal is in "${parent.Status}" status or has an open review request.`,
+                `Proposal sources cannot be added once the parent proposal has been reviewed or entered "${parent.Status}" status (Finding 657).`,
                 this.ProposalID,
                 ValidationErrorType.Failure,
             );

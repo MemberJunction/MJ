@@ -700,6 +700,8 @@ export async function RecordCanonProposal(
             AppliedGraphEdgeID: input.AppliedGraphEdgeID ?? null,
             ProposedPayload: payloadWithProposer,
             PendingSources: sources,
+            ProposerUser: contextUser,
+            ProposerUserID: contextUser.ID,
             ScoringSignals: input.ScoringSignals ?? null,
         },
         contextUser,
@@ -721,6 +723,7 @@ export async function RecordCanonProposal(
         validated,
         claimHash,
         trustCeiling: facts.DerivedSourceTrustCeiling,
+        derivedTrustTierBySourceIndex: facts.DerivedTrustTierByPendingIndex,
         payloadWithProposer,
         scope,
         effectiveDistinctUserCount: facts.DerivedDistinctUserCount,
@@ -737,6 +740,7 @@ async function persistProposalAndSourcesInTx(ctx: {
     readonly validated: ValidatedRecordProposalInput;
     readonly claimHash: string;
     readonly trustCeiling: CanonProposalTrustCeiling;
+    readonly derivedTrustTierBySourceIndex: ReadonlyMap<number, CanonProposalTrustCeiling>;
     readonly payloadWithProposer: ProposalJsonObject;
     readonly scope: { readonly primaryScopeEntityID: string | null; readonly primaryScopeRecordID: string | null };
     readonly effectiveDistinctUserCount: number;
@@ -746,7 +750,19 @@ async function persistProposalAndSourcesInTx(ctx: {
     readonly contextUser: UserInfo;
     readonly provider: IMetadataProvider;
 }): Promise<RecordedCanonProposal> {
-    const { input, validated, claimHash, trustCeiling, payloadWithProposer, scope, d61, sources, contextUser, provider } = ctx;
+    const {
+        input,
+        validated,
+        claimHash,
+        trustCeiling,
+        derivedTrustTierBySourceIndex,
+        payloadWithProposer,
+        scope,
+        d61,
+        sources,
+        contextUser,
+        provider,
+    } = ctx;
     return RunInEntityTransaction(toTransactableProvider(provider), async () => {
         let approvalRequestID: string | null = null;
         if (d61.effectiveReviewRequest) {
@@ -793,7 +809,13 @@ async function persistProposalAndSourcesInTx(ctx: {
             throw new Error(msg);
         }
 
-        const sourceIDs = await saveInitialProposalSourcesInTx(proposal.ID, sources, contextUser, provider);
+        const sourceIDs = await saveInitialProposalSourcesInTx(
+            proposal.ID,
+            sources,
+            derivedTrustTierBySourceIndex,
+            contextUser,
+            provider,
+        );
         return { Proposal: proposal, ProposalID: proposal.ID, SourceIDs: sourceIDs, ApprovalRequestID: approvalRequestID, ClaimHash: claimHash };
     });
 }
@@ -831,6 +853,7 @@ function saveCreatedProposalInServerScopes(
 async function saveInitialProposalSourcesInTx(
     proposalID: string,
     sources: readonly CanonProposalSourceInput[],
+    derivedTrustTierBySourceIndex: ReadonlyMap<number, CanonProposalTrustCeiling>,
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<string[]> {
@@ -847,8 +870,10 @@ async function saveInitialProposalSourcesInTx(
             targetRecordId: proposalID,
         },
         async () => {
-            for (const src of sources) {
-                const sourceRow = await saveProposalSource(proposalID, src, contextUser, provider);
+            for (let i = 0; i < sources.length; i++) {
+                // Finding 657: stamp server-derived trust tier, NEVER caller-supplied src.TrustTier!
+                const derivedTier = derivedTrustTierBySourceIndex.get(i) ?? 'Untrusted External';
+                const sourceRow = await saveProposalSource(proposalID, sources[i], derivedTier, contextUser, provider);
                 sourceIDs.push(sourceRow.ID);
             }
         },
@@ -859,6 +884,7 @@ async function saveInitialProposalSourcesInTx(
 async function saveProposalSource(
     proposalID: string,
     src: CanonProposalSourceInput,
+    derivedTrustTier: CanonProposalTrustCeiling,
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<MJAIAgentLearningCycleProposalSourceEntity> {
@@ -866,7 +892,7 @@ async function saveProposalSource(
     row.NewRecord();
     row.ProposalID = proposalID;
     row.Role = src.Role;
-    row.TrustTierAtSnapshot = src.TrustTier;
+    row.TrustTierAtSnapshot = derivedTrustTier;
 
     switch (src.Kind) {
         case 'Note':

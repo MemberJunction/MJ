@@ -93,10 +93,14 @@ export class ProposeCanonDomainsAction extends BaseAction {
                     conceptsCreated > 0
                         ? ` (${conceptsCreated} concept${conceptsCreated === 1 ? '' : 's'} and ${edgesCreated} edge${edgesCreated === 1 ? '' : 's'} saved before failure)`
                         : '';
+                const isSystemUserConfigErr = msg.includes('System user is unavailable');
+                const remedy = isSystemUserConfigErr
+                    ? ' Remedy: configure the server system user via WellKnownUserSource / UserCache before running Propose Canon Domains with DryRun=false.'
+                    : '';
                 return {
                     Success: false,
-                    ResultCode: 'UNEXPECTED_ERROR',
-                    Message: `Propose Canon Domains failed${partialNote}: ${msg}`,
+                    ResultCode: isSystemUserConfigErr ? 'CONFIGURATION_ERROR' : 'UNEXPECTED_ERROR',
+                    Message: `Propose Canon Domains failed${partialNote}: ${msg}${remedy}`,
                     ConceptsCreated: conceptsCreated,
                     EdgesCreated: edgesCreated,
                 };

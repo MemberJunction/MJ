@@ -939,6 +939,7 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
                     IsSaved: this.IsSaved,
                     PreviousStatus: approvalInput.PreviousStatus,
                     NextStatus: approvalInput.NextStatus,
+                    EntityContextUserID: this.ContextCurrentUser?.ID ?? null,
                 },
                 autoScope.Mode,
                 autoScope.OperationToken,
