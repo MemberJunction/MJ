@@ -1,0 +1,287 @@
+import { BaseRemotableOperation, type IMetadataProvider, type RemoteOpServerContext, type UserInfo } from '@memberjunction/core';
+import {
+  BOT_CREDENTIAL_TYPE,
+  CheckMessagingBotInput,
+  DeleteMessagingBotWithCredential,
+  MakeBotPath,
+  MESSAGING_BOTS_ENTITY,
+  MessagingBotEngine,
+  MessagingBotWriteError,
+  MessagingBotsBuildAppPackageOperation,
+  MessagingBotsCheckLoginOperation,
+  MessagingBotsDeleteOperation,
+  MessagingBotsGetSetupInfoOperation,
+  MessagingBotsSaveOperation,
+  MissingPublisherFields,
+  SaveMessagingBotWithCredential,
+  type MessagingBotRow,
+  type MessagingBotWrite,
+  type MessagingBotsFieldError,
+  type MJAIAgentEntity,
+  type MJCredentialEntity,
+  type MJMessagingBotEntityExtended,
+  type MessagingBotsBuildAppPackageInput,
+  type MessagingBotsBuildAppPackageOutput,
+  type MessagingBotsCheckLoginInput,
+  type MessagingBotsCheckLoginOutput,
+  type MessagingBotsDeleteInput,
+  type MessagingBotsDeleteOutput,
+  type MessagingBotsGetSetupInfoInput,
+  type MessagingBotsGetSetupInfoOutput,
+  type MessagingBotsSaveInput,
+  type MessagingBotsSaveOutput,
+} from '@memberjunction/core-entities';
+import { AIAgentPermissionHelper, AIEngineBase } from '@memberjunction/ai-engine-base';
+import { CredentialEngine } from '@memberjunction/credentials';
+import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { BuildMessagingBotAppPackage } from '@memberjunction/teams-app-manifest';
+import { ApiRoute } from '../apiRoot.js';
+import { configInfo } from '../config.js';
+import {
+  BotEndpointSubpath,
+  CheckMicrosoftLogin,
+  FindTeamsExtension,
+  HasMessagingBotsAccess,
+  ValidDomainsFromURL,
+  type BotLoginToCheck,
+  type TeamsExtensionInfo,
+} from './messaging-bot-operation-helpers.js';
+
+export const MESSAGING_BOTS_GET_SETUP_INFO_KEY = 'MessagingBots.GetSetupInfo';
+export const MESSAGING_BOTS_CHECK_LOGIN_KEY = 'MessagingBots.CheckLogin';
+export const MESSAGING_BOTS_SAVE_KEY = 'MessagingBots.Save';
+export const MESSAGING_BOTS_BUILD_APP_PACKAGE_KEY = 'MessagingBots.BuildAppPackage';
+export const MESSAGING_BOTS_DELETE_KEY = 'MessagingBots.Delete';
+
+const CREDENTIALS_ENTITY = 'MJ: Credentials';
+
+/** The Teams extension of this server, or null when it is off. */
+function teamsExtension(): TeamsExtensionInfo | null {
+  return FindTeamsExtension(configInfo.serverExtensions ?? [], { MJ_EXPLORER_BASE_URL: process.env.MJ_EXPLORER_BASE_URL });
+}
+
+/** The public messaging endpoint of a bot, or null when Teams is off. */
+function endpointURL(teams: TeamsExtensionInfo | null, botPath: string | null): string | null {
+  return teams ? ApiRoute(BotEndpointSubpath(teams.RootPath, botPath), { absolute: true }) : null;
+}
+
+/** Returns whether Teams is on, the main bot endpoint URL and the publisher details. Needs read permission. */
+@RegisterClass(BaseRemotableOperation, MESSAGING_BOTS_GET_SETUP_INFO_KEY)
+export class MessagingBotsGetSetupInfoServerOperation extends MessagingBotsGetSetupInfoOperation {
+  protected override async Authorize(_input: MessagingBotsGetSetupInfoInput, user: UserInfo, context?: RemoteOpServerContext): Promise<boolean> {
+    return HasMessagingBotsAccess(context?.provider, user, 'read');
+  }
+
+  protected override async InternalExecute(
+    _input: MessagingBotsGetSetupInfoInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<MessagingBotsGetSetupInfoOutput> {
+    await MessagingBotEngine.Instance.Config(false, user, provider);
+    const teams = teamsExtension();
+    const details = MessagingBotEngine.Instance.TeamsPublisherDetails;
+    return {
+      TeamsEnabled: teams !== null,
+      EndpointBaseURL: endpointURL(teams, null),
+      PublisherDetails: details,
+      MissingPublisherFields: MissingPublisherFields(details),
+    };
+  }
+}
+
+/** Checks a bot login against Microsoft. Needs create or update permission. */
+@RegisterClass(BaseRemotableOperation, MESSAGING_BOTS_CHECK_LOGIN_KEY)
+export class MessagingBotsCheckLoginServerOperation extends MessagingBotsCheckLoginOperation {
+  protected override async Authorize(_input: MessagingBotsCheckLoginInput, user: UserInfo, context?: RemoteOpServerContext): Promise<boolean> {
+    return HasMessagingBotsAccess(context?.provider, user, 'createOrUpdate');
+  }
+
+  protected override async InternalExecute(
+    input: MessagingBotsCheckLoginInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<MessagingBotsCheckLoginOutput> {
+    const login = await loginToCheck(input, provider, user);
+    return typeof login === 'string' ? { Success: false, Message: login } : CheckMicrosoftLogin(login);
+  }
+}
+
+/** The login to check: the input values, with the bot's stored values for empty ones. A string is a problem to show. */
+async function loginToCheck(input: MessagingBotsCheckLoginInput, provider: IMetadataProvider, user: UserInfo): Promise<BotLoginToCheck | string> {
+  let stored: { AppID?: string; TenantID?: string; Secret?: string } = {};
+  if (input.BotID) {
+    const bot = await provider.GetEntityObject<MJMessagingBotEntityExtended>(MESSAGING_BOTS_ENTITY, user);
+    if (!(await bot.Load(input.BotID))) {
+      return 'The bot was not found.';
+    }
+    const credential = await provider.GetEntityObject<MJCredentialEntity>(CREDENTIALS_ENTITY, user);
+    const values = (await credential.Load(bot.CredentialID)) ? parseCredentialValues(credential.Values) : {};
+    stored = { AppID: bot.AppID, TenantID: values.tenantId, Secret: values.clientSecret };
+  }
+  const login = {
+    AppID: input.AppID?.trim() || stored.AppID || '',
+    TenantID: input.TenantID?.trim() || stored.TenantID || '',
+    Secret: input.ClientSecret || stored.Secret || '',
+  };
+  return login.AppID && login.TenantID && login.Secret ? login : 'Enter the App ID, tenant ID and client secret.';
+}
+
+function parseCredentialValues(values: string | null): { tenantId?: string; clientSecret?: string } {
+  if (!values) {
+    return {};
+  }
+  try {
+    const parsed: { tenantId?: string; clientSecret?: string } | null = JSON.parse(values);
+    return parsed ?? {};
+  } catch {
+    return {};
+  }
+}
+
+/** Checks and saves a bot and its credential, as the caller. Needs create (new bot) or update permission. */
+@RegisterClass(BaseRemotableOperation, MESSAGING_BOTS_SAVE_KEY)
+export class MessagingBotsSaveServerOperation extends MessagingBotsSaveOperation {
+  protected override async Authorize(input: MessagingBotsSaveInput, user: UserInfo, context?: RemoteOpServerContext): Promise<boolean> {
+    return HasMessagingBotsAccess(context?.provider, user, input.BotID ? 'update' : 'create');
+  }
+
+  protected override async InternalExecute(input: MessagingBotsSaveInput, provider: IMetadataProvider, user: UserInfo): Promise<MessagingBotsSaveOutput> {
+    await MessagingBotEngine.Instance.Config(false, user, provider);
+    await AIEngineBase.Instance.Config(false, user, provider);
+    await CredentialEngine.Instance.Config(false, user, provider);
+    const bots = MessagingBotEngine.Instance.Bots;
+    const existing = input.BotID ? bots.find((bot) => UUIDsEqual(bot.ID, input.BotID)) : undefined;
+    if (input.BotID && !existing) {
+      return failed([{ Field: 'BotID', Message: 'The bot was not found.' }]);
+    }
+    const agent = input.AgentID ? AIEngineBase.Instance.Agents.find((candidate) => UUIDsEqual(candidate.ID, input.AgentID)) : undefined;
+    const errors = checkSaveInput(input, existing, bots, agentProblem(input.AgentID, agent));
+    if (errors.length > 0) {
+      return failed(errors);
+    }
+    const takenPaths = bots.filter((bot) => bot.Platform === 'Teams' && bot.Path).map((bot) => bot.Path ?? '');
+    const path = existing ? existing.Path : agent ? MakeBotPath(agent.Name ?? '', takenPaths) : null;
+    try {
+      const bot = await SaveMessagingBotWithCredential(botWrite(input, path), provider, user);
+      return { Success: true, Errors: [], BotID: bot.ID, Path: bot.Path, EndpointURL: endpointURL(teamsExtension(), bot.Path) };
+    } catch (error) {
+      if (error instanceof MessagingBotWriteError) {
+        return failed([{ Field: error.Field, Message: error.message }]);
+      }
+      throw error;
+    }
+  }
+}
+
+/** The values for the store. Call only after the input passed its checks. */
+function botWrite(input: MessagingBotsSaveInput, path: string | null): MessagingBotWrite {
+  const credentialType = CredentialEngine.Instance.GetCredentialTypeByName(BOT_CREDENTIAL_TYPE);
+  if (!credentialType) {
+    throw new Error(`The credential type "${BOT_CREDENTIAL_TYPE}" was not found.`);
+  }
+  return {
+    BotID: input.BotID || null,
+    Platform: 'Teams',
+    Name: input.Name.trim(),
+    AgentID: input.AgentID || null,
+    Path: path,
+    AppID: input.AppID.trim(),
+    TenantID: input.TenantID ?? null,
+    ClientSecret: input.ClientSecret ?? null,
+    AppSettings: input.AppSettings ?? null,
+    CredentialTypeID: credentialType.ID,
+  };
+}
+
+/** All field problems of a save. A name that is not a string counts as an empty name. */
+function checkSaveInput(
+  input: MessagingBotsSaveInput,
+  existing: MessagingBotRow | undefined,
+  bots: readonly MessagingBotRow[],
+  agentIssue: string | null,
+): MessagingBotsFieldError[] {
+  const checked = { ...input, Name: typeof input.Name === 'string' ? input.Name : '' };
+  return [...CheckMessagingBotInput(checked, { Bots: bots, Platform: 'Teams', AgentProblem: agentIssue }), ...secretProblems(input, existing)];
+}
+
+/**
+ * A secret of only spaces is refused. An update that changes the App ID needs the new app's secret;
+ * other updates with an empty or null secret keep the stored secret.
+ */
+function secretProblems(input: MessagingBotsSaveInput, existing: MessagingBotRow | undefined): MessagingBotsFieldError[] {
+  const secret = input.ClientSecret;
+  if (typeof secret === 'string' && secret !== '' && !secret.trim()) {
+    return [{ Field: 'ClientSecret', Message: 'Enter the client secret.' }];
+  }
+  const appID = typeof input.AppID === 'string' ? input.AppID.trim() : '';
+  if (existing && !secret && !UUIDsEqual(existing.AppID.trim(), appID)) {
+    return [{ Field: 'ClientSecret', Message: 'Enter the client secret of the new app ID.' }];
+  }
+  return [];
+}
+
+/** The agent fields that decide whether an agent can have its own bot. */
+type BotAgentFields = Pick<MJAIAgentEntity, 'Status' | 'ParentID' | 'InvocationMode' | 'InstantiationMode'>;
+
+function agentProblem(agentID: string | null | undefined, agent: BotAgentFields | undefined): string | null {
+  if (!agentID) {
+    return null;
+  }
+  if (!agent) {
+    return 'The agent was not found.';
+  }
+  if (agent.Status !== 'Active') {
+    return 'The agent is not active.';
+  }
+  return AIAgentPermissionHelper.IsDirectlyDiscoverable(agent) ? null : 'The agent cannot be run directly, so it cannot have its own app.';
+}
+
+function failed(errors: MessagingBotsSaveOutput['Errors']): MessagingBotsSaveOutput {
+  return { Success: false, Errors: errors, BotID: null, Path: null, EndpointURL: null };
+}
+
+/** Builds a bot's Teams app package and saves its new version. Needs update permission. */
+@RegisterClass(BaseRemotableOperation, MESSAGING_BOTS_BUILD_APP_PACKAGE_KEY)
+export class MessagingBotsBuildAppPackageServerOperation extends MessagingBotsBuildAppPackageOperation {
+  protected override async Authorize(_input: MessagingBotsBuildAppPackageInput, user: UserInfo, context?: RemoteOpServerContext): Promise<boolean> {
+    return HasMessagingBotsAccess(context?.provider, user, 'update');
+  }
+
+  protected override async InternalExecute(
+    input: MessagingBotsBuildAppPackageInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<MessagingBotsBuildAppPackageOutput> {
+    const teams = teamsExtension();
+    const content = await BuildMessagingBotAppPackage(input.BotID, user, provider, {
+      ValidDomains: ValidDomainsFromURL(teams?.ExplorerBaseURL ?? null),
+      AllowedAgentIDs: teams?.AllowedAgentIDs,
+    });
+    return { FileName: content.FileName, ZipBase64: content.Zip.toString('base64'), AppVersion: content.Manifest.version };
+  }
+}
+
+/** Deletes a bot and its credential, as the caller. Needs delete permission. */
+@RegisterClass(BaseRemotableOperation, MESSAGING_BOTS_DELETE_KEY)
+export class MessagingBotsDeleteServerOperation extends MessagingBotsDeleteOperation {
+  protected override async Authorize(_input: MessagingBotsDeleteInput, user: UserInfo, context?: RemoteOpServerContext): Promise<boolean> {
+    return HasMessagingBotsAccess(context?.provider, user, 'delete');
+  }
+
+  protected override async InternalExecute(input: MessagingBotsDeleteInput, provider: IMetadataProvider, user: UserInfo): Promise<MessagingBotsDeleteOutput> {
+    try {
+      await DeleteMessagingBotWithCredential(input.BotID, provider, user);
+      return { Deleted: true };
+    } catch (error) {
+      if (error instanceof MessagingBotWriteError && error.Field === 'BotID') {
+        return { Deleted: false };
+      }
+      throw error;
+    }
+  }
+}
+
+/** Prevents tree-shaking of the messaging bot operations. */
+export function LoadMessagingBotOperations(): void {
+  // registration happens through the decorators above
+}

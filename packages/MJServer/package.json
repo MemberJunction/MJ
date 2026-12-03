@@ -143,6 +143,7 @@
     "@memberjunction/tag-engine": "6.3.0-edge.2",
     "@memberjunction/tag-engine-base": "6.3.0-edge.2",
     "@memberjunction/task-graph": "6.3.0-edge.2",
+    "@memberjunction/teams-app-manifest": "6.3.0-edge.2",
     "@memberjunction/templates": "6.3.0-edge.2",
     "@memberjunction/testing-engine": "6.3.0-edge.2",
     "@memberjunction/testing-engine-base": "6.3.0-edge.2",

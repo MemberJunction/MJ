@@ -14321,6 +14321,9 @@ importers:
       '@memberjunction/task-graph':
         specifier: 6.3.0-edge.2
         version: link:../TaskGraph
+      '@memberjunction/teams-app-manifest':
+        specifier: 6.3.0-edge.2
+        version: link:../TeamsAppManifest
       '@memberjunction/templates':
         specifier: 6.3.0-edge.2
         version: link:../Templates/engine
