@@ -68,6 +68,7 @@ export * from './custom/anonymousOwnershipKeyGuard';
 export * from './custom/MJConversationEntityServer.server';
 export * from './custom/ConversationChildReadHelpers';
 export * from './custom/ConversationReadSecurityHook';
+export * from './custom/ConversationSqlPredicateBuilder';
 export * from './custom/ConversationSingleRecordReadHelper';
 export * from './custom/ConversationSupportAuditHelper';
 export * from './custom/MJConversationChildEntityServers.server';
