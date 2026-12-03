@@ -140,7 +140,16 @@ function buildPostgresRefreshSQL(coreSchema: string, appSchema: string, otherEnt
     // PLUS spUpdateExistingEntityFieldsFromSchema so MAX+N / shifted view ordinals
     // get rewritten from the live catalog. Layered outers are restarred first so
     // Sequence heal reads the re-expanded g.* column list.
+    //
+    // Disable nested-loop joins for this refresh batch: on migrations-only PostgreSQL
+    // databases (where `mj codegen` has not run to install the materialized support
+    // objects from CodeGenLib), `spUpdateExistingEntityFieldsFromSchema` joins four
+    // pg_catalog views directly; PG estimates those view scans at rows=1 and picks
+    // nested loops that take 2–5+ minutes per call (hanging IT178 OLS1 on the 300s
+    // budget). Hash/merge joins complete the exact same batch in ~1.7s, and
+    // `RESET enable_nestloop` restores the session setting immediately afterward.
     return [
+        `SET enable_nestloop = off;`,
         `SELECT ${core}."spRebindLayeredOuterViewsInSchema"(${app});`,
         `UPDATE ${core}."EntityField" ef`,
         `   SET "AllowsNull" = (c.is_nullable = 'YES')`,
@@ -158,6 +167,7 @@ function buildPostgresRefreshSQL(coreSchema: string, appSchema: string, otherEnt
         `SELECT * FROM ${core}."spDeleteUnneededEntityFields"(${fieldExcluded});`,
         `SELECT * FROM ${core}."spUpdateExistingEntityFieldsFromSchema"(${fieldExcluded});`,
         `SELECT * FROM ${core}."spSetDefaultColumnWidthWhereNeeded"(${fieldExcluded});`,
+        `RESET enable_nestloop;`,
     ].join('\n');
 }
 

@@ -11,6 +11,7 @@ import { MetadataProviderFor } from "./infoProviderResolution";
 import { DatabasePlatform } from "./platformSQL";
 import { ParsePlatformVariants, PlatformVariantsJSON, ResolvePlatformVariant } from "./platformVariants";
 import { UUIDsEqual } from "@memberjunction/global";
+import { GetDialect } from "@memberjunction/sql-dialect";
 
 /**
  * Represents the tenant context for a given request in a multi-tenant deployment.
@@ -85,6 +86,25 @@ export interface APIKeyActingContext {
      * filter to `(1=0)` (match nothing), same as any unresolved token.
      */
     ActingCompanyIDs?: string[];
+}
+
+/**
+ * Per-request server-stamped user impersonation context, carried on a cloned {@link UserInfo}
+ * so record-change tracking (`MJ: Record Changes`) and audit logs can permanently record the
+ * impersonating actor alongside the impersonated target user.
+ *
+ * TRUST BOUNDARY: populated strictly server-side from verified impersonation API keys;
+ * never a database/GraphQL field and never client-settable.
+ */
+export interface ImpersonationSessionContext {
+    /** Authenticated actor user ID who initiated the impersonation session (null for legacy keys). */
+    readonly ActorUserID: string | null;
+    /** Target user ID being impersonated. */
+    readonly TargetUserID: string;
+    /** `MJ: API Keys.ID` of the temporary impersonation key. */
+    readonly APIKeyID: string;
+    /** Impersonation execution mode (`'ViewAs'` read-only or `'ActAs'` write-enabled). */
+    readonly Mode: 'ViewAs' | 'ActAs';
 }
 
 /**
@@ -300,6 +320,21 @@ export class UserInfo extends BaseInfo {
     }
     public set APIKeyActingContext(value: APIKeyActingContext | undefined) {
         this._aPIKeyActingContext = value;
+    }
+
+    private _impersonationContext?: ImpersonationSessionContext = undefined;
+
+    /**
+     * Per-request impersonation attribution context stamped server-side onto cloned `UserInfo`
+     * instances for active impersonation sessions. Consumed by `DatabaseProviderBase.BuildRecordChangePayload`
+     * so `MJ: Record Changes` rows written during `ActAs` record both the target user and the
+     * impersonating actor. Not a DB/GraphQL field and never exposed to clients.
+     */
+    public get ImpersonationContext(): ImpersonationSessionContext | undefined {
+        return this._impersonationContext;
+    }
+    public set ImpersonationContext(value: ImpersonationSessionContext | undefined) {
+        this._impersonationContext = value;
     }
 
     private _aPIKeyRowFilters?: APIKeyRowFilterBinding[] = undefined;
@@ -529,6 +564,22 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
     PlatformVariants: string | null = null
 
     /**
+     * JSON document (IRowLevelSecurityEnforcementAnalysis) recording per-platform classification
+     * results from the deterministic SQL parser.
+     */
+    EnforcementAnalysis: string | null = null
+
+    /**
+     * Effective enforcement layer for this install platform: 'Native', 'View', or 'Application'.
+     */
+    EnforcementLayer: 'Application' | 'Native' | 'View' | null = null
+
+    /**
+     * UTC timestamp when the deterministic RLS filter classifier last analyzed this filter.
+     */
+    EnforcementAnalyzedAt: Date | null = null
+
+    /**
      * Timestamp when the filter was created
      */
     __mj_CreatedAt: Date = null
@@ -573,7 +624,8 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
      */
     public MarkupFilterText(user: UserInfo, options?: MarkupFilterOptions): string {
         const rawFilterText = options?.platform ? this.GetPlatformFilterText(options.platform) : this.FilterText;
-        const ret = this.substituteTokens(rawFilterText, user);
+        const allowBracketIdentifiers = RowLevelSecurityFilterInfo.allowsBracketIdentifiers(options?.platform);
+        const ret = this.substituteTokens(rawFilterText, user, allowBracketIdentifiers);
         const unresolvedMatch = ret.match(/\{\{(?:User|Acting)\w+\}\}/);
         if (unresolvedMatch) {
             if (options?.unresolvedBehavior === 'match-nothing') {
@@ -608,13 +660,23 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
             return literal;
         }
         const rawFilterText = options?.platform ? this.GetPlatformFilterText(options.platform) : this.FilterText;
-        return this.substituteTokens(this.bindWholeLiteralTokens(rawFilterText, user, binder), user);
+        const allowBracketIdentifiers = RowLevelSecurityFilterInfo.allowsBracketIdentifiers(options?.platform);
+        return this.substituteTokens(
+            this.bindWholeLiteralTokens(rawFilterText, user, binder, allowBracketIdentifiers),
+            user,
+            allowBracketIdentifiers
+        );
     }
 
     /** Substitutes every token the user resolves as escaped literal text; unresolved tokens are left in place. */
-    private substituteTokens(text: string, user: UserInfo): string {
+    private substituteTokens(text: string, user: UserInfo, allowBracketIdentifiers = true): string {
         let ret = text
         if (user) {
+            // Unified empty-identity rule (shared with database-native RLS NULLIF(..., '')):
+            // walk SQL literals/comments/identifiers first so ONLY standalone whole-literal
+            // `'{{Token}}'` / `N'{{Token}}'` tokens with an empty resolved value become SQL NULL
+            // (never breaking out of embedded escaped quotes inside larger string literals).
+            ret = this.replaceEmptyWholeLiteralTokensWithNull(ret, user, allowBracketIdentifiers);
             const keys = Object.keys(user)
             for (let i = 0; i < keys.length; i++) {
                 const key = keys[i];
@@ -624,31 +686,99 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
                 // string "undefined" — which made negation-shaped filters
                 // (Col <> '{{UserX}}') match every row. Undefined is unresolved, period.
                 if (val != null && typeof val !== 'object') {
-                    // Escape embedded quotes in the substituted value: a user-sourced value
-                    // containing an apostrophe must not break (or rewrite) the predicate —
-                    // the same defect class as the tenant-header injection, in the engine
-                    // every RLS filter depends on.
-                    const escaped = String(val).replace(/'/g, "''");
-                    // ...and pass it as a replacement FUNCTION, so `$&`/`` $` ``/`$'`/`$$`
-                    // inside the value are data rather than splice directives. A string
-                    // replacement here rewrote the predicate the quote-escaping above is
-                    // there to protect. See issue #3171.
-                    ret = ret.replace(new RegExp(`{{User${key}}}`, 'g'), () => escaped)
+                    const strVal = String(val);
+                    if (strVal.length === 0) {
+                        ret = ret.replace(new RegExp(`\\{\\{User${key}\\}\\}`, 'g'), () => '');
+                    } else {
+                        // Escape embedded quotes in the substituted value: a user-sourced value
+                        // containing an apostrophe must not break (or rewrite) the predicate —
+                        // the same defect class as the tenant-header injection, in the engine
+                        // every RLS filter depends on.
+                        const escaped = strVal.replace(/'/g, "''");
+                        // ...and pass it as a replacement FUNCTION, so `$&`/`` $` ``/`$'`/`$$`
+                        // inside the value are data rather than splice directives. A string
+                        // replacement here rewrote the predicate the quote-escaping above is
+                        // there to protect. See issue #3171.
+                        ret = ret.replace(new RegExp(`{{User${key}}}`, 'g'), () => escaped)
+                    }
                 }
             }
-            // Per-session magic-link resource scope. Fail-closed: an absent scope resolves
-            // to '' so a resource-pinned predicate (e.g. ID = '{{ScopeResourceID}}') matches
-            // NO rows rather than leaking — a session without the scope sees nothing.
+            // Per-session magic-link resource scope. Whole-literal empty scopes already became
+            // SQL NULL above; any remaining inline occurrences inside larger literals become ''.
             const scope = user.MagicLinkScope;
-            // Replacement functions — see the note on the user-token loop above (#3171).
-            const scopeID = (scope?.ResourceID ?? '').replace(/'/g, "''");
-            const scopeType = (scope?.ResourceType ?? '').replace(/'/g, "''");
-            ret = ret.replace(/\{\{ScopeResourceID\}\}/g, () => scopeID);
-            ret = ret.replace(/\{\{ScopeResourceType\}\}/g, () => scopeType);
+            const rawScopeID = scope?.ResourceID ?? '';
+            const rawScopeType = scope?.ResourceType ?? '';
+            if (rawScopeID.length === 0) {
+                ret = ret.replace(/\{\{ScopeResourceID\}\}/g, () => '');
+            } else {
+                const scopeID = rawScopeID.replace(/'/g, "''");
+                ret = ret.replace(/\{\{ScopeResourceID\}\}/g, () => scopeID);
+            }
+            if (rawScopeType.length === 0) {
+                ret = ret.replace(/\{\{ScopeResourceType\}\}/g, () => '');
+            } else {
+                const scopeType = rawScopeType.replace(/'/g, "''");
+                ret = ret.replace(/\{\{ScopeResourceType\}\}/g, () => scopeType);
+            }
 
             ret = this.resolveActingTokens(ret, user);
         }
         return ret;
+    }
+
+    /**
+     * Walks SQL string literals, quoted identifiers, and comments to replace standalone
+     * `'{{Token}}'` / `N'{{Token}}'` literals whose resolved scalar value is `''` with SQL `NULL`.
+     * Because it respects SQL string quoting (`''`), tokens inside larger string literals
+     * (e.g. `Notes LIKE '%''{{ScopeResourceID}}''%'`) are untouched and cannot cause string breakout.
+     */
+    private replaceEmptyWholeLiteralTokensWithNull(text: string, user: UserInfo, allowBracketIdentifiers: boolean): string {
+        let out = '';
+        let i = 0;
+        while (i < text.length) {
+            const ch = text[i];
+            const skipTo = RowLevelSecurityFilterInfo.endOfNonLiteralSpan(text, i, allowBracketIdentifiers);
+            if (skipTo > i) {
+                out += text.slice(i, skipTo);
+                i = skipTo;
+                continue;
+            }
+            if (ch !== "'") {
+                out += ch;
+                i++;
+                continue;
+            }
+            let end = i + 1;
+            while (end < text.length) {
+                if (text[end] === "'" && text[end + 1] === "'") {
+                    end += 2;
+                } else if (text[end] === "'") {
+                    break;
+                } else {
+                    end++;
+                }
+            }
+            const literal = text.slice(i, end + 1);
+            const tokenMatch = /^'\{\{(\w+)\}\}'$/.exec(literal);
+            const value = tokenMatch ? this.scalarTokenValue(tokenMatch[1], user) : undefined;
+            if (tokenMatch && value === '') {
+                if (/[Nn]$/.test(out) && !/[\w@#$]$/.test(out.slice(0, -1))) {
+                    out = out.slice(0, -1);
+                }
+                out += 'NULL';
+            } else {
+                out += literal;
+            }
+            i = end + 1;
+        }
+        return out;
+    }
+
+    private static allowsBracketIdentifiers(platform?: DatabasePlatform): boolean {
+        if (!platform) {
+            return true;
+        }
+        return GetDialect(platform).Lexical.IdentifierQuotes.some(q => q.Open === '[');
     }
 
     /**
@@ -683,12 +813,17 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
      * literals with `''` escapes, `[...]` and `"..."` identifiers, `--` and block comments), so a
      * token is bound only where it is a complete literal.
      */
-    private bindWholeLiteralTokens(text: string, user: UserInfo, binder: RowFilterParameterBinder): string {
+    private bindWholeLiteralTokens(
+        text: string,
+        user: UserInfo,
+        binder: RowFilterParameterBinder,
+        allowBracketIdentifiers = true
+    ): string {
         let out = '';
         let i = 0;
         while (i < text.length) {
             const ch = text[i];
-            const skipTo = RowLevelSecurityFilterInfo.endOfNonLiteralSpan(text, i);
+            const skipTo = RowLevelSecurityFilterInfo.endOfNonLiteralSpan(text, i, allowBracketIdentifiers);
             if (skipTo > i) {
                 out += text.slice(i, skipTo);
                 i = skipTo;
@@ -712,15 +847,24 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
             const literal = text.slice(i, end + 1);
             const tokenMatch = /^'\{\{(\w+)\}\}'$/.exec(literal);
             const value = tokenMatch ? this.scalarTokenValue(tokenMatch[1], user) : undefined;
-            const placeholder = tokenMatch && value !== undefined ? binder.Bind(tokenMatch[1], value) : null;
-            if (placeholder !== null) {
-                // An N'' prefix belongs to the literal being replaced.
+            if (tokenMatch && value === '') {
+                // Unified empty-identity rule: emit SQL NULL (not a bound empty string) so negation
+                // predicates like `Email <> '{{UserEmail}}'` fail closed just like native RLS.
                 if (/[Nn]$/.test(out) && !/[\w@#$]$/.test(out.slice(0, -1))) {
                     out = out.slice(0, -1);
                 }
-                out += placeholder;
+                out += 'NULL';
             } else {
-                out += literal;
+                const placeholder = tokenMatch && value !== undefined ? binder.Bind(tokenMatch[1], value) : null;
+                if (placeholder !== null) {
+                    // An N'' prefix belongs to the literal being replaced.
+                    if (/[Nn]$/.test(out) && !/[\w@#$]$/.test(out.slice(0, -1))) {
+                        out = out.slice(0, -1);
+                    }
+                    out += placeholder;
+                } else {
+                    out += literal;
+                }
             }
             i = end + 1;
         }
@@ -732,9 +876,9 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
      * starts there. Inside an identifier a doubled closing character (`]]`, `""`) is an escaped
      * character of the name, not its end.
      */
-    private static endOfNonLiteralSpan(text: string, i: number): number {
+    private static endOfNonLiteralSpan(text: string, i: number, allowBracketIdentifiers = true): number {
         const ch = text[i];
-        if (ch === '[' || ch === '"') {
+        if ((ch === '[' && allowBracketIdentifiers) || ch === '"') {
             const closeChar = ch === '[' ? ']' : '"';
             let close = text.indexOf(closeChar, i + 1);
             while (close >= 0 && text[close + 1] === closeChar) {

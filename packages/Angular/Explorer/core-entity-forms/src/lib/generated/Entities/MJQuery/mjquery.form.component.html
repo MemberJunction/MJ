@@ -14,7 +14,7 @@
     <mj-collapsible-panel
         SectionKey="queryDefinition"
         SectionName="Query Definition"
-        Icon="fa fa-file-code"
+        Icon="fa-solid fa-file-code"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -148,6 +148,15 @@
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="OwnerUserID"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+            LinkType="Record"
+        ></mj-form-field>
 
     </mj-collapsible-panel>
 
@@ -155,7 +164,7 @@
     <mj-collapsible-panel
         SectionKey="performanceQuality"
         SectionName="Performance & Quality"
-        Icon="fa fa-chart-line"
+        Icon="fa-solid fa-chart-line"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -230,7 +239,7 @@
     <mj-collapsible-panel
         SectionKey="cachingExecutionSettings"
         SectionName="Caching & Execution Settings"
-        Icon="fa fa-sliders-h"
+        Icon="fa-solid fa-sliders"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -288,7 +297,7 @@
     <mj-collapsible-panel
         SectionKey="aIEmbeddings"
         SectionName="AI & Embeddings"
-        Icon="fa fa-brain"
+        Icon="fa-solid fa-brain"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -315,7 +324,7 @@
     <mj-collapsible-panel
         SectionKey="systemMetadata"
         SectionName="System Metadata"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -347,7 +356,7 @@
     <mj-collapsible-panel
         SectionKey="mJDataContextItems"
         SectionName="Data Context Items"
-        Icon="fa fa-database"
+        Icon="fa-solid fa-database"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -372,7 +381,7 @@
     <mj-collapsible-panel
         SectionKey="mJQueryFields"
         SectionName="Query Fields"
-        Icon="fa fa-table"
+        Icon="fa-solid fa-table"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -397,7 +406,7 @@
     <mj-collapsible-panel
         SectionKey="mJQueryPermissions"
         SectionName="Query Permissions"
-        Icon="fa fa-shield-alt"
+        Icon="fa-solid fa-shield-alt"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -422,7 +431,7 @@
     <mj-collapsible-panel
         SectionKey="mJQueryDependenciesDependsOnQueryID"
         SectionName="Query Dependencies (Depends On Query)"
-        Icon="fa fa-project-diagram"
+        Icon="fa-solid fa-project-diagram"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -447,7 +456,7 @@
     <mj-collapsible-panel
         SectionKey="mJQueryParameters"
         SectionName="Query Parameters"
-        Icon="fa fa-code"
+        Icon="fa-solid fa-code"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -472,7 +481,7 @@
     <mj-collapsible-panel
         SectionKey="mJQueryDependenciesQueryID"
         SectionName="Query Dependencies (Query)"
-        Icon="fa fa-project-diagram"
+        Icon="fa-solid fa-project-diagram"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -497,7 +506,7 @@
     <mj-collapsible-panel
         SectionKey="mJQueryEntities"
         SectionName="Query Entities"
-        Icon="fa fa-search"
+        Icon="fa-solid fa-search"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -522,7 +531,7 @@
     <mj-collapsible-panel
         SectionKey="mJQuerySQLs"
         SectionName="Query SQLs"
-        Icon="fa fa-terminal"
+        Icon="fa-solid fa-terminal"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -547,7 +556,7 @@
     <mj-collapsible-panel
         SectionKey="mJMaterializedResultQueries"
         SectionName="Materialized Result Queries"
-        Icon="fa fa-table"
+        Icon="fa-solid fa-table"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -572,7 +581,7 @@
     <mj-collapsible-panel
         SectionKey="mJLists"
         SectionName="Lists"
-        Icon="fa fa-list-ul"
+        Icon="fa-solid fa-list-ul"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"

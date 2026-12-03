@@ -1,0 +1,537 @@
+@if (ShouldRender) {
+  <section
+    class="dashboard-layer-bar dashboard-layer-bar--edit"
+    [class.dashboard-layer-bar--compact]="Compact"
+    [class.dashboard-layer-bar--target-global]="CanEditLayers && EditTarget === 'global'"
+    [class.dashboard-layer-bar--target-role]="CanEditLayers && EditTarget === 'role'"
+    role="region"
+    aria-label="Dashboard layout layers and versions">
+
+    <!-- Primary Row: Active Layer Stack + Saved Versions + Safe Reset / Admin Target Switcher -->
+    <div class="layer-bar-primary">
+      <div class="layer-stack" aria-label="Active layer hierarchy">
+        <span
+          class="layer-pill layer-pill--base"
+          [class.layer-pill--role]="BaseScope === 'role'">
+          <i [class]="BaseScope === 'role' ? 'fa-solid fa-user-shield' : 'fa-solid fa-globe'" aria-hidden="true"></i>
+          <span class="layer-pill-label">Base: {{ BaseLayerLabel }}</span>
+        </span>
+
+        <i class="fa-solid fa-arrow-right layer-stack-arrow" aria-hidden="true"></i>
+
+        @if (CanEditLayers && EditTarget === 'global') {
+          <span class="layer-pill layer-pill--editing-global">
+            <i class="fa-solid fa-globe" aria-hidden="true"></i>
+            <span class="layer-pill-label">Editing: Org Default (Global)</span>
+          </span>
+        } @else if (CanEditLayers && EditTarget === 'role') {
+          <span class="layer-pill layer-pill--editing-role">
+            <i class="fa-solid fa-user-shield" aria-hidden="true"></i>
+            <span class="layer-pill-label">Editing: Role — {{ SelectedRoleName || 'Select Role' }}</span>
+          </span>
+        } @else {
+          <span
+            class="layer-pill layer-pill--personal"
+            [class.layer-pill--customized]="OverrideBreakdown.HasCustomizations">
+            <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
+            <span class="layer-pill-label">Your Layer: {{ PersonalLayerSummary }}</span>
+          </span>
+
+          @if (BreakdownBadges.length > 0) {
+            <span class="layer-breakdown-list" aria-label="Customization breakdown">
+              @for (item of BreakdownBadges; track item) {
+                <span class="layer-breakdown-chip">{{ item }}</span>
+              }
+            </span>
+          }
+
+          <!-- Saved Versions Popover Trigger -->
+          <div class="layer-versions-wrap">
+            <button
+              type="button"
+              mjButton
+              Variant="outline"
+              Size="sm"
+              class="layer-versions-btn"
+              [attr.aria-expanded]="VersionsPopoverOpen"
+              aria-haspopup="dialog"
+              [disabled]="IsSaving"
+              (click)="ToggleVersionsPopover()">
+              <i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i>
+              <span>Versions</span>
+              @if (SavedVersions.length > 0) {
+                <span class="layer-versions-count">{{ SavedVersions.length }}</span>
+              }
+              <i [class]="VersionsPopoverOpen ? 'fa-solid fa-chevron-up' : 'fa-solid fa-chevron-down'" aria-hidden="true"></i>
+            </button>
+
+            @if (VersionsPopoverOpen) {
+              <div
+                class="layer-versions-popover"
+                role="dialog"
+                aria-label="Saved layout versions">
+                <div class="versions-popover-header">
+                  <span class="versions-popover-title">
+                    <i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i>
+                    Saved Layout Versions
+                  </span>
+                  <button
+                    type="button"
+                    class="versions-popover-close"
+                    aria-label="Close versions menu"
+                    (click)="CloseVersionsPopover()">
+                    <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                  </button>
+                </div>
+
+                <!-- Inline Save Layout Snapshot Form -->
+                <div class="versions-save-row">
+                  <input
+                    type="text"
+                    class="versions-name-input"
+                    aria-label="Snapshot name"
+                    placeholder="Save snapshot (e.g. Q4 Review)"
+                    [(ngModel)]="NewSnapshotName"
+                    (keydown.enter)="OnSaveSnapshotSubmit()" />
+                  <button
+                    type="button"
+                    mjButton
+                    Variant="primary"
+                    Size="sm"
+                    class="versions-save-btn"
+                    [disabled]="IsSaving"
+                    (click)="OnSaveSnapshotSubmit()">
+                    <i class="fa-solid fa-floppy-disk" aria-hidden="true"></i>
+                    Save
+                  </button>
+                </div>
+
+                <!-- Saved Snapshots List -->
+                @if (SavedVersions.length === 0) {
+                  <p class="versions-empty">No saved versions yet. Save a snapshot to switch back anytime.</p>
+                } @else {
+                  <ul class="versions-list" aria-label="Saved snapshots">
+                    @for (version of SavedVersions; track version.id) {
+                      <li
+                        class="version-row"
+                        [class.is-active]="version.id === ActiveVersionId"
+                        [attr.data-version-id]="version.id">
+                        <div class="version-info">
+                          <div class="version-title-line">
+                            <span class="version-name">{{ version.name }}</span>
+                            @if (version.autoSaved) {
+                              <span class="version-auto-badge">Auto-saved</span>
+                            }
+                          </div>
+                          <div class="version-meta">
+                            @if (FormatVersionTimestamp(version.createdAt)) {
+                              <span class="version-time">{{ FormatVersionTimestamp(version.createdAt) }}</span>
+                            }
+                            @if (version.summary) {
+                              <span class="version-summary">{{ version.summary }}</span>
+                            }
+                          </div>
+                        </div>
+                        <div class="version-actions">
+                          <button
+                            type="button"
+                            class="version-action-btn version-restore-btn"
+                            [attr.aria-label]="'Restore ' + version.name"
+                            [disabled]="IsSaving"
+                            (click)="OnRestoreVersionClick(version.id)">
+                            <i class="fa-solid fa-rotate-left" aria-hidden="true"></i>
+                            Restore
+                          </button>
+                          <button
+                            type="button"
+                            class="version-action-btn version-delete-btn"
+                            [attr.aria-label]="'Delete ' + version.name"
+                            title="Delete snapshot"
+                            [disabled]="IsSaving"
+                            (click)="OnDeleteVersionClick(version.id)">
+                            <i class="fa-solid fa-trash" aria-hidden="true"></i>
+                          </button>
+                        </div>
+                      </li>
+                    }
+                  </ul>
+                }
+              </div>
+            }
+          </div>
+        }
+      </div>
+
+      <div class="layer-bar-controls">
+        @if (ShowLayoutWidthToggle) {
+          <div class="layer-width-switcher" role="radiogroup" aria-label="Dashboard width">
+            <span class="layer-width-label">Width:</span>
+            <div class="layer-width-segments">
+              <button
+                type="button"
+                role="radio"
+                class="layer-width-btn"
+                data-layout-width="standard"
+                [class.is-active]="LayoutWidth === 'standard'"
+                [attr.aria-checked]="LayoutWidth === 'standard'"
+                [disabled]="IsSaving || LayoutWidthDisabled"
+                title="Balanced centered width"
+                (click)="SelectLayoutWidth('standard')">
+                <i class="fa-solid fa-compress" aria-hidden="true"></i>
+                <span>Standard</span>
+              </button>
+              <button
+                type="button"
+                role="radio"
+                class="layer-width-btn"
+                data-layout-width="full"
+                [class.is-active]="LayoutWidth === 'full'"
+                [attr.aria-checked]="LayoutWidth === 'full'"
+                [disabled]="IsSaving || LayoutWidthDisabled"
+                title="Full edge-to-edge width"
+                (click)="SelectLayoutWidth('full')">
+                <i class="fa-solid fa-expand" aria-hidden="true"></i>
+                <span>Full Width</span>
+              </button>
+            </div>
+          </div>
+        }
+
+        @if (EditTarget === 'personal' && OverrideBreakdown.HasCustomizations) {
+          <button
+            type="button"
+            mjButton
+            Variant="outline"
+            Size="sm"
+            class="layer-reset-btn"
+            [disabled]="IsSaving"
+            (click)="OpenResetDialog()">
+            <i class="fa-solid fa-rotate-left" aria-hidden="true"></i>
+            Reset…
+          </button>
+        }
+
+        @if (CanEditLayers) {
+          <div class="layer-target-switcher" role="radiogroup" aria-label="Editing target layer">
+            <span class="layer-target-label">Editing Target:</span>
+            <div class="layer-target-segments">
+              <button
+                type="button"
+                role="radio"
+                class="layer-target-btn"
+                data-target="personal"
+                [class.is-active]="EditTarget === 'personal'"
+                [attr.aria-checked]="EditTarget === 'personal'"
+                [disabled]="IsSaving"
+                (click)="SelectTarget('personal')">
+                <i class="fa-solid fa-user" aria-hidden="true"></i>
+                My View (Personal)
+              </button>
+              <button
+                type="button"
+                role="radio"
+                class="layer-target-btn layer-target-btn--global"
+                data-target="global"
+                [class.is-active]="EditTarget === 'global'"
+                [attr.aria-checked]="EditTarget === 'global'"
+                [disabled]="IsSaving"
+                (click)="SelectTarget('global')">
+                <i class="fa-solid fa-globe" aria-hidden="true"></i>
+                Org Default (Global)
+              </button>
+              <button
+                type="button"
+                role="radio"
+                class="layer-target-btn layer-target-btn--role"
+                data-target="role"
+                [class.is-active]="EditTarget === 'role'"
+                [attr.aria-checked]="EditTarget === 'role'"
+                [disabled]="IsSaving"
+                (click)="SelectTarget('role')">
+                <i class="fa-solid fa-user-shield" aria-hidden="true"></i>
+                Role Layout
+              </button>
+            </div>
+          </div>
+        }
+      </div>
+    </div>
+
+    <!-- Contextual Banner Row (Admin Edit mode) -->
+    @if (CanEditLayers) {
+      @if (EditTarget === 'personal') {
+        <div class="layer-banner layer-banner--personal" role="status">
+          <i class="fa-solid fa-user" aria-hidden="true"></i>
+          <span>Editing <strong>My View (Personal)</strong> — saved only to your personal dashboard state; Org and Role defaults remain untouched.</span>
+        </div>
+      } @else if (EditTarget === 'global') {
+        <div class="layer-banner layer-banner--global" role="status">
+          <div class="layer-banner-message">
+            <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+            <span><strong>Editing Org Default</strong> — changes apply to all users without a role layout.</span>
+          </div>
+          <div class="layer-banner-actions">
+            <button
+              type="button"
+              mjButton
+              Variant="outline"
+              Size="sm"
+              class="layer-locks-toggle-btn"
+              [attr.aria-expanded]="LocksPanelOpen"
+              (click)="ToggleLocksPanel()">
+              <i class="fa-solid fa-lock" aria-hidden="true"></i>
+              Placement Locks ({{ LockedPlacementCount }}/{{ LayerPlacements.length }})
+              <i [class]="LocksPanelOpen ? 'fa-solid fa-chevron-up' : 'fa-solid fa-chevron-down'" aria-hidden="true"></i>
+            </button>
+          </div>
+        </div>
+      } @else if (EditTarget === 'role') {
+        <div class="layer-banner layer-banner--role" role="status">
+          <div class="layer-banner-role-row">
+            <div class="layer-role-picker">
+              <label class="layer-role-picker-label" for="mj-dashboard-role-select">
+                <i class="fa-solid fa-user-shield" aria-hidden="true"></i>
+                Role:
+              </label>
+              <select
+                id="mj-dashboard-role-select"
+                class="layer-role-select"
+                aria-label="Select role layout"
+                [disabled]="RolesLoading || IsSaving"
+                [value]="SelectedRoleId || ''"
+                (change)="OnRoleSelectChange(ReadSelectValue($event))">
+                @if (RolesLoading) {
+                  <option value="">Loading roles...</option>
+                } @else if (AvailableRoles.length === 0) {
+                  <option value="">No roles available</option>
+                } @else {
+                  @if (!SelectedRoleId) {
+                    <option value="">Choose a role...</option>
+                  }
+                  @if (RolesWithLayouts.length > 0) {
+                    <optgroup label="Roles with Custom Layouts">
+                      @for (role of RolesWithLayouts; track role.RoleId) {
+                        <option [value]="role.RoleId" [selected]="role.RoleId === SelectedRoleId">
+                          {{ role.RoleName }} (Custom · Priority {{ role.Priority }})
+                        </option>
+                      }
+                    </optgroup>
+                  }
+                  @if (RolesWithoutLayouts.length > 0) {
+                    <optgroup label="Roles Inheriting Org Default">
+                      @for (role of RolesWithoutLayouts; track role.RoleId) {
+                        <option [value]="role.RoleId" [selected]="role.RoleId === SelectedRoleId">
+                          {{ role.RoleName }} (Uses Org Default)
+                        </option>
+                      }
+                    </optgroup>
+                  }
+                }
+              </select>
+            </div>
+
+            @if (SelectedRoleId && SelectedRoleHasLayout) {
+              <div class="layer-role-meta">
+                <span class="layer-priority-badge" title="Higher priority wins when a user belongs to multiple roles">
+                  <i class="fa-solid fa-arrow-up-wide-short" aria-hidden="true"></i>
+                  Priority:
+                  <input
+                    type="number"
+                    class="layer-priority-input"
+                    aria-label="Role layout priority"
+                    [disabled]="IsSaving"
+                    [value]="SelectedRolePriority"
+                    (change)="OnPriorityInputChange(ReadInputValue($event))" />
+                </span>
+
+                <button
+                  type="button"
+                  mjButton
+                  Variant="outline"
+                  Size="sm"
+                  class="layer-locks-toggle-btn"
+                  [attr.aria-expanded]="LocksPanelOpen"
+                  (click)="ToggleLocksPanel()">
+                  <i class="fa-solid fa-lock" aria-hidden="true"></i>
+                  Placement Locks ({{ LockedPlacementCount }}/{{ LayerPlacements.length }})
+                  <i [class]="LocksPanelOpen ? 'fa-solid fa-chevron-up' : 'fa-solid fa-chevron-down'" aria-hidden="true"></i>
+                </button>
+
+                <button
+                  type="button"
+                  mjButton
+                  Variant="danger"
+                  Size="sm"
+                  class="layer-delete-role-btn"
+                  [disabled]="IsSaving"
+                  (click)="OnDeleteRoleLayoutClick()">
+                  <i class="fa-solid fa-trash" aria-hidden="true"></i>
+                  Delete Role Layout
+                </button>
+              </div>
+            } @else if (SelectedRoleId) {
+              <button
+                type="button"
+                mjButton
+                Variant="primary"
+                Size="sm"
+                class="layer-create-role-btn"
+                [disabled]="IsSaving"
+                (click)="OnCreateRoleLayoutClick()">
+                <i class="fa-solid fa-copy" aria-hidden="true"></i>
+                Create role layout (copies Org Default)
+              </button>
+            }
+          </div>
+
+          @if (SelectedRoleId && SelectedRoleHasLayout) {
+            <div class="layer-banner-message">
+              <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+              <span><strong>Editing Role Layout: {{ SelectedRoleName }}</strong> — overrides Org Default for members of this role.</span>
+            </div>
+          } @else if (SelectedRoleId) {
+            <div class="layer-banner-message">
+              <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+              <span><strong>{{ SelectedRoleName }}</strong> currently inherits Org Default. Create a role layout to customize it independently.</span>
+            </div>
+          }
+        </div>
+      }
+    }
+
+    <!-- Expandable Per-Placement Lock / Unlock Manager (Admin Org Default or Role Layout Mode) -->
+    @if (IsEditingBaseLayer && LocksPanelOpen) {
+      <div class="layer-locks-panel" role="region" aria-label="Mandatory placement locks">
+        <div class="layer-locks-header">
+          <span class="layer-locks-title">
+            <i class="fa-solid fa-lock" aria-hidden="true"></i>
+            Mandatory Placements
+          </span>
+          <span class="layer-locks-hint">Locked widgets cannot be moved, resized, hidden, or removed by individual users.</span>
+        </div>
+
+        @if (LayerPlacements.length === 0) {
+          <p class="layer-locks-empty">No widgets in this layer yet. Add a widget to configure locks.</p>
+        } @else {
+          <div class="layer-locks-grid">
+            @for (placement of LayerPlacements; track placement.PlacementId) {
+              <div class="layer-lock-row" [class.is-locked]="placement.Locked" [attr.data-placement-id]="placement.PlacementId">
+                <div class="layer-lock-info">
+                  <i [class]="placement.Icon || 'fa-solid fa-cubes'" class="layer-lock-icon" aria-hidden="true"></i>
+                  <span class="layer-lock-name">{{ placement.Title }}</span>
+                  <span class="layer-lock-span">{{ placement.ColSpan }}/12 cols</span>
+                </div>
+                <button
+                  type="button"
+                  class="layer-lock-toggle"
+                  [class.is-locked]="placement.Locked"
+                  [attr.aria-pressed]="placement.Locked"
+                  [attr.aria-label]="(placement.Locked ? 'Unlock ' : 'Lock ') + placement.Title"
+                  [title]="placement.Locked ? 'Locked (mandatory) — click to unlock' : 'Unlocked — click to lock'"
+                  [disabled]="IsSaving"
+                  (click)="OnTogglePlacementLock(placement.PlacementId)">
+                  <i [class]="placement.Locked ? 'fa-solid fa-lock' : 'fa-solid fa-lock-open'" aria-hidden="true"></i>
+                  {{ placement.Locked ? 'Locked' : 'Unlocked' }}
+                </button>
+              </div>
+            }
+          </div>
+        }
+      </div>
+    }
+
+    <!-- Hidden Base Placements Restore Strip (Personal Customize Mode) -->
+    @if (EditTarget === 'personal' && HiddenPlacements.length > 0) {
+      <div class="layer-hidden-strip" role="region" aria-label="Hidden default widgets">
+        <span class="layer-hidden-label">
+          <i class="fa-solid fa-eye-slash" aria-hidden="true"></i>
+          Hidden from your view:
+        </span>
+        @for (item of HiddenPlacements; track item.PlacementId) {
+          <button
+            type="button"
+            class="layer-restore-chip"
+            [attr.aria-label]="'Restore ' + item.Title"
+            [disabled]="IsSaving"
+            (click)="OnRestoreHiddenClick(item.PlacementId)">
+            <i class="fa-solid fa-plus" aria-hidden="true"></i>
+            {{ item.Title }}
+          </button>
+        }
+      </div>
+    }
+  </section>
+
+  <!-- Confirm Reset Modal Dialog (role="alertdialog", MJ button convention: Confirm LEFT, Cancel RIGHT) -->
+  @if (ResetDialogOpen) {
+    <div class="layer-reset-backdrop" (click)="CloseResetDialog()">
+      <div
+        class="layer-reset-dialog"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="layer-reset-dialog-title"
+        aria-describedby="layer-reset-dialog-desc"
+        (click)="$event.stopPropagation()">
+        <div class="reset-dialog-header">
+          <div class="reset-dialog-icon" aria-hidden="true">
+            <i class="fa-solid fa-rotate-left"></i>
+          </div>
+          <div class="reset-dialog-heading">
+            <h3 id="layer-reset-dialog-title" class="reset-dialog-title">
+              Reset layout to {{ BaseDefaultLabel }}?
+            </h3>
+            <p id="layer-reset-dialog-desc" class="reset-dialog-desc">
+              {{ ResetSummaryText }}
+            </p>
+          </div>
+        </div>
+
+        <label class="reset-snapshot-option">
+          <input
+            type="checkbox"
+            class="reset-snapshot-checkbox"
+            [checked]="SaveSnapshotBeforeReset"
+            (change)="SaveSnapshotBeforeReset = ReadCheckboxChecked($event)" />
+          <span class="reset-snapshot-label">
+            Save a snapshot of my current layout before resetting
+          </span>
+        </label>
+
+        @if (SaveSnapshotBeforeReset) {
+          <div class="reset-snapshot-name-wrap">
+            <input
+              type="text"
+              class="reset-snapshot-name-input"
+              aria-label="Pre-reset snapshot name"
+              placeholder="Optional snapshot name (defaults to timestamp)"
+              [(ngModel)]="ResetSnapshotName"
+              (keydown.enter)="OnConfirmReset()" />
+          </div>
+        }
+
+        <div class="reset-dialog-actions">
+          <button
+            type="button"
+            mjButton
+            Variant="primary"
+            Size="sm"
+            class="layer-reset-confirm-btn"
+            [disabled]="IsSaving"
+            (click)="OnConfirmReset()">
+            <i [class]="SaveSnapshotBeforeReset ? 'fa-solid fa-floppy-disk' : 'fa-solid fa-rotate-left'" aria-hidden="true"></i>
+            {{ SaveSnapshotBeforeReset ? 'Save Snapshot & Reset' : 'Reset Layout' }}
+          </button>
+          <button
+            type="button"
+            mjButton
+            Variant="outline"
+            Size="sm"
+            class="layer-reset-cancel-btn"
+            (click)="CloseResetDialog()">
+            Cancel
+          </button>
+        </div>
+      </div>
+    </div>
+  }
+}

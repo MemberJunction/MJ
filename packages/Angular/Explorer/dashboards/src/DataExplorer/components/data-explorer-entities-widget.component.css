@@ -1,0 +1,50 @@
+:host {
+  display: block;
+  height: 100%;
+}
+
+.dew-widget {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mj-space-3);
+  padding: var(--mj-space-3);
+  background: var(--mj-bg-surface);
+  color: var(--mj-text-primary);
+  height: 100%;
+  overflow-y: auto;
+}
+
+.dew-kpi-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--mj-space-2);
+}
+
+.dew-list {
+  min-height: 0;
+  flex: 0 0 auto;
+}
+
+.dew-row-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.dew-row-title {
+  font-size: var(--mj-text-sm);
+  font-weight: var(--mj-font-medium);
+  color: var(--mj-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dew-row-trailing {
+  flex-shrink: 0;
+}
+
+.dew-empty {
+  color: var(--mj-text-secondary);
+  font-size: var(--mj-text-sm);
+}

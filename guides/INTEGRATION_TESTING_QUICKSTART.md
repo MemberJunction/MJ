@@ -22,9 +22,12 @@ never proves the real cache fingerprint is correct; a browser never notices that
 payload came back with 2 columns instead of 5, and it can't count how many times the cache was
 read. This tier asserts exactly those things — against the live dev database, deterministically.
 
-**The rule for shipping:** no server-side feature is done until the deterministic integration
-tier passes headless (`npm run test:integration`), and new server capability comes with new
-integration coverage.
+**The rule for shipping:** while PR CI runs only the `$0` deterministic gate
+(`pnpm run test:integration`), **local developer and agent integration test runs MUST ALWAYS
+execute BOTH `"Integration Tests — Deterministic"` AND `"Integration Tests — Live Model"`** (with
+`MJAPI` running and `AI_VENDOR_API_KEY__*` loaded into both `.env` and `packages/MJAPI/.env` via
+script without reading/printing secret values), and new server capability comes with new integration
+coverage.
 
 ---
 
@@ -443,13 +446,18 @@ bundle, check — in order — metadata seeded, suite package built, `checkModul
 ### 3.2 The whole tier
 
 ```bash
-npm run test:integration                      # deterministic suite (gated checks report Skipped)
-RUN_MUTATION_TESTS=1 npm run test:integration # + mutation-gated checks inside the bundles
+pnpm run test:integration                                                                   # deterministic suite (PR CI gate, $0)
+RUN_MUTATION_TESTS=1 pnpm run test:integration                                              # + mutation-gated checks inside the bundles
+MJ_INTEGRATION_TEST=1 RUN_AGENT_TESTS=1 pnpm mj test suite "Integration Tests — Live Model" # live-model suite (ALWAYS required on local runs)
 ```
 
-`npm run test:integration` is exactly
+`pnpm run test:integration` is exactly
 `MJ_INTEGRATION_TEST=1 node packages/MJCLI/bin/run.js test suite "Integration Tests — Deterministic"` — the suite runs
-serially, one `MJ: Test Runs` row per test, one exit code for CI.
+serially, one `MJ: Test Runs` row per test, one exit code for CI. While PR CI runs only the `$0`
+deterministic gate, **local developer/agent integration runs MUST ALWAYS execute both
+`"Integration Tests — Deterministic"` AND `"Integration Tests — Live Model"`** with `MJAPI` up and
+`AI_VENDOR_API_KEY__*` extracted into both `.env` and `packages/MJAPI/.env` via script (never
+reading or printing secret values).
 
 ### 3.3 One test / one suite — `mj test`
 

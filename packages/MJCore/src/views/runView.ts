@@ -876,13 +876,19 @@ export class RunViewParams {
         // Compare Aggregates array
         if (!RunViewParams.aggregatesEqual(a.Aggregates, b.Aggregates)) return false;
 
+        // Compare server-attached security predicates (Finding 427)
+        if (!RunViewParams.arraysEqual(
+            GetServerSecurityPredicates(a),
+            GetServerSecurityPredicates(b),
+        )) return false;
+
         return true;
     }
 
     /**
      * Helper method to compare two string arrays for equality
      */
-    private static arraysEqual(a: string[] | undefined, b: string[] | undefined): boolean {
+    private static arraysEqual(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
         if (a === b) return true; // Same reference or both undefined
         if (!a || !b) return false; // One is undefined, the other isn't
         if (a.length !== b.length) return false;
@@ -1092,4 +1098,45 @@ export class RunView  {
         else
             return null;
     }
+}
+
+const SERVER_SECURITY_PREDICATES_SYMBOL: symbol = Symbol.for('__MJ_RUNVIEW_SERVER_SECURITY_PREDICATES__');
+
+type RunViewParamsWithServerPredicates = RunViewParams & Record<symbol, readonly string[] | undefined>;
+
+/**
+ * Attaches a server-authored SQL security predicate to a shallow copy of `params` using an own
+ * enumerable Symbol property (Finding 427).
+ *
+ * Trust boundary & security invariants:
+ * - **Trusted server code only**: ONLY server-side `PreRunView` security hooks may call this
+ *   helper. `Symbol.for(...)` is unforgeable across the wire (JSON / GraphQL / REST transports
+ *   cannot construct or transmit Symbol-keyed properties), NOT against untrusted code running
+ *   inside the same Node.js process.
+ * - **Preserved across `{ ...params }` copies**: own enumerable Symbols survive object spread in
+ *   downstream `PreRunView` hooks while remaining invisible to `Object.keys` and `JSON.stringify`.
+ * - **Separates trusted hook SQL from untrusted caller SQL**: `GenericDatabaseProvider` keeps
+ *   `ValidateUserProvidedSQLClause` and field-security screening strictly enforced on caller-supplied
+ *   `params.ExtraFilter`, and ANDs these server predicates alongside Row-Level Security.
+ */
+export function AttachServerSecurityPredicate(params: RunViewParams, sqlPredicate: string): RunViewParams {
+    const trimmed = sqlPredicate.trim();
+    if (!trimmed) {
+        return params;
+    }
+    const existing = GetServerSecurityPredicates(params);
+    const next: RunViewParamsWithServerPredicates = { ...params };
+    next[SERVER_SECURITY_PREDICATES_SYMBOL] = [...existing, trimmed];
+    return next;
+}
+
+/**
+ * Reads any server-authored SQL security predicates attached via {@link AttachServerSecurityPredicate}.
+ */
+export function GetServerSecurityPredicates(params: RunViewParams | null | undefined): readonly string[] {
+    if (!params || typeof params !== 'object') {
+        return [];
+    }
+    const list = (params as RunViewParamsWithServerPredicates)[SERVER_SECURITY_PREDICATES_SYMBOL];
+    return Array.isArray(list) ? list : [];
 }
