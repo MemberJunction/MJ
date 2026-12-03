@@ -273,15 +273,17 @@ describe('Findings 772, 802 & 862: End-to-end ExecutePrompt blind-sample run-log
         expect(saved.TokensCompletion).toBe(19);
     });
 
-    it('Findings 802, 875, 881, 933 & 934: redacts ParallelParent, ALL ParallelChild runs (with concurrent slot removal), AND ResultSelector judge run', async () => {
+    it('Findings 802, 875, 933, 934, 947 & 963: redacts ParallelParent, succeeded AND failed ParallelChild runs, and ResultSelector judge run across ALL log columns', async () => {
         const secretParallelOutput = 'SECRET_PARALLEL_BLIND_DECISION_5555';
         const secretParallelInput = 'SECRET_PARALLEL_INPUT_5555';
         const secretJudgeReasoning = 'SECRET_JUDGE_REASONING_5555';
+        const secretChildFail = 'SECRET_CHILD_FAILURE_DETAIL_947';
         const judgePrompt = makePrompt({
             ID: 'prompt-blind-judge',
             Name: 'Blind Result Selector Judge',
             ParallelizationMode: 'None',
             OutputType: 'object',
+            OutputExample: null,
             ValidationBehavior: 'Warn',
         });
         h.state.prompts = [judgePrompt as unknown as Record<string, unknown>];
@@ -295,20 +297,19 @@ describe('Findings 772, 802 & 862: End-to-end ExecutePrompt blind-sample run-log
             ParallelizationMode: 'None',
         });
 
-        // 3 child completions followed by 1 judge ranking completion (tests maxConcurrency slot removal in executeGroupInParallel!)
+        // 3 parallel children (default maxRetries=1: child 1 attempt 1 throws a secret error, then retry + children 2 & 3 succeed) followed by 1 judge ranking completion
         let callIndex = 0;
         const origChat = testLLM.ChatCompletion.bind(testLLM);
         testLLM.Script(
-            { kind: 'succeed', content: JSON.stringify({ Decision: 'Reject', Rationale: `${secretParallelOutput}_1`, Confidence: 0.84 }), usage: makeModelUsage({ promptTokens: 30, completionTokens: 15 }) },
             { kind: 'succeed', content: JSON.stringify({ Decision: 'Approve', Rationale: `${secretParallelOutput}_2`, Confidence: 0.91 }), usage: makeModelUsage({ promptTokens: 30, completionTokens: 15 }) },
             { kind: 'succeed', content: JSON.stringify({ Decision: 'Reject', Rationale: `${secretParallelOutput}_3`, Confidence: 0.77 }), usage: makeModelUsage({ promptTokens: 30, completionTokens: 15 }) },
-            { kind: 'succeed', content: JSON.stringify([{ resultIndex: 1, rank: 1, score: 96, reasoning: secretJudgeReasoning }]), usage: makeModelUsage({ promptTokens: 50, completionTokens: 20 }) },
+            { kind: 'succeed', content: JSON.stringify({ Decision: 'Approve', Rationale: `${secretParallelOutput}_1_retry`, Confidence: 0.88 }), usage: makeModelUsage({ promptTokens: 30, completionTokens: 15 }) },
+            { kind: 'succeed', content: JSON.stringify({ rankings: [{ candidateId: 'task-0', rank: 1, score: 96, rationale: secretJudgeReasoning }] }), usage: makeModelUsage({ promptTokens: 50, completionTokens: 20 }) },
         );
         vi.spyOn(testLLM, 'ChatCompletion').mockImplementation(async (p) => {
             const idx = ++callIndex;
-            // Delay first child slightly so tasks complete out-of-order across concurrency slots (Finding 881)
             if (idx === 1) {
-                await new Promise((resolve) => setTimeout(resolve, 15));
+                throw new Error(secretChildFail);
             }
             return origChat(p);
         });
@@ -319,7 +320,6 @@ describe('Findings 772, 802 & 862: End-to-end ExecutePrompt blind-sample run-log
             OutputType: 'object',
             ParallelizationMode: 'StaticCount',
             ParallelCount: 3,
-            ParallelConfigParam: JSON.stringify({ maxConcurrency: 2 }),
             ResultSelectorPromptID: 'prompt-blind-judge',
             ValidationBehavior: 'Warn',
         });
@@ -337,32 +337,114 @@ describe('Findings 772, 802 & 862: End-to-end ExecutePrompt blind-sample run-log
         await runner.WaitForPendingPromptRunSaves();
 
         expect(res.success).toBe(true);
+        // Finding 963: assert exact total run count (1 parent + 4 child attempts [1 failed + 3 succeeded] + 1 judge = 6)
+        expect(createdRuns).toHaveLength(6);
         const parentRuns = createdRuns.filter((r) => r.RunType === 'ParallelParent');
         const childRuns = createdRuns.filter((r) => r.RunType === 'ParallelChild');
         const judgeRuns = createdRuns.filter((r) => r.RunType === 'ResultSelector');
-        // Finding 934 & 933: explicitly verify ParallelParent, all 3 ParallelChild runs, AND ResultSelector judge run!
         expect(parentRuns).toHaveLength(1);
-        expect(childRuns).toHaveLength(3);
+        expect(childRuns).toHaveLength(4);
         expect(judgeRuns).toHaveLength(1);
+        expect(judgeRuns[0].Success).toBe(true);
 
-        for (const run of [...parentRuns, ...childRuns, ...judgeRuns]) {
+        // Finding 947: failed parallel child run MUST redact BOTH ErrorMessage and Result!
+        const failedChildren = childRuns.filter((r) => r.Status === 'Failed');
+        expect(failedChildren).toHaveLength(1);
+        expect(failedChildren[0].ErrorMessage).toBe(MARKER);
+        expect(failedChildren[0].Result).toBe(MARKER);
+
+        // Findings 933, 934 & 963: assert ALL runs redact Result, non-null Messages, and every error/validation column!
+        for (const run of createdRuns) {
             expect(run.Result).toBe(MARKER);
-            // Finding 934: assert Messages is non-null redacted text (never vacuously passes on null!)
             expect(typeof run.Messages).toBe('string');
             expect(run.Messages).toContain(MARKER);
             const serialized = JSON.stringify({
                 Result: run.Result,
                 Messages: run.Messages,
                 ErrorMessage: run.ErrorMessage,
+                ErrorDetails: run.ErrorDetails,
+                FinalValidationError: run.FinalValidationError,
+                CommonValidationError: run.CommonValidationError,
+                ValidationAttempts: run.ValidationAttempts,
+                ValidationSummary: run.ValidationSummary,
+                ModelSpecificResponseDetails: run.ModelSpecificResponseDetails,
                 FailoverErrors: run.FailoverErrors,
             });
             expect(serialized).not.toContain(secretParallelInput);
             expect(serialized).not.toContain(secretParallelOutput);
             expect(serialized).not.toContain(secretJudgeReasoning);
+            expect(serialized).not.toContain(secretChildFail);
         }
     });
 
-    it('Finding 881: pre-selected parallel execution via ExecutePrompt populates task prompt/messages/group and redacts both parent & child runs', async () => {
+    it('Findings 881 & 962: ParallelExecutionCoordinator enforces maxConcurrentExecutions=2 across 3 out-of-order tasks and removes the exact finished slot', async () => {
+        const coordinator = new ParallelExecutionCoordinator();
+        const prompt = makePrompt({ OutputType: 'string', ValidationBehavior: 'Warn' });
+        const model = h.state.models[0] as unknown as Parameters<typeof coordinator.executeTasksInParallel>[1][0]['model'];
+        const contextUser = { ID: 'u-steward', Name: 'Steward', Email: 'steward@example.com', UserRoles: [] } as unknown as UserInfo;
+        const params = new AIPromptParams();
+        params.prompt = prompt;
+        params.contextUser = contextUser;
+        params.provider = fakeProvider;
+        params.templateMessageRole = 'none';
+        params.OmitResultAndMessagesInRunLog = true;
+
+        let inFlight = 0;
+        let maxObservedConcurrency = 0;
+        const origChat = testLLM.ChatCompletion.bind(testLLM);
+        testLLM.Script(
+            { kind: 'succeed', content: 'res-1', usage: makeModelUsage({ promptTokens: 5, completionTokens: 5 }) },
+            { kind: 'succeed', content: 'res-2', usage: makeModelUsage({ promptTokens: 5, completionTokens: 5 }) },
+            { kind: 'succeed', content: 'res-3', usage: makeModelUsage({ promptTokens: 5, completionTokens: 5 }) },
+        );
+        const delaysByMarker: Record<string, number> = { t1: 45, t2: 5, t3: 5 };
+        vi.spyOn(testLLM, 'ChatCompletion').mockImplementation(async (chatParams) => {
+            inFlight++;
+            if (inFlight > maxObservedConcurrency) maxObservedConcurrency = inFlight;
+            try {
+                const msgText = String(chatParams.messages?.[0]?.content ?? '');
+                const delay = Object.entries(delaysByMarker).find(([k]) => msgText.includes(k))?.[1] ?? 5;
+                await new Promise((resolve) => setTimeout(resolve, delay));
+                return await origChat(chatParams);
+            } finally {
+                inFlight--;
+            }
+        });
+
+        const makeTask = (taskId: string) => ({
+            taskId,
+            prompt,
+            model,
+            executionGroup: 0,
+            priority: 1,
+            vendorDriverClass: 'OpenAILLM',
+            vendorApiName: 'gpt-4o',
+            renderedPrompt: '',
+            conversationMessages: [{ role: 'user' as const, content: `prompt-${taskId}` }],
+            templateMessageRole: 'none' as const,
+            contextUser,
+        });
+
+        const execResult = await coordinator.executeTasksInParallel(
+            params,
+            [makeTask('t1'), makeTask('t2'), makeTask('t3')],
+            {
+                maxConcurrentExecutions: 2,
+                failFast: false,
+                taskTimeoutMS: 5000,
+                maxRetries: 0,
+                retryDelayMS: 0,
+            },
+        );
+
+        expect(maxObservedConcurrency).toBe(2);
+        expect(execResult.success).toBe(true);
+        expect(execResult.taskResults).toHaveLength(3);
+        expect(execResult.taskResults.every((r) => r.success)).toBe(true);
+        expect(execResult.taskResults.map((r) => r.task.taskId).sort()).toEqual(['t1', 't2', 't3']);
+    });
+
+    it('Findings 881 & 968: pre-selected parallel execution via ExecutePrompt populates prompt, executionGroup, priority, renderedPrompt & conversationMessages and redacts parent & child runs', async () => {
         const secretPreOutput = 'SECRET_PRESELECTED_OUTPUT_881';
         const secretPreInput = 'SECRET_PRESELECTED_INPUT_881';
         testLLM.Script({
@@ -371,6 +453,7 @@ describe('Findings 772, 802 & 862: End-to-end ExecutePrompt blind-sample run-log
             usage: makeModelUsage({ promptTokens: 20, completionTokens: 10 }),
         });
 
+        const coordSpy = vi.spyOn(ParallelExecutionCoordinator.prototype, 'executeTasksInParallel');
         const runner = new AIPromptRunner();
         const params = new AIPromptParams();
         params.prompt = makePrompt({
@@ -390,6 +473,17 @@ describe('Findings 772, 802 & 862: End-to-end ExecutePrompt blind-sample run-log
         await runner.WaitForPendingPromptRunSaves();
 
         expect(res.success).toBe(true);
+        // Finding 968: assert every pre-selected ExecutionTask field passed into ParallelExecutionCoordinator!
+        expect(coordSpy).toHaveBeenCalledTimes(1);
+        const passedTasks = coordSpy.mock.calls[0][1];
+        expect(passedTasks).toHaveLength(1);
+        expect(passedTasks[0].taskId).toBe('pre-selected');
+        expect(passedTasks[0].prompt).toBe(params.prompt);
+        expect(passedTasks[0].executionGroup).toBe(0);
+        expect(passedTasks[0].priority).toBe(1);
+        expect(passedTasks[0].renderedPrompt).toBe('');
+        expect(passedTasks[0].conversationMessages).toEqual([{ role: 'user', content: secretPreInput }]);
+
         const parentRuns = createdRuns.filter((r) => r.RunType === 'ParallelParent');
         const childRuns = createdRuns.filter((r) => r.RunType === 'ParallelChild');
         expect(parentRuns).toHaveLength(1);

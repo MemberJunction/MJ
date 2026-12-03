@@ -68,7 +68,7 @@ const DEFAULT_MAX_EVIDENCE_LINKS = 50; // Default evidence cap; overridable via 
 const DEFAULT_MAX_DEPENDENTS = 25; // Default dependents cap; overridable via canon.aiReview.maxDependents
 const DEFAULT_MAX_REVIEW_ATTEMPTS = 3; // Default retry ceiling before marking ReviewState=Failed
 const DEFAULT_MAX_AUTONOMY_HISTORY_ROWS = 500; // Default settled proposal history cap
-const DEFAULT_MAX_EXPIRY_PAGES_PER_GRAPH = 1000; // Default D28 provisional expiry page cap (Finding 833)
+const DEFAULT_MAX_EXPIRY_PAGES_PER_GRAPH = 100; // Default D28 provisional expiry page cap (Findings 833 & 945, matches metadata seed)
 
 /** Resolved operational caps applied to a batch invocation (Findings 733 & 833). */
 export interface CanonProposalReviewBatchCaps {

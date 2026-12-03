@@ -67,7 +67,7 @@ export function ContentSourceBelongsToGraph(
     targetGraphId: string,
 ): boolean {
     const parsed = configJson ? SafeJSONParse<Record<string, unknown>>(configJson) : null;
-    const overlay = (parsed && typeof parsed === 'object' ? (parsed['GraphOverlay'] ?? parsed['graphOverlay']) : undefined) as
+    const overlay = (parsed && typeof parsed === 'object' ? parsed['GraphOverlay'] : undefined) as
         | Partial<MJContentSourceEntity_IContentSourceGraphOverlayConfig>
         | undefined;
     const colGraphId = typeof sourceGraphId === 'string' ? sourceGraphId.trim() : '';
@@ -253,12 +253,21 @@ export async function HydrateCanonProposalEvidenceExcerpts(
     }
 
     let withheldCount = 0;
-    const isPermissionDenial = (errMsg: string | null | undefined): boolean =>
-        Boolean(errMsg && /permission|access denied|not authorized|forbidden|cannot read|does not have read/i.test(errMsg));
 
     const loadRowsOrWithhold = async (entityName: string, ids: UUIDSet, fields: string[]): Promise<Record<string, unknown>[]> => {
-        if (ids.Size === 0 || !provider.EntityByName?.(entityName)) return [];
+        if (ids.Size === 0) return [];
+        const entityMeta = provider.EntityByName?.(entityName);
+        if (!entityMeta) return [];
         const list = Array.from(ids);
+        // Findings 908 & 950: check entity Read permission directly via metadata before querying so a proposer
+        // lacking Read on an evidence entity withholds excerpts cleanly without regex-matching error text.
+        if (
+            typeof entityMeta.GetUserPermisions === 'function' &&
+            !entityMeta.GetUserPermisions(authorizedProposer).CanRead
+        ) {
+            withheldCount += list.length;
+            return [];
+        }
         const res = await rv.RunView<Record<string, unknown>>(
             {
                 EntityName: entityName,
@@ -272,11 +281,6 @@ export async function HydrateCanonProposalEvidenceExcerpts(
             authorizedProposer,
         );
         if (!res.Success) {
-            // Finding 908: proposer lacking Read permission on an evidence entity withholds excerpts instead of failing/retrying.
-            if (isPermissionDenial(res.ErrorMessage)) {
-                withheldCount += list.length;
-                return [];
-            }
             throw new Error(`Failed hydrating evidence excerpts from '${entityName}': ${res.ErrorMessage ?? 'unknown error'}`);
         }
         return res.Results ?? [];

@@ -329,6 +329,14 @@ def _rewrite_insert_booleans(node: exp.Expression) -> exp.Expression:
                 if isinstance(v, exp.Literal) and not v.is_string and v.name in ("0", "1"):
                     exprs[i] = exp.true() if v.name == "1" else exp.false()
                     changed = True
+                elif (
+                    isinstance(v, exp.Alias)
+                    and isinstance(v.this, exp.Literal)
+                    and not v.this.is_string
+                    and v.this.name in ("0", "1")
+                ):
+                    v.set("this", exp.true() if v.this.name == "1" else exp.false())
+                    changed = True
         if changed:
             values.set("expressions", exprs)
     return node

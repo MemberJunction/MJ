@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import nunjucks from 'nunjucks';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { RunView, WellKnownUserSource, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import * as CoreEntitiesModule from '@memberjunction/core-entities';
@@ -456,9 +459,23 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
             expect(calledParams.override?.modelId).toBe(REVIEWER_MODEL_ID);
             // Finding 772: blind sample suppresses plaintext Result & Messages in MJ: AI Prompt Runs!
             expect(calledParams.OmitResultAndMessagesInRunLog).toBe(true);
-            // Finding 904: ExcerptsWithheld flag & reason reach the AI reviewer prompt payload
+            // Finding 904, 944 & 961: ExcerptsWithheld flag & reason reach the AI reviewer prompt payload
+            // AND render into the real prompt template (metadata/prompts/templates/canon-proposal-ai-review.template.md)!
             expect(calledParams.data?.ExcerptsWithheld).toBe(true);
             expect(calledParams.data?.ExcerptsWithheldReason).toBe('1 evidence excerpt withheld due to source graph scope.');
+
+            const templatePath = resolve(__dirname, '../../../../../metadata/prompts/templates/canon-proposal-ai-review.template.md');
+            const templateBody = readFileSync(templatePath, 'utf8');
+            const renderedWithheld = nunjucks.renderString(templateBody, calledParams.data ?? {});
+            expect(renderedWithheld).toContain('Evidence Excerpts Withheld');
+            expect(renderedWithheld).toContain('1 evidence excerpt withheld due to source graph scope.');
+            const renderedNotWithheld = nunjucks.renderString(templateBody, {
+                ...(calledParams.data ?? {}),
+                ExcerptsWithheld: false,
+                ExcerptsWithheldReason: '',
+            });
+            expect(renderedNotWithheld).not.toContain('Evidence Excerpts Withheld');
+
             expect(out.Decision).toBe('Needs Revision');
             expect(out.Confidence).toBe(0.72);
             expect(out.ActualModelID).toBe(REVIEWER_MODEL_ID);
@@ -496,16 +513,53 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
                 beginTxMock?: ReturnType<typeof vi.fn>;
             } = {},
         ): IMetadataProvider => {
+            // Finding 966: transaction depth starts at 0 and tracks BeginEntityTransaction -> Commit/Rollback dynamically!
+            let txDepth = 0;
             const commitMock = hooks.commitMock ?? vi.fn().mockResolvedValue(undefined);
             const rollbackMock = hooks.rollbackMock ?? vi.fn().mockResolvedValue(undefined);
-            const beginTxMock = hooks.beginTxMock ?? vi.fn().mockResolvedValue({ Commit: commitMock, Rollback: rollbackMock });
+            const trackedCommit = vi.fn().mockImplementation(async () => {
+                txDepth = Math.max(0, txDepth - 1);
+                return commitMock();
+            });
+            const trackedRollback = vi.fn().mockImplementation(async () => {
+                txDepth = Math.max(0, txDepth - 1);
+                return rollbackMock();
+            });
+            const beginTxMock =
+                hooks.beginTxMock ??
+                vi.fn().mockImplementation(async () => {
+                    txDepth++;
+                    return { Commit: trackedCommit, Rollback: trackedRollback };
+                });
+            // If caller passed custom beginTxMock, wrap it so txDepth still tracks begin/commit/rollback
+            const wrappedBeginTx = hooks.beginTxMock
+                ? vi.fn().mockImplementation(async () => {
+                      txDepth++;
+                      const handle = await hooks.beginTxMock!();
+                      return {
+                          Commit: async () => {
+                              txDepth = Math.max(0, txDepth - 1);
+                              return handle.Commit();
+                          },
+                          Rollback: async () => {
+                              txDepth = Math.max(0, txDepth - 1);
+                              return handle.Rollback();
+                          },
+                      };
+                  })
+                : beginTxMock;
             return {
                 PlatformKey: 'sqlserver',
                 SupportsEntityTransactions: true,
-                // Finding 931: real DatabaseProviderBase shape (TransactionDepth > 0 during active tx)
-                TransactionDepth: 1,
+                // Findings 931, 948 & 966: real DatabaseProviderBase shape with dynamic tx state
+                get TransactionScopeCacheKey() {
+                    return txDepth > 0 ? 'tx:mock:1' : null;
+                },
+                get TransactionDepth() {
+                    return txDepth;
+                },
                 IsInTransaction: false,
-                BeginEntityTransaction: beginTxMock,
+                BeginEntityTransaction: wrappedBeginTx,
                 QuoteIdentifier: (c: string) => `[${c}]`,
                 QuoteSchemaAndView: (s: string, t: string) => `[${s}].[${t}]`,
                 BuildParameterPlaceholder: (idx: number) => `@p${idx}`,

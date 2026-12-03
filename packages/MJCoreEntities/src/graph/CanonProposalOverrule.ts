@@ -45,6 +45,8 @@ interface BlindSqlExtension {
     QuoteSchemaAndView?: (schemaName: string, objectName: string) => string;
     BuildParameterPlaceholder?: (index: number) => string;
     SupportsEntityTransactions?: boolean;
+    /** Caller-aware `DatabaseProviderBase` transaction scope key (non-null iff caller is inside an active tx, Finding 948). */
+    TransactionScopeCacheKey?: string | null;
     /** Real `DatabaseProviderBase` transaction depth (`> 0` inside an active transaction, Finding 931). */
     TransactionDepth?: number;
     /** Real `DatabaseProviderBase` boolean flag (true on PostgreSQL; SQL Server uses `TransactionDepth`). */
@@ -70,18 +72,21 @@ function requireBlindSqlProvider(provider: IMetadataProvider | null | undefined,
             `Cannot execute ${operationLabel}: provider must support entity transactions for atomic '${PROPOSAL_BLIND_REVIEW_ENTITY}' access (Decision A50 / Finding 781).`,
         );
     }
-    // Finding 931: check real DatabaseProviderBase transaction state (TransactionDepth / IsInTransaction);
-    // fail closed if neither member is exposed or no transaction is active.
+    // Findings 931 & 948: prefer caller-aware DatabaseProviderBase.TransactionScopeCacheKey when exposed
+    // (inherited by both SQL Server and PostgreSQL providers); fall back to TransactionDepth / IsInTransaction
+    // only when TransactionScopeCacheKey is not present, and fail closed if none are exposed.
+    const hasScopeKey = 'TransactionScopeCacheKey' in sqlProvider && sqlProvider.TransactionScopeCacheKey !== undefined;
     const hasDepth = typeof sqlProvider.TransactionDepth === 'number';
     const hasFlag = typeof sqlProvider.IsInTransaction === 'boolean';
-    if (!hasDepth && !hasFlag) {
+    if (!hasScopeKey && !hasDepth && !hasFlag) {
         throw new Error(
-            `Cannot execute ${operationLabel}: provider does not expose TransactionDepth/IsInTransaction to verify an active transaction on '${PROPOSAL_BLIND_REVIEW_ENTITY}' (Decision A50 / Finding 931).`,
+            `Cannot execute ${operationLabel}: provider does not expose TransactionScopeCacheKey/TransactionDepth/IsInTransaction to verify an active transaction on '${PROPOSAL_BLIND_REVIEW_ENTITY}' (Decision A50 / Finding 931).`,
         );
     }
-    const inActiveTx =
-        (hasDepth && (sqlProvider.TransactionDepth ?? 0) > 0) ||
-        (hasFlag && sqlProvider.IsInTransaction === true);
+    const inActiveTx = hasScopeKey
+        ? sqlProvider.TransactionScopeCacheKey !== null
+        : (hasDepth && (sqlProvider.TransactionDepth ?? 0) > 0) ||
+          (hasFlag && sqlProvider.IsInTransaction === true);
     if (!inActiveTx) {
         throw new Error(
             `Cannot execute ${operationLabel}: '${PROPOSAL_BLIND_REVIEW_ENTITY}' must be accessed inside an active entity transaction (Decision A50 / Finding 931).`,

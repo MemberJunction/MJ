@@ -15,6 +15,7 @@ function makeSqlProvider(opts: {
     platform: 'sqlserver' | 'postgresql';
     executeSql?: ReturnType<typeof vi.fn>;
     supportsTx?: boolean;
+    transactionScopeCacheKey?: string | null;
     transactionDepth?: number;
     isInTransaction?: boolean;
     omitTxState?: boolean;
@@ -24,8 +25,13 @@ function makeSqlProvider(opts: {
     const txFields = opts.omitTxState
         ? {}
         : {
-              // Matches real DatabaseProviderBase shapes: SQL Server uses TransactionDepth (> 0) with IsInTransaction=false;
-              // PostgreSQL sets both TransactionDepth and IsInTransaction.
+              // Matches real DatabaseProviderBase shapes (Findings 931 & 948):
+              // TransactionScopeCacheKey is caller-aware on both SQL Server and PostgreSQL.
+              ...(opts.transactionScopeCacheKey !== undefined
+                  ? { TransactionScopeCacheKey: opts.transactionScopeCacheKey }
+                  : opts.transactionDepth === undefined && opts.isInTransaction === undefined
+                    ? { TransactionScopeCacheKey: 'tx:mock:1' }
+                    : {}),
               ...(opts.transactionDepth !== undefined ? { TransactionDepth: opts.transactionDepth } : { TransactionDepth: 1 }),
               ...(opts.isInTransaction !== undefined ? { IsInTransaction: opts.isInTransaction } : { IsInTransaction: isPg }),
           };
@@ -149,8 +155,18 @@ describe('Findings 806, 808 & 868: InsertBlindReviewInTx & RevealBlindReviewInTx
             }),
         ).rejects.toThrow(/lacks ExecuteSQL/i);
 
-        // 4. Finding 931: provider outside active transaction (TransactionDepth=0, IsInTransaction=false)
-        //    AND provider omitting both real transaction-state properties MUST fail closed!
+        // 4. Findings 931 & 948: provider outside active transaction (TransactionScopeCacheKey=null EVEN if
+        //    another caller has TransactionDepth=1; TransactionDepth=0/IsInTransaction=false; or omitting all tx state) MUST fail closed!
+        const nonCallerTxProvider = makeSqlProvider({
+            platform: 'sqlserver',
+            transactionScopeCacheKey: null,
+            transactionDepth: 1,
+            isInTransaction: true,
+        });
+        await expect(
+            RevealBlindReviewInTx(PROPOSAL_ID, JSON.stringify({ IsRecommendationHidden: true }), TEST_USER, nonCallerTxProvider, new Date()),
+        ).rejects.toThrow(/active entity transaction/i);
+
         const noTxProvider = makeSqlProvider({ platform: 'postgresql', transactionDepth: 0, isInTransaction: false });
         await expect(
             RevealBlindReviewInTx(PROPOSAL_ID, JSON.stringify({ IsRecommendationHidden: true }), TEST_USER, noTxProvider, new Date()),

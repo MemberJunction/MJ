@@ -654,8 +654,9 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
       // Check if this was a cancellation error
       const isCancelled = error.message.includes('cancelled');
 
-      // Update child prompt run with error if it exists
+      // Update child prompt run with error if it exists (honoring blind-sample redaction, Finding 947)
       if (childPromptRun) {
+        const omitRunLog = params.OmitResultAndMessagesInRunLog === true;
         childPromptRun.CompletedAt = endTime;
         childPromptRun.ExecutionTimeMS = executionTimeMS;
         childPromptRun.Success = false;
@@ -663,8 +664,8 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
         if (isCancelled) {
           childPromptRun.Cancelled = true;
         }
-        childPromptRun.ErrorMessage = error.message;
-        childPromptRun.Result = `ERROR: ${error.message}`;
+        childPromptRun.ErrorMessage = omitRunLog ? AIPromptRunner.REDACTED_BLIND_LOG_MARKER : error.message;
+        childPromptRun.Result = omitRunLog ? AIPromptRunner.REDACTED_BLIND_LOG_MARKER : `ERROR: ${error.message}`;
         await childPromptRun.Save();
       }
 

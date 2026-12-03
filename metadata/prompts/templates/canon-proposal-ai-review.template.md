@@ -32,6 +32,14 @@ You are an independent Canon Governance AI Reviewer evaluating a proposed change
 <<<END_UNTRUSTED_PAYLOAD>>>
 
 ### Supporting Evidence Links
+{% if ExcerptsWithheld %}
+**Notice — Evidence Excerpts Withheld:** One or more evidence excerpts were withheld during hydration and are not visible in this prompt. Factor this missing excerpt visibility into your decision and confidence (prefer `Needs Revision` or lower confidence when unverified excerpts are material to the claim).
+{% if ExcerptsWithheldReason %}
+<<<BEGIN_UNTRUSTED_WITHHELD_REASON>>>
+{{ ExcerptsWithheldReason }}
+<<<END_UNTRUSTED_WITHHELD_REASON>>>
+{% endif %}
+{% endif %}
 <<<BEGIN_UNTRUSTED_EVIDENCE>>>
 {{ EvidenceLinksJson }}
 <<<END_UNTRUSTED_EVIDENCE>>>

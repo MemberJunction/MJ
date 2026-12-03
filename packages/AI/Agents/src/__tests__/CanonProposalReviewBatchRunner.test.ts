@@ -158,14 +158,20 @@ describe('RunCanonProposalReviewBatch (Findings 633, 728–735, 739, 743 & 749)'
             }),
         };
 
+        // Finding 966: transaction depth starts at 0 and follows BeginEntityTransaction -> Commit/Rollback!
+        let txDepth1 = 0;
         const provider = {
             PlatformKey: 'sqlserver',
             SupportsEntityTransactions: true,
-            TransactionDepth: 1,
+            get TransactionScopeCacheKey() { return txDepth1 > 0 ? 'tx:batch1:1' : null; },
+            get TransactionDepth() { return txDepth1; },
             IsInTransaction: false,
-            BeginEntityTransaction: vi.fn().mockResolvedValue({
-                Commit: vi.fn().mockResolvedValue(undefined),
-                Rollback: vi.fn().mockResolvedValue(undefined),
+            BeginEntityTransaction: vi.fn().mockImplementation(async () => {
+                txDepth1++;
+                return {
+                    Commit: vi.fn().mockImplementation(async () => { txDepth1--; }),
+                    Rollback: vi.fn().mockImplementation(async () => { txDepth1--; }),
+                };
             }),
             QuoteIdentifier: (c: string) => `[${c}]`,
             QuoteSchemaAndView: (s: string, t: string) => `[${s}].[${t}]`,
@@ -684,6 +690,7 @@ describe('RunCanonProposalReviewBatch (Findings 633, 728–735, 739, 743 & 749)'
                 ActualModelID: input.ReviewerModelID,
             }),
         };
+        let txDepth2 = 0;
         const provider = {
             PlatformKey: 'sqlserver',
             EntityByName: (name: string) =>
@@ -694,11 +701,15 @@ describe('RunCanonProposalReviewBatch (Findings 633, 728–735, 739, 743 & 749)'
                       : undefined,
             Entities: [{ ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs' }],
             SupportsEntityTransactions: true,
-            TransactionDepth: 1,
+            get TransactionScopeCacheKey() { return txDepth2 > 0 ? 'tx:batch2:1' : null; },
+            get TransactionDepth() { return txDepth2; },
             IsInTransaction: false,
-            BeginEntityTransaction: vi.fn().mockResolvedValue({
-                Commit: vi.fn().mockResolvedValue(undefined),
-                Rollback: vi.fn().mockResolvedValue(undefined),
+            BeginEntityTransaction: vi.fn().mockImplementation(async () => {
+                txDepth2++;
+                return {
+                    Commit: vi.fn().mockImplementation(async () => { txDepth2--; }),
+                    Rollback: vi.fn().mockImplementation(async () => { txDepth2--; }),
+                };
             }),
             QuoteIdentifier: (c: string) => `[${c}]`,
             QuoteSchemaAndView: (s: string, t: string) => `[${s}].[${t}]`,
@@ -761,56 +772,52 @@ describe('RunCanonProposalReviewBatch (Findings 633, 728–735, 739, 743 & 749)'
             ),
         ).toBe(false);
 
-        // Findings 905 & 908: chunk Read permission denial withholds excerpts instead of throwing,
-        // and canonical note scoped to a non-Graphs entity is withheld!
+        // Findings 905, 908 & 950: proposer lacking CanRead on MJ: Content Item Chunks (via GetUserPermisions)
+        // withholds excerpts without querying or throwing, and canonical note scoped to a non-Graphs entity is withheld!
         vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockResolvedValue(true);
         const chunkEntityId = 'eeeeeeee-0000-4000-8000-000000000001';
         const provider = {
             EntityByName: (name: string) =>
                 name === 'MJ: Content Item Chunks'
-                    ? { ID: chunkEntityId, Name: name }
+                    ? { ID: chunkEntityId, Name: name, GetUserPermisions: () => ({ CanRead: false }) }
                     : name === 'MJ: Graphs'
                       ? { ID: GRAPHS_ENTITY_ID, Name: name }
                       : name === 'MJ: Users' || name === 'MJ: User Roles'
                         ? undefined
-                        : { ID: `ent-${name}`, Name: name },
+                        : { ID: `ent-${name}`, Name: name, GetUserPermisions: () => ({ CanRead: true }) },
             Entities: [{ ID: chunkEntityId, Name: 'MJ: Content Item Chunks' }],
         } as unknown as IMetadataProvider;
 
-        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
-            RunView: vi.fn().mockImplementation(async (p: { EntityName: string }) => {
-                if (p.EntityName === PROPOSAL_SOURCE_ENTITY) {
-                    return {
-                        Success: true,
-                        Results: [
-                            { ID: 'src-c', SourceEntityID: chunkEntityId, SourceRecordID: 'chunk-denied', SourceGraphConceptID: null, SourceGraphEdgeID: null, SourceNoteID: null },
-                            { ID: 'src-n', SourceEntityID: null, SourceRecordID: null, SourceGraphConceptID: null, SourceGraphEdgeID: null, SourceNoteID: 'note-non-graph-scope' },
-                        ],
-                        TotalRowCount: 2,
-                    };
-                }
-                if (p.EntityName === 'MJ: Content Item Chunks') {
-                    return { Success: false, Results: [], ErrorMessage: 'User does not have read permissions on MJ: Content Item Chunks' };
-                }
-                if (p.EntityName === 'MJ: AI Agent Notes') {
-                    return {
-                        Success: true,
-                        Results: [
-                            {
-                                ID: 'note-non-graph-scope',
-                                Status: 'Active',
-                                IsCanonical: true,
-                                UserID: USER.ID,
-                                PrimaryScopeEntityID: 'ent-some-other-entity',
-                                PrimaryScopeRecordID: GRAPH_A,
-                                Note: 'SECRET_NON_GRAPH_CANONICAL_NOTE',
-                            },
-                        ],
-                    };
-                }
-                return { Success: true, Results: [] };
-            }),
-        } as unknown as RunView);
+        const runViewSpy = vi.fn().mockImplementation(async (p: { EntityName: string }) => {
+            if (p.EntityName === PROPOSAL_SOURCE_ENTITY) {
+                return {
+                    Success: true,
+                    Results: [
+                        { ID: 'src-c', SourceEntityID: chunkEntityId, SourceRecordID: 'chunk-denied', SourceGraphConceptID: null, SourceGraphEdgeID: null, SourceNoteID: null },
+                        { ID: 'src-n', SourceEntityID: null, SourceRecordID: null, SourceGraphConceptID: null, SourceGraphEdgeID: null, SourceNoteID: 'note-non-graph-scope' },
+                    ],
+                    TotalRowCount: 2,
+                };
+            }
+            if (p.EntityName === 'MJ: AI Agent Notes') {
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: 'note-non-graph-scope',
+                            Status: 'Active',
+                            IsCanonical: true,
+                            UserID: USER.ID,
+                            PrimaryScopeEntityID: 'ent-some-other-entity',
+                            PrimaryScopeRecordID: GRAPH_A,
+                            Note: 'SECRET_NON_GRAPH_CANONICAL_NOTE',
+                        },
+                    ],
+                };
+            }
+            return { Success: true, Results: [] };
+        });
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runViewSpy } as unknown as RunView);
 
         const hydrated = await LoadProposalEvidenceLinksForReview('p-908', 25, USER, provider, {
             TargetGraphID: GRAPH_A,
@@ -818,6 +825,8 @@ describe('RunCanonProposalReviewBatch (Findings 633, 728–735, 739, 743 & 749)'
         });
         expect(hydrated.ExcerptsWithheld).toBe(true);
         expect(JSON.stringify(hydrated.Links)).not.toContain('SECRET_NON_GRAPH_CANONICAL_NOTE');
+        // Finding 950: never even queried MJ: Content Item Chunks because GetUserPermisions(proposer).CanRead was false!
+        expect(runViewSpy.mock.calls.some((c) => c[0]?.EntityName === 'MJ: Content Item Chunks')).toBe(false);
 
         // Findings 879 & 907: BlindCalibrationReviewError logs CauseDetail on server via LogError while persisting fixed text
         const logErrorSpy = vi.spyOn(CoreModule, 'LogError').mockImplementation(() => undefined);

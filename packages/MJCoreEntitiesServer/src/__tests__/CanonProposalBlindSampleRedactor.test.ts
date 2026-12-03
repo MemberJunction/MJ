@@ -22,6 +22,7 @@ import {
     CheckSingleBlindReviewRecordForUser,
     FilterBlindReviewRecordChangeRows,
     IsAuthorizedForBlindReviewStore,
+    MJAIAgentProposalBlindReviewEntityServer,
 } from '../custom/CanonProposalBlindSampleRedactor';
 import {
     GraphRecordChangesPostRunViewHook,
@@ -165,6 +166,32 @@ describe('Decision A50 Blind Review Server-Only Isolation & Guards (Findings 728
             () => CheckSingleBlindReviewRecordForUser(mockProvider, STEWARD_USER, PROPOSAL_BLIND_REVIEW_ENTITY, { ID: 'br-1' }),
         );
         expect(scopedAllowed).toBe(true);
+
+        // Finding 967: unit-test MJAIAgentProposalBlindReviewEntityServer.InnerLoad directly for non-system refusal
+        // (recording Decision A50 in LatestResult) vs system-user delegation to super.InnerLoad.
+        const protoBase = Object.getPrototypeOf(MJAIAgentProposalBlindReviewEntityServer.prototype) as {
+            InnerLoad: (...args: unknown[]) => Promise<boolean>;
+        };
+        const superLoadSpy = vi.spyOn(protoBase, 'InnerLoad').mockResolvedValue(true);
+
+        const ownerEntity = Object.create(MJAIAgentProposalBlindReviewEntityServer.prototype) as MJAIAgentProposalBlindReviewEntityServer & {
+            ContextCurrentUser: UserInfo;
+            _resultHistory: unknown[];
+        };
+        Object.defineProperty(ownerEntity, 'ContextCurrentUser', { value: OWNER_USER, configurable: true });
+        Object.defineProperty(ownerEntity, '_resultHistory', { value: [], configurable: true, writable: true });
+        expect(await ownerEntity.InnerLoad({ KeyValuePairs: [{ FieldName: 'ID', Value: 'br-1' }] } as never)).toBe(false);
+        expect(superLoadSpy).not.toHaveBeenCalled();
+        expect(ownerEntity.LatestResult?.CompleteMessage).toMatch(/Decision A50/i);
+
+        const sysEntity = Object.create(MJAIAgentProposalBlindReviewEntityServer.prototype) as MJAIAgentProposalBlindReviewEntityServer & {
+            ContextCurrentUser: UserInfo;
+            _resultHistory: unknown[];
+        };
+        Object.defineProperty(sysEntity, 'ContextCurrentUser', { value: SYSTEM_USER, configurable: true });
+        Object.defineProperty(sysEntity, '_resultHistory', { value: [], configurable: true, writable: true });
+        expect(await sysEntity.InnerLoad({ KeyValuePairs: [{ FieldName: 'ID', Value: 'br-1' }] } as never)).toBe(true);
+        expect(superLoadSpy).toHaveBeenCalledTimes(1);
     });
 
     it('Decision A50 (Findings 752, 771 & 810): neutralizes explicit blind Record Changes filter cleanly (no throw), injects SQL exclusion even for Owner & count_only, and strips blind review rows', async () => {

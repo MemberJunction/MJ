@@ -20,7 +20,7 @@ import { ExecutionPlanner } from './ExecutionPlanner';
 import { AIPromptTimeoutError } from './AIPromptTimeoutError';
 import { BuildNoModelFoundMessage, NOT_EVALUATED_REASON } from './no-model-found-message';
 import { ContainsPlaceholderPhrase, ParseManifestEntryMime, TrimSpacesAndTabs } from './linearTextScan';
-import { ResultSelectionConfig, type IParallelExecutionCoordinator } from './ParallelExecution';
+import { ResultSelectionConfig, type ExecutionTask, type IParallelExecutionCoordinator } from './ParallelExecution';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { SystemPlaceholderManager } from '@memberjunction/ai-core-plus';
@@ -850,7 +850,8 @@ export class AIPromptRunner extends BaseModelRunner {
     // Load AI Engine to get models and prompt models
     await AIEngine.Instance.Config(false, params.contextUser);
 
-    let executionTasks: any[];
+    // Finding 949: strongly type executionTasks so field-name drift is caught at compile time.
+    let executionTasks: ExecutionTask[];
 
     // If a model is already selected (from hierarchical template composition),
     // create a single task with that model instead of using the planner
