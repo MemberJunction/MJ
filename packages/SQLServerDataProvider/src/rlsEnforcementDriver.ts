@@ -1,0 +1,301 @@
+import { EntityInfo, type DatabasePlatform } from '@memberjunction/core';
+import {
+    BuildRLSAllowedExpression,
+    DEFAULT_RLS_BYPASS_ROLE,
+    type IRowLevelSecurityEnforcementDriver,
+    type RLSDialectPrimitives,
+    type RLSEnforcementDDLOptions,
+    type RLSEnforcementDriverCapabilities,
+    type RLSEntityEnforcementRules,
+    type RLSOperationType,
+} from '@memberjunction/generic-database-provider';
+
+const SQLSERVER_RLS_CAPABILITIES: RLSEnforcementDriverCapabilities = Object.freeze({
+    SupportsNativeBaseTableRLS: true,
+    SupportsSelfReferenceInNativePolicy: false,
+    SupportsSchemaBoundViews: true,
+    SupportsBypassRole: true,
+    SupportsSecurityInvokerViews: false,
+});
+
+const SQLSERVER_RLS_PRIMITIVES: RLSDialectPrimitives = Object.freeze({
+    Platform: 'sqlserver',
+    RenderBypassRoleCheck: (bypassRoleName: string): string =>
+        `IS_MEMBER(N'${escapeTSQLString(bypassRoleName)}') = 1`,
+    RenderUserPresentCheck: (): string =>
+        `NULLIF(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.user_id')), N'') IS NOT NULL`,
+    RenderAnyRoleMatch: (roleIds: readonly string[]): string => {
+        const literals = roleIds.map(id => `N'${escapeTSQLString(id.toLowerCase())}'`).join(', ');
+        return `EXISTS (SELECT 1 FROM STRING_SPLIT(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N',') AS [_r] WHERE LOWER(LTRIM(RTRIM([_r].[value]))) IN (${literals}))`;
+    },
+    RenderSingleRoleMatch: (roleId: string): string =>
+        `EXISTS (SELECT 1 FROM STRING_SPLIT(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N',') AS [_r] WHERE LOWER(LTRIM(RTRIM([_r].[value]))) = N'${escapeTSQLString(roleId.toLowerCase())}')`,
+    RenderNullSafeAllow: (expr: string): string =>
+        `(CASE WHEN (${expr}) THEN 1 ELSE 0 END) = 1`,
+    QuoteIdent: quoteTSQLIdent,
+});
+
+const SQLSERVER_OP_SPECS: ReadonlyArray<{
+    readonly Op: RLSOperationType;
+    readonly FnSuffix: string;
+    readonly Clauses: ReadonlyArray<string>;
+}> = Object.freeze([
+    { Op: 'Read', FnSuffix: 'read', Clauses: ['ADD FILTER PREDICATE {fn} ON {tbl}'] },
+    { Op: 'Create', FnSuffix: 'create', Clauses: ['ADD BLOCK PREDICATE {fn} ON {tbl} AFTER INSERT'] },
+    {
+        Op: 'Update',
+        FnSuffix: 'update',
+        Clauses: [
+            'ADD BLOCK PREDICATE {fn} ON {tbl} BEFORE UPDATE',
+            'ADD BLOCK PREDICATE {fn} ON {tbl} AFTER UPDATE',
+        ],
+    },
+    { Op: 'Delete', FnSuffix: 'delete', Clauses: ['ADD BLOCK PREDICATE {fn} ON {tbl} BEFORE DELETE'] },
+]);
+
+/**
+ * SQL Server implementation of {@link IRowLevelSecurityEnforcementDriver}.
+ *
+ * Emits ONLY SQL Server dialect DDL (`WITH SCHEMABINDING` inline TVFs, `CREATE SECURITY POLICY`
+ * with `FILTER` + `BLOCK` predicates using 3-valued-logic-safe `CASE WHEN`, `vwX_Unfiltered` +
+ * filtered `vwX` wrappers, and idempotent non-clustered indexes). All rollout, classification,
+ * permission/deny compilation, and boolean expression building live in
+ * `@memberjunction/generic-database-provider` and `@memberjunction/sql-parser`.
+ */
+export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforcementDriver {
+    public readonly Platform: DatabasePlatform = 'sqlserver';
+    public readonly Capabilities: RLSEnforcementDriverCapabilities = SQLSERVER_RLS_CAPABILITIES;
+
+    public GenerateNativeEnforcement(
+        entity: EntityInfo,
+        rules: RLSEntityEnforcementRules,
+        options?: RLSEnforcementDDLOptions
+    ): string {
+        const bypassRole = options?.BypassRoleName ?? DEFAULT_RLS_BYPASS_ROLE;
+        const targetOps = options?.NativeOperations
+            ? new Set<RLSOperationType>(options.NativeOperations)
+            : new Set<RLSOperationType>(['Read', 'Create', 'Update', 'Delete']);
+        const activeSpecs = SQLSERVER_OP_SPECS.filter(s => targetOps.has(s.Op));
+        if (activeSpecs.length === 0) {
+            return '';
+        }
+
+        const schemaQ = quoteTSQLIdent(rules.SchemaName);
+        const tableQ = quoteTSQLIdent(rules.BaseTable);
+        const policyName = `sp_rls_${sanitizeIdent(rules.BaseTable)}`;
+        const policyQ = `${schemaQ}.${quoteTSQLIdent(policyName)}`;
+
+        const paramCols = resolveTVFColumns(entity, rules);
+        const paramDecls = paramCols.map(col => `@${sanitizeParam(col)} ${resolveTSQLColumnType(entity, col, options)}`);
+        const paramArgs = paramCols.map(col => quoteTSQLIdent(col));
+        const outerColMap: Record<string, string> = {};
+        for (const col of paramCols) {
+            outerColMap[col.toLowerCase()] = `@${sanitizeParam(col)}`;
+        }
+
+        // Map any IS-A parent columns to their joined parent table alias `_isa_<idx>.[Col]`.
+        const parentJoinClauses: string[] = [];
+        const pkCol = entity.FirstPrimaryKey?.Name ?? 'ID'; // first-pk-ok: IS-A parent-child join uses MJ single-column shared primary key
+        const pkParam = `@${sanitizeParam(pkCol)}`;
+        if (rules.RequiredParentJoins.length > 0 && rules.EntitySchema.ParentChain) {
+            rules.EntitySchema.ParentChain.forEach((parent, idx) => {
+                const parentKey = `${parent.SchemaName}.${parent.BaseTable}`;
+                if (!rules.RequiredParentJoins.includes(parentKey)) {
+                    return;
+                }
+                const alias = `_isa_${idx}`;
+                parentJoinClauses.push(
+                    `LEFT JOIN ${quoteTSQLIdent(parent.SchemaName)}.${quoteTSQLIdent(parent.BaseTable)} AS [${alias}] ` +
+                    `ON [${alias}].${quoteTSQLIdent(parent.JoinColumn)} = ${pkParam}`
+                );
+                for (const col of parent.BaseTableColumns) {
+                    if (!(col.toLowerCase() in outerColMap)) {
+                        outerColMap[col.toLowerCase()] = `[${alias}].${quoteTSQLIdent(col)}`;
+                    }
+                }
+            });
+        }
+
+        const blocks: string[] = [];
+        blocks.push(`-- Native SQL Server RLS enforcement for ${rules.EntityName} (${rules.SchemaName}.${rules.BaseTable}) [ops: ${activeSpecs.map(s => s.Op).join(', ')}]`);
+        blocks.push(`DROP SECURITY POLICY IF EXISTS ${policyQ};`);
+
+        const policyPredicates: string[] = [];
+
+        for (const spec of activeSpecs) {
+            const opRule = rules.Operations[spec.Op];
+            const fnName = `fn_rls_${sanitizeIdent(rules.BaseTable)}_${spec.FnSuffix}`;
+            const fnQ = `${schemaQ}.${quoteTSQLIdent(fnName)}`;
+            const allowedExpr = BuildRLSAllowedExpression(SQLSERVER_RLS_PRIMITIVES, {
+                Entity: entity,
+                Rules: rules,
+                OperationRule: opRule,
+                BypassRoleName: bypassRole,
+                OuterColumnMap: outerColMap,
+                PreserveViews: false,
+            });
+
+            // SQL Server FILTER and BLOCK predicates are BOTH positive-allow predicates:
+            // returning a row ALLOWS the read/write; returning 0 rows HIDES (FILTER) or BLOCKS (BLOCK).
+            const fromClause = parentJoinClauses.length > 0
+                ? `\n    FROM (SELECT 1 AS [_rls_seed]) AS [_seed]\n    ${parentJoinClauses.join('\n    ')}`
+                : '';
+
+            blocks.push(
+                [
+                    `CREATE OR ALTER FUNCTION ${fnQ}(${paramDecls.join(', ')})`,
+                    `RETURNS TABLE`,
+                    `WITH SCHEMABINDING`,
+                    `AS`,
+                    `RETURN (`,
+                    `    SELECT 1 AS [fn_rls_result]${fromClause}`,
+                    `    WHERE ${SQLSERVER_RLS_PRIMITIVES.RenderNullSafeAllow(allowedExpr)}`,
+                    `);`,
+                ].join('\n')
+            );
+
+            const fnCall = `${fnQ}(${paramArgs.join(', ')})`;
+            const tblRef = `${schemaQ}.${tableQ}`;
+            for (const clauseTemplate of spec.Clauses) {
+                policyPredicates.push(
+                    `    ${clauseTemplate.replace('{fn}', () => fnCall).replace('{tbl}', () => tblRef)}`
+                );
+            }
+        }
+
+        blocks.push(
+            [
+                `CREATE SECURITY POLICY ${policyQ}`,
+                policyPredicates.join(',\n'),
+                `WITH (STATE = ON, SCHEMABINDING = ON);`,
+            ].join('\n')
+        );
+
+        return blocks.join('\nGO\n');
+    }
+
+    public GenerateViewWrapper(
+        entity: EntityInfo,
+        rules: RLSEntityEnforcementRules,
+        options?: RLSEnforcementDDLOptions
+    ): string {
+        const bypassRole = options?.BypassRoleName ?? DEFAULT_RLS_BYPASS_ROLE;
+        const schemaQ = quoteTSQLIdent(rules.SchemaName);
+        const policyQ = `${schemaQ}.${quoteTSQLIdent(`sp_rls_${sanitizeIdent(rules.BaseTable)}`)}`;
+        const unfilteredViewQ = `${schemaQ}.${quoteTSQLIdent(`${rules.BaseView}_Unfiltered`)}`;
+        const publicViewQ = `${schemaQ}.${quoteTSQLIdent(rules.BaseView)}`;
+        const innerSelect = options?.BaseViewSelectSQL?.trim()
+            ? options.BaseViewSelectSQL.trim()
+            : `SELECT * FROM ${schemaQ}.${quoteTSQLIdent(rules.BaseTable)}`;
+
+        const readAllowed = BuildRLSAllowedExpression(SQLSERVER_RLS_PRIMITIVES, {
+            Entity: entity,
+            Rules: rules,
+            OperationRule: rules.Operations.Read,
+            BypassRoleName: bypassRole,
+            PreserveViews: true,
+        });
+
+        const blocks: string[] = [
+            `-- Filtered View Wrapper RLS enforcement for ${rules.EntityName} (${rules.SchemaName}.${rules.BaseView})`,
+        ];
+        if (!options?.KeepNativeWritePolicies) {
+            blocks.push(`DROP SECURITY POLICY IF EXISTS ${policyQ};`);
+        }
+        blocks.push(
+            `CREATE OR ALTER VIEW ${unfilteredViewQ}\nAS\n${innerSelect};`,
+            `CREATE OR ALTER VIEW ${publicViewQ}\nAS\nSELECT *\nFROM ${unfilteredViewQ}\nWHERE ${SQLSERVER_RLS_PRIMITIVES.RenderNullSafeAllow(readAllowed)};`,
+        );
+        return blocks.join('\nGO\n');
+    }
+
+    public GenerateRequiredIndexes(
+        _entity: EntityInfo,
+        rules: RLSEntityEnforcementRules,
+        existingIndexSignatures?: ReadonlySet<string>
+    ): string {
+        const statements: string[] = [];
+        for (const idx of rules.RequiredIndexes) {
+            if (idx.Columns.length === 0) {
+                continue;
+            }
+            const sig = `${idx.SchemaName.toLowerCase()}.${idx.TableName.toLowerCase()}:${idx.Columns.map(c => c.toLowerCase()).join(',')}`;
+            if (existingIndexSignatures?.has(sig)) {
+                continue;
+            }
+            const idxName = buildIndexName(idx.TableName, idx.Columns);
+            const target = `${quoteTSQLIdent(idx.SchemaName)}.${quoteTSQLIdent(idx.TableName)}`;
+            const cols = idx.Columns.map(quoteTSQLIdent).join(', ');
+            statements.push(
+                [
+                    `IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'${escapeTSQLString(idxName)}' AND object_id = OBJECT_ID(N'${escapeTSQLString(`${idx.SchemaName}.${idx.TableName}`)}'))`,
+                    `    CREATE NONCLUSTERED INDEX ${quoteTSQLIdent(idxName)} ON ${target} (${cols});`,
+                ].join('\n')
+            );
+        }
+        return statements.join('\nGO\n');
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Internal SQL Server DDL formatting helpers
+// ---------------------------------------------------------------------------
+
+function resolveTVFColumns(entity: EntityInfo, rules: RLSEntityEnforcementRules): string[] {
+    const cols = new Set<string>(rules.BaseTableColumnsUsed);
+    if (cols.size === 0 || rules.RequiredParentJoins.length > 0) {
+        cols.add(entity.FirstPrimaryKey?.Name ?? 'ID'); // first-pk-ok: IS-A join or minimum single-column parameter for inline TVF signature
+    }
+    return [...cols].sort((a, b) => a.localeCompare(b));
+}
+
+function resolveTSQLColumnType(
+    entity: EntityInfo,
+    columnName: string,
+    options?: RLSEnforcementDDLOptions
+): string {
+    const override = options?.ColumnSQLTypes?.[columnName.toLowerCase()];
+    if (override) {
+        return override;
+    }
+    const field = (entity.Fields ?? []).find(f => f.Name.toLowerCase() === columnName.toLowerCase());
+    if (field?.SQLFullType && field.SQLFullType.trim().length > 0) {
+        return field.SQLFullType.trim();
+    }
+    if (field?.Type && field.Type.trim().length > 0) {
+        const baseType = field.Type.trim().toLowerCase();
+        if (baseType === 'nvarchar' || baseType === 'varchar') {
+            const len = field.Length && field.Length > 0 ? String(field.Length) : 'MAX';
+            return `${field.Type.trim().toUpperCase()}(${len})`;
+        }
+        if (baseType === 'nchar' || baseType === 'char') {
+            if (field.Length && field.Length > 0) {
+                return `${field.Type.trim().toUpperCase()}(${field.Length})`;
+            }
+            return baseType === 'nchar' ? 'NVARCHAR(MAX)' : 'VARCHAR(MAX)';
+        }
+        return field.Type.trim().toUpperCase();
+    }
+    return 'UNIQUEIDENTIFIER';
+}
+
+function quoteTSQLIdent(name: string): string {
+    return `[${name.replace(/\]/g, ']]')}]`;
+}
+
+function escapeTSQLString(value: string): string {
+    return value.replace(/'/g, "''");
+}
+
+function sanitizeIdent(name: string): string {
+    return name.replace(/[^A-Za-z0-9_]/g, '_');
+}
+
+function sanitizeParam(name: string): string {
+    return name.replace(/[^A-Za-z0-9_]/g, '_');
+}
+
+function buildIndexName(tableName: string, columns: readonly string[]): string {
+    const raw = `IDX_RLS_${sanitizeIdent(tableName)}_${columns.map(sanitizeIdent).join('_')}`;
+    return raw.length <= 120 ? raw : raw.slice(0, 120); // SQL Server max identifier length is 128 chars
+}

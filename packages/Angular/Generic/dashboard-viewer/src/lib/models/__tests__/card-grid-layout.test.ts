@@ -665,6 +665,23 @@ describe('Direct-manipulation canvas & frameless helpers', () => {
 
         const resolved = ResolveLayeredCardGridLayout(config, { userOverrides: res.Overrides });
         expect(resolved.Placements.map(p => p.placementId)).toEqual(['locked-top', 'card-b', 'card-a']);
+
+        // Moving an unlocked card before a locked card assigns strictly lower order so placementId sort ties never block the move
+        const configAlphaLocked: CardGridLayoutConfig = {
+            columns: 12,
+            globalLayout: {
+                placements: [
+                    { placementId: 'a-locked', widgetRef: { compiledWidgetClassName: 'W0' }, colSpan: 12, rowSpan: 1, order: 1, locked: true },
+                    { placementId: 'z-unlocked', widgetRef: { compiledWidgetClassName: 'W1' }, colSpan: 12, rowSpan: 1, order: 2 },
+                ],
+            },
+        };
+        const movedBeforeLocked = ApplyCardGridReorderOrder(configAlphaLocked, { placements: {} }, ['z-unlocked', 'a-locked']);
+        expect(movedBeforeLocked.Applied).toBe(true);
+        expect(movedBeforeLocked.Overrides.placements['a-locked']).toBeUndefined();
+        expect(movedBeforeLocked.Overrides.placements['z-unlocked']?.order).toBeLessThan(1);
+        const resolvedBeforeLocked = ResolveLayeredCardGridLayout(configAlphaLocked, { userOverrides: movedBeforeLocked.Overrides });
+        expect(resolvedBeforeLocked.Placements.map(p => p.placementId)).toEqual(['z-unlocked', 'a-locked']);
     });
 
     it('computes layerOrigin accurately across global, role, user-override, and user-added placements', () => {
