@@ -17,6 +17,7 @@ export {
   ApplySQLServerSessionStamp,
   ApplySQLServerSessionStampForSkipMode,
 } from "./rlsSessionStamping";
+export { SQLServerRLSEnforcementDriver } from "./rlsEnforcementDriver";
 
 /**
  * @deprecated Import from `@memberjunction/generic-database-provider` instead — `UserCache` moved there

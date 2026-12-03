@@ -4,6 +4,8 @@ import {
   type InternalRLSSkipMode,
   RLS_SESSION_KEYS,
   type RLSSessionStamp,
+  type RLSStampSQLParameter,
+  ValidateRLSSessionStampLengths,
 } from '@memberjunction/core';
 
 /**
@@ -116,70 +118,53 @@ export function IsSQLServerTransactionControlSQL(query: string): boolean {
   return TX_CONTROL_SQL_REGEX.test(leading);
 }
 
-function validateSessionContextValue(
-  key: string,
-  value: string | null,
-  stamp: RLSSessionStamp
-): string | null {
-  if (value === null) {
-    return null;
-  }
-  if (value.length > MAX_SQLSERVER_SESSION_CONTEXT_CHARS) {
-    const userDesc = `userId=${stamp.UserID ?? 'unknown'}, email=${stamp.UserEmail ?? 'unknown'}`;
-    throw new Error(
-      `RLS session context value for key '${key}' (${userDesc}) exceeds SQL Server sql_variant limit ` +
-      `(${value.length} > ${MAX_SQLSERVER_SESSION_CONTEXT_CHARS} characters, ~108 UUID roles). Refusing to truncate.`
-    );
-  }
-  return value;
-}
-
 /**
  * Builds the parameterized `EXEC sys.sp_set_session_context` prefix for all 8 canonical `mj.*`
  * session keys. Every key is explicitly overwritten (`@read_only = 0`), passing `NULL` when
  * absent so pooled SQL Server connections never leak identity across consecutive borrowers.
  */
 export function BuildSQLServerSessionStampPrefix(stamp: RLSSessionStamp): SQLServerRLSSessionStampBatch {
+  ValidateRLSSessionStampLengths(stamp, MAX_SQLSERVER_SESSION_CONTEXT_CHARS);
   const parameters: SQLServerRLSSessionParameter[] = [
     {
       Name: SQLSERVER_RLS_PARAM_NAMES.UserID,
       Key: RLS_SESSION_KEYS.UserID,
-      Value: validateSessionContextValue(RLS_SESSION_KEYS.UserID, stamp.UserID, stamp),
+      Value: stamp.UserID,
     },
     {
       Name: SQLSERVER_RLS_PARAM_NAMES.RoleIDs,
       Key: RLS_SESSION_KEYS.RoleIDs,
-      Value: validateSessionContextValue(RLS_SESSION_KEYS.RoleIDs, stamp.RoleIDsCSV, stamp),
+      Value: stamp.RoleIDsCSV,
     },
     {
       Name: SQLSERVER_RLS_PARAM_NAMES.UserEmail,
       Key: RLS_SESSION_KEYS.UserEmail,
-      Value: validateSessionContextValue(RLS_SESSION_KEYS.UserEmail, stamp.UserEmail, stamp),
+      Value: stamp.UserEmail,
     },
     {
       Name: SQLSERVER_RLS_PARAM_NAMES.ScopeResourceID,
       Key: RLS_SESSION_KEYS.ScopeResourceID,
-      Value: validateSessionContextValue(RLS_SESSION_KEYS.ScopeResourceID, stamp.ScopeResourceID, stamp),
+      Value: stamp.ScopeResourceID,
     },
     {
       Name: SQLSERVER_RLS_PARAM_NAMES.ScopeResourceType,
       Key: RLS_SESSION_KEYS.ScopeResourceType,
-      Value: validateSessionContextValue(RLS_SESSION_KEYS.ScopeResourceType, stamp.ScopeResourceType, stamp),
+      Value: stamp.ScopeResourceType,
     },
     {
       Name: SQLSERVER_RLS_PARAM_NAMES.ActingOrganizationID,
       Key: RLS_SESSION_KEYS.ActingOrganizationID,
-      Value: validateSessionContextValue(RLS_SESSION_KEYS.ActingOrganizationID, stamp.ActingOrganizationID, stamp),
+      Value: stamp.ActingOrganizationID,
     },
     {
       Name: SQLSERVER_RLS_PARAM_NAMES.ActingPersonID,
       Key: RLS_SESSION_KEYS.ActingPersonID,
-      Value: validateSessionContextValue(RLS_SESSION_KEYS.ActingPersonID, stamp.ActingPersonID, stamp),
+      Value: stamp.ActingPersonID,
     },
     {
       Name: SQLSERVER_RLS_PARAM_NAMES.ActingScopeID,
       Key: RLS_SESSION_KEYS.ActingScopeID,
-      Value: validateSessionContextValue(RLS_SESSION_KEYS.ActingScopeID, stamp.ActingScopeID, stamp),
+      Value: stamp.ActingScopeID,
     },
   ];
 
@@ -204,6 +189,26 @@ export function BuildSQLServerSessionStampPrefix(stamp: RLSSessionStamp): SQLSer
  * must mark via `MarkInternalRLSSessionStampSkip(..., 'ddl-or-non-tx')`) and for case-insensitive
  * parameter-name collisions against the reserved `@__mj_rls_*` prefix.
  */
+/**
+ * Validates that caller parameters do not collide case-insensitively with the reserved
+ * `@__mj_rls_*` prefix and binds the fixed `NVARCHAR(4000)` stamp parameters onto `request`.
+ */
+export function BindSQLServerSessionStampParameters(
+  request: sql.Request,
+  parameters: ReadonlyArray<RLSStampSQLParameter>
+): void {
+  const existingParams = Object.keys(request.parameters ?? {});
+  const collision = existingParams.find((name) => RESERVED_RLS_PARAM_PREFIX_REGEX.test(name));
+  if (collision) {
+    throw new Error(
+      `Parameter name '${collision}' collides with reserved native RLS session-stamping prefix '@__mj_rls_'.`
+    );
+  }
+  for (const param of parameters) {
+    request.input(param.Name, sql.NVarChar(MAX_SQLSERVER_SESSION_CONTEXT_CHARS), param.Value);
+  }
+}
+
 export function ApplySQLServerSessionStamp(
   request: sql.Request,
   processedQuery: string,
@@ -215,17 +220,8 @@ export function ApplySQLServerSessionStamp(
       'Maintenance and DDL callers must mark options with MarkInternalRLSSessionStampSkip(..., "ddl-or-non-tx").'
     );
   }
-  const existingParams = Object.keys(request.parameters ?? {});
-  const collision = existingParams.find((name) => RESERVED_RLS_PARAM_PREFIX_REGEX.test(name));
-  if (collision) {
-    throw new Error(
-      `Parameter name '${collision}' collides with reserved native RLS session-stamping prefix '@__mj_rls_'.`
-    );
-  }
   const { PrefixSQL, Parameters } = BuildSQLServerSessionStampPrefix(stamp);
-  for (const param of Parameters) {
-    request.input(param.Name, sql.NVarChar(MAX_SQLSERVER_SESSION_CONTEXT_CHARS), param.Value);
-  }
+  BindSQLServerSessionStampParameters(request, Parameters);
   return `${PrefixSQL}${processedQuery}`;
 }
 

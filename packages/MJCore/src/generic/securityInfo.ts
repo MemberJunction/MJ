@@ -563,6 +563,22 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
     PlatformVariants: string | null = null
 
     /**
+     * JSON document (IRowLevelSecurityEnforcementAnalysis) recording per-platform classification
+     * results from the deterministic SQL parser.
+     */
+    EnforcementAnalysis: string | null = null
+
+    /**
+     * Effective enforcement layer for this install platform: 'Native', 'View', or 'Application'.
+     */
+    EnforcementLayer: 'Application' | 'Native' | 'View' | null = null
+
+    /**
+     * UTC timestamp when the deterministic RLS filter classifier last analyzed this filter.
+     */
+    EnforcementAnalyzedAt: Date | null = null
+
+    /**
      * Timestamp when the filter was created
      */
     __mj_CreatedAt: Date = null

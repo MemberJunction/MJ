@@ -8,6 +8,36 @@ export {
 export type { SqlParameterSummary, SqlObservation, ISqlObserver } from './GenericDatabaseProvider.js';
 export { NodeAsyncServerOperationScopeTracker } from './NodeAsyncServerOperationScopeTracker.js';
 export { NodeAsyncRLSIdentityTracker } from './NodeAsyncRLSIdentityTracker.js';
+export {
+    PrepareSameBatchRLSStampForProvider,
+    ExecuteWithTransactionLocalRLSStampForProvider,
+    type IRLSStampableProvider,
+    type SameBatchRLSStampResult,
+    type TransactionLocalRLSExecutionParams,
+} from './rlsStampingTemplate.js';
+export {
+    DEFAULT_RLS_BYPASS_ROLE,
+    SENSITIVE_RLS_ENTITY_NAMES,
+    AuditBaseEngineConfigsForSensitiveEntities,
+    BuildRLSFilterEntitySchema,
+    BuildRLSFilterCatalogFromMetadata,
+    GetEffectiveRLSFilterTextForPlatform,
+    ClassifyRLSFilterForDriver,
+    RewriteRLSFilterWithOuterColumnMap,
+    ClassifyRLSFilterRecord,
+    EvaluateRLSEntityRollout,
+    CompileRLSEntityEnforcementRules,
+    GenerateEntityRLSEnforcementPlan,
+    type RLSOperationType,
+    type RLSEnforcementDriverCapabilities,
+    type RLSRoleFilterClause,
+    type RLSOperationEnforcementRule,
+    type RLSEntityEnforcementRules,
+    type RLSEnforcementDDLOptions,
+    type IRowLevelSecurityEnforcementDriver,
+    type RLSEntityDDLPlan,
+    type RLSEntityRolloutDecision,
+} from './rlsEnforcementDriver.js';
 export { RecordChangeSnapshotColumnKindOf } from './recordChangeSnapshot.js';
 export type { RecordChangeSnapshotColumnKind, RecordChangeSnapshotPlatform } from './recordChangeSnapshot.js';
 // Side-effect import: registers DatabaseWellKnownUserSource with the class factory so any

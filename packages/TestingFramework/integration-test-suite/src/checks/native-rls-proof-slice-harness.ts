@@ -348,8 +348,10 @@ export interface NativeRLSProofHarness {
     readonly BypassProvider: GenericDatabaseProvider;
     readonly ServiceLoginName: string;
     readonly BypassLoginName: string;
+    readonly BypassRoleName: string;
     readonly TargetHost: string;
     readonly TargetPort: number;
+    ExecAdminDDL(ddl: string): Promise<void>;
     SelectViewSQL(): string;
     SelectBaseTableSQL(): string;
     SelectSessionUserIdSQL(): string;
@@ -589,8 +591,15 @@ async function createSQLServerProofHarness(
         BypassProvider: bypassProvider,
         ServiceLoginName: svcLogin,
         BypassLoginName: bypassLogin,
+        BypassRoleName: bypassRole,
         TargetHost: baseCfg.server ?? '127.0.0.1',
         TargetPort: baseCfg.port ?? 1433,
+        ExecAdminDDL: async (ddl: string) => {
+            const batches = ddl.split(/^\s*GO\s*$/gim).map(b => b.trim()).filter(b => b.length > 0);
+            for (const batch of batches) {
+                await execAdmin(batch);
+            }
+        },
         SelectViewSQL: () => `SELECT ID, OwnerUserID, TenantCode, SharedRoleID, ScopeResourceID, Title, SecretPayload FROM [${schema}].[vwProofItem]`,
         SelectBaseTableSQL: () => `SELECT ID, OwnerUserID, TenantCode, SharedRoleID, ScopeResourceID, Title, SecretPayload FROM [${schema}].[ProofItem]`,
         SelectSessionUserIdSQL: () => `SELECT CAST(SESSION_CONTEXT(N'mj.user_id') AS NVARCHAR(100)) AS StampedUserID`,
@@ -932,8 +941,12 @@ async function createPostgreSQLProofHarness(
         BypassProvider: bypassProvider,
         ServiceLoginName: svcRole,
         BypassLoginName: bypassRole,
+        BypassRoleName: bypassRole,
         TargetHost: baseConn.Host,
         TargetPort: baseConn.Port ?? 5432,
+        ExecAdminDDL: async (ddl: string) => {
+            await execAdmin(ddl);
+        },
         SelectViewSQL: () => `SELECT "ID", "OwnerUserID", "TenantCode", "SharedRoleID", "ScopeResourceID", "Title", "SecretPayload" FROM ${schema}."vwProofItem"`,
         SelectBaseTableSQL: () => `SELECT "ID", "OwnerUserID", "TenantCode", "SharedRoleID", "ScopeResourceID", "Title", "SecretPayload" FROM ${schema}."ProofItem"`,
         SelectSessionUserIdSQL: () => `SELECT NULLIF(current_setting('mj.user_id', true), '') AS "StampedUserID"`,

@@ -2,7 +2,7 @@
 
 MemberJunction supports a defense-in-depth Row-Level Security architecture that pushes row-visibility and row-mutation predicates directly into **SQL Server** (`CREATE SECURITY POLICY` + `SESSION_CONTEXT`) and **PostgreSQL** (`ENABLE / FORCE ROW LEVEL SECURITY` + `CREATE POLICY` + `set_config(..., true)`) while continuing to operate over MemberJunction's single shared database service login and connection pool.
 
-> **Rollout Status (Wave 2a — Proof Slice):** Per-statement database session identity stamping (`GenericDatabaseProvider.EnableRLSSessionStamping`) and `AsyncLocalStorage`-backed request identity propagation (`RLSSessionContext`) ship **switched off by default** (`EnableRLSSessionStamping = false`). When disabled, SQL execution incurs zero extra statements, parameters, or round-trips.
+> **Rollout Status (Wave 2b — Enforcement Layer, Default Off):** The complete database-level RLS enforcement layer — deterministic SQL-parser classification (`Native` / `View` / `Application`), `IRowLevelSecurityEnforcementDriver` for SQL Server and PostgreSQL, CodeGen reconciliation, save-hook re-classification, UI enforcement badges, dual-DB parity harness (`IT217` `NRP1`–`NRP11`), and the `MJ_RLS_STAMPING_CENSUS=1` CI gate — ships **switched off by default** (`rlsEnforcement.mode = 'off'`, `GenericDatabaseProvider.EnableRLSSessionStamping = false`). When disabled, SQL execution incurs zero extra statements, parameters, or round-trips.
 
 ---
 
@@ -255,6 +255,7 @@ Wave 2a validates every invariant end-to-end in `IT217 - Native RLS Proof Slice`
 | `NRP8` | Known native boundary / non-`LEAKPROOF` error side-channel probe | **PASS** (`ThrewError=true, Rows=0`) | **PASS** (`ThrewError=false, Rows=3`) |
 | `NRP9` | Shared-cache poisoning prevention (lazy cache load inside Alice's ambient request loads all 7 rows without losing Alice's outer 3-row scope) | **PASS** | **PASS** |
 | `NRP10` | Real MJ server unstamped-caller census (`UserCache`, `ProviderBase.Refresh`, `ResourcePermissionEngine`, `AIEngine`, `RunView`, Save/Delete, `RunAfterCommit`, `SchedulingEngine`) | **PASS** (0 unstamped) | **PASS** (0 unstamped) |
+| `NRP11` | Live driver DDL dual-DB parity (`SQLServerRLSEnforcementDriver` / `PostgreSQLRLSEnforcementDriver` Native + 3VL NULL-owner write block + View wrapper `vwX_Unfiltered`/`vwX` + PG `SECURITY DEFINER` self-reference helper + missing indexes) | **PASS** (100% parity) | **PASS** (100% parity) |
 
 ### Measured Latency Overhead (`NRP7` — Loopback & `~2 ms` LAN RTT TCP Proxy, Warmed Pool)
 
@@ -273,7 +274,43 @@ Wave 2a validates every invariant end-to-end in `IT217 - Native RLS Proof Slice`
 | **PostgreSQL 16** | `~2 ms` RTT proxy | 5-query batch (25 runs) | 6.49 ms | 9.63 ms | **+3.14 ms** (~0.63 ms/query) | 10.38 ms | Batching amortizes the 2 extra RTTs across all 5 queries |
 | **PostgreSQL 16** | `~2 ms` RTT proxy | 20-parallel on pool-10 | 7.58 ms (wall) | 22.67 ms (wall) | **+15.09 ms (0 timeouts)** | — | Warmed pool; honest 3× RTT ratio under full saturation, 20/20 passed |
 
-> **PostgreSQL Latency Guidance:** On single standalone statements over a `~2 ms` LAN RTT, PostgreSQL stamping adds 2 network round-trips (`+6.47 ms` p50, and ~3× wall time under 20-parallel single-statement pool saturation). Multi-query UI page loads should prefer `RunViews` / `ExecuteSQLBatch` (which amortizes the transaction boundary across all queries in the batch to `~0.63 ms`/query at 2 ms RTT).
+> **PostgreSQL Latency & Deployment Guidance:** On PostgreSQL, transaction-local stamping (`BEGIN; set_config(...)` + query + `COMMIT`) adds 2 network round-trips per standalone statement — measured at **+6.47 ms p50** on single queries, **+0.63 ms/query** on 5-query batches, and **~3× wall time** under 20-parallel single-statement saturation across a `~2 ms` LAN RTT. The cost of evaluating database-enforced predicates on every query is accepted, measured, and optimized — never traded away for weaker security:
+> 1. **Co-locate MJAPI and PostgreSQL in the same availability zone / low-RTT network** so per-RTT latency stays sub-millisecond (`<= 1 ms`). Avoid cross-region or high-latency links between MJAPI and PostgreSQL when native RLS is enabled.
+> 2. **Batch multi-entity reads with `RunViews` / `ExecuteSQLBatch`:** `ExecuteSQLBatch` wraps all *N* statements inside a single folded `BEGIN; set_config(...) ... COMMIT`, amortizing the 2 extra RTTs across the entire batch (`~0.63 ms`/query at 2 ms RTT).
+> 3. **Keep predicate columns indexed:** CodeGen extracts `RequiredIndexes` from every parsed RLS filter and emits missing non-clustered / B-tree indexes automatically when enforcement is enabled for an entity.
+
+---
+
+## 7b. Deterministic Classification, Enforcement Layers & Rollout Switch
+
+Turning on RLS means the rule is enforced by the **database** where it can be (`Native`), by a **filtered view wrapper** where native base-table policies cannot hold (`View`), and explicitly flagged as a warning when it can only run in MJ's application server (`Application`):
+
+| Enforcement Layer | Meaning | Database Mechanism | UI Badge |
+| --- | --- | --- | --- |
+| **`Native`** | Every column exists on the base table (or an IS-A parent table); every referenced object is a base table, a safe built-in TVF, or a `vw*` base view deterministically rewritable to its base table; all `{{Token}}` placeholders map to the 8 canonical `RLS_SESSION_KEYS`. | **SQL Server:** `WITH SCHEMABINDING` inline TVFs + `CREATE SECURITY POLICY` (`FILTER` + 4 `BLOCK` predicates with 3VL-safe `CASE WHEN`). **PostgreSQL:** `ENABLE` + `FORCE ROW LEVEL SECURITY`, per-command `CREATE POLICY`, optional `SECURITY DEFINER` helper for self-references, and `security_invoker = true, security_barrier = true` base views. | Green badge (`Native DB RLS`) |
+| **`View`** | Filter reads view-only / virtual columns, references an unmapped `vw*` helper view or non-schemabound TVF, or self-references the protected table on SQL Server (error 33503). | CodeGen emits `vwX_Unfiltered` plus filtered public `vwX` (`WITH (security_barrier = true)` on PostgreSQL) reading `vwX_Unfiltered` so filters never cascade or recurse. | Blue info badge (`Filtered View Wrapper`) |
+| **`Application`** | Filter cannot be parsed cleanly on the active platform (e.g., missing PostgreSQL `PlatformVariants` on T-SQL bracket syntax), uses unmapped tokens (e.g. `{{ActingCompanyIDs}}`), or invokes forbidden functions. | Enforced by MJ's server only; **never** silently called database RLS. | Amber warning badge + alert banner (`Application-Only (Warning)`) |
+
+### Generic Orchestration vs. Platform Drivers
+
+- **Generic layer (`@memberjunction/sql-parser` & `@memberjunction/generic-database-provider`):** Owns deterministic AST classification (`ClassifyRowLevelSecurityFilter`), view/token rewriting (`RewriteFilterForNativeEnforcement`), runtime session stamping orchestration (`PrepareSameBatchRLSStampForProvider` / `ExecuteWithTransactionLocalRLSStampForProvider`), rollout mode evaluation (`EvaluateRLSEntityRollout`), the bootstrap-entity lockout guard (`AssertEntityEligibleForRLSEnforcement` protecting `MJ: Users` and `MJ: User Roles`), and multi-role permission compilation (`CompileRLSEntityEnforcementRules`).
+- **Concrete platform drivers (`SQLServerRLSEnforcementDriver`, `PostgreSQLRLSEnforcementDriver`):** Implement `IRowLevelSecurityEnforcementDriver` solely to emit platform-specific DDL (`GenerateNativeEnforcement`, `GenerateViewWrapper`, `GenerateRequiredIndexes`), report `Capabilities`, and build dialect session-stamp SQL (`BuildIdentityStamp`).
+
+### Rollout Configuration (`mj.config.cjs` → `rlsEnforcement`)
+
+```javascript
+rlsEnforcement: {
+  mode: 'off',               // 'off' (default) | 'sensitive' | 'all'
+  entityOverrides: {},       // optional per-entity { 'MJ: Conversations': 'on' | 'off' }
+  allowBootstrapEntities: false, // MUST stay false unless cold-boot UserCache reads are explicitly covered
+  bypassRoleName: 'mj_rls_bypass',
+  classifyFilters: true,     // re-classify every MJ: Row Level Security Filters row on CodeGen runs
+}
+```
+
+### CI Unstamped-Caller Census Gate (`MJ_RLS_STAMPING_CENSUS=1`)
+
+Setting `MJ_RLS_STAMPING_CENSUS=1` on server integration runs arms `EnableRLSSessionStamping = true` and fails any bundle where `OnUnstampedRLSStatement` observes a single unstamped SQL caller label. Both the SQL Server and PostgreSQL CI lanes in `.github/workflows/integration.yml` run this census gate on every PR so new unstamped server code paths cannot slip in before rollout.
 
 ---
 

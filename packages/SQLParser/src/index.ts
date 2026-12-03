@@ -253,3 +253,28 @@ export type {
     StrictValidationResult,
     StrictAggregateResult,
 } from './strict/strictTypes.js';
+
+// ─── Deterministic Row-Level Security Filter Classifier & Native Rewriter ───
+export {
+    RLS_FILTER_CLASSIFIER_VERSION,
+    RLS_STAMPED_TOKEN_MAP,
+    MostRestrictiveRLSLayer,
+    ClassifyRowLevelSecurityFilter,
+    ClassifyRowLevelSecurityFilterForPlatform,
+    RewriteFilterForNativeEnforcement,
+} from './rlsFilterClassifier.js';
+export type {
+    RLSFilterPlatform,
+    RLSFilterEnforcementLayer,
+    RLSFilterParentTableSchema,
+    RLSFilterEntitySchema,
+    RLSFilterCatalog,
+    RLSFilterReferencedObject,
+    RLSFilterReferencedColumn,
+    RLSFilterViewRewrite,
+    RLSFilterRequiredIndex,
+    IRowLevelSecurityPlatformClassification,
+    IRowLevelSecurityEnforcementAnalysis,
+    RLSFilterClassificationInput,
+    RLSFilterNativeRewriteResult,
+} from './rlsFilterClassifier.js';
