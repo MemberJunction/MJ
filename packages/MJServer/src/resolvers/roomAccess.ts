@@ -75,8 +75,10 @@ export function IsInviteForRoom(resourceConfiguration: string | null, roomName: 
   if (config.type !== 'meet-room' || config.room !== roomName || typeof config.sig !== 'string') {
     return false;
   }
-  const expected = Buffer.from(SignRoomInvite(roomName, userId, secret), 'hex');
-  const given = Buffer.from(config.sig, 'hex');
+  // Uint8Array copies: this line's pinned @types/node types timingSafeEqual's arguments as
+  // ArrayBufferView, which its Buffer does not satisfy (same as context.ts).
+  const expected = new Uint8Array(Buffer.from(SignRoomInvite(roomName, userId, secret), 'hex'));
+  const given = new Uint8Array(Buffer.from(config.sig, 'hex'));
   return given.length === expected.length && timingSafeEqual(given, expected);
 }
 
