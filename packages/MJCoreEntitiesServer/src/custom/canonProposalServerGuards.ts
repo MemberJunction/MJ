@@ -1,14 +1,7 @@
 /**
- * @fileoverview Server-only field guards and automatic D29 scoring/rescoring helpers for
- * `MJAIAgentLearningCycleProposalEntityServer` (Findings 589, 622, 623, 624, 632).
- *
- * Extracted into a companion module so `MJAIAgentLearningCycleProposalEntityServer.server.ts`
- * remains strictly under 1,000 lines while enforcing:
- * - Server-only write authority on all 14+ router/reviewer/scoring/settlement columns (`589`).
- * - Automatic server-side D29 scoring on every create outside `RecordCanonProposal` (`622`).
- * - Automatic server-side D29 rescoring on Draft edits and Draft -> Awaiting Approval submission (`623`).
- * - Refusal of payload-only concept targets for concept-mutating proposal types (`624`).
- * - Strict `source === 'ServerEngine'` and user binding on authority frames (`632`).
+ * @fileoverview Server-only field guards, D61 route enforcement, and automatic D29
+ * scoring/rescoring helpers for `MJAIAgentLearningCycleProposalEntityServer`
+ * (Findings 589, 622, 623, 624, 632, 634, 636, 638, 639, 654).
  *
  * @module @memberjunction/core-entities-server
  */
@@ -23,14 +16,17 @@ import {
 } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import {
+    EvaluateD61ProposalPolicy,
+    ExtractPreservedAssertedScoringSignals,
     GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
     GRAPH_PROPOSAL_OVERRULE_STAMP_OPERATION,
     GRAPH_PROPOSAL_SCORE_STAMP_OPERATION,
-    GRAPH_PROPOSAL_SETTLEMENT_OPERATION,
+    GRAPH_PROPOSAL_VERIFICATION_STAMP_OPERATION,
     GRAPH_PROPOSAL_WITHDRAW_OPERATION,
     PROPOSAL_TYPES_REQUIRING_CONCEPT_TARGET,
     ResolveCanonProposalScoringInput,
     StampProposalImpactAndConfidence,
+    type D61ProposalPolicyEvaluation,
     type MJAIAgentLearningCycleProposalEntity,
 } from '@memberjunction/core-entities';
 import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
@@ -44,11 +40,27 @@ export const PROPOSAL_SCORE_SERVER_ONLY_FIELDS = [
     'ConfidenceInputs',
 ] as const;
 
-/** Ledger metadata columns set by `RecordCanonProposal` / server engines (Finding 589). */
+/** Ledger metadata columns derived authoritatively from stored sources by server code (Findings 589, 634, 636). */
 export const PROPOSAL_LEDGER_META_SERVER_ONLY_FIELDS = [
     'ProposingModelID',
     'SourceTrustCeiling',
     'DistinctUserCount',
+] as const;
+
+/** Verification & counterfactual replay columns writable ONLY inside `GRAPH_PROPOSAL_VERIFICATION_STAMP_OPERATION` (Finding 638). */
+export const PROPOSAL_VERIFICATION_SERVER_ONLY_FIELDS = [
+    'CrossModelAgreementCount',
+    'IsSingleModelOutlier',
+    'GateProbability',
+    'FalsifierVerdict',
+    'FalsifierCritique',
+    'VerificationMethod',
+    'ReplayTrialsCount',
+    'ReplayWinsCount',
+    'ReplayLossesCount',
+    'ReplayWinDelta',
+    'QueryCheckPassed',
+    'VerificationEvidence',
 ] as const;
 
 /** AI Reviewer columns writable ONLY inside `GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION` (Finding 589). */
@@ -68,15 +80,16 @@ export const PROPOSAL_SETTLEMENT_SERVER_ONLY_FIELDS = [
     'HumanOverruleReason',
 ] as const;
 
-/** Complete list of all server-computed proposal columns guarded against direct client writes (Finding 589). */
+/** Complete list of all server-computed proposal columns guarded against direct client writes (Findings 589 & 638). */
 export const ALL_PROPOSAL_SERVER_ONLY_FIELDS = [
     ...PROPOSAL_SCORE_SERVER_ONLY_FIELDS,
     ...PROPOSAL_LEDGER_META_SERVER_ONLY_FIELDS,
+    ...PROPOSAL_VERIFICATION_SERVER_ONLY_FIELDS,
     ...PROPOSAL_AI_REVIEWER_SERVER_ONLY_FIELDS,
     ...PROPOSAL_SETTLEMENT_SERVER_ONLY_FIELDS,
 ] as const;
 
-/** Fields whose change on a `Draft` proposal triggers automatic server-side D29 rescoring (Finding 623). */
+/** Fields whose change on a `Draft` proposal triggers automatic server-side D29 rescoring + D61 re-routing (Findings 623 & 636). */
 export const PROPOSAL_SCORE_RELEVANT_DRAFT_FIELDS = [
     'ProposalType',
     'AppliedGraphConceptID',
@@ -90,18 +103,22 @@ export const PROPOSAL_SCORE_RELEVANT_DRAFT_FIELDS = [
 
 const AI_REVIEWER_FIELD_SET: ReadonlySet<string> = new Set(PROPOSAL_AI_REVIEWER_SERVER_ONLY_FIELDS);
 const OVERRULE_FIELD_SET: ReadonlySet<string> = new Set(['HumanOverruleReason']);
+const VERIFICATION_FIELD_SET: ReadonlySet<string> = new Set(PROPOSAL_VERIFICATION_SERVER_ONLY_FIELDS);
 
 export interface ServerScoredProposalSnapshot {
     readonly ImpactLevel: MJAIAgentLearningCycleProposalEntity['ImpactLevel'];
     readonly ImpactInputs: string | null;
     readonly ConfidenceScore: number | null;
     readonly ConfidenceInputs: string | null;
+    readonly SourceTrustCeiling: MJAIAgentLearningCycleProposalEntity['SourceTrustCeiling'];
+    readonly DistinctUserCount: number | null;
+    readonly PromotionRoute: MJAIAgentLearningCycleProposalEntity['PromotionRoute'];
 }
 
 /**
  * True only inside {@link GRAPH_PROPOSAL_SCORE_STAMP_OPERATION} (`source === 'ServerEngine'`,
  * bound to `user` when provided, and bound to exact `targetRecordId === proposalId` on updates;
- * Findings 589 & 632). On create, `proposalId` is omitted because the row does not exist yet.
+ * Findings 589 & 632).
  */
 export function IsInProposalScoreStampScope(
     proposalId?: string | null,
@@ -159,6 +176,44 @@ export function IsInProposalOverruleStampScope(
     return Boolean(frame && frame.source === 'ServerEngine' && frame.targetRecordId && UUIDsEqual(frame.targetRecordId, proposalId));
 }
 
+/**
+ * True only inside {@link GRAPH_PROPOSAL_VERIFICATION_STAMP_OPERATION} (`source === 'ServerEngine'`,
+ * exact `targetRecordId === proposalId`, Finding 638).
+ */
+export function IsInProposalVerificationStampScope(
+    proposalId: string | null | undefined,
+    user?: UserInfo | null,
+): boolean {
+    if (!proposalId?.trim()) {
+        return false;
+    }
+    const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+        [GRAPH_PROPOSAL_VERIFICATION_STAMP_OPERATION],
+        LEARNING_CYCLE_PROPOSALS_ENTITY,
+        user ?? undefined,
+    );
+    return Boolean(frame && frame.source === 'ServerEngine' && frame.targetRecordId && UUIDsEqual(frame.targetRecordId, proposalId));
+}
+
+/**
+ * Single canonical check for {@link GRAPH_PROPOSAL_WITHDRAW_OPERATION} (`source === 'ServerEngine'`,
+ * exact `targetRecordId === proposalId`, Findings 451 & 654).
+ */
+export function IsInProposalWithdrawScope(
+    proposalId: string | null | undefined,
+    user?: UserInfo | null,
+): boolean {
+    if (!proposalId?.trim()) {
+        return false;
+    }
+    const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+        [GRAPH_PROPOSAL_WITHDRAW_OPERATION],
+        LEARNING_CYCLE_PROPOSALS_ENTITY,
+        user ?? undefined,
+    );
+    return Boolean(frame && frame.source === 'ServerEngine' && frame.targetRecordId && UUIDsEqual(frame.targetRecordId, proposalId));
+}
+
 function matchesLastServerScoredSnapshot(
     entity: MJAIAgentLearningCycleProposalEntity,
     snapshot: ServerScoredProposalSnapshot | null,
@@ -171,16 +226,19 @@ function matchesLastServerScoredSnapshot(
         (entity.ImpactInputs ?? null) === (snapshot.ImpactInputs ?? null) &&
         (entity.ConfidenceScore == null ? null : Number(entity.ConfidenceScore)) ===
             (snapshot.ConfidenceScore == null ? null : Number(snapshot.ConfidenceScore)) &&
-        (entity.ConfidenceInputs ?? null) === (snapshot.ConfidenceInputs ?? null)
+        (entity.ConfidenceInputs ?? null) === (snapshot.ConfidenceInputs ?? null) &&
+        (entity.SourceTrustCeiling ?? null) === (snapshot.SourceTrustCeiling ?? null) &&
+        (entity.DistinctUserCount ?? null) === (snapshot.DistinctUserCount ?? null) &&
+        (entity.PromotionRoute ?? null) === (snapshot.PromotionRoute ?? null)
     );
 }
 
-/** Refuses transaction-variable bindings on any server-only proposal field (Finding 589). */
+/** Refuses transaction-variable bindings on any server-only proposal field (Findings 589 & 638). */
 export function CheckServerOnlyProposalTxVars(entity: MJAIAgentLearningCycleProposalEntity): ValidationErrorInfo | null {
     if (IsSetByTransactionVariable(entity, [...ALL_PROPOSAL_SERVER_ONLY_FIELDS])) {
         return new ValidationErrorInfo(
             'ImpactLevel',
-            'Server-computed scoring, AI reviewer, trust, and routing fields on MJ: AI Agent Learning Cycle Proposals cannot be bound via transaction variables.',
+            'Server-computed scoring, verification, AI reviewer, trust, and routing fields on MJ: AI Agent Learning Cycle Proposals cannot be bound via transaction variables.',
             entity.ImpactLevel,
             ValidationErrorType.Failure,
         );
@@ -208,9 +266,7 @@ export function CheckRequiredRelationalConceptTarget(
 }
 
 /**
- * Validates create-time server-only columns on `MJ: AI Agent Learning Cycle Proposals` (Finding 589).
- * Clients may NEVER populate score, AI reviewer, or settlement columns on create; only
- * `GRAPH_PROPOSAL_SCORE_STAMP_OPERATION` (`RecordCanonProposal`) may write initial score/metadata columns.
+ * Validates create-time server-only columns on `MJ: AI Agent Learning Cycle Proposals` (Findings 589 & 638).
  */
 export function ValidateCreateServerOnlyProposalFields(
     entity: MJAIAgentLearningCycleProposalEntity,
@@ -220,7 +276,6 @@ export function ValidateCreateServerOnlyProposalFields(
     const inScoreScope = IsInProposalScoreStampScope(null, entity.ContextCurrentUser);
     const alreadyServerScored = matchesLastServerScoredSnapshot(entity, lastScoredSnapshot);
 
-    // AI Reviewer and settlement-only columns can NEVER be populated on create by any caller.
     for (const fieldName of [...PROPOSAL_AI_REVIEWER_SERVER_ONLY_FIELDS, 'ReviewByDate', 'HumanOverruleReason'] as const) {
         const field = entity.GetFieldByName(fieldName);
         if (field && field.Value != null) {
@@ -235,25 +290,35 @@ export function ValidateCreateServerOnlyProposalFields(
         }
     }
 
-    if (!inScoreScope) {
-        // Score fields are refused on create unless stamped by this entity server's own auto-scoring pass.
-        if (!alreadyServerScored) {
-            for (const fieldName of PROPOSAL_SCORE_SERVER_ONLY_FIELDS) {
-                const field = entity.GetFieldByName(fieldName);
-                if (field && field.Value != null) {
-                    errors.push(
-                        new ValidationErrorInfo(
-                            fieldName,
-                            `Field "${fieldName}" on MJ: AI Agent Learning Cycle Proposals is server-computed and cannot be written directly by clients.`,
-                            field.Value,
-                            ValidationErrorType.Failure,
-                        ),
-                    );
-                }
+    // Verification columns (Finding 638) cannot be explicitly populated by clients on create (allow untouched DB defaults).
+    for (const fieldName of PROPOSAL_VERIFICATION_SERVER_ONLY_FIELDS) {
+        const field = entity.GetFieldByName(fieldName);
+        if (field && field.Dirty && field.Value != null) {
+            errors.push(
+                new ValidationErrorInfo(
+                    fieldName,
+                    `Field "${fieldName}" on MJ: AI Agent Learning Cycle Proposals is server-computed and cannot be written directly by clients.`,
+                    field.Value,
+                    ValidationErrorType.Failure,
+                ),
+            );
+        }
+    }
+
+    if (!inScoreScope && !alreadyServerScored) {
+        for (const fieldName of PROPOSAL_SCORE_SERVER_ONLY_FIELDS) {
+            const field = entity.GetFieldByName(fieldName);
+            if (field && field.Value != null) {
+                errors.push(
+                    new ValidationErrorInfo(
+                        fieldName,
+                        `Field "${fieldName}" on MJ: AI Agent Learning Cycle Proposals is server-computed and cannot be written directly by clients.`,
+                        field.Value,
+                        ValidationErrorType.Failure,
+                    ),
+                );
             }
         }
-        // Ledger metadata & PromotionRoute set on create outside RecordCanonProposal are refused if client-supplied
-        // (note: DB default 'Untrusted External' for SourceTrustCeiling / 1 for DistinctUserCount is allowed if not Dirty).
         for (const fieldName of [...PROPOSAL_LEDGER_META_SERVER_ONLY_FIELDS, 'PromotionRoute'] as const) {
             const field = entity.GetFieldByName(fieldName);
             if (field && field.Dirty && field.Value != null) {
@@ -274,7 +339,7 @@ export function ValidateCreateServerOnlyProposalFields(
 
 /**
  * Validates update-time server-only columns on `MJ: AI Agent Learning Cycle Proposals` at ANY status
- * (Finding 589). Also returns whether this update is a pure server-scoped AI-review or overrule write.
+ * (Findings 589 & 638).
  */
 export function ValidateUpdateServerOnlyProposalFields(
     entity: MJAIAgentLearningCycleProposalEntity,
@@ -284,20 +349,14 @@ export function ValidateUpdateServerOnlyProposalFields(
     readonly Errors: ValidationErrorInfo[];
     readonly IsPureAuthorizedAIReviewUpdate: boolean;
     readonly IsPureAuthorizedOverruleUpdate: boolean;
+    readonly IsPureAuthorizedVerificationUpdate: boolean;
 } {
     const errors: ValidationErrorInfo[] = [];
     const inScoreScope = IsInProposalScoreStampScope(entity.ID, entity.ContextCurrentUser);
     const inAIReviewScope = IsInProposalAIReviewStampScope(entity.ID, entity.ContextCurrentUser);
     const inOverruleScope = IsInProposalOverruleStampScope(entity.ID, entity.ContextCurrentUser);
-    const withdrawFrame = entity.ID
-        ? ServerOperationScopeManager.Instance.GetActiveOperationFrame(
-              [GRAPH_PROPOSAL_WITHDRAW_OPERATION],
-              LEARNING_CYCLE_PROPOSALS_ENTITY,
-          )
-        : undefined;
-    const inWithdrawScope = Boolean(
-        withdrawFrame && withdrawFrame.source === 'ServerEngine' && withdrawFrame.targetRecordId && UUIDsEqual(withdrawFrame.targetRecordId, entity.ID),
-    );
+    const inVerificationScope = IsInProposalVerificationStampScope(entity.ID, entity.ContextCurrentUser);
+    const inWithdrawScope = IsInProposalWithdrawScope(entity.ID, entity.ContextCurrentUser);
     const matchesServerScore = matchesLastServerScoredSnapshot(entity, lastScoredSnapshot);
 
     const checkGroup = (fields: readonly string[], allowed: boolean): void => {
@@ -317,9 +376,12 @@ export function ValidateUpdateServerOnlyProposalFields(
     };
 
     checkGroup(PROPOSAL_SCORE_SERVER_ONLY_FIELDS, inScoreScope || matchesServerScore);
-    checkGroup(PROPOSAL_LEDGER_META_SERVER_ONLY_FIELDS, inScoreScope);
+    checkGroup(['SourceTrustCeiling', 'DistinctUserCount'], inScoreScope || matchesServerScore);
+    checkGroup(['ProposingModelID'], inScoreScope);
+    checkGroup(PROPOSAL_VERIFICATION_SERVER_ONLY_FIELDS, inVerificationScope);
     checkGroup(PROPOSAL_AI_REVIEWER_SERVER_ONLY_FIELDS, inAIReviewScope);
-    checkGroup(['ReviewByDate', 'PromotionRoute'], inSettlement || inScoreScope);
+    checkGroup(['PromotionRoute'], inSettlement || inScoreScope || matchesServerScore);
+    checkGroup(['ReviewByDate'], inSettlement || inScoreScope);
     checkGroup(['HumanOverruleReason'], inSettlement || inOverruleScope || inWithdrawScope);
 
     const dirtyNames = entity.Fields.filter((f) => f.Dirty).map((f) => f.Name);
@@ -327,27 +389,36 @@ export function ValidateUpdateServerOnlyProposalFields(
         inAIReviewScope && dirtyNames.length > 0 && dirtyNames.every((n) => AI_REVIEWER_FIELD_SET.has(n));
     const isPureOverrule =
         inOverruleScope && dirtyNames.length > 0 && dirtyNames.every((n) => OVERRULE_FIELD_SET.has(n));
+    const isPureVerification =
+        inVerificationScope && dirtyNames.length > 0 && dirtyNames.every((n) => VERIFICATION_FIELD_SET.has(n));
 
     return {
         Errors: errors,
         IsPureAuthorizedAIReviewUpdate: isPureAIReview,
         IsPureAuthorizedOverruleUpdate: isPureOverrule,
+        IsPureAuthorizedVerificationUpdate: isPureVerification,
     };
 }
 
 /**
- * Computes and stamps authoritative D29 scoring columns onto `entity` on create (Finding 622) or
- * Draft mutation/submission (Finding 623), returning the snapshot for repeat-validation recognition.
- * Fails closed (returns a `ValidationErrorInfo`) if authoritative DB reads fail.
+ * Computes and stamps authoritative D29 scoring columns, `SourceTrustCeiling`, `DistinctUserCount`,
+ * and D61 `PromotionRoute` onto `entity` on create (Findings 622, 634, 636) or Draft
+ * mutation/submission (Findings 623, 636, 639), preserving any previously stored asserted
+ * `ScoringSignals` on rescore. Fails closed on any authoritative DB read error.
  */
 export async function ComputeAndStampServerScoreAsync(
     entity: MJAIAgentLearningCycleProposalEntity,
     derivedGraphId: string | null,
     provider: IMetadataProvider | null,
-): Promise<{ readonly Snapshot: ServerScoredProposalSnapshot | null; readonly Error: ValidationErrorInfo | null }> {
+): Promise<{
+    readonly Snapshot: ServerScoredProposalSnapshot | null;
+    readonly D61Policy: D61ProposalPolicyEvaluation | null;
+    readonly Error: ValidationErrorInfo | null;
+}> {
     if (!provider || !entity.ContextCurrentUser || !entity.ProposalType) {
         return {
             Snapshot: null,
+            D61Policy: null,
             Error: new ValidationErrorInfo(
                 'ImpactLevel',
                 'Cannot compute authoritative D29 proposal score without a metadata provider, user context, and ProposalType.',
@@ -357,22 +428,36 @@ export async function ComputeAndStampServerScoreAsync(
         };
     }
     try {
-        const effectiveTrustCeiling = entity.SourceTrustCeiling ?? 'Untrusted External';
-        const { ScoringInput } = await ResolveCanonProposalScoringInput(
+        // Finding 639: preserve previously stored asserted signals when rescoring a saved Draft.
+        const preservedSignals = entity.IsSaved ? ExtractPreservedAssertedScoringSignals(entity.ConfidenceInputs) : null;
+        const { ScoringInput, Facts } = await ResolveCanonProposalScoringInput(
             {
                 ProposalID: entity.IsSaved ? entity.ID : null,
                 ProposalType: entity.ProposalType,
                 GraphID: derivedGraphId,
-                SourceTrustCeiling: effectiveTrustCeiling,
                 AppliedGraphConceptID: entity.AppliedGraphConceptID ?? null,
                 AppliedGraphEdgeID: entity.AppliedGraphEdgeID ?? null,
                 ProposedPayload: entity.ProposedPayload ?? null,
-                DistinctUserCount: entity.DistinctUserCount ?? (entity.ContextCurrentUser.ID ? 1 : 0),
                 ReplayWinDelta: entity.ReplayWinDelta ?? null,
+                ScoringSignals: preservedSignals,
             },
             entity.ContextCurrentUser,
             provider,
         );
+        const d61Policy = EvaluateD61ProposalPolicy({
+            SourceKind: Facts.SourceKind,
+            HasDocumentSource: Facts.HasDocumentSource,
+            DistinctUserCount: Facts.DerivedDistinctUserCount,
+        });
+        if (entity.GetFieldByName('SourceTrustCeiling')) {
+            entity.SourceTrustCeiling = Facts.DerivedSourceTrustCeiling;
+        }
+        if (entity.GetFieldByName('DistinctUserCount')) {
+            entity.DistinctUserCount = Facts.DerivedDistinctUserCount;
+        }
+        if (entity.GetFieldByName('PromotionRoute')) {
+            entity.PromotionRoute = d61Policy.DefaultPromotionRoute;
+        }
         StampProposalImpactAndConfidence(entity, ScoringInput);
         return {
             Snapshot: {
@@ -380,7 +465,11 @@ export async function ComputeAndStampServerScoreAsync(
                 ImpactInputs: entity.ImpactInputs,
                 ConfidenceScore: entity.ConfidenceScore,
                 ConfidenceInputs: entity.ConfidenceInputs,
+                SourceTrustCeiling: entity.SourceTrustCeiling,
+                DistinctUserCount: entity.DistinctUserCount,
+                PromotionRoute: entity.PromotionRoute,
             },
+            D61Policy: d61Policy,
             Error: null,
         };
     } catch (err: unknown) {
@@ -388,6 +477,7 @@ export async function ComputeAndStampServerScoreAsync(
         LogError(`MJAIAgentLearningCycleProposalEntityServer: server D29 scoring failed closed: ${msg}`);
         return {
             Snapshot: null,
+            D61Policy: null,
             Error: new ValidationErrorInfo(
                 'ImpactLevel',
                 `Failed computing authoritative D29 proposal score: ${msg}`,

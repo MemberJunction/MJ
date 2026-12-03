@@ -26,6 +26,7 @@
  */
 
 import { IsValidUUID, SafeJSONParse, UUIDSet } from '@memberjunction/global';
+import type { MJAIAgentLearningCycleProposalEntity } from '../generated/entity_subclasses';
 
 /** Supported D61 content-source governance kinds under `Configuration.GraphOverlay.SourceKind`. */
 export const CANON_SOURCE_KINDS = [
@@ -38,11 +39,27 @@ export const CANON_SOURCE_KINDS = [
 /** D61 source kind governing default proposal routing and backing requirements. */
 export type CanonSourceKind = (typeof CANON_SOURCE_KINDS)[number];
 
-const CANON_SOURCE_KIND_SET: ReadonlySet<string> = new Set<string>(CANON_SOURCE_KINDS);
+/** Entity-derived trust tier configurable under `Configuration.GraphOverlay.SourceTrustTier` (Finding 634). */
+export type CanonOverlaySourceTrustTier = MJAIAgentLearningCycleProposalEntity['SourceTrustCeiling'];
 
-/** Resolved D61 source-level overlay policy extracted from `ContentSource.Configuration.GraphOverlay`. */
+/** Allowed values for `Configuration.GraphOverlay.SourceTrustTier`. */
+export const CANON_OVERLAY_SOURCE_TRUST_TIERS: readonly CanonOverlaySourceTrustTier[] = [
+    'Approved Canon',
+    'Verified Active',
+    'Provisional User',
+    'Untrusted External',
+] as const;
+
+const CANON_SOURCE_KIND_SET: ReadonlySet<string> = new Set<string>(CANON_SOURCE_KINDS);
+const CANON_SOURCE_TRUST_TIER_SET: ReadonlySet<string> = new Set<string>(CANON_OVERLAY_SOURCE_TRUST_TIERS);
+
+/** Resolved D61 & trust-ceiling source-level overlay policy extracted from `ContentSource.Configuration.GraphOverlay`. */
 export interface GraphOverlaySourcePolicy {
+    readonly Enabled: boolean;
     readonly SourceKind: CanonSourceKind | null;
+    readonly SourceTrustTier: CanonOverlaySourceTrustTier | null;
+    readonly AuthorityTierID: string | null;
+    readonly AuthorityTier: string | null;
     readonly SourceApproverUserID: string | null;
     readonly SourceApproverRoleID: string | null;
 }
@@ -187,6 +204,13 @@ export function ValidateGraphOverlayConfigShape(
                     );
                 }
             }
+            if ('SourceTrustTier' in overlay && overlay.SourceTrustTier !== undefined && overlay.SourceTrustTier !== null) {
+                if (typeof overlay.SourceTrustTier !== 'string' || !CANON_SOURCE_TRUST_TIER_SET.has(overlay.SourceTrustTier)) {
+                    errors.push(
+                        `'GraphOverlay.SourceTrustTier' must be one of ${CANON_OVERLAY_SOURCE_TRUST_TIERS.map((t) => `'${t}'`).join(', ')}.`,
+                    );
+                }
+            }
             if ('SourceApproverUserID' in overlay && overlay.SourceApproverUserID !== undefined && overlay.SourceApproverUserID !== null) {
                 if (typeof overlay.SourceApproverUserID !== 'string' || !IsValidUUID(overlay.SourceApproverUserID.trim())) {
                     errors.push("'GraphOverlay.SourceApproverUserID' must be a valid UUID string or null.");
@@ -281,7 +305,11 @@ export function ResolveGraphOverlaySourcePolicy(
     rawConfig: string | Readonly<Record<string, unknown>> | null | undefined,
 ): GraphOverlaySourcePolicy {
     const defaults: GraphOverlaySourcePolicy = {
+        Enabled: false,
         SourceKind: null,
+        SourceTrustTier: null,
+        AuthorityTierID: null,
+        AuthorityTier: null,
         SourceApproverUserID: null,
         SourceApproverRoleID: null,
     };
@@ -294,6 +322,18 @@ export function ResolveGraphOverlaySourcePolicy(
         typeof overlay.SourceKind === 'string' && CANON_SOURCE_KIND_SET.has(overlay.SourceKind)
             ? (overlay.SourceKind as CanonSourceKind)
             : null;
+    const sourceTrustTier: CanonOverlaySourceTrustTier | null =
+        typeof overlay.SourceTrustTier === 'string' && CANON_SOURCE_TRUST_TIER_SET.has(overlay.SourceTrustTier)
+            ? (overlay.SourceTrustTier as CanonOverlaySourceTrustTier)
+            : null;
+    const authorityTierId =
+        typeof overlay.AuthorityTierID === 'string' && IsValidUUID(overlay.AuthorityTierID.trim())
+            ? overlay.AuthorityTierID.trim()
+            : null;
+    const authorityTier =
+        typeof overlay.AuthorityTier === 'string' && overlay.AuthorityTier.trim().length > 0
+            ? overlay.AuthorityTier.trim()
+            : null;
     const approverUserId =
         typeof overlay.SourceApproverUserID === 'string' && IsValidUUID(overlay.SourceApproverUserID.trim())
             ? overlay.SourceApproverUserID.trim()
@@ -303,7 +343,11 @@ export function ResolveGraphOverlaySourcePolicy(
             ? overlay.SourceApproverRoleID.trim()
             : null;
     return {
+        Enabled: overlay.Enabled === true,
         SourceKind: sourceKind,
+        SourceTrustTier: sourceTrustTier,
+        AuthorityTierID: authorityTierId,
+        AuthorityTier: authorityTier,
         SourceApproverUserID: approverUserId,
         SourceApproverRoleID: approverRoleId,
     };

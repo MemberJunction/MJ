@@ -943,6 +943,7 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
                 autoScope.Mode,
                 autoScope.OperationToken,
                 provider,
+                autoScope.FrameUserID,
             );
         }
         const globalDenial = ApproveEdgesDenialReason(approvalInput.User, approvalInput.Authorizations);
@@ -975,7 +976,7 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
         }
         if (
             IsInGraphConceptPipelineApprovalScope(this.ContextCurrentUser) ||
-            ResolveGraphConceptProposalAutoApprovalMode(this.ID, this.IsSaved, this.ContextCurrentUser) !== null
+            (this.IsSaved && ResolveGraphConceptProposalAutoApprovalMode(this.ID, this.IsSaved, this.ContextCurrentUser) !== null)
         ) {
             return null;
         }

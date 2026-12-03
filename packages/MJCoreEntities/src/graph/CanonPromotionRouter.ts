@@ -33,6 +33,7 @@ import {
     type LockedCanonProposalRow,
 } from './CanonProposalLedger';
 import {
+    EvaluateD61ProposalPolicy,
     ResolveAuthoritativeProposalFacts,
     ResolveSystemReadUserOrThrow,
     type AuthoritativeProposalFacts,
@@ -66,26 +67,8 @@ export const GRAPH_PROPOSAL_AI_REVIEWER_APPROVAL_OPERATION = 'Canon.ProposalProm
  */
 export const GRAPH_PROPOSAL_AUTO_PROMOTION_CLOSE_REQUEST_OPERATION = 'Canon.ProposalPromotion.CloseRequest';
 
-/** Host setting keys for D41 autonomy-suggestion thresholds (Finding 610). */
-export const AUTONOMY_SUGGESTION_SETTING_KEYS = {
-    MinDecisionCount: 'canon.autonomySuggestion.minDecisionCount',
-    MinAgreementRate: 'canon.autonomySuggestion.minAgreementRate',
-} as const;
-
 /** Default provisional review window in days stamped onto `ReviewByDate` when none is supplied (D28 / D61). */
 export const DEFAULT_PROVISIONAL_REVIEW_WINDOW_DAYS = 30; // 30-day default review window before Provisional items require ratification
-/** Minimum distinct corroborating users required to offer an `EmployeeStatement` proposal without document backing (D61). */
-export const MIN_EMPLOYEE_STATEMENT_DISTINCT_USERS = 2; // D61 requires >= 2 distinct users when no document source backs an employee statement
-/** Default operational minimum historical decision count before suggesting a D41 autonomy upgrade (Finding 610; overridable via config). */
-export const MIN_DECISION_COUNT_FOR_AUTONOMY_SUGGESTION = 50; // D41 operational sample-size default (configurable via canon.autonomySuggestion.minDecisionCount)
-/** Default operational strictly-greater-than human-AI agreement rate before suggesting a D41 autonomy upgrade (Finding 610; overridable via config). */
-export const MIN_AGREEMENT_RATE_FOR_AUTONOMY_SUGGESTION = 0.95; // D41 operational agreement-rate default (configurable via canon.autonomySuggestion.minAgreementRate)
-
-/** Configurable thresholds for {@link ComputeDecisionClassAutonomySuggestion} (Finding 610). */
-export interface AutonomySuggestionThresholds {
-    readonly MinDecisionCount?: number;
-    readonly MinAgreementRate?: number;
-}
 
 /** Milliseconds in one UTC calendar day used for `ReviewByDate` offsets. */
 const MILLIS_PER_DAY = 86_400_000; // 24 * 60 * 60 * 1000 ms in one calendar day
@@ -112,20 +95,6 @@ export type D32BlockRule =
     | 'ContradictsOrSupersedesApproved'
     | 'UntrustedExternalSource'
     | 'ExternalAudienceGraph';
-
-/** Input to {@link IsProposalEligibleForApprovalOffering} (D61). */
-export interface ApprovalOfferingEligibilityInput {
-    readonly SourceKind: CanonSourceKind;
-    readonly HasDocumentSource?: boolean | null;
-    readonly DistinctUserCount?: number | null;
-}
-
-/** Result of {@link IsProposalEligibleForApprovalOffering} (D61). */
-export interface ApprovalOfferingEligibilityResult {
-    readonly Eligible: boolean;
-    readonly RequiredBacking: 'None' | 'DocumentOrCrossUser';
-    readonly Reason: string;
-}
 
 /** Input to {@link EvaluateD32AutoApprovalBlock} (Frozen Test #11). */
 export interface D32AutoApprovalCheckInput {
@@ -179,29 +148,6 @@ export interface PromotionRouteEvaluation {
     readonly ReviewByDate: Date | null;
     readonly D32Block: D32AutoApprovalBlockResult;
     readonly Reasons: readonly string[];
-}
-
-/** Historical agreement statistics for one `(GraphID, DecisionClass)` pair (D41 / D50). */
-export interface DecisionClassAgreementRecord {
-    readonly GraphID: string;
-    readonly DecisionClass: string;
-    readonly CurrentMode: GraphDecisionClassMode;
-    readonly DecisionCount: number;
-    readonly AgreementCount?: number | null;
-    readonly AgreementRate?: number | null;
-    readonly D32Blocked?: boolean | null;
-}
-
-/** Read-only autonomy suggestion returned by {@link ComputeDecisionClassAutonomySuggestion}. */
-export interface DecisionClassAutonomySuggestion {
-    readonly GraphID: string;
-    readonly DecisionClass: string;
-    readonly CurrentMode: GraphDecisionClassMode;
-    readonly SuggestedMode: GraphDecisionClassMode | null;
-    readonly DecisionCount: number;
-    readonly AgreementRate: number;
-    readonly ShouldSuggest: boolean;
-    readonly Reason: string;
 }
 
 /**
@@ -262,45 +208,12 @@ export function FormatDecisionClassKey(
 }
 
 /**
- * Pure D61 backing check: determines whether a proposal may be offered for approval.
- * `EmployeeStatement` proposals are proposal-only (`Eligible: false`) until backed by at least
- * one document source OR `DistinctUserCount >= 2`.
- */
-export function IsProposalEligibleForApprovalOffering(
-    input: ApprovalOfferingEligibilityInput,
-): ApprovalOfferingEligibilityResult {
-    if (input.SourceKind !== 'EmployeeStatement') {
-        return {
-            Eligible: true,
-            RequiredBacking: 'None',
-            Reason: `SourceKind '${input.SourceKind}' is eligible for approval offering.`,
-        };
-    }
-    const hasDoc = input.HasDocumentSource === true;
-    const distinctUsers =
-        input.DistinctUserCount != null && Number.isFinite(input.DistinctUserCount)
-            ? Math.max(0, Math.floor(input.DistinctUserCount))
-            : 0;
-    if (hasDoc || distinctUsers >= MIN_EMPLOYEE_STATEMENT_DISTINCT_USERS) {
-        return {
-            Eligible: true,
-            RequiredBacking: 'DocumentOrCrossUser',
-            Reason: hasDoc
-                ? 'EmployeeStatement proposal is backed by at least one document source.'
-                : `EmployeeStatement proposal is corroborated by ${distinctUsers} distinct users (>= ${MIN_EMPLOYEE_STATEMENT_DISTINCT_USERS}).`,
-        };
-    }
-    return {
-        Eligible: false,
-        RequiredBacking: 'DocumentOrCrossUser',
-        Reason: `EmployeeStatement proposals require backing by at least one document source or at least ${MIN_EMPLOYEE_STATEMENT_DISTINCT_USERS} distinct users before approval offering (D61).`,
-    };
-}
-
-/**
- * Verifies whether `user` may act as the designated source approver for a D61 source policy on
- * `graphId`: caller must hold `Approve` on `graphId` (or be `Owner`) AND match
- * `SourceApproverUserID` or `SourceApproverRoleID` when configured (Owner is always permitted).
+ * Verifies whether `user` may act as the designated source approver for a D61 `OrganizingPolicy`
+ * source policy on `graphId` (Finding 636):
+ * - Fails CLOSED (`false`) if neither `SourceApproverUserID` nor `SourceApproverRoleID` is
+ *   configured — a steward must explicitly configure the source's approver before settlement.
+ * - Otherwise requires `user` to hold `Approve` on `graphId` (or be `Owner`) AND match
+ *   `SourceApproverUserID` or `SourceApproverRoleID` (or be `Owner` when an approver is set).
  */
 export async function CanUserActAsDesignatedSourceApprover(
     user: UserInfo | undefined,
@@ -311,17 +224,17 @@ export async function CanUserActAsDesignatedSourceApprover(
     if (!user?.ID || user.IsActive === false) {
         return false;
     }
+    const hasUserConstraint = Boolean(policy.SourceApproverUserID?.trim());
+    const hasRoleConstraint = Boolean(policy.SourceApproverRoleID?.trim());
+    if (!hasUserConstraint && !hasRoleConstraint) {
+        return false;
+    }
     if (user.Type?.trim().toLowerCase() === 'owner') {
         return true;
     }
     const canApproveGraph = await GraphEngine.Instance.CanUserApproveGraph(user, graphId, provider);
     if (!canApproveGraph) {
         return false;
-    }
-    const hasUserConstraint = Boolean(policy.SourceApproverUserID?.trim());
-    const hasRoleConstraint = Boolean(policy.SourceApproverRoleID?.trim());
-    if (!hasUserConstraint && !hasRoleConstraint) {
-        return true;
     }
     if (hasUserConstraint && UUIDsEqual(user.ID, policy.SourceApproverUserID!)) {
         return true;
@@ -468,7 +381,7 @@ function hasIndependentAIReviewerApproval(input: EvaluatePromotionRouteInput): b
  */
 export function EvaluatePromotionRoute(input: EvaluatePromotionRouteInput): PromotionRouteEvaluation {
     const sourceKind: CanonSourceKind = input.SourceKind ?? 'GeneralReference';
-    const offering = IsProposalEligibleForApprovalOffering({
+    const d61 = EvaluateD61ProposalPolicy({
         SourceKind: sourceKind,
         HasDocumentSource: input.HasDocumentSource,
         DistinctUserCount: input.DistinctUserCount,
@@ -476,11 +389,11 @@ export function EvaluatePromotionRoute(input: EvaluatePromotionRouteInput): Prom
     const d32Block = EvaluateD32AutoApprovalBlock(input);
     const reasons: string[] = [];
 
-    if (!offering.Eligible) {
-        reasons.push(offering.Reason);
+    if (!d61.EligibleForApprovalOffering) {
+        reasons.push(d61.OfferingReason);
         return {
             CanAutoPromote: false,
-            PromotionRoute: 'Human',
+            PromotionRoute: d61.DefaultPromotionRoute,
             TargetStatus: 'Proposed',
             ApprovalMode: null,
             RequiresAuditSample: false,
@@ -497,7 +410,7 @@ export function EvaluatePromotionRoute(input: EvaluatePromotionRouteInput): Prom
         );
         return {
             CanAutoPromote: false,
-            PromotionRoute: 'Named Owner',
+            PromotionRoute: d61.DefaultPromotionRoute,
             TargetStatus: 'Proposed',
             ApprovalMode: null,
             RequiresAuditSample: false,
@@ -596,91 +509,6 @@ export function EvaluatePromotionRoute(input: EvaluatePromotionRouteInput): Prom
     };
 }
 
-/**
- * Strictly READ-ONLY D41 autonomy escalation advisor (Finding 610). Never writes to the database.
- * Suggests switching a decision class's mode ONLY when `DecisionCount >= minDecisionCount`
- * (default 50, configurable via `canon.autonomySuggestion.minDecisionCount`) AND
- * `AgreementRate > minAgreementRate` (default 0.95, configurable via
- * `canon.autonomySuggestion.minAgreementRate`) and the class is not D32-blocked or already `'Auto'`.
- */
-export function ComputeDecisionClassAutonomySuggestion(
-    records: readonly DecisionClassAgreementRecord[],
-    thresholds?: AutonomySuggestionThresholds,
-): DecisionClassAutonomySuggestion[] {
-    const minCount =
-        typeof thresholds?.MinDecisionCount === 'number' && Number.isFinite(thresholds.MinDecisionCount) && thresholds.MinDecisionCount > 0
-            ? Math.floor(thresholds.MinDecisionCount)
-            : MIN_DECISION_COUNT_FOR_AUTONOMY_SUGGESTION;
-    const minRate =
-        typeof thresholds?.MinAgreementRate === 'number' &&
-        Number.isFinite(thresholds.MinAgreementRate) &&
-        thresholds.MinAgreementRate > 0 &&
-        thresholds.MinAgreementRate < 1
-            ? thresholds.MinAgreementRate
-            : MIN_AGREEMENT_RATE_FOR_AUTONOMY_SUGGESTION;
-
-    return records.map((rec) => {
-        const decisionCount = Number.isFinite(rec.DecisionCount) ? Math.max(0, Math.floor(rec.DecisionCount)) : 0;
-        let agreementRate = 0;
-        if (rec.AgreementRate != null && Number.isFinite(rec.AgreementRate)) {
-            agreementRate = Math.max(0, Math.min(1, rec.AgreementRate));
-        } else if (rec.AgreementCount != null && Number.isFinite(rec.AgreementCount) && decisionCount > 0) {
-            agreementRate = Math.max(0, Math.min(1, rec.AgreementCount / decisionCount));
-        }
-
-        if (rec.D32Blocked === true) {
-            return {
-                GraphID: rec.GraphID,
-                DecisionClass: rec.DecisionClass,
-                CurrentMode: rec.CurrentMode,
-                SuggestedMode: null,
-                DecisionCount: decisionCount,
-                AgreementRate: agreementRate,
-                ShouldSuggest: false,
-                Reason: 'Decision class is subject to D32 hard floor and cannot be suggested for automatic approval.',
-            };
-        }
-        if (rec.CurrentMode === 'Auto') {
-            return {
-                GraphID: rec.GraphID,
-                DecisionClass: rec.DecisionClass,
-                CurrentMode: rec.CurrentMode,
-                SuggestedMode: null,
-                DecisionCount: decisionCount,
-                AgreementRate: agreementRate,
-                ShouldSuggest: false,
-                Reason: 'Decision class is already in Auto mode.',
-            };
-        }
-        const meetsCount = decisionCount >= minCount;
-        const meetsRate = agreementRate > minRate;
-        if (!meetsCount || !meetsRate) {
-            return {
-                GraphID: rec.GraphID,
-                DecisionClass: rec.DecisionClass,
-                CurrentMode: rec.CurrentMode,
-                SuggestedMode: null,
-                DecisionCount: decisionCount,
-                AgreementRate: agreementRate,
-                ShouldSuggest: false,
-                Reason: `Threshold not met (need DecisionCount >= ${minCount} and AgreementRate > ${minRate}; observed ${decisionCount} decisions at ${agreementRate.toFixed(4)}).`,
-            };
-        }
-
-        const suggestedMode: GraphDecisionClassMode = rec.CurrentMode === 'Review' ? 'Auto With Audit' : 'Auto';
-        return {
-            GraphID: rec.GraphID,
-            DecisionClass: rec.DecisionClass,
-            CurrentMode: rec.CurrentMode,
-            SuggestedMode: suggestedMode,
-            DecisionCount: decisionCount,
-            AgreementRate: agreementRate,
-            ShouldSuggest: true,
-            Reason: `Observed ${decisionCount} decisions with ${(agreementRate * 100).toFixed(2)}% agreement (> ${(minRate * 100).toFixed(1)}%); suggest switching from '${rec.CurrentMode}' to '${suggestedMode}' (requires direct human Approve action).`,
-        };
-    });
-}
-
 /** Encodes `proposalId` and `actingUserId` into the promotion scope's `operationToken` (Findings 587 & 590). */
 export function FormatAutoPromotionOperationToken(proposalId: string, actingUserId: string): string {
     return `${proposalId.trim()}|${actingUserId.trim()}`;
@@ -708,8 +536,16 @@ async function closeAutoPromotedApprovalRequestInTx(
     provider: IMetadataProvider,
 ): Promise<void> {
     const req = await provider.GetEntityObject<MJAIAgentRequestEntity>(AGENT_REQUESTS_ENTITY, writerUser);
-    if (!(await req.InnerLoad(CompositeKey.FromID(requestID))) || req.Status !== 'Requested') { // first-pk-ok: MJ: AI Agent Requests single PK ID
-        return;
+    const loaded = await req.InnerLoad(CompositeKey.FromID(requestID)); // first-pk-ok: MJ: AI Agent Requests single PK ID
+    if (!loaded) {
+        const msg = `Automatic promotion refused: linked approval request '${requestID}' could not be loaded (Finding 647).`;
+        LogError(`CanonPromotionRouter.closeAutoPromotedApprovalRequestInTx: ${msg}`);
+        throw new Error(msg);
+    }
+    if (req.Status !== 'Requested') {
+        const msg = `Automatic promotion refused: linked approval request '${requestID}' has stored status '${req.Status}', expected 'Requested' (Finding 647).`;
+        LogError(`CanonPromotionRouter.closeAutoPromotedApprovalRequestInTx: ${msg}`);
+        throw new Error(msg);
     }
     req.Status = 'Approved';
     req.RespondedAt = promotionTime;
@@ -778,8 +614,8 @@ async function evaluateLockedProposalPromotionRouteInTx(
         SourceApproverUserID: facts.SourceApproverUserID,
         SourceApproverRoleID: facts.SourceApproverRoleID,
         HasDocumentSource: facts.HasDocumentSource,
-        DistinctUserCount: stored.DistinctUserCount,
-        SourceTrustCeiling: stored.SourceTrustCeiling,
+        DistinctUserCount: facts.DerivedDistinctUserCount,
+        SourceTrustCeiling: facts.DerivedSourceTrustCeiling,
         ContradictsApproved: facts.ContradictsApproved,
         SupersedesApproved: facts.SupersedesApproved,
         EdgeTypeName: facts.TargetEdgeTypeName,

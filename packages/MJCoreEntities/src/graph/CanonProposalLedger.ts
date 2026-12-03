@@ -43,9 +43,9 @@ import {
 import { GraphEngine } from './GraphEngine';
 import { GRAPH_PROPOSAL_SCORE_STAMP_OPERATION, StampProposalImpactAndConfidence } from './CanonProposalScorer';
 import {
+    EvaluateD61ProposalPolicy,
     PROPOSAL_TYPES_REQUIRING_CONCEPT_TARGET,
     ResolveCanonProposalScoringInput,
-    type AuthoritativeProposalFacts,
     type CanonProposalScoringSignals,
 } from './CanonProposalScoringInputsResolver';
 import type {
@@ -650,30 +650,17 @@ function resolveEffectiveProposalScope(
     };
 }
 
-function resolveInitialD61RouteAndOffering(
-    facts: AuthoritativeProposalFacts,
-    effectiveDistinctUserCount: number,
-    requestedStatus: ProposerInitialStatus,
-    reviewRequest: CreateProposalReviewRequestOptions | undefined,
-): {
+interface InitialProposalOfferingDecision {
     readonly effectiveStatus: ProposerInitialStatus;
     readonly effectiveReviewRequest: CreateProposalReviewRequestOptions | undefined;
     readonly promotionRoute: NonNullable<MJAIAgentLearningCycleProposalEntity['PromotionRoute']>;
-} {
-    if (facts.SourceKind === 'OrganizingPolicy') {
-        return { effectiveStatus: requestedStatus, effectiveReviewRequest: reviewRequest, promotionRoute: 'Named Owner' };
-    }
-    if (facts.SourceKind === 'EmployeeStatement' && !facts.HasDocumentSource && effectiveDistinctUserCount < 2) {
-        return { effectiveStatus: 'Draft', effectiveReviewRequest: undefined, promotionRoute: 'Human' };
-    }
-    return { effectiveStatus: requestedStatus, effectiveReviewRequest: reviewRequest, promotionRoute: 'Human' };
 }
 
 /**
  * Writes a proposal row to `MJ: AI Agent Learning Cycle Proposals`, its exclusive-arc source rows
  * to `MJ: AI Agent Learning Cycle Proposal Sources`, and optionally a linked non-waking
  * `MJ: AI Agent Requests` review request — all atomically in one database transaction (Findings 412,
- * 414, 416, 423, 426, 586, 624, 628).
+ * 414, 416, 423, 426, 586, 624, 628, 634, 636).
  */
 export async function RecordCanonProposal(
     input: RecordCanonProposalInput,
@@ -696,53 +683,47 @@ export async function RecordCanonProposal(
     }
 
     const sources = input.Sources ?? [];
-    const trustCeiling = ComputeMonotonicSourceTrustCeiling(
-        sources.map((s) => s.TrustTier),
-        input.SourceTrustCeiling,
-    );
     const payloadWithProposer: ProposalJsonObject = {
         ...input.ProposedPayload,
         ...(resolvedGraphID ? { graphId: resolvedGraphID } : {}),
         proposedByUserId: contextUser.ID,
     };
     const scope = resolveEffectiveProposalScope(input, validated.title, graphsEntityID, resolvedGraphID);
-    const effectiveDistinctUserCount =
-        typeof input.DistinctUserCount === 'number' && Number.isFinite(input.DistinctUserCount)
-            ? Math.max(0, Math.floor(input.DistinctUserCount))
-            : contextUser.ID
-              ? 1
-              : 0;
 
+    // Findings 634 & 636: derive SourceTrustCeiling, DistinctUserCount, and D61 policy strictly
+    // from stored source rows via the single shared resolver — NEVER trusting caller hints!
     const { ScoringInput: scoringInput, Facts: facts } = await ResolveCanonProposalScoringInput(
         {
             ProposalType: input.ProposalType,
             GraphID: resolvedGraphID,
-            SourceTrustCeiling: trustCeiling,
             AppliedGraphConceptID: input.AppliedGraphConceptID ?? null,
             AppliedGraphEdgeID: input.AppliedGraphEdgeID ?? null,
             ProposedPayload: payloadWithProposer,
             PendingSources: sources,
-            DistinctUserCount: effectiveDistinctUserCount,
             ScoringSignals: input.ScoringSignals ?? null,
         },
         contextUser,
         provider,
     );
-    const d61 = resolveInitialD61RouteAndOffering(
-        facts,
-        effectiveDistinctUserCount,
-        validated.initialStatus,
-        input.ReviewRequest,
-    );
+    const d61Policy = EvaluateD61ProposalPolicy({
+        SourceKind: facts.SourceKind,
+        HasDocumentSource: facts.HasDocumentSource,
+        DistinctUserCount: facts.DerivedDistinctUserCount,
+    });
+    const d61: InitialProposalOfferingDecision = {
+        effectiveStatus: d61Policy.EligibleForApprovalOffering ? validated.initialStatus : 'Draft',
+        effectiveReviewRequest: d61Policy.EligibleForApprovalOffering ? input.ReviewRequest : undefined,
+        promotionRoute: d61Policy.DefaultPromotionRoute,
+    };
 
     return persistProposalAndSourcesInTx({
         input,
         validated,
         claimHash,
-        trustCeiling,
+        trustCeiling: facts.DerivedSourceTrustCeiling,
         payloadWithProposer,
         scope,
-        effectiveDistinctUserCount,
+        effectiveDistinctUserCount: facts.DerivedDistinctUserCount,
         scoringInput,
         d61,
         sources,
@@ -760,7 +741,7 @@ async function persistProposalAndSourcesInTx(ctx: {
     readonly scope: { readonly primaryScopeEntityID: string | null; readonly primaryScopeRecordID: string | null };
     readonly effectiveDistinctUserCount: number;
     readonly scoringInput: Parameters<typeof StampProposalImpactAndConfidence>[1];
-    readonly d61: ReturnType<typeof resolveInitialD61RouteAndOffering>;
+    readonly d61: InitialProposalOfferingDecision;
     readonly sources: readonly CanonProposalSourceInput[];
     readonly contextUser: UserInfo;
     readonly provider: IMetadataProvider;

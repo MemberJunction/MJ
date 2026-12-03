@@ -1,15 +1,14 @@
 /**
- * Authoritative entity-server tests for Slice 5.3 automatic promotion
- * (`VerifyAutoApprovalInEntityServerAsync` + `MJGraphConceptEntityServer` / `MJGraphEdgeEntityServer`):
+ * Authoritative entity-server guard tests for Slice 5.3 automatic promotion
+ * (`VerifyAutoApprovalInEntityServerAsync` + `ResolveProposalAutoApprovalScope`):
  * - Finding 587: non-router code opening `GRAPH_PROPOSAL_AI_REVIEWER_APPROVAL_OPERATION` /
  *   `GRAPH_PROPOSAL_POLICY_APPROVAL_OPERATION` is independently verified against stored DB facts.
  * - Finding 588: unsaved (`!IsSaved`) concept/edge create inside auto-approval scope is REFUSED.
- * - Finding 590: A36 acting-user `Use` permission and A43 `Proposed`/`Draft`-only start status
- *   (refusing `Deprecated`/`Rejected`) are enforced at the entity server.
- * - Finding 593: Frozen Tests #9 (default `'Review'` blocks raw frame), #10 (legitimate `'Auto'`
- *   Term succeeds and stamps `ApprovalMode = 'AI Reviewer'`, `ApprovedByUserID = null`), and
- *   #11 (all 4 D32 DB hard floors block raw frame: Policy/Process, Contradicts/Supersedes Approved,
- *   Untrusted External, external-audience `'Graph:ExternalAudience' = 'Review'`).
+ * - Finding 590 & 646: A36 acting-user & `frame.userId` `Use` permission and A43 start status are enforced.
+ * - Findings 593, 634, 635, 637, 640: Frozen Tests #9 (default `'Review'` blocks BOTH concepts & edges),
+ *   #10 (legitimate `'Auto'` / `'Auto With Audit'` / `'Policy'` Term or Edge returns `null` error from guard),
+ *   and #11 (all 4 D32 DB hard floors block BOTH concepts & edges: Policy/Process, Contradicts/Supersedes
+ *   Approved, real stored Untrusted External source, missing/`Review` `'Graph:ExternalAudience'`).
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -37,16 +36,30 @@ import {
 const GRAPH_ID = '11111111-1111-4587-8587-000000000001';
 const CONCEPT_ID = '22222222-2222-4587-8587-000000000001';
 const APPROVED_CONCEPT_ID = '22222222-2222-4587-8587-000000000002';
+const EDGE_ID = '22222222-2222-4587-8587-000000000009';
 const PROPOSAL_ID = '33333333-3333-4587-8587-000000000001';
 const MODEL_A_ID = '44444444-4444-4587-8587-000000000001';
 const MODEL_B_ID = '44444444-4444-4587-8587-000000000002';
 const ACTING_USER_ID = '55555555-5555-4587-8587-000000000001';
+const OTHER_USER_ID = '55555555-5555-4587-8587-000000000002';
 const SYS_USER_ID = '55555555-5555-4587-8587-000000000099';
+const CONTENT_CHUNK_ID = '66666666-6666-4587-8587-000000000001';
+const CONTENT_ITEM_ID = '66666666-6666-4587-8587-000000000002';
+const CONTENT_SOURCE_ID = '66666666-6666-4587-8587-000000000003';
 
 const ACTING_USER = new UserInfo(undefined, {
     ID: ACTING_USER_ID,
     Name: 'Steward',
     Email: 'steward@example.com',
+    Type: 'User',
+    IsActive: true,
+    UserRoles: [],
+});
+
+const OTHER_USER = new UserInfo(undefined, {
+    ID: OTHER_USER_ID,
+    Name: 'Other User',
+    Email: 'other@example.com',
     Type: 'User',
     IsActive: true,
     UserRoles: [],
@@ -62,30 +75,37 @@ const SYS_USER = new UserInfo(undefined, {
 });
 
 interface GuardFixtureOptions {
+    readonly TargetKind?: 'Concept' | 'Edge';
     readonly ConceptType?: string;
+    readonly EdgeType?: string;
+    readonly EdgeTouchesApproved?: boolean;
     readonly ProposalStatus?: string;
-    readonly SourceTrustCeiling?: string;
+    readonly SourceTrustTier?: 'Approved Canon' | 'Verified Active' | 'Provisional User' | 'Untrusted External';
     readonly DecisionClasses?: Array<{ GraphID: string; DecisionClass: string; Mode: 'Auto' | 'Auto With Audit' | 'Review' }>;
     readonly ContradictsApproved?: boolean;
+    readonly SupersedesApproved?: boolean;
     readonly CanUse?: boolean;
 }
 
 function buildGuardFixture(opts: GuardFixtureOptions = {}) {
+    const isEdge = opts.TargetKind === 'Edge';
     const conceptType = opts.ConceptType ?? 'Term';
     const decisionClasses = opts.DecisionClasses ?? [
-        { GraphID: GRAPH_ID, DecisionClass: `Create Canon Concept:${conceptType}`, Mode: 'Auto' as const },
+        { GraphID: GRAPH_ID, DecisionClass: isEdge ? 'Create Graph Edge' : `Create Canon Concept:${conceptType}`, Mode: 'Auto' as const },
+        { GraphID: GRAPH_ID, DecisionClass: GRAPH_EXTERNAL_AUDIENCE_DECISION_CLASS, Mode: 'Auto' as const },
     ];
+    const sourceTrustTier = opts.SourceTrustTier ?? 'Verified Active';
     const proposalRecord = {
         ID: PROPOSAL_ID,
         Status: opts.ProposalStatus ?? 'Awaiting Approval',
-        ProposalType: 'Create Canon Concept',
-        SourceTrustCeiling: opts.SourceTrustCeiling ?? 'Verified Active',
+        ProposalType: isEdge ? 'Create Graph Edge' : 'Create Canon Concept',
+        SourceTrustCeiling: sourceTrustTier,
         DistinctUserCount: 2,
         ProposingModelID: MODEL_A_ID,
         AIReviewerModelID: MODEL_B_ID,
         AIReviewerDecision: 'Approve',
-        AppliedGraphConceptID: CONCEPT_ID,
-        AppliedGraphEdgeID: null,
+        AppliedGraphConceptID: isEdge ? null : CONCEPT_ID,
+        AppliedGraphEdgeID: isEdge ? EDGE_ID : null,
         ProposedPayload: JSON.stringify({ graphId: GRAPH_ID }),
         InnerLoad: async (key: CompositeKey) => String(key.KeyValuePairs[0]?.Value ?? '').toLowerCase() === PROPOSAL_ID.toLowerCase(),
     };
@@ -96,11 +116,82 @@ function buildGuardFixture(opts: GuardFixtureOptions = {}) {
         ConceptType: conceptType,
         ConceptTypeID: 'ct-1',
         AuthorityTierID: null,
-        InnerLoad: async (key: CompositeKey) => {
-            const id = String(key.KeyValuePairs[0]?.Value ?? '').toLowerCase();
-            if (id === CONCEPT_ID.toLowerCase()) return true;
-            return false;
-        },
+        InnerLoad: async (key: CompositeKey) => String(key.KeyValuePairs[0]?.Value ?? '').toLowerCase() === CONCEPT_ID.toLowerCase(),
+    };
+    const edgeRecord = {
+        ID: EDGE_ID,
+        GraphID: GRAPH_ID,
+        Status: 'Proposed' as const,
+        EdgeType: opts.EdgeType ?? 'RelatesTo',
+        EdgeTypeID: 'et-1',
+        SourceEntityID: 'e-MJ: Graph Concepts',
+        SourceRecordID: CONCEPT_ID,
+        TargetEntityID: 'e-MJ: Graph Concepts',
+        TargetRecordID: opts.EdgeTouchesApproved ? APPROVED_CONCEPT_ID : CONCEPT_ID,
+        InnerLoad: async (key: CompositeKey) => String(key.KeyValuePairs[0]?.Value ?? '').toLowerCase() === EDGE_ID.toLowerCase(),
+    };
+
+    const runView = async (params: RunViewParams) => {
+        const filter = String(params.ExtraFilter ?? '');
+        if (params.EntityName === 'MJ: Graph Decision Classes') {
+            const filtered = filter.includes(GRAPH_EXTERNAL_AUDIENCE_DECISION_CLASS)
+                ? decisionClasses.filter((d) => d.DecisionClass === GRAPH_EXTERNAL_AUDIENCE_DECISION_CLASS)
+                : decisionClasses;
+            return { Success: true, Results: filtered, RowCount: filtered.length, TotalRowCount: filtered.length };
+        }
+        if (params.EntityName === 'MJ: AI Agent Learning Cycle Proposal Sources') {
+            return {
+                Success: true,
+                Results: [{ ID: 'ps-1', SourceEntityID: 'e-MJ: Content Item Chunks', SourceRecordID: CONTENT_CHUNK_ID }],
+                RowCount: 1,
+                TotalRowCount: 1,
+            };
+        }
+        if (params.EntityName === 'MJ: Content Item Chunks') {
+            return { Success: true, Results: [{ ID: CONTENT_CHUNK_ID, ContentItemID: CONTENT_ITEM_ID }], RowCount: 1, TotalRowCount: 1 };
+        }
+        if (params.EntityName === 'MJ: Content Items') {
+            return { Success: true, Results: [{ ID: CONTENT_ITEM_ID, ContentSourceID: CONTENT_SOURCE_ID }], RowCount: 1, TotalRowCount: 1 };
+        }
+        if (params.EntityName === 'MJ: Content Sources') {
+            return {
+                Success: true,
+                Results: [
+                    {
+                        ID: CONTENT_SOURCE_ID,
+                        Configuration: JSON.stringify({ GraphOverlay: { Enabled: true, SourceTrustTier: sourceTrustTier } }),
+                    },
+                ],
+                RowCount: 1,
+                TotalRowCount: 1,
+            };
+        }
+        if (params.EntityName === 'MJ: Graph Edges' && filter.includes("IN ('Contradicts', 'Supersedes')")) {
+            const conflictRows: Array<Record<string, unknown>> = [];
+            if (opts.ContradictsApproved) {
+                conflictRows.push({
+                    EdgeType: 'Contradicts',
+                    SourceEntityID: 'e-MJ: Graph Concepts',
+                    SourceRecordID: CONCEPT_ID,
+                    TargetEntityID: 'e-MJ: Graph Concepts',
+                    TargetRecordID: APPROVED_CONCEPT_ID,
+                });
+            }
+            if (opts.SupersedesApproved) {
+                conflictRows.push({
+                    EdgeType: 'Supersedes',
+                    SourceEntityID: 'e-MJ: Graph Concepts',
+                    SourceRecordID: CONCEPT_ID,
+                    TargetEntityID: 'e-MJ: Graph Concepts',
+                    TargetRecordID: APPROVED_CONCEPT_ID,
+                });
+            }
+            return { Success: true, Results: conflictRows, RowCount: conflictRows.length, TotalRowCount: conflictRows.length };
+        }
+        if (params.EntityName === 'MJ: Graph Concepts' && (opts.ContradictsApproved || opts.SupersedesApproved || opts.EdgeTouchesApproved) && filter.includes(APPROVED_CONCEPT_ID)) {
+            return { Success: true, Results: [{ ID: APPROVED_CONCEPT_ID, Status: 'Approved' }], RowCount: 1, TotalRowCount: 1 };
+        }
+        return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0 };
     };
 
     const provider = {
@@ -110,53 +201,28 @@ function buildGuardFixture(opts: GuardFixtureOptions = {}) {
         GetEntityObject: async (name: string) => {
             if (name === PROPOSAL_LEDGER_ENTITY) return proposalRecord;
             if (name === 'MJ: Graph Concepts') return conceptRecord;
+            if (name === 'MJ: Graph Edges') return edgeRecord;
             throw new Error(`Unexpected entity ${name}`);
         },
-        RunView: async (params: RunViewParams) => {
-            const filter = String(params.ExtraFilter ?? '');
-            if (params.EntityName === 'MJ: Graph Decision Classes') {
-                const filtered = filter.includes(GRAPH_EXTERNAL_AUDIENCE_DECISION_CLASS)
-                    ? decisionClasses.filter((d) => d.DecisionClass === GRAPH_EXTERNAL_AUDIENCE_DECISION_CLASS)
-                    : decisionClasses;
-                return { Success: true, Results: filtered, RowCount: filtered.length, TotalRowCount: filtered.length };
-            }
-            if (params.EntityName === 'MJ: Graph Edges' && opts.ContradictsApproved && filter.includes("[EdgeType] = 'Contradicts'")) {
-                return {
-                    Success: true,
-                    Results: [{ SourceEntityID: 'e-MJ: Graph Concepts', SourceRecordID: CONCEPT_ID, TargetEntityID: 'e-MJ: Graph Concepts', TargetRecordID: APPROVED_CONCEPT_ID }],
-                    RowCount: 1,
-                    TotalRowCount: 1,
-                };
-            }
-            if (params.EntityName === 'MJ: Graph Concepts' && opts.ContradictsApproved && filter.includes(APPROVED_CONCEPT_ID)) {
-                return {
-                    Success: true,
-                    Results: [{ ID: APPROVED_CONCEPT_ID, Status: 'Approved' }],
-                    RowCount: 1,
-                    TotalRowCount: 1,
-                };
-            }
-            return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0 };
-        },
+        RunView: runView,
+        RunViews: async (list: RunViewParams[]) => Promise.all(list.map((p) => runView(p))),
     } as unknown as IMetadataProvider;
 
     vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(SYS_USER);
-    vi.spyOn(UserCache.Instance, 'Users', 'get').mockReturnValue([ACTING_USER, SYS_USER]);
+    vi.spyOn(UserCache.Instance, 'Users', 'get').mockReturnValue([ACTING_USER, OTHER_USER, SYS_USER]);
     vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValue(opts.CanUse ?? true);
 
     return { provider, token: FormatAutoPromotionOperationToken(PROPOSAL_ID, ACTING_USER_ID) };
 }
 
-describe('CanonAutoPromotionServerGuard (Findings 587, 588, 590, 593)', () => {
+describe('CanonAutoPromotionServerGuard (Findings 587, 588, 590, 593, 634, 635, 637, 640, 646)', () => {
     afterEach(() => {
         vi.restoreAllMocks();
     });
 
-    it('Finding 588: refuses unsaved (!IsSaved) records in both scope resolution and entity-server verifier', async () => {
+    it('Finding 588 & 646: refuses unsaved (!IsSaved) records and non-Owner frame.userId mismatch', async () => {
         const { provider, token } = buildGuardFixture();
 
-        // Scope resolver still detects an active ServerEngine frame on unsaved records so
-        // VerifyAutoApprovalInEntityServerAsync runs and unconditionally refuses !IsSaved (Finding 588)
         await ServerOperationScopeManager.Instance.RunWithAuthority(
             {
                 operationKey: GRAPH_PROPOSAL_AI_REVIEWER_APPROVAL_OPERATION,
@@ -170,22 +236,34 @@ describe('CanonAutoPromotionServerGuard (Findings 587, 588, 590, 593)', () => {
                 expect(ResolveProposalAutoApprovalScope('MJ: Graph Concepts', CONCEPT_ID, false, SYS_USER)).toEqual({
                     Mode: 'AI Reviewer',
                     OperationToken: token,
+                    FrameUserID: SYS_USER_ID,
                 });
                 expect(ResolveProposalAutoApprovalScope('MJ: Graph Concepts', CONCEPT_ID, true, SYS_USER)).toEqual({
                     Mode: 'AI Reviewer',
                     OperationToken: token,
+                    FrameUserID: SYS_USER_ID,
                 });
             },
         );
 
-        const err = await VerifyAutoApprovalInEntityServerAsync(
+        const unsavedErr = await VerifyAutoApprovalInEntityServerAsync(
             { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: false, PreviousStatus: null, NextStatus: 'Approved' },
             'AI Reviewer',
             token,
             provider,
+            SYS_USER_ID,
         );
-        expect(err).not.toBeNull();
-        expect(err?.Message).toContain('cannot create new concept records');
+        expect(unsavedErr?.Message).toContain('cannot create new concept records');
+
+        // Finding 646: non-Owner frameUserId !== token ActingUserID -> refused!
+        const mismatchErr = await VerifyAutoApprovalInEntityServerAsync(
+            { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved' },
+            'AI Reviewer',
+            token,
+            provider,
+            OTHER_USER_ID,
+        );
+        expect(mismatchErr?.Message).toMatch(/does not match token acting user/i);
     });
 
     it('Finding 590 (A36 & A43): refuses Deprecated start status and acting user lacking graph Use permission', async () => {
@@ -196,8 +274,8 @@ describe('CanonAutoPromotionServerGuard (Findings 587, 588, 590, 593)', () => {
             'AI Reviewer',
             token,
             provider,
+            SYS_USER_ID,
         );
-        expect(depErr).not.toBeNull();
         expect(depErr?.Message).toMatch(/Deprecated/i);
 
         vi.restoreAllMocks();
@@ -207,35 +285,52 @@ describe('CanonAutoPromotionServerGuard (Findings 587, 588, 590, 593)', () => {
             'AI Reviewer',
             noUse.token,
             noUse.provider,
+            SYS_USER_ID,
         );
-        expect(useErr).not.toBeNull();
         expect(useErr?.Message).toMatch(/lacks Use permission/i);
     });
 
-    it('Findings 587 & 593 (Frozen Test #9): refuses auto-approval when DB has no Auto decision class row (defaults to Review)', async () => {
-        const { provider, token } = buildGuardFixture({ DecisionClasses: [] });
-        const err = await VerifyAutoApprovalInEntityServerAsync(
+    it('Findings 587, 593 & 640 (Frozen Test #9): refuses BOTH concepts AND edges in default Review mode', async () => {
+        const conceptFx = buildGuardFixture({
+            DecisionClasses: [{ GraphID: GRAPH_ID, DecisionClass: GRAPH_EXTERNAL_AUDIENCE_DECISION_CLASS, Mode: 'Auto' }],
+        });
+        const conceptErr = await VerifyAutoApprovalInEntityServerAsync(
             { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved' },
             'AI Reviewer',
-            token,
-            provider,
+            conceptFx.token,
+            conceptFx.provider,
+            SYS_USER_ID,
         );
-        expect(err).not.toBeNull();
-        expect(err?.Message).toMatch(/Review/i);
+        expect(conceptErr?.Message).toMatch(/Review/i);
+
+        vi.restoreAllMocks();
+        const edgeFx = buildGuardFixture({
+            TargetKind: 'Edge',
+            DecisionClasses: [{ GraphID: GRAPH_ID, DecisionClass: GRAPH_EXTERNAL_AUDIENCE_DECISION_CLASS, Mode: 'Auto' }],
+        });
+        const edgeErr = await VerifyAutoApprovalInEntityServerAsync(
+            { Kind: 'Edge', ID: EDGE_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved' },
+            'AI Reviewer',
+            edgeFx.token,
+            edgeFx.provider,
+            SYS_USER_ID,
+        );
+        expect(edgeErr?.Message).toMatch(/Review/i);
     });
 
-    it('Findings 587 & 593 (Frozen Test #11): refuses all 4 D32 hard-floor DB facts even when Mode=Auto', async () => {
-        // 1. Policy concept type
+    it('Findings 587, 634, 635, 637 & 640 (Frozen Test #11): refuses all D32 hard-floor DB facts for concepts AND edges', async () => {
+        // 1. Policy concept
         let fx = buildGuardFixture({ ConceptType: 'Policy' });
         let err = await VerifyAutoApprovalInEntityServerAsync(
             { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved' },
             'AI Reviewer',
             fx.token,
             fx.provider,
+            SYS_USER_ID,
         );
-        expect(err?.Message).toMatch(/D32 hard floor/i);
+        expect(err?.Message).toMatch(/Policy/i);
 
-        // 2. Process concept type
+        // 2. Process concept
         vi.restoreAllMocks();
         fx = buildGuardFixture({ ConceptType: 'Process' });
         err = await VerifyAutoApprovalInEntityServerAsync(
@@ -243,10 +338,11 @@ describe('CanonAutoPromotionServerGuard (Findings 587, 588, 590, 593)', () => {
             'AI Reviewer',
             fx.token,
             fx.provider,
+            SYS_USER_ID,
         );
-        expect(err?.Message).toMatch(/D32 hard floor/i);
+        expect(err?.Message).toMatch(/Process/i);
 
-        // 3. Contradicts Approved concept in DB
+        // 3. Contradicts Approved concept
         vi.restoreAllMocks();
         fx = buildGuardFixture({ ContradictsApproved: true });
         err = await VerifyAutoApprovalInEntityServerAsync(
@@ -254,44 +350,126 @@ describe('CanonAutoPromotionServerGuard (Findings 587, 588, 590, 593)', () => {
             'AI Reviewer',
             fx.token,
             fx.provider,
+            SYS_USER_ID,
         );
-        expect(err?.Message).toMatch(/D32 hard floor/i);
+        expect(err?.Message).toMatch(/contradicting or superseding/i);
 
-        // 4. Untrusted External trust ceiling in DB
+        // 4. Finding 635: Supersedes edge to Approved concept (concept target AND edge target)
         vi.restoreAllMocks();
-        fx = buildGuardFixture({ SourceTrustCeiling: 'Untrusted External' });
+        fx = buildGuardFixture({ SupersedesApproved: true });
         err = await VerifyAutoApprovalInEntityServerAsync(
             { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved' },
             'AI Reviewer',
             fx.token,
             fx.provider,
+            SYS_USER_ID,
         );
-        expect(err?.Message).toMatch(/D32 hard floor/i);
+        expect(err?.Message).toMatch(/contradicting or superseding/i);
 
-        // 5. External-audience graph (Graph:ExternalAudience = Review) in DB
+        vi.restoreAllMocks();
+        fx = buildGuardFixture({ TargetKind: 'Edge', EdgeType: 'Supersedes', EdgeTouchesApproved: true });
+        err = await VerifyAutoApprovalInEntityServerAsync(
+            { Kind: 'Edge', ID: EDGE_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved' },
+            'AI Reviewer',
+            fx.token,
+            fx.provider,
+            SYS_USER_ID,
+        );
+        expect(err?.Message).toMatch(/contradicting or superseding/i);
+
+        // 5. Finding 634: Real stored Content Source with Untrusted External trust tier (concept & edge)
+        vi.restoreAllMocks();
+        fx = buildGuardFixture({ SourceTrustTier: 'Untrusted External' });
+        err = await VerifyAutoApprovalInEntityServerAsync(
+            { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved' },
+            'AI Reviewer',
+            fx.token,
+            fx.provider,
+            SYS_USER_ID,
+        );
+        expect(err?.Message).toMatch(/Untrusted External/i);
+
+        vi.restoreAllMocks();
+        fx = buildGuardFixture({ TargetKind: 'Edge', SourceTrustTier: 'Untrusted External' });
+        err = await VerifyAutoApprovalInEntityServerAsync(
+            { Kind: 'Edge', ID: EDGE_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved' },
+            'AI Reviewer',
+            fx.token,
+            fx.provider,
+            SYS_USER_ID,
+        );
+        expect(err?.Message).toMatch(/Untrusted External/i);
+
+        // 6. Finding 637: Missing Graph:ExternalAudience row fails CLOSED, and Review row fails CLOSED
         vi.restoreAllMocks();
         fx = buildGuardFixture({
-            DecisionClasses: [
-                { GraphID: GRAPH_ID, DecisionClass: 'Create Canon Concept:Term', Mode: 'Auto' },
-                { GraphID: GRAPH_ID, DecisionClass: GRAPH_EXTERNAL_AUDIENCE_DECISION_CLASS, Mode: 'Review' },
-            ],
+            DecisionClasses: [{ GraphID: GRAPH_ID, DecisionClass: 'Create Canon Concept:Term', Mode: 'Auto' }],
         });
         err = await VerifyAutoApprovalInEntityServerAsync(
             { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved' },
             'AI Reviewer',
             fx.token,
             fx.provider,
+            SYS_USER_ID,
         );
-        expect(err?.Message).toMatch(/D32 hard floor/i);
+        expect(err?.Message).toMatch(/external-audience/i);
+
+        vi.restoreAllMocks();
+        fx = buildGuardFixture({
+            TargetKind: 'Edge',
+            DecisionClasses: [
+                { GraphID: GRAPH_ID, DecisionClass: 'Create Graph Edge', Mode: 'Auto' },
+                { GraphID: GRAPH_ID, DecisionClass: GRAPH_EXTERNAL_AUDIENCE_DECISION_CLASS, Mode: 'Review' },
+            ],
+        });
+        err = await VerifyAutoApprovalInEntityServerAsync(
+            { Kind: 'Edge', ID: EDGE_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved' },
+            'AI Reviewer',
+            fx.token,
+            fx.provider,
+            SYS_USER_ID,
+        );
+        expect(err?.Message).toMatch(/external-audience/i);
     });
 
-    it('Findings 587 & 593 (Frozen Test #10): approves legitimate Auto Term proposal when every DB invariant passes', async () => {
-        const { provider, token } = buildGuardFixture();
-        const err = await VerifyAutoApprovalInEntityServerAsync(
+    it('Findings 587, 593 & 640 (Frozen Test #10): approves legitimate Auto / Auto With Audit / Policy concept & edge when every DB invariant passes', async () => {
+        // AI Reviewer + Auto
+        let fx = buildGuardFixture();
+        let err = await VerifyAutoApprovalInEntityServerAsync(
             { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved' },
             'AI Reviewer',
-            token,
-            provider,
+            fx.token,
+            fx.provider,
+            SYS_USER_ID,
+        );
+        expect(err).toBeNull();
+
+        // Policy + Auto With Audit
+        vi.restoreAllMocks();
+        fx = buildGuardFixture({
+            DecisionClasses: [
+                { GraphID: GRAPH_ID, DecisionClass: 'Create Canon Concept:Term', Mode: 'Auto With Audit' },
+                { GraphID: GRAPH_ID, DecisionClass: GRAPH_EXTERNAL_AUDIENCE_DECISION_CLASS, Mode: 'Auto' },
+            ],
+        });
+        err = await VerifyAutoApprovalInEntityServerAsync(
+            { Kind: 'Concept', ID: CONCEPT_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved' },
+            'Policy',
+            fx.token,
+            fx.provider,
+            SYS_USER_ID,
+        );
+        expect(err).toBeNull();
+
+        // Edge + Auto
+        vi.restoreAllMocks();
+        fx = buildGuardFixture({ TargetKind: 'Edge' });
+        err = await VerifyAutoApprovalInEntityServerAsync(
+            { Kind: 'Edge', ID: EDGE_ID, GraphID: GRAPH_ID, GraphIDChanged: false, IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved' },
+            'AI Reviewer',
+            fx.token,
+            fx.provider,
+            SYS_USER_ID,
         );
         expect(err).toBeNull();
     });

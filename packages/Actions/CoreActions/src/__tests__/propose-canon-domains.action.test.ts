@@ -4,7 +4,7 @@
  * asked to save, by spying on the engine-backed lookups it uses.
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import type { UserInfo } from '@memberjunction/core';
+import { WellKnownUserSource, type UserInfo } from '@memberjunction/core';
 import type { RunActionParams } from '@memberjunction/actions-base';
 import {
     CanonGraphEngine,
@@ -90,6 +90,13 @@ describe('ProposeCanonDomainsAction', () => {
 
     beforeEach(() => {
         vi.restoreAllMocks();
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue({
+            ID: 'u-sys',
+            Name: 'System',
+            Type: 'Owner',
+            IsActive: true,
+            UserRoles: [],
+        } as unknown as UserInfo);
         vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue(undefined);
         vi.spyOn(GraphEngine.Instance, 'GetGraph').mockImplementation((name: string) => (name.toLowerCase() === 'mj canon' ? canon : undefined));
         vi.spyOn(GraphEngine.Instance, 'GetGraphForUser').mockImplementation(async (name: string) => (name.toLowerCase() === 'mj canon' ? canon : undefined));
@@ -185,9 +192,17 @@ describe('ProposeCanonDomainsAction', () => {
         expect(params.find((p) => p.Name === 'EdgesCreated')?.Value).toBe(3);
     });
 
-    it('answers NO_PROPOSALS when there is nothing new, and GRAPH_NOT_FOUND for an unknown graph', async () => {
+    it('answers NO_PROPOSALS when there is nothing new, GRAPH_NOT_FOUND for an unknown graph, and fails closed visibly if system user is unavailable (Finding 655)', async () => {
         proposeSpy.mockResolvedValue([]);
         expect((await run([], fakeProvider([]))).ResultCode).toBe('NO_PROPOSALS');
         expect((await run([{ Name: 'GraphName', Value: 'Nope' }], fakeProvider([]))).ResultCode).toBe('GRAPH_NOT_FOUND');
+
+        proposeSpy.mockResolvedValue([proposal]);
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(null);
+        const failClosed = await run([{ Name: 'DryRun', Value: false }], fakeProvider([]));
+        expect(failClosed.Success).toBe(false);
+        expect(failClosed.ResultCode).toBe('UNEXPECTED_ERROR');
+        expect(failClosed.ConceptsCreated).toBe(0);
+        expect(failClosed.Message).toMatch(/System user is unavailable/i);
     });
 });

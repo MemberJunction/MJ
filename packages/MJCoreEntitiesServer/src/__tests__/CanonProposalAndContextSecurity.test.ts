@@ -48,6 +48,9 @@ import {
     AI_AGENT_CONTEXT_ITEMS_ENTITY,
     MJAIAgentLearningCycleProposalSourceEntityServer,
 } from '../custom/CanonProposalAndContextReadSecurityHooks';
+import {
+    ALL_PROPOSAL_SERVER_ONLY_FIELDS,
+} from '../custom/canonProposalServerGuards';
 import { MJAIAgentLearningCycleProposalEntityServer } from '../custom/MJAIAgentLearningCycleProposalEntityServer.server';
 
 const GRAPH_1 = '11111111-1111-4111-8111-111111111111';
@@ -125,6 +128,18 @@ function makeProvider(
                 { ID: 'fp29', EntityID: 'e-prop', Name: 'SourceTrustCeiling', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 29, AllowUpdateAPI: true, AllowsNull: true },
                 { ID: 'fp30', EntityID: 'e-prop', Name: 'ReviewByDate', Type: 'datetimeoffset', IsPrimaryKey: false, Sequence: 30, AllowUpdateAPI: true, AllowsNull: true },
                 { ID: 'fp31', EntityID: 'e-prop', Name: 'AppliedAt', Type: 'datetimeoffset', IsPrimaryKey: false, Sequence: 31, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fp32', EntityID: 'e-prop', Name: 'CrossModelAgreementCount', Type: 'int', IsPrimaryKey: false, Sequence: 32, AllowUpdateAPI: true, AllowsNull: false },
+                { ID: 'fp33', EntityID: 'e-prop', Name: 'IsSingleModelOutlier', Type: 'bit', IsPrimaryKey: false, Sequence: 33, AllowUpdateAPI: true, AllowsNull: false },
+                { ID: 'fp34', EntityID: 'e-prop', Name: 'GateProbability', Type: 'decimal', IsPrimaryKey: false, Sequence: 34, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fp35', EntityID: 'e-prop', Name: 'FalsifierVerdict', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 35, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fp36', EntityID: 'e-prop', Name: 'FalsifierCritique', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 36, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fp37', EntityID: 'e-prop', Name: 'VerificationMethod', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 37, AllowUpdateAPI: true, AllowsNull: false },
+                { ID: 'fp38', EntityID: 'e-prop', Name: 'ReplayTrialsCount', Type: 'int', IsPrimaryKey: false, Sequence: 38, AllowUpdateAPI: true, AllowsNull: false },
+                { ID: 'fp39', EntityID: 'e-prop', Name: 'ReplayWinsCount', Type: 'int', IsPrimaryKey: false, Sequence: 39, AllowUpdateAPI: true, AllowsNull: false },
+                { ID: 'fp40', EntityID: 'e-prop', Name: 'ReplayLossesCount', Type: 'int', IsPrimaryKey: false, Sequence: 40, AllowUpdateAPI: true, AllowsNull: false },
+                { ID: 'fp41', EntityID: 'e-prop', Name: 'ReplayWinDelta', Type: 'decimal', IsPrimaryKey: false, Sequence: 41, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fp42', EntityID: 'e-prop', Name: 'QueryCheckPassed', Type: 'bit', IsPrimaryKey: false, Sequence: 42, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fp43', EntityID: 'e-prop', Name: 'VerificationEvidence', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 43, AllowUpdateAPI: true, AllowsNull: true },
             ],
         }),
         new EntityInfo({
@@ -240,6 +255,9 @@ function makeProvider(
                 };
             }
             return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+        },
+        RunViews: async (paramsList: RunViewParams[]): Promise<RunViewResult[]> => {
+            return Promise.all(paramsList.map((p) => baseObj.RunView(p)));
         },
     };
     if (!options?.plainObjectWithoutDbBase) {
@@ -1247,7 +1265,7 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Finding 421 / Frozen Test 
         }
     });
 
-    it('Findings 589, 622, 623, 624 & 632: auto-scores direct creates, rescores mutated Drafts on submit, enforces relational concept target, locks all 14 server fields, and binds ServerEngine source + userId', async () => {
+    it('Findings 589, 622, 623, 624, 632, 638, 639 & 651: auto-scores direct creates, rescores mutated Drafts preserving ExtractionConfidence, enforces relational concept target, locks EVERY server-only field, and binds ServerEngine source + userId', async () => {
         const provider = makeProvider();
         const meta = provider.EntityByName(LEARNING_CYCLE_PROPOSALS_ENTITY)!;
         const proposer = makeUser(PROPOSER_ID);
@@ -1287,7 +1305,7 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Finding 421 / Frozen Test 
             ImpactLevel: 'Low',
             ImpactInputs: '{"ConceptTypeName":"Term"}',
             ConfidenceScore: 0.5,
-            ConfidenceInputs: '{}',
+            ConfidenceInputs: JSON.stringify({ ExtractionConfidence: 0.91 }),
         });
         draftEscalation.ProposalType = 'Deprecate Concept';
         draftEscalation.AppliedGraphConceptID = CONCEPT_ALLOWED; // Approved Policy
@@ -1297,6 +1315,8 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Finding 421 / Frozen Test 
         expect(draftEscalation.ImpactLevel === 'High' || draftEscalation.ImpactLevel === 'Critical').toBe(true);
         expect(draftEscalation.ImpactInputs).toContain('"ConceptTypeName":"Policy"');
         expect(draftEscalation.ImpactInputs).toContain('"SupersedesApproved":true');
+        // Finding 639: previously stored asserted ExtractionConfidence=0.91 survives Draft rescore!
+        expect(draftEscalation.ConfidenceInputs).toContain('"ExtractionConfidence":0.91');
 
         // 3. Finding 624: concept-targeting ProposalType with payload-only conceptId (missing AppliedGraphConceptID) -> REFUSED
         const payloadOnly = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
@@ -1311,33 +1331,55 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Finding 421 / Frozen Test 
         expect(payloadRes.Success).toBe(false);
         expect(payloadRes.Errors.some((e) => e.Source === 'AppliedGraphConceptID')).toBe(true);
 
-        // 4. Finding 589: direct client writes to AIReviewerDecision, ProposingModelID, ReviewBrief, PromotionRoute, HumanOverruleReason, DistinctUserCount, SourceTrustCeiling -> REFUSED
-        const tamperAll = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
-        tamperAll.ContextCurrentUser = proposer;
-        await tamperAll.LoadFromData({
-            ID: PROPOSAL_A,
-            Status: 'Awaiting Approval',
-            UserID: PROPOSER_ID,
-            ProposalType: 'Create Canon Concept',
-            PrimaryScopeEntityID: GRAPHS_ENTITY_ID,
-            PrimaryScopeRecordID: GRAPH_1,
-        });
-        tamperAll.AIReviewerDecision = 'Approve';
-        tamperAll.AIReviewerModelID = '11111111-1111-4111-8111-111111111199';
-        tamperAll.ReviewBrief = '{"forged":true}';
-        tamperAll.PromotionRoute = 'Approved by Policy';
-        tamperAll.HumanOverruleReason = 'Forged overrule';
-        tamperAll.DistinctUserCount = 99;
-        tamperAll.SourceTrustCeiling = 'Approved Canon';
-        const tamperAllRes = await tamperAll.ValidateAsync();
-        expect(tamperAllRes.Success).toBe(false);
-        const errorFields = new Set(tamperAllRes.Errors.map((e) => e.Source));
-        expect(errorFields.has('AIReviewerDecision')).toBe(true);
-        expect(errorFields.has('ReviewBrief')).toBe(true);
-        expect(errorFields.has('PromotionRoute')).toBe(true);
-        expect(errorFields.has('HumanOverruleReason')).toBe(true);
-        expect(errorFields.has('DistinctUserCount')).toBe(true);
-        expect(errorFields.has('SourceTrustCeiling')).toBe(true);
+        // 4. Findings 589, 638 & 651: direct client writes to EVERY field in ALL_PROPOSAL_SERVER_ONLY_FIELDS -> REFUSED
+        const sampleValues: Record<(typeof ALL_PROPOSAL_SERVER_ONLY_FIELDS)[number], unknown> = {
+            ImpactLevel: 'Low',
+            ImpactInputs: '{"tampered":true}',
+            ConfidenceScore: 0.99,
+            ConfidenceInputs: '{"tampered":true}',
+            ProposingModelID: '11111111-1111-4111-8111-111111111198',
+            SourceTrustCeiling: 'Approved Canon',
+            DistinctUserCount: 99,
+            CrossModelAgreementCount: 5,
+            IsSingleModelOutlier: true,
+            GateProbability: 0.99,
+            FalsifierVerdict: 'Passed',
+            FalsifierCritique: 'Forged',
+            VerificationMethod: 'Counterfactual Replay',
+            ReplayTrialsCount: 10,
+            ReplayWinsCount: 10,
+            ReplayLossesCount: 0,
+            ReplayWinDelta: 1.0,
+            QueryCheckPassed: true,
+            VerificationEvidence: '{"forged":true}',
+            AIReviewerDecision: 'Approve',
+            AIReviewerModelID: '11111111-1111-4111-8111-111111111199',
+            AIReviewerRationale: 'Forged rationale',
+            AIReviewerConfidence: 0.99,
+            AIReviewedAt: new Date(),
+            ReviewBrief: '{"forged":true}',
+            ReviewByDate: new Date(),
+            PromotionRoute: 'Approved by Policy',
+            HumanOverruleReason: 'Forged overrule',
+        };
+        for (const fieldName of ALL_PROPOSAL_SERVER_ONLY_FIELDS) {
+            const tamperOne = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
+            tamperOne.ContextCurrentUser = proposer;
+            await tamperOne.LoadFromData({
+                ID: PROPOSAL_A,
+                Status: 'Awaiting Approval',
+                UserID: PROPOSER_ID,
+                ProposalType: 'Create Canon Concept',
+                PrimaryScopeEntityID: GRAPHS_ENTITY_ID,
+                PrimaryScopeRecordID: GRAPH_1,
+            });
+            const f = tamperOne.GetFieldByName(fieldName);
+            expect(f).toBeDefined();
+            f!.Value = sampleValues[fieldName];
+            const res = await tamperOne.ValidateAsync();
+            expect(res.Success).toBe(false);
+            expect(res.Errors.some((e) => e.Source === fieldName)).toBe(true);
+        }
 
         // 5. Finding 632: mismatched userId or non-ServerEngine source on AI review stamp frame -> REFUSED
         const aiStamp = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);

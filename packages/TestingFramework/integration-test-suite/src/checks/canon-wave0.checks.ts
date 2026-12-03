@@ -359,7 +359,13 @@ export const CanonWave0Checks: NamedCheck[] = [
                 gdc.Mode = 'Review';
                 const gdcSaved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => gdc.Save());
                 Assert(gdcSaved, `Failed saving GraphDecisionClass: ${gdc.LatestResult?.CompleteMessage}`);
-                Assert(gdc.LastChangedByUserID != null && gdc.LastChangedAt != null, 'GraphDecisionClass server must stamp LastChangedByUserID and LastChangedAt');
+                const reloadedGdc = await ctx.Provider.GetEntityObject<MJGraphDecisionClassEntity>('MJ: Graph Decision Classes', ctx.User);
+                Assert(await reloadedGdc.InnerLoad(CompositeKey.FromID(gdc.ID)), 'Failed reloading GraphDecisionClass after save');
+                Assert(
+                    UUIDsEqual(reloadedGdc.LastChangedByUserID, ctx.User.ID),
+                    `GraphDecisionClass server must persist LastChangedByUserID = acting user (got '${reloadedGdc.LastChangedByUserID}')`,
+                );
+                Assert(reloadedGdc.LastChangedAt != null, 'GraphDecisionClass server must persist LastChangedAt');
                 cleanups.push(async () => {
                     await deleteRecordChangesForRecord(ctx, 'MJ: Graph Decision Classes', gdc.ID);
                     await gdc.Delete();
@@ -510,6 +516,8 @@ export const CanonWave0Checks: NamedCheck[] = [
                 Assert(await proposal.Save(), `Valid D43 proposal failed: ${proposal.LatestResult?.CompleteMessage}`);
                 Assert(proposal.ImpactLevel != null && proposal.ConfidenceScore != null, 'CW1: entity server must auto-stamp ImpactLevel and ConfidenceScore on direct create (Finding 622)');
                 const propTable = qTable(ctx, 'AIAgentLearningCycleProposal');
+                // Finding 451: MJAIAgentLearningCycleProposalEntityServer unconditionally refuses Delete()
+                // on the immutable audit ledger, so test fixture teardown removes this throwaway row via SQL.
                 cleanups.push(async () => {
                     await execSql(ctx, `DELETE FROM ${propTable} WHERE ${qIdent(ctx, 'ID')} = '${EscapeSQLString(proposal.ID)}'`);
                 });

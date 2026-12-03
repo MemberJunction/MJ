@@ -810,10 +810,19 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
         const autoScope = ResolveGraphEdgeProposalAutoApprovalScope(this.ID, this.IsSaved, approvalInput.User);
         if (autoScope) {
             const autoErr = await VerifyAutoApprovalInEntityServerAsync(
-                { Kind: 'Edge', ID: this.ID, GraphID: this.GraphID, GraphIDChanged: Boolean(this.GetFieldByName('GraphID')?.Dirty), IsSaved: this.IsSaved, PreviousStatus: approvalInput.PreviousStatus, NextStatus: approvalInput.NextStatus },
+                {
+                    Kind: 'Edge',
+                    ID: this.ID,
+                    GraphID: this.GraphID,
+                    GraphIDChanged: Boolean(this.GetFieldByName('GraphID')?.Dirty),
+                    IsSaved: this.IsSaved,
+                    PreviousStatus: approvalInput.PreviousStatus,
+                    NextStatus: approvalInput.NextStatus,
+                },
                 autoScope.Mode,
                 autoScope.OperationToken,
                 provider,
+                autoScope.FrameUserID,
             );
             return { Error: autoErr, ShouldStampReview: false };
         }
@@ -826,7 +835,10 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
         if (IsSetByTransactionVariable(this, ['GraphID'])) {
             return new ValidationErrorInfo('GraphID', 'GraphID on MJ: Graph Edges cannot be bound via transaction variables.', this.GraphID, ValidationErrorType.Failure);
         }
-        if (IsInGraphPipelineApprovalScope(this.ContextCurrentUser) || ResolveGraphEdgeProposalAutoApprovalMode(this.ID, this.IsSaved, this.ContextCurrentUser) !== null) {
+        if (
+            IsInGraphPipelineApprovalScope(this.ContextCurrentUser) ||
+            (this.IsSaved && ResolveGraphEdgeProposalAutoApprovalMode(this.ID, this.IsSaved, this.ContextCurrentUser) !== null)
+        ) {
             return null;
         }
         return CheckGraphUseAuthorization(this.ContextCurrentUser, CollectAffectedGraphIds(this), provider);
@@ -939,39 +951,31 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
                   ? input.ProposalAutoApprovalMode ?? null
                   : null;
             if (autoMode) {
-                const now = new Date();
-                this.ApprovalMode = autoMode;
-                this.ApprovedByUserID = null;
-                this.ApprovedAt = now;
-                this._serverStampedApproval = {
-                    ApprovalMode: autoMode,
-                    ApprovedByUserID: null,
-                    ApprovedAtMs: now.getTime(),
-                };
+                this.setApprovalStamp(autoMode, null, new Date());
             } else if (shouldStampPerson && this.ContextCurrentUser?.ID) {
-                const now = new Date();
-                this.ApprovalMode = 'Person';
-                this.ApprovedByUserID = this.ContextCurrentUser.ID;
-                this.ApprovedAt = now;
-                this._serverStampedApproval = {
-                    ApprovalMode: 'Person',
-                    ApprovedByUserID: this.ContextCurrentUser.ID,
-                    ApprovedAtMs: now.getTime(),
-                };
+                this.setApprovalStamp('Person', this.ContextCurrentUser.ID, new Date());
             }
             return;
         }
 
         if (leavingApproved) {
-            this.ApprovalMode = null;
-            this.ApprovedByUserID = null;
-            this.ApprovedAt = null;
-            this._serverStampedApproval = {
-                ApprovalMode: null,
-                ApprovedByUserID: null,
-                ApprovedAtMs: null,
-            };
+            this.setApprovalStamp(null, null, null);
         }
+    }
+
+    private setApprovalStamp(
+        mode: MJGraphEdgeEntity['ApprovalMode'],
+        approvedByUserId: string | null,
+        approvedAt: Date | null,
+    ): void {
+        this.ApprovalMode = mode;
+        this.ApprovedByUserID = approvedByUserId;
+        this.ApprovedAt = approvedAt;
+        this._serverStampedApproval = {
+            ApprovalMode: mode,
+            ApprovedByUserID: approvedByUserId,
+            ApprovedAtMs: approvedAt ? approvedAt.getTime() : null,
+        };
     }
 
     private refuseOperation(type: BaseEntityResult['Type'], message: string): false {

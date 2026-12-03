@@ -36,6 +36,15 @@ export const GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION = 'Canon.LearningCycleProp
  */
 export const GRAPH_PROPOSAL_OVERRULE_STAMP_OPERATION = 'Canon.LearningCycleProposal.StampOverrule';
 
+/**
+ * Server-only operation key authorizing writing verification & counterfactual replay columns
+ * (`VerificationMethod`, `ReplayTrialsCount`, `ReplayWinsCount`, `ReplayLossesCount`, `ReplayWinDelta`,
+ * `QueryCheckPassed`, `VerificationEvidence`, `CrossModelAgreementCount`, `IsSingleModelOutlier`,
+ * `GateProbability`, `FalsifierVerdict`, `FalsifierCritique`) on `MJ: AI Agent Learning Cycle Proposals`
+ * (Slice 5.5 / Finding 638).
+ */
+export const GRAPH_PROPOSAL_VERIFICATION_STAMP_OPERATION = 'Canon.LearningCycleProposal.StampVerification';
+
 /** Entity-derived proposal impact level union (`'Low' | 'Medium' | 'High' | 'Critical'`). */
 export type CanonProposalImpactLevel = NonNullable<MJAIAgentLearningCycleProposalEntity['ImpactLevel']>;
 
@@ -82,6 +91,11 @@ export interface ProposalScoringInput {
     readonly ReplayWinDelta?: number | null;
     /** Optional historical human-AI agreement rate in `[0, 1]` for this decision class. */
     readonly ClassHistoricalAgreementRate?: number | null;
+    /**
+     * Explicit per-field origin overrides provided by the server resolver (Finding 638).
+     * Any omitted field defaults to `'Asserted'` so caller-supplied hints are never mislabelled as `'Read'`.
+     */
+    readonly SignalProvenance?: Partial<ProposalConfidenceSignalProvenanceMap> | null;
 }
 
 /** Normalized impact inputs captured into `ImpactInputs` JSON. */
@@ -97,12 +111,32 @@ export interface NormalizedProposalImpactInputs {
 }
 
 /**
- * Provenance classification for each confidence signal persisted in `ConfidenceInputs` (Finding 625):
- * - `'Read'`: authoritatively read from database rows / ledger metadata by the server.
- * - `'Asserted'`: caller/model-supplied hint persisted for transparency; capped in weight so an
- *   asserted number alone can never lift a proposal across a promotion routing boundary.
+ * Provenance classification for each confidence signal persisted in `ConfidenceInputs` (Findings 625 & 638):
+ * - `'Read'`: authoritatively read from stored database rows / locked server columns.
+ * - `'Asserted'`: caller/model-supplied hint or default persisted for transparency (never trusted for D32/D61).
  */
 export type ProposalConfidenceSignalOrigin = 'Read' | 'Asserted';
+
+/** Per-field provenance map persisted inside `ConfidenceInputs.SignalProvenance` (Finding 638). */
+export interface ProposalConfidenceSignalProvenanceMap {
+    readonly ClassHistoricalAgreementRate: ProposalConfidenceSignalOrigin;
+    readonly CrossModelAgreementCount: ProposalConfidenceSignalOrigin;
+    readonly DistinctUserCount: ProposalConfidenceSignalOrigin;
+    readonly EvidenceSourceCount: ProposalConfidenceSignalOrigin;
+    readonly ExtractionConfidence: ProposalConfidenceSignalOrigin;
+    readonly IsSingleModelOutlier: ProposalConfidenceSignalOrigin;
+    readonly ReplayWinDelta: ProposalConfidenceSignalOrigin;
+    readonly SourceAuthorityTierRank: ProposalConfidenceSignalOrigin;
+    readonly SourceTrustCeiling: ProposalConfidenceSignalOrigin;
+}
+
+/** Preserved asserted confidence signals extracted from stored `ConfidenceInputs` JSON (Finding 639). */
+export interface PreservedAssertedScoringSignals {
+    readonly ExtractionConfidence?: number | null;
+    readonly CrossModelAgreementCount?: number | null;
+    readonly IsSingleModelOutlier?: boolean | null;
+    readonly ClassHistoricalAgreementRate?: number | null;
+}
 
 /** Normalized confidence inputs captured into `ConfidenceInputs` JSON. */
 export interface NormalizedProposalConfidenceInputs {
@@ -113,17 +147,7 @@ export interface NormalizedProposalConfidenceInputs {
     readonly ExtractionConfidence: number;
     readonly IsSingleModelOutlier: boolean;
     readonly ReplayWinDelta: number | null;
-    readonly SignalProvenance: {
-        readonly ClassHistoricalAgreementRate: ProposalConfidenceSignalOrigin;
-        readonly CrossModelAgreementCount: ProposalConfidenceSignalOrigin;
-        readonly DistinctUserCount: ProposalConfidenceSignalOrigin;
-        readonly EvidenceSourceCount: ProposalConfidenceSignalOrigin;
-        readonly ExtractionConfidence: ProposalConfidenceSignalOrigin;
-        readonly IsSingleModelOutlier: ProposalConfidenceSignalOrigin;
-        readonly ReplayWinDelta: ProposalConfidenceSignalOrigin;
-        readonly SourceAuthorityTierRank: ProposalConfidenceSignalOrigin;
-        readonly SourceTrustCeiling: ProposalConfidenceSignalOrigin;
-    };
+    readonly SignalProvenance: ProposalConfidenceSignalProvenanceMap;
     readonly SourceAuthorityTierRank: number | null;
     readonly SourceTrustCeiling: CanonScorerSourceTrustCeiling;
 }
@@ -411,6 +435,7 @@ export function ComputeProposalImpactAndConfidence(
         SupersedesApproved: supersedesApproved,
     };
 
+    const provenanceOverride = input.SignalProvenance ?? null;
     const confidenceInputs: NormalizedProposalConfidenceInputs = {
         ClassHistoricalAgreementRate: classHistoricalAgreementRate,
         CrossModelAgreementCount: crossModelAgreementCount,
@@ -420,15 +445,15 @@ export function ComputeProposalImpactAndConfidence(
         IsSingleModelOutlier: isSingleModelOutlier,
         ReplayWinDelta: replayWinDelta,
         SignalProvenance: {
-            ClassHistoricalAgreementRate: 'Asserted',
-            CrossModelAgreementCount: 'Asserted',
-            DistinctUserCount: 'Read',
-            EvidenceSourceCount: 'Read',
-            ExtractionConfidence: 'Asserted',
-            IsSingleModelOutlier: 'Asserted',
-            ReplayWinDelta: 'Read',
-            SourceAuthorityTierRank: 'Read',
-            SourceTrustCeiling: 'Read',
+            ClassHistoricalAgreementRate: provenanceOverride?.ClassHistoricalAgreementRate ?? 'Asserted',
+            CrossModelAgreementCount: provenanceOverride?.CrossModelAgreementCount ?? 'Asserted',
+            DistinctUserCount: provenanceOverride?.DistinctUserCount ?? 'Asserted',
+            EvidenceSourceCount: provenanceOverride?.EvidenceSourceCount ?? 'Asserted',
+            ExtractionConfidence: provenanceOverride?.ExtractionConfidence ?? 'Asserted',
+            IsSingleModelOutlier: provenanceOverride?.IsSingleModelOutlier ?? 'Asserted',
+            ReplayWinDelta: provenanceOverride?.ReplayWinDelta ?? 'Asserted',
+            SourceAuthorityTierRank: provenanceOverride?.SourceAuthorityTierRank ?? 'Asserted',
+            SourceTrustCeiling: provenanceOverride?.SourceTrustCeiling ?? 'Asserted',
         },
         SourceAuthorityTierRank: normalizedAuthorityRank,
         SourceTrustCeiling: trustCeiling,
@@ -509,6 +534,7 @@ export function VerifyStoredProposalScoreDeterminism(
         EvidenceSourceCount: parsedConfidence.EvidenceSourceCount,
         ReplayWinDelta: parsedConfidence.ReplayWinDelta,
         ClassHistoricalAgreementRate: parsedConfidence.ClassHistoricalAgreementRate,
+        SignalProvenance: parsedConfidence.SignalProvenance,
     });
     const recomputedImpactJson = SerializeDeterministicProposalJson(recomputed.ImpactInputs);
     const recomputedConfidenceJson = SerializeDeterministicProposalJson(recomputed.ConfidenceInputs);
@@ -522,4 +548,54 @@ export function VerifyStoredProposalScoreDeterminism(
         Recomputed: recomputed,
         Reason: matches ? null : 'Recomputed D29 score or canonical inputs JSON did not match stored proposal values.',
     };
+}
+
+/**
+ * Extracts previously persisted asserted confidence signals (`ExtractionConfidence`,
+ * `CrossModelAgreementCount`, `IsSingleModelOutlier`, `ClassHistoricalAgreementRate`) from
+ * `proposal.ConfidenceInputs` JSON so Draft edits/submissions preserve them on server rescore
+ * rather than resetting them to defaults (Finding 639).
+ */
+export function ExtractPreservedAssertedScoringSignals(
+    confidenceInputsJson: string | null | undefined,
+): PreservedAssertedScoringSignals | null {
+    if (!confidenceInputsJson || confidenceInputsJson.trim().length === 0) {
+        return null;
+    }
+    try {
+        const parsed = JSON.parse(confidenceInputsJson) as Partial<NormalizedProposalConfidenceInputs>;
+        if (!parsed || typeof parsed !== 'object') {
+            return null;
+        }
+        const extractionConfidence =
+            typeof parsed.ExtractionConfidence === 'number' && Number.isFinite(parsed.ExtractionConfidence)
+                ? parsed.ExtractionConfidence
+                : null;
+        const crossModelAgreementCount =
+            typeof parsed.CrossModelAgreementCount === 'number' && Number.isFinite(parsed.CrossModelAgreementCount)
+                ? parsed.CrossModelAgreementCount
+                : null;
+        const isSingleModelOutlier =
+            typeof parsed.IsSingleModelOutlier === 'boolean' ? parsed.IsSingleModelOutlier : null;
+        const classHistoricalAgreementRate =
+            typeof parsed.ClassHistoricalAgreementRate === 'number' && Number.isFinite(parsed.ClassHistoricalAgreementRate)
+                ? parsed.ClassHistoricalAgreementRate
+                : null;
+        if (
+            extractionConfidence === null &&
+            crossModelAgreementCount === null &&
+            isSingleModelOutlier === null &&
+            classHistoricalAgreementRate === null
+        ) {
+            return null;
+        }
+        return {
+            ExtractionConfidence: extractionConfidence,
+            CrossModelAgreementCount: crossModelAgreementCount,
+            IsSingleModelOutlier: isSingleModelOutlier,
+            ClassHistoricalAgreementRate: classHistoricalAgreementRate,
+        };
+    } catch {
+        return null;
+    }
 }

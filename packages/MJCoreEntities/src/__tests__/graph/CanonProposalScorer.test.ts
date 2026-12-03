@@ -194,6 +194,7 @@ describe('GraphOverlayConfig D61 policy fields & Finding 591 graph-level externa
             GraphOverlay: {
                 Enabled: true,
                 SourceKind: 'OrganizingPolicy',
+                SourceTrustTier: 'Approved Canon',
                 SourceApproverUserID: APPROVER_USER_ID,
                 SourceApproverRoleID: APPROVER_ROLE_ID,
             },
@@ -201,7 +202,11 @@ describe('GraphOverlayConfig D61 policy fields & Finding 591 graph-level externa
         expect(ValidateGraphOverlayConfigShape(cfg).Valid).toBe(true);
         const policy = ResolveGraphOverlaySourcePolicy(JSON.stringify(cfg));
         expect(policy).toEqual({
+            Enabled: true,
             SourceKind: 'OrganizingPolicy',
+            SourceTrustTier: 'Approved Canon',
+            AuthorityTierID: null,
+            AuthorityTier: null,
             SourceApproverUserID: APPROVER_USER_ID,
             SourceApproverRoleID: APPROVER_ROLE_ID,
         });
@@ -240,16 +245,17 @@ describe('GraphOverlayConfig D61 policy fields & Finding 591 graph-level externa
     });
 
     it('returns null SourceKind from ResolveGraphOverlaySourcePolicy when omitted or malformed so D61 falls back to authority tier', () => {
-        expect(ResolveGraphOverlaySourcePolicy(null)).toEqual({
+        const emptyDefaults = {
+            Enabled: false,
             SourceKind: null,
+            SourceTrustTier: null,
+            AuthorityTierID: null,
+            AuthorityTier: null,
             SourceApproverUserID: null,
             SourceApproverRoleID: null,
-        });
-        expect(ResolveGraphOverlaySourcePolicy('{bad json')).toEqual({
-            SourceKind: null,
-            SourceApproverUserID: null,
-            SourceApproverRoleID: null,
-        });
+        };
+        expect(ResolveGraphOverlaySourcePolicy(null)).toEqual(emptyDefaults);
+        expect(ResolveGraphOverlaySourcePolicy('{bad json')).toEqual(emptyDefaults);
         expect(DeriveDefaultSourceKindFromAuthorityTier('Bylaws', 100, true, false)).toBe('OrganizingPolicy');
         expect(DeriveDefaultSourceKindFromAuthorityTier('Board Policy', 80, true, false)).toBe('OrganizingPolicy');
         expect(DeriveDefaultSourceKindFromAuthorityTier('Executive SOP', 60, true, false)).toBe('ProcessDocumentation');
@@ -303,6 +309,7 @@ describe('Slice 5.1 end-to-end wiring & Findings 625, 626, 627, 630', () => {
                 if (name === 'MJ: Graphs') return { ID: 'e-graph', Name: name };
                 if (name === 'MJ: Graph Concepts') return { ID: 'e-concept', Name: name };
                 if (name === 'MJ: Graph Edges') return { ID: 'e-edge', Name: name };
+                if (name === 'MJ: Graph Authority Tiers') return { ID: 'e-tier', Name: name };
                 return undefined;
             },
             GetEntityObject: async (name: string) => {
@@ -312,12 +319,13 @@ describe('Slice 5.1 end-to-end wiring & Findings 625, 626, 627, 630', () => {
             },
             RunView: async (params: RunViewParams) => {
                 capturedQueries.push(params);
+                if (params.EntityName === 'MJ: Graph Authority Tiers') {
+                    return { Success: true, Results: [{ ID: tierId, Name: 'Reference', Rank: 90 }], TotalRowCount: 1, RowCount: 1 };
+                }
                 return { Success: true, Results: [], TotalRowCount: 0, RowCount: 0 };
             },
         } as unknown as IMetadataProvider;
 
-        const mockTier = { ID: tierId, Name: 'Reference', Rank: 90 } as MJGraphAuthorityTierEntity;
-        vi.spyOn(GraphEngine.Instance, 'AuthorityTiers', 'get').mockReturnValue([mockTier]);
         vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
 
         try {

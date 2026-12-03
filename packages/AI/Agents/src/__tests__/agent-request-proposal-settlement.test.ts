@@ -8,6 +8,7 @@ import {
     CompositeKey,
     EntityInfo,
     ServerOperationScopeManager,
+    WellKnownUserSource,
     type AuthorizationInfo,
     type IMetadataProvider,
     type RunViewParams,
@@ -275,6 +276,7 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
     let wakeIncomingSpy: ReturnType<typeof vi.spyOn>;
 
     beforeEach(() => {
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(OWNER_USER);
         providerSaveSpy = vi.fn();
         providerDeleteSpy = vi.fn();
         savedRequestsById = new Map<string, PersistedAgentRequestSnapshot>();
@@ -325,7 +327,7 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
                 Commit: async () => undefined,
                 Rollback: async () => undefined,
             }),
-            EntityByName: () => undefined,
+            EntityByName: (name: string) => (name === 'MJ: Graph Concepts' ? { ID: 'e-concepts', Name: name } : undefined),
             RunView: async (params: RunViewParams) => {
                 if (params.EntityName === PROPOSAL_LEDGER_ENTITY) {
                     return { Success: true, Results: [proposalState], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
@@ -673,7 +675,7 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
         const txProvider = {
             SupportsEntityTransactions: true,
             BeginEntityTransaction: async () => ({ IsNested: false, Commit: async () => undefined, Rollback: async () => undefined }),
-            EntityByName: () => undefined,
+            EntityByName: (name: string) => (name === 'MJ: Graph Concepts' ? { ID: 'e-concepts', Name: name } : undefined),
             RunView: async (params: RunViewParams) => {
                 if (params.EntityName === PROPOSAL_LEDGER_ENTITY) {
                     return { Success: true, Results: [proposalState], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
@@ -1065,7 +1067,7 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
             const txProvider = {
                 SupportsEntityTransactions: true,
                 BeginEntityTransaction: async () => ({ IsNested: false, Commit: async () => undefined, Rollback: async () => undefined }),
-                EntityByName: () => undefined,
+                EntityByName: (name: string) => (name === 'MJ: Graph Concepts' ? { ID: 'e-concepts', Name: name } : undefined),
                 RunView: async (params: RunViewParams) => {
                     if (params.EntityName === PROPOSAL_LEDGER_ENTITY) {
                         return { Success: true, Results: [activeProposal], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };

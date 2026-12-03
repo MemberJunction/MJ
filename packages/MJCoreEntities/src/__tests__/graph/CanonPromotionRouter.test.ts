@@ -14,9 +14,17 @@ import {
 import { UUIDsEqual } from '@memberjunction/global';
 import { AI_AGENT_NOTE_CANON_PROMOTION_OPERATION } from '../../graph/canon-members/CoreCanonMemberAdapters';
 import {
+    ComputeDecisionClassAutonomySuggestion,
+    ComputeDecisionClassAutonomySuggestionsFromSettings,
+    ReadAutonomySuggestionThresholds,
+} from '../../graph/CanonAutonomySuggestionAdvisor';
+import {
+    GRAPH_EXTERNAL_AUDIENCE_DECISION_CLASS,
+    IsProposalEligibleForApprovalOffering,
+} from '../../graph/CanonProposalScoringInputsResolver';
+import {
     ApplyAutomaticProposalPromotion,
     CanUserActAsDesignatedSourceApprover,
-    ComputeDecisionClassAutonomySuggestion,
     ComputeProvisionalReviewByDate,
     DEFAULT_PROVISIONAL_REVIEW_WINDOW_DAYS,
     EvaluateD32AutoApprovalBlock,
@@ -25,7 +33,6 @@ import {
     GRAPH_PROPOSAL_AI_REVIEWER_APPROVAL_OPERATION,
     GRAPH_PROPOSAL_AUTO_PROMOTION_CLOSE_REQUEST_OPERATION,
     GRAPH_PROPOSAL_POLICY_APPROVAL_OPERATION,
-    IsProposalEligibleForApprovalOffering,
     ResolveDecisionClassModeFromRows,
     ResolveGraphDecisionClassMode,
 } from '../../graph/CanonPromotionRouter';
@@ -538,9 +545,36 @@ describe('CanonPromotionRouter — D42 / D31 (FT #10) ApplyAutomaticProposalProm
                     };
                 }
                 if (params.EntityName === 'MJ: Graph Decision Classes') {
+                    const filter = String(params.ExtraFilter ?? '');
+                    const rows = [
+                        { GraphID: GRAPH_ID, DecisionClass: 'Create Canon Concept:Metric', Mode: 'Auto' },
+                        { GraphID: GRAPH_ID, DecisionClass: GRAPH_EXTERNAL_AUDIENCE_DECISION_CLASS, Mode: 'Auto' },
+                    ];
                     return {
                         Success: true,
-                        Results: [{ GraphID: GRAPH_ID, DecisionClass: 'Create Canon Concept:Metric', Mode: 'Auto' }],
+                        Results: filter.includes(GRAPH_EXTERNAL_AUDIENCE_DECISION_CLASS)
+                            ? rows.filter((r) => r.DecisionClass === GRAPH_EXTERNAL_AUDIENCE_DECISION_CLASS)
+                            : rows,
+                    };
+                }
+                if (params.EntityName === 'MJ: AI Agent Learning Cycle Proposal Sources') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: 'ps-1', SourceEntityID: 'e-MJ: Content Item Chunks', SourceRecordID: 'cc-1' }],
+                    };
+                }
+                if (params.EntityName === 'MJ: Content Item Chunks') {
+                    return { Success: true, Results: [{ ID: 'cc-1', ContentItemID: 'ci-1' }] };
+                }
+                if (params.EntityName === 'MJ: Content Items') {
+                    return { Success: true, Results: [{ ID: 'ci-1', ContentSourceID: 'cs-1' }] };
+                }
+                if (params.EntityName === 'MJ: Content Sources') {
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: 'cs-1', Configuration: JSON.stringify({ GraphOverlay: { Enabled: true, SourceTrustTier: 'Verified Active' } }) },
+                        ],
                     };
                 }
                 return { Success: true, Results: [], TotalRowCount: 0, RowCount: 0 };
@@ -685,8 +719,7 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
             SupportsEntityTransactions: true,
             Authorizations: [],
             Entities: [{ ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs' }],
-            EntityByName: (name: string) =>
-                name === 'MJ: Graphs' ? { ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs' } : undefined,
+            EntityByName: (name: string) => ({ ID: `e-${name}`, Name: name }),
             BeginEntityTransaction: vi.fn().mockResolvedValue({
                 Commit: vi.fn().mockResolvedValue(undefined),
                 Rollback: vi.fn().mockResolvedValue(undefined),
@@ -732,6 +765,7 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
         } as unknown as IMetadataProvider;
 
         const approveSpy = vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockResolvedValue(true);
+        const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(OWNER_USER);
         try {
             const provResult = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
                 SettleCanonProposal(conceptProposal, 'Provisional', OWNER_USER, provider),
@@ -755,6 +789,40 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
             expect(noteState.Status).toBe('Active');
         } finally {
             approveSpy.mockRestore();
+            sysSpy.mockRestore();
         }
+    });
+
+    it('Findings 610, 636, 644 & 647: reads autonomy-suggestion settings from Application Settings, fails closed on unset OrganizingPolicy approver, and throws if auto-promoted approval request is missing or closed', async () => {
+        // 1. Finding 644 / 610: ReadAutonomySuggestionThresholds & ComputeDecisionClassAutonomySuggestionsFromSettings read configured host settings
+        const settingsProvider = {
+            EntityByName: (name: string) =>
+                name === 'MJ: Application Settings' ? { ID: 'e-settings', Name: name } : undefined,
+            RunView: vi.fn().mockResolvedValue({
+                Success: true,
+                Results: [
+                    { Name: 'canon.autonomySuggestion.minDecisionCount', Value: '15' },
+                    { Name: 'canon.autonomySuggestion.minAgreementRate', Value: '0.85' },
+                ],
+            }),
+        } as unknown as IMetadataProvider;
+        const thresholds = await ReadAutonomySuggestionThresholds(OWNER_USER, settingsProvider);
+        expect(thresholds).toEqual({ MinDecisionCount: 15, MinAgreementRate: 0.85 });
+        const suggestions = await ComputeDecisionClassAutonomySuggestionsFromSettings(
+            [{ GraphID: GRAPH_ID, DecisionClass: 'Add Synonym', CurrentMode: 'Review', DecisionCount: 20, AgreementCount: 18 }],
+            OWNER_USER,
+            settingsProvider,
+        );
+        expect(suggestions[0].ShouldSuggest).toBe(true);
+        expect(suggestions[0].SuggestedMode).toBe('Auto With Audit');
+
+        // 2. Finding 636: CanUserActAsDesignatedSourceApprover fails CLOSED when neither user nor role approver is configured
+        const noApproverResult = await CanUserActAsDesignatedSourceApprover(
+            STEWARD_USER,
+            GRAPH_ID,
+            { SourceApproverUserID: null, SourceApproverRoleID: null },
+            settingsProvider,
+        );
+        expect(noApproverResult).toBe(false);
     });
 });

@@ -21,12 +21,25 @@ vi.mock('@angular/core', async (importOriginal) => {
 });
 
 import {
+    InMemoryLocalStorageProvider,
+    PotentialDuplicateResponse,
+    ProviderBase,
+    ProviderType,
+    RecordMergeResult,
     UserInfo,
     type CompositeKey,
+    type DatasetResultType,
+    type DatasetStatusResultType,
     type EntityInfo,
+    type EntityRecordNameResult,
+    type ILocalStorageProvider,
     type IMetadataProvider,
+    type RecordDependency,
+    type RunQueryResult,
     type RunViewParams,
     type RunViewResult,
+    type ScoredCandidate,
+    type TransactionGroupBase,
 } from '@memberjunction/core';
 import {
     AGENT_REQUESTS_ENTITY,
@@ -96,39 +109,155 @@ interface SavedEntityRecord {
     ResponseData?: string | null;
 }
 
-class MockDashboardProvider {
+class MockDashboardProvider extends ProviderBase {
     public readonly SavedRecords: SavedEntityRecord[] = [];
     public readonly GetEntityObjectCalls: string[] = [];
     private readonly user: UserInfo;
-    private readonly entities = new Map<string, EntityInfo>();
+    private readonly entityMap = new Map<string, EntityInfo>();
 
     constructor(
         user: UserInfo,
         private readonly runViewHandler: (params: RunViewParams) => RunViewResult,
     ) {
+        super();
         this.user = user;
-        this.entities.set('MJ: Graphs', { ID: ENTITY_GRAPHS, Name: 'MJ: Graphs' } as EntityInfo);
-        this.entities.set('MJ: Graph Concepts', { ID: ENTITY_CONCEPTS, Name: 'MJ: Graph Concepts' } as EntityInfo);
-        this.entities.set('MJ: Content Items', { ID: ENTITY_DOCS, Name: 'MJ: Content Items' } as EntityInfo);
+        this.entityMap.set('MJ: Graphs', { ID: ENTITY_GRAPHS, Name: 'MJ: Graphs' } as EntityInfo);
+        this.entityMap.set('MJ: Graph Concepts', { ID: ENTITY_CONCEPTS, Name: 'MJ: Graph Concepts' } as EntityInfo);
+        this.entityMap.set('MJ: Content Items', { ID: ENTITY_DOCS, Name: 'MJ: Content Items' } as EntityInfo);
     }
 
-    public get CurrentUser(): UserInfo {
+    public override get ProviderType(): ProviderType {
+        return ProviderType.Network;
+    }
+
+    public override get DatabaseConnection(): Record<string, never> {
+        return {};
+    }
+
+    public override get InstanceConnectionString(): string {
+        return 'mock://canon-review-queue-test';
+    }
+
+    public override get LocalStorageProvider(): ILocalStorageProvider {
+        return new InMemoryLocalStorageProvider();
+    }
+
+    protected override get Metadata(): IMetadataProvider {
+        return this;
+    }
+
+    public override get CurrentUser(): UserInfo {
         return this.user;
     }
 
-    public EntityByName(name: string): EntityInfo {
-        return this.entities.get(name)!;
+    protected override async GetCurrentUser(): Promise<UserInfo> {
+        return this.user;
     }
 
-    public async RunView<T>(params: RunViewParams): Promise<RunViewResult<T>> {
+    protected override get AllowRefresh(): boolean {
+        return false;
+    }
+
+    public override EntityByName(name: string): EntityInfo {
+        return this.entityMap.get(name)!;
+    }
+
+    protected override async InternalGetEntityRecordName(): Promise<string> {
+        return '';
+    }
+
+    protected override async InternalGetEntityRecordNames(): Promise<EntityRecordNameResult[]> {
+        return [];
+    }
+
+    public override async GetRecordFavoriteStatus(): Promise<boolean> {
+        return false;
+    }
+
+    public override async SetRecordFavoriteStatus(): Promise<void> {
+        return undefined;
+    }
+
+    protected override async InternalRunView<T>(params: RunViewParams): Promise<RunViewResult<T>> {
         return this.runViewHandler(params) as RunViewResult<T>;
     }
 
-    public async RunViews<T>(paramsList: RunViewParams[]): Promise<RunViewResult<T>[]> {
+    protected override async InternalRunViews<T>(paramsList: RunViewParams[]): Promise<RunViewResult<T>[]> {
         return paramsList.map((p) => this.runViewHandler(p) as RunViewResult<T>);
     }
 
-    public async GetEntityObject<T>(entityName: string): Promise<T> {
+    protected override async InternalRunQuery(): Promise<RunQueryResult> {
+        return {
+            Success: true,
+            Results: [],
+            RowCount: 0,
+            TotalRowCount: 0,
+            ExecutionTime: 0,
+            ErrorMessage: '',
+            QueryID: '',
+            QueryName: '',
+        };
+    }
+
+    protected override async InternalRunQueries(): Promise<RunQueryResult[]> {
+        return [];
+    }
+
+    protected override async searchEntitiesSemanticPass(): Promise<ScoredCandidate[]> {
+        return [];
+    }
+
+    protected override async InternalExecuteQueryFromSpec(): Promise<RunQueryResult> {
+        throw new Error('ExecuteQueryFromSpec not implemented in MockDashboardProvider');
+    }
+
+    public override async GetRecordDependencies(): Promise<RecordDependency[]> {
+        return [];
+    }
+
+    public override async GetRecordDuplicates(): Promise<PotentialDuplicateResponse> {
+        return new PotentialDuplicateResponse();
+    }
+
+    public override async MergeRecords(): Promise<RecordMergeResult> {
+        return new RecordMergeResult();
+    }
+
+    public override async GetDatasetByName(datasetName: string): Promise<DatasetResultType> {
+        return {
+            DatasetID: '',
+            DatasetName: datasetName,
+            Success: true,
+            Status: 'Success',
+            LatestUpdateDate: new Date(),
+            Results: [],
+        };
+    }
+
+    public override async GetDatasetStatusByName(datasetName: string): Promise<DatasetStatusResultType> {
+        return {
+            DatasetID: '',
+            DatasetName: datasetName,
+            Success: true,
+            Status: 'Ready',
+            LatestUpdateDate: new Date(),
+            EntityUpdateDates: [],
+        };
+    }
+
+    public override async CreateTransactionGroup(): Promise<TransactionGroupBase> {
+        throw new Error('TransactionGroup not implemented in MockDashboardProvider');
+    }
+
+    public override async RunView<T>(params: RunViewParams): Promise<RunViewResult<T>> {
+        return this.runViewHandler(params) as RunViewResult<T>;
+    }
+
+    public override async RunViews<T>(paramsList: RunViewParams[]): Promise<RunViewResult<T>[]> {
+        return paramsList.map((p) => this.runViewHandler(p) as RunViewResult<T>);
+    }
+
+    public override async GetEntityObject<T>(entityName: string): Promise<T> {
         this.GetEntityObjectCalls.push(entityName);
         if (entityName === AGENT_REQUESTS_ENTITY) {
             const stub = {
@@ -184,13 +313,7 @@ class MockDashboardProvider {
     }
 
     public AsMetadataProvider(): IMetadataProvider {
-        return Object.assign(Object.create(null) as IMetadataProvider, {
-            CurrentUser: this.CurrentUser,
-            EntityByName: (name: string) => this.EntityByName(name),
-            RunView: <T>(params: RunViewParams) => this.RunView<T>(params),
-            RunViews: <T>(paramsList: RunViewParams[]) => this.RunViews<T>(paramsList),
-            GetEntityObject: <T>(entityName: string) => this.GetEntityObject<T>(entityName),
-        });
+        return this;
     }
 }
 

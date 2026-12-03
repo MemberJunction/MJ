@@ -170,11 +170,14 @@ const APPROVER_USER = { ID: '99999999-9999-4999-8999-999999999992', Name: 'Stewa
 const NON_APPROVER_USER = { ID: '99999999-9999-4999-8999-999999999993', Name: 'Reader', Type: 'User', IsActive: true, UserRoles: [] } as unknown as UserInfo;
 const DENIED_USER = { ID: '99999999-9999-4999-8999-999999999994', Name: 'Denied', Type: 'User', IsActive: true, UserRoles: [] } as unknown as UserInfo;
 
-function makeProvider(): IMetadataProvider {
+function makeProvider(options?: { readonly EdgeClassMode?: 'Auto' | 'Review'; readonly EdgeType?: string }): IMetadataProvider {
     const graphPermsEntity = {
         ID: 'aaaa1111-1111-4111-8111-111111111111',
         Name: 'MJ: Graph Permissions',
     };
+    const edgeMode = options?.EdgeClassMode ?? 'Auto';
+    const edgeType = options?.EdgeType ?? 'RelatesTo';
+    const NOTE_SOURCE_ID = '77777777-7777-4777-8777-777777777701';
     const proposalsById: Record<string, Record<string, unknown>> = {
         [CONCEPT_PROPOSAL_ID]: {
             ID: CONCEPT_PROPOSAL_ID,
@@ -216,6 +219,52 @@ function makeProvider(): IMetadataProvider {
             ProposedPayload: JSON.stringify({ graphId: GRAPH_ID }),
         },
     };
+    const runView = vi.fn().mockImplementation(async (params: RunViewParams) => {
+        if (params.EntityName === 'MJ: Graph Decision Classes') {
+            const filter = String(params.ExtraFilter ?? '');
+            if (filter.includes('Graph:ExternalAudience')) {
+                return {
+                    Success: true,
+                    Results: [{ GraphID: GRAPH_ID, DecisionClass: 'Graph:ExternalAudience', Mode: 'Auto' }],
+                    RowCount: 1,
+                    TotalRowCount: 1,
+                };
+            }
+            const rows: Array<{ GraphID: string; DecisionClass: string; Mode: string }> = [
+                { GraphID: GRAPH_ID, DecisionClass: 'Create Canon Concept:Term', Mode: 'Auto' },
+                { GraphID: GRAPH_ID, DecisionClass: 'Graph:ExternalAudience', Mode: 'Auto' },
+            ];
+            if (edgeMode === 'Auto') {
+                rows.push({ GraphID: GRAPH_ID, DecisionClass: 'Create Graph Edge', Mode: 'Auto' });
+            }
+            return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length };
+        }
+        if (params.EntityName === 'MJ: AI Agent Learning Cycle Proposal Sources') {
+            return {
+                Success: true,
+                Results: [{ ID: 'ps-1', SourceEntityID: 'e-MJ: Content Item Chunks', SourceRecordID: 'cc-1' }],
+                RowCount: 1,
+                TotalRowCount: 1,
+            };
+        }
+        if (params.EntityName === 'MJ: Content Item Chunks') {
+            return { Success: true, Results: [{ ID: 'cc-1', ContentItemID: 'ci-1' }], RowCount: 1, TotalRowCount: 1 };
+        }
+        if (params.EntityName === 'MJ: Content Items') {
+            return { Success: true, Results: [{ ID: 'ci-1', ContentSourceID: 'cs-1' }], RowCount: 1, TotalRowCount: 1 };
+        }
+        if (params.EntityName === 'MJ: Content Sources') {
+            return {
+                Success: true,
+                Results: [
+                    { ID: 'cs-1', Configuration: JSON.stringify({ GraphOverlay: { Enabled: true, SourceTrustTier: 'Verified Active' } }) },
+                ],
+                RowCount: 1,
+                TotalRowCount: 1,
+            };
+        }
+        return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0 };
+    });
     return {
         ProviderType: 'Database',
         Authorizations: [],
@@ -251,7 +300,7 @@ function makeProvider(): IMetadataProvider {
                     ID: EDGE_ID,
                     GraphID: GRAPH_ID,
                     Status: 'Proposed',
-                    EdgeType: 'RelatesTo',
+                    EdgeType: edgeType,
                     SourceEntityID: 'e-MJ: Graph Concepts',
                     SourceRecordID: CONCEPT_ID,
                     TargetEntityID: 'e-MJ: Graph Concepts',
@@ -261,25 +310,8 @@ function makeProvider(): IMetadataProvider {
             }
             throw new Error(`Unexpected entity '${entityName}'`);
         }),
-        RunView: vi.fn().mockImplementation(async (params: RunViewParams) => {
-            if (params.EntityName === 'MJ: Graph Decision Classes') {
-                const filter = String(params.ExtraFilter ?? '');
-                if (filter.includes('Graph:ExternalAudience')) {
-                    return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0 };
-                }
-                return {
-                    Success: true,
-                    Results: [
-                        { GraphID: GRAPH_ID, DecisionClass: 'Create Canon Concept:Term', Mode: 'Auto' },
-                        { GraphID: GRAPH_ID, DecisionClass: 'Create Graph Edge', Mode: 'Auto' },
-                    ],
-                    RowCount: 2,
-                    TotalRowCount: 2,
-                };
-            }
-            return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0 };
-        }),
-        RunViews: vi.fn().mockResolvedValue([]),
+        RunView: runView,
+        RunViews: vi.fn().mockImplementation(async (paramsList: RunViewParams[]) => Promise.all(paramsList.map((p) => runView(p)))),
         RunQuery: vi.fn().mockResolvedValue({ Success: true, Results: [] }),
     } as unknown as IMetadataProvider;
 }
@@ -566,5 +598,54 @@ describe('Slice 5.3 D42 non-human approval scopes on MJGraphConceptEntityServer 
         expect(edge.ApprovalMode).toBe('AI Reviewer');
         expect(edge.ApprovedByUserID).toBeNull();
         expect(edge.ApprovedAt).toBeInstanceOf(Date);
+
+        // 5. Finding 640 (Frozen Test #9 on MJGraphEdgeEntityServer): edge in Review mode is REFUSED by entity server!
+        const reviewProvider = makeProvider({ EdgeClassMode: 'Review' });
+        const reviewEdge = new MJGraphEdgeEntityServer();
+        reviewEdge.ID = EDGE_ID;
+        reviewEdge.GraphID = GRAPH_ID;
+        reviewEdge.IsSaved = true;
+        reviewEdge.Status = 'Approved';
+        reviewEdge.ContextCurrentUser = NON_APPROVER_USER;
+        reviewEdge.ProviderToUse = reviewProvider;
+        (reviewEdge as unknown as { FieldState: Record<string, { Dirty: boolean; OldValue: unknown }> }).FieldState['Status'] = {
+            Dirty: true,
+            OldValue: 'Proposed',
+        };
+        const reviewEdgeSaved = await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_AI_REVIEWER_APPROVAL_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: ['MJ: Graph Edges'],
+                userId: NON_APPROVER_USER.ID,
+                targetRecordId: EDGE_ID,
+                operationToken: edgeToken,
+            },
+            () => reviewEdge.Save({ SkipAsyncValidation: true }),
+        );
+        expect(reviewEdgeSaved).toBe(false);
+        expect(reviewEdge.LatestResult?.CompleteMessage ?? '').toMatch(/Review/i);
+
+        // 6. Finding 645: unsaved Draft concept create inside auto-approval frame STILL enforces Use permission!
+        vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValueOnce(false);
+        const unsavedDraft = new MJGraphConceptEntityServer();
+        unsavedDraft.ID = OTHER_CONCEPT_ID;
+        unsavedDraft.GraphID = GRAPH_ID;
+        unsavedDraft.IsSaved = false;
+        unsavedDraft.Status = 'Draft';
+        unsavedDraft.ContextCurrentUser = NON_APPROVER_USER;
+        unsavedDraft.ProviderToUse = provider;
+        const unsavedDraftRes = await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_AI_REVIEWER_APPROVAL_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: ['MJ: Graph Concepts'],
+                userId: NON_APPROVER_USER.ID,
+                targetRecordId: CONCEPT_ID,
+                operationToken: conceptToken,
+            },
+            () => unsavedDraft.ValidateAsync(),
+        );
+        expect(unsavedDraftRes.Success).toBe(false);
     });
 });

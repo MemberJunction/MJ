@@ -684,6 +684,7 @@ async function readRuleRows<T extends WithID>(
                 MaxRows: VISIBILITY_PROVENANCE_PAGE_SIZE,
                 SkipTotalRowCount: true,
                 ResultType: 'simple',
+                BypassCache: true, // Visibility rules must observe live DB state (e.g. D31 PublishNonHumanApprovals, SourcedFrom edges)
             },
             principal,
         );

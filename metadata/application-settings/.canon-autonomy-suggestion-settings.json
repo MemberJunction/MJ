@@ -1,0 +1,24 @@
+[
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.autonomySuggestion.minDecisionCount",
+      "Value": "50",
+      "Comments": "D41 read-only autonomy suggestion threshold (Findings 610 & 644): minimum historical human decisions for a decision class before suggesting an autonomy upgrade."
+    },
+    "primaryKey": {
+      "ID": "8B6E4A7C-9D3E-4F12-A5B8-1C2D3E4F5A60"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.autonomySuggestion.minAgreementRate",
+      "Value": "0.95",
+      "Comments": "D41 read-only autonomy suggestion threshold (Findings 610 & 644): minimum strictly-greater-than human-AI agreement rate (0..1) before suggesting an autonomy upgrade."
+    },
+    "primaryKey": {
+      "ID": "9C7F5B8D-AE4F-4023-B6C9-2D3E4F5A6B71"
+    }
+  }
+]

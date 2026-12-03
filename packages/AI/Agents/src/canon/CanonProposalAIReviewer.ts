@@ -694,7 +694,7 @@ export async function ReviewCanonProposalWithAI(
         'BeginEntityTransaction' in providerForAuto;
     if (
         params.SaveProposal !== false &&
-        params.AutoPromoteAfterReview !== false &&
+        params.AutoPromoteAfterReview === true &&
         modelOutput.Decision === 'Approve' &&
         proposal.Status === 'Awaiting Approval' &&
         (proposal.AppliedGraphConceptID || proposal.AppliedGraphEdgeID) &&

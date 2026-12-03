@@ -40,6 +40,7 @@ import {
     type MJUserRoleEntity,
     type RecordedCanonProposal,
 } from '@memberjunction/core-entities';
+import { randomUUID } from 'node:crypto';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { Assert } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext } from '@memberjunction/testing-integration';
@@ -63,6 +64,8 @@ export interface Wave5Lookups {
     readonly BylawsAuthorityTierID: string;
     readonly SourcedFromEdgeTypeID: string;
     readonly ContradictsEdgeTypeID: string;
+    readonly SupersedesEdgeTypeID: string;
+    readonly RelatedToEdgeTypeID: string;
     readonly GraphsEntityID: string;
     readonly ConceptsEntityID: string;
     readonly ChunksEntityID: string;
@@ -109,7 +112,7 @@ export async function ResolveWave5Lookups(ctx: IntegrationCheckContext): Promise
         [
             { EntityName: 'MJ: Graph Types', Fields: ['ID', 'Name'], ExtraFilter: '[IsCanon] = 1', MaxRows: 1, ResultType: 'simple' },
             { EntityName: 'MJ: Graph Concept Types', Fields: ['ID', 'Name'], ExtraFilter: "[Name] IN ('Term', 'Policy', 'Process')", ResultType: 'simple' },
-            { EntityName: 'MJ: Graph Edge Types', Fields: ['ID', 'Name'], ExtraFilter: "[Name] IN ('SourcedFrom', 'Contradicts', 'RelatedTo')", ResultType: 'simple' },
+            { EntityName: 'MJ: Graph Edge Types', Fields: ['ID', 'Name'], ExtraFilter: "[Name] IN ('SourcedFrom', 'Contradicts', 'Supersedes', 'RelatedTo')", ResultType: 'simple' },
             { EntityName: 'MJ: Roles', Fields: ['ID', 'Name'], ExtraFilter: "[Name] IN ('Developer', 'UI')", ResultType: 'simple' },
             { EntityName: 'MJ: AI Models', Fields: ['ID', 'Name'], ExtraFilter: '[IsActive] = 1', OrderBy: 'Name ASC', MaxRows: 2, ResultType: 'simple' },
             { EntityName: 'MJ: AI Agent Types', Fields: ['ID', 'Name'], OrderBy: 'Name ASC', MaxRows: 1, ResultType: 'simple' },
@@ -134,6 +137,7 @@ export async function ResolveWave5Lookups(ctx: IntegrationCheckContext): Promise
     const etRows = edgeTypes.Results ?? [];
     const sourcedFromEdgeTypeID = etRows.find((r) => r.Name === 'SourcedFrom')?.ID;
     const contradictsEdgeTypeID = etRows.find((r) => r.Name === 'Contradicts')?.ID;
+    const supersedesEdgeTypeID = etRows.find((r) => r.Name === 'Supersedes')?.ID;
     const relatedToEdgeTypeID = etRows.find((r) => r.Name === 'RelatedTo')?.ID ?? sourcedFromEdgeTypeID;
 
     const roleRows = roles.Results ?? [];
@@ -168,6 +172,8 @@ export async function ResolveWave5Lookups(ctx: IntegrationCheckContext): Promise
                 bylawsAuthorityTierID &&
                 sourcedFromEdgeTypeID &&
                 contradictsEdgeTypeID &&
+                supersedesEdgeTypeID &&
+                relatedToEdgeTypeID &&
                 developerRoleID &&
                 uiRoleID &&
                 modelA &&
@@ -196,6 +202,8 @@ export async function ResolveWave5Lookups(ctx: IntegrationCheckContext): Promise
         BylawsAuthorityTierID: bylawsAuthorityTierID!,
         SourcedFromEdgeTypeID: sourcedFromEdgeTypeID!,
         ContradictsEdgeTypeID: contradictsEdgeTypeID!,
+        SupersedesEdgeTypeID: supersedesEdgeTypeID!,
+        RelatedToEdgeTypeID: relatedToEdgeTypeID!,
         GraphsEntityID: graphsEntityID!,
         ConceptsEntityID: conceptsEntityID!,
         ChunksEntityID: chunksEntityID!,
@@ -472,12 +480,126 @@ export async function SaveDecisionClassRow(
     return { Saved: saved, Entity: row };
 }
 
+export async function CreateWave5ContentSource(
+    ctx: IntegrationCheckContext,
+    lookups: Wave5Lookups,
+    label: string,
+    graphOverlay: Readonly<Record<string, unknown>>,
+    tracker: Wave5TeardownTracker,
+): Promise<string> {
+    const srcID = randomUUID().toUpperCase();
+    const csTable = QuoteTable(ctx, 'ContentSource');
+    const configJson = EscapeSQLString(JSON.stringify({ GraphOverlay: graphOverlay }));
+    const insertSql = [
+        `INSERT INTO ${csTable} (`,
+        `  ${QuoteIdent(ctx, 'ID')}, ${QuoteIdent(ctx, 'ContentSourceTypeID')},`,
+        `  ${QuoteIdent(ctx, 'ContentTypeID')}, ${QuoteIdent(ctx, 'ContentFileTypeID')},`,
+        `  ${QuoteIdent(ctx, 'Name')}, ${QuoteIdent(ctx, 'URL')}, ${QuoteIdent(ctx, 'Configuration')}`,
+        `) VALUES (`,
+        `  '${srcID}', '${EscapeSQLString(lookups.Wave3Seeds.ContentSourceTypeID)}',`,
+        `  '${EscapeSQLString(lookups.Wave3Seeds.ContentTypeID)}', '${EscapeSQLString(lookups.Wave3Seeds.ContentFileTypeID)}',`,
+        `  'W5 Source ${EscapeSQLString(label)} ${W5P_FIXTURE_TAG}',`,
+        `  'https://w5-${EscapeSQLString(label)}.local', '${configJson}'`,
+        `)`,
+    ].join('\n');
+    await ExecDialectSQL(ctx, insertSql);
+    tracker.Cleanups.push(async () => {
+        await ExecDialectSQL(ctx, `DELETE FROM ${csTable} WHERE ${QuoteIdent(ctx, 'ID')} = '${srcID}'`);
+    });
+    return srcID;
+}
+
+export async function CreateWave5Edge(
+    ctx: IntegrationCheckContext,
+    lookups: Wave5Lookups,
+    opts: {
+        readonly GraphID: string;
+        readonly EdgeTypeID: string;
+        readonly SourceConceptID: string;
+        readonly TargetConceptID: string;
+        readonly Status: MJGraphEdgeEntity['Status'];
+        readonly Origin?: MJGraphEdgeEntity['Origin'];
+    },
+    tracker: Wave5TeardownTracker,
+): Promise<MJGraphEdgeEntity> {
+    const edge = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', ctx.User);
+    edge.NewRecord();
+    edge.GraphID = opts.GraphID;
+    edge.EdgeTypeID = opts.EdgeTypeID;
+    edge.SourceEntityID = lookups.ConceptsEntityID;
+    edge.SourceRecordID = opts.SourceConceptID;
+    edge.TargetEntityID = lookups.ConceptsEntityID;
+    edge.TargetRecordID = opts.TargetConceptID;
+    edge.Weight = 1.0;
+    edge.Origin = opts.Origin ?? 'Inferred';
+    edge.Status = opts.Status;
+    Assert(await edge.Save(), `Failed creating wave 5 edge: ${edge.LatestResult?.CompleteMessage ?? ''}`);
+    tracker.EdgeIDs.push(edge.ID);
+    tracker.Cleanups.push(async () => {
+        await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Graph Edges', edge.ID);
+        const reloaded = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', ctx.User);
+        if (await reloaded.InnerLoad(CompositeKey.FromID(edge.ID))) { // first-pk-ok: MJ: Graph Edges single PK ID
+            await reloaded.Delete();
+        }
+    });
+    return edge;
+}
+
+export async function RecordEdgeProposalWithRequest(
+    ctx: IntegrationCheckContext,
+    opts: {
+        readonly GraphID: string;
+        readonly EdgeID: string;
+        readonly Title: string;
+        readonly Claim: string;
+        readonly ProblemKey: string;
+        readonly ProposingModelID: string;
+        readonly Sources?: readonly CanonProposalSourceInput[];
+        readonly ProposerUser: UserInfo;
+    },
+): Promise<RecordedCanonProposal> {
+    return RecordCanonProposal(
+        {
+            ProposalType: 'Create Graph Edge',
+            SamplerStrategy: 'Document Extraction',
+            GraphID: opts.GraphID,
+            Title: opts.Title,
+            Claim: opts.Claim,
+            Rationale: `Deterministic integration test edge proposal for ${opts.Title}.`,
+            ProblemKey: opts.ProblemKey,
+            SourceTrustCeiling: 'Verified Active',
+            Sources: opts.Sources,
+            ProposingModelID: opts.ProposingModelID,
+            AppliedGraphEdgeID: opts.EdgeID,
+            ProposedPayload: {
+                graphId: opts.GraphID,
+                edgeId: opts.EdgeID,
+                name: opts.Title,
+                proposedByUserId: opts.ProposerUser.ID,
+            },
+            ReviewRequest: {
+                RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
+                RequestText: FormatNeutralProposalReviewRequestText({
+                    ProposalType: 'Create Graph Edge',
+                    GraphID: opts.GraphID,
+                    EdgeID: opts.EdgeID,
+                }),
+                RequestForUserID: null,
+            },
+        },
+        opts.ProposerUser,
+        ctx.Provider,
+    );
+}
+
 export async function CreateWave5ThrowawayAgentAndNote(
     ctx: IntegrationCheckContext,
     lookups: Wave5Lookups,
     graphID: string,
     suffix: string,
     tracker: Wave5TeardownTracker,
+    authorUserId?: string | null,
+    noteStatus: MJAIAgentNoteEntity['Status'] = 'Pending',
 ): Promise<{ readonly Agent: MJAIAgentEntity; readonly Note: MJAIAgentNoteEntity }> {
     const agent = await ctx.Provider.GetEntityObject<MJAIAgentEntity>('MJ: AI Agents', ctx.User);
     agent.NewRecord();
@@ -495,11 +617,12 @@ export async function CreateWave5ThrowawayAgentAndNote(
     note.AgentID = agent.ID;
     note.AgentNoteTypeID = lookups.AiNoteTypeID;
     note.Type = 'Context';
-    note.Status = 'Pending';
+    note.Status = noteStatus;
     note.IsCanonical = false;
+    note.UserID = authorUserId ?? null;
     note.PrimaryScopeEntityID = lookups.GraphsEntityID;
     note.PrimaryScopeRecordID = graphID;
-    note.Note = `W5P2 candidate canonical note for D54 promotion ${suffix}`;
+    note.Note = `W5P2 candidate canonical note for D54/D61 ${suffix}`;
     Assert(await note.Save(), `Failed creating candidate agent note: ${note.LatestResult?.CompleteMessage ?? ''}`);
     tracker.NoteIDs.push(note.ID);
     tracker.Cleanups.push(async () => {

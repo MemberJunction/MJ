@@ -226,37 +226,44 @@ async function authorizeProposalSettlement(
                 );
             }
         }
-        // Slice 5.3 / D61 (Finding 586): when a proposal routes to Named Owner (OrganizingPolicy),
-        // also verify designated source approver constraints (SourceApproverUserID / SourceApproverRoleID).
-        if (proposal.PromotionRoute === 'Named Owner') {
-            const facts = await ResolveAuthoritativeProposalFacts(
+        // Slice 5.3 / D61 (Findings 586 & 636): ALWAYS resolve authoritative facts and check stored
+        // PromotionRoute from DB — never trust the caller's in-memory proposal.PromotionRoute!
+        const storedProposal = await provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(
+            PROPOSAL_LEDGER_ENTITY,
+            readUser,
+        );
+        const storedLoaded = await storedProposal.InnerLoad(CompositeKey.FromID(proposal.ID)); // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
+        const storedRoute = storedLoaded ? storedProposal.PromotionRoute : proposal.PromotionRoute;
+        const facts = await ResolveAuthoritativeProposalFacts(
+            {
+                ProposalID: proposal.ID,
+                ProposalType: storedLoaded ? storedProposal.ProposalType : proposal.ProposalType,
+                GraphID: resolved.GraphIDs[0],
+                AppliedGraphConceptID: storedLoaded ? storedProposal.AppliedGraphConceptID : proposal.AppliedGraphConceptID,
+                AppliedGraphEdgeID: storedLoaded ? storedProposal.AppliedGraphEdgeID : proposal.AppliedGraphEdgeID,
+                ProposedPayload: storedLoaded ? storedProposal.ProposedPayload : proposal.ProposedPayload,
+            },
+            provider,
+        );
+        if (storedRoute === 'Named Owner' || facts.SourceKind === 'OrganizingPolicy') {
+            if (!facts.SourceApproverUserID && !facts.SourceApproverRoleID) {
+                throw new Error(
+                    `OrganizingPolicy proposal '${proposal.ID}' cannot be settled until a steward configures SourceApproverUserID or SourceApproverRoleID on its Content Source (D61).`,
+                );
+            }
+            const isDesignated = await CanUserActAsDesignatedSourceApprover(
+                contextUser,
+                resolved.GraphIDs[0],
                 {
-                    ProposalID: proposal.ID,
-                    ProposalType: proposal.ProposalType,
-                    GraphID: resolved.GraphIDs[0],
-                    SourceTrustCeiling: proposal.SourceTrustCeiling,
-                    AppliedGraphConceptID: proposal.AppliedGraphConceptID,
-                    AppliedGraphEdgeID: proposal.AppliedGraphEdgeID,
-                    ProposedPayload: proposal.ProposedPayload,
-                    DistinctUserCount: proposal.DistinctUserCount,
+                    SourceApproverUserID: facts.SourceApproverUserID,
+                    SourceApproverRoleID: facts.SourceApproverRoleID,
                 },
                 provider,
             );
-            if (facts.SourceApproverUserID || facts.SourceApproverRoleID) {
-                const isDesignated = await CanUserActAsDesignatedSourceApprover(
-                    contextUser,
-                    resolved.GraphIDs[0],
-                    {
-                        SourceApproverUserID: facts.SourceApproverUserID,
-                        SourceApproverRoleID: facts.SourceApproverRoleID,
-                    },
-                    provider,
+            if (!isDesignated) {
+                throw new Error(
+                    `User '${contextUser.Name || contextUser.ID}' is not a designated source approver (D61 Named Owner) for proposal '${proposal.ID}'.`,
                 );
-                if (!isDesignated) {
-                    throw new Error(
-                        `User '${contextUser.Name || contextUser.ID}' is not a designated source approver (D61 Named Owner) for proposal '${proposal.ID}'.`,
-                    );
-                }
             }
         }
         return;
@@ -775,6 +782,35 @@ async function settleRejected(
     };
 }
 
+async function applyDeprecateConceptProposal(
+    proposal: MJAIAgentLearningCycleProposalEntity,
+    responseData: ProposalSettlementResponseData | null,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<{ readonly ID: string; readonly Status: string }> {
+    const action = responseData?.action?.trim().toLowerCase();
+    // Finding 624: require relational AppliedGraphConceptID — never fall back to payload.conceptId.
+    const conceptID = proposal.AppliedGraphConceptID;
+    if (!conceptID) {
+        throw new Error(
+            `Proposal '${proposal.ID}' (${proposal.ProposalType}) requires relational AppliedGraphConceptID (payload-only conceptId targets are refused).`,
+        );
+    }
+    const concept = await loadConceptOrThrow(conceptID, contextUser, provider);
+    if (action === 'attach_source') {
+        await verifyLiveSourcedFromEdgeExists(proposal.ID, concept, contextUser, provider);
+        return { ID: concept.ID, Status: concept.Status };
+    }
+    if (action === 'keep') {
+        return { ID: concept.ID, Status: concept.Status };
+    }
+    concept.Status = 'Deprecated';
+    if (!(await concept.Save())) {
+        throw new Error(`Failed deprecating concept '${concept.ID}': ${concept.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+    }
+    return { ID: concept.ID, Status: concept.Status };
+}
+
 async function settleApprovedOrProvisional(
     proposal: MJAIAgentLearningCycleProposalEntity,
     decision: 'Approved' | 'Provisional',
@@ -827,33 +863,11 @@ async function settleApprovedOrProvisional(
             break;
         }
         case 'Deprecate Concept': {
-            const action = responseData?.action?.trim().toLowerCase();
-            // Finding 624: require relational AppliedGraphConceptID — never fall back to payload.conceptId.
-            const conceptID = proposal.AppliedGraphConceptID;
-            if (!conceptID) {
-                throw new Error(`Proposal '${proposal.ID}' (${proposal.ProposalType}) requires relational AppliedGraphConceptID (payload-only conceptId targets are refused).`);
-            }
-            const concept = await loadConceptOrThrow(conceptID, contextUser, provider);
+            const target = await applyDeprecateConceptProposal(proposal, responseData, contextUser, provider);
             targetEntityName = CONCEPT_ENTITY;
-            targetRecordID = concept.ID;
-            if (action === 'attach_source') {
-                // Finding 416 (A34): verify via RunView that at least one live SourcedFrom edge exists
-                // on this concept pointing to an existing readable source record; refuse if none exists.
-                await verifyLiveSourcedFromEdgeExists(proposal.ID, concept, contextUser, provider);
-                targetStatus = concept.Status;
-            } else if (action === 'keep') {
-                // Already authorized by explicit per-graph Approve check at entry to SettleCanonProposal.
-                targetStatus = concept.Status;
-            } else {
-                concept.Status = 'Deprecated';
-                if (!(await concept.Save())) {
-                    throw new Error(
-                        `Failed deprecating concept '${concept.ID}' for proposal '${proposal.ID}': ${concept.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-                    );
-                }
-                targetStatus = concept.Status;
-            }
-            appliedConceptID = concept.ID;
+            targetRecordID = target.ID;
+            targetStatus = target.Status;
+            appliedConceptID = target.ID;
             break;
         }
         case 'Create Note':

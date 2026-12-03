@@ -10,6 +10,11 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ProviderConfigDataBase, RunViewResult } from '../generic/interfaces';
 import { TestMetadataProvider } from './mocks/TestMetadataProvider';
 import { ProviderBase } from '../generic/providerBase';
+import {
+    ClearPostRunViewProtectedEntities,
+    GetPostRunViewProtectedEntities,
+    RegisterPostRunViewProtectedEntity,
+} from '../generic/dataHooks';
 import { RunViewParams } from '../views/runView';
 
 /**
@@ -428,5 +433,20 @@ describe('ProviderBase dedup is partitioned by RunViewDedupScope (#4786)', () =>
         provider.scope = 'tx:1';
         await Promise.all([provider.RunViews([params()]), provider.RunViews([params()])]);
         expect(provider.internalRunViewsCallCount).toBe(1);
+    });
+
+    it('bypasses dedup-linger for PostRunView-protected entities so live permission/flag toggles take effect immediately', async () => {
+        const savedProtected = Array.from(GetPostRunViewProtectedEntities());
+        try {
+            RegisterPostRunViewProtectedEntity('Test Entity 1');
+            await provider.RunViews([params()]);
+            await provider.RunViews([params()]);
+            expect(provider.internalRunViewsCallCount).toBe(2);
+        } finally {
+            ClearPostRunViewProtectedEntities();
+            for (const name of savedProtected) {
+                RegisterPostRunViewProtectedEntity(name);
+            }
+        }
     });
 });

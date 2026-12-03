@@ -19,8 +19,12 @@
  * @module @memberjunction/ai-agents
  */
 
-import type { UserInfo } from '@memberjunction/core';
-import type { MJAIAgentLearningCycleProposalEntity } from '@memberjunction/core-entities';
+import { ServerOperationScopeManager, type UserInfo } from '@memberjunction/core';
+import {
+    GRAPH_PROPOSAL_VERIFICATION_STAMP_OPERATION,
+    PROPOSAL_LEDGER_ENTITY,
+    type MJAIAgentLearningCycleProposalEntity,
+} from '@memberjunction/core-entities';
 
 /** Entity-derived verification method union from generated `MJAIAgentLearningCycleProposalEntity`. */
 export type CanonProposalVerificationMethod = MJAIAgentLearningCycleProposalEntity['VerificationMethod'];
@@ -358,7 +362,16 @@ export async function VerifyProposalByReplay(
     proposal.VerificationEvidence = JSON.stringify(evidence);
 
     if (params.SaveProposal !== false) {
-        const saved = await proposal.Save();
+        const saved = await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_VERIFICATION_STAMP_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+                userId: proposal.ContextCurrentUser?.ID ?? params.ContextUser.ID,
+                targetRecordId: proposal.ID,
+            },
+            () => proposal.Save(),
+        );
         if (!saved) {
             throw new Error(
                 `CanonReplayVerifier: failed saving replay verification results for proposal '${proposal.ID}': ${proposal.LatestResult?.CompleteMessage ?? 'unknown error'}`,
