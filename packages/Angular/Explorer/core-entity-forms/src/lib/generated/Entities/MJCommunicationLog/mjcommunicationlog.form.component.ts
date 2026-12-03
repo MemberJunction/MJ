@@ -18,7 +18,8 @@ export class MJCommunicationLogFormComponent extends BaseFormComponent {
         this.initSections([
             { sectionKey: 'messageIdentification', sectionName: 'Message Identification', isExpanded: true },
             { sectionKey: 'messageDetails', sectionName: 'Message Details', isExpanded: true },
-            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
+            { sectionKey: 'targetRelationships', sectionName: 'Target Relationships', isExpanded: true },
+            { sectionKey: 'trackingAndCompliance', sectionName: 'Tracking and Compliance', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false },
             { sectionKey: 'mJCommunicationPrincipalPreferences', sectionName: 'Communication Principal Preferences', isExpanded: false },
             { sectionKey: 'mJCommunicationConsentAuditLogs', sectionName: 'Communication Consent Audit Logs', isExpanded: false },

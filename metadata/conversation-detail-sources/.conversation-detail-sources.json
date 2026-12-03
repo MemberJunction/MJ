@@ -1,0 +1,190 @@
+[
+  {
+    "fields": {
+      "Name": "Chat",
+      "Description": "Interactive human-authored or agent-replied turn inside MJ Explorer, Desktop, or Mobile chat (NULL SourceTypeID also represents an ordinary chat turn).",
+      "IconClass": "fa-solid fa-comments"
+    },
+    "primaryKey": {
+      "ID": "5FD7AA65-8663-4BF3-837E-296422CD27BF"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T22:29:14.701Z",
+      "checksum": "1bfa120d6f116913ccd74770ed17bfa3ef52a4e920d5396bd1235e5edf2aa8df"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Routine",
+      "Description": "Scheduled or triggered user routine execution routed into the home thread.",
+      "IconClass": "fa-solid fa-clock-rotate-left"
+    },
+    "primaryKey": {
+      "ID": "57E5448E-6623-44A7-AB09-18C7F2A6E0E9"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T22:29:14.757Z",
+      "checksum": "7fd50df7fb746288e43c2450270143fcb4c5b2fe4ab838ca582008b1d90ed4e8"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Wake",
+      "Description": "Proactive agent wake prompt or self-scheduled follow-up turn.",
+      "IconClass": "fa-solid fa-bell"
+    },
+    "primaryKey": {
+      "ID": "605913EF-0391-4D41-B313-FA2A7FEC74A3"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T22:29:14.785Z",
+      "checksum": "e7b488851dd2941bd9faeba730b37fc8aac50d20e46aeb4ae51435ee0e1d3c01"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Email",
+      "Description": "Inbound or outbound email turn routed through MJ Comms.",
+      "IconClass": "fa-solid fa-envelope",
+      "CommunicationBaseMessageTypeID": "@lookup:MJ: Communication Base Message Types.Type=Email"
+    },
+    "primaryKey": {
+      "ID": "FCB64010-FC1F-49EA-9743-C4058EE3715F"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T22:29:14.821Z",
+      "checksum": "c1938b080ad45b3c00e58cc880352f3537d2c96c10b930520271ff75cf7c73bc"
+    }
+  },
+  {
+    "fields": {
+      "Name": "SMS",
+      "Description": "Inbound or outbound SMS text message routed through MJ Comms.",
+      "IconClass": "fa-solid fa-comment-sms",
+      "CommunicationBaseMessageTypeID": "@lookup:MJ: Communication Base Message Types.Type=SMS"
+    },
+    "primaryKey": {
+      "ID": "F461ACB0-8A50-42D0-8A22-031021C5A818"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T22:29:14.846Z",
+      "checksum": "e6d2af584692ed409a0bf38a4b8faa8b739a232ceb8bdd35b0aed77dd0e6078d"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Phone",
+      "Description": "Inbound or outbound voice telephony call turn.",
+      "IconClass": "fa-solid fa-phone",
+      "CommunicationBaseMessageTypeID": "@lookup:MJ: Communication Base Message Types.Type=Phone"
+    },
+    "primaryKey": {
+      "ID": "9DFF66AE-826F-4018-B8D2-87DFA6216473"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T22:29:14.870Z",
+      "checksum": "d579e18f1203874a9769b0feed195e6a994f8d40eb792c29c719aebe8ee59e52"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Agent Channel",
+      "Description": "Turn routed from a shared multi-participant Agent Channel.",
+      "IconClass": "fa-solid fa-hashtag"
+    },
+    "primaryKey": {
+      "ID": "1488370C-FBD1-482B-9AB7-86C1E6256197"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T22:29:14.893Z",
+      "checksum": "135320f5d2b4431eb3d6384f86e650ad1369a9d441726a5d2084a64e46ca0cf9"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inter Agent",
+      "Description": "Inter-agent coordination request or response turn.",
+      "IconClass": "fa-solid fa-arrows-left-right"
+    },
+    "primaryKey": {
+      "ID": "755807D7-64B5-4D78-A154-7BA2B418CA49"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T22:29:14.918Z",
+      "checksum": "9ef7a2ca3786014d43075e2a50b28f2d0dfd84dc8c87a4d5455cc80f173ea601"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Slack",
+      "Description": "Message bridged through the Slack messaging adapter.",
+      "IconClass": "fa-brands fa-slack",
+      "CommunicationBaseMessageTypeID": "@lookup:MJ: Communication Base Message Types.Type=Messaging"
+    },
+    "primaryKey": {
+      "ID": "41C5C588-250D-485C-8CBF-EA7A5DF32818"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T22:29:14.951Z",
+      "checksum": "efb7ee21e91a7f006cf1290367b5d5239e63e2654fa631915714aae89cb1ba7d"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Teams",
+      "Description": "Message bridged through the Microsoft Teams messaging adapter.",
+      "IconClass": "fa-brands fa-microsoft",
+      "CommunicationBaseMessageTypeID": "@lookup:MJ: Communication Base Message Types.Type=Messaging"
+    },
+    "primaryKey": {
+      "ID": "A0A1AC8B-A8E9-4A08-AF56-05200BE51CFC"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T22:29:14.978Z",
+      "checksum": "3ed1a5caf64a91bb6efe2817f4fa59788380b4fa40853dd8304277f5c06dbc3c"
+    }
+  },
+  {
+    "fields": {
+      "Name": "WhatsApp",
+      "Description": "Message bridged through a WhatsApp messaging provider.",
+      "IconClass": "fa-brands fa-whatsapp",
+      "CommunicationBaseMessageTypeID": "@lookup:MJ: Communication Base Message Types.Type=Messaging"
+    },
+    "primaryKey": {
+      "ID": "39BD2DF2-B8D3-44CD-8E85-27FC2F6CF998"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T22:29:15.010Z",
+      "checksum": "972e727c9cbb665c09a1314aa65150b8b9c70e4a8eae27d1b7f842a3cda3be04"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Webhook",
+      "Description": "External webhook event routed into the home thread.",
+      "IconClass": "fa-solid fa-webhook"
+    },
+    "primaryKey": {
+      "ID": "40E5ECD1-CDE4-4073-9A15-92FD03146D19"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T22:29:15.042Z",
+      "checksum": "e26b1516de8d94b46b6a4b5b78e0c5cfc597107a7d6448d17e0500171ee0ffdb"
+    }
+  },
+  {
+    "fields": {
+      "Name": "System",
+      "Description": "System-generated audit, compaction, or administrative turn.",
+      "IconClass": "fa-solid fa-gear"
+    },
+    "primaryKey": {
+      "ID": "CA680FED-02D6-4E49-8944-3050C84CD03C"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T22:29:15.078Z",
+      "checksum": "b51b165bcda895600d111f9839a639e36522d77307ea94b1555facd24a3d27e6"
+    }
+  }
+]

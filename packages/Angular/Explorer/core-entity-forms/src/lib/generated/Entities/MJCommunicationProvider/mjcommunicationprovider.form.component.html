@@ -441,7 +441,7 @@
     <mj-collapsible-panel
         SectionKey="mJCommunicationSubscriptions"
         SectionName="Communication Subscriptions"
-        Icon="fa-solid fa-table"
+        Icon="fa-solid fa-rss"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -456,6 +456,31 @@
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
                 (AfterDataLoad)="SetSectionRowCount('mJCommunicationSubscriptions', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- AI Agent User Policy Communication Channels Section -->
+    <mj-collapsible-panel
+        SectionKey="mJAIAgentUserPolicyCommunicationChannels"
+        SectionName="AI Agent User Policy Communication Channels"
+        Icon="fa-solid fa-comments"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJAIAgentUserPolicyCommunicationChannels')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: AI Agent User Policy Communication Channels','CommunicationProviderID')"
+                [NewRecordValues]="NewRecordValues('MJ: AI Agent User Policy Communication Channels','CommunicationProviderID')"
+                [AllowLoad]="IsSectionExpanded('mJAIAgentUserPolicyCommunicationChannels')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJAIAgentUserPolicyCommunicationChannels', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

@@ -1,0 +1,56 @@
+[
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: AI Agent User Policy Communication Channels",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Agent User Policy Communication Channels - Own Policy Rows Only",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Agent User Policy Communication Channels - Own Policy Rows Only",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Agent User Policy Communication Channels - Own Policy Rows Only",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Agent User Policy Communication Channels - Own Policy Rows Only"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent User Policy Communication Channels&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T22:29:13.346Z",
+      "checksum": "b103abb8dc3739c347ae22b2957b70b0c985c018adcd2e443a452ef283626ddd"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Conversation Detail Source Types",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Detail Source Types&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Communication Subscriptions",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
+      "CanRead": false,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Communication Subscriptions&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T22:29:13.382Z",
+      "checksum": "3d8037d895c1668399627566da7057201752b2b145e8d999764b9b960d557095"
+    }
+  }
+]

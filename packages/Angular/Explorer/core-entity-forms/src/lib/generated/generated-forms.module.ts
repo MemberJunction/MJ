@@ -60,6 +60,7 @@ import { MJAIAgentStepPathFormComponent } from "./Entities/MJAIAgentStepPath/mja
 import { MJAIAgentStepTypeFormComponent } from "./Entities/MJAIAgentStepType/mjaiagentsteptype.form.component";
 import { MJAIAgentSuggestionFormComponent } from "./Entities/MJAIAgentSuggestion/mjaiagentsuggestion.form.component";
 import { MJAIAgentTypeFormComponent } from "./Entities/MJAIAgentType/mjaiagenttype.form.component";
+import { MJAIAgentUserPolicyCommunicationChannelFormComponent } from "./Entities/MJAIAgentUserPolicyCommunicationChannel/mjaiagentuserpolicycommunicationchannel.form.component";
 import { MJAIAgentUserPolicyFormComponent } from "./Entities/MJAIAgentUserPolicy/mjaiagentuserpolicy.form.component";
 import { MJAIArchitectureFormComponent } from "./Entities/MJAIArchitecture/mjaiarchitecture.form.component";
 import { MJAIBridgeAgentIdentityFormComponent } from "./Entities/MJAIBridgeAgentIdentity/mjaibridgeagentidentity.form.component";
@@ -216,6 +217,7 @@ import { MJConversationDetailArtifactFormComponent } from "./Entities/MJConversa
 import { MJConversationDetailAttachmentFormComponent } from "./Entities/MJConversationDetailAttachment/mjconversationdetailattachment.form.component";
 import { MJConversationDetailFormComponent } from "./Entities/MJConversationDetail/mjconversationdetail.form.component";
 import { MJConversationDetailRatingFormComponent } from "./Entities/MJConversationDetailRating/mjconversationdetailrating.form.component";
+import { MJConversationDetailSourceTypeFormComponent } from "./Entities/MJConversationDetailSourceType/mjconversationdetailsourcetype.form.component";
 import { MJConversationFormComponent } from "./Entities/MJConversation/mjconversation.form.component";
 import { MJConversationSkillFormComponent } from "./Entities/MJConversationSkill/mjconversationskill.form.component";
 import { MJConversationTypeFormComponent } from "./Entities/MJConversationType/mjconversationtype.form.component";
@@ -367,7 +369,6 @@ import { MJMaterializedResultFormComponent } from "./Entities/MJMaterializedResu
 import { MJMaterializedResultQueryFormComponent } from "./Entities/MJMaterializedResultQuery/mjmaterializedresultquery.form.component";
 import { MJMeetingFormComponent } from "./Entities/MJMeeting/mjmeeting.form.component";
 import { MJMeetingParticipantFormComponent } from "./Entities/MJMeetingParticipant/mjmeetingparticipant.form.component";
-import { MJNotetakerSessionFormComponent } from "./Entities/MJNotetakerSession/mjnotetakersession.form.component";
 import { MJNumberPoolFormComponent } from "./Entities/MJNumberPool/mjnumberpool.form.component";
 import { MJOAuthAuthServerMetadataCacheFormComponent } from "./Entities/MJOAuthAuthServerMetadataCache/mjoauthauthservermetadatacache.form.component";
 import { MJOAuthAuthorizationStateFormComponent } from "./Entities/MJOAuthAuthorizationState/mjoauthauthorizationstate.form.component";
@@ -1164,6 +1165,7 @@ export class GeneratedForms_SubModule_19 { }
 @NgModule({
 declarations: [
     MJAIAgentPersonaFormComponent,
+    MJAIAgentUserPolicyCommunicationChannelFormComponent,
     MJAIModalityFormComponent,
     MJAISkillSearchScopeFormComponent,
     MJArtifactGuestShareLinkFormComponent,
@@ -1235,6 +1237,7 @@ declarations: [
     MJAIAgentConfigurationFormComponent,
     MJAPIKeyApplicationFormComponent,
     MJContentItemDuplicateFormComponent,
+    MJConversationDetailSourceTypeFormComponent,
     MJDashboardCategoryPermissionFormComponent,
     MJDiagnosticBundleFormComponent,
     MJDuplicateRunDetailFormComponent,
@@ -1454,7 +1457,6 @@ declarations: [
     MJEnvironmentFormComponent,
     MJListDetailFormComponent,
     MJMeetingFormComponent,
-    MJNotetakerSessionFormComponent,
     MJPhoneNumberFormComponent,
     MJPublicLinkFormComponent,
     MJRecordMergeDeletionLogFormComponent,

@@ -361,9 +361,13 @@ describe('calibration against MJ core entity field names', () => {
         //
         // Raised again for the Comms V2 entities (endpoint ValueHash, tracking and unsubscribe
         // tokens, sender and domain credential references): none holds a credential either.
+        //
+        // Raised to 74 for Chief of Staff inbound comms security hashes (`VerificationCodeHash` on
+        // CommunicationEndpointPrincipal and `ClientStateHash` on CommunicationSubscription), both
+        // of which genuinely MUST be refused from vector embeddings.
         const refused = FIELDS.filter((f) => IsSensitiveFieldName(f));
         expect(refused.length).toBeGreaterThanOrEqual(30);
-        expect(refused.length).toBeLessThanOrEqual(72);
+        expect(refused.length).toBeLessThanOrEqual(74);
         // And as a rate, so the bracket keeps its meaning if the fixture doubles in size.
         // 40/2111 is 1.9%; 3% leaves room for real additions and none for a broad one.
         expect(refused.length / FIELDS.length).toBeLessThan(0.03);

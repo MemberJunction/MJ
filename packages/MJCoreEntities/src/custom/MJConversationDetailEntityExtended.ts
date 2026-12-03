@@ -23,6 +23,36 @@ import { DispatchConversationMentionNotifications } from './Permissions/mentionN
 const OWNER_ONLY_RATING_FIELDS = ['UserRating', 'UserFeedback'];
 
 /**
+ * Fixed seeded IDs for `MJ: Conversation Detail Source Types` (`metadata/conversation-detail-sources/`).
+ * Server code MUST compare by these permanent IDs rather than mutable `Name` strings.
+ * A `NULL` `SourceTypeID` on `MJ: Conversation Details` represents an ordinary interactive chat turn.
+ */
+export const CONVERSATION_DETAIL_SOURCE_TYPE_IDS = {
+    CHAT: '5FD7AA65-8663-4BF3-837E-296422CD27BF',
+    ROUTINE: '57E5448E-6623-44A7-AB09-18C7F2A6E0E9',
+    WAKE: '605913EF-0391-4D41-B313-FA2A7FEC74A3',
+    EMAIL: 'FCB64010-FC1F-49EA-9743-C4058EE3715F',
+    SMS: 'F461ACB0-8A50-42D0-8A22-031021C5A818',
+    PHONE: '9DFF66AE-826F-4018-B8D2-87DFA6216473',
+    AGENT_CHANNEL: '1488370C-FBD1-482B-9AB7-86C1E6256197',
+    INTER_AGENT: '755807D7-64B5-4D78-A154-7BA2B418CA49',
+    SLACK: '41C5C588-250D-485C-8CBF-EA7A5DF32818',
+    TEAMS: 'A0A1AC8B-A8E9-4A08-AF56-05200BE51CFC',
+    WHATSAPP: '39BD2DF2-B8D3-44CD-8E85-27FC2F6CF998',
+    WEBHOOK: '40E5ECD1-CDE4-4073-9A15-92FD03146D19',
+    SYSTEM: 'CA680FED-02D6-4E49-8944-3050C84CD03C',
+} as const;
+
+/**
+ * Server-set turn provenance columns. Only server code running as the System user or explicitly
+ * marked via {@link MJConversationDetailEntityExtended.MarkServerProvenance} /
+ * {@link MJConversationDetailEntityExtended.MarkServerAuthoredReply} may populate them.
+ * Clients cannot forge wake, routine, or inbound-channel provenance on create or update.
+ */
+const PROVENANCE_FIELDS = ['SourceTypeID', 'SourceEntityID', 'SourceRecordID'];
+const PROVENANCE_REFUSAL = 'Conversation detail source provenance is server-set only.';
+
+/**
  * The fields of a person's (`Role='User'`) message that say who wrote it and what it says: its author, its role, its
  * text, its attachment, its media type and where it sits in a thread. Only its author may change them, except
  * `Role`, which no one may change. Other fields (pinning, hiding, bookkeeping the server writes) keep the
@@ -146,6 +176,7 @@ function isReplyRole(role: string | null | undefined): boolean {
 @RegisterClass(BaseEntity, 'MJ: Conversation Details')
 export class MJConversationDetailEntityExtended extends MJConversationDetailEntity {
     private serverAuthoredReply = false;
+    private serverProvenance = false;
 
     /**
      * Marks this instance as server code writing an agent's reply, so it may create a reply (`Role` `AI` or `Error`)
@@ -162,6 +193,21 @@ export class MJConversationDetailEntityExtended extends MJConversationDetailEnti
     /** Whether {@link MarkServerAuthoredReply} was called on this instance. */
     public get IsServerAuthoredReply(): boolean {
         return this.serverAuthoredReply;
+    }
+
+    /**
+     * Marks this instance as server code stamping turn provenance (`SourceTypeID`, `SourceEntityID`,
+     * `SourceRecordID`) in `RunAgentInConversation` or the inbound comms router.
+     * Like {@link MarkServerAuthoredReply}, this is an in-memory server flag that no client input
+     * or transaction variable can set.
+     */
+    public MarkServerProvenance(): void {
+        this.serverProvenance = true;
+    }
+
+    /** Whether {@link MarkServerProvenance} was called on this instance. */
+    public get IsServerProvenance(): boolean {
+        return this.serverProvenance;
     }
 
     override async Save(options?: EntitySaveOptions): Promise<boolean> {
@@ -218,7 +264,11 @@ export class MJConversationDetailEntityExtended extends MJConversationDetailEnti
         // the conversation or hold a grant on it: some server paths elevate an anonymous visitor to the system user
         // (MJ#4791), and this gate is what keeps those paths out of other people's conversations.
         const isSystemUser = WellKnownUserSource.Instance.IsSystemUser(user);
-        const variableGated = isSystemUser ? ACCESS_GATED_FIELDS : GATED_FIELDS;
+        const canWriteProvenance = isSystemUser || this.serverProvenance || this.serverAuthoredReply;
+        const variableGated = [
+            ...(isSystemUser ? ACCESS_GATED_FIELDS : GATED_FIELDS),
+            ...(canWriteProvenance ? [] : PROVENANCE_FIELDS),
+        ];
         const touchesReply = isReplyRole(this.Role) || isReplyRole(this.originalFieldText('Role'));
         if (operation === 'save' && this.fieldSetByTransactionVariable(touchesReply && !this.serverAuthoredReply ? [...variableGated, ...REPLY_FIELDS] : variableGated)) {
             // A transaction variable sets its field after this check has passed, at submit, to any value an earlier
@@ -235,6 +285,12 @@ export class MJConversationDetailEntityExtended extends MJConversationDetailEnti
         // creates qualify: updating or deleting an existing message keeps the checks below.
         if (resultType === 'create' && this.CloneContext) {
             return true;
+        }
+
+        const provRefusal = this.provenanceRefusal(operation, canWriteProvenance);
+        if (provRefusal) {
+            this.recordDenied(provRefusal, resultType);
+            return false;
         }
 
         try {
@@ -284,6 +340,24 @@ export class MJConversationDetailEntityExtended extends MJConversationDetailEnti
             return 'You do not have access to this conversation.';
         }
         return null;
+    }
+
+    /**
+     * Prevents non-system / unmarked client calls from forging or mutating server-set turn provenance
+     * (`SourceTypeID`, `SourceEntityID`, `SourceRecordID`). NULL `SourceTypeID` denotes an ordinary chat turn.
+     */
+    private provenanceRefusal(operation: 'save' | 'delete', canWriteProvenance: boolean): string | null {
+        if (operation === 'delete' || canWriteProvenance) {
+            return null;
+        }
+        if (!this.IsSaved) {
+            const hasClientProvenance =
+                this.SourceTypeID != null ||
+                this.SourceEntityID != null ||
+                (this.SourceRecordID != null && this.SourceRecordID.trim() !== '');
+            return hasClientProvenance ? PROVENANCE_REFUSAL : null;
+        }
+        return PROVENANCE_FIELDS.some((name) => this.isFieldDirty(name)) ? PROVENANCE_REFUSAL : null;
     }
 
     /**

@@ -7,14 +7,17 @@
       "CanRead": true,
       "CanCreate": true,
       "CanUpdate": true,
-      "CanDelete": false
+      "CanDelete": false,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Agent User Policies - Own Rows Only",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Agent User Policies - Own Rows Only",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Agent User Policies - Own Rows Only"
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent User Policies&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
     },
     "sync": {
-      "lastModified": "2026-11-01T22:54:26.915Z",
-      "checksum": "ac9a8ed62d0b4e61625fdb404671b4e64739ce8de197c00c2dfd44b712d90cab"
+      "lastModified": "2026-12-03T22:29:12.362Z",
+      "checksum": "f21d533a7cc38f6730f6bfc6647f2052630cb2a72da1f10701ebf857ca412672"
     }
   },
   {

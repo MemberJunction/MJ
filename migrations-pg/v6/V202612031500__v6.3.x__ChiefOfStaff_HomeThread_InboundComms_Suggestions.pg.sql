@@ -1,5 +1,5 @@
 -- ============================================================================
--- MemberJunction PostgreSQL Migration — V202612031500__v6.3.x__ChiefOfStaff_HomeThread_InboundComms_Suggestions_Notetaker.sql
+-- MemberJunction PostgreSQL Migration — V202612031500__v6.3.x__ChiefOfStaff_HomeThread_InboundComms_Suggestions.sql
 -- Split-and-regenerate with INLINE NATIVE CodeGen baking: hand-written DDL transpiled
 -- (AST dialect), metadata DML inline, and CodeGen objects (views/sprocs/triggers/grants)
 -- baked natively from `mj codegen`. Applies standalone via `mj migrate` — no deploy codegen.
@@ -12,49 +12,94 @@ SET standard_conforming_strings = on;
 
 ALTER TABLE __mj."AIAgentUserPolicy"
   ADD COLUMN "HomeConversationID" UUID NULL,
-  ADD COLUMN "SMSChannelMode" VARCHAR(30) NOT NULL DEFAULT 'Disabled',
   ADD COLUMN "AutoApplyOwnTaskSuggestions" BOOLEAN NOT NULL DEFAULT FALSE,
   ADD COLUMN "AutoApplyConfidenceThreshold" DECIMAL(5, 4) NULL,
   ADD COLUMN "AutoApplyAllowedChangeTypes" TEXT NULL,
   ADD COLUMN "MonitorOwnMailbox" BOOLEAN NOT NULL DEFAULT FALSE,
   ADD COLUMN "MonitorAgentMailbox" BOOLEAN NOT NULL DEFAULT FALSE
- /* ============================================================================= */ /* Chief of Staff Home Thread, Inbound Comms, Field Suggestions & Notetaker */ /* Unified Schema Migration (Waves 4, 5, and 7 — MJ PR #7139) */ /* Covers: */ /*   1. AIAgentUserPolicy: HomeConversationID (D6, §6.1), SMSChannelMode (§6.3), */ /*      Field Suggestion auto-apply policy columns (§7, D9), and mailbox */ /*      monitoring opt-in flags (D9, default off). */ /*   2. ConversationDetail: SourceType, SourceEntityID, SourceRecordID (§6.1). */ /*   3. FieldSuggestion: SuggestionGroupID, polymorphic evidence passage */ /*      reference (EvidenceEntityID / EvidenceRecordID / EvidencePassageRef), */ /*      apply/undo audit columns, widened Source (+ 'System') and Outcome */ /*      (+ 'Auto Applied', 'Undone') value lists (§7). */ /*   4. CommunicationLog: SenderAddress, ExternalThreadKey for inbound comms (§6.3). */ /*   5. CommunicationEndpointPrincipal: verified sender ownership columns (§6.3). */ /*   6. CommunicationSubscription: new table for MJ Comms inbound provider */ /*      subscriptions and renewal tracking (§6.3). */ /*   7. NotetakerSession: new table for first-party audio capture, mandatory */ /*      disclosure audit, audio retention lifecycle, and diarized transcripts (§8). */ /* ============================================================================= */ /* ----------------------------------------------------------------------------- */ /* 1. AIAgentUserPolicy (§6.1 HomeConversationID, §6.3 SMSChannelMode, §7 & D9) */ /* ----------------------------------------------------------------------------- */;
+ /* ============================================================================= */ /* Chief of Staff Home Thread, Inbound Comms & Field Suggestions */ /* Unified Schema Migration (Waves 4 & 5 — MJ PR #7139) */ /* Covers: */ /*   1. AIAgentUserPolicy: HomeConversationID (D6, §6.1), Field Suggestion */ /*      auto-apply policy columns (§7, D9), and mailbox monitoring opt-in flags */ /*      (D9, default off). Legacy *ChannelMode columns remain intact for v6.x */ /*      compatibility and are deprecated via metadata/entities/ JSON. */ /*   2. AIAgentUserPolicyCommunicationChannel: normalized child table bound to */ /*      CommunicationBaseMessageType (+ optional CommunicationProvider) with */ /*      two filtered unique indexes for NULL / non-NULL provider overrides. */ /*   3. ConversationDetailSourceType: metadata-seeded lookup table for turn */ /*      provenance (seeded in metadata/conversation-detail-sources/). */ /*   4. ConversationDetail: server-set SourceTypeID (NULL = ordinary chat turn), */ /*      SourceEntityID, and polymorphic SourceRecordID (§6.1). */ /*   5. FieldSuggestion: SuggestionGroupID, polymorphic evidence reference */ /*      (EvidenceEntityID / EvidenceRecordID / positions-only EvidencePassageRef), */ /*      PreviousValue + apply/undo audit columns, widened Source & Outcome (§7). */ /*   6. CommunicationLog: SenderAddress, ExternalThreadKey for inbound comms (§6.3). */ /*   7. CommunicationEndpointPrincipal: verified sender ownership columns (§6.3). */ /*   8. CommunicationSubscription: MJ Comms inbound subscriptions & renewal (§6.3). */ /*   9. spDeleteEntityWithCoreDependencies updated for ConversationDetail.SourceEntityID */ /*      and FieldSuggestion.EvidenceEntityID. */ /* ============================================================================= */ /* ----------------------------------------------------------------------------- */ /* 1. AIAgentUserPolicy (§6.1 HomeConversationID, §7 & D9) */ /* ----------------------------------------------------------------------------- */;
 
 ALTER TABLE __mj."AIAgentUserPolicy"
   ADD CONSTRAINT "FK_AIAgentUserPolicy_HomeConversation" FOREIGN KEY ("HomeConversationID") REFERENCES __mj."Conversation" (
     "ID"
   ),
-  ADD CONSTRAINT "CK_AIAgentUserPolicy_SMSChannelMode" CHECK ("SMSChannelMode" IN ('Disabled', 'Receive Only', 'Reply With Approval', 'Reply Autonomous')),
   ADD CONSTRAINT "CK_AIAgentUserPolicy_AutoApplyConfidenceThreshold" CHECK ("AutoApplyConfidenceThreshold" >= 0 AND "AutoApplyConfidenceThreshold" <= 1);
 
-ALTER TABLE __mj."ConversationDetail"
-  ADD COLUMN "SourceType" VARCHAR(50) NULL,
-  ADD COLUMN "SourceEntityID" UUID NULL,
-  ADD COLUMN "SourceRecordID" VARCHAR(450) NULL
- /* ----------------------------------------------------------------------------- */ /* 2. ConversationDetail (§6.1 SourceType, SourceEntityID, SourceRecordID) */ /* ----------------------------------------------------------------------------- */;
+/* ----------------------------------------------------------------------------- */ /* 2. AIAgentUserPolicyCommunicationChannel (§6.3 Normalized Channel Policies) */ /* ----------------------------------------------------------------------------- */
+CREATE TABLE __mj."AIAgentUserPolicyCommunicationChannel" (
+  "ID" UUID NOT NULL DEFAULT GEN_RANDOM_UUID(),
+  "AgentUserPolicyID" UUID NOT NULL,
+  "CommunicationBaseMessageTypeID" UUID NOT NULL,
+  "CommunicationProviderID" UUID NULL,
+  "Mode" VARCHAR(30) NOT NULL DEFAULT 'Disabled',
+  "SettingsJSON" TEXT NULL,
+  CONSTRAINT "PK_AIAgentUserPolicyCommunicationChannel" PRIMARY KEY ("ID"),
+  CONSTRAINT "FK_AIAgentUserPolicyCommChannel_Policy" FOREIGN KEY ("AgentUserPolicyID") REFERENCES __mj."AIAgentUserPolicy" (
+    "ID"
+  ),
+  CONSTRAINT "FK_AIAgentUserPolicyCommChannel_BaseMessageType" FOREIGN KEY ("CommunicationBaseMessageTypeID") REFERENCES __mj."CommunicationBaseMessageType" (
+    "ID"
+  ),
+  CONSTRAINT "FK_AIAgentUserPolicyCommChannel_Provider" FOREIGN KEY ("CommunicationProviderID") REFERENCES __mj."CommunicationProvider" (
+    "ID"
+  ),
+  CONSTRAINT "CK_AIAgentUserPolicyCommChannel_Mode" CHECK ("Mode" IN (
+    'Disabled',
+    'Receive Only',
+    'Draft Only',
+    'Reply With Approval',
+    'Reply Autonomous'
+  ))
+);
+
+CREATE UNIQUE INDEX "UX_AIAgentUserPolicyCommChannel_Policy_Type_Default" ON __mj."AIAgentUserPolicyCommunicationChannel"("AgentUserPolicyID", "CommunicationBaseMessageTypeID") NULLS NOT DISTINCT
+WHERE
+  "CommunicationProviderID" IS NULL;
+
+CREATE UNIQUE INDEX "UX_AIAgentUserPolicyCommChannel_Policy_Type_Provider" ON __mj."AIAgentUserPolicyCommunicationChannel"("AgentUserPolicyID", "CommunicationBaseMessageTypeID", "CommunicationProviderID") NULLS NOT DISTINCT
+WHERE
+  NOT "CommunicationProviderID" IS NULL;
+
+CREATE INDEX "IDX_AIAgentUserPolicyCommChannel_AgentUserPolicyID" ON __mj."AIAgentUserPolicyCommunicationChannel"("AgentUserPolicyID");
+
+/* ----------------------------------------------------------------------------- */ /* 3. ConversationDetailSourceType (§6.1 Metadata-Seeded Turn Source Lookup) */ /* ----------------------------------------------------------------------------- */
+CREATE TABLE __mj."ConversationDetailSourceType" (
+  "ID" UUID NOT NULL DEFAULT GEN_RANDOM_UUID(),
+  "Name" VARCHAR(100) NOT NULL,
+  "Description" VARCHAR(500) NULL,
+  "IconClass" VARCHAR(100) NULL,
+  "CommunicationBaseMessageTypeID" UUID NULL,
+  CONSTRAINT "PK_ConversationDetailSourceType" PRIMARY KEY ("ID"),
+  CONSTRAINT "UQ_ConversationDetailSourceType_Name" UNIQUE NULLS NOT DISTINCT (
+    "Name"
+  ),
+  CONSTRAINT "FK_ConversationDetailSourceType_BaseMessageType" FOREIGN KEY ("CommunicationBaseMessageTypeID") REFERENCES __mj."CommunicationBaseMessageType" (
+    "ID"
+  )
+);
 
 ALTER TABLE __mj."ConversationDetail"
+  ADD COLUMN "SourceTypeID" UUID NULL,
+  ADD COLUMN "SourceEntityID" UUID NULL,
+  ADD COLUMN "SourceRecordID" VARCHAR(450) NULL
+ /* ----------------------------------------------------------------------------- */ /* 4. ConversationDetail (§6.1 Server-Set SourceTypeID, SourceEntityID, SourceRecordID) */ /* ----------------------------------------------------------------------------- */;
+
+ALTER TABLE __mj."ConversationDetail"
+  ADD CONSTRAINT "FK_ConversationDetail_SourceType" FOREIGN KEY ("SourceTypeID") REFERENCES __mj."ConversationDetailSourceType" (
+    "ID"
+  ),
   ADD CONSTRAINT "FK_ConversationDetail_SourceEntity" FOREIGN KEY ("SourceEntityID") REFERENCES __mj."Entity" (
     "ID"
   ),
-  ADD CONSTRAINT "CK_ConversationDetail_SourceType" CHECK ("SourceType" IN (
-    'Chat',
-    'Routine',
-    'Wake',
-    'Email',
-    'SMS',
-    'Phone',
-    'Agent Channel',
-    'Inter Agent',
-    'Slack',
-    'Teams',
-    'WhatsApp',
-    'Webhook',
-    'System'
+  ADD CONSTRAINT "CK_ConversationDetail_SourcePair" CHECK ((
+    "SourceEntityID" IS NULL AND "SourceRecordID" IS NULL
+  )
+  OR (
+    NOT "SourceEntityID" IS NULL AND NOT "SourceRecordID" IS NULL
   ));
 
 ALTER TABLE __mj."FieldSuggestion"
-DROP CONSTRAINT "CK_FieldSuggestion_Source" /* ----------------------------------------------------------------------------- */ /* 3. FieldSuggestion (§7 Grouping, Provenance, Evidence Passage Ref, Undo) */ /* ----------------------------------------------------------------------------- */;
+DROP CONSTRAINT "CK_FieldSuggestion_Source" /* ----------------------------------------------------------------------------- */ /* 5. FieldSuggestion (§7 Grouping, Provenance, Evidence Passage Ref, Undo) */ /* ----------------------------------------------------------------------------- */;
 
 ALTER TABLE __mj."FieldSuggestion"
 DROP CONSTRAINT "CK_FieldSuggestion_Outcome";
@@ -96,7 +141,7 @@ WHERE
 ALTER TABLE __mj."CommunicationLog"
   ADD COLUMN "SenderAddress" VARCHAR(500) NULL,
   ADD COLUMN "ExternalThreadKey" VARCHAR(500) NULL
- /* ----------------------------------------------------------------------------- */ /* 4. CommunicationLog (§6.3 Inbound Sender & Thread Key) */ /* ----------------------------------------------------------------------------- */;
+ /* ----------------------------------------------------------------------------- */ /* 6. CommunicationLog (§6.3 Inbound Sender & Thread Key) */ /* ----------------------------------------------------------------------------- */;
 
 ALTER TABLE __mj."CommunicationEndpointPrincipal"
   ADD COLUMN "IsVerified" BOOLEAN NOT NULL DEFAULT FALSE,
@@ -104,14 +149,12 @@ ALTER TABLE __mj."CommunicationEndpointPrincipal"
   ADD COLUMN "VerificationCodeHash" VARCHAR(128) NULL,
   ADD COLUMN "VerificationCodeExpiresAt" TIMESTAMPTZ NULL,
   ADD COLUMN "VerificationMethod" VARCHAR(30) NULL
- /* ----------------------------------------------------------------------------- */ /* 5. CommunicationEndpointPrincipal (§6.3 Verified Inbound Sender Ownership) */ /* ----------------------------------------------------------------------------- */;
+ /* ----------------------------------------------------------------------------- */ /* 7. CommunicationEndpointPrincipal (§6.3 Verified Inbound Sender Ownership) */ /* ----------------------------------------------------------------------------- */;
 
 ALTER TABLE __mj."CommunicationEndpointPrincipal"
   ADD CONSTRAINT "CK_CommunicationEndpointPrincipal_VerificationMethod" CHECK ("VerificationMethod" IN ('SMS Code', 'Email Code', 'SSO', 'Admin'));
 
-/* ----------------------------------------------------------------------------- */
-/* 6. CommunicationSubscription (§6.3 Inbound Comms Subscriptions & Renewal) */
-/* ----------------------------------------------------------------------------- */
+/* ----------------------------------------------------------------------------- */ /* 8. CommunicationSubscription (§6.3 Inbound Comms Subscriptions & Renewal) */ /* ----------------------------------------------------------------------------- */
 CREATE TABLE __mj."CommunicationSubscription" (
   "ID" UUID NOT NULL DEFAULT GEN_RANDOM_UUID(),
   "CommunicationProviderID" UUID NOT NULL,
@@ -142,90 +185,55 @@ CREATE TABLE __mj."CommunicationSubscription" (
 
 CREATE INDEX "IDX_CommunicationSubscription_Status_ExpiresAt" ON __mj."CommunicationSubscription"("Status", "ExpiresAt");
 
-/* ----------------------------------------------------------------------------- */
-/* 7. NotetakerSession (§8 Capture, Mandatory Disclosure, Audio Retention, STT) */
-/* ----------------------------------------------------------------------------- */
-CREATE TABLE __mj."NotetakerSession" (
-  "ID" UUID NOT NULL DEFAULT GEN_RANDOM_UUID(),
-  "UserID" UUID NOT NULL,
-  "Title" VARCHAR(255) NULL,
-  "CaptureSurface" VARCHAR(30) NOT NULL DEFAULT 'Desktop',
-  "Status" VARCHAR(30) NOT NULL DEFAULT 'Recording',
-  "LinkedEntityID" UUID NULL,
-  "LinkedRecordID" VARCHAR(450) NULL,
-  "StartedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  "EndedAt" TIMESTAMPTZ NULL,
-  "DurationSeconds" INT NULL,
-  "DisclosureNoticeText" VARCHAR(1000) NULL,
-  "DisclosurePostedAt" TIMESTAMPTZ NOT NULL,
-  "AudioRetentionMode" VARCHAR(40) NOT NULL DEFAULT 'Delete After Transcription',
-  "AudioFileID" UUID NULL,
-  "AudioDeleteAfterAt" TIMESTAMPTZ NULL,
-  "AudioDeletedAt" TIMESTAMPTZ NULL,
-  "TranscriptionModelID" UUID NULL,
-  "TranscriptionMode" VARCHAR(20) NOT NULL DEFAULT 'Cloud',
-  "TranscriptText" TEXT NULL,
-  "TranscriptSegmentsJSON" TEXT NULL,
-  "ErrorMessage" TEXT NULL,
-  CONSTRAINT "PK_NotetakerSession" PRIMARY KEY ("ID"),
-  CONSTRAINT "FK_NotetakerSession_User" FOREIGN KEY ("UserID") REFERENCES __mj."User" (
-    "ID"
-  ),
-  CONSTRAINT "FK_NotetakerSession_LinkedEntity" FOREIGN KEY ("LinkedEntityID") REFERENCES __mj."Entity" (
-    "ID"
-  ),
-  CONSTRAINT "FK_NotetakerSession_AudioFile" FOREIGN KEY ("AudioFileID") REFERENCES __mj."File" (
-    "ID"
-  ),
-  CONSTRAINT "FK_NotetakerSession_TranscriptionModel" FOREIGN KEY ("TranscriptionModelID") REFERENCES __mj."AIModel" (
-    "ID"
-  ),
-  CONSTRAINT "CK_NotetakerSession_CaptureSurface" CHECK ("CaptureSurface" IN ('Desktop', 'Mobile', 'Web')),
-  CONSTRAINT "CK_NotetakerSession_Status" CHECK ("Status" IN ('Recording', 'Uploading', 'Transcribing', 'Completed', 'Failed', 'Cancelled')),
-  CONSTRAINT "CK_NotetakerSession_DurationSeconds" CHECK ("DurationSeconds" >= 0),
-  CONSTRAINT "CK_NotetakerSession_AudioRetentionMode" CHECK ("AudioRetentionMode" IN ('Delete After Transcription', 'Retain Temporarily', 'Retain Indefinitely')),
-  CONSTRAINT "CK_NotetakerSession_TranscriptionMode" CHECK ("TranscriptionMode" IN ('Cloud', 'Local')),
-  CONSTRAINT "CK_NotetakerSession_LinkedPair" CHECK ((
-    "LinkedEntityID" IS NULL AND "LinkedRecordID" IS NULL
-  )
-  OR (
-    NOT "LinkedEntityID" IS NULL AND NOT "LinkedRecordID" IS NULL
-  ))
-);
-
-CREATE INDEX "IDX_NotetakerSession_LinkedEntity_LinkedRecord" ON __mj."NotetakerSession"("LinkedEntityID", "LinkedRecordID")
-WHERE
-  NOT "LinkedEntityID" IS NULL AND NOT "LinkedRecordID" IS NULL;
-
 COMMENT ON COLUMN __mj."AIAgentUserPolicy"."HomeConversationID" IS 'Pointer to the user''s designated home conversation with this agent where chats, routines, wakes, and inbound messages land.';
-
-COMMENT ON COLUMN __mj."AIAgentUserPolicy"."SMSChannelMode" IS 'Controls how this agent handles inbound and outbound SMS via MJ Comms: Disabled (default), Receive Only, Reply With Approval, or Reply Autonomous.';
 
 COMMENT ON COLUMN __mj."AIAgentUserPolicy"."AutoApplyOwnTaskSuggestions" IS 'When enabled (1), allows the agent to automatically apply high-confidence field suggestions to the user''s own tasks; defaults to 0 (ask first).';
 
 COMMENT ON COLUMN __mj."AIAgentUserPolicy"."AutoApplyConfidenceThreshold" IS 'Minimum confidence score (0.0000 to 1.0000) required before a field suggestion may be auto-applied under AutoApplyOwnTaskSuggestions.';
 
-COMMENT ON COLUMN __mj."AIAgentUserPolicy"."AutoApplyAllowedChangeTypes" IS 'JSON array of allowed change types (e.g. Status, DueDate, Complete, Assignee) eligible for automatic application on the user''s own tasks.';
+COMMENT ON COLUMN __mj."AIAgentUserPolicy"."AutoApplyAllowedChangeTypes" IS 'JSON array of IAgentUserAutoApplyChangeType entries eligible for automatic application on the user''s own tasks.';
 
 COMMENT ON COLUMN __mj."AIAgentUserPolicy"."MonitorOwnMailbox" IS 'When enabled (1), permits the agent to monitor the user''s own connected mailbox for task suggestions and wakes; defaults to 0 (off).';
 
 COMMENT ON COLUMN __mj."AIAgentUserPolicy"."MonitorAgentMailbox" IS 'When enabled (1), permits the agent to monitor its dedicated Chief of Staff mailbox for inbound wakes and task suggestions; defaults to 0 (off).';
 
-COMMENT ON COLUMN __mj."ConversationDetail"."SourceType" IS 'Originating channel or trigger for this conversation turn (Chat, Routine, Wake, Email, SMS, Phone, Agent Channel, Inter Agent, Slack, Teams, WhatsApp, Webhook, or System).';
+COMMENT ON TABLE __mj."AIAgentUserPolicyCommunicationChannel" IS 'Per-channel (and optional per-provider) inbound/outbound communication mode configuration for an AI Agent User Policy, bound directly to MJ Comms CommunicationBaseMessageType.';
 
-COMMENT ON COLUMN __mj."ConversationDetail"."SourceEntityID" IS 'Optional foreign key to Entity identifying the record type referenced by SourceRecordID.';
+COMMENT ON COLUMN __mj."AIAgentUserPolicyCommunicationChannel"."AgentUserPolicyID" IS 'Parent AI Agent User Policy that owns this channel configuration.';
 
-COMMENT ON COLUMN __mj."ConversationDetail"."SourceRecordID" IS 'Identifier of the originating record (e.g. CommunicationLog ID, ScheduledJobRun ID, or AIAgentRun ID) that produced this conversation turn.';
+COMMENT ON COLUMN __mj."AIAgentUserPolicyCommunicationChannel"."CommunicationBaseMessageTypeID" IS 'MJ Comms base message type (e.g. Email, SMS, Phone, Messaging, Calendar) governed by this row.';
+
+COMMENT ON COLUMN __mj."AIAgentUserPolicyCommunicationChannel"."CommunicationProviderID" IS 'Optional specific CommunicationProvider override; NULL applies as the default mode for the base message type.';
+
+COMMENT ON COLUMN __mj."AIAgentUserPolicyCommunicationChannel"."Mode" IS 'Execution mode for this channel: Disabled (default), Receive Only, Draft Only, Reply With Approval, or Reply Autonomous.';
+
+COMMENT ON COLUMN __mj."AIAgentUserPolicyCommunicationChannel"."SettingsJSON" IS 'Optional channel-specific JSON settings conforming to IAgentUserPolicyCommunicationChannelSettings.';
+
+COMMENT ON TABLE __mj."ConversationDetailSourceType" IS 'Metadata-seeded lookup table identifying the originating channel or trigger type of a ConversationDetail turn.';
+
+COMMENT ON COLUMN __mj."ConversationDetailSourceType"."Name" IS 'Unique human-readable name for the conversation detail source type (e.g. Chat, Routine, Wake, Email, SMS).';
+
+COMMENT ON COLUMN __mj."ConversationDetailSourceType"."Description" IS 'Description of when this source type is stamped on a conversation turn.';
+
+COMMENT ON COLUMN __mj."ConversationDetailSourceType"."IconClass" IS 'Optional Font Awesome icon class rendered beside turns of this source type in the conversation UI.';
+
+COMMENT ON COLUMN __mj."ConversationDetailSourceType"."CommunicationBaseMessageTypeID" IS 'Optional link to MJ Comms CommunicationBaseMessageType when this source originates from a communications channel.';
+
+COMMENT ON COLUMN __mj."ConversationDetail"."SourceTypeID" IS 'Server-set foreign key to ConversationDetailSourceType identifying the originating channel or trigger for this turn; NULL represents an ordinary interactive chat turn. Non-system client writes are rejected.';
+
+COMMENT ON COLUMN __mj."ConversationDetail"."SourceEntityID" IS 'Server-set optional foreign key to Entity identifying the record type referenced by SourceRecordID.';
+
+COMMENT ON COLUMN __mj."ConversationDetail"."SourceRecordID" IS 'Server-set identifier of the originating record (e.g. CommunicationLog ID, ScheduledJobRun ID, or AIAgentRun ID) that produced this turn.';
 
 COMMENT ON COLUMN __mj."FieldSuggestion"."SuggestionGroupID" IS 'Server-stamped immutable UUID grouping multiple field suggestions targeting the same record so they can be accepted or rejected atomically.';
 
-COMMENT ON COLUMN __mj."FieldSuggestion"."EvidenceEntityID" IS 'Polymorphic foreign key to Entity identifying the source record (e.g. Meeting, CommunicationLog, ConversationDetail) referenced as supporting evidence.';
+COMMENT ON COLUMN __mj."FieldSuggestion"."EvidenceEntityID" IS 'Polymorphic foreign key to Entity identifying the source record (e.g. TranscriptSegment, CommunicationLog, ConversationDetail) referenced as supporting evidence.';
 
-COMMENT ON COLUMN __mj."FieldSuggestion"."EvidenceRecordID" IS 'Primary key of the evidence record in EvidenceEntityID; checked against the viewer''s read permissions before rendering any supporting passage.';
+COMMENT ON COLUMN __mj."FieldSuggestion"."EvidenceRecordID" IS 'Primary key of the evidence record in EvidenceEntityID; checked server-side against the viewer''s read permissions before rendering any supporting passage.';
 
-COMMENT ON COLUMN __mj."FieldSuggestion"."EvidencePassageRef" IS 'Opaque passage locator (e.g. transcript segment ID or timestamp range) pointing into the evidence record without copying restricted source text.';
+COMMENT ON COLUMN __mj."FieldSuggestion"."EvidencePassageRef" IS 'Opaque positional locator only (e.g. segment ID, character offsets, or millisecond range) pointing into the evidence record; MUST NEVER store copied source text.';
 
-COMMENT ON COLUMN __mj."FieldSuggestion"."PreviousValue" IS 'Serialized value of the target field captured immediately prior to applying this suggestion so applied changes can be undone cleanly.';
+COMMENT ON COLUMN __mj."FieldSuggestion"."PreviousValue" IS 'Serialized value of the target field captured immediately prior to applying this suggestion so applied changes can be undone cleanly; gated by the target field''s Field-Level Security on read.';
 
 COMMENT ON COLUMN __mj."FieldSuggestion"."AppliedAt" IS 'UTC timestamp when this suggestion was applied (either accepted manually or auto-applied).';
 
@@ -239,75 +247,922 @@ COMMENT ON COLUMN __mj."CommunicationLog"."SenderAddress" IS 'Normalized sender 
 
 COMMENT ON COLUMN __mj."CommunicationLog"."ExternalThreadKey" IS 'Provider-level thread or conversation correlation key (e.g. email References/In-Reply-To thread ID or messaging thread key) for reply continuity.';
 
-COMMENT ON COLUMN __mj."CommunicationEndpointPrincipal"."IsVerified" IS 'Indicates whether this principal has proven ownership of the linked communication endpoint (e.g. via one-time SMS or email verification code).';
+COMMENT ON COLUMN __mj."CommunicationEndpointPrincipal"."IsVerified" IS 'When 1, confirms that the principal has verified ownership of this communication endpoint (e.g. via SMS or email verification code) so inbound messages may be trusted.';
 
-COMMENT ON COLUMN __mj."CommunicationEndpointPrincipal"."VerifiedAt" IS 'UTC timestamp when ownership of this endpoint was verified for this principal.';
+COMMENT ON COLUMN __mj."CommunicationEndpointPrincipal"."VerifiedAt" IS 'UTC timestamp when ownership of this endpoint was verified.';
 
-COMMENT ON COLUMN __mj."CommunicationEndpointPrincipal"."VerificationCodeHash" IS 'SHA-256 hash of a pending one-time verification code sent to this endpoint; cleared once verified or expired.';
+COMMENT ON COLUMN __mj."CommunicationEndpointPrincipal"."VerificationCodeHash" IS 'Encrypted server-only SHA-256 hash of an active one-time verification code; excluded from API responses and generated forms.';
 
-COMMENT ON COLUMN __mj."CommunicationEndpointPrincipal"."VerificationCodeExpiresAt" IS 'UTC expiration timestamp for the pending verification code stored in VerificationCodeHash.';
+COMMENT ON COLUMN __mj."CommunicationEndpointPrincipal"."VerificationCodeExpiresAt" IS 'UTC expiration timestamp for the active VerificationCodeHash.';
 
 COMMENT ON COLUMN __mj."CommunicationEndpointPrincipal"."VerificationMethod" IS 'Method used to verify ownership of this endpoint (SMS Code, Email Code, SSO, or Admin).';
 
-COMMENT ON TABLE __mj."CommunicationSubscription" IS 'Tracks active inbound webhook and push subscriptions registered with MJ Comms providers (Twilio SMS, SendGrid Inbound Parse, Microsoft Graph, Gmail) including renewal schedules and authentication state.';
+COMMENT ON TABLE __mj."CommunicationSubscription" IS 'Tracks MJ Comms inbound provider webhook/watch subscriptions (e.g. Twilio SMS, Microsoft Graph mail, Gmail watch, SendGrid Inbound Parse) and their renewal lifecycle.';
 
-COMMENT ON COLUMN __mj."CommunicationSubscription"."AddressOrMailbox" IS 'Normalized inbound address, phone number, or mailbox resource path being subscribed to.';
+COMMENT ON COLUMN __mj."CommunicationSubscription"."CommunicationProviderID" IS 'CommunicationProvider handling inbound delivery and subscription renewal.';
 
-COMMENT ON COLUMN __mj."CommunicationSubscription"."ProviderSubscriptionID" IS 'External subscription or webhook identifier returned by the communication provider.';
+COMMENT ON COLUMN __mj."CommunicationSubscription"."CredentialID" IS 'Optional Credential used to authenticate subscription creation, renewal, and webhook verification.';
 
-COMMENT ON COLUMN __mj."CommunicationSubscription"."WebhookCallbackURL" IS 'Callback URL registered with the provider for inbound webhook delivery.';
+COMMENT ON COLUMN __mj."CommunicationSubscription"."BaseMessageTypeID" IS 'Base message type (e.g. Email, SMS) covered by this inbound subscription.';
 
-COMMENT ON COLUMN __mj."CommunicationSubscription"."ClientStateHash" IS 'Hashed client-state or shared verification token checked on inbound notifications before queuing.';
+COMMENT ON COLUMN __mj."CommunicationSubscription"."AddressOrMailbox" IS 'Inbound email address, mailbox identifier, or E.164 phone number monitored by this subscription.';
 
-COMMENT ON COLUMN __mj."CommunicationSubscription"."ExpiresAt" IS 'UTC timestamp when this provider subscription expires and must be renewed.';
+COMMENT ON COLUMN __mj."CommunicationSubscription"."ProviderSubscriptionID" IS 'External subscription or watch identifier returned by the communication provider.';
 
-COMMENT ON COLUMN __mj."CommunicationSubscription"."LastRenewedAt" IS 'UTC timestamp of the most recent successful subscription creation or renewal with the provider.';
+COMMENT ON COLUMN __mj."CommunicationSubscription"."WebhookCallbackURL" IS 'Public ingress route URL registered with the provider (/comms/inbound/:providerKey/:credentialId); carries no embedded secrets or tokens (authentication uses provider signatures or ClientStateHash).';
 
-COMMENT ON COLUMN __mj."CommunicationSubscription"."LastNotificationAt" IS 'UTC timestamp of the most recent authenticated inbound notification received on this subscription.';
+COMMENT ON COLUMN __mj."CommunicationSubscription"."ClientStateHash" IS 'Encrypted server-only SHA-256 hash of the webhook clientState / shared verification secret; excluded from API responses and generated forms.';
 
-COMMENT ON COLUMN __mj."CommunicationSubscription"."Status" IS 'Lifecycle status of the inbound subscription (Pending, Active, Expiring, Expired, Error, or Disabled).';
+COMMENT ON COLUMN __mj."CommunicationSubscription"."ExpiresAt" IS 'UTC timestamp when the external provider subscription expires and must be renewed.';
 
-COMMENT ON COLUMN __mj."CommunicationSubscription"."LastError" IS 'Most recent error message encountered when creating, renewing, or processing this subscription.';
+COMMENT ON COLUMN __mj."CommunicationSubscription"."LastRenewedAt" IS 'UTC timestamp of the most recent successful subscription renewal.';
 
-COMMENT ON COLUMN __mj."CommunicationSubscription"."Configuration" IS 'Optional JSON object containing provider-specific subscription parameters or cursor state (e.g. Gmail historyId, Graph resource path).';
+COMMENT ON COLUMN __mj."CommunicationSubscription"."LastNotificationAt" IS 'UTC timestamp of the most recent authenticated inbound notification received for this subscription.';
 
-COMMENT ON TABLE __mj."NotetakerSession" IS 'Tracks first-party audio capture sessions (desktop, mobile, web), mandatory participant disclosure audit, audio retention lifecycle, and speaker-diarized transcripts.';
+COMMENT ON COLUMN __mj."CommunicationSubscription"."Status" IS 'Lifecycle status of the inbound subscription: Pending, Active, Expiring, Expired, Error, or Disabled.';
 
-COMMENT ON COLUMN __mj."NotetakerSession"."Title" IS 'Optional human-readable title for the captured session or meeting.';
+COMMENT ON COLUMN __mj."CommunicationSubscription"."LastError" IS 'Most recent error encountered when creating, renewing, or processing notifications for this subscription.';
 
-COMMENT ON COLUMN __mj."NotetakerSession"."CaptureSurface" IS 'Client surface that captured audio for this session (Desktop, Mobile, or Web).';
+COMMENT ON COLUMN __mj."CommunicationSubscription"."Configuration" IS 'Provider-specific non-secret subscription configuration JSON conforming to ICommunicationSubscriptionConfiguration.';
 
-COMMENT ON COLUMN __mj."NotetakerSession"."Status" IS 'Processing lifecycle status of the capture session (Recording, Uploading, Transcribing, Completed, Failed, or Cancelled).';
+/* ============================================================================= */ /* GENERATED BY MemberJunction CodeGen — DO NOT EDIT BY HAND */ /* ============================================================================= */ -- ===================== HAND-FINISHED (spDeleteEntityWithCoreDependencies) =====================
+CREATE OR REPLACE FUNCTION __mj."spDeleteEntityWithCoreDependencies"(p_EntityID uuid)
+RETURNS SETOF record
+LANGUAGE plpgsql
+AS $spdel$
+DECLARE
+    -- The policy's delete and null references (packages/CodeGenLib/src/__tests__/fixtures/entity-delete-fk-policy.json).
+    v_handled  text[] := ARRAY[
+        'AccessControlRule.EntityID',
+        'ActionExecutionLog.TargetEntityID',
+        'AIAgentContextItem.ItemEntityID',
+        'AIAgentLearningCycleProposal.AppliedEntityID',
+        'AIAgentLearningCycleProposal.PrimaryScopeEntityID',
+        'AIAgentLearningCycleProposalSource.SourceEntityID',
+        'AIAgentExample.PrimaryScopeEntityID',
+        'AIAgentNote.PrimaryScopeEntityID',
+        'AIAgentRun.PrimaryScopeEntityID',
+        'AIAgentSession.LinkedEntityID',
+        'ApplicationEntity.EntityID',
+        'ArchiveConfigurationEntity.EntityID',
+        'ArchiveRunDetail.EntityID',
+        'Artifact.DelegateEntityID',
+        'AuditLog.EntityID',
+        'CalendarEventLink.EntityID',
+        'ClusterAnalysis.EntityID',
+        'CommunicationEndpointPrincipal.EntityID',
+        'CommunicationLog.EntityID',
+        'CommunicationPrincipal.EntityID',
+        'CommunicationPrincipalPreference.EntityID',
+        'CommunicationSenderType.EntityID',
+        'CommunicationSuppression.EntityID',
+        'CompanyIntegrationEntityMap.EntityID',
+        'CompanyIntegrationRecordMap.EntityID',
+        'CompanyIntegrationRunDetail.EntityID',
+        'ContentSource.EntityID',
+        'Conversation.LinkedEntityID',
+        'ConversationDetail.SourceEntityID',
+        'DataContextItem.EntityID',
+        'DatasetItem.EntityID',
+        'DuplicateRun.EntityID',
+        'EntityAction.EntityID',
+        'EntityAction.ScopeEntityID',
+        'EntityAIAction.EntityID',
+        'EntityAIAction.OutputEntityID',
+        'EntityAlternateBaseView.EntityID',
+        'EntityCommunicationMessageType.EntityID',
+        'EntityDocument.EntityID',
+        'EntityField.EntityID',
+        'EntityField.RelatedEntityID',
+        'EntityFormContribution.EntityID',
+        'EntityFormContribution.RelatedEntityID',
+        'EntityFormOverride.EntityID',
+        'EntityIndex.EntityID',
+        'EntityOrganicKey.EntityID',
+        'EntityOrganicKeyRelatedEntity.RelatedEntityID',
+        'EntityPermission.EntityID',
+        'EntityRecordDocument.EntityID',
+        'EntityRelationship.EntityID',
+        'EntityRelationship.RelatedEntityID',
+        'EntitySetting.EntityID',
+        'EntityUniqueKey.EntityID',
+        'FeatureValue.EntityID',
+        'FieldSuggestion.EvidenceEntityID',
+        'FileEntityRecordLink.EntityID',
+        'FormChromeRule.EntityID',
+        'FormChromeRule.RelatedEntityID',
+        'GraphEdge.SourceEntityID',
+        'GraphEdge.TargetEntityID',
+        'GraphEdgeTypeEndpoint.EntityID',
+        'GraphLink.EntityID',
+        'GeneratedCode.LinkedEntityID',
+        'IdentityClaim.EntityID',
+        'IntegrationURLFormat.EntityID',
+        'InteractionLink.EntityID',
+        'List.EntityID',
+        'MaterializedResult.GeneratedEntityID',
+        'MaterializedResult.SourceEntityID',
+        'MLModelScoringBinding.TargetEntityID',
+        'MLScoringRun.ScopeEntityID',
+        'MLTrainingPipeline.TargetEntityID',
+        'ProcessRunDetail.EntityID',
+        'ProcessRun.EntityID',
+        'QueryEntity.EntityID',
+        'QueryField.SourceEntityID',
+        'RecommendationItem.DestinationEntityID',
+        'Recommendation.SourceEntityID',
+        'RecordArtifact.EntityID',
+        'RecordChange.EntityID',
+        'RecordCloneLogItem.EntityID',
+        'RecordCloneLog.RootEntityID',
+        'RecordGeoCode.EntityID',
+        'RecordLink.SourceEntityID',
+        'RecordLink.TargetEntityID',
+        'RecordMergeLog.EntityID',
+        'RecordProcess.EntityID',
+        'RecordProcessWatermark.EntityID',
+        'ResourceType.CategoryEntityID',
+        'ResourceType.EntityID',
+        'RubricEvaluation.ContextEntityID',
+        'RubricEvaluation.SubjectEntityID',
+        'ScopedNotificationConfig.PrimaryScopeEntityID',
+        'ScopedPromptConfig.PrimaryScopeEntityID',
+        'ScopedPromptPart.PrimaryScopeEntityID',
+        'SearchScopeEntity.EntityID',
+        'SignatureRequest.EntityID',
+        'SystemEvent.EntityID',
+        'TaggedItem.EntityID',
+        'TagScope.ScopeEntityID',
+        'TemplateParam.EntityID',
+        'TestRun.TargetLogEntityID',
+        'UserApplicationEntity.EntityID',
+        'UserFavorite.EntityID',
+        'User.LinkedEntityID',
+        'UserRecordLog.EntityID',
+        'UserViewCategory.EntityID',
+        'UserView.EntityID',
+        'VersionLabel.EntityID',
+        'VersionLabelItem.EntityID'
+    ];
+    v_ref      record;
+    v_found    boolean;
+    v_blockers text[] := ARRAY[]::text[];
+    -- Rows this function deletes that other rows can reference, captured before any delete.
+    v_EntityFieldIDs uuid[];
+    v_EntityIndexIDs uuid[];
+    v_UserViewIDs uuid[];
+    v_UserViewCategoryIDs uuid[];
+    v_UserViewRunIDs uuid[];
+    v_ListIDs uuid[];
+    v_EntityDocumentIDs uuid[];
+    v_EntityRecordDocumentIDs uuid[];
+    v_DuplicateRunIDs uuid[];
+    v_DuplicateRunDetailIDs uuid[];
+    v_EntityActionIDs uuid[];
+    v_AlternateBaseViewIDs uuid[];
+    v_MessageTypeIDs uuid[];
+    v_OrganicKeyIDs uuid[];
+    v_CommsPrincipalIDs uuid[];
+    v_CommsPreferenceIDs uuid[];
+    v_CommsSuppressionIDs uuid[];
+    v_IntegrationEntityMapIDs uuid[];
+    v_IntegrationRunDetailIDs uuid[];
+    v_PipelineIDs uuid[];
+    v_MLModelIDs uuid[];
+    v_ProcessRunDetailIDs uuid[];
+    v_RecommendationIDs uuid[];
+    v_RecordCloneLogIDs uuid[];
+    v_RecordMergeLogIDs uuid[];
+    v_RecordProcessIDs uuid[];
+    v_RubricEvaluationIDs uuid[];
+    v_ResourceTypeIDs uuid[];
+    v_AgentNoteIDs uuid[];
+    v_AgentExampleIDs uuid[];
+    v_ScopedPromptPartIDs uuid[];
+    v_GraphEdgeIDs uuid[];
+    v_ProposalIDs uuid[];
+BEGIN
+    -- ── Precondition: refuse to start if something not covered by the policy points at this entity ──
+    -- Only NO ACTION / RESTRICT foreign keys can block the final DELETE (confdeltype 'a' / 'r');
+    -- CASCADE, SET NULL and SET DEFAULT are cleared by PostgreSQL itself.
+    FOR v_ref IN
+        SELECT DISTINCT n.nspname AS sch, t.relname AS tbl, a.attname AS col
+        FROM pg_constraint c
+        JOIN pg_class t     ON t.oid = c.conrelid
+        JOIN pg_namespace n ON n.oid = t.relnamespace
+        JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey)
+        WHERE c.contype = 'f'
+          AND c.confrelid = '__mj."Entity"'::regclass
+          AND c.confdeltype IN ('a', 'r')
+          AND NOT (n.nspname = '__mj' AND (t.relname || '.' || a.attname) = ANY (v_handled))
+        ORDER BY 1, 2, 3
+    LOOP
+        EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.%I WHERE %I = $1)', v_ref.sch, v_ref.tbl, v_ref.col)
+            INTO v_found USING p_EntityID;
+        IF v_found THEN
+            v_blockers := v_blockers || (v_ref.sch || '.' || v_ref.tbl || '.' || v_ref.col);
+        END IF;
+    END LOOP;
 
-COMMENT ON COLUMN __mj."NotetakerSession"."LinkedRecordID" IS 'Primary key of the linked record (e.g. a Tasks Meeting ID) in LinkedEntityID to which this transcript attaches.';
+    IF cardinality(v_blockers) > 0 THEN
+        RAISE EXCEPTION 'Cannot delete entity %: rows still reference it through foreign keys this procedure does not clear (%). Clear them first. Nothing has been deleted.',
+            p_EntityID, left(array_to_string(v_blockers, ', '), 1600);
+    END IF;
 
-COMMENT ON COLUMN __mj."NotetakerSession"."StartedAt" IS 'UTC timestamp when audio capture started.';
+    -- ── Rows this function deletes that other rows can reference: capture their IDs up front ──
+    v_EntityFieldIDs := ARRAY(SELECT "ID" FROM __mj."EntityField" WHERE "EntityID" = p_EntityID);
 
-COMMENT ON COLUMN __mj."NotetakerSession"."EndedAt" IS 'UTC timestamp when audio capture ended.';
+    v_EntityIndexIDs := ARRAY(SELECT "ID" FROM __mj."EntityIndex" WHERE "EntityID" = p_EntityID);
 
-COMMENT ON COLUMN __mj."NotetakerSession"."DurationSeconds" IS 'Total captured audio duration in whole seconds.';
+    v_UserViewIDs := ARRAY(SELECT "ID" FROM __mj."UserView" WHERE "EntityID" = p_EntityID);
 
-COMMENT ON COLUMN __mj."NotetakerSession"."DisclosureNoticeText" IS 'Exact recording disclosure notice posted or displayed to meeting participants.';
+    v_UserViewCategoryIDs := ARRAY(SELECT "ID" FROM __mj."UserViewCategory" WHERE "EntityID" = p_EntityID);
 
-COMMENT ON COLUMN __mj."NotetakerSession"."DisclosurePostedAt" IS 'Mandatory UTC timestamp proving the participant recording disclosure notice was shown/posted before capture proceeded.';
+    v_UserViewRunIDs := ARRAY(SELECT "ID" FROM __mj."UserViewRun" WHERE "UserViewID" = ANY (v_UserViewIDs));
 
-COMMENT ON COLUMN __mj."NotetakerSession"."AudioRetentionMode" IS 'Audio retention policy for this session: Delete After Transcription (default), Retain Temporarily, or Retain Indefinitely.';
+    v_ListIDs := ARRAY(SELECT "ID" FROM __mj."List" WHERE "EntityID" = p_EntityID);
 
-COMMENT ON COLUMN __mj."NotetakerSession"."AudioDeleteAfterAt" IS 'Scheduled UTC timestamp after which retained audio stored in AudioFileID must be deleted.';
+    v_EntityDocumentIDs := ARRAY(SELECT "ID" FROM __mj."EntityDocument" WHERE "EntityID" = p_EntityID);
 
-COMMENT ON COLUMN __mj."NotetakerSession"."AudioDeletedAt" IS 'UTC timestamp when raw audio was purged from storage (either immediately after transcription or upon retention expiry).';
+    v_EntityRecordDocumentIDs := ARRAY(SELECT "ID" FROM __mj."EntityRecordDocument"
+        WHERE "EntityID" = p_EntityID OR "EntityDocumentID" = ANY (v_EntityDocumentIDs));
 
-COMMENT ON COLUMN __mj."NotetakerSession"."TranscriptionMode" IS 'Execution mode used to transcribe this session (Cloud or Local).';
+    v_DuplicateRunIDs := ARRAY(SELECT "ID" FROM __mj."DuplicateRun"
+        WHERE "EntityID" = p_EntityID OR "EntityDocumentID" = ANY (v_EntityDocumentIDs));
 
-COMMENT ON COLUMN __mj."NotetakerSession"."TranscriptText" IS 'Full plain-text transcript produced from the captured audio.';
+    v_DuplicateRunDetailIDs := ARRAY(SELECT "ID" FROM __mj."DuplicateRunDetail"
+        WHERE "DuplicateRunID" = ANY (v_DuplicateRunIDs));
 
-COMMENT ON COLUMN __mj."NotetakerSession"."TranscriptSegmentsJSON" IS 'JSON array of speaker-diarized transcript segments with speaker labels, start/end timestamps, and text.';
+    v_EntityActionIDs := ARRAY(SELECT "ID" FROM __mj."EntityAction"
+        WHERE "EntityID" = p_EntityID OR "ScopeEntityID" = p_EntityID);
 
-COMMENT ON COLUMN __mj."NotetakerSession"."ErrorMessage" IS 'Error details if capture upload or transcription failed.';
+    v_AlternateBaseViewIDs := ARRAY(SELECT "ID" FROM __mj."EntityAlternateBaseView" WHERE "EntityID" = p_EntityID);
+
+    v_MessageTypeIDs := ARRAY(SELECT "ID" FROM __mj."EntityCommunicationMessageType" WHERE "EntityID" = p_EntityID);
+    -- Communications V2: rows keyed to a record of this entity
+    v_CommsPrincipalIDs := ARRAY(SELECT "ID" FROM __mj."CommunicationPrincipal" WHERE "EntityID" = p_EntityID);
+    v_CommsPreferenceIDs := ARRAY(SELECT "ID" FROM __mj."CommunicationPrincipalPreference" WHERE "EntityID" = p_EntityID);
+    -- Only principal-only suppressions go with the entity. A suppression that also names an endpoint
+    -- (a hard bounce or spam complaint recorded against a principal) keeps blocking that address.
+    v_CommsSuppressionIDs := ARRAY(SELECT "ID" FROM __mj."CommunicationSuppression" WHERE "EntityID" = p_EntityID AND "CommunicationEndpointID" IS NULL);
+
+    v_OrganicKeyIDs := ARRAY(SELECT "ID" FROM __mj."EntityOrganicKey" WHERE "EntityID" = p_EntityID);
+
+    v_IntegrationEntityMapIDs := ARRAY(SELECT "ID" FROM __mj."CompanyIntegrationEntityMap" WHERE "EntityID" = p_EntityID);
+
+    v_IntegrationRunDetailIDs := ARRAY(SELECT "ID" FROM __mj."CompanyIntegrationRunDetail" WHERE "EntityID" = p_EntityID);
+
+    v_PipelineIDs := ARRAY(SELECT "ID" FROM __mj."MLTrainingPipeline" WHERE "TargetEntityID" = p_EntityID);
+
+    v_MLModelIDs := ARRAY(SELECT "ID" FROM __mj."MLModel" WHERE "PipelineID" = ANY (v_PipelineIDs));
+
+    v_ProcessRunDetailIDs := ARRAY(SELECT "ID" FROM __mj."ProcessRunDetail" WHERE "EntityID" = p_EntityID);
+
+    v_RecommendationIDs := ARRAY(SELECT "ID" FROM __mj."Recommendation" WHERE "SourceEntityID" = p_EntityID);
+
+    v_RecordCloneLogIDs := ARRAY(SELECT "ID" FROM __mj."RecordCloneLog" WHERE "RootEntityID" = p_EntityID);
+
+    v_RecordMergeLogIDs := ARRAY(SELECT "ID" FROM __mj."RecordMergeLog" WHERE "EntityID" = p_EntityID);
+
+    v_RecordProcessIDs := ARRAY(SELECT "ID" FROM __mj."RecordProcess" WHERE "EntityID" = p_EntityID);
+
+    v_RubricEvaluationIDs := ARRAY(SELECT "ID" FROM __mj."RubricEvaluation" WHERE "SubjectEntityID" = p_EntityID);
+
+    v_ResourceTypeIDs := ARRAY(SELECT "ID" FROM __mj."ResourceType" WHERE "EntityID" = p_EntityID);
+
+    v_AgentNoteIDs := ARRAY(SELECT "ID" FROM __mj."AIAgentNote" WHERE "PrimaryScopeEntityID" = p_EntityID);
+
+    v_AgentExampleIDs := ARRAY(SELECT "ID" FROM __mj."AIAgentExample" WHERE "PrimaryScopeEntityID" = p_EntityID);
+
+    v_ScopedPromptPartIDs := ARRAY(SELECT "ID" FROM __mj."ScopedPromptPart" WHERE "PrimaryScopeEntityID" = p_EntityID);
+
+    v_GraphEdgeIDs := ARRAY(SELECT "ID" FROM __mj."GraphEdge" WHERE "SourceEntityID" = p_EntityID OR "TargetEntityID" = p_EntityID);
+
+    v_ProposalIDs := ARRAY(SELECT "ID" FROM __mj."AIAgentLearningCycleProposal" WHERE "PrimaryScopeEntityID" = p_EntityID);
+
+    -- RecordChange can be large, so its doomed set stays a subquery instead of a table variable.
+
+    -- ── Nullable references to this entity: cleared, the rows survive ──
+    UPDATE __mj."ActionExecutionLog" SET "TargetEntityID" = NULL WHERE "TargetEntityID" = p_EntityID;
+    UPDATE __mj."AIAgentLearningCycleProposal" SET "AppliedEntityID" = NULL, "AppliedRecordID" = NULL WHERE "AppliedEntityID" = p_EntityID;
+    UPDATE __mj."AIAgentRun" SET "PrimaryScopeEntityID" = NULL WHERE "PrimaryScopeEntityID" = p_EntityID;
+    -- CK_AIAgentSession_LinkBinding / CK_Conversation_LinkBinding / CK_Artifact_DelegateBinding: both columns or neither
+    UPDATE __mj."AIAgentSession" SET "LinkedEntityID" = NULL, "LinkedRecordID" = NULL WHERE "LinkedEntityID" = p_EntityID;
+    UPDATE __mj."Artifact" SET "DelegateEntityID" = NULL, "DelegateRecordID" = NULL WHERE "DelegateEntityID" = p_EntityID;
+    UPDATE __mj."AuditLog" SET "EntityID" = NULL WHERE "EntityID" = p_EntityID;
+    UPDATE __mj."ClusterAnalysis" SET "EntityID" = NULL WHERE "EntityID" = p_EntityID;
+    UPDATE __mj."ContentSource" SET "EntityID" = NULL WHERE "EntityID" = p_EntityID;
+    -- CK_CommunicationLog_PrincipalPair: EntityID and RecordID are set together or not at all
+    UPDATE __mj."CommunicationLog" SET "EntityID" = NULL, "RecordID" = NULL WHERE "EntityID" = p_EntityID;
+    UPDATE __mj."CommunicationSenderType" SET "EntityID" = NULL WHERE "EntityID" = p_EntityID;
+    -- CK_Conversation_LinkBinding / CK_Conversation_AnchorLinkBinding: clear LinkedRecordID and anchor columns with LinkedEntityID
+    UPDATE __mj."Conversation" SET "LinkedEntityID" = NULL, "LinkedRecordID" = NULL, "AnchorType" = NULL, "AnchorKey" = NULL, "AnchorMetadata" = NULL WHERE "LinkedEntityID" = p_EntityID;
+    -- CK_ConversationDetail_SourcePair: both SourceEntityID and SourceRecordID or neither
+    UPDATE __mj."ConversationDetail" SET "SourceEntityID" = NULL, "SourceRecordID" = NULL WHERE "SourceEntityID" = p_EntityID;
+    UPDATE __mj."DataContextItem" SET "EntityID" = NULL WHERE "EntityID" = p_EntityID;
+    -- Other entities' fields that point AT this entity (#3561)
+    UPDATE __mj."EntityField" SET "RelatedEntityID" = NULL WHERE "RelatedEntityID" = p_EntityID;
+    -- CK_FieldSuggestion_EvidencePair: clear EvidenceRecordID and EvidencePassageRef with EvidenceEntityID
+    UPDATE __mj."FieldSuggestion" SET "EvidenceEntityID" = NULL, "EvidenceRecordID" = NULL, "EvidencePassageRef" = NULL WHERE "EvidenceEntityID" = p_EntityID;
+    UPDATE __mj."GeneratedCode" SET "LinkedEntityID" = NULL WHERE "LinkedEntityID" = p_EntityID;
+    UPDATE __mj."IdentityClaim" SET "EntityID" = NULL WHERE "EntityID" = p_EntityID;
+    UPDATE __mj."MaterializedResult" SET "GeneratedEntityID" = NULL WHERE "GeneratedEntityID" = p_EntityID;
+    UPDATE __mj."MaterializedResult" SET "SourceEntityID" = NULL WHERE "SourceEntityID" = p_EntityID;
+    UPDATE __mj."MLModelScoringBinding" SET "TargetEntityID" = NULL WHERE "TargetEntityID" = p_EntityID;
+    UPDATE __mj."ProcessRun" SET "EntityID" = NULL WHERE "EntityID" = p_EntityID;
+    UPDATE __mj."QueryField" SET "SourceEntityID" = NULL WHERE "SourceEntityID" = p_EntityID;
+    -- ResourceType references Entity twice; EntityID is a delete (below), CategoryEntityID is cleared (#4483)
+    UPDATE __mj."ResourceType" SET "CategoryEntityID" = NULL WHERE "CategoryEntityID" = p_EntityID;
+    -- CK_RubricEvaluation_ContextPair: both columns or neither
+    UPDATE __mj."RubricEvaluation" SET "ContextEntityID" = NULL, "ContextRecordID" = NULL WHERE "ContextEntityID" = p_EntityID;
+    UPDATE __mj."SignatureRequest" SET "EntityID" = NULL WHERE "EntityID" = p_EntityID;
+    -- SystemEvent has a physical FK but no entity, so generated metadata does not list it
+    UPDATE __mj."SystemEvent" SET "EntityID" = NULL WHERE "EntityID" = p_EntityID;
+    UPDATE __mj."TemplateParam" SET "EntityID" = NULL WHERE "EntityID" = p_EntityID;
+    UPDATE __mj."TestRun" SET "TargetLogEntityID" = NULL WHERE "TargetLogEntityID" = p_EntityID;
+    UPDATE __mj."User" SET "LinkedEntityID" = NULL WHERE "LinkedEntityID" = p_EntityID;
+    UPDATE __mj."VersionLabel" SET "EntityID" = NULL WHERE "EntityID" = p_EntityID;
+
+    -- ── Nullable references to rows deleted below: cleared first ──
+    UPDATE __mj."AIAgentNote" SET "ConsolidatedIntoNoteID" = NULL WHERE "ConsolidatedIntoNoteID" = ANY (v_AgentNoteIDs);
+    UPDATE __mj."AIAgentNote" SET "OriginProposalID" = NULL WHERE "OriginProposalID" = ANY (v_ProposalIDs);
+    UPDATE __mj."AISkill" SET "OriginProposalID" = NULL WHERE "OriginProposalID" = ANY (v_ProposalIDs);
+    UPDATE __mj."AIAgentLearningCycleProposal" SET "SupersedesProposalID" = NULL WHERE "SupersedesProposalID" = ANY (v_ProposalIDs);
+    UPDATE __mj."AIAgentLearningCycleProposal" SET "AppliedNoteID" = NULL WHERE "AppliedNoteID" = ANY (v_AgentNoteIDs);
+    UPDATE __mj."AIAgentLearningCycleProposal" SET "AppliedGraphEdgeID" = NULL WHERE "AppliedGraphEdgeID" = ANY (v_GraphEdgeIDs);
+    UPDATE __mj."ErrorLog" SET "CompanyIntegrationRunDetailID" = NULL WHERE "CompanyIntegrationRunDetailID" = ANY (v_IntegrationRunDetailIDs);
+    UPDATE __mj."ActionExecutionLog" SET "EntityActionID" = NULL WHERE "EntityActionID" = ANY (v_EntityActionIDs);
+    UPDATE __mj."EntityAlternateBaseView" SET "ParentID" = NULL WHERE "ParentID" = ANY (v_AlternateBaseViewIDs);
+    UPDATE __mj."EntityCommunicationMessageType" SET "CommunicationPrincipalID" = NULL WHERE "CommunicationPrincipalID" = ANY (v_CommsPrincipalIDs);
+    UPDATE __mj."QueryEntity" SET "AlternateBaseViewID" = NULL WHERE "AlternateBaseViewID" = ANY (v_AlternateBaseViewIDs);
+    UPDATE __mj."ContentSource" SET "EntityDocumentID" = NULL WHERE "EntityDocumentID" = ANY (v_EntityDocumentIDs);
+    UPDATE __mj."ContentItem" SET "EntityRecordDocumentID" = NULL WHERE "EntityRecordDocumentID" = ANY (v_EntityRecordDocumentIDs);
+    UPDATE __mj."DuplicateRun" SET "SourceListID" = NULL WHERE "SourceListID" = ANY (v_ListIDs);
+    UPDATE __mj."RecordProcess" SET "ScopeListID" = NULL WHERE "ScopeListID" = ANY (v_ListIDs);
+    UPDATE __mj."MLTrainingRun" SET "ResultingModelID" = NULL WHERE "ResultingModelID" = ANY (v_MLModelIDs);
+    UPDATE __mj."FeatureValue" SET "ProcessRunDetailID" = NULL WHERE "ProcessRunDetailID" = ANY (v_ProcessRunDetailIDs);
+    UPDATE __mj."RecordChange" SET "RestoredFromID" = NULL
+        WHERE "RestoredFromID" IN (SELECT "ID" FROM __mj."RecordChange" WHERE "EntityID" = p_EntityID);
+    UPDATE __mj."DuplicateRunDetailMatch" SET "RecordMergeLogID" = NULL WHERE "RecordMergeLogID" = ANY (v_RecordMergeLogIDs);
+    UPDATE __mj."FeatureValueCache" SET "RecordProcessID" = NULL WHERE "RecordProcessID" = ANY (v_RecordProcessIDs);
+    UPDATE __mj."MLModelScoringBinding" SET "RecordProcessID" = NULL WHERE "RecordProcessID" = ANY (v_RecordProcessIDs);
+    UPDATE __mj."ProcessRun" SET "RecordProcessID" = NULL WHERE "RecordProcessID" = ANY (v_RecordProcessIDs);
+    UPDATE __mj."MagicLinkInvite" SET "ResourceTypeID" = NULL WHERE "ResourceTypeID" = ANY (v_ResourceTypeIDs);
+    UPDATE __mj."UserNotification" SET "ResourceTypeID" = NULL WHERE "ResourceTypeID" = ANY (v_ResourceTypeIDs);
+    UPDATE __mj."RubricEvaluation" SET "SupersedesEvaluationID" = NULL WHERE "SupersedesEvaluationID" = ANY (v_RubricEvaluationIDs);
+    UPDATE __mj."UserView" SET "CategoryID" = NULL WHERE "CategoryID" = ANY (v_UserViewCategoryIDs);
+    UPDATE __mj."UserViewCategory" SET "ParentID" = NULL WHERE "ParentID" = ANY (v_UserViewCategoryIDs);
+    UPDATE __mj."DataContextItem" SET "ViewID" = NULL WHERE "ViewID" = ANY (v_UserViewIDs);
+    UPDATE __mj."EntityRelationship" SET "DisplayUserViewID" = NULL WHERE "DisplayUserViewID" = ANY (v_UserViewIDs);
+    UPDATE __mj."List" SET "SourceViewID" = NULL WHERE "SourceViewID" = ANY (v_UserViewIDs);
+    UPDATE __mj."RecordProcess" SET "ScopeViewID" = NULL WHERE "ScopeViewID" = ANY (v_UserViewIDs);
+
+    -- ── Deletes, children before parents ──
+
+    -- Entity fields: values and permissions first; the EntityField rows go last, just before Entity
+    DELETE FROM __mj."EntityFieldValue" WHERE "EntityFieldID" = ANY (v_EntityFieldIDs);
+    DELETE FROM __mj."EntityFieldPermission" WHERE "EntityFieldID" = ANY (v_EntityFieldIDs);
+    DELETE FROM __mj."EntityIndexField"
+        WHERE "EntityFieldID" = ANY (v_EntityFieldIDs)
+           OR "EntityIndexID" = ANY (v_EntityIndexIDs);
+    DELETE FROM __mj."EntityIndex" WHERE "EntityID" = p_EntityID;
+    UPDATE __mj."QueryField" SET "SourceEntityFieldID" = NULL WHERE "SourceEntityFieldID" = ANY (v_EntityFieldIDs);
+
+    -- Saved-view run history
+    DELETE FROM __mj."UserViewRunDetail" WHERE "UserViewRunID" = ANY (v_UserViewRunIDs);
+    DELETE FROM __mj."UserViewRun" WHERE "UserViewID" = ANY (v_UserViewIDs);
+
+    -- Lists
+    DELETE FROM __mj."ListDetail" WHERE "ListID" = ANY (v_ListIDs);
+    DELETE FROM __mj."ListInvitation" WHERE "ListID" = ANY (v_ListIDs);
+    DELETE FROM __mj."ListShare" WHERE "ListID" = ANY (v_ListIDs);
+    DELETE FROM __mj."List" WHERE "EntityID" = p_EntityID;
+
+    -- Duplicate detection (a run is tied to the entity directly or through its entity document)
+    DELETE FROM __mj."DuplicateRunDetailMatch" WHERE "DuplicateRunDetailID" = ANY (v_DuplicateRunDetailIDs);
+    DELETE FROM __mj."DuplicateRunDetail" WHERE "DuplicateRunID" = ANY (v_DuplicateRunIDs);
+    DELETE FROM __mj."DuplicateRun" WHERE "EntityID" = p_EntityID OR "EntityDocumentID" = ANY (v_EntityDocumentIDs);
+
+    -- Entity documents
+    DELETE FROM __mj."EntityDocumentRun" WHERE "EntityDocumentID" = ANY (v_EntityDocumentIDs);
+    DELETE FROM __mj."EntityDocumentSetting" WHERE "EntityDocumentID" = ANY (v_EntityDocumentIDs);
+    DELETE FROM __mj."EntityRecordDocument" WHERE "EntityID" = p_EntityID OR "EntityDocumentID" = ANY (v_EntityDocumentIDs);
+    DELETE FROM __mj."EntityDocument" WHERE "EntityID" = p_EntityID;
+
+    -- Entity actions (on this entity, or scoped to one of its records)
+    DELETE FROM __mj."EntityActionFilter" WHERE "EntityActionID" = ANY (v_EntityActionIDs);
+    DELETE FROM __mj."EntityActionInvocation" WHERE "EntityActionID" = ANY (v_EntityActionIDs);
+    DELETE FROM __mj."EntityActionParam" WHERE "EntityActionID" = ANY (v_EntityActionIDs);
+    DELETE FROM __mj."EntityAction" WHERE "EntityID" = p_EntityID OR "ScopeEntityID" = p_EntityID;
+
+    -- Communication message types
+    DELETE FROM __mj."EntityCommunicationField" WHERE "EntityCommunicationMessageTypeID" = ANY (v_MessageTypeIDs);
+    DELETE FROM __mj."EntityCommunicationMessageType" WHERE "EntityID" = p_EntityID;
+
+    -- Communications V2. Preferences and principal-only suppressions record a choice made by a
+    -- record of this entity, so they go with it, and so do the consent audit rows that point at
+    -- them (an audit row must reference exactly one of the two: CK_CommunicationConsentAuditLog_OneSubject).
+    -- A suppression that also names an endpoint is kept, with its principal link cleared, so the
+    -- address stays blocked; its consent audit rows are kept with it.
+    -- trgCommunicationConsentAuditLog_AppendOnly refuses audit deletes unless mj.comms_audit_erase = '1'
+    -- (SQL Server: SESSION_CONTEXT key MJ.CommsAuditErase). Set transaction-locally, and cleared right after,
+    -- so it never survives this call (on error the transaction aborts, which also resets it).
+    PERFORM set_config('mj.comms_audit_erase', '1', true);
+    DELETE FROM __mj."CommunicationConsentAuditLog"
+        WHERE "CommunicationPrincipalPreferenceID" = ANY (v_CommsPreferenceIDs)
+           OR "CommunicationSuppressionID" = ANY (v_CommsSuppressionIDs);
+    PERFORM set_config('mj.comms_audit_erase', '', true);
+    DELETE FROM __mj."CommunicationPrincipalPreference" WHERE "EntityID" = p_EntityID;
+    UPDATE __mj."CommunicationSuppression" SET "EntityID" = NULL, "RecordID" = NULL
+        WHERE "EntityID" = p_EntityID AND "CommunicationEndpointID" IS NOT NULL;
+    DELETE FROM __mj."CommunicationSuppression" WHERE "EntityID" = p_EntityID AND "CommunicationEndpointID" IS NULL;
+    DELETE FROM __mj."CommunicationEndpointPrincipal" WHERE "EntityID" = p_EntityID;
+    DELETE FROM __mj."CommunicationPrincipal" WHERE "EntityID" = p_EntityID;
+
+    -- Organic keys
+    DELETE FROM __mj."EntityOrganicKeyRelatedEntity" WHERE "RelatedEntityID" = p_EntityID OR "EntityOrganicKeyID" = ANY (v_OrganicKeyIDs);
+    DELETE FROM __mj."EntityOrganicKey" WHERE "EntityID" = p_EntityID;
+
+    -- Company integrations
+    DELETE FROM __mj."CompanyIntegrationFieldMap" WHERE "EntityMapID" = ANY (v_IntegrationEntityMapIDs);
+    DELETE FROM __mj."CompanyIntegrationSyncWatermark" WHERE "EntityMapID" = ANY (v_IntegrationEntityMapIDs);
+    DELETE FROM __mj."CompanyIntegrationEntityMap" WHERE "EntityID" = p_EntityID;
+    DELETE FROM __mj."CompanyIntegrationRecordMap" WHERE "EntityID" = p_EntityID;
+    DELETE FROM __mj."CompanyIntegrationRunDetail" WHERE "EntityID" = p_EntityID;
+
+    -- ML pipelines targeting this entity, their models, runs and scoring bindings
+    -- the serving ledger: the models' publish records and the runs' run-level refusals (ModelID NULL) are deleted; a
+    -- surviving record that consumed one of their sign-offs, replaced one of the models or names one of the runs loses
+    -- only the link.
+    -- the only mutation of a publish record: spDeleteEntityWithCoreDependencies clears SignOffID/ReplacesModelID when the referenced row is removed with its entity
+    UPDATE __mj."MLModelPublishRecord" SET "SignOffID" = NULL WHERE "SignOffID" IN (SELECT "ID" FROM __mj."MLModelPublishRecord" WHERE "ModelID" = ANY (v_MLModelIDs) OR ("ModelID" IS NULL AND "TrainingRunID" IN (SELECT "ID" FROM __mj."MLTrainingRun" WHERE "PipelineID" = ANY (v_PipelineIDs))));
+    UPDATE __mj."MLModelPublishRecord" SET "ReplacesModelID" = NULL WHERE "ReplacesModelID" = ANY (v_MLModelIDs);
+    DELETE FROM __mj."MLModelPublishRecord" WHERE "ModelID" = ANY (v_MLModelIDs) OR ("ModelID" IS NULL AND "TrainingRunID" IN (SELECT "ID" FROM __mj."MLTrainingRun" WHERE "PipelineID" = ANY (v_PipelineIDs)));
+    -- the rows left that name one of the runs have a ModelID, so clearing TrainingRunID keeps CK_MLModelPublishRecord_Subject
+    UPDATE __mj."MLModelPublishRecord" SET "TrainingRunID" = NULL WHERE "TrainingRunID" IN (SELECT "ID" FROM __mj."MLTrainingRun" WHERE "PipelineID" = ANY (v_PipelineIDs));
+    -- another pipeline's model that names one of these runs or snapshots loses only the lineage link
+    UPDATE __mj."MLModel" SET "TrainingRunID" = NULL WHERE "TrainingRunID" IN (SELECT "ID" FROM __mj."MLTrainingRun" WHERE "PipelineID" = ANY (v_PipelineIDs));
+    UPDATE __mj."MLModel" SET "TrainingSnapshotID" = NULL WHERE "TrainingSnapshotID" IN (SELECT "ID" FROM __mj."MLTrainingSnapshot" WHERE "PipelineID" = ANY (v_PipelineIDs));
+    -- the models' predictions are deleted before MLModelID is cleared on any other Feature Value
+    DELETE FROM __mj."FeatureValue" WHERE "Source" = 'Model' AND "MLModelID" = ANY (v_MLModelIDs);
+    UPDATE __mj."FeatureValue" SET "MLModelID" = NULL WHERE "MLModelID" = ANY (v_MLModelIDs);
+    -- output bindings, scoring runs (CK_MLScoringRun_Model forbids clearing a run's model) and monitoring results
+    DELETE FROM __mj."MLOutputBinding" WHERE "ModelID" = ANY (v_MLModelIDs);
+    DELETE FROM __mj."FeatureValue" WHERE "MLScoringRunID" IN (SELECT "ID" FROM __mj."MLScoringRun" WHERE "ModelID" = ANY (v_MLModelIDs));
+    DELETE FROM __mj."MLScoringRun" WHERE "ModelID" = ANY (v_MLModelIDs);
+    UPDATE __mj."MLScoringRun" SET "MLModelScoringBindingID" = NULL WHERE "MLModelScoringBindingID" IN (SELECT "ID" FROM __mj."MLModelScoringBinding" WHERE "MLTrainingPipelineID" = ANY (v_PipelineIDs));
+    DELETE FROM __mj."MLMonitoringResult" WHERE "ModelID" = ANY (v_MLModelIDs);
+    UPDATE __mj."MLMonitoringResult" SET "ChallengerRunID" = NULL WHERE "ChallengerRunID" IN (SELECT "ID" FROM __mj."MLTrainingRun" WHERE "PipelineID" = ANY (v_PipelineIDs));
+    DELETE FROM __mj."FeatureValue" WHERE "MLModelScoringBindingID" IN (SELECT "ID" FROM __mj."MLModelScoringBinding" WHERE "MLTrainingPipelineID" = ANY (v_PipelineIDs));
+    DELETE FROM __mj."MLModelScoringBinding" WHERE "MLTrainingPipelineID" = ANY (v_PipelineIDs);
+    DELETE FROM __mj."MLTrainingRun" WHERE "PipelineID" = ANY (v_PipelineIDs);
+    DELETE FROM __mj."MLModel" WHERE "PipelineID" = ANY (v_PipelineIDs);
+    -- the pipelines' training snapshots; a run of another pipeline that names one loses only the link
+    UPDATE __mj."MLTrainingRun" SET "TrainingSnapshotID" = NULL WHERE "TrainingSnapshotID" IN (SELECT "ID" FROM __mj."MLTrainingSnapshot" WHERE "PipelineID" = ANY (v_PipelineIDs));
+    DELETE FROM __mj."MLTrainingSnapshot" WHERE "PipelineID" = ANY (v_PipelineIDs);
+    DELETE FROM __mj."MLTrainingPipeline" WHERE "TargetEntityID" = p_EntityID;
+    -- scoring runs scoped to this entity, whatever model they ran (ScopeEntityID is NOT NULL)
+    DELETE FROM __mj."FeatureValue" WHERE "MLScoringRunID" IN (SELECT "ID" FROM __mj."MLScoringRun" WHERE "ScopeEntityID" = p_EntityID);
+    DELETE FROM __mj."MLScoringRun" WHERE "ScopeEntityID" = p_EntityID;
+
+    -- Record processes and feature values
+    DELETE FROM __mj."FeatureValue" WHERE "EntityID" = p_EntityID OR "RecordProcessID" = ANY (v_RecordProcessIDs);
+    DELETE FROM __mj."FeaturePipelineVersion" WHERE "RecordProcessID" = ANY (v_RecordProcessIDs);
+    DELETE FROM __mj."RecordProcessWatermark" WHERE "EntityID" = p_EntityID OR "RecordProcessID" = ANY (v_RecordProcessIDs);
+    DELETE FROM __mj."RecordProcess" WHERE "EntityID" = p_EntityID;
+    DELETE FROM __mj."ProcessRunDetail" WHERE "EntityID" = p_EntityID;
+
+    -- Recommendations
+    DELETE FROM __mj."RecommendationItem" WHERE "DestinationEntityID" = p_EntityID OR "RecommendationID" = ANY (v_RecommendationIDs);
+    DELETE FROM __mj."Recommendation" WHERE "SourceEntityID" = p_EntityID;
+
+    -- Record history: version labels, changes, clone and merge logs
+    DELETE FROM __mj."VersionLabelItem" WHERE "EntityID" = p_EntityID
+        OR "RecordChangeID" IN (SELECT "ID" FROM __mj."RecordChange" WHERE "EntityID" = p_EntityID);
+    DELETE FROM __mj."RecordChange" WHERE "EntityID" = p_EntityID;
+    DELETE FROM __mj."RecordCloneLogItem" WHERE "EntityID" = p_EntityID OR "RecordCloneLogID" = ANY (v_RecordCloneLogIDs);
+    DELETE FROM __mj."RecordCloneLog" WHERE "RootEntityID" = p_EntityID;
+    DELETE FROM __mj."RecordMergeDeletionLog" WHERE "RecordMergeLogID" = ANY (v_RecordMergeLogIDs);
+    DELETE FROM __mj."RecordMergeLog" WHERE "EntityID" = p_EntityID;
+
+    -- Rubric evaluations of this entity's records
+    DELETE FROM __mj."RubricEvaluationScore" WHERE "EvaluationID" = ANY (v_RubricEvaluationIDs);
+    DELETE FROM __mj."RubricEvaluation" WHERE "SubjectEntityID" = p_EntityID;
+
+    -- Resource types for this entity, with their links, permissions and workspace items
+    DELETE FROM __mj."ResourceLink" WHERE "ResourceTypeID" = ANY (v_ResourceTypeIDs);
+    DELETE FROM __mj."ResourcePermission" WHERE "ResourceTypeID" = ANY (v_ResourceTypeIDs);
+    DELETE FROM __mj."WorkspaceItem" WHERE "ResourceTypeID" = ANY (v_ResourceTypeIDs);
+    DELETE FROM __mj."ResourceType" WHERE "EntityID" = p_EntityID;
+
+    -- AI memory context items, proposal sources, note sources, and scoped learning proposals
+    DELETE FROM __mj."AIAgentContextItem"
+        WHERE "ItemEntityID" = p_EntityID
+           OR "AgentNoteID" = ANY (v_AgentNoteIDs)
+           OR "AgentExampleID" = ANY (v_AgentExampleIDs)
+           OR "ScopedPromptPartID" = ANY (v_ScopedPromptPartIDs);
+    DELETE FROM __mj."AIAgentLearningCycleProposalSource"
+        WHERE "SourceEntityID" = p_EntityID
+           OR "ProposalID" = ANY (v_ProposalIDs)
+           OR "SourceNoteID" = ANY (v_AgentNoteIDs)
+           OR "SourceGraphEdgeID" = ANY (v_GraphEdgeIDs);
+    DELETE FROM __mj."AIAgentNoteSource"
+        WHERE "NoteID" = ANY (v_AgentNoteIDs)
+           OR "SourceNoteID" = ANY (v_AgentNoteIDs);
+    DELETE FROM __mj."AIAgentLearningCycleProposal" WHERE "PrimaryScopeEntityID" = p_EntityID;
+
+    -- Scope columns whose NULL means "global": delete rather than widen the scope
+    DELETE FROM __mj."AIAgentNote" WHERE "PrimaryScopeEntityID" = p_EntityID;
+    DELETE FROM __mj."AIAgentExample" WHERE "PrimaryScopeEntityID" = p_EntityID;
+    DELETE FROM __mj."ScopedNotificationConfig" WHERE "PrimaryScopeEntityID" = p_EntityID;
+    DELETE FROM __mj."ScopedPromptConfig" WHERE "PrimaryScopeEntityID" = p_EntityID;
+    DELETE FROM __mj."ScopedPromptPart" WHERE "PrimaryScopeEntityID" = p_EntityID;
+
+    -- Datasets: bump the parent so cached datasets refresh, then drop the item
+    UPDATE __mj."Dataset" SET "__mj_UpdatedAt" = NOW()
+        WHERE "ID" IN (SELECT "DatasetID" FROM __mj."DatasetItem" WHERE "EntityID" = p_EntityID);
+    DELETE FROM __mj."DatasetItem" WHERE "EntityID" = p_EntityID;
+
+    -- Saved views, then their categories (UserView.CategoryID was cleared above)
+    DELETE FROM __mj."UserView" WHERE "EntityID" = p_EntityID;
+    DELETE FROM __mj."UserViewCategory" WHERE "EntityID" = p_EntityID;
+
+    -- Rows with no dependents of their own
+    DELETE FROM __mj."AccessControlRule" WHERE "EntityID" = p_EntityID;
+    DELETE FROM __mj."ApplicationEntity" WHERE "EntityID" = p_EntityID;
+    DELETE FROM __mj."ArchiveConfigurationEntity" WHERE "EntityID" = p_EntityID;
+    DELETE FROM __mj."ArchiveRunDetail" WHERE "EntityID" = p_EntityID;
+    DELETE FROM __mj."CalendarEventLink" WHERE "EntityID" = p_EntityID;
+    DELETE FROM __mj."EntityAIAction" WHERE "EntityID" = p_EntityID OR "OutputEntityID" = p_EntityID;
+    DELETE FROM __mj."EntityAlternateBaseView" WHERE "EntityID" = p_EntityID;
+    DELETE FROM __mj."EntityFormContribution" WHERE "EntityID" = p_EntityID OR "RelatedEntityID" = p_EntityID;
+    DELETE FROM __mj."EntityFormOverride" WHERE "EntityID" = p_EntityID;
+    DELETE FROM __mj."EntityPermission" WHERE "EntityID" = p_EntityID;
+    DELETE FROM __mj."EntityRelationship" WHERE "EntityID" = p_EntityID OR "RelatedEntityID" = p_EntityID;
+    DELETE FROM __mj."EntitySetting" WHERE "EntityID" = p_EntityID;
+    DELETE FROM __mj."EntityUniqueKey" WHERE "EntityID" = p_EntityID;
+    DELETE FROM __mj."FileEntityRecordLink" WHERE "EntityID" = p_EntityID;
+    DELETE FROM __mj."FormChromeRule" WHERE "EntityID" = p_EntityID OR "RelatedEntityID" = p_EntityID;
+    DELETE FROM __mj."IntegrationURLFormat" WHERE "EntityID" = p_EntityID;
+    DELETE FROM __mj."InteractionLink" WHERE "EntityID" = p_EntityID;
+    DELETE FROM __mj."QueryEntity" WHERE "EntityID" = p_EntityID;
+    DELETE FROM __mj."RecordArtifact" WHERE "EntityID" = p_EntityID;
+    DELETE FROM __mj."RecordGeoCode" WHERE "EntityID" = p_EntityID;
+    DELETE FROM __mj."RecordLink" WHERE "SourceEntityID" = p_EntityID OR "TargetEntityID" = p_EntityID;
+    DELETE FROM __mj."GraphEdge" WHERE "SourceEntityID" = p_EntityID OR "TargetEntityID" = p_EntityID;
+    DELETE FROM __mj."GraphEdgeTypeEndpoint" WHERE "EntityID" = p_EntityID;
+    DELETE FROM __mj."GraphLink" WHERE "EntityID" = p_EntityID;
+    DELETE FROM __mj."SearchScopeEntity" WHERE "EntityID" = p_EntityID;
+    DELETE FROM __mj."TaggedItem" WHERE "EntityID" = p_EntityID;
+    DELETE FROM __mj."TagScope" WHERE "ScopeEntityID" = p_EntityID;
+    DELETE FROM __mj."UserApplicationEntity" WHERE "EntityID" = p_EntityID;
+    DELETE FROM __mj."UserFavorite" WHERE "EntityID" = p_EntityID;
+    DELETE FROM __mj."UserRecordLog" WHERE "EntityID" = p_EntityID;
+
+    -- The entity's own fields, then the entity
+    DELETE FROM __mj."EntityField" WHERE "EntityID" = p_EntityID;
+    DELETE FROM __mj."Entity" WHERE "ID" = p_EntityID;
+
+END
+$spdel$;
+
+GRANT EXECUTE ON FUNCTION __mj."spDeleteEntityWithCoreDependencies"(uuid) TO "cdp_Developer", "cdp_Integration";
 
 /* ============================================================================= */
 /* GENERATED BY MemberJunction CodeGen — DO NOT EDIT BY HAND */
 /* ============================================================================= */
+/* SQL generated to create new entity MJ: AI Agent User Policy Communication Channels */
+INSERT INTO __mj."Entity" (
+  "ID",
+  "Name",
+  "DisplayName",
+  "Description",
+  "NameSuffix",
+  "BaseTable",
+  "BaseView",
+  "SchemaName",
+  "IncludeInAPI",
+  "AllowUserSearchAPI",
+  "AllowCaching",
+  "TrackRecordChanges",
+  "AuditRecordAccess",
+  "AuditViewRuns",
+  "AllowAllRowsAPI",
+  "AllowCreateAPI",
+  "AllowUpdateAPI",
+  "AllowDeleteAPI",
+  "UserViewMaxRows",
+  "__mj_CreatedAt",
+  "__mj_UpdatedAt"
+)
+VALUES
+  (
+    '1ae6ba62-ce7f-457c-8fa3-e5d12ef86761',
+    'MJ: AI Agent User Policy Communication Channels',
+    'AI Agent User Policy Communication Channels',
+    'Per-channel (and optional per-provider) inbound/outbound communication mode configuration for an AI Agent User Policy, bound directly to MJ Comms CommunicationBaseMessageType.',
+    NULL,
+    'AIAgentUserPolicyCommunicationChannel',
+    'vwAIAgentUserPolicyCommunicationChannels',
+    '__mj',
+    TRUE,
+    TRUE,
+    TRUE,
+    TRUE,
+    FALSE,
+    FALSE,
+    FALSE,
+    TRUE,
+    TRUE,
+    TRUE,
+    1000,
+    NOW(),
+    NOW()
+  );
+/* SQL generated to add entity MJ: AI Agent User Policy Communication Channels to application ID: 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E' */
+INSERT INTO __mj."ApplicationEntity" (
+  "ApplicationID",
+  "EntityID",
+  "Sequence",
+  "__mj_CreatedAt",
+  "__mj_UpdatedAt"
+)
+VALUES
+  (
+    'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E',
+    '1ae6ba62-ce7f-457c-8fa3-e5d12ef86761',
+    (
+      SELECT
+        COALESCE(MAX("Sequence"), 0) + 1
+      FROM __mj."ApplicationEntity"
+      WHERE
+        "ApplicationID" = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'
+    ),
+    NOW(),
+    NOW()
+  );
+/* SQL generated to add new permission for entity MJ: AI Agent User Policy Communication Channels for role UI */
+INSERT INTO __mj."EntityPermission" (
+  "EntityID",
+  "RoleID",
+  "Type",
+  "CanRead",
+  "CanCreate",
+  "CanUpdate",
+  "CanDelete",
+  "__mj_CreatedAt",
+  "__mj_UpdatedAt"
+)
+SELECT
+  CAST('1ae6ba62-ce7f-457c-8fa3-e5d12ef86761' AS UUID),
+  CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID),
+  'Allow',
+  TRUE,
+  FALSE,
+  FALSE,
+  FALSE,
+  NOW(),
+  NOW()
+WHERE
+  NOT EXISTS(
+    SELECT
+      1
+    FROM __mj."EntityPermission"
+    WHERE
+      "EntityID" = CAST('1ae6ba62-ce7f-457c-8fa3-e5d12ef86761' AS UUID)
+      AND "RoleID" = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID)
+      AND "Type" = 'Allow'
+  );
+/* SQL generated to add new permission for entity MJ: AI Agent User Policy Communication Channels for role Developer */
+INSERT INTO __mj."EntityPermission" (
+  "EntityID",
+  "RoleID",
+  "Type",
+  "CanRead",
+  "CanCreate",
+  "CanUpdate",
+  "CanDelete",
+  "__mj_CreatedAt",
+  "__mj_UpdatedAt"
+)
+SELECT
+  CAST('1ae6ba62-ce7f-457c-8fa3-e5d12ef86761' AS UUID),
+  CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID),
+  'Allow',
+  TRUE,
+  TRUE,
+  TRUE,
+  TRUE,
+  NOW(),
+  NOW()
+WHERE
+  NOT EXISTS(
+    SELECT
+      1
+    FROM __mj."EntityPermission"
+    WHERE
+      "EntityID" = CAST('1ae6ba62-ce7f-457c-8fa3-e5d12ef86761' AS UUID)
+      AND "RoleID" = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID)
+      AND "Type" = 'Allow'
+  );
+/* SQL generated to add new permission for entity MJ: AI Agent User Policy Communication Channels for role Integration */
+INSERT INTO __mj."EntityPermission" (
+  "EntityID",
+  "RoleID",
+  "Type",
+  "CanRead",
+  "CanCreate",
+  "CanUpdate",
+  "CanDelete",
+  "__mj_CreatedAt",
+  "__mj_UpdatedAt"
+)
+SELECT
+  CAST('1ae6ba62-ce7f-457c-8fa3-e5d12ef86761' AS UUID),
+  CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID),
+  'Allow',
+  TRUE,
+  TRUE,
+  TRUE,
+  TRUE,
+  NOW(),
+  NOW()
+WHERE
+  NOT EXISTS(
+    SELECT
+      1
+    FROM __mj."EntityPermission"
+    WHERE
+      "EntityID" = CAST('1ae6ba62-ce7f-457c-8fa3-e5d12ef86761' AS UUID)
+      AND "RoleID" = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID)
+      AND "Type" = 'Allow'
+  );
+/* SQL generated to create new entity MJ: Conversation Detail Source Types */
+INSERT INTO __mj."Entity" (
+  "ID",
+  "Name",
+  "DisplayName",
+  "Description",
+  "NameSuffix",
+  "BaseTable",
+  "BaseView",
+  "SchemaName",
+  "IncludeInAPI",
+  "AllowUserSearchAPI",
+  "AllowCaching",
+  "TrackRecordChanges",
+  "AuditRecordAccess",
+  "AuditViewRuns",
+  "AllowAllRowsAPI",
+  "AllowCreateAPI",
+  "AllowUpdateAPI",
+  "AllowDeleteAPI",
+  "UserViewMaxRows",
+  "__mj_CreatedAt",
+  "__mj_UpdatedAt"
+)
+VALUES
+  (
+    '8c7f93a7-47c1-4b4f-9894-4bd98182b53b',
+    'MJ: Conversation Detail Source Types',
+    'Conversation Detail Source Types',
+    'Metadata-seeded lookup table identifying the originating channel or trigger type of a ConversationDetail turn.',
+    NULL,
+    'ConversationDetailSourceType',
+    'vwConversationDetailSourceTypes',
+    '__mj',
+    TRUE,
+    TRUE,
+    TRUE,
+    TRUE,
+    FALSE,
+    FALSE,
+    FALSE,
+    TRUE,
+    TRUE,
+    TRUE,
+    1000,
+    NOW(),
+    NOW()
+  );
+/* SQL generated to add entity MJ: Conversation Detail Source Types to application ID: 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E' */
+INSERT INTO __mj."ApplicationEntity" (
+  "ApplicationID",
+  "EntityID",
+  "Sequence",
+  "__mj_CreatedAt",
+  "__mj_UpdatedAt"
+)
+VALUES
+  (
+    'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E',
+    '8c7f93a7-47c1-4b4f-9894-4bd98182b53b',
+    (
+      SELECT
+        COALESCE(MAX("Sequence"), 0) + 1
+      FROM __mj."ApplicationEntity"
+      WHERE
+        "ApplicationID" = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'
+    ),
+    NOW(),
+    NOW()
+  );
+/* SQL generated to add new permission for entity MJ: Conversation Detail Source Types for role UI */
+INSERT INTO __mj."EntityPermission" (
+  "EntityID",
+  "RoleID",
+  "Type",
+  "CanRead",
+  "CanCreate",
+  "CanUpdate",
+  "CanDelete",
+  "__mj_CreatedAt",
+  "__mj_UpdatedAt"
+)
+SELECT
+  CAST('8c7f93a7-47c1-4b4f-9894-4bd98182b53b' AS UUID),
+  CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID),
+  'Allow',
+  TRUE,
+  FALSE,
+  FALSE,
+  FALSE,
+  NOW(),
+  NOW()
+WHERE
+  NOT EXISTS(
+    SELECT
+      1
+    FROM __mj."EntityPermission"
+    WHERE
+      "EntityID" = CAST('8c7f93a7-47c1-4b4f-9894-4bd98182b53b' AS UUID)
+      AND "RoleID" = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID)
+      AND "Type" = 'Allow'
+  );
+/* SQL generated to add new permission for entity MJ: Conversation Detail Source Types for role Developer */
+INSERT INTO __mj."EntityPermission" (
+  "EntityID",
+  "RoleID",
+  "Type",
+  "CanRead",
+  "CanCreate",
+  "CanUpdate",
+  "CanDelete",
+  "__mj_CreatedAt",
+  "__mj_UpdatedAt"
+)
+SELECT
+  CAST('8c7f93a7-47c1-4b4f-9894-4bd98182b53b' AS UUID),
+  CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID),
+  'Allow',
+  TRUE,
+  TRUE,
+  TRUE,
+  TRUE,
+  NOW(),
+  NOW()
+WHERE
+  NOT EXISTS(
+    SELECT
+      1
+    FROM __mj."EntityPermission"
+    WHERE
+      "EntityID" = CAST('8c7f93a7-47c1-4b4f-9894-4bd98182b53b' AS UUID)
+      AND "RoleID" = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID)
+      AND "Type" = 'Allow'
+  );
+/* SQL generated to add new permission for entity MJ: Conversation Detail Source Types for role Integration */
+INSERT INTO __mj."EntityPermission" (
+  "EntityID",
+  "RoleID",
+  "Type",
+  "CanRead",
+  "CanCreate",
+  "CanUpdate",
+  "CanDelete",
+  "__mj_CreatedAt",
+  "__mj_UpdatedAt"
+)
+SELECT
+  CAST('8c7f93a7-47c1-4b4f-9894-4bd98182b53b' AS UUID),
+  CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID),
+  'Allow',
+  TRUE,
+  TRUE,
+  TRUE,
+  TRUE,
+  NOW(),
+  NOW()
+WHERE
+  NOT EXISTS(
+    SELECT
+      1
+    FROM __mj."EntityPermission"
+    WHERE
+      "EntityID" = CAST('8c7f93a7-47c1-4b4f-9894-4bd98182b53b' AS UUID)
+      AND "RoleID" = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID)
+      AND "Type" = 'Allow'
+  );
 /* SQL generated to create new entity MJ: Communication Subscriptions */
 INSERT INTO __mj."Entity" (
   "ID",
@@ -334,10 +1189,10 @@ INSERT INTO __mj."Entity" (
 )
 VALUES
   (
-    '02ecd286-dc21-4635-a288-bf7d124b65f0',
+    '9eb05d02-29ed-4ee6-b5a9-77936078a25e',
     'MJ: Communication Subscriptions',
     'Communication Subscriptions',
-    'Tracks active inbound webhook and push subscriptions registered with MJ Comms providers (Twilio SMS, SendGrid Inbound Parse, Microsoft Graph, Gmail) including renewal schedules and authentication state.',
+    'Tracks MJ Comms inbound provider webhook/watch subscriptions (e.g. Twilio SMS, Microsoft Graph mail, Gmail watch, SendGrid Inbound Parse) and their renewal lifecycle.',
     NULL,
     'CommunicationSubscription',
     'vwCommunicationSubscriptions',
@@ -367,7 +1222,7 @@ INSERT INTO __mj."ApplicationEntity" (
 VALUES
   (
     'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E',
-    '02ecd286-dc21-4635-a288-bf7d124b65f0',
+    '9eb05d02-29ed-4ee6-b5a9-77936078a25e',
     (
       SELECT
         COALESCE(MAX("Sequence"), 0) + 1
@@ -391,7 +1246,7 @@ INSERT INTO __mj."EntityPermission" (
   "__mj_UpdatedAt"
 )
 SELECT
-  CAST('02ecd286-dc21-4635-a288-bf7d124b65f0' AS UUID),
+  CAST('9eb05d02-29ed-4ee6-b5a9-77936078a25e' AS UUID),
   CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID),
   'Allow',
   TRUE,
@@ -406,7 +1261,7 @@ WHERE
       1
     FROM __mj."EntityPermission"
     WHERE
-      "EntityID" = CAST('02ecd286-dc21-4635-a288-bf7d124b65f0' AS UUID)
+      "EntityID" = CAST('9eb05d02-29ed-4ee6-b5a9-77936078a25e' AS UUID)
       AND "RoleID" = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID)
       AND "Type" = 'Allow'
   );
@@ -423,7 +1278,7 @@ INSERT INTO __mj."EntityPermission" (
   "__mj_UpdatedAt"
 )
 SELECT
-  CAST('02ecd286-dc21-4635-a288-bf7d124b65f0' AS UUID),
+  CAST('9eb05d02-29ed-4ee6-b5a9-77936078a25e' AS UUID),
   CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID),
   'Allow',
   TRUE,
@@ -438,7 +1293,7 @@ WHERE
       1
     FROM __mj."EntityPermission"
     WHERE
-      "EntityID" = CAST('02ecd286-dc21-4635-a288-bf7d124b65f0' AS UUID)
+      "EntityID" = CAST('9eb05d02-29ed-4ee6-b5a9-77936078a25e' AS UUID)
       AND "RoleID" = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID)
       AND "Type" = 'Allow'
   );
@@ -455,7 +1310,7 @@ INSERT INTO __mj."EntityPermission" (
   "__mj_UpdatedAt"
 )
 SELECT
-  CAST('02ecd286-dc21-4635-a288-bf7d124b65f0' AS UUID),
+  CAST('9eb05d02-29ed-4ee6-b5a9-77936078a25e' AS UUID),
   CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID),
   'Allow',
   TRUE,
@@ -470,181 +1325,15 @@ WHERE
       1
     FROM __mj."EntityPermission"
     WHERE
-      "EntityID" = CAST('02ecd286-dc21-4635-a288-bf7d124b65f0' AS UUID)
+      "EntityID" = CAST('9eb05d02-29ed-4ee6-b5a9-77936078a25e' AS UUID)
       AND "RoleID" = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID)
       AND "Type" = 'Allow'
   );
-/* SQL generated to create new entity MJ: Notetaker Sessions */
-INSERT INTO __mj."Entity" (
-  "ID",
-  "Name",
-  "DisplayName",
-  "Description",
-  "NameSuffix",
-  "BaseTable",
-  "BaseView",
-  "SchemaName",
-  "IncludeInAPI",
-  "AllowUserSearchAPI",
-  "AllowCaching",
-  "TrackRecordChanges",
-  "AuditRecordAccess",
-  "AuditViewRuns",
-  "AllowAllRowsAPI",
-  "AllowCreateAPI",
-  "AllowUpdateAPI",
-  "AllowDeleteAPI",
-  "UserViewMaxRows",
-  "__mj_CreatedAt",
-  "__mj_UpdatedAt"
-)
-VALUES
-  (
-    '88a4a57e-ccd4-403e-bb42-09fb84508609',
-    'MJ: Notetaker Sessions',
-    'Notetaker Sessions',
-    'Tracks first-party audio capture sessions (desktop, mobile, web), mandatory participant disclosure audit, audio retention lifecycle, and speaker-diarized transcripts.',
-    NULL,
-    'NotetakerSession',
-    'vwNotetakerSessions',
-    '__mj',
-    TRUE,
-    TRUE,
-    TRUE,
-    TRUE,
-    FALSE,
-    FALSE,
-    FALSE,
-    TRUE,
-    TRUE,
-    TRUE,
-    1000,
-    NOW(),
-    NOW()
-  );
-/* SQL generated to add entity MJ: Notetaker Sessions to application ID: 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E' */
-INSERT INTO __mj."ApplicationEntity" (
-  "ApplicationID",
-  "EntityID",
-  "Sequence",
-  "__mj_CreatedAt",
-  "__mj_UpdatedAt"
-)
-VALUES
-  (
-    'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E',
-    '88a4a57e-ccd4-403e-bb42-09fb84508609',
-    (
-      SELECT
-        COALESCE(MAX("Sequence"), 0) + 1
-      FROM __mj."ApplicationEntity"
-      WHERE
-        "ApplicationID" = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'
-    ),
-    NOW(),
-    NOW()
-  );
-/* SQL generated to add new permission for entity MJ: Notetaker Sessions for role UI */
-INSERT INTO __mj."EntityPermission" (
-  "EntityID",
-  "RoleID",
-  "Type",
-  "CanRead",
-  "CanCreate",
-  "CanUpdate",
-  "CanDelete",
-  "__mj_CreatedAt",
-  "__mj_UpdatedAt"
-)
-SELECT
-  CAST('88a4a57e-ccd4-403e-bb42-09fb84508609' AS UUID),
-  CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID),
-  'Allow',
-  TRUE,
-  FALSE,
-  FALSE,
-  FALSE,
-  NOW(),
-  NOW()
-WHERE
-  NOT EXISTS(
-    SELECT
-      1
-    FROM __mj."EntityPermission"
-    WHERE
-      "EntityID" = CAST('88a4a57e-ccd4-403e-bb42-09fb84508609' AS UUID)
-      AND "RoleID" = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID)
-      AND "Type" = 'Allow'
-  );
-/* SQL generated to add new permission for entity MJ: Notetaker Sessions for role Developer */
-INSERT INTO __mj."EntityPermission" (
-  "EntityID",
-  "RoleID",
-  "Type",
-  "CanRead",
-  "CanCreate",
-  "CanUpdate",
-  "CanDelete",
-  "__mj_CreatedAt",
-  "__mj_UpdatedAt"
-)
-SELECT
-  CAST('88a4a57e-ccd4-403e-bb42-09fb84508609' AS UUID),
-  CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID),
-  'Allow',
-  TRUE,
-  TRUE,
-  TRUE,
-  TRUE,
-  NOW(),
-  NOW()
-WHERE
-  NOT EXISTS(
-    SELECT
-      1
-    FROM __mj."EntityPermission"
-    WHERE
-      "EntityID" = CAST('88a4a57e-ccd4-403e-bb42-09fb84508609' AS UUID)
-      AND "RoleID" = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID)
-      AND "Type" = 'Allow'
-  );
-/* SQL generated to add new permission for entity MJ: Notetaker Sessions for role Integration */
-INSERT INTO __mj."EntityPermission" (
-  "EntityID",
-  "RoleID",
-  "Type",
-  "CanRead",
-  "CanCreate",
-  "CanUpdate",
-  "CanDelete",
-  "__mj_CreatedAt",
-  "__mj_UpdatedAt"
-)
-SELECT
-  CAST('88a4a57e-ccd4-403e-bb42-09fb84508609' AS UUID),
-  CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID),
-  'Allow',
-  TRUE,
-  TRUE,
-  TRUE,
-  TRUE,
-  NOW(),
-  NOW()
-WHERE
-  NOT EXISTS(
-    SELECT
-      1
-    FROM __mj."EntityPermission"
-    WHERE
-      "EntityID" = CAST('88a4a57e-ccd4-403e-bb42-09fb84508609' AS UUID)
-      AND "RoleID" = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID)
-      AND "Type" = 'Allow'
-  );
-ALTER TABLE __mj."NotetakerSession"
-ADD COLUMN "__mj_CreatedAt" TIMESTAMPTZ NULL /* SQL text to add special date field __mj_CreatedAt to entity __mj.NotetakerSession */;
+ALTER TABLE __mj."ConversationDetailSourceType"
+ADD COLUMN "__mj_CreatedAt" TIMESTAMPTZ NULL /* SQL text to add special date field __mj_CreatedAt to entity __mj.ConversationDetailSourceType */;
 
-/* SQL text to add special date field __mj_CreatedAt to entity __mj.NotetakerSession */
-UPDATE __mj."NotetakerSession" SET "__mj_CreatedAt" = NOW()
+/* SQL text to add special date field __mj_CreatedAt to entity __mj.ConversationDetailSourceType */
+UPDATE __mj."ConversationDetailSourceType" SET "__mj_CreatedAt" = NOW()
 WHERE
   "__mj_CreatedAt" IS NULL;
 
@@ -659,20 +1348,20 @@ BEGIN
     JOIN pg_namespace ns ON ns.oid = dv.relnamespace
     JOIN pg_class tc ON tc.oid = d.refobjid
     JOIN pg_attribute a ON a.attrelid = tc.oid AND a.attnum = d.refobjsubid
-    WHERE tc.relname = 'NotetakerSession' AND a.attname = '__mj_CreatedAt'
+    WHERE tc.relname = 'ConversationDetailSourceType' AND a.attname = '__mj_CreatedAt'
   LOOP
     EXECUTE format('DROP VIEW IF EXISTS %I.%I CASCADE', r.sch, r.vw);
   END LOOP;
 END $$;
-ALTER TABLE __mj."NotetakerSession" ALTER COLUMN "__mj_CreatedAt" TYPE TIMESTAMPTZ, ALTER COLUMN "__mj_CreatedAt" SET NOT NULL;
+ALTER TABLE __mj."ConversationDetailSourceType" ALTER COLUMN "__mj_CreatedAt" TYPE TIMESTAMPTZ, ALTER COLUMN "__mj_CreatedAt" SET NOT NULL;
 
-ALTER TABLE __mj."NotetakerSession" ALTER COLUMN "__mj_CreatedAt" SET DEFAULT NOW();
+ALTER TABLE __mj."ConversationDetailSourceType" ALTER COLUMN "__mj_CreatedAt" SET DEFAULT NOW();
 
-ALTER TABLE __mj."NotetakerSession"
-ADD COLUMN "__mj_UpdatedAt" TIMESTAMPTZ NULL /* SQL text to add special date field __mj_UpdatedAt to entity __mj.NotetakerSession */;
+ALTER TABLE __mj."ConversationDetailSourceType"
+ADD COLUMN "__mj_UpdatedAt" TIMESTAMPTZ NULL /* SQL text to add special date field __mj_UpdatedAt to entity __mj.ConversationDetailSourceType */;
 
-/* SQL text to add special date field __mj_UpdatedAt to entity __mj.NotetakerSession */
-UPDATE __mj."NotetakerSession" SET "__mj_UpdatedAt" = NOW()
+/* SQL text to add special date field __mj_UpdatedAt to entity __mj.ConversationDetailSourceType */
+UPDATE __mj."ConversationDetailSourceType" SET "__mj_UpdatedAt" = NOW()
 WHERE
   "__mj_UpdatedAt" IS NULL;
 
@@ -687,14 +1376,14 @@ BEGIN
     JOIN pg_namespace ns ON ns.oid = dv.relnamespace
     JOIN pg_class tc ON tc.oid = d.refobjid
     JOIN pg_attribute a ON a.attrelid = tc.oid AND a.attnum = d.refobjsubid
-    WHERE tc.relname = 'NotetakerSession' AND a.attname = '__mj_UpdatedAt'
+    WHERE tc.relname = 'ConversationDetailSourceType' AND a.attname = '__mj_UpdatedAt'
   LOOP
     EXECUTE format('DROP VIEW IF EXISTS %I.%I CASCADE', r.sch, r.vw);
   END LOOP;
 END $$;
-ALTER TABLE __mj."NotetakerSession" ALTER COLUMN "__mj_UpdatedAt" TYPE TIMESTAMPTZ, ALTER COLUMN "__mj_UpdatedAt" SET NOT NULL;
+ALTER TABLE __mj."ConversationDetailSourceType" ALTER COLUMN "__mj_UpdatedAt" TYPE TIMESTAMPTZ, ALTER COLUMN "__mj_UpdatedAt" SET NOT NULL;
 
-ALTER TABLE __mj."NotetakerSession" ALTER COLUMN "__mj_UpdatedAt" SET DEFAULT NOW();
+ALTER TABLE __mj."ConversationDetailSourceType" ALTER COLUMN "__mj_UpdatedAt" SET DEFAULT NOW();
 
 ALTER TABLE __mj."CommunicationSubscription"
 ADD COLUMN "__mj_CreatedAt" TIMESTAMPTZ NULL /* SQL text to add special date field __mj_CreatedAt to entity __mj.CommunicationSubscription */;
@@ -752,462 +1441,455 @@ ALTER TABLE __mj."CommunicationSubscription" ALTER COLUMN "__mj_UpdatedAt" TYPE 
 
 ALTER TABLE __mj."CommunicationSubscription" ALTER COLUMN "__mj_UpdatedAt" SET DEFAULT NOW();
 
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '6a963340-b67d-413b-9d25-be72afb73317' OR ("EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND "Name" = 'ID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('6a963340-b67d-413b-9d25-be72afb73317', '88A4A57E-CCD4-403E-BB42-09FB84508609' /* Entity: MJ: Notetaker Sessions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609'), 'ID', 'ID', NULL, 'uniqueidentifier', 16, 0, 0, FALSE, 'newsequentialid()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, TRUE, TRUE, 'Search', NOW(), NOW());
-  END IF;
-END $$;
-
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '83537d02-a712-4d4e-ad8f-67680facdfe1' OR ("EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND "Name" = 'UserID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('83537d02-a712-4d4e-ad8f-67680facdfe1', '88A4A57E-CCD4-403E-BB42-09FB84508609' /* Entity: MJ: Notetaker Sessions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609'), 'UserID', 'User ID', NULL, 'uniqueidentifier', 16, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, 'E1238F34-2837-EF11-86D4-6045BDEE16E6', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
-  END IF;
-END $$;
+ALTER TABLE __mj."AIAgentUserPolicyCommunicationChannel"
+ADD COLUMN "__mj_CreatedAt" TIMESTAMPTZ NULL /* SQL text to add special date field __mj_CreatedAt to entity __mj.AIAgentUserPolicyCommunicationChannel */;
 
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'c9442035-fd26-487e-9018-0af945bbf01b' OR ("EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND "Name" = 'Title')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('c9442035-fd26-487e-9018-0af945bbf01b', '88A4A57E-CCD4-403E-BB42-09FB84508609' /* Entity: MJ: Notetaker Sessions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609'), 'Title', 'Title', 'Optional human-readable title for the captured session or meeting.', 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
-  END IF;
-END $$;
+/* SQL text to add special date field __mj_CreatedAt to entity __mj.AIAgentUserPolicyCommunicationChannel */
+UPDATE __mj."AIAgentUserPolicyCommunicationChannel" SET "__mj_CreatedAt" = NOW()
+WHERE
+  "__mj_CreatedAt" IS NULL;
 
 DO $$
+DECLARE r RECORD;
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'ffae3b8e-9b1b-48d7-88f1-c0f5de3cd8d7' OR ("EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND "Name" = 'CaptureSurface')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('ffae3b8e-9b1b-48d7-88f1-c0f5de3cd8d7', '88A4A57E-CCD4-403E-BB42-09FB84508609' /* Entity: MJ: Notetaker Sessions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609'), 'CaptureSurface', 'Capture Surface', 'Client surface that captured audio for this session (Desktop, Mobile, or Web).', 'nvarchar', 60, 0, 0, FALSE, 'Desktop', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
-  END IF;
+  FOR r IN
+    SELECT DISTINCT ns.nspname AS sch, dv.relname AS vw
+    FROM pg_depend d
+    JOIN pg_rewrite rw ON rw.oid = d.objid
+    JOIN pg_class dv ON dv.oid = rw.ev_class AND dv.relkind = 'v'
+    JOIN pg_namespace ns ON ns.oid = dv.relnamespace
+    JOIN pg_class tc ON tc.oid = d.refobjid
+    JOIN pg_attribute a ON a.attrelid = tc.oid AND a.attnum = d.refobjsubid
+    WHERE tc.relname = 'AIAgentUserPolicyCommunicationChannel' AND a.attname = '__mj_CreatedAt'
+  LOOP
+    EXECUTE format('DROP VIEW IF EXISTS %I.%I CASCADE', r.sch, r.vw);
+  END LOOP;
 END $$;
+ALTER TABLE __mj."AIAgentUserPolicyCommunicationChannel" ALTER COLUMN "__mj_CreatedAt" TYPE TIMESTAMPTZ, ALTER COLUMN "__mj_CreatedAt" SET NOT NULL;
 
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'f90b1c79-ccaa-446b-96bf-f0a670c05fbb' OR ("EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND "Name" = 'Status')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('f90b1c79-ccaa-446b-96bf-f0a670c05fbb', '88A4A57E-CCD4-403E-BB42-09FB84508609' /* Entity: MJ: Notetaker Sessions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609'), 'Status', 'Status', 'Processing lifecycle status of the capture session (Recording, Uploading, Transcribing, Completed, Failed, or Cancelled).', 'nvarchar', 60, 0, 0, FALSE, 'Recording', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
-  END IF;
-END $$;
+ALTER TABLE __mj."AIAgentUserPolicyCommunicationChannel" ALTER COLUMN "__mj_CreatedAt" SET DEFAULT NOW();
 
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '81817746-e709-4039-b10b-d7d4aac036c2' OR ("EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND "Name" = 'LinkedEntityID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('81817746-e709-4039-b10b-d7d4aac036c2', '88A4A57E-CCD4-403E-BB42-09FB84508609' /* Entity: MJ: Notetaker Sessions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609'), 'LinkedEntityID', 'Linked Entity ID', NULL, 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, 'E0238F34-2837-EF11-86D4-6045BDEE16E6', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
-  END IF;
-END $$;
+ALTER TABLE __mj."AIAgentUserPolicyCommunicationChannel"
+ADD COLUMN "__mj_UpdatedAt" TIMESTAMPTZ NULL /* SQL text to add special date field __mj_UpdatedAt to entity __mj.AIAgentUserPolicyCommunicationChannel */;
 
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'd9635c52-f64e-4810-b040-ee995200c854' OR ("EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND "Name" = 'LinkedRecordID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('d9635c52-f64e-4810-b040-ee995200c854', '88A4A57E-CCD4-403E-BB42-09FB84508609' /* Entity: MJ: Notetaker Sessions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609'), 'LinkedRecordID', 'Linked Record ID', 'Primary key of the linked record (e.g. a Tasks Meeting ID) in LinkedEntityID to which this transcript attaches.', 'nvarchar', 900, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
-  END IF;
-END $$;
+/* SQL text to add special date field __mj_UpdatedAt to entity __mj.AIAgentUserPolicyCommunicationChannel */
+UPDATE __mj."AIAgentUserPolicyCommunicationChannel" SET "__mj_UpdatedAt" = NOW()
+WHERE
+  "__mj_UpdatedAt" IS NULL;
 
 DO $$
+DECLARE r RECORD;
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '734c7f1e-ab78-40b6-b907-85f550801eb8' OR ("EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND "Name" = 'StartedAt')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('734c7f1e-ab78-40b6-b907-85f550801eb8', '88A4A57E-CCD4-403E-BB42-09FB84508609' /* Entity: MJ: Notetaker Sessions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609'), 'StartedAt', 'Started At', 'UTC timestamp when audio capture started.', 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
-  END IF;
+  FOR r IN
+    SELECT DISTINCT ns.nspname AS sch, dv.relname AS vw
+    FROM pg_depend d
+    JOIN pg_rewrite rw ON rw.oid = d.objid
+    JOIN pg_class dv ON dv.oid = rw.ev_class AND dv.relkind = 'v'
+    JOIN pg_namespace ns ON ns.oid = dv.relnamespace
+    JOIN pg_class tc ON tc.oid = d.refobjid
+    JOIN pg_attribute a ON a.attrelid = tc.oid AND a.attnum = d.refobjsubid
+    WHERE tc.relname = 'AIAgentUserPolicyCommunicationChannel' AND a.attname = '__mj_UpdatedAt'
+  LOOP
+    EXECUTE format('DROP VIEW IF EXISTS %I.%I CASCADE', r.sch, r.vw);
+  END LOOP;
 END $$;
+ALTER TABLE __mj."AIAgentUserPolicyCommunicationChannel" ALTER COLUMN "__mj_UpdatedAt" TYPE TIMESTAMPTZ, ALTER COLUMN "__mj_UpdatedAt" SET NOT NULL;
 
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'c296f644-486e-452f-96aa-148a31c30a9e' OR ("EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND "Name" = 'EndedAt')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('c296f644-486e-452f-96aa-148a31c30a9e', '88A4A57E-CCD4-403E-BB42-09FB84508609' /* Entity: MJ: Notetaker Sessions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609'), 'EndedAt', 'Ended At', 'UTC timestamp when audio capture ended.', 'datetimeoffset', 10, 34, 7, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
-  END IF;
-END $$;
+ALTER TABLE __mj."AIAgentUserPolicyCommunicationChannel" ALTER COLUMN "__mj_UpdatedAt" SET DEFAULT NOW();
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'f0cec500-fd5a-47bf-8de2-cd08d94279ba' OR ("EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND "Name" = 'DurationSeconds')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('f0cec500-fd5a-47bf-8de2-cd08d94279ba', '88A4A57E-CCD4-403E-BB42-09FB84508609' /* Entity: MJ: Notetaker Sessions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609'), 'DurationSeconds', 'Duration Seconds', 'Total captured audio duration in whole seconds.', 'int', 4, 10, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '77918287-536b-42ac-a5fb-1c51d7587f62' OR ("EntityID" = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD' AND "Name" = 'IsVerified')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('77918287-536b-42ac-a5fb-1c51d7587f62', 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD' /* Entity: MJ: Communication Endpoint Principals */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD'), 'IsVerified', 'Is Verified', 'When 1, confirms that the principal has verified ownership of this communication endpoint (e.g. via SMS or email verification code) so inbound messages may be trusted.', 'bit', 1, 1, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '78c28b3e-1ff4-4696-918a-747d15ad9f5d' OR ("EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND "Name" = 'DisclosureNoticeText')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('78c28b3e-1ff4-4696-918a-747d15ad9f5d', '88A4A57E-CCD4-403E-BB42-09FB84508609' /* Entity: MJ: Notetaker Sessions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609'), 'DisclosureNoticeText', 'Disclosure Notice Text', 'Exact recording disclosure notice posted or displayed to meeting participants.', 'nvarchar', 2000, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '4cd520ab-4e70-4c78-b5ed-2fdc3743ba53' OR ("EntityID" = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD' AND "Name" = 'VerifiedAt')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('4cd520ab-4e70-4c78-b5ed-2fdc3743ba53', 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD' /* Entity: MJ: Communication Endpoint Principals */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD'), 'VerifiedAt', 'Verified At', 'UTC timestamp when ownership of this endpoint was verified.', 'datetimeoffset', 10, 34, 7, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '0a96ca93-d943-4d51-bba4-e7fd48ea4a5a' OR ("EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND "Name" = 'DisclosurePostedAt')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('0a96ca93-d943-4d51-bba4-e7fd48ea4a5a', '88A4A57E-CCD4-403E-BB42-09FB84508609' /* Entity: MJ: Notetaker Sessions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609'), 'DisclosurePostedAt', 'Disclosure Posted At', 'Mandatory UTC timestamp proving the participant recording disclosure notice was shown/posted before capture proceeded.', 'datetimeoffset', 10, 34, 7, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'b19e8216-9938-4d19-8c08-b935eec919a8' OR ("EntityID" = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD' AND "Name" = 'VerificationCodeHash')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('b19e8216-9938-4d19-8c08-b935eec919a8', 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD' /* Entity: MJ: Communication Endpoint Principals */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD'), 'VerificationCodeHash', 'Verification Code Hash', 'Encrypted server-only SHA-256 hash of an active one-time verification code; excluded from API responses and generated forms.', 'nvarchar', 256, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'd8d731ce-4235-4220-ae93-15369d28a338' OR ("EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND "Name" = 'AudioRetentionMode')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('d8d731ce-4235-4220-ae93-15369d28a338', '88A4A57E-CCD4-403E-BB42-09FB84508609' /* Entity: MJ: Notetaker Sessions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609'), 'AudioRetentionMode', 'Audio Retention Mode', 'Audio retention policy for this session: Delete After Transcription (default), Retain Temporarily, or Retain Indefinitely.', 'nvarchar', 80, 0, 0, FALSE, 'Delete After Transcription', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '7c3cb0f3-08fa-42bd-9d50-7f2a4139b49e' OR ("EntityID" = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD' AND "Name" = 'VerificationCodeExpiresAt')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('7c3cb0f3-08fa-42bd-9d50-7f2a4139b49e', 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD' /* Entity: MJ: Communication Endpoint Principals */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD'), 'VerificationCodeExpiresAt', 'Verification Code Expires At', 'UTC expiration timestamp for the active VerificationCodeHash.', 'datetimeoffset', 10, 34, 7, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'feeb1542-c9a7-49c5-b3b4-bdb72edf8dfb' OR ("EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND "Name" = 'AudioFileID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('feeb1542-c9a7-49c5-b3b4-bdb72edf8dfb', '88A4A57E-CCD4-403E-BB42-09FB84508609' /* Entity: MJ: Notetaker Sessions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609'), 'AudioFileID', 'Audio File ID', NULL, 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, '29248F34-2837-EF11-86D4-6045BDEE16E6', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '31dff341-f4eb-4e2a-9d98-d0790d03b7e1' OR ("EntityID" = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD' AND "Name" = 'VerificationMethod')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('31dff341-f4eb-4e2a-9d98-d0790d03b7e1', 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD' /* Entity: MJ: Communication Endpoint Principals */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD'), 'VerificationMethod', 'Verification Method', 'Method used to verify ownership of this endpoint (SMS Code, Email Code, SSO, or Admin).', 'nvarchar', 60, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '5b111fb2-d2c0-4d90-afd8-d4c8b08f6cab' OR ("EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND "Name" = 'AudioDeleteAfterAt')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('5b111fb2-d2c0-4d90-afd8-d4c8b08f6cab', '88A4A57E-CCD4-403E-BB42-09FB84508609' /* Entity: MJ: Notetaker Sessions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609'), 'AudioDeleteAfterAt', 'Audio Delete After At', 'Scheduled UTC timestamp after which retained audio stored in AudioFileID must be deleted.', 'datetimeoffset', 10, 34, 7, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '6001ae7a-8d5f-4dfd-8cc4-6ced0df4dfce' OR ("EntityID" = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B' AND "Name" = 'ID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('6001ae7a-8d5f-4dfd-8cc4-6ced0df4dfce', '8C7F93A7-47C1-4B4F-9894-4BD98182B53B' /* Entity: MJ: Conversation Detail Source Types */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B'), 'ID', 'ID', NULL, 'uniqueidentifier', 16, 0, 0, FALSE, 'newsequentialid()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, TRUE, TRUE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'e9063cdf-774b-454b-9dc2-b7f89baa00ce' OR ("EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND "Name" = 'AudioDeletedAt')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('e9063cdf-774b-454b-9dc2-b7f89baa00ce', '88A4A57E-CCD4-403E-BB42-09FB84508609' /* Entity: MJ: Notetaker Sessions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609'), 'AudioDeletedAt', 'Audio Deleted At', 'UTC timestamp when raw audio was purged from storage (either immediately after transcription or upon retention expiry).', 'datetimeoffset', 10, 34, 7, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '9fe84ff3-e9a2-4515-a8a1-d6b1fe8e69c2' OR ("EntityID" = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B' AND "Name" = 'Name')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('9fe84ff3-e9a2-4515-a8a1-d6b1fe8e69c2', '8C7F93A7-47C1-4B4F-9894-4BD98182B53B' /* Entity: MJ: Conversation Detail Source Types */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B'), 'Name', 'Name', 'Unique human-readable name for the conversation detail source type (e.g. Chat, Routine, Wake, Email, SMS).', 'nvarchar', 200, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, TRUE, TRUE, FALSE, TRUE, FALSE, TRUE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '720153c6-6407-4584-9983-6cf609d1eed5' OR ("EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND "Name" = 'TranscriptionModelID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('720153c6-6407-4584-9983-6cf609d1eed5', '88A4A57E-CCD4-403E-BB42-09FB84508609' /* Entity: MJ: Notetaker Sessions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609'), 'TranscriptionModelID', 'Transcription Model ID', NULL, 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, 'FD238F34-2837-EF11-86D4-6045BDEE16E6', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '79f9aa1c-a58c-4a73-a1b4-8d99372b9004' OR ("EntityID" = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B' AND "Name" = 'Description')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('79f9aa1c-a58c-4a73-a1b4-8d99372b9004', '8C7F93A7-47C1-4B4F-9894-4BD98182B53B' /* Entity: MJ: Conversation Detail Source Types */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B'), 'Description', 'Description', 'Description of when this source type is stamped on a conversation turn.', 'nvarchar', 1000, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '434fe1ab-a430-4aea-9507-0a75d552ae70' OR ("EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND "Name" = 'TranscriptionMode')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('434fe1ab-a430-4aea-9507-0a75d552ae70', '88A4A57E-CCD4-403E-BB42-09FB84508609' /* Entity: MJ: Notetaker Sessions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609'), 'TranscriptionMode', 'Transcription Mode', 'Execution mode used to transcribe this session (Cloud or Local).', 'nvarchar', 40, 0, 0, FALSE, 'Cloud', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '39853eda-54f6-4103-bd38-1b3d50df813e' OR ("EntityID" = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B' AND "Name" = 'IconClass')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('39853eda-54f6-4103-bd38-1b3d50df813e', '8C7F93A7-47C1-4B4F-9894-4BD98182B53B' /* Entity: MJ: Conversation Detail Source Types */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B'), 'IconClass', 'Icon Class', 'Optional Font Awesome icon class rendered beside turns of this source type in the conversation UI.', 'nvarchar', 200, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '7ccc66a8-fb98-4be6-a77d-5e8036ccebdf' OR ("EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND "Name" = 'TranscriptText')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('7ccc66a8-fb98-4be6-a77d-5e8036ccebdf', '88A4A57E-CCD4-403E-BB42-09FB84508609' /* Entity: MJ: Notetaker Sessions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609'), 'TranscriptText', 'Transcript Text', 'Full plain-text transcript produced from the captured audio.', 'nvarchar', -1, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'e04564be-6387-4dee-9a1b-9066eff02fba' OR ("EntityID" = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B' AND "Name" = 'CommunicationBaseMessageTypeID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('e04564be-6387-4dee-9a1b-9066eff02fba', '8C7F93A7-47C1-4B4F-9894-4BD98182B53B' /* Entity: MJ: Conversation Detail Source Types */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B'), 'CommunicationBaseMessageTypeID', 'Communication Base Message Type ID', 'Optional link to MJ Comms CommunicationBaseMessageType when this source originates from a communications channel.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, '47248F34-2837-EF11-86D4-6045BDEE16E6', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'f7131a19-aa6a-4e34-8123-bef147075444' OR ("EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND "Name" = 'TranscriptSegmentsJSON')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('f7131a19-aa6a-4e34-8123-bef147075444', '88A4A57E-CCD4-403E-BB42-09FB84508609' /* Entity: MJ: Notetaker Sessions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609'), 'TranscriptSegmentsJSON', 'Transcript Segments JSON', 'JSON array of speaker-diarized transcript segments with speaker labels, start/end timestamps, and text.', 'nvarchar', -1, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'a6496caa-1768-4a5c-81a4-cc35110fd292' OR ("EntityID" = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B' AND "Name" = '__mj_CreatedAt')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('a6496caa-1768-4a5c-81a4-cc35110fd292', '8C7F93A7-47C1-4B4F-9894-4BD98182B53B' /* Entity: MJ: Conversation Detail Source Types */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B'), '__mj_CreatedAt', 'Created At', NULL, 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'c380ecc9-562c-4d0c-af7e-3680c5d9bc64' OR ("EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND "Name" = 'ErrorMessage')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('c380ecc9-562c-4d0c-af7e-3680c5d9bc64', '88A4A57E-CCD4-403E-BB42-09FB84508609' /* Entity: MJ: Notetaker Sessions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609'), 'ErrorMessage', 'Error Message', 'Error details if capture upload or transcription failed.', 'nvarchar', -1, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'eafc2d35-fecc-42d3-b551-6925533af2d6' OR ("EntityID" = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B' AND "Name" = '__mj_UpdatedAt')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('eafc2d35-fecc-42d3-b551-6925533af2d6', '8C7F93A7-47C1-4B4F-9894-4BD98182B53B' /* Entity: MJ: Conversation Detail Source Types */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B'), '__mj_UpdatedAt', 'Updated At', NULL, 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '8e3f5007-ee28-4ceb-9419-9b3edcbff4b0' OR ("EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND "Name" = '__mj_CreatedAt')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('8e3f5007-ee28-4ceb-9419-9b3edcbff4b0', '88A4A57E-CCD4-403E-BB42-09FB84508609' /* Entity: MJ: Notetaker Sessions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609'), '__mj_CreatedAt', 'Created At', NULL, 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '46cd22a0-8e05-4c2c-9a26-ce148e28bbf1' OR ("EntityID" = '12248F34-2837-EF11-86D4-6045BDEE16E6' AND "Name" = 'SourceTypeID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('46cd22a0-8e05-4c2c-9a26-ce148e28bbf1', '12248F34-2837-EF11-86D4-6045BDEE16E6' /* Entity: MJ: Conversation Details */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '12248F34-2837-EF11-86D4-6045BDEE16E6'), 'SourceTypeID', 'Source Type ID', 'Server-set foreign key to ConversationDetailSourceType identifying the originating channel or trigger for this turn; NULL represents an ordinary interactive chat turn. Non-system client writes are rejected.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, '8C7F93A7-47C1-4B4F-9894-4BD98182B53B', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'acff696c-b698-4655-bfea-e2b3d7999a71' OR ("EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND "Name" = '__mj_UpdatedAt')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('acff696c-b698-4655-bfea-e2b3d7999a71', '88A4A57E-CCD4-403E-BB42-09FB84508609' /* Entity: MJ: Notetaker Sessions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609'), '__mj_UpdatedAt', 'Updated At', NULL, 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '3f1238d7-85b0-4e8a-89d3-48f513235d5f' OR ("EntityID" = '12248F34-2837-EF11-86D4-6045BDEE16E6' AND "Name" = 'SourceEntityID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('3f1238d7-85b0-4e8a-89d3-48f513235d5f', '12248F34-2837-EF11-86D4-6045BDEE16E6' /* Entity: MJ: Conversation Details */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '12248F34-2837-EF11-86D4-6045BDEE16E6'), 'SourceEntityID', 'Source Entity ID', 'Server-set optional foreign key to Entity identifying the record type referenced by SourceRecordID.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, 'E0238F34-2837-EF11-86D4-6045BDEE16E6', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '3ea577b1-4b3f-43ea-b066-4ff60d010706' OR ("EntityID" = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD' AND "Name" = 'IsVerified')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('3ea577b1-4b3f-43ea-b066-4ff60d010706', 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD' /* Entity: MJ: Communication Endpoint Principals */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD'), 'IsVerified', 'Is Verified', 'Indicates whether this principal has proven ownership of the linked communication endpoint (e.g. via one-time SMS or email verification code).', 'bit', 1, 1, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '37d3de74-162a-4cd3-b051-1728d4c68042' OR ("EntityID" = '12248F34-2837-EF11-86D4-6045BDEE16E6' AND "Name" = 'SourceRecordID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('37d3de74-162a-4cd3-b051-1728d4c68042', '12248F34-2837-EF11-86D4-6045BDEE16E6' /* Entity: MJ: Conversation Details */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '12248F34-2837-EF11-86D4-6045BDEE16E6'), 'SourceRecordID', 'Source Record ID', 'Server-set identifier of the originating record (e.g. CommunicationLog ID, ScheduledJobRun ID, or AIAgentRun ID) that produced this turn.', 'nvarchar', 900, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'c0143c96-ddda-4498-99d3-89f26c1bf22d' OR ("EntityID" = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD' AND "Name" = 'VerifiedAt')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('c0143c96-ddda-4498-99d3-89f26c1bf22d', 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD' /* Entity: MJ: Communication Endpoint Principals */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD'), 'VerifiedAt', 'Verified At', 'UTC timestamp when ownership of this endpoint was verified for this principal.', 'datetimeoffset', 10, 34, 7, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '311e8e47-e323-4864-abad-4c65899a2dff' OR ("EntityID" = '46248F34-2837-EF11-86D4-6045BDEE16E6' AND "Name" = 'SenderAddress')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('311e8e47-e323-4864-abad-4c65899a2dff', '46248F34-2837-EF11-86D4-6045BDEE16E6' /* Entity: MJ: Communication Logs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '46248F34-2837-EF11-86D4-6045BDEE16E6'), 'SenderAddress', 'Sender Address', 'Normalized sender address or phone number for inbound (Direction = Receiving) communication log entries.', 'nvarchar', 1000, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'e022759a-129e-45de-b718-8dc8a2bf8a46' OR ("EntityID" = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD' AND "Name" = 'VerificationCodeHash')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('e022759a-129e-45de-b718-8dc8a2bf8a46', 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD' /* Entity: MJ: Communication Endpoint Principals */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD'), 'VerificationCodeHash', 'Verification Code Hash', 'SHA-256 hash of a pending one-time verification code sent to this endpoint; cleared once verified or expired.', 'nvarchar', 256, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '3f54c499-a0ed-4101-ad3e-ce801dea82af' OR ("EntityID" = '46248F34-2837-EF11-86D4-6045BDEE16E6' AND "Name" = 'ExternalThreadKey')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('3f54c499-a0ed-4101-ad3e-ce801dea82af', '46248F34-2837-EF11-86D4-6045BDEE16E6' /* Entity: MJ: Communication Logs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '46248F34-2837-EF11-86D4-6045BDEE16E6'), 'ExternalThreadKey', 'External Thread Key', 'Provider-level thread or conversation correlation key (e.g. email References/In-Reply-To thread ID or messaging thread key) for reply continuity.', 'nvarchar', 1000, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'dcce2681-d20c-4f70-b855-3207409528b9' OR ("EntityID" = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD' AND "Name" = 'VerificationCodeExpiresAt')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('dcce2681-d20c-4f70-b855-3207409528b9', 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD' /* Entity: MJ: Communication Endpoint Principals */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD'), 'VerificationCodeExpiresAt', 'Verification Code Expires At', 'UTC expiration timestamp for the pending verification code stored in VerificationCodeHash.', 'datetimeoffset', 10, 34, 7, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'c3c3a85e-cdf9-41f3-b9f3-5fc21bb3313a' OR ("EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND "Name" = 'SuggestionGroupID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('c3c3a85e-cdf9-41f3-b9f3-5fc21bb3313a', '02E26617-130C-4A5A-B4D2-76F06F01C6A1' /* Entity: MJ: Field Suggestions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1'), 'SuggestionGroupID', 'Suggestion Group ID', 'Server-stamped immutable UUID grouping multiple field suggestions targeting the same record so they can be accepted or rejected atomically.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'b99f7c71-b581-46d1-91e6-4d7ce054ee57' OR ("EntityID" = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD' AND "Name" = 'VerificationMethod')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('b99f7c71-b581-46d1-91e6-4d7ce054ee57', 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD' /* Entity: MJ: Communication Endpoint Principals */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD'), 'VerificationMethod', 'Verification Method', 'Method used to verify ownership of this endpoint (SMS Code, Email Code, SSO, or Admin).', 'nvarchar', 60, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'c7b9d0a6-d50f-4e31-aae4-361824832207' OR ("EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND "Name" = 'EvidenceEntityID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('c7b9d0a6-d50f-4e31-aae4-361824832207', '02E26617-130C-4A5A-B4D2-76F06F01C6A1' /* Entity: MJ: Field Suggestions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1'), 'EvidenceEntityID', 'Evidence Entity ID', 'Polymorphic foreign key to Entity identifying the source record (e.g. TranscriptSegment, CommunicationLog, ConversationDetail) referenced as supporting evidence.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, 'E0238F34-2837-EF11-86D4-6045BDEE16E6', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'e9801aac-8e13-4834-8bec-f9803d37942b' OR ("EntityID" = '12248F34-2837-EF11-86D4-6045BDEE16E6' AND "Name" = 'SourceType')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('e9801aac-8e13-4834-8bec-f9803d37942b', '12248F34-2837-EF11-86D4-6045BDEE16E6' /* Entity: MJ: Conversation Details */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '12248F34-2837-EF11-86D4-6045BDEE16E6'), 'SourceType', 'Source Type', 'Originating channel or trigger for this conversation turn (Chat, Routine, Wake, Email, SMS, Phone, Agent Channel, Inter Agent, Slack, Teams, WhatsApp, Webhook, or System).', 'nvarchar', 100, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'b6ecd6c4-6428-4477-95be-336d5b9b0f5c' OR ("EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND "Name" = 'EvidenceRecordID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('b6ecd6c4-6428-4477-95be-336d5b9b0f5c', '02E26617-130C-4A5A-B4D2-76F06F01C6A1' /* Entity: MJ: Field Suggestions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1'), 'EvidenceRecordID', 'Evidence Record ID', 'Primary key of the evidence record in EvidenceEntityID; checked server-side against the viewer''s read permissions before rendering any supporting passage.', 'nvarchar', 900, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '6c369aa9-e938-4970-81bf-85bada509098' OR ("EntityID" = '12248F34-2837-EF11-86D4-6045BDEE16E6' AND "Name" = 'SourceEntityID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('6c369aa9-e938-4970-81bf-85bada509098', '12248F34-2837-EF11-86D4-6045BDEE16E6' /* Entity: MJ: Conversation Details */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '12248F34-2837-EF11-86D4-6045BDEE16E6'), 'SourceEntityID', 'Source Entity ID', 'Optional foreign key to Entity identifying the record type referenced by SourceRecordID.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, 'E0238F34-2837-EF11-86D4-6045BDEE16E6', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'a66ce6e9-0899-452e-9519-2243262c2681' OR ("EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND "Name" = 'EvidencePassageRef')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('a66ce6e9-0899-452e-9519-2243262c2681', '02E26617-130C-4A5A-B4D2-76F06F01C6A1' /* Entity: MJ: Field Suggestions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1'), 'EvidencePassageRef', 'Evidence Passage Ref', 'Opaque positional locator only (e.g. segment ID, character offsets, or millisecond range) pointing into the evidence record; MUST NEVER store copied source text.', 'nvarchar', 1000, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '17f9c1fc-9f13-4de3-9f1f-d263b9e0f16b' OR ("EntityID" = '12248F34-2837-EF11-86D4-6045BDEE16E6' AND "Name" = 'SourceRecordID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('17f9c1fc-9f13-4de3-9f1f-d263b9e0f16b', '12248F34-2837-EF11-86D4-6045BDEE16E6' /* Entity: MJ: Conversation Details */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '12248F34-2837-EF11-86D4-6045BDEE16E6'), 'SourceRecordID', 'Source Record ID', 'Identifier of the originating record (e.g. CommunicationLog ID, ScheduledJobRun ID, or AIAgentRun ID) that produced this conversation turn.', 'nvarchar', 900, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '67188a5a-3112-4d01-80f2-d1e5c7c24bda' OR ("EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND "Name" = 'PreviousValue')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('67188a5a-3112-4d01-80f2-d1e5c7c24bda', '02E26617-130C-4A5A-B4D2-76F06F01C6A1' /* Entity: MJ: Field Suggestions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1'), 'PreviousValue', 'Previous Value', 'Serialized value of the target field captured immediately prior to applying this suggestion so applied changes can be undone cleanly; gated by the target field''s Field-Level Security on read.', 'nvarchar', -1, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '237cbcd2-dfad-4d6c-aca6-9a87f914808c' OR ("EntityID" = '46248F34-2837-EF11-86D4-6045BDEE16E6' AND "Name" = 'SenderAddress')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('237cbcd2-dfad-4d6c-aca6-9a87f914808c', '46248F34-2837-EF11-86D4-6045BDEE16E6' /* Entity: MJ: Communication Logs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '46248F34-2837-EF11-86D4-6045BDEE16E6'), 'SenderAddress', 'Sender Address', 'Normalized sender address or phone number for inbound (Direction = Receiving) communication log entries.', 'nvarchar', 1000, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'd8c90d9a-2b59-45bd-b8cc-12e2d26bdc89' OR ("EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND "Name" = 'AppliedAt')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('d8c90d9a-2b59-45bd-b8cc-12e2d26bdc89', '02E26617-130C-4A5A-B4D2-76F06F01C6A1' /* Entity: MJ: Field Suggestions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1'), 'AppliedAt', 'Applied At', 'UTC timestamp when this suggestion was applied (either accepted manually or auto-applied).', 'datetimeoffset', 10, 34, 7, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '462d11cf-6d19-4455-9fdc-85952f8df3a1' OR ("EntityID" = '46248F34-2837-EF11-86D4-6045BDEE16E6' AND "Name" = 'ExternalThreadKey')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('462d11cf-6d19-4455-9fdc-85952f8df3a1', '46248F34-2837-EF11-86D4-6045BDEE16E6' /* Entity: MJ: Communication Logs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '46248F34-2837-EF11-86D4-6045BDEE16E6'), 'ExternalThreadKey', 'External Thread Key', 'Provider-level thread or conversation correlation key (e.g. email References/In-Reply-To thread ID or messaging thread key) for reply continuity.', 'nvarchar', 1000, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'ae6736e2-a9f2-4292-a93c-78e37ecf574c' OR ("EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND "Name" = 'AppliedByUserID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('ae6736e2-a9f2-4292-a93c-78e37ecf574c', '02E26617-130C-4A5A-B4D2-76F06F01C6A1' /* Entity: MJ: Field Suggestions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1'), 'AppliedByUserID', 'Applied By User ID', 'User who accepted or whose auto-apply policy authorized applying this suggestion.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, 'E1238F34-2837-EF11-86D4-6045BDEE16E6', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '00ceea5e-3aa8-4663-a63d-5282e254ccbb' OR ("EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND "Name" = 'SuggestionGroupID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('00ceea5e-3aa8-4663-a63d-5282e254ccbb', '02E26617-130C-4A5A-B4D2-76F06F01C6A1' /* Entity: MJ: Field Suggestions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1'), 'SuggestionGroupID', 'Suggestion Group ID', 'Server-stamped immutable UUID grouping multiple field suggestions targeting the same record so they can be accepted or rejected atomically.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'af4c98ec-8e76-4536-813e-e7f0f83f3ed6' OR ("EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND "Name" = 'UndoneAt')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('af4c98ec-8e76-4536-813e-e7f0f83f3ed6', '02E26617-130C-4A5A-B4D2-76F06F01C6A1' /* Entity: MJ: Field Suggestions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1'), 'UndoneAt', 'Undone At', 'UTC timestamp when a previously applied suggestion was undone and the previous field value restored.', 'datetimeoffset', 10, 34, 7, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'c6eb8327-74e8-455f-ac54-dc12cc0a2d1b' OR ("EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND "Name" = 'EvidenceEntityID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('c6eb8327-74e8-455f-ac54-dc12cc0a2d1b', '02E26617-130C-4A5A-B4D2-76F06F01C6A1' /* Entity: MJ: Field Suggestions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1'), 'EvidenceEntityID', 'Evidence Entity ID', 'Polymorphic foreign key to Entity identifying the source record (e.g. Meeting, CommunicationLog, ConversationDetail) referenced as supporting evidence.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, 'E0238F34-2837-EF11-86D4-6045BDEE16E6', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'd980ab5a-dfb6-4969-8079-d8cc31c6f889' OR ("EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND "Name" = 'UndoneByUserID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('d980ab5a-dfb6-4969-8079-d8cc31c6f889', '02E26617-130C-4A5A-B4D2-76F06F01C6A1' /* Entity: MJ: Field Suggestions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1'), 'UndoneByUserID', 'Undone By User ID', 'User who initiated undoing this previously applied suggestion.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, 'E1238F34-2837-EF11-86D4-6045BDEE16E6', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '7197836a-7164-44c5-9bd7-ef742598b138' OR ("EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND "Name" = 'EvidenceRecordID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('7197836a-7164-44c5-9bd7-ef742598b138', '02E26617-130C-4A5A-B4D2-76F06F01C6A1' /* Entity: MJ: Field Suggestions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1'), 'EvidenceRecordID', 'Evidence Record ID', 'Primary key of the evidence record in EvidenceEntityID; checked against the viewer''s read permissions before rendering any supporting passage.', 'nvarchar', 900, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '7da9ce98-e23d-4353-a8bc-0270913727dd' OR ("EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND "Name" = 'ID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('7da9ce98-e23d-4353-a8bc-0270913727dd', '9EB05D02-29ED-4EE6-B5A9-77936078A25E' /* Entity: MJ: Communication Subscriptions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'), 'ID', 'ID', NULL, 'uniqueidentifier', 16, 0, 0, FALSE, 'newsequentialid()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, TRUE, TRUE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '75ea3204-5a30-477d-a7dd-0c09a9ccdfdd' OR ("EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND "Name" = 'EvidencePassageRef')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('75ea3204-5a30-477d-a7dd-0c09a9ccdfdd', '02E26617-130C-4A5A-B4D2-76F06F01C6A1' /* Entity: MJ: Field Suggestions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1'), 'EvidencePassageRef', 'Evidence Passage Ref', 'Opaque passage locator (e.g. transcript segment ID or timestamp range) pointing into the evidence record without copying restricted source text.', 'nvarchar', 1000, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '858c186b-d542-4bc3-b995-8c5fd9f8e67d' OR ("EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND "Name" = 'CommunicationProviderID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('858c186b-d542-4bc3-b995-8c5fd9f8e67d', '9EB05D02-29ED-4EE6-B5A9-77936078A25E' /* Entity: MJ: Communication Subscriptions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'), 'CommunicationProviderID', 'Communication Provider ID', 'CommunicationProvider handling inbound delivery and subscription renewal.', 'uniqueidentifier', 16, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, '43248F34-2837-EF11-86D4-6045BDEE16E6', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '3bf38cde-33c4-4298-a60d-507ce49e462a' OR ("EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND "Name" = 'PreviousValue')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('3bf38cde-33c4-4298-a60d-507ce49e462a', '02E26617-130C-4A5A-B4D2-76F06F01C6A1' /* Entity: MJ: Field Suggestions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1'), 'PreviousValue', 'Previous Value', 'Serialized value of the target field captured immediately prior to applying this suggestion so applied changes can be undone cleanly.', 'nvarchar', -1, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '516344ad-5ada-4d41-92e1-45b5e71acf95' OR ("EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND "Name" = 'CredentialID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('516344ad-5ada-4d41-92e1-45b5e71acf95', '9EB05D02-29ED-4EE6-B5A9-77936078A25E' /* Entity: MJ: Communication Subscriptions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'), 'CredentialID', 'Credential ID', 'Optional Credential used to authenticate subscription creation, renewal, and webhook verification.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, '7E023DDF-82C6-4B0C-9650-8D35699B9FD0', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '320c7fee-401e-493f-8048-e54ed3b3e765' OR ("EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND "Name" = 'AppliedAt')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('320c7fee-401e-493f-8048-e54ed3b3e765', '02E26617-130C-4A5A-B4D2-76F06F01C6A1' /* Entity: MJ: Field Suggestions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1'), 'AppliedAt', 'Applied At', 'UTC timestamp when this suggestion was applied (either accepted manually or auto-applied).', 'datetimeoffset', 10, 34, 7, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'cb591cfd-1eed-4056-bab5-620f03fd054d' OR ("EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND "Name" = 'BaseMessageTypeID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('cb591cfd-1eed-4056-bab5-620f03fd054d', '9EB05D02-29ED-4EE6-B5A9-77936078A25E' /* Entity: MJ: Communication Subscriptions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'), 'BaseMessageTypeID', 'Base Message Type ID', 'Base message type (e.g. Email, SMS) covered by this inbound subscription.', 'uniqueidentifier', 16, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, '47248F34-2837-EF11-86D4-6045BDEE16E6', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'a73d6196-dee1-4792-b872-1e4de22503f5' OR ("EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND "Name" = 'AppliedByUserID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('a73d6196-dee1-4792-b872-1e4de22503f5', '02E26617-130C-4A5A-B4D2-76F06F01C6A1' /* Entity: MJ: Field Suggestions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1'), 'AppliedByUserID', 'Applied By User ID', 'User who accepted or whose auto-apply policy authorized applying this suggestion.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, 'E1238F34-2837-EF11-86D4-6045BDEE16E6', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '0d5d17fd-8aec-4f97-804f-79662c76bb97' OR ("EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND "Name" = 'AddressOrMailbox')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('0d5d17fd-8aec-4f97-804f-79662c76bb97', '9EB05D02-29ED-4EE6-B5A9-77936078A25E' /* Entity: MJ: Communication Subscriptions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'), 'AddressOrMailbox', 'Address Or Mailbox', 'Inbound email address, mailbox identifier, or E.164 phone number monitored by this subscription.', 'nvarchar', 1000, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'cdac0fb0-ef75-409c-a0ca-5482c45136ac' OR ("EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND "Name" = 'UndoneAt')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('cdac0fb0-ef75-409c-a0ca-5482c45136ac', '02E26617-130C-4A5A-B4D2-76F06F01C6A1' /* Entity: MJ: Field Suggestions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1'), 'UndoneAt', 'Undone At', 'UTC timestamp when a previously applied suggestion was undone and the previous field value restored.', 'datetimeoffset', 10, 34, 7, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'cd856aad-a5c2-4883-8ae2-e368165cecf7' OR ("EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND "Name" = 'ProviderSubscriptionID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('cd856aad-a5c2-4883-8ae2-e368165cecf7', '9EB05D02-29ED-4EE6-B5A9-77936078A25E' /* Entity: MJ: Communication Subscriptions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'), 'ProviderSubscriptionID', 'Provider Subscription ID', 'External subscription or watch identifier returned by the communication provider.', 'nvarchar', 1000, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'c18cfd7a-6563-4493-aaa7-82a27d27f756' OR ("EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND "Name" = 'UndoneByUserID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('c18cfd7a-6563-4493-aaa7-82a27d27f756', '02E26617-130C-4A5A-B4D2-76F06F01C6A1' /* Entity: MJ: Field Suggestions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1'), 'UndoneByUserID', 'Undone By User ID', 'User who initiated undoing this previously applied suggestion.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, 'E1238F34-2837-EF11-86D4-6045BDEE16E6', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '38123e49-20a9-42a3-981e-504ddff8329d' OR ("EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND "Name" = 'WebhookCallbackURL')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('38123e49-20a9-42a3-981e-504ddff8329d', '9EB05D02-29ED-4EE6-B5A9-77936078A25E' /* Entity: MJ: Communication Subscriptions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'), 'WebhookCallbackURL', 'Webhook Callback URL', 'Public ingress route URL registered with the provider (/comms/inbound/:providerKey/:credentialId); carries no embedded secrets or tokens (authentication uses provider signatures or ClientStateHash).', 'nvarchar', 2000, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '75e6cb16-1602-43bf-b7c0-27b82b47fb97' OR ("EntityID" = '62925804-D598-45A7-A338-B2604AE96F11' AND "Name" = 'HomeConversationID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('75e6cb16-1602-43bf-b7c0-27b82b47fb97', '62925804-D598-45A7-A338-B2604AE96F11' /* Entity: MJ: AI Agent User Policies */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '62925804-D598-45A7-A338-B2604AE96F11'), 'HomeConversationID', 'Home Conversation ID', 'Pointer to the user''s designated home conversation with this agent where chats, routines, wakes, and inbound messages land.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, '13248F34-2837-EF11-86D4-6045BDEE16E6', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'ed4138ab-29eb-42fc-b98a-85e79501bf6b' OR ("EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND "Name" = 'ClientStateHash')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('ed4138ab-29eb-42fc-b98a-85e79501bf6b', '9EB05D02-29ED-4EE6-B5A9-77936078A25E' /* Entity: MJ: Communication Subscriptions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'), 'ClientStateHash', 'Client State Hash', 'Encrypted server-only SHA-256 hash of the webhook clientState / shared verification secret; excluded from API responses and generated forms.', 'nvarchar', 256, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '8b929a92-d07c-4aca-b63a-9e9be8a6eedc' OR ("EntityID" = '62925804-D598-45A7-A338-B2604AE96F11' AND "Name" = 'SMSChannelMode')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('8b929a92-d07c-4aca-b63a-9e9be8a6eedc', '62925804-D598-45A7-A338-B2604AE96F11' /* Entity: MJ: AI Agent User Policies */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '62925804-D598-45A7-A338-B2604AE96F11'), 'SMSChannelMode', 'SMS Channel Mode', 'Controls how this agent handles inbound and outbound SMS via MJ Comms: Disabled (default), Receive Only, Reply With Approval, or Reply Autonomous.', 'nvarchar', 60, 0, 0, FALSE, 'Disabled', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '006fda48-36a7-4c38-9811-aff52792a817' OR ("EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND "Name" = 'ExpiresAt')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('006fda48-36a7-4c38-9811-aff52792a817', '9EB05D02-29ED-4EE6-B5A9-77936078A25E' /* Entity: MJ: Communication Subscriptions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'), 'ExpiresAt', 'Expires At', 'UTC timestamp when the external provider subscription expires and must be renewed.', 'datetimeoffset', 10, 34, 7, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '4ec15527-0002-436e-8485-c4646bf47461' OR ("EntityID" = '62925804-D598-45A7-A338-B2604AE96F11' AND "Name" = 'AutoApplyOwnTaskSuggestions')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('4ec15527-0002-436e-8485-c4646bf47461', '62925804-D598-45A7-A338-B2604AE96F11' /* Entity: MJ: AI Agent User Policies */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '62925804-D598-45A7-A338-B2604AE96F11'), 'AutoApplyOwnTaskSuggestions', 'Auto Apply Own Task Suggestions', 'When enabled (1), allows the agent to automatically apply high-confidence field suggestions to the user''s own tasks; defaults to 0 (ask first).', 'bit', 1, 1, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'd67896d6-1274-4b70-bc20-75d5cea83979' OR ("EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND "Name" = 'LastRenewedAt')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('d67896d6-1274-4b70-bc20-75d5cea83979', '9EB05D02-29ED-4EE6-B5A9-77936078A25E' /* Entity: MJ: Communication Subscriptions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'), 'LastRenewedAt', 'Last Renewed At', 'UTC timestamp of the most recent successful subscription renewal.', 'datetimeoffset', 10, 34, 7, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '6d9957da-c8f8-46db-86e6-ade63fffaf3c' OR ("EntityID" = '62925804-D598-45A7-A338-B2604AE96F11' AND "Name" = 'AutoApplyConfidenceThreshold')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('6d9957da-c8f8-46db-86e6-ade63fffaf3c', '62925804-D598-45A7-A338-B2604AE96F11' /* Entity: MJ: AI Agent User Policies */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '62925804-D598-45A7-A338-B2604AE96F11'), 'AutoApplyConfidenceThreshold', 'Auto Apply Confidence Threshold', 'Minimum confidence score (0.0000 to 1.0000) required before a field suggestion may be auto-applied under AutoApplyOwnTaskSuggestions.', 'decimal', 5, 5, 4, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '6b68a865-27da-4536-80e8-d64059ecf419' OR ("EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND "Name" = 'LastNotificationAt')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('6b68a865-27da-4536-80e8-d64059ecf419', '9EB05D02-29ED-4EE6-B5A9-77936078A25E' /* Entity: MJ: Communication Subscriptions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'), 'LastNotificationAt', 'Last Notification At', 'UTC timestamp of the most recent authenticated inbound notification received for this subscription.', 'datetimeoffset', 10, 34, 7, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '71a77409-9b36-46d7-afb7-8fa85c5b0a36' OR ("EntityID" = '62925804-D598-45A7-A338-B2604AE96F11' AND "Name" = 'AutoApplyAllowedChangeTypes')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('71a77409-9b36-46d7-afb7-8fa85c5b0a36', '62925804-D598-45A7-A338-B2604AE96F11' /* Entity: MJ: AI Agent User Policies */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '62925804-D598-45A7-A338-B2604AE96F11'), 'AutoApplyAllowedChangeTypes', 'Auto Apply Allowed Change Types', 'JSON array of allowed change types (e.g. Status, DueDate, Complete, Assignee) eligible for automatic application on the user''s own tasks.', 'nvarchar', -1, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'c41f949c-2e6f-4394-96b7-6f593debf698' OR ("EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND "Name" = 'Status')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('c41f949c-2e6f-4394-96b7-6f593debf698', '9EB05D02-29ED-4EE6-B5A9-77936078A25E' /* Entity: MJ: Communication Subscriptions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'), 'Status', 'Status', 'Lifecycle status of the inbound subscription: Pending, Active, Expiring, Expired, Error, or Disabled.', 'nvarchar', 60, 0, 0, FALSE, 'Pending', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '3defe6e3-4b5f-4d3b-8408-f2661914033c' OR ("EntityID" = '62925804-D598-45A7-A338-B2604AE96F11' AND "Name" = 'MonitorOwnMailbox')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('3defe6e3-4b5f-4d3b-8408-f2661914033c', '62925804-D598-45A7-A338-B2604AE96F11' /* Entity: MJ: AI Agent User Policies */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '62925804-D598-45A7-A338-B2604AE96F11'), 'MonitorOwnMailbox', 'Monitor Own Mailbox', 'When enabled (1), permits the agent to monitor the user''s own connected mailbox for task suggestions and wakes; defaults to 0 (off).', 'bit', 1, 1, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'abbe0f27-c3b7-4c37-b343-6925ed32833e' OR ("EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND "Name" = 'LastError')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('abbe0f27-c3b7-4c37-b343-6925ed32833e', '9EB05D02-29ED-4EE6-B5A9-77936078A25E' /* Entity: MJ: Communication Subscriptions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'), 'LastError', 'Last Error', 'Most recent error encountered when creating, renewing, or processing notifications for this subscription.', 'nvarchar', -1, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '71c388ee-33f5-4595-ac9a-6c05638668a7' OR ("EntityID" = '62925804-D598-45A7-A338-B2604AE96F11' AND "Name" = 'MonitorAgentMailbox')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('71c388ee-33f5-4595-ac9a-6c05638668a7', '62925804-D598-45A7-A338-B2604AE96F11' /* Entity: MJ: AI Agent User Policies */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '62925804-D598-45A7-A338-B2604AE96F11'), 'MonitorAgentMailbox', 'Monitor Agent Mailbox', 'When enabled (1), permits the agent to monitor its dedicated Chief of Staff mailbox for inbound wakes and task suggestions; defaults to 0 (off).', 'bit', 1, 1, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'f275410c-dadd-4376-bc5e-f448464d93fa' OR ("EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND "Name" = 'Configuration')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('f275410c-dadd-4376-bc5e-f448464d93fa', '9EB05D02-29ED-4EE6-B5A9-77936078A25E' /* Entity: MJ: Communication Subscriptions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'), 'Configuration', 'Configuration', 'Provider-specific non-secret subscription configuration JSON conforming to ICommunicationSubscriptionConfiguration.', 'nvarchar', -1, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '13a8b636-907d-4eb5-bcbd-14c554242fe4' OR ("EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND "Name" = 'ID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('13a8b636-907d-4eb5-bcbd-14c554242fe4', '02ECD286-DC21-4635-A288-BF7D124B65F0' /* Entity: MJ: Communication Subscriptions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0'), 'ID', 'ID', NULL, 'uniqueidentifier', 16, 0, 0, FALSE, 'newsequentialid()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, TRUE, TRUE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'c40d232b-b603-4643-859e-b9cebab7d430' OR ("EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND "Name" = '__mj_CreatedAt')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('c40d232b-b603-4643-859e-b9cebab7d430', '9EB05D02-29ED-4EE6-B5A9-77936078A25E' /* Entity: MJ: Communication Subscriptions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'), '__mj_CreatedAt', 'Created At', NULL, 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '8b45399c-2b76-4dd9-a033-7ffa42099bc1' OR ("EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND "Name" = 'CommunicationProviderID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('8b45399c-2b76-4dd9-a033-7ffa42099bc1', '02ECD286-DC21-4635-A288-BF7D124B65F0' /* Entity: MJ: Communication Subscriptions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0'), 'CommunicationProviderID', 'Communication Provider ID', NULL, 'uniqueidentifier', 16, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, '43248F34-2837-EF11-86D4-6045BDEE16E6', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '7f35e058-9ca7-4e67-ba86-dad12acee3ce' OR ("EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND "Name" = '__mj_UpdatedAt')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('7f35e058-9ca7-4e67-ba86-dad12acee3ce', '9EB05D02-29ED-4EE6-B5A9-77936078A25E' /* Entity: MJ: Communication Subscriptions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'), '__mj_UpdatedAt', 'Updated At', NULL, 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'f2b9f9a3-6f9d-43cd-89b4-80b6f8ca4097' OR ("EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND "Name" = 'CredentialID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('f2b9f9a3-6f9d-43cd-89b4-80b6f8ca4097', '02ECD286-DC21-4635-A288-BF7D124B65F0' /* Entity: MJ: Communication Subscriptions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0'), 'CredentialID', 'Credential ID', NULL, 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, '7E023DDF-82C6-4B0C-9650-8D35699B9FD0', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'f0faa48d-3554-427d-b6d3-64e16dc6f752' OR ("EntityID" = '62925804-D598-45A7-A338-B2604AE96F11' AND "Name" = 'HomeConversationID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('f0faa48d-3554-427d-b6d3-64e16dc6f752', '62925804-D598-45A7-A338-B2604AE96F11' /* Entity: MJ: AI Agent User Policies */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '62925804-D598-45A7-A338-B2604AE96F11'), 'HomeConversationID', 'Home Conversation ID', 'Pointer to the user''s designated home conversation with this agent where chats, routines, wakes, and inbound messages land.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, '13248F34-2837-EF11-86D4-6045BDEE16E6', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'bc2f1d68-779a-4b65-abe1-3c4544a114e1' OR ("EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND "Name" = 'BaseMessageTypeID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('bc2f1d68-779a-4b65-abe1-3c4544a114e1', '02ECD286-DC21-4635-A288-BF7D124B65F0' /* Entity: MJ: Communication Subscriptions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0'), 'BaseMessageTypeID', 'Base Message Type ID', NULL, 'uniqueidentifier', 16, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, '47248F34-2837-EF11-86D4-6045BDEE16E6', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '17d8d916-56df-4042-83b0-486dc595b514' OR ("EntityID" = '62925804-D598-45A7-A338-B2604AE96F11' AND "Name" = 'AutoApplyOwnTaskSuggestions')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('17d8d916-56df-4042-83b0-486dc595b514', '62925804-D598-45A7-A338-B2604AE96F11' /* Entity: MJ: AI Agent User Policies */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '62925804-D598-45A7-A338-B2604AE96F11'), 'AutoApplyOwnTaskSuggestions', 'Auto Apply Own Task Suggestions', 'When enabled (1), allows the agent to automatically apply high-confidence field suggestions to the user''s own tasks; defaults to 0 (ask first).', 'bit', 1, 1, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'aa0ef5c5-f25c-4015-9e52-46d30f3b4061' OR ("EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND "Name" = 'AddressOrMailbox')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('aa0ef5c5-f25c-4015-9e52-46d30f3b4061', '02ECD286-DC21-4635-A288-BF7D124B65F0' /* Entity: MJ: Communication Subscriptions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0'), 'AddressOrMailbox', 'Address Or Mailbox', 'Normalized inbound address, phone number, or mailbox resource path being subscribed to.', 'nvarchar', 1000, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '81f69d27-f11b-4877-a165-3fbe2dd6c36f' OR ("EntityID" = '62925804-D598-45A7-A338-B2604AE96F11' AND "Name" = 'AutoApplyConfidenceThreshold')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('81f69d27-f11b-4877-a165-3fbe2dd6c36f', '62925804-D598-45A7-A338-B2604AE96F11' /* Entity: MJ: AI Agent User Policies */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '62925804-D598-45A7-A338-B2604AE96F11'), 'AutoApplyConfidenceThreshold', 'Auto Apply Confidence Threshold', 'Minimum confidence score (0.0000 to 1.0000) required before a field suggestion may be auto-applied under AutoApplyOwnTaskSuggestions.', 'decimal', 5, 5, 4, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'eca4ac08-6f48-4a87-9444-9fcf5db2028f' OR ("EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND "Name" = 'ProviderSubscriptionID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('eca4ac08-6f48-4a87-9444-9fcf5db2028f', '02ECD286-DC21-4635-A288-BF7D124B65F0' /* Entity: MJ: Communication Subscriptions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0'), 'ProviderSubscriptionID', 'Provider Subscription ID', 'External subscription or webhook identifier returned by the communication provider.', 'nvarchar', 1000, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '5709d55b-47dd-4205-a0d8-30624c56cfad' OR ("EntityID" = '62925804-D598-45A7-A338-B2604AE96F11' AND "Name" = 'AutoApplyAllowedChangeTypes')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('5709d55b-47dd-4205-a0d8-30624c56cfad', '62925804-D598-45A7-A338-B2604AE96F11' /* Entity: MJ: AI Agent User Policies */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '62925804-D598-45A7-A338-B2604AE96F11'), 'AutoApplyAllowedChangeTypes', 'Auto Apply Allowed Change Types', 'JSON array of IAgentUserAutoApplyChangeType entries eligible for automatic application on the user''s own tasks.', 'nvarchar', -1, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'ffe99212-0fb3-4875-8df4-9d60588f5c22' OR ("EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND "Name" = 'WebhookCallbackURL')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('ffe99212-0fb3-4875-8df4-9d60588f5c22', '02ECD286-DC21-4635-A288-BF7D124B65F0' /* Entity: MJ: Communication Subscriptions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0'), 'WebhookCallbackURL', 'Webhook Callback URL', 'Callback URL registered with the provider for inbound webhook delivery.', 'nvarchar', 2000, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '8565d74d-67ca-4b1c-84db-4f05f719d5ea' OR ("EntityID" = '62925804-D598-45A7-A338-B2604AE96F11' AND "Name" = 'MonitorOwnMailbox')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('8565d74d-67ca-4b1c-84db-4f05f719d5ea', '62925804-D598-45A7-A338-B2604AE96F11' /* Entity: MJ: AI Agent User Policies */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '62925804-D598-45A7-A338-B2604AE96F11'), 'MonitorOwnMailbox', 'Monitor Own Mailbox', 'When enabled (1), permits the agent to monitor the user''s own connected mailbox for task suggestions and wakes; defaults to 0 (off).', 'bit', 1, 1, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'cbfd52a3-e071-41b0-b64e-609fd26a298b' OR ("EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND "Name" = 'ClientStateHash')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('cbfd52a3-e071-41b0-b64e-609fd26a298b', '02ECD286-DC21-4635-A288-BF7D124B65F0' /* Entity: MJ: Communication Subscriptions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0'), 'ClientStateHash', 'Client State Hash', 'Hashed client-state or shared verification token checked on inbound notifications before queuing.', 'nvarchar', 256, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'dcf677c7-5faf-4171-b1ec-ad3dc9b5d9be' OR ("EntityID" = '62925804-D598-45A7-A338-B2604AE96F11' AND "Name" = 'MonitorAgentMailbox')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('dcf677c7-5faf-4171-b1ec-ad3dc9b5d9be', '62925804-D598-45A7-A338-B2604AE96F11' /* Entity: MJ: AI Agent User Policies */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '62925804-D598-45A7-A338-B2604AE96F11'), 'MonitorAgentMailbox', 'Monitor Agent Mailbox', 'When enabled (1), permits the agent to monitor its dedicated Chief of Staff mailbox for inbound wakes and task suggestions; defaults to 0 (off).', 'bit', 1, 1, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '28c9a4c3-15e9-45d8-ab72-362ba85d7201' OR ("EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND "Name" = 'ExpiresAt')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('28c9a4c3-15e9-45d8-ab72-362ba85d7201', '02ECD286-DC21-4635-A288-BF7D124B65F0' /* Entity: MJ: Communication Subscriptions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0'), 'ExpiresAt', 'Expires At', 'UTC timestamp when this provider subscription expires and must be renewed.', 'datetimeoffset', 10, 34, 7, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'cf957697-f3ef-4c0b-8e30-a40f1b3f3200' OR ("EntityID" = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND "Name" = 'ID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('cf957697-f3ef-4c0b-8e30-a40f1b3f3200', '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' /* Entity: MJ: AI Agent User Policy Communication Channels */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761'), 'ID', 'ID', NULL, 'uniqueidentifier', 16, 0, 0, FALSE, 'newsequentialid()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, TRUE, TRUE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '3a1e5c00-7c0e-4d3f-94f3-50c9694f2f2e' OR ("EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND "Name" = 'LastRenewedAt')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('3a1e5c00-7c0e-4d3f-94f3-50c9694f2f2e', '02ECD286-DC21-4635-A288-BF7D124B65F0' /* Entity: MJ: Communication Subscriptions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0'), 'LastRenewedAt', 'Last Renewed At', 'UTC timestamp of the most recent successful subscription creation or renewal with the provider.', 'datetimeoffset', 10, 34, 7, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '4cbcdf6a-235f-4340-aea0-0f6b7d0b5c5c' OR ("EntityID" = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND "Name" = 'AgentUserPolicyID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('4cbcdf6a-235f-4340-aea0-0f6b7d0b5c5c', '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' /* Entity: MJ: AI Agent User Policy Communication Channels */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761'), 'AgentUserPolicyID', 'Agent User Policy ID', 'Parent AI Agent User Policy that owns this channel configuration.', 'uniqueidentifier', 16, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, '62925804-D598-45A7-A338-B2604AE96F11', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'fc991c0a-9935-4e45-ae39-22e46376765f' OR ("EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND "Name" = 'LastNotificationAt')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('fc991c0a-9935-4e45-ae39-22e46376765f', '02ECD286-DC21-4635-A288-BF7D124B65F0' /* Entity: MJ: Communication Subscriptions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0'), 'LastNotificationAt', 'Last Notification At', 'UTC timestamp of the most recent authenticated inbound notification received on this subscription.', 'datetimeoffset', 10, 34, 7, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '1f2e505c-a43f-41db-855b-9d748984da4b' OR ("EntityID" = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND "Name" = 'CommunicationBaseMessageTypeID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('1f2e505c-a43f-41db-855b-9d748984da4b', '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' /* Entity: MJ: AI Agent User Policy Communication Channels */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761'), 'CommunicationBaseMessageTypeID', 'Communication Base Message Type ID', 'MJ Comms base message type (e.g. Email, SMS, Phone, Messaging, Calendar) governed by this row.', 'uniqueidentifier', 16, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, '47248F34-2837-EF11-86D4-6045BDEE16E6', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '75ef989e-1f29-4adf-9fb7-5dfabe0ee857' OR ("EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND "Name" = 'Status')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('75ef989e-1f29-4adf-9fb7-5dfabe0ee857', '02ECD286-DC21-4635-A288-BF7D124B65F0' /* Entity: MJ: Communication Subscriptions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0'), 'Status', 'Status', 'Lifecycle status of the inbound subscription (Pending, Active, Expiring, Expired, Error, or Disabled).', 'nvarchar', 60, 0, 0, FALSE, 'Pending', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'c079f2fa-0b4d-4888-ad2c-85ada788b3d4' OR ("EntityID" = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND "Name" = 'CommunicationProviderID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('c079f2fa-0b4d-4888-ad2c-85ada788b3d4', '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' /* Entity: MJ: AI Agent User Policy Communication Channels */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761'), 'CommunicationProviderID', 'Communication Provider ID', 'Optional specific CommunicationProvider override; NULL applies as the default mode for the base message type.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, '43248F34-2837-EF11-86D4-6045BDEE16E6', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '0b90f7f5-cb5b-4b5a-9f13-8251a046bf19' OR ("EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND "Name" = 'LastError')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('0b90f7f5-cb5b-4b5a-9f13-8251a046bf19', '02ECD286-DC21-4635-A288-BF7D124B65F0' /* Entity: MJ: Communication Subscriptions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0'), 'LastError', 'Last Error', 'Most recent error message encountered when creating, renewing, or processing this subscription.', 'nvarchar', -1, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '53cc0e79-2204-4192-8245-4178ccfec32a' OR ("EntityID" = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND "Name" = 'Mode')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('53cc0e79-2204-4192-8245-4178ccfec32a', '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' /* Entity: MJ: AI Agent User Policy Communication Channels */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761'), 'Mode', 'Mode', 'Execution mode for this channel: Disabled (default), Receive Only, Draft Only, Reply With Approval, or Reply Autonomous.', 'nvarchar', 60, 0, 0, FALSE, 'Disabled', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '62aa65ed-bc9b-47ac-aed5-334162af40c0' OR ("EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND "Name" = 'Configuration')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('62aa65ed-bc9b-47ac-aed5-334162af40c0', '02ECD286-DC21-4635-A288-BF7D124B65F0' /* Entity: MJ: Communication Subscriptions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0'), 'Configuration', 'Configuration', 'Optional JSON object containing provider-specific subscription parameters or cursor state (e.g. Gmail historyId, Graph resource path).', 'nvarchar', -1, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'ddb87cc9-7887-40f7-9e80-adb763170bea' OR ("EntityID" = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND "Name" = 'SettingsJSON')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('ddb87cc9-7887-40f7-9e80-adb763170bea', '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' /* Entity: MJ: AI Agent User Policy Communication Channels */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761'), 'SettingsJSON', 'Settings JSON', 'Optional channel-specific JSON settings conforming to IAgentUserPolicyCommunicationChannelSettings.', 'nvarchar', -1, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '2c936b07-07d2-4fe3-a3cc-75efa0a0e633' OR ("EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND "Name" = '__mj_CreatedAt')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('2c936b07-07d2-4fe3-a3cc-75efa0a0e633', '02ECD286-DC21-4635-A288-BF7D124B65F0' /* Entity: MJ: Communication Subscriptions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0'), '__mj_CreatedAt', 'Created At', NULL, 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '18f226b5-8cdf-4847-8146-b729cab13bd5' OR ("EntityID" = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND "Name" = '__mj_CreatedAt')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('18f226b5-8cdf-4847-8146-b729cab13bd5', '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' /* Entity: MJ: AI Agent User Policy Communication Channels */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761'), '__mj_CreatedAt', 'Created At', NULL, 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '3ef33550-e2ee-4df2-9b22-a32cb51cff6b' OR ("EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND "Name" = '__mj_UpdatedAt')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('3ef33550-e2ee-4df2-9b22-a32cb51cff6b', '02ECD286-DC21-4635-A288-BF7D124B65F0' /* Entity: MJ: Communication Subscriptions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0'), '__mj_UpdatedAt', 'Updated At', NULL, 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '99b930c4-211c-4b77-83a0-c9114de85531' OR ("EntityID" = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND "Name" = '__mj_UpdatedAt')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('99b930c4-211c-4b77-83a0-c9114de85531', '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' /* Entity: MJ: AI Agent User Policy Communication Channels */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761'), '__mj_UpdatedAt', 'Updated At', NULL, 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
-/* SQL text to sync entity unique keys (1 added, 0 updated, 0 removed) */
+/* SQL text to sync entity unique keys (4 added, 0 updated, 0 removed) */
 INSERT INTO __mj."EntityUniqueKey" (
   "ID",
   "EntityID",
@@ -1217,13 +1899,43 @@ INSERT INTO __mj."EntityUniqueKey" (
 )
 VALUES
   (
-    '4628fffc-5ad8-45d0-af45-f58e595ccd51',
-    'F967CB64-3229-46C8-93BB-C46296A199EF',
-    'UX_AIAgentLearningCycleProposal_ApprovalRequestID',
-    'ApprovalRequestID',
-    '([ApprovalRequestID] IS NOT NULL)'
+    'd0b29b16-c4c6-4e91-acd9-6ed986e59f94',
+    '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761',
+    'UX_AIAgentUserPolicyCommChannel_Policy_Type_Default',
+    'AgentUserPolicyID,CommunicationBaseMessageTypeID',
+    '([CommunicationProviderID] IS NULL)'
   );
-/* SQL text to sync entity indexes (6 added, 0 updated, 0 removed) */
+INSERT INTO __mj."EntityUniqueKey" (
+  "ID",
+  "EntityID",
+  "Name",
+  "FieldNames",
+  "FilterDefinition"
+)
+VALUES
+  (
+    '05699600-074a-447c-a0e0-e74cabf94708',
+    '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761',
+    'UX_AIAgentUserPolicyCommChannel_Policy_Type_Provider',
+    'AgentUserPolicyID,CommunicationBaseMessageTypeID,CommunicationProviderID',
+    '([CommunicationProviderID] IS NOT NULL)'
+  );
+INSERT INTO __mj."EntityUniqueKey" (
+  "ID",
+  "EntityID",
+  "Name",
+  "FieldNames",
+  "FilterDefinition"
+)
+VALUES
+  (
+    'fa19ab89-c9f1-4f62-a756-7666336ac107',
+    '8C7F93A7-47C1-4B4F-9894-4BD98182B53B',
+    'UQ_ConversationDetailSourceType_Name',
+    'Name',
+    NULL
+  );
+/* SQL text to sync entity indexes (9 added, 0 updated, 0 removed) */
 INSERT INTO __mj."EntityIndex" (
   "ID",
   "EntityID",
@@ -1240,7 +1952,7 @@ INSERT INTO __mj."EntityIndex" (
   "Description"
 )
 SELECT
-  '55dcc6cc-cf33-41ef-9eb2-781af2daa5cd',
+  'b4a5fd2b-1739-4740-8486-0954a0bf7112',
   '02E26617-130C-4A5A-B4D2-76F06F01C6A1',
   'IDX_FieldSuggestion_SuggestionGroupID',
   'BTree',
@@ -1272,9 +1984,9 @@ INSERT INTO __mj."EntityIndexField" (
   "SortDirection"
 )
 SELECT
-  '192df59a-a3b3-4807-a060-fa5ce7401fd9',
+  '5b8d1d6b-5042-4d58-8cd7-e0c1d3784239',
   "ei"."ID",
-  '00CEEA5E-3AA8-4663-A63D-5282E254CCBB',
+  'C3C3A85E-CDF9-41F3-B9F3-5FC21BB3313A',
   NULL,
   1,
   'Key',
@@ -1307,8 +2019,497 @@ INSERT INTO __mj."EntityIndex" (
   "Description"
 )
 SELECT
-  'ba045ee6-5939-4205-9e0a-9465ff9e8cb7',
-  '02ECD286-DC21-4635-A288-BF7D124B65F0',
+  '90a076f4-3f16-4dea-a4f2-aef4d1582291',
+  '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761',
+  'IDX_AIAgentUserPolicyCommChannel_AgentUserPolicyID',
+  'BTree',
+  'NONCLUSTERED',
+  FALSE,
+  FALSE,
+  FALSE,
+  NULL,
+  FALSE,
+  'Database',
+  'Active',
+  NULL
+WHERE
+  NOT EXISTS(
+    SELECT
+      1
+    FROM __mj."EntityIndex" AS "existing"
+    WHERE
+      "existing"."EntityID" = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761'
+      AND "existing"."Name" = 'IDX_AIAgentUserPolicyCommChannel_AgentUserPolicyID'
+  );
+INSERT INTO __mj."EntityIndexField" (
+  "ID",
+  "EntityIndexID",
+  "EntityFieldID",
+  "Expression",
+  "Sequence",
+  "Role",
+  "SortDirection"
+)
+SELECT
+  '25e03659-7fdf-449f-8213-7b7b41131b7c',
+  "ei"."ID",
+  '4CBCDF6A-235F-4340-AEA0-0F6B7D0B5C5C',
+  NULL,
+  1,
+  'Key',
+  'ASC'
+FROM __mj."EntityIndex" AS "ei"
+WHERE
+  "ei"."EntityID" = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761'
+  AND "ei"."Name" = 'IDX_AIAgentUserPolicyCommChannel_AgentUserPolicyID'
+  AND "ei"."Status" = 'Active'
+  AND NOT EXISTS(
+    SELECT
+      1
+    FROM __mj."EntityIndexField" AS "existingField"
+    WHERE
+      "existingField"."EntityIndexID" = "ei"."ID" AND "existingField"."Sequence" = 1
+  );
+INSERT INTO __mj."EntityIndex" (
+  "ID",
+  "EntityID",
+  "Name",
+  "IndexType",
+  "NativeType",
+  "IsUnique",
+  "IsPrimaryKey",
+  "IsClustered",
+  "FilterDefinition",
+  "HasExpressions",
+  "Source",
+  "Status",
+  "Description"
+)
+SELECT
+  'ab84180b-112e-4a2c-b2ee-78a7837cce07',
+  '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761',
+  'PK_AIAgentUserPolicyCommunicationChannel',
+  'BTree',
+  'CLUSTERED',
+  TRUE,
+  TRUE,
+  TRUE,
+  NULL,
+  FALSE,
+  'Database',
+  'Active',
+  NULL
+WHERE
+  NOT EXISTS(
+    SELECT
+      1
+    FROM __mj."EntityIndex" AS "existing"
+    WHERE
+      "existing"."EntityID" = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761'
+      AND "existing"."Name" = 'PK_AIAgentUserPolicyCommunicationChannel'
+  );
+INSERT INTO __mj."EntityIndexField" (
+  "ID",
+  "EntityIndexID",
+  "EntityFieldID",
+  "Expression",
+  "Sequence",
+  "Role",
+  "SortDirection"
+)
+SELECT
+  '52f779d2-9bb6-40e0-a2d2-7c79417b909d',
+  "ei"."ID",
+  'CF957697-F3EF-4C0B-8E30-A40F1B3F3200',
+  NULL,
+  1,
+  'Key',
+  'ASC'
+FROM __mj."EntityIndex" AS "ei"
+WHERE
+  "ei"."EntityID" = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761'
+  AND "ei"."Name" = 'PK_AIAgentUserPolicyCommunicationChannel'
+  AND "ei"."Status" = 'Active'
+  AND NOT EXISTS(
+    SELECT
+      1
+    FROM __mj."EntityIndexField" AS "existingField"
+    WHERE
+      "existingField"."EntityIndexID" = "ei"."ID" AND "existingField"."Sequence" = 1
+  );
+INSERT INTO __mj."EntityIndex" (
+  "ID",
+  "EntityID",
+  "Name",
+  "IndexType",
+  "NativeType",
+  "IsUnique",
+  "IsPrimaryKey",
+  "IsClustered",
+  "FilterDefinition",
+  "HasExpressions",
+  "Source",
+  "Status",
+  "Description"
+)
+SELECT
+  'bc715f13-1ba2-4f65-a841-64917eeaf684',
+  '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761',
+  'UX_AIAgentUserPolicyCommChannel_Policy_Type_Default',
+  'BTree',
+  'NONCLUSTERED',
+  TRUE,
+  FALSE,
+  FALSE,
+  '([CommunicationProviderID] IS NULL)',
+  FALSE,
+  'Database',
+  'Active',
+  NULL
+WHERE
+  NOT EXISTS(
+    SELECT
+      1
+    FROM __mj."EntityIndex" AS "existing"
+    WHERE
+      "existing"."EntityID" = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761'
+      AND "existing"."Name" = 'UX_AIAgentUserPolicyCommChannel_Policy_Type_Default'
+  );
+INSERT INTO __mj."EntityIndexField" (
+  "ID",
+  "EntityIndexID",
+  "EntityFieldID",
+  "Expression",
+  "Sequence",
+  "Role",
+  "SortDirection"
+)
+SELECT
+  'd2adbda5-49f6-4a69-acc5-4a0c623f08a9',
+  "ei"."ID",
+  '4CBCDF6A-235F-4340-AEA0-0F6B7D0B5C5C',
+  NULL,
+  1,
+  'Key',
+  'ASC'
+FROM __mj."EntityIndex" AS "ei"
+WHERE
+  "ei"."EntityID" = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761'
+  AND "ei"."Name" = 'UX_AIAgentUserPolicyCommChannel_Policy_Type_Default'
+  AND "ei"."Status" = 'Active'
+  AND NOT EXISTS(
+    SELECT
+      1
+    FROM __mj."EntityIndexField" AS "existingField"
+    WHERE
+      "existingField"."EntityIndexID" = "ei"."ID" AND "existingField"."Sequence" = 1
+  );
+INSERT INTO __mj."EntityIndexField" (
+  "ID",
+  "EntityIndexID",
+  "EntityFieldID",
+  "Expression",
+  "Sequence",
+  "Role",
+  "SortDirection"
+)
+SELECT
+  '13fa7048-ca8e-4833-903f-a0bbb27d4507',
+  "ei"."ID",
+  '1F2E505C-A43F-41DB-855B-9D748984DA4B',
+  NULL,
+  2,
+  'Key',
+  'ASC'
+FROM __mj."EntityIndex" AS "ei"
+WHERE
+  "ei"."EntityID" = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761'
+  AND "ei"."Name" = 'UX_AIAgentUserPolicyCommChannel_Policy_Type_Default'
+  AND "ei"."Status" = 'Active'
+  AND NOT EXISTS(
+    SELECT
+      1
+    FROM __mj."EntityIndexField" AS "existingField"
+    WHERE
+      "existingField"."EntityIndexID" = "ei"."ID" AND "existingField"."Sequence" = 2
+  );
+INSERT INTO __mj."EntityIndex" (
+  "ID",
+  "EntityID",
+  "Name",
+  "IndexType",
+  "NativeType",
+  "IsUnique",
+  "IsPrimaryKey",
+  "IsClustered",
+  "FilterDefinition",
+  "HasExpressions",
+  "Source",
+  "Status",
+  "Description"
+)
+SELECT
+  '6ff3d0a1-655e-44d3-be94-db2dd426f339',
+  '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761',
+  'UX_AIAgentUserPolicyCommChannel_Policy_Type_Provider',
+  'BTree',
+  'NONCLUSTERED',
+  TRUE,
+  FALSE,
+  FALSE,
+  '([CommunicationProviderID] IS NOT NULL)',
+  FALSE,
+  'Database',
+  'Active',
+  NULL
+WHERE
+  NOT EXISTS(
+    SELECT
+      1
+    FROM __mj."EntityIndex" AS "existing"
+    WHERE
+      "existing"."EntityID" = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761'
+      AND "existing"."Name" = 'UX_AIAgentUserPolicyCommChannel_Policy_Type_Provider'
+  );
+INSERT INTO __mj."EntityIndexField" (
+  "ID",
+  "EntityIndexID",
+  "EntityFieldID",
+  "Expression",
+  "Sequence",
+  "Role",
+  "SortDirection"
+)
+SELECT
+  '3c5acba8-75e8-4800-bf1d-182f72782272',
+  "ei"."ID",
+  '4CBCDF6A-235F-4340-AEA0-0F6B7D0B5C5C',
+  NULL,
+  1,
+  'Key',
+  'ASC'
+FROM __mj."EntityIndex" AS "ei"
+WHERE
+  "ei"."EntityID" = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761'
+  AND "ei"."Name" = 'UX_AIAgentUserPolicyCommChannel_Policy_Type_Provider'
+  AND "ei"."Status" = 'Active'
+  AND NOT EXISTS(
+    SELECT
+      1
+    FROM __mj."EntityIndexField" AS "existingField"
+    WHERE
+      "existingField"."EntityIndexID" = "ei"."ID" AND "existingField"."Sequence" = 1
+  );
+INSERT INTO __mj."EntityIndexField" (
+  "ID",
+  "EntityIndexID",
+  "EntityFieldID",
+  "Expression",
+  "Sequence",
+  "Role",
+  "SortDirection"
+)
+SELECT
+  '4db7e242-4e64-42d7-934c-c945c3718ff9',
+  "ei"."ID",
+  '1F2E505C-A43F-41DB-855B-9D748984DA4B',
+  NULL,
+  2,
+  'Key',
+  'ASC'
+FROM __mj."EntityIndex" AS "ei"
+WHERE
+  "ei"."EntityID" = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761'
+  AND "ei"."Name" = 'UX_AIAgentUserPolicyCommChannel_Policy_Type_Provider'
+  AND "ei"."Status" = 'Active'
+  AND NOT EXISTS(
+    SELECT
+      1
+    FROM __mj."EntityIndexField" AS "existingField"
+    WHERE
+      "existingField"."EntityIndexID" = "ei"."ID" AND "existingField"."Sequence" = 2
+  );
+INSERT INTO __mj."EntityIndexField" (
+  "ID",
+  "EntityIndexID",
+  "EntityFieldID",
+  "Expression",
+  "Sequence",
+  "Role",
+  "SortDirection"
+)
+SELECT
+  'c3697b2a-7098-4a1e-86ef-446cc67763d7',
+  "ei"."ID",
+  'C079F2FA-0B4D-4888-AD2C-85ADA788B3D4',
+  NULL,
+  3,
+  'Key',
+  'ASC'
+FROM __mj."EntityIndex" AS "ei"
+WHERE
+  "ei"."EntityID" = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761'
+  AND "ei"."Name" = 'UX_AIAgentUserPolicyCommChannel_Policy_Type_Provider'
+  AND "ei"."Status" = 'Active'
+  AND NOT EXISTS(
+    SELECT
+      1
+    FROM __mj."EntityIndexField" AS "existingField"
+    WHERE
+      "existingField"."EntityIndexID" = "ei"."ID" AND "existingField"."Sequence" = 3
+  );
+INSERT INTO __mj."EntityIndex" (
+  "ID",
+  "EntityID",
+  "Name",
+  "IndexType",
+  "NativeType",
+  "IsUnique",
+  "IsPrimaryKey",
+  "IsClustered",
+  "FilterDefinition",
+  "HasExpressions",
+  "Source",
+  "Status",
+  "Description"
+)
+SELECT
+  '7ad5a63e-1dad-497e-b5fb-b658905a2bbc',
+  '8C7F93A7-47C1-4B4F-9894-4BD98182B53B',
+  'PK_ConversationDetailSourceType',
+  'BTree',
+  'CLUSTERED',
+  TRUE,
+  TRUE,
+  TRUE,
+  NULL,
+  FALSE,
+  'Database',
+  'Active',
+  NULL
+WHERE
+  NOT EXISTS(
+    SELECT
+      1
+    FROM __mj."EntityIndex" AS "existing"
+    WHERE
+      "existing"."EntityID" = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B'
+      AND "existing"."Name" = 'PK_ConversationDetailSourceType'
+  );
+INSERT INTO __mj."EntityIndexField" (
+  "ID",
+  "EntityIndexID",
+  "EntityFieldID",
+  "Expression",
+  "Sequence",
+  "Role",
+  "SortDirection"
+)
+SELECT
+  'af4e12d9-b873-4974-a87c-7ef0e8c3c8bc',
+  "ei"."ID",
+  '6001AE7A-8D5F-4DFD-8CC4-6CED0DF4DFCE',
+  NULL,
+  1,
+  'Key',
+  'ASC'
+FROM __mj."EntityIndex" AS "ei"
+WHERE
+  "ei"."EntityID" = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B'
+  AND "ei"."Name" = 'PK_ConversationDetailSourceType'
+  AND "ei"."Status" = 'Active'
+  AND NOT EXISTS(
+    SELECT
+      1
+    FROM __mj."EntityIndexField" AS "existingField"
+    WHERE
+      "existingField"."EntityIndexID" = "ei"."ID" AND "existingField"."Sequence" = 1
+  );
+INSERT INTO __mj."EntityIndex" (
+  "ID",
+  "EntityID",
+  "Name",
+  "IndexType",
+  "NativeType",
+  "IsUnique",
+  "IsPrimaryKey",
+  "IsClustered",
+  "FilterDefinition",
+  "HasExpressions",
+  "Source",
+  "Status",
+  "Description"
+)
+SELECT
+  'ced6ba28-3ef2-45ce-9948-e77a6d118358',
+  '8C7F93A7-47C1-4B4F-9894-4BD98182B53B',
+  'UQ_ConversationDetailSourceType_Name',
+  'BTree',
+  'NONCLUSTERED',
+  TRUE,
+  FALSE,
+  FALSE,
+  NULL,
+  FALSE,
+  'Database',
+  'Active',
+  NULL
+WHERE
+  NOT EXISTS(
+    SELECT
+      1
+    FROM __mj."EntityIndex" AS "existing"
+    WHERE
+      "existing"."EntityID" = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B'
+      AND "existing"."Name" = 'UQ_ConversationDetailSourceType_Name'
+  );
+INSERT INTO __mj."EntityIndexField" (
+  "ID",
+  "EntityIndexID",
+  "EntityFieldID",
+  "Expression",
+  "Sequence",
+  "Role",
+  "SortDirection"
+)
+SELECT
+  'a2c4b1bb-fdac-4e28-8203-ef8050ed1874',
+  "ei"."ID",
+  '9FE84FF3-E9A2-4515-A8A1-D6B1FE8E69C2',
+  NULL,
+  1,
+  'Key',
+  'ASC'
+FROM __mj."EntityIndex" AS "ei"
+WHERE
+  "ei"."EntityID" = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B'
+  AND "ei"."Name" = 'UQ_ConversationDetailSourceType_Name'
+  AND "ei"."Status" = 'Active'
+  AND NOT EXISTS(
+    SELECT
+      1
+    FROM __mj."EntityIndexField" AS "existingField"
+    WHERE
+      "existingField"."EntityIndexID" = "ei"."ID" AND "existingField"."Sequence" = 1
+  );
+INSERT INTO __mj."EntityIndex" (
+  "ID",
+  "EntityID",
+  "Name",
+  "IndexType",
+  "NativeType",
+  "IsUnique",
+  "IsPrimaryKey",
+  "IsClustered",
+  "FilterDefinition",
+  "HasExpressions",
+  "Source",
+  "Status",
+  "Description"
+)
+SELECT
+  '7bc29aa1-35df-4b36-a75a-c9ec3bf9f4bc',
+  '9EB05D02-29ED-4EE6-B5A9-77936078A25E',
   'IDX_CommunicationSubscription_Status_ExpiresAt',
   'BTree',
   'NONCLUSTERED',
@@ -1326,7 +2527,7 @@ WHERE
       1
     FROM __mj."EntityIndex" AS "existing"
     WHERE
-      "existing"."EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0'
+      "existing"."EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'
       AND "existing"."Name" = 'IDX_CommunicationSubscription_Status_ExpiresAt'
   );
 INSERT INTO __mj."EntityIndexField" (
@@ -1339,16 +2540,16 @@ INSERT INTO __mj."EntityIndexField" (
   "SortDirection"
 )
 SELECT
-  '1ba69527-18a1-46fd-91ea-7b839bc5dd01',
+  '64817cd2-4fbb-4338-a0b4-fc5f1418fff9',
   "ei"."ID",
-  '75EF989E-1F29-4ADF-9FB7-5DFABE0EE857',
+  'C41F949C-2E6F-4394-96B7-6F593DEBF698',
   NULL,
   1,
   'Key',
   'ASC'
 FROM __mj."EntityIndex" AS "ei"
 WHERE
-  "ei"."EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0'
+  "ei"."EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'
   AND "ei"."Name" = 'IDX_CommunicationSubscription_Status_ExpiresAt'
   AND "ei"."Status" = 'Active'
   AND NOT EXISTS(
@@ -1368,16 +2569,16 @@ INSERT INTO __mj."EntityIndexField" (
   "SortDirection"
 )
 SELECT
-  '250dd026-3b61-4b8e-9e82-3ec7498a3c2d',
+  '68912677-cced-44f8-a62e-5f2c5b9ce6a0',
   "ei"."ID",
-  '28C9A4C3-15E9-45D8-AB72-362BA85D7201',
+  '006FDA48-36A7-4C38-9811-AFF52792A817',
   NULL,
   2,
   'Key',
   'ASC'
 FROM __mj."EntityIndex" AS "ei"
 WHERE
-  "ei"."EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0'
+  "ei"."EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'
   AND "ei"."Name" = 'IDX_CommunicationSubscription_Status_ExpiresAt'
   AND "ei"."Status" = 'Active'
   AND NOT EXISTS(
@@ -1403,8 +2604,8 @@ INSERT INTO __mj."EntityIndex" (
   "Description"
 )
 SELECT
-  'feb7062c-dd9f-468c-83d6-1f50249a320e',
-  '02ECD286-DC21-4635-A288-BF7D124B65F0',
+  'c475b31d-0a7b-49ea-b541-63bb668f91bf',
+  '9EB05D02-29ED-4EE6-B5A9-77936078A25E',
   'PK_CommunicationSubscription',
   'BTree',
   'CLUSTERED',
@@ -1422,7 +2623,7 @@ WHERE
       1
     FROM __mj."EntityIndex" AS "existing"
     WHERE
-      "existing"."EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0'
+      "existing"."EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'
       AND "existing"."Name" = 'PK_CommunicationSubscription'
   );
 INSERT INTO __mj."EntityIndexField" (
@@ -1435,16 +2636,16 @@ INSERT INTO __mj."EntityIndexField" (
   "SortDirection"
 )
 SELECT
-  'ef6cf7b7-e027-464e-9fc7-61f322cea882',
+  '5ff460e9-359f-49f7-97b6-f222f76826c0',
   "ei"."ID",
-  '13A8B636-907D-4EB5-BCBD-14C554242FE4',
+  '7DA9CE98-E23D-4353-A8BC-0270913727DD',
   NULL,
   1,
   'Key',
   'ASC'
 FROM __mj."EntityIndex" AS "ei"
 WHERE
-  "ei"."EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0'
+  "ei"."EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'
   AND "ei"."Name" = 'PK_CommunicationSubscription'
   AND "ei"."Status" = 'Active'
   AND NOT EXISTS(
@@ -1454,237 +2655,7 @@ WHERE
     WHERE
       "existingField"."EntityIndexID" = "ei"."ID" AND "existingField"."Sequence" = 1
   );
-INSERT INTO __mj."EntityIndex" (
-  "ID",
-  "EntityID",
-  "Name",
-  "IndexType",
-  "NativeType",
-  "IsUnique",
-  "IsPrimaryKey",
-  "IsClustered",
-  "FilterDefinition",
-  "HasExpressions",
-  "Source",
-  "Status",
-  "Description"
-)
-SELECT
-  '4c0046dd-c478-466a-8124-26cf4985d8e8',
-  '88A4A57E-CCD4-403E-BB42-09FB84508609',
-  'IDX_NotetakerSession_LinkedEntity_LinkedRecord',
-  'BTree',
-  'NONCLUSTERED',
-  FALSE,
-  FALSE,
-  FALSE,
-  '([LinkedEntityID] IS NOT NULL AND [LinkedRecordID] IS NOT NULL)',
-  FALSE,
-  'Database',
-  'Active',
-  NULL
-WHERE
-  NOT EXISTS(
-    SELECT
-      1
-    FROM __mj."EntityIndex" AS "existing"
-    WHERE
-      "existing"."EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609'
-      AND "existing"."Name" = 'IDX_NotetakerSession_LinkedEntity_LinkedRecord'
-  );
-INSERT INTO __mj."EntityIndexField" (
-  "ID",
-  "EntityIndexID",
-  "EntityFieldID",
-  "Expression",
-  "Sequence",
-  "Role",
-  "SortDirection"
-)
-SELECT
-  '6a2c573d-b5e5-4173-a0c9-7cae84587db9',
-  "ei"."ID",
-  '81817746-E709-4039-B10B-D7D4AAC036C2',
-  NULL,
-  1,
-  'Key',
-  'ASC'
-FROM __mj."EntityIndex" AS "ei"
-WHERE
-  "ei"."EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609'
-  AND "ei"."Name" = 'IDX_NotetakerSession_LinkedEntity_LinkedRecord'
-  AND "ei"."Status" = 'Active'
-  AND NOT EXISTS(
-    SELECT
-      1
-    FROM __mj."EntityIndexField" AS "existingField"
-    WHERE
-      "existingField"."EntityIndexID" = "ei"."ID" AND "existingField"."Sequence" = 1
-  );
-INSERT INTO __mj."EntityIndexField" (
-  "ID",
-  "EntityIndexID",
-  "EntityFieldID",
-  "Expression",
-  "Sequence",
-  "Role",
-  "SortDirection"
-)
-SELECT
-  '116a6ba6-d33a-416e-a304-e8121e548fcb',
-  "ei"."ID",
-  'D9635C52-F64E-4810-B040-EE995200C854',
-  NULL,
-  2,
-  'Key',
-  'ASC'
-FROM __mj."EntityIndex" AS "ei"
-WHERE
-  "ei"."EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609'
-  AND "ei"."Name" = 'IDX_NotetakerSession_LinkedEntity_LinkedRecord'
-  AND "ei"."Status" = 'Active'
-  AND NOT EXISTS(
-    SELECT
-      1
-    FROM __mj."EntityIndexField" AS "existingField"
-    WHERE
-      "existingField"."EntityIndexID" = "ei"."ID" AND "existingField"."Sequence" = 2
-  );
-INSERT INTO __mj."EntityIndex" (
-  "ID",
-  "EntityID",
-  "Name",
-  "IndexType",
-  "NativeType",
-  "IsUnique",
-  "IsPrimaryKey",
-  "IsClustered",
-  "FilterDefinition",
-  "HasExpressions",
-  "Source",
-  "Status",
-  "Description"
-)
-SELECT
-  '2ee5d597-5253-40f1-a0ce-008d177559f7',
-  '88A4A57E-CCD4-403E-BB42-09FB84508609',
-  'PK_NotetakerSession',
-  'BTree',
-  'CLUSTERED',
-  TRUE,
-  TRUE,
-  TRUE,
-  NULL,
-  FALSE,
-  'Database',
-  'Active',
-  NULL
-WHERE
-  NOT EXISTS(
-    SELECT
-      1
-    FROM __mj."EntityIndex" AS "existing"
-    WHERE
-      "existing"."EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609'
-      AND "existing"."Name" = 'PK_NotetakerSession'
-  );
-INSERT INTO __mj."EntityIndexField" (
-  "ID",
-  "EntityIndexID",
-  "EntityFieldID",
-  "Expression",
-  "Sequence",
-  "Role",
-  "SortDirection"
-)
-SELECT
-  '56595971-4437-485c-9e03-057a6196f860',
-  "ei"."ID",
-  '6A963340-B67D-413B-9D25-BE72AFB73317',
-  NULL,
-  1,
-  'Key',
-  'ASC'
-FROM __mj."EntityIndex" AS "ei"
-WHERE
-  "ei"."EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609'
-  AND "ei"."Name" = 'PK_NotetakerSession'
-  AND "ei"."Status" = 'Active'
-  AND NOT EXISTS(
-    SELECT
-      1
-    FROM __mj."EntityIndexField" AS "existingField"
-    WHERE
-      "existingField"."EntityIndexID" = "ei"."ID" AND "existingField"."Sequence" = 1
-  );
-INSERT INTO __mj."EntityIndex" (
-  "ID",
-  "EntityID",
-  "Name",
-  "IndexType",
-  "NativeType",
-  "IsUnique",
-  "IsPrimaryKey",
-  "IsClustered",
-  "FilterDefinition",
-  "HasExpressions",
-  "Source",
-  "Status",
-  "Description"
-)
-SELECT
-  '11385aa2-5f5e-458b-9eda-4f5673c2c95f',
-  'F967CB64-3229-46C8-93BB-C46296A199EF',
-  'UX_AIAgentLearningCycleProposal_ApprovalRequestID',
-  'BTree',
-  'NONCLUSTERED',
-  TRUE,
-  FALSE,
-  FALSE,
-  '([ApprovalRequestID] IS NOT NULL)',
-  FALSE,
-  'Database',
-  'Active',
-  NULL
-WHERE
-  NOT EXISTS(
-    SELECT
-      1
-    FROM __mj."EntityIndex" AS "existing"
-    WHERE
-      "existing"."EntityID" = 'F967CB64-3229-46C8-93BB-C46296A199EF'
-      AND "existing"."Name" = 'UX_AIAgentLearningCycleProposal_ApprovalRequestID'
-  );
-INSERT INTO __mj."EntityIndexField" (
-  "ID",
-  "EntityIndexID",
-  "EntityFieldID",
-  "Expression",
-  "Sequence",
-  "Role",
-  "SortDirection"
-)
-SELECT
-  '728fe29c-6e4a-45a0-b853-e03195e1f94a',
-  "ei"."ID",
-  '916FDBFC-E213-4AA4-B994-D3F8CB20B32C',
-  NULL,
-  1,
-  'Key',
-  'ASC'
-FROM __mj."EntityIndex" AS "ei"
-WHERE
-  "ei"."EntityID" = 'F967CB64-3229-46C8-93BB-C46296A199EF'
-  AND "ei"."Name" = 'UX_AIAgentLearningCycleProposal_ApprovalRequestID'
-  AND "ei"."Status" = 'Active'
-  AND NOT EXISTS(
-    SELECT
-      1
-    FROM __mj."EntityIndexField" AS "existingField"
-    WHERE
-      "existingField"."EntityIndexID" = "ei"."ID" AND "existingField"."Sequence" = 1
-  );
-/* SQL text to sync 4 entity field value row(s) for entity field ID 8B929A92-D07C-4ACA-B63A-9E9BE8A6EEDC */
+/* SQL text to sync 5 entity field value row(s) for entity field ID 53CC0E79-2204-4192-8245-4178CCFEC32A */
 INSERT INTO __mj."EntityFieldValue" (
   "ID",
   "EntityFieldID",
@@ -1697,8 +2668,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '692c933d-0e36-404f-8ede-1cbff007a9e8',
-    '8B929A92-D07C-4ACA-B63A-9E9BE8A6EEDC',
+    '8bccb74e-791f-4244-bd8b-926d90efa9d9',
+    '53CC0E79-2204-4192-8245-4178CCFEC32A',
     1,
     'Disabled',
     'Disabled',
@@ -1718,9 +2689,30 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    'ab1f6faf-d829-458b-8260-c3a2ef607879',
-    '8B929A92-D07C-4ACA-B63A-9E9BE8A6EEDC',
+    '670e0a1e-0491-4698-bf56-df1cfec70f2b',
+    '53CC0E79-2204-4192-8245-4178CCFEC32A',
     2,
+    'Draft Only',
+    'Draft Only',
+    'Check',
+    NOW(),
+    NOW()
+  );
+INSERT INTO __mj."EntityFieldValue" (
+  "ID",
+  "EntityFieldID",
+  "Sequence",
+  "Value",
+  "Code",
+  "Source",
+  "__mj_CreatedAt",
+  "__mj_UpdatedAt"
+)
+VALUES
+  (
+    '739bfd85-8539-46c7-9cf9-b3ec86d9be63',
+    '53CC0E79-2204-4192-8245-4178CCFEC32A',
+    3,
     'Receive Only',
     'Receive Only',
     'Check',
@@ -1739,9 +2731,9 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '4dade8b4-463d-463e-8400-551837c89159',
-    '8B929A92-D07C-4ACA-B63A-9E9BE8A6EEDC',
-    3,
+    '58d3ea1a-9672-4752-a653-f9e4ac9d7313',
+    '53CC0E79-2204-4192-8245-4178CCFEC32A',
+    4,
     'Reply Autonomous',
     'Reply Autonomous',
     'Check',
@@ -1760,297 +2752,19 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '42416c37-b79f-4bc1-9ba5-650e74c28d73',
-    '8B929A92-D07C-4ACA-B63A-9E9BE8A6EEDC',
-    4,
-    'Reply With Approval',
-    'Reply With Approval',
-    'Check',
-    NOW(),
-    NOW()
-  );
-/* SQL text to update ValueListType for entity field ID 8B929A92-D07C-4ACA-B63A-9E9BE8A6EEDC */
-UPDATE __mj."EntityField" SET "ValueListType" = 'List'
-WHERE
-  "ID" = '8B929A92-D07C-4ACA-B63A-9E9BE8A6EEDC';
-/* SQL text to sync 13 entity field value row(s) for entity field ID E9801AAC-8E13-4834-8BEC-F9803D37942B */
-INSERT INTO __mj."EntityFieldValue" (
-  "ID",
-  "EntityFieldID",
-  "Sequence",
-  "Value",
-  "Code",
-  "Source",
-  "__mj_CreatedAt",
-  "__mj_UpdatedAt"
-)
-VALUES
-  (
-    'fc344d7c-82c5-45e7-b013-1097f8f28edb',
-    'E9801AAC-8E13-4834-8BEC-F9803D37942B',
-    1,
-    'Agent Channel',
-    'Agent Channel',
-    'Check',
-    NOW(),
-    NOW()
-  );
-INSERT INTO __mj."EntityFieldValue" (
-  "ID",
-  "EntityFieldID",
-  "Sequence",
-  "Value",
-  "Code",
-  "Source",
-  "__mj_CreatedAt",
-  "__mj_UpdatedAt"
-)
-VALUES
-  (
-    '3b94c678-fb12-447c-acd4-10c0a772fee7',
-    'E9801AAC-8E13-4834-8BEC-F9803D37942B',
-    2,
-    'Chat',
-    'Chat',
-    'Check',
-    NOW(),
-    NOW()
-  );
-INSERT INTO __mj."EntityFieldValue" (
-  "ID",
-  "EntityFieldID",
-  "Sequence",
-  "Value",
-  "Code",
-  "Source",
-  "__mj_CreatedAt",
-  "__mj_UpdatedAt"
-)
-VALUES
-  (
-    '307783b5-0b70-4d4f-b3f9-3b05d8b44c07',
-    'E9801AAC-8E13-4834-8BEC-F9803D37942B',
-    3,
-    'Email',
-    'Email',
-    'Check',
-    NOW(),
-    NOW()
-  );
-INSERT INTO __mj."EntityFieldValue" (
-  "ID",
-  "EntityFieldID",
-  "Sequence",
-  "Value",
-  "Code",
-  "Source",
-  "__mj_CreatedAt",
-  "__mj_UpdatedAt"
-)
-VALUES
-  (
-    '1a2f1780-d69c-4f55-9829-644eeaf721fd',
-    'E9801AAC-8E13-4834-8BEC-F9803D37942B',
-    4,
-    'Inter Agent',
-    'Inter Agent',
-    'Check',
-    NOW(),
-    NOW()
-  );
-INSERT INTO __mj."EntityFieldValue" (
-  "ID",
-  "EntityFieldID",
-  "Sequence",
-  "Value",
-  "Code",
-  "Source",
-  "__mj_CreatedAt",
-  "__mj_UpdatedAt"
-)
-VALUES
-  (
-    '69aeae56-d2d7-4233-be33-dbb4bbb3db4d',
-    'E9801AAC-8E13-4834-8BEC-F9803D37942B',
+    '0350a9a0-3e11-4812-8db8-8995d55cc3ea',
+    '53CC0E79-2204-4192-8245-4178CCFEC32A',
     5,
-    'Phone',
-    'Phone',
+    'Reply With Approval',
+    'Reply With Approval',
     'Check',
     NOW(),
     NOW()
   );
-INSERT INTO __mj."EntityFieldValue" (
-  "ID",
-  "EntityFieldID",
-  "Sequence",
-  "Value",
-  "Code",
-  "Source",
-  "__mj_CreatedAt",
-  "__mj_UpdatedAt"
-)
-VALUES
-  (
-    '5e80cbcf-f68b-4573-848e-6703dcff57ee',
-    'E9801AAC-8E13-4834-8BEC-F9803D37942B',
-    6,
-    'Routine',
-    'Routine',
-    'Check',
-    NOW(),
-    NOW()
-  );
-INSERT INTO __mj."EntityFieldValue" (
-  "ID",
-  "EntityFieldID",
-  "Sequence",
-  "Value",
-  "Code",
-  "Source",
-  "__mj_CreatedAt",
-  "__mj_UpdatedAt"
-)
-VALUES
-  (
-    '64d0cd3d-679a-4c39-9555-cf159e2b307c',
-    'E9801AAC-8E13-4834-8BEC-F9803D37942B',
-    7,
-    'SMS',
-    'SMS',
-    'Check',
-    NOW(),
-    NOW()
-  );
-INSERT INTO __mj."EntityFieldValue" (
-  "ID",
-  "EntityFieldID",
-  "Sequence",
-  "Value",
-  "Code",
-  "Source",
-  "__mj_CreatedAt",
-  "__mj_UpdatedAt"
-)
-VALUES
-  (
-    '788b7b49-7c4c-4c4f-823d-cb8aac67d1e4',
-    'E9801AAC-8E13-4834-8BEC-F9803D37942B',
-    8,
-    'Slack',
-    'Slack',
-    'Check',
-    NOW(),
-    NOW()
-  );
-INSERT INTO __mj."EntityFieldValue" (
-  "ID",
-  "EntityFieldID",
-  "Sequence",
-  "Value",
-  "Code",
-  "Source",
-  "__mj_CreatedAt",
-  "__mj_UpdatedAt"
-)
-VALUES
-  (
-    '20897ead-d246-48d0-8a67-f849180b06ea',
-    'E9801AAC-8E13-4834-8BEC-F9803D37942B',
-    9,
-    'System',
-    'System',
-    'Check',
-    NOW(),
-    NOW()
-  );
-INSERT INTO __mj."EntityFieldValue" (
-  "ID",
-  "EntityFieldID",
-  "Sequence",
-  "Value",
-  "Code",
-  "Source",
-  "__mj_CreatedAt",
-  "__mj_UpdatedAt"
-)
-VALUES
-  (
-    '518ddd6d-4348-4293-b5a6-d3ec90a7799a',
-    'E9801AAC-8E13-4834-8BEC-F9803D37942B',
-    10,
-    'Teams',
-    'Teams',
-    'Check',
-    NOW(),
-    NOW()
-  );
-INSERT INTO __mj."EntityFieldValue" (
-  "ID",
-  "EntityFieldID",
-  "Sequence",
-  "Value",
-  "Code",
-  "Source",
-  "__mj_CreatedAt",
-  "__mj_UpdatedAt"
-)
-VALUES
-  (
-    '366ec43b-24a1-4c93-bbe8-48a23f4e8a8c',
-    'E9801AAC-8E13-4834-8BEC-F9803D37942B',
-    11,
-    'Wake',
-    'Wake',
-    'Check',
-    NOW(),
-    NOW()
-  );
-INSERT INTO __mj."EntityFieldValue" (
-  "ID",
-  "EntityFieldID",
-  "Sequence",
-  "Value",
-  "Code",
-  "Source",
-  "__mj_CreatedAt",
-  "__mj_UpdatedAt"
-)
-VALUES
-  (
-    'bf5d2703-d5e6-4579-93db-ca0d84f5dc15',
-    'E9801AAC-8E13-4834-8BEC-F9803D37942B',
-    12,
-    'Webhook',
-    'Webhook',
-    'Check',
-    NOW(),
-    NOW()
-  );
-INSERT INTO __mj."EntityFieldValue" (
-  "ID",
-  "EntityFieldID",
-  "Sequence",
-  "Value",
-  "Code",
-  "Source",
-  "__mj_CreatedAt",
-  "__mj_UpdatedAt"
-)
-VALUES
-  (
-    'cecfae4f-fc55-4f0f-a937-d1a55fc51251',
-    'E9801AAC-8E13-4834-8BEC-F9803D37942B',
-    13,
-    'WhatsApp',
-    'WhatsApp',
-    'Check',
-    NOW(),
-    NOW()
-  );
-/* SQL text to update ValueListType for entity field ID E9801AAC-8E13-4834-8BEC-F9803D37942B */
+/* SQL text to update ValueListType for entity field ID 53CC0E79-2204-4192-8245-4178CCFEC32A */
 UPDATE __mj."EntityField" SET "ValueListType" = 'List'
 WHERE
-  "ID" = 'E9801AAC-8E13-4834-8BEC-F9803D37942B';
+  "ID" = '53CC0E79-2204-4192-8245-4178CCFEC32A';
 /* SQL text to sync 1 entity field value row(s) for entity field ID 40A7DF8E-E415-4B54-A45D-7E1C8C5B9476 */
 INSERT INTO __mj."EntityFieldValue" (
   "ID",
@@ -2064,7 +2778,7 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '25953959-a828-4735-825e-a23745cc53fb',
+    '3ac0cd0d-5506-4f86-b607-94e8c21c7d81',
     '40A7DF8E-E415-4B54-A45D-7E1C8C5B9476',
     5,
     'System',
@@ -2086,7 +2800,7 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    'e953cf90-8bac-40c0-96b8-4550904ad9b2',
+    '946fbe7f-aba0-4fd9-b392-d769a8553adf',
     '191079EE-EF74-4BBA-B055-2E03E5EC3D44',
     2,
     'Auto Applied',
@@ -2107,7 +2821,7 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '11f92535-340b-4726-87a1-422b490eb35e',
+    'ed7e05cf-1ff6-4b68-9698-6b87d69a98e9',
     '191079EE-EF74-4BBA-B055-2E03E5EC3D44',
     5,
     'Undone',
@@ -2122,7 +2836,7 @@ WHERE
 UPDATE __mj."EntityFieldValue" SET "Sequence" = 4
 WHERE
   "ID" = 'B5FFB136-F213-4968-8CBC-A89729519388';
-/* SQL text to sync 4 entity field value row(s) for entity field ID B99F7C71-B581-46D1-91E6-4D7CE054EE57 */
+/* SQL text to sync 4 entity field value row(s) for entity field ID 31DFF341-F4EB-4E2A-9D98-D0790D03B7E1 */
 INSERT INTO __mj."EntityFieldValue" (
   "ID",
   "EntityFieldID",
@@ -2135,8 +2849,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '1220fc5f-6989-4272-bfad-4563a3bdd1ab',
-    'B99F7C71-B581-46D1-91E6-4D7CE054EE57',
+    'cb341c08-da24-4316-b46f-cc12a04a7042',
+    '31DFF341-F4EB-4E2A-9D98-D0790D03B7E1',
     1,
     'Admin',
     'Admin',
@@ -2156,8 +2870,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    'b07efef0-8c03-4a98-857e-0085c9a25bfa',
-    'B99F7C71-B581-46D1-91E6-4D7CE054EE57',
+    'f3805d0e-bd86-4051-bc3b-0634b5bc609b',
+    '31DFF341-F4EB-4E2A-9D98-D0790D03B7E1',
     2,
     'Email Code',
     'Email Code',
@@ -2177,8 +2891,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '8a9fb7d2-0d03-4be1-ab42-d44ad284a7ca',
-    'B99F7C71-B581-46D1-91E6-4D7CE054EE57',
+    '182af82a-29b4-40fd-82a7-5e1c5dc3d80b',
+    '31DFF341-F4EB-4E2A-9D98-D0790D03B7E1',
     3,
     'SMS Code',
     'SMS Code',
@@ -2198,8 +2912,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '95e85739-bf20-4f84-8d3c-8bb5f1b68e63',
-    'B99F7C71-B581-46D1-91E6-4D7CE054EE57',
+    '5f573696-3938-4b53-9415-b625e26732d2',
+    '31DFF341-F4EB-4E2A-9D98-D0790D03B7E1',
     4,
     'SSO',
     'SSO',
@@ -2207,11 +2921,11 @@ VALUES
     NOW(),
     NOW()
   );
-/* SQL text to update ValueListType for entity field ID B99F7C71-B581-46D1-91E6-4D7CE054EE57 */
+/* SQL text to update ValueListType for entity field ID 31DFF341-F4EB-4E2A-9D98-D0790D03B7E1 */
 UPDATE __mj."EntityField" SET "ValueListType" = 'List'
 WHERE
-  "ID" = 'B99F7C71-B581-46D1-91E6-4D7CE054EE57';
-/* SQL text to sync 6 entity field value row(s) for entity field ID 75EF989E-1F29-4ADF-9FB7-5DFABE0EE857 */
+  "ID" = '31DFF341-F4EB-4E2A-9D98-D0790D03B7E1';
+/* SQL text to sync 6 entity field value row(s) for entity field ID C41F949C-2E6F-4394-96B7-6F593DEBF698 */
 INSERT INTO __mj."EntityFieldValue" (
   "ID",
   "EntityFieldID",
@@ -2224,8 +2938,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '58809f8b-f6f2-4ef0-9577-0c2de3ff7b19',
-    '75EF989E-1F29-4ADF-9FB7-5DFABE0EE857',
+    '40616abe-a2a7-457e-a180-aa64cdeb194d',
+    'C41F949C-2E6F-4394-96B7-6F593DEBF698',
     1,
     'Active',
     'Active',
@@ -2245,8 +2959,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '0d3391f3-0489-45eb-ab45-19df3ca02748',
-    '75EF989E-1F29-4ADF-9FB7-5DFABE0EE857',
+    'a96f443b-f23e-4149-935e-7b92e7aa4139',
+    'C41F949C-2E6F-4394-96B7-6F593DEBF698',
     2,
     'Disabled',
     'Disabled',
@@ -2266,8 +2980,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '18b1867f-4299-49b9-9bf5-12f22579106e',
-    '75EF989E-1F29-4ADF-9FB7-5DFABE0EE857',
+    '37d12c54-89d5-429c-bfb0-6c65838e69d7',
+    'C41F949C-2E6F-4394-96B7-6F593DEBF698',
     3,
     'Error',
     'Error',
@@ -2287,8 +3001,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '7ed009f2-a90a-409e-9122-b67d6aaa196f',
-    '75EF989E-1F29-4ADF-9FB7-5DFABE0EE857',
+    '33879a47-7b7f-49e2-8f8e-9dbb61fa61d7',
+    'C41F949C-2E6F-4394-96B7-6F593DEBF698',
     4,
     'Expired',
     'Expired',
@@ -2308,8 +3022,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    'c0962a75-24f0-4906-b5c3-c1092601e10c',
-    '75EF989E-1F29-4ADF-9FB7-5DFABE0EE857',
+    '0e6646d8-d823-4323-95c8-20c14e09fa1e',
+    'C41F949C-2E6F-4394-96B7-6F593DEBF698',
     5,
     'Expiring',
     'Expiring',
@@ -2329,8 +3043,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '4f97f748-fd81-4d28-9caf-d82863ad1308',
-    '75EF989E-1F29-4ADF-9FB7-5DFABE0EE857',
+    '35521d74-f960-4326-9bf6-4801424b2d45',
+    'C41F949C-2E6F-4394-96B7-6F593DEBF698',
     6,
     'Pending',
     'Pending',
@@ -2338,443 +3052,10 @@ VALUES
     NOW(),
     NOW()
   );
-/* SQL text to update ValueListType for entity field ID 75EF989E-1F29-4ADF-9FB7-5DFABE0EE857 */
+/* SQL text to update ValueListType for entity field ID C41F949C-2E6F-4394-96B7-6F593DEBF698 */
 UPDATE __mj."EntityField" SET "ValueListType" = 'List'
 WHERE
-  "ID" = '75EF989E-1F29-4ADF-9FB7-5DFABE0EE857';
-/* SQL text to sync 3 entity field value row(s) for entity field ID FFAE3B8E-9B1B-48D7-88F1-C0F5DE3CD8D7 */
-INSERT INTO __mj."EntityFieldValue" (
-  "ID",
-  "EntityFieldID",
-  "Sequence",
-  "Value",
-  "Code",
-  "Source",
-  "__mj_CreatedAt",
-  "__mj_UpdatedAt"
-)
-VALUES
-  (
-    '595385b5-fb75-40f0-9afb-d9a230aed1e2',
-    'FFAE3B8E-9B1B-48D7-88F1-C0F5DE3CD8D7',
-    1,
-    'Desktop',
-    'Desktop',
-    'Check',
-    NOW(),
-    NOW()
-  );
-INSERT INTO __mj."EntityFieldValue" (
-  "ID",
-  "EntityFieldID",
-  "Sequence",
-  "Value",
-  "Code",
-  "Source",
-  "__mj_CreatedAt",
-  "__mj_UpdatedAt"
-)
-VALUES
-  (
-    '2f76ce4a-d18a-43c5-b18e-cb144177799c',
-    'FFAE3B8E-9B1B-48D7-88F1-C0F5DE3CD8D7',
-    2,
-    'Mobile',
-    'Mobile',
-    'Check',
-    NOW(),
-    NOW()
-  );
-INSERT INTO __mj."EntityFieldValue" (
-  "ID",
-  "EntityFieldID",
-  "Sequence",
-  "Value",
-  "Code",
-  "Source",
-  "__mj_CreatedAt",
-  "__mj_UpdatedAt"
-)
-VALUES
-  (
-    '7af5113f-d6de-4b9b-b42a-dcdb5abc621a',
-    'FFAE3B8E-9B1B-48D7-88F1-C0F5DE3CD8D7',
-    3,
-    'Web',
-    'Web',
-    'Check',
-    NOW(),
-    NOW()
-  );
-/* SQL text to update ValueListType for entity field ID FFAE3B8E-9B1B-48D7-88F1-C0F5DE3CD8D7 */
-UPDATE __mj."EntityField" SET "ValueListType" = 'List'
-WHERE
-  "ID" = 'FFAE3B8E-9B1B-48D7-88F1-C0F5DE3CD8D7';
-/* SQL text to sync 6 entity field value row(s) for entity field ID F90B1C79-CCAA-446B-96BF-F0A670C05FBB */
-INSERT INTO __mj."EntityFieldValue" (
-  "ID",
-  "EntityFieldID",
-  "Sequence",
-  "Value",
-  "Code",
-  "Source",
-  "__mj_CreatedAt",
-  "__mj_UpdatedAt"
-)
-VALUES
-  (
-    '153cc55a-5f5f-4e6e-8ee3-9388442d0603',
-    'F90B1C79-CCAA-446B-96BF-F0A670C05FBB',
-    1,
-    'Cancelled',
-    'Cancelled',
-    'Check',
-    NOW(),
-    NOW()
-  );
-INSERT INTO __mj."EntityFieldValue" (
-  "ID",
-  "EntityFieldID",
-  "Sequence",
-  "Value",
-  "Code",
-  "Source",
-  "__mj_CreatedAt",
-  "__mj_UpdatedAt"
-)
-VALUES
-  (
-    '8c0748ed-fd89-4913-a3fd-f434a3aac3dc',
-    'F90B1C79-CCAA-446B-96BF-F0A670C05FBB',
-    2,
-    'Completed',
-    'Completed',
-    'Check',
-    NOW(),
-    NOW()
-  );
-INSERT INTO __mj."EntityFieldValue" (
-  "ID",
-  "EntityFieldID",
-  "Sequence",
-  "Value",
-  "Code",
-  "Source",
-  "__mj_CreatedAt",
-  "__mj_UpdatedAt"
-)
-VALUES
-  (
-    '2103579a-92ee-4fc4-9440-50e438f65b2e',
-    'F90B1C79-CCAA-446B-96BF-F0A670C05FBB',
-    3,
-    'Failed',
-    'Failed',
-    'Check',
-    NOW(),
-    NOW()
-  );
-INSERT INTO __mj."EntityFieldValue" (
-  "ID",
-  "EntityFieldID",
-  "Sequence",
-  "Value",
-  "Code",
-  "Source",
-  "__mj_CreatedAt",
-  "__mj_UpdatedAt"
-)
-VALUES
-  (
-    '54b37fc4-7c95-416e-90f3-2cf5fb05999d',
-    'F90B1C79-CCAA-446B-96BF-F0A670C05FBB',
-    4,
-    'Recording',
-    'Recording',
-    'Check',
-    NOW(),
-    NOW()
-  );
-INSERT INTO __mj."EntityFieldValue" (
-  "ID",
-  "EntityFieldID",
-  "Sequence",
-  "Value",
-  "Code",
-  "Source",
-  "__mj_CreatedAt",
-  "__mj_UpdatedAt"
-)
-VALUES
-  (
-    '78851535-3daa-4c3e-86ee-bcd287f5b3f7',
-    'F90B1C79-CCAA-446B-96BF-F0A670C05FBB',
-    5,
-    'Transcribing',
-    'Transcribing',
-    'Check',
-    NOW(),
-    NOW()
-  );
-INSERT INTO __mj."EntityFieldValue" (
-  "ID",
-  "EntityFieldID",
-  "Sequence",
-  "Value",
-  "Code",
-  "Source",
-  "__mj_CreatedAt",
-  "__mj_UpdatedAt"
-)
-VALUES
-  (
-    '4aa15ebc-ca39-4cfb-a24c-2e9851a40e60',
-    'F90B1C79-CCAA-446B-96BF-F0A670C05FBB',
-    6,
-    'Uploading',
-    'Uploading',
-    'Check',
-    NOW(),
-    NOW()
-  );
-/* SQL text to update ValueListType for entity field ID F90B1C79-CCAA-446B-96BF-F0A670C05FBB */
-UPDATE __mj."EntityField" SET "ValueListType" = 'List'
-WHERE
-  "ID" = 'F90B1C79-CCAA-446B-96BF-F0A670C05FBB';
-/* SQL text to sync 3 entity field value row(s) for entity field ID D8D731CE-4235-4220-AE93-15369D28A338 */
-INSERT INTO __mj."EntityFieldValue" (
-  "ID",
-  "EntityFieldID",
-  "Sequence",
-  "Value",
-  "Code",
-  "Source",
-  "__mj_CreatedAt",
-  "__mj_UpdatedAt"
-)
-VALUES
-  (
-    'c092daae-3623-4a29-ad4b-bce9eef89334',
-    'D8D731CE-4235-4220-AE93-15369D28A338',
-    1,
-    'Delete After Transcription',
-    'Delete After Transcription',
-    'Check',
-    NOW(),
-    NOW()
-  );
-INSERT INTO __mj."EntityFieldValue" (
-  "ID",
-  "EntityFieldID",
-  "Sequence",
-  "Value",
-  "Code",
-  "Source",
-  "__mj_CreatedAt",
-  "__mj_UpdatedAt"
-)
-VALUES
-  (
-    'ac0b06e1-86f9-4240-bf4f-44343a9e329c',
-    'D8D731CE-4235-4220-AE93-15369D28A338',
-    2,
-    'Retain Indefinitely',
-    'Retain Indefinitely',
-    'Check',
-    NOW(),
-    NOW()
-  );
-INSERT INTO __mj."EntityFieldValue" (
-  "ID",
-  "EntityFieldID",
-  "Sequence",
-  "Value",
-  "Code",
-  "Source",
-  "__mj_CreatedAt",
-  "__mj_UpdatedAt"
-)
-VALUES
-  (
-    '44a61cc5-325e-43a5-821f-db4910fa38c4',
-    'D8D731CE-4235-4220-AE93-15369D28A338',
-    3,
-    'Retain Temporarily',
-    'Retain Temporarily',
-    'Check',
-    NOW(),
-    NOW()
-  );
-/* SQL text to update ValueListType for entity field ID D8D731CE-4235-4220-AE93-15369D28A338 */
-UPDATE __mj."EntityField" SET "ValueListType" = 'List'
-WHERE
-  "ID" = 'D8D731CE-4235-4220-AE93-15369D28A338';
-/* SQL text to sync 2 entity field value row(s) for entity field ID 434FE1AB-A430-4AEA-9507-0A75D552AE70 */
-INSERT INTO __mj."EntityFieldValue" (
-  "ID",
-  "EntityFieldID",
-  "Sequence",
-  "Value",
-  "Code",
-  "Source",
-  "__mj_CreatedAt",
-  "__mj_UpdatedAt"
-)
-VALUES
-  (
-    '54e4528c-0be8-42f3-95f1-77c34f60d1db',
-    '434FE1AB-A430-4AEA-9507-0A75D552AE70',
-    1,
-    'Cloud',
-    'Cloud',
-    'Check',
-    NOW(),
-    NOW()
-  );
-INSERT INTO __mj."EntityFieldValue" (
-  "ID",
-  "EntityFieldID",
-  "Sequence",
-  "Value",
-  "Code",
-  "Source",
-  "__mj_CreatedAt",
-  "__mj_UpdatedAt"
-)
-VALUES
-  (
-    '28b867bc-be69-472c-8d1e-153a934a57f1',
-    '434FE1AB-A430-4AEA-9507-0A75D552AE70',
-    2,
-    'Local',
-    'Local',
-    'Check',
-    NOW(),
-    NOW()
-  );
-/* SQL text to update ValueListType for entity field ID 434FE1AB-A430-4AEA-9507-0A75D552AE70 */
-UPDATE __mj."EntityField" SET "ValueListType" = 'List'
-WHERE
-  "ID" = '434FE1AB-A430-4AEA-9507-0A75D552AE70';
-/* Deterministic search-flag hygiene — seed name fields */
-UPDATE __mj."EntityField" SET "IncludeInUserSearchAPI" = TRUE, "UserSearchPredicateAPI" = 'BeginsWith'
-WHERE
-  "ID" IN (
-    SELECT
-      "ranked"."ID"
-    FROM (
-      SELECT
-        "f"."ID",
-        ROW_NUMBER() OVER (PARTITION BY "f"."EntityID" ORDER BY "f"."Sequence", "f"."Name") AS "rn"
-      FROM __mj."EntityField" AS "f"
-      INNER JOIN __mj."Entity" AS "e"
-        ON "e"."ID" = "f"."EntityID"
-      WHERE
-        LOWER("f"."Name") IN (
-          'name',
-          'title',
-          'firstname',
-          'lastname',
-          'middlename',
-          'displayname',
-          'fullname',
-          'label'
-        )
-        AND "f"."AutoUpdateIncludeInUserSearchAPI" = TRUE
-        AND "f"."IncludeInUserSearchAPI" = FALSE
-        AND COALESCE("f"."IsPrimaryKey", FALSE) = FALSE
-        AND COALESCE("f"."IsVirtual", FALSE) = FALSE
-        AND LOWER("f"."Type") IN ('nvarchar', 'varchar', 'char', 'nchar')
-        AND COALESCE("f"."Length", 0) <> -1
-        AND "e"."VirtualEntity" = FALSE
-        AND "e"."AllowUserSearchAPI" = TRUE
-        AND COALESCE("e"."FullTextSearchEnabled", FALSE) = FALSE
-        AND NOT (
-          (
-            "e"."Name" = 'Logs' OR "e"."Name" LIKE '% Logs'
-          )
-          OR (
-            "e"."Name" = 'Log' OR "e"."Name" LIKE '% Log'
-          )
-          OR (
-            "e"."Name" = 'Runs' OR "e"."Name" LIKE '% Runs'
-          )
-          OR (
-            "e"."Name" = 'Run' OR "e"."Name" LIKE '% Run'
-          )
-          OR (
-            "e"."Name" = 'Run History' OR "e"."Name" LIKE '% Run History'
-          )
-          OR (
-            "e"."Name" = 'Run Steps' OR "e"."Name" LIKE '% Run Steps'
-          )
-          OR (
-            "e"."Name" = 'Run Messages' OR "e"."Name" LIKE '% Run Messages'
-          )
-          OR (
-            "e"."Name" = 'Execution Logs' OR "e"."Name" LIKE '% Execution Logs'
-          )
-          OR (
-            "e"."Name" = 'Details' OR "e"."Name" LIKE '% Details'
-          )
-          OR (
-            "e"."Name" = 'Detail' OR "e"."Name" LIKE '% Detail'
-          )
-          OR (
-            "e"."Name" = 'Lines' OR "e"."Name" LIKE '% Lines'
-          )
-          OR (
-            "e"."Name" = 'Line' OR "e"."Name" LIKE '% Line'
-          )
-          OR (
-            "e"."Name" = 'Items' OR "e"."Name" LIKE '% Items'
-          )
-          OR (
-            "e"."Name" = 'Item' OR "e"."Name" LIKE '% Item'
-          )
-          OR (
-            "e"."Name" = 'Steps' OR "e"."Name" LIKE '% Steps'
-          )
-          OR (
-            "e"."Name" = 'Step' OR "e"."Name" LIKE '% Step'
-          )
-          OR (
-            "e"."Name" = 'Params' OR "e"."Name" LIKE '% Params'
-          )
-          OR (
-            "e"."Name" = 'Param' OR "e"."Name" LIKE '% Param'
-          )
-          OR (
-            "e"."Name" = 'Mappings' OR "e"."Name" LIKE '% Mappings'
-          )
-          OR (
-            "e"."Name" = 'Mapping' OR "e"."Name" LIKE '% Mapping'
-          )
-          OR (
-            "e"."Name" = 'Audit'
-            OR "e"."Name" LIKE 'Audit %'
-            OR "e"."Name" LIKE '% Audit'
-            OR "e"."Name" LIKE '% Audit %'
-          )
-          OR (
-            "e"."Name" = 'Record Change'
-            OR "e"."Name" LIKE 'Record Change %'
-            OR "e"."Name" LIKE '% Record Change'
-            OR "e"."Name" LIKE '% Record Change %'
-          )
-        )
-        AND NOT "e"."SchemaName" IN ('sys', 'staging')
-        AND NOT EXISTS(
-          SELECT
-            1
-          FROM __mj."EntityField" AS "f2"
-          WHERE
-            "f2"."EntityID" = "e"."ID" AND "f2"."IncludeInUserSearchAPI" = TRUE
-        )
-    ) AS "ranked"
-    WHERE
-      "ranked"."rn" <= 3
-  );
+  "ID" = 'C41F949C-2E6F-4394-96B7-6F593DEBF698';
 /* Deterministic search-flag hygiene — clear AllowUserSearchAPI */
 UPDATE __mj."Entity" SET "AllowUserSearchAPI" = FALSE
 WHERE
@@ -2796,89 +3077,96 @@ WHERE
           "f2"."EntityID" = "e"."ID" AND "f2"."IncludeInUserSearchAPI" = TRUE
       )
   );
-/* Create Entity Relationship: MJ: Entities -> MJ: Notetaker Sessions (One To Many via LinkedEntityID) */;
+/* Create Entity Relationship: MJ: Conversation Detail Source Types -> MJ: Conversation Details (One To Many via SourceTypeID) */;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '0ab02dbb-383a-4e40-aa32-bcce82d6d890' OR ("EntityID" = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND "RelatedEntityJoinField" = 'LinkedEntityID')) THEN
-    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('0ab02dbb-383a-4e40-aa32-bcce82d6d890', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '88A4A57E-CCD4-403E-BB42-09FB84508609', 'LinkedEntityID', 'One To Many', TRUE, TRUE, 109, NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '24836a4f-2d8d-4f98-980d-90f9d0c819bf' OR ("EntityID" = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B' AND "RelatedEntityID" = '12248F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityJoinField" = 'SourceTypeID')) THEN
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('24836a4f-2d8d-4f98-980d-90f9d0c819bf', '8C7F93A7-47C1-4B4F-9894-4BD98182B53B', '12248F34-2837-EF11-86D4-6045BDEE16E6', 'SourceTypeID', 'One To Many', TRUE, TRUE, 1, NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '0fb5ecb1-95ca-493a-b77f-c33c1f4ca86c' OR ("EntityID" = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = '12248F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityJoinField" = 'SourceEntityID')) THEN
-    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('0fb5ecb1-95ca-493a-b77f-c33c1f4ca86c', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '12248F34-2837-EF11-86D4-6045BDEE16E6', 'SourceEntityID', 'One To Many', TRUE, TRUE, 110, NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '3af922cc-3e93-4a1b-bb68-2f63954eabee' OR ("EntityID" = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = '12248F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityJoinField" = 'SourceEntityID')) THEN
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('3af922cc-3e93-4a1b-bb68-2f63954eabee', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '12248F34-2837-EF11-86D4-6045BDEE16E6', 'SourceEntityID', 'One To Many', TRUE, TRUE, 109, NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '8348052a-bd0e-45d3-a9a0-878b59ca7781' OR ("EntityID" = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND "RelatedEntityJoinField" = 'EvidenceEntityID')) THEN
-    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('8348052a-bd0e-45d3-a9a0-878b59ca7781', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '02E26617-130C-4A5A-B4D2-76F06F01C6A1', 'EvidenceEntityID', 'One To Many', TRUE, TRUE, 111, NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '24ba6d52-1223-48b1-b3b0-0792f4f1c711' OR ("EntityID" = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND "RelatedEntityJoinField" = 'EvidenceEntityID')) THEN
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('24ba6d52-1223-48b1-b3b0-0792f4f1c711', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '02E26617-130C-4A5A-B4D2-76F06F01C6A1', 'EvidenceEntityID', 'One To Many', TRUE, TRUE, 110, NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = 'b978dade-aa6e-4736-be49-4186750cadca' OR ("EntityID" = 'E1238F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND "RelatedEntityJoinField" = 'UserID')) THEN
-    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('b978dade-aa6e-4736-be49-4186750cadca', 'E1238F34-2837-EF11-86D4-6045BDEE16E6', '88A4A57E-CCD4-403E-BB42-09FB84508609', 'UserID', 'One To Many', TRUE, TRUE, 150, NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '28728337-8844-4e65-b4aa-3b2f84c869e8' OR ("EntityID" = 'E1238F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND "RelatedEntityJoinField" = 'AppliedByUserID')) THEN
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('28728337-8844-4e65-b4aa-3b2f84c869e8', 'E1238F34-2837-EF11-86D4-6045BDEE16E6', '02E26617-130C-4A5A-B4D2-76F06F01C6A1', 'AppliedByUserID', 'One To Many', TRUE, TRUE, 150, NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '01ca8f74-e70c-4d99-b611-a023353e511d' OR ("EntityID" = 'E1238F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND "RelatedEntityJoinField" = 'AppliedByUserID')) THEN
-    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('01ca8f74-e70c-4d99-b611-a023353e511d', 'E1238F34-2837-EF11-86D4-6045BDEE16E6', '02E26617-130C-4A5A-B4D2-76F06F01C6A1', 'AppliedByUserID', 'One To Many', TRUE, TRUE, 151, NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = 'c4cf8099-aa10-4e0c-8d62-ebe12655a445' OR ("EntityID" = 'E1238F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND "RelatedEntityJoinField" = 'UndoneByUserID')) THEN
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('c4cf8099-aa10-4e0c-8d62-ebe12655a445', 'E1238F34-2837-EF11-86D4-6045BDEE16E6', '02E26617-130C-4A5A-B4D2-76F06F01C6A1', 'UndoneByUserID', 'One To Many', TRUE, TRUE, 151, NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '58adc5f7-a88f-4be1-94c0-6f01b99e9046' OR ("EntityID" = 'E1238F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND "RelatedEntityJoinField" = 'UndoneByUserID')) THEN
-    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('58adc5f7-a88f-4be1-94c0-6f01b99e9046', 'E1238F34-2837-EF11-86D4-6045BDEE16E6', '02E26617-130C-4A5A-B4D2-76F06F01C6A1', 'UndoneByUserID', 'One To Many', TRUE, TRUE, 152, NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = 'f1ba244f-1856-48e2-92b8-b216638a147c' OR ("EntityID" = '13248F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = '62925804-D598-45A7-A338-B2604AE96F11' AND "RelatedEntityJoinField" = 'HomeConversationID')) THEN
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('f1ba244f-1856-48e2-92b8-b216638a147c', '13248F34-2837-EF11-86D4-6045BDEE16E6', '62925804-D598-45A7-A338-B2604AE96F11', 'HomeConversationID', 'One To Many', TRUE, TRUE, 15, NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '93dd494b-bbc6-40d2-b41d-12f33d4d0740' OR ("EntityID" = 'FD238F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND "RelatedEntityJoinField" = 'TranscriptionModelID')) THEN
-    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('93dd494b-bbc6-40d2-b41d-12f33d4d0740', 'FD238F34-2837-EF11-86D4-6045BDEE16E6', '88A4A57E-CCD4-403E-BB42-09FB84508609', 'TranscriptionModelID', 'One To Many', TRUE, TRUE, 34, NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '795be327-d97f-4966-88c2-953f9ffc54fc' OR ("EntityID" = '43248F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND "RelatedEntityJoinField" = 'CommunicationProviderID')) THEN
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('795be327-d97f-4966-88c2-953f9ffc54fc', '43248F34-2837-EF11-86D4-6045BDEE16E6', '9EB05D02-29ED-4EE6-B5A9-77936078A25E', 'CommunicationProviderID', 'One To Many', TRUE, TRUE, 9, NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '3ce44973-43f0-450e-a4e1-2ff495565a6c' OR ("EntityID" = '13248F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = '62925804-D598-45A7-A338-B2604AE96F11' AND "RelatedEntityJoinField" = 'HomeConversationID')) THEN
-    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('3ce44973-43f0-450e-a4e1-2ff495565a6c', '13248F34-2837-EF11-86D4-6045BDEE16E6', '62925804-D598-45A7-A338-B2604AE96F11', 'HomeConversationID', 'One To Many', TRUE, TRUE, 15, NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '9ac46f51-4dd5-485e-aa57-a9f8b24d755a' OR ("EntityID" = '43248F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND "RelatedEntityJoinField" = 'CommunicationProviderID')) THEN
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('9ac46f51-4dd5-485e-aa57-a9f8b24d755a', '43248F34-2837-EF11-86D4-6045BDEE16E6', '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761', 'CommunicationProviderID', 'One To Many', TRUE, TRUE, 10, NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '100aa32f-949f-4022-bcf5-382783c74ded' OR ("EntityID" = '29248F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND "RelatedEntityJoinField" = 'AudioFileID')) THEN
-    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('100aa32f-949f-4022-bcf5-382783c74ded', '29248F34-2837-EF11-86D4-6045BDEE16E6', '88A4A57E-CCD4-403E-BB42-09FB84508609', 'AudioFileID', 'One To Many', TRUE, TRUE, 15, NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = 'ebc6e879-4ba1-4719-8aee-711ee680499b' OR ("EntityID" = '47248F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B' AND "RelatedEntityJoinField" = 'CommunicationBaseMessageTypeID')) THEN
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('ebc6e879-4ba1-4719-8aee-711ee680499b', '47248F34-2837-EF11-86D4-6045BDEE16E6', '8C7F93A7-47C1-4B4F-9894-4BD98182B53B', 'CommunicationBaseMessageTypeID', 'One To Many', TRUE, TRUE, 7, NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = 'c48ed03b-a588-4aab-a09e-1ef622af1a37' OR ("EntityID" = '43248F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND "RelatedEntityJoinField" = 'CommunicationProviderID')) THEN
-    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('c48ed03b-a588-4aab-a09e-1ef622af1a37', '43248F34-2837-EF11-86D4-6045BDEE16E6', '02ECD286-DC21-4635-A288-BF7D124B65F0', 'CommunicationProviderID', 'One To Many', TRUE, TRUE, 9, NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '17062f78-c6fb-44b5-b2de-7cdd24590934' OR ("EntityID" = '47248F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND "RelatedEntityJoinField" = 'BaseMessageTypeID')) THEN
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('17062f78-c6fb-44b5-b2de-7cdd24590934', '47248F34-2837-EF11-86D4-6045BDEE16E6', '9EB05D02-29ED-4EE6-B5A9-77936078A25E', 'BaseMessageTypeID', 'One To Many', TRUE, TRUE, 8, NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = 'a11b2b17-0877-4ba5-841e-33eb603e8b48' OR ("EntityID" = '47248F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND "RelatedEntityJoinField" = 'BaseMessageTypeID')) THEN
-    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('a11b2b17-0877-4ba5-841e-33eb603e8b48', '47248F34-2837-EF11-86D4-6045BDEE16E6', '02ECD286-DC21-4635-A288-BF7D124B65F0', 'BaseMessageTypeID', 'One To Many', TRUE, TRUE, 7, NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = 'b49c4b36-45ca-47d7-b7a8-9dcf2af5d0b5' OR ("EntityID" = '47248F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND "RelatedEntityJoinField" = 'CommunicationBaseMessageTypeID')) THEN
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('b49c4b36-45ca-47d7-b7a8-9dcf2af5d0b5', '47248F34-2837-EF11-86D4-6045BDEE16E6', '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761', 'CommunicationBaseMessageTypeID', 'One To Many', TRUE, TRUE, 9, NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '5192f910-da29-4b8f-99fc-0a81567981c8' OR ("EntityID" = '7E023DDF-82C6-4B0C-9650-8D35699B9FD0' AND "RelatedEntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND "RelatedEntityJoinField" = 'CredentialID')) THEN
-    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('5192f910-da29-4b8f-99fc-0a81567981c8', '7E023DDF-82C6-4B0C-9650-8D35699B9FD0', '02ECD286-DC21-4635-A288-BF7D124B65F0', 'CredentialID', 'One To Many', TRUE, TRUE, 17, NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = 'c165df95-39a8-4a8e-b613-04b035cab20d' OR ("EntityID" = '7E023DDF-82C6-4B0C-9650-8D35699B9FD0' AND "RelatedEntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND "RelatedEntityJoinField" = 'CredentialID')) THEN
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('c165df95-39a8-4a8e-b613-04b035cab20d', '7E023DDF-82C6-4B0C-9650-8D35699B9FD0', '9EB05D02-29ED-4EE6-B5A9-77936078A25E', 'CredentialID', 'One To Many', TRUE, TRUE, 17, NOW(), NOW());
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '67eb1869-3e25-497c-b3a1-cb9cdc8fd10b' OR ("EntityID" = '62925804-D598-45A7-A338-B2604AE96F11' AND "RelatedEntityID" = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND "RelatedEntityJoinField" = 'AgentUserPolicyID')) THEN
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('67eb1869-3e25-497c-b3a1-cb9cdc8fd10b', '62925804-D598-45A7-A338-B2604AE96F11', '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761', 'AgentUserPolicyID', 'One To Many', TRUE, TRUE, 1, NOW(), NOW());
   END IF;
 END $$;
 
@@ -2893,140 +3181,792 @@ WHERE
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'aa0d9e0b-f5ac-4c05-a0f2-22be290d27b7' OR ("EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND "Name" = 'User')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('aa0d9e0b-f5ac-4c05-a0f2-22be290d27b7', '88A4A57E-CCD4-403E-BB42-09FB84508609' /* Entity: MJ: Notetaker Sessions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609'), 'User', 'User', NULL, 'nvarchar', 200, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'fac76742-d5a0-4bc0-9877-08e32f513fd2' OR ("EntityID" = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B' AND "Name" = 'CommunicationBaseMessageType')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('fac76742-d5a0-4bc0-9877-08e32f513fd2', '8C7F93A7-47C1-4B4F-9894-4BD98182B53B' /* Entity: MJ: Conversation Detail Source Types */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B'), 'CommunicationBaseMessageType', 'Communication Base Message Type', NULL, 'nvarchar', 200, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '800da993-6ee0-42ec-ac00-62a7eee475e2' OR ("EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND "Name" = 'LinkedEntity')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('800da993-6ee0-42ec-ac00-62a7eee475e2', '88A4A57E-CCD4-403E-BB42-09FB84508609' /* Entity: MJ: Notetaker Sessions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609'), 'LinkedEntity', 'Linked Entity', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '9a2456d2-6b66-412c-a20e-ae2bd9550ca9' OR ("EntityID" = '12248F34-2837-EF11-86D4-6045BDEE16E6' AND "Name" = 'SourceType')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('9a2456d2-6b66-412c-a20e-ae2bd9550ca9', '12248F34-2837-EF11-86D4-6045BDEE16E6' /* Entity: MJ: Conversation Details */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '12248F34-2837-EF11-86D4-6045BDEE16E6'), 'SourceType', 'Source Type', NULL, 'nvarchar', 200, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'c843b9d6-926a-45e5-a7a1-890b2500501a' OR ("EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND "Name" = 'AudioFile')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('c843b9d6-926a-45e5-a7a1-890b2500501a', '88A4A57E-CCD4-403E-BB42-09FB84508609' /* Entity: MJ: Notetaker Sessions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609'), 'AudioFile', 'Audio File', NULL, 'nvarchar', 1000, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'c42c111d-0ce6-48b4-b721-2acf26540b58' OR ("EntityID" = '12248F34-2837-EF11-86D4-6045BDEE16E6' AND "Name" = 'SourceEntity')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('c42c111d-0ce6-48b4-b721-2acf26540b58', '12248F34-2837-EF11-86D4-6045BDEE16E6' /* Entity: MJ: Conversation Details */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '12248F34-2837-EF11-86D4-6045BDEE16E6'), 'SourceEntity', 'Source Entity', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'a8167831-0762-4bc0-816f-f0499cc95ddd' OR ("EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND "Name" = 'TranscriptionModel')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('a8167831-0762-4bc0-816f-f0499cc95ddd', '88A4A57E-CCD4-403E-BB42-09FB84508609' /* Entity: MJ: Notetaker Sessions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '88A4A57E-CCD4-403E-BB42-09FB84508609'), 'TranscriptionModel', 'Transcription Model', NULL, 'nvarchar', 100, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '17df90a5-b153-4f58-9524-7688ea39ef45' OR ("EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND "Name" = 'EvidenceEntity')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('17df90a5-b153-4f58-9524-7688ea39ef45', '02E26617-130C-4A5A-B4D2-76F06F01C6A1' /* Entity: MJ: Field Suggestions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1'), 'EvidenceEntity', 'Evidence Entity', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '98a03fd0-e54c-4dd9-9402-00dd090d435f' OR ("EntityID" = '12248F34-2837-EF11-86D4-6045BDEE16E6' AND "Name" = 'SourceEntity')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('98a03fd0-e54c-4dd9-9402-00dd090d435f', '12248F34-2837-EF11-86D4-6045BDEE16E6' /* Entity: MJ: Conversation Details */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '12248F34-2837-EF11-86D4-6045BDEE16E6'), 'SourceEntity', 'Source Entity', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'a7a9a3a8-5a55-42ed-876a-a2c22cb54488' OR ("EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND "Name" = 'AppliedByUser')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('a7a9a3a8-5a55-42ed-876a-a2c22cb54488', '02E26617-130C-4A5A-B4D2-76F06F01C6A1' /* Entity: MJ: Field Suggestions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1'), 'AppliedByUser', 'Applied By User', NULL, 'nvarchar', 200, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '86fceb83-3d6d-4590-b04e-2c5131f87e45' OR ("EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND "Name" = 'EvidenceEntity')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('86fceb83-3d6d-4590-b04e-2c5131f87e45', '02E26617-130C-4A5A-B4D2-76F06F01C6A1' /* Entity: MJ: Field Suggestions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1'), 'EvidenceEntity', 'Evidence Entity', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '5d64d213-db81-4427-a880-e5d2b4d3dc05' OR ("EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND "Name" = 'UndoneByUser')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('5d64d213-db81-4427-a880-e5d2b4d3dc05', '02E26617-130C-4A5A-B4D2-76F06F01C6A1' /* Entity: MJ: Field Suggestions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1'), 'UndoneByUser', 'Undone By User', NULL, 'nvarchar', 200, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '504efb9a-1988-4ab6-9179-8cc59b9581e1' OR ("EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND "Name" = 'AppliedByUser')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('504efb9a-1988-4ab6-9179-8cc59b9581e1', '02E26617-130C-4A5A-B4D2-76F06F01C6A1' /* Entity: MJ: Field Suggestions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1'), 'AppliedByUser', 'Applied By User', NULL, 'nvarchar', 200, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '44671e36-24ce-40b7-a8f7-34cf2aecb562' OR ("EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND "Name" = 'CommunicationProvider')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('44671e36-24ce-40b7-a8f7-34cf2aecb562', '9EB05D02-29ED-4EE6-B5A9-77936078A25E' /* Entity: MJ: Communication Subscriptions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'), 'CommunicationProvider', 'Communication Provider', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'd97d229e-fa4e-44ac-a016-b4aa4a5b5c78' OR ("EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND "Name" = 'UndoneByUser')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('d97d229e-fa4e-44ac-a016-b4aa4a5b5c78', '02E26617-130C-4A5A-B4D2-76F06F01C6A1' /* Entity: MJ: Field Suggestions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02E26617-130C-4A5A-B4D2-76F06F01C6A1'), 'UndoneByUser', 'Undone By User', NULL, 'nvarchar', 200, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'e32de7df-8eea-4532-8059-1a179b5d8b86' OR ("EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND "Name" = 'Credential')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('e32de7df-8eea-4532-8059-1a179b5d8b86', '9EB05D02-29ED-4EE6-B5A9-77936078A25E' /* Entity: MJ: Communication Subscriptions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'), 'Credential', 'Credential', NULL, 'nvarchar', 400, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'a85563bd-961f-4395-bbd7-2ad0bb20c464' OR ("EntityID" = '62925804-D598-45A7-A338-B2604AE96F11' AND "Name" = 'HomeConversation')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('a85563bd-961f-4395-bbd7-2ad0bb20c464', '62925804-D598-45A7-A338-B2604AE96F11' /* Entity: MJ: AI Agent User Policies */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '62925804-D598-45A7-A338-B2604AE96F11'), 'HomeConversation', 'Home Conversation', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '66ca8791-e3b1-4c1a-a2c0-5db43becd79c' OR ("EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND "Name" = 'BaseMessageType')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('66ca8791-e3b1-4c1a-a2c0-5db43becd79c', '9EB05D02-29ED-4EE6-B5A9-77936078A25E' /* Entity: MJ: Communication Subscriptions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'), 'BaseMessageType', 'Base Message Type', NULL, 'nvarchar', 200, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '9dec79e0-8d07-4d82-9f30-7a5ee7029457' OR ("EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND "Name" = 'CommunicationProvider')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('9dec79e0-8d07-4d82-9f30-7a5ee7029457', '02ECD286-DC21-4635-A288-BF7D124B65F0' /* Entity: MJ: Communication Subscriptions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0'), 'CommunicationProvider', 'Communication Provider', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '0e7ed300-341f-406b-8a63-4fbcae81f4ec' OR ("EntityID" = '62925804-D598-45A7-A338-B2604AE96F11' AND "Name" = 'HomeConversation')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('0e7ed300-341f-406b-8a63-4fbcae81f4ec', '62925804-D598-45A7-A338-B2604AE96F11' /* Entity: MJ: AI Agent User Policies */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '62925804-D598-45A7-A338-B2604AE96F11'), 'HomeConversation', 'Home Conversation', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'f62d43c2-c125-4739-9c8d-3bca669b78ec' OR ("EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND "Name" = 'Credential')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('f62d43c2-c125-4739-9c8d-3bca669b78ec', '02ECD286-DC21-4635-A288-BF7D124B65F0' /* Entity: MJ: Communication Subscriptions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0'), 'Credential', 'Credential', NULL, 'nvarchar', 400, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'b8c8a326-55f7-42c3-a34e-d43660060bf0' OR ("EntityID" = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND "Name" = 'CommunicationBaseMessageType')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('b8c8a326-55f7-42c3-a34e-d43660060bf0', '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' /* Entity: MJ: AI Agent User Policy Communication Channels */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761'), 'CommunicationBaseMessageType', 'Communication Base Message Type', NULL, 'nvarchar', 200, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'f6eefc50-d566-42fe-ace2-9fcaff281aa4' OR ("EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND "Name" = 'BaseMessageType')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('f6eefc50-d566-42fe-ace2-9fcaff281aa4', '02ECD286-DC21-4635-A288-BF7D124B65F0' /* Entity: MJ: Communication Subscriptions */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '02ECD286-DC21-4635-A288-BF7D124B65F0'), 'BaseMessageType', 'Base Message Type', NULL, 'nvarchar', 200, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '9ccedf0a-2c6b-44e8-b3ae-0bc681f1d792' OR ("EntityID" = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND "Name" = 'CommunicationProvider')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('9ccedf0a-2c6b-44e8-b3ae-0bc681f1d792', '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' /* Entity: MJ: AI Agent User Policy Communication Channels */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761'), 'CommunicationProvider', 'Communication Provider', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
--- Resolve unhandled T-SQL EXEC spUpdateEntityFieldRelatedEntityNameFieldMap (native PG function)
+/* Set field properties for entity */
+UPDATE __mj."EntityField" SET "IsNameField" = TRUE
+WHERE
+  "ID" = '53CC0E79-2204-4192-8245-4178CCFEC32A' AND "AutoUpdateIsNameField" = TRUE;
+UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
+WHERE
+  "ID" = 'B8C8A326-55F7-42C3-A34E-D43660060BF0' AND "AutoUpdateDefaultInView" = TRUE;
+UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
+WHERE
+  "ID" = '9CCEDF0A-2C6B-44E8-B3AE-0BC681F1D792' AND "AutoUpdateDefaultInView" = TRUE;
+
+/* Set field properties for entity */
+UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
+WHERE
+  "ID" = '77918287-536B-42AC-A5FB-1C51D7587F62' AND "AutoUpdateDefaultInView" = TRUE;
+UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
+WHERE
+  "ID" = '31DFF341-F4EB-4E2A-9D98-D0790D03B7E1' AND "AutoUpdateDefaultInView" = TRUE;
+
+/* Set field properties for entity */
+UPDATE __mj."Entity" SET "AllowUserSearchAPI" = FALSE
+WHERE
+  "ID" = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B'
+  AND "AutoUpdateAllowUserSearchAPI" = TRUE;
+
+/* Set field properties for entity */
+UPDATE __mj."EntityField" SET "IsNameField" = FALSE
+WHERE
+  "ID" = 'BB4C17F0-6F36-EF11-86D4-6045BDEE16E6' AND "AutoUpdateIsNameField" = TRUE;
+
+/* Set field properties for entity */
+UPDATE __mj."EntityField" SET "IsNameField" = TRUE
+WHERE
+  "ID" = '0D5D17FD-8AEC-4F97-804F-79662C76BB97' AND "AutoUpdateIsNameField" = TRUE;
+UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
+WHERE
+  "ID" = '006FDA48-36A7-4C38-9811-AFF52792A817' AND "AutoUpdateDefaultInView" = TRUE;
+UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
+WHERE
+  "ID" = 'C41F949C-2E6F-4394-96B7-6F593DEBF698' AND "AutoUpdateDefaultInView" = TRUE;
+UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
+WHERE
+  "ID" = '44671E36-24CE-40B7-A8F7-34CF2AECB562' AND "AutoUpdateDefaultInView" = TRUE;
+UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
+WHERE
+  "ID" = '66CA8791-E3B1-4C1A-A2C0-5DB43BECD79C' AND "AutoUpdateDefaultInView" = TRUE;
+
+/* Set field properties for entity */
+UPDATE __mj."EntityField" SET "IsNameField" = TRUE
+WHERE
+  "ID" = 'A6F489E4-A280-406B-8386-200ACFB10313' AND "AutoUpdateIsNameField" = TRUE;
+
+/* Set categories for 10 fields */ /* UPDATE Entity Field Category Info MJ: AI Agent User Policy Communication Channels.ID */
+UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'CF957697-F3EF-4C0B-8E30-A40F1B3F3200';
+/* UPDATE Entity Field Category Info MJ: AI Agent User Policy Communication Channels.AgentUserPolicyID */
+UPDATE __mj."EntityField" SET "Category" = 'Channel Configuration', "GeneratedFormSection" = 'Category', "DisplayName" = 'Agent User Policy'
+WHERE
+  "ID" = '4CBCDF6A-235F-4340-AEA0-0F6B7D0B5C5C';
+/* UPDATE Entity Field Category Info MJ: AI Agent User Policy Communication Channels.CommunicationBaseMessageTypeID */
+UPDATE __mj."EntityField" SET "Category" = 'Channel Configuration', "GeneratedFormSection" = 'Category', "DisplayName" = 'Communication Base Message Type'
+WHERE
+  "ID" = '1F2E505C-A43F-41DB-855B-9D748984DA4B';
+/* UPDATE Entity Field Category Info MJ: AI Agent User Policy Communication Channels.CommunicationProviderID */
+UPDATE __mj."EntityField" SET "Category" = 'Channel Configuration', "GeneratedFormSection" = 'Category', "DisplayName" = 'Communication Provider'
+WHERE
+  "ID" = 'C079F2FA-0B4D-4888-AD2C-85ADA788B3D4';
+/* UPDATE Entity Field Category Info MJ: AI Agent User Policy Communication Channels.Mode */
+UPDATE __mj."EntityField" SET "Category" = 'Channel Configuration', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '53CC0E79-2204-4192-8245-4178CCFEC32A';
+/* UPDATE Entity Field Category Info MJ: AI Agent User Policy Communication Channels.SettingsJSON */
+UPDATE __mj."EntityField" SET "Category" = 'Channel Configuration', "GeneratedFormSection" = 'Category', "ExtendedType" = 'JSON'
+WHERE
+  "ID" = 'DDB87CC9-7887-40F7-9E80-ADB763170BEA';
+/* UPDATE Entity Field Category Info MJ: AI Agent User Policy Communication Channels.CommunicationBaseMessageType */
+UPDATE __mj."EntityField" SET "Category" = 'Channel Configuration', "GeneratedFormSection" = 'Category', "DisplayName" = 'Base Message Type Name'
+WHERE
+  "ID" = 'B8C8A326-55F7-42C3-A34E-D43660060BF0';
+/* UPDATE Entity Field Category Info MJ: AI Agent User Policy Communication Channels.CommunicationProvider */
+UPDATE __mj."EntityField" SET "Category" = 'Channel Configuration', "GeneratedFormSection" = 'Category', "DisplayName" = 'Provider Name'
+WHERE
+  "ID" = '9CCEDF0A-2C6B-44E8-B3AE-0BC681F1D792';
+/* UPDATE Entity Field Category Info MJ: AI Agent User Policy Communication Channels.__mj_CreatedAt */
+UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '18F226B5-8CDF-4847-8146-B729CAB13BD5';
+/* UPDATE Entity Field Category Info MJ: AI Agent User Policy Communication Channels.__mj_UpdatedAt */
+UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '99B930C4-211C-4B77-83A0-C9114DE85531';
+
+/* Set entity icon to fa fa-comments */
+UPDATE __mj."Entity" SET "Icon" = 'fa fa-comments', "__mj_UpdatedAt" = NOW()
+WHERE
+  "ID" = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761';
+
 DO $$
 BEGIN
-  PERFORM __mj."spUpdateEntityFieldRelatedEntityNameFieldMap"(
-    p_entityfieldid             := '75E6CB16-1602-43BF-B7C0-27B82B47FB97'::uuid,
-    p_relatedentitynamefieldmap := 'HomeConversation'
-  );
-  PERFORM __mj."spUpdateEntityFieldRelatedEntityNameFieldMap"(
-    p_entityfieldid             := '8B45399C-2B76-4DD9-A033-7FFA42099BC1'::uuid,
-    p_relatedentitynamefieldmap := 'CommunicationProvider'
-  );
-  PERFORM __mj."spUpdateEntityFieldRelatedEntityNameFieldMap"(
-    p_entityfieldid             := 'F2B9F9A3-6F9D-43CD-89B4-80B6F8CA4097'::uuid,
-    p_relatedentitynamefieldmap := 'Credential'
-  );
-  PERFORM __mj."spUpdateEntityFieldRelatedEntityNameFieldMap"(
-    p_entityfieldid             := 'BC2F1D68-779A-4B65-ABE1-3C4544A114E1'::uuid,
-    p_relatedentitynamefieldmap := 'BaseMessageType'
-  );
-  PERFORM __mj."spUpdateEntityFieldRelatedEntityNameFieldMap"(
-    p_entityfieldid             := '6C369AA9-E938-4970-81BF-85BADA509098'::uuid,
-    p_relatedentitynamefieldmap := 'SourceEntity'
-  );
-  PERFORM __mj."spUpdateEntityFieldRelatedEntityNameFieldMap"(
-    p_entityfieldid             := 'C6EB8327-74E8-455F-AC54-DC12CC0A2D1B'::uuid,
-    p_relatedentitynamefieldmap := 'EvidenceEntity'
-  );
-  PERFORM __mj."spUpdateEntityFieldRelatedEntityNameFieldMap"(
-    p_entityfieldid             := 'A73D6196-DEE1-4792-B872-1E4DE22503F5'::uuid,
-    p_relatedentitynamefieldmap := 'AppliedByUser'
-  );
-  PERFORM __mj."spUpdateEntityFieldRelatedEntityNameFieldMap"(
-    p_entityfieldid             := 'C18CFD7A-6563-4493-AAA7-82A27D27F756'::uuid,
-    p_relatedentitynamefieldmap := 'UndoneByUser'
-  );
-  PERFORM __mj."spUpdateEntityFieldRelatedEntityNameFieldMap"(
-    p_entityfieldid             := '83537D02-A712-4D4E-AD8F-67680FACDFE1'::uuid,
-    p_relatedentitynamefieldmap := 'User'
-  );
-  PERFORM __mj."spUpdateEntityFieldRelatedEntityNameFieldMap"(
-    p_entityfieldid             := '81817746-E709-4039-B10B-D7D4AAC036C2'::uuid,
-    p_relatedentitynamefieldmap := 'LinkedEntity'
-  );
-  PERFORM __mj."spUpdateEntityFieldRelatedEntityNameFieldMap"(
-    p_entityfieldid             := 'FEEB1542-C9A7-49C5-B3B4-BDB72EDF8DFB'::uuid,
-    p_relatedentitynamefieldmap := 'AudioFile'
-  );
-  PERFORM __mj."spUpdateEntityFieldRelatedEntityNameFieldMap"(
-    p_entityfieldid             := '720153C6-6407-4584-9983-6CF609D1EED5'::uuid,
-    p_relatedentitynamefieldmap := 'TranscriptionModel'
-  );
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntitySetting" WHERE "EntityID" = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND "Name" = 'FieldCategoryInfo') THEN
+    INSERT INTO __mj."EntitySetting" ("ID", "EntityID", "Name", "Value", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('696bf9c1-2ae5-50ed-a85c-d6e778f4401c', '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761', 'FieldCategoryInfo', '{
+  "Channel Configuration": {
+    "description": "Configuration settings, modes, and provider details for communication channels",
+    "icon": "fa fa-sliders-h"
+  },
+  "System Metadata": {
+    "description": "System-managed audit and tracking fields",
+    "icon": "fa fa-cog"
+  }
+}', NOW(), NOW());
+  END IF;
 END $$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntitySetting" WHERE "EntityID" = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND "Name" = 'FieldCategoryIcons') THEN
+    INSERT INTO __mj."EntitySetting" ("ID", "EntityID", "Name", "Value", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('73aa61ab-c306-5590-821d-bbc39c431f7e', '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761', 'FieldCategoryIcons', '{
+  "Channel Configuration": "fa fa-sliders-h",
+  "System Metadata": "fa fa-cog"
+}', NOW(), NOW());
+  END IF;
+END $$;
+
+/* Set DefaultForNewUser=false for NEW entity (category: supporting, confidence: high) */
+UPDATE __mj."ApplicationEntity" SET "DefaultForNewUser" = FALSE, "__mj_UpdatedAt" = NOW()
+WHERE
+  "EntityID" = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761';
+
+/* Set categories for 13 fields */ /* UPDATE Entity Field Category Info MJ: Field Suggestions.SuggestionGroupID */
+UPDATE __mj."EntityField" SET "Category" = 'Suggestion Details', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'C3C3A85E-CDF9-41F3-B9F3-5FC21BB3313A';
+/* UPDATE Entity Field Category Info MJ: Field Suggestions.EvidenceEntityID */
+UPDATE __mj."EntityField" SET "Category" = 'Suggestion Details', "GeneratedFormSection" = 'Category', "DisplayName" = 'Evidence Entity'
+WHERE
+  "ID" = 'C7B9D0A6-D50F-4E31-AAE4-361824832207';
+/* UPDATE Entity Field Category Info MJ: Field Suggestions.EvidenceRecordID */
+UPDATE __mj."EntityField" SET "Category" = 'Suggestion Details', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'B6ECD6C4-6428-4477-95BE-336D5B9B0F5C';
+/* UPDATE Entity Field Category Info MJ: Field Suggestions.EvidencePassageRef */
+UPDATE __mj."EntityField" SET "Category" = 'Suggestion Details', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'A66CE6E9-0899-452E-9519-2243262C2681';
+/* UPDATE Entity Field Category Info MJ: Field Suggestions.PreviousValue */
+UPDATE __mj."EntityField" SET "Category" = 'Suggestion Details', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '67188A5A-3112-4D01-80F2-D1E5C7C24BDA';
+/* UPDATE Entity Field Category Info MJ: Field Suggestions.AppliedAt */
+UPDATE __mj."EntityField" SET "Category" = 'Suggestion Details', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'D8C90D9A-2B59-45BD-B8CC-12E2D26BDC89';
+/* UPDATE Entity Field Category Info MJ: Field Suggestions.AppliedByUserID */
+UPDATE __mj."EntityField" SET "Category" = 'Suggestion Details', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'AE6736E2-A9F2-4292-A93C-78E37ECF574C';
+/* UPDATE Entity Field Category Info MJ: Field Suggestions.UndoneAt */
+UPDATE __mj."EntityField" SET "Category" = 'Suggestion Details', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'AF4C98EC-8E76-4536-813E-E7F0F83F3ED6';
+/* UPDATE Entity Field Category Info MJ: Field Suggestions.UndoneByUserID */
+UPDATE __mj."EntityField" SET "Category" = 'Suggestion Details', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'D980AB5A-DFB6-4969-8079-D8CC31C6F889';
+/* UPDATE Entity Field Category Info MJ: Field Suggestions.ParentID */
+UPDATE __mj."EntityField" SET "Category" = 'Conversation Details', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'D735C44A-520A-489C-AB95-D1603F57CBB9';
+/* UPDATE Entity Field Category Info MJ: Field Suggestions.EvidenceEntity */
+UPDATE __mj."EntityField" SET "Category" = 'Suggestion Details', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '17DF90A5-B153-4F58-9524-7688EA39EF45';
+/* UPDATE Entity Field Category Info MJ: Field Suggestions.AppliedByUser */
+UPDATE __mj."EntityField" SET "Category" = 'Suggestion Details', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'A7A9A3A8-5A55-42ED-876A-A2C22CB54488';
+/* UPDATE Entity Field Category Info MJ: Field Suggestions.UndoneByUser */
+UPDATE __mj."EntityField" SET "Category" = 'Suggestion Details', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '5D64D213-DB81-4427-A880-E5D2B4D3DC05';
+
+/* Set categories for 8 fields */ /* UPDATE Entity Field Category Info MJ: Conversation Detail Source Types.ID */
+UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '6001AE7A-8D5F-4DFD-8CC4-6CED0DF4DFCE';
+/* UPDATE Entity Field Category Info MJ: Conversation Detail Source Types.Name */
+UPDATE __mj."EntityField" SET "Category" = 'Source Type Details', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '9FE84FF3-E9A2-4515-A8A1-D6B1FE8E69C2';
+/* UPDATE Entity Field Category Info MJ: Conversation Detail Source Types.Description */
+UPDATE __mj."EntityField" SET "Category" = 'Source Type Details', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '79F9AA1C-A58C-4A73-A1B4-8D99372B9004';
+/* UPDATE Entity Field Category Info MJ: Conversation Detail Source Types.IconClass */
+UPDATE __mj."EntityField" SET "Category" = 'Source Type Details', "GeneratedFormSection" = 'Category', "ExtendedType" = 'Icon'
+WHERE
+  "ID" = '39853EDA-54F6-4103-BD38-1B3D50DF813E';
+/* UPDATE Entity Field Category Info MJ: Conversation Detail Source Types.CommunicationBaseMessageTypeID */
+UPDATE __mj."EntityField" SET "Category" = 'Communication Settings', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'E04564BE-6387-4DEE-9A1B-9066EFF02FBA';
+/* UPDATE Entity Field Category Info MJ: Conversation Detail Source Types.CommunicationBaseMessageType */
+UPDATE __mj."EntityField" SET "Category" = 'Communication Settings', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'FAC76742-D5A0-4BC0-9877-08E32F513FD2';
+/* UPDATE Entity Field Category Info MJ: Conversation Detail Source Types.__mj_CreatedAt */
+UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'A6496CAA-1768-4A5C-81A4-CC35110FD292';
+/* UPDATE Entity Field Category Info MJ: Conversation Detail Source Types.__mj_UpdatedAt */
+UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'EAFC2D35-FECC-42D3-B551-6925533AF2D6';
+
+/* Set entity icon to fa fa-tags */
+UPDATE __mj."Entity" SET "Icon" = 'fa fa-tags', "__mj_UpdatedAt" = NOW()
+WHERE
+  "ID" = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B';
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntitySetting" WHERE "EntityID" = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B' AND "Name" = 'FieldCategoryInfo') THEN
+    INSERT INTO __mj."EntitySetting" ("ID", "EntityID", "Name", "Value", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('07278788-b604-53ab-a050-6ecc33e6f002', '8C7F93A7-47C1-4B4F-9894-4BD98182B53B', 'FieldCategoryInfo', '{
+  "Communication Settings": {
+    "description": "Mapping to communication channel base message types",
+    "icon": "fa fa-comments"
+  },
+  "Source Type Details": {
+    "description": "Core identifying attributes including name, description, and UI icon",
+    "icon": "fa fa-info-circle"
+  },
+  "System Metadata": {
+    "description": "System-managed audit and tracking fields",
+    "icon": "fa fa-cog"
+  }
+}', NOW(), NOW());
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntitySetting" WHERE "EntityID" = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B' AND "Name" = 'FieldCategoryIcons') THEN
+    INSERT INTO __mj."EntitySetting" ("ID", "EntityID", "Name", "Value", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('2b55ddbf-adb9-5052-be45-f18451a6c750', '8C7F93A7-47C1-4B4F-9894-4BD98182B53B', 'FieldCategoryIcons', '{
+  "Communication Settings": "fa fa-comments",
+  "Source Type Details": "fa fa-info-circle",
+  "System Metadata": "fa fa-cog"
+}', NOW(), NOW());
+  END IF;
+END $$;
+
+/* Set DefaultForNewUser=false for NEW entity (category: reference, confidence: high) */
+UPDATE __mj."ApplicationEntity" SET "DefaultForNewUser" = FALSE, "__mj_UpdatedAt" = NOW()
+WHERE
+  "EntityID" = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B';
+
+/* Set categories for 14 fields */ /* UPDATE Entity Field Category Info MJ: Communication Endpoint Principals.ID */
+UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '10FEB1F0-E5ED-47BB-AFBC-3A6F9DAAACE6';
+/* UPDATE Entity Field Category Info MJ: Communication Endpoint Principals.CommunicationEndpointID */
+UPDATE __mj."EntityField" SET "Category" = 'Endpoint & Principal', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '54E46C58-9B60-4DB9-B26B-2A3371C784A0';
+/* UPDATE Entity Field Category Info MJ: Communication Endpoint Principals.EntityID */
+UPDATE __mj."EntityField" SET "Category" = 'Endpoint & Principal', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '297F9C52-08BF-4D8D-93B7-D37183D8DDE5';
+/* UPDATE Entity Field Category Info MJ: Communication Endpoint Principals.RecordID */
+UPDATE __mj."EntityField" SET "Category" = 'Endpoint & Principal', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '57F9A202-6937-4A00-BA2B-A6CD93B81FFA';
+/* UPDATE Entity Field Category Info MJ: Communication Endpoint Principals.Entity */
+UPDATE __mj."EntityField" SET "Category" = 'Endpoint & Principal', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'E82660F1-6E1A-4E94-9AC1-A8C070787CBF';
+/* UPDATE Entity Field Category Info MJ: Communication Endpoint Principals.FirstSeenAt */
+UPDATE __mj."EntityField" SET "Category" = 'Activity Timeline', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '83743398-6D8B-4E99-9ED2-C29930A17755';
+/* UPDATE Entity Field Category Info MJ: Communication Endpoint Principals.LastSeenAt */
+UPDATE __mj."EntityField" SET "Category" = 'Activity Timeline', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '8C93DDB8-D1CF-4F34-9EE4-8CF168CA877F';
+/* UPDATE Entity Field Category Info MJ: Communication Endpoint Principals.IsVerified */
+UPDATE __mj."EntityField" SET "Category" = 'Verification Status', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '77918287-536B-42AC-A5FB-1C51D7587F62';
+/* UPDATE Entity Field Category Info MJ: Communication Endpoint Principals.VerifiedAt */
+UPDATE __mj."EntityField" SET "Category" = 'Verification Status', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '4CD520AB-4E70-4C78-B5ED-2FDC3743BA53';
+/* UPDATE Entity Field Category Info MJ: Communication Endpoint Principals.VerificationCodeHash */
+UPDATE __mj."EntityField" SET "Category" = 'Verification Status', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'B19E8216-9938-4D19-8C08-B935EEC919A8';
+/* UPDATE Entity Field Category Info MJ: Communication Endpoint Principals.VerificationCodeExpiresAt */
+UPDATE __mj."EntityField" SET "Category" = 'Verification Status', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '7C3CB0F3-08FA-42BD-9D50-7F2A4139B49E';
+/* UPDATE Entity Field Category Info MJ: Communication Endpoint Principals.VerificationMethod */
+UPDATE __mj."EntityField" SET "Category" = 'Verification Status', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '31DFF341-F4EB-4E2A-9D98-D0790D03B7E1';
+/* UPDATE Entity Field Category Info MJ: Communication Endpoint Principals.__mj_CreatedAt */
+UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '93D8AE76-B0B0-43E6-8C21-78B140E49887';
+/* UPDATE Entity Field Category Info MJ: Communication Endpoint Principals.__mj_UpdatedAt */
+UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '0A169DC2-C882-42EC-9E3E-14C3637EF574';
+
+/* Set entity icon to fa fa-link */
+UPDATE __mj."Entity" SET "Icon" = 'fa fa-link', "__mj_UpdatedAt" = NOW()
+WHERE
+  "ID" = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD';
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntitySetting" WHERE "EntityID" = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD' AND "Name" = 'FieldCategoryInfo') THEN
+    INSERT INTO __mj."EntitySetting" ("ID", "EntityID", "Name", "Value", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('1afa1569-10f3-55d5-94d6-dddc3dc5dee9', 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD', 'FieldCategoryInfo', '{
+  "Activity Timeline": {
+    "description": "Timestamps tracking when endpoints were first and last observed in use",
+    "icon": "fa fa-clock"
+  },
+  "Endpoint & Principal": {
+    "description": "Relationships linking communication endpoints to polymorphic principal records",
+    "icon": "fa fa-network-wired"
+  },
+  "System Metadata": {
+    "description": "System-managed audit and tracking fields",
+    "icon": "fa fa-cog"
+  },
+  "Verification Status": {
+    "description": "Security and ownership verification details for the endpoint",
+    "icon": "fa fa-shield-alt"
+  }
+}', NOW(), NOW());
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntitySetting" WHERE "EntityID" = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD' AND "Name" = 'FieldCategoryIcons') THEN
+    INSERT INTO __mj."EntitySetting" ("ID", "EntityID", "Name", "Value", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('fc5159ea-b67d-54f9-a08f-c7f5e68b1426', 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD', 'FieldCategoryIcons', '{
+  "Activity Timeline": "fa fa-clock",
+  "Endpoint & Principal": "fa fa-network-wired",
+  "System Metadata": "fa fa-cog",
+  "Verification Status": "fa fa-shield-alt"
+}', NOW(), NOW());
+  END IF;
+END $$;
+
+/* Set categories for 5 fields */ /* UPDATE Entity Field Category Info MJ: Conversation Details.SourceTypeID */
+UPDATE __mj."EntityField" SET "Category" = 'Related Entities', "GeneratedFormSection" = 'Category', "DisplayName" = 'Source Type'
+WHERE
+  "ID" = '46CD22A0-8E05-4C2C-9A26-CE148E28BBF1';
+/* UPDATE Entity Field Category Info MJ: Conversation Details.SourceEntityID */
+UPDATE __mj."EntityField" SET "Category" = 'Related Entities', "GeneratedFormSection" = 'Category', "DisplayName" = 'Source Entity'
+WHERE
+  "ID" = '3F1238D7-85B0-4E8A-89D3-48F513235D5F';
+/* UPDATE Entity Field Category Info MJ: Conversation Details.SourceRecordID */
+UPDATE __mj."EntityField" SET "Category" = 'Related Entities', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '37D3DE74-162A-4CD3-B051-1728D4C68042';
+/* UPDATE Entity Field Category Info MJ: Conversation Details.SourceType */
+UPDATE __mj."EntityField" SET "Category" = 'Related Entities', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '9A2456D2-6B66-412C-A20E-AE2BD9550CA9';
+/* UPDATE Entity Field Category Info MJ: Conversation Details.SourceEntity */
+UPDATE __mj."EntityField" SET "Category" = 'Related Entities', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'C42C111D-0CE6-48B4-B721-2ACF26540B58';
+
+/* Set categories for 21 fields */ /* UPDATE Entity Field Category Info MJ: Communication Logs.EntityID */
+UPDATE __mj."EntityField" SET "Category" = 'Target Relationships', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'D1667DF3-401A-4416-8844-1A49B17B9F1E';
+/* UPDATE Entity Field Category Info MJ: Communication Logs.RecordID */
+UPDATE __mj."EntityField" SET "Category" = 'Target Relationships', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'A14CAAE2-22F9-44E4-96E7-64C91B83CD76';
+/* UPDATE Entity Field Category Info MJ: Communication Logs.CommunicationEndpointID */
+UPDATE __mj."EntityField" SET "Category" = 'Message Identification', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '01B56DC0-B05B-4AAC-A58F-3A543B95A084';
+/* UPDATE Entity Field Category Info MJ: Communication Logs.RecipientAddress */
+UPDATE __mj."EntityField" SET "Category" = 'Message Details', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '4DF3C0E3-1A21-4EB6-A479-C401036201EA';
+/* UPDATE Entity Field Category Info MJ: Communication Logs.CommunicationSenderID */
+UPDATE __mj."EntityField" SET "Category" = 'Message Identification', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '790D1726-4EE0-4878-8AC5-AE610522FD32';
+/* UPDATE Entity Field Category Info MJ: Communication Logs.CommunicationPreferenceID */
+UPDATE __mj."EntityField" SET "Category" = 'Message Identification', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '014346E1-73E5-46D5-9456-59581E290267';
+/* UPDATE Entity Field Category Info MJ: Communication Logs.MessageClass */
+UPDATE __mj."EntityField" SET "Category" = 'Message Details', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '6194E3F1-E346-4668-907B-510FADB777D7';
+/* UPDATE Entity Field Category Info MJ: Communication Logs.ScheduledAt */
+UPDATE __mj."EntityField" SET "Category" = 'Message Details', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'D9C59466-4F3C-4533-975E-D31EEB1D6044';
+/* UPDATE Entity Field Category Info MJ: Communication Logs.ProviderMessageID */
+UPDATE __mj."EntityField" SET "Category" = 'Message Identification', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '62C0E81C-392B-4B1F-8519-94B65E2A5688';
+/* UPDATE Entity Field Category Info MJ: Communication Logs.UnsubscribeToken */
+UPDATE __mj."EntityField" SET "Category" = 'Tracking and Compliance', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '8789697D-D801-4030-973C-2927D080785E';
+/* UPDATE Entity Field Category Info MJ: Communication Logs.TrackingToken */
+UPDATE __mj."EntityField" SET "Category" = 'Tracking and Compliance', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '26B20D9E-06E5-4B8B-B726-3C48D411106C';
+/* UPDATE Entity Field Category Info MJ: Communication Logs.CorrelationData */
+UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '9BD18098-D8A7-4F73-A896-5A1EEB74BA83';
+/* UPDATE Entity Field Category Info MJ: Communication Logs.ComplianceDecision */
+UPDATE __mj."EntityField" SET "Category" = 'Tracking and Compliance', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '0BA3F867-5036-4BFD-A384-BFFCFDB4DE04';
+/* UPDATE Entity Field Category Info MJ: Communication Logs.IsDryRun */
+UPDATE __mj."EntityField" SET "Category" = 'Message Details', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '59F3E4CE-B2AC-4578-8CF7-4182A2116A8A';
+/* UPDATE Entity Field Category Info MJ: Communication Logs.DeferredPayload */
+UPDATE __mj."EntityField" SET "Category" = 'Message Details', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '95D8C901-9961-48BD-B788-B0A5E96B52DF';
+/* UPDATE Entity Field Category Info MJ: Communication Logs.SenderAddress */
+UPDATE __mj."EntityField" SET "Category" = 'Message Details', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '311E8E47-E323-4864-ABAD-4C65899A2DFF';
+/* UPDATE Entity Field Category Info MJ: Communication Logs.ExternalThreadKey */
+UPDATE __mj."EntityField" SET "Category" = 'Message Details', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '3F54C499-A0ED-4101-AD3E-CE801DEA82AF';
+/* UPDATE Entity Field Category Info MJ: Communication Logs.CommunicationRun */
+UPDATE __mj."EntityField" SET "Category" = 'Message Identification', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '7731BC0C-A260-41F3-95CC-1C00E21973D5';
+/* UPDATE Entity Field Category Info MJ: Communication Logs.Entity */
+UPDATE __mj."EntityField" SET "Category" = 'Target Relationships', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '3D20420D-8B95-4F1C-926C-37D144928A2B';
+/* UPDATE Entity Field Category Info MJ: Communication Logs.CommunicationSender */
+UPDATE __mj."EntityField" SET "Category" = 'Message Identification', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '6890DE56-C94B-45E1-8DF9-65A26499D3E5';
+/* UPDATE Entity Field Category Info MJ: Communication Logs.CommunicationPreference */
+UPDATE __mj."EntityField" SET "Category" = 'Message Identification', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '162D7697-3B90-490D-9F2C-B15E87771526';
+
+/* Update FieldCategoryInfo setting for entity */
+UPDATE __mj."EntitySetting" SET "Value" = '{
+  "Message Details": {
+    "description": "",
+    "icon": "fa fa-envelope"
+  },
+  "Message Identification": {
+    "description": "",
+    "icon": "fa fa-id-badge"
+  },
+  "System Metadata": {
+    "description": "",
+    "icon": "fa fa-cog"
+  },
+  "Target Relationships": {
+    "description": "Polymorphic associations linking messages to principal records and entities",
+    "icon": "fa fa-link"
+  },
+  "Tracking and Compliance": {
+    "description": "Tokens, tracking metadata, and compliance decision records",
+    "icon": "fa fa-shield-alt"
+  }
+}', "__mj_UpdatedAt" = NOW()
+WHERE
+  "EntityID" = '46248F34-2837-EF11-86D4-6045BDEE16E6'
+  AND "Name" = 'FieldCategoryInfo';
+
+/* Update FieldCategoryIcons setting (legacy) */
+UPDATE __mj."EntitySetting" SET "Value" = '{
+  "Message Details": "fa fa-envelope",
+  "Message Identification": "fa fa-id-badge",
+  "System Metadata": "fa fa-cog",
+  "Target Relationships": "fa fa-link",
+  "Tracking and Compliance": "fa fa-shield-alt"
+}', "__mj_UpdatedAt" = NOW()
+WHERE
+  "EntityID" = '46248F34-2837-EF11-86D4-6045BDEE16E6'
+  AND "Name" = 'FieldCategoryIcons';
+
+/* Set categories for 7 fields */ /* UPDATE Entity Field Category Info MJ: AI Agent User Policies.HomeConversationID */
+UPDATE __mj."EntityField" SET "Category" = 'Personalization', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'F0FAA48D-3554-427D-B6D3-64E16DC6F752';
+/* UPDATE Entity Field Category Info MJ: AI Agent User Policies.AutoApplyOwnTaskSuggestions */
+UPDATE __mj."EntityField" SET "Category" = 'Task Automation', "GeneratedFormSection" = 'Category', "DisplayName" = 'Auto-Apply Own Task Suggestions'
+WHERE
+  "ID" = '17D8D916-56DF-4042-83B0-486DC595B514';
+/* UPDATE Entity Field Category Info MJ: AI Agent User Policies.AutoApplyConfidenceThreshold */
+UPDATE __mj."EntityField" SET "Category" = 'Task Automation', "GeneratedFormSection" = 'Category', "DisplayName" = 'Auto-Apply Confidence Threshold'
+WHERE
+  "ID" = '81F69D27-F11B-4877-A165-3FBE2DD6C36F';
+/* UPDATE Entity Field Category Info MJ: AI Agent User Policies.AutoApplyAllowedChangeTypes */
+UPDATE __mj."EntityField" SET "Category" = 'Task Automation', "GeneratedFormSection" = 'Category', "DisplayName" = 'Auto-Apply Allowed Change Types', "ExtendedType" = 'JSON'
+WHERE
+  "ID" = '5709D55B-47DD-4205-A0D8-30624C56CFAD';
+/* UPDATE Entity Field Category Info MJ: AI Agent User Policies.MonitorOwnMailbox */
+UPDATE __mj."EntityField" SET "Category" = 'Task Automation', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '8565D74D-67CA-4B1C-84DB-4F05F719D5EA';
+/* UPDATE Entity Field Category Info MJ: AI Agent User Policies.MonitorAgentMailbox */
+UPDATE __mj."EntityField" SET "Category" = 'Task Automation', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'DCF677C7-5FAF-4171-B1EC-AD3DC9B5D9BE';
+/* UPDATE Entity Field Category Info MJ: AI Agent User Policies.HomeConversation */
+UPDATE __mj."EntityField" SET "Category" = 'Personalization', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '0E7ED300-341F-406B-8A63-4FBCAE81F4EC';
+
+/* Update FieldCategoryInfo setting for entity */
+UPDATE __mj."EntitySetting" SET "Value" = '{
+  "Approval Gates": {
+    "description": "Rules requiring user approval for financials, communications, and destructive actions",
+    "icon": "fa fa-user-check"
+  },
+  "Channel Permissions": {
+    "description": "Communication channel modes and inter-agent coordination settings",
+    "icon": "fa fa-comments"
+  },
+  "Onboarding": {
+    "description": "Onboarding progression and completion timestamps",
+    "icon": "fa fa-clipboard-check"
+  },
+  "Personalization": {
+    "description": "User-specific personas, display names, and standing instructions",
+    "icon": "fa fa-user-cog"
+  },
+  "Policy Configuration": {
+    "description": "Core configuration settings, lifecycle status, and agent-user mapping",
+    "icon": "fa fa-sliders-h"
+  },
+  "Security and Access Control": {
+    "description": "Data access modes, entity access rules, and action policies",
+    "icon": "fa fa-lock"
+  },
+  "System Metadata": {
+    "description": "System-managed audit and tracking fields",
+    "icon": "fa fa-cog"
+  },
+  "Task Automation": {
+    "description": "Settings governing automated task suggestions, confidence thresholds, and mailbox monitoring behaviors",
+    "icon": "fa fa-robot"
+  }
+}', "__mj_UpdatedAt" = NOW()
+WHERE
+  "EntityID" = '62925804-D598-45A7-A338-B2604AE96F11'
+  AND "Name" = 'FieldCategoryInfo';
+
+/* Update FieldCategoryIcons setting (legacy) */
+UPDATE __mj."EntitySetting" SET "Value" = '{
+  "Approval Gates": "fa fa-user-check",
+  "Channel Permissions": "fa fa-comments",
+  "Onboarding": "fa fa-clipboard-check",
+  "Personalization": "fa fa-user-cog",
+  "Policy Configuration": "fa fa-sliders-h",
+  "Security and Access Control": "fa fa-lock",
+  "System Metadata": "fa fa-cog",
+  "Task Automation": "fa fa-robot"
+}', "__mj_UpdatedAt" = NOW()
+WHERE
+  "EntityID" = '62925804-D598-45A7-A338-B2604AE96F11'
+  AND "Name" = 'FieldCategoryIcons';
+
+/* Set categories for 19 fields */ /* UPDATE Entity Field Category Info MJ: Communication Subscriptions.ID */
+UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '7DA9CE98-E23D-4353-A8BC-0270913727DD';
+/* UPDATE Entity Field Category Info MJ: Communication Subscriptions.CommunicationProviderID */
+UPDATE __mj."EntityField" SET "Category" = 'Subscription Details', "GeneratedFormSection" = 'Category', "DisplayName" = 'Communication Provider'
+WHERE
+  "ID" = '858C186B-D542-4BC3-B995-8C5FD9F8E67D';
+/* UPDATE Entity Field Category Info MJ: Communication Subscriptions.CredentialID */
+UPDATE __mj."EntityField" SET "Category" = 'Subscription Details', "GeneratedFormSection" = 'Category', "DisplayName" = 'Credential'
+WHERE
+  "ID" = '516344AD-5ADA-4D41-92E1-45B5E71ACF95';
+/* UPDATE Entity Field Category Info MJ: Communication Subscriptions.BaseMessageTypeID */
+UPDATE __mj."EntityField" SET "Category" = 'Subscription Details', "GeneratedFormSection" = 'Category', "DisplayName" = 'Base Message Type'
+WHERE
+  "ID" = 'CB591CFD-1EED-4056-BAB5-620F03FD054D';
+/* UPDATE Entity Field Category Info MJ: Communication Subscriptions.AddressOrMailbox */
+UPDATE __mj."EntityField" SET "Category" = 'Subscription Details', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '0D5D17FD-8AEC-4F97-804F-79662C76BB97';
+/* UPDATE Entity Field Category Info MJ: Communication Subscriptions.ProviderSubscriptionID */
+UPDATE __mj."EntityField" SET "Category" = 'Subscription Details', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'CD856AAD-A5C2-4883-8AE2-E368165CECF7';
+/* UPDATE Entity Field Category Info MJ: Communication Subscriptions.WebhookCallbackURL */
+UPDATE __mj."EntityField" SET "Category" = 'Webhook and Configuration', "GeneratedFormSection" = 'Category', "ExtendedType" = 'URL'
+WHERE
+  "ID" = '38123E49-20A9-42A3-981E-504DDFF8329D';
+/* UPDATE Entity Field Category Info MJ: Communication Subscriptions.ClientStateHash */
+UPDATE __mj."EntityField" SET "Category" = 'Webhook and Configuration', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'ED4138AB-29EB-42FC-B98A-85E79501BF6B';
+/* UPDATE Entity Field Category Info MJ: Communication Subscriptions.ExpiresAt */
+UPDATE __mj."EntityField" SET "Category" = 'Lifecycle and Status', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '006FDA48-36A7-4C38-9811-AFF52792A817';
+/* UPDATE Entity Field Category Info MJ: Communication Subscriptions.LastRenewedAt */
+UPDATE __mj."EntityField" SET "Category" = 'Lifecycle and Status', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'D67896D6-1274-4B70-BC20-75D5CEA83979';
+/* UPDATE Entity Field Category Info MJ: Communication Subscriptions.LastNotificationAt */
+UPDATE __mj."EntityField" SET "Category" = 'Lifecycle and Status', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '6B68A865-27DA-4536-80E8-D64059ECF419';
+/* UPDATE Entity Field Category Info MJ: Communication Subscriptions.Status */
+UPDATE __mj."EntityField" SET "Category" = 'Lifecycle and Status', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'C41F949C-2E6F-4394-96B7-6F593DEBF698';
+/* UPDATE Entity Field Category Info MJ: Communication Subscriptions.LastError */
+UPDATE __mj."EntityField" SET "Category" = 'Lifecycle and Status', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'ABBE0F27-C3B7-4C37-B343-6925ED32833E';
+/* UPDATE Entity Field Category Info MJ: Communication Subscriptions.Configuration */
+UPDATE __mj."EntityField" SET "Category" = 'Webhook and Configuration', "GeneratedFormSection" = 'Category', "ExtendedType" = 'JSON'
+WHERE
+  "ID" = 'F275410C-DADD-4376-BC5E-F448464D93FA';
+/* UPDATE Entity Field Category Info MJ: Communication Subscriptions.__mj_CreatedAt */
+UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'C40D232B-B603-4643-859E-B9CEBAB7D430';
+/* UPDATE Entity Field Category Info MJ: Communication Subscriptions.__mj_UpdatedAt */
+UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '7F35E058-9CA7-4E67-BA86-DAD12ACEE3CE';
+/* UPDATE Entity Field Category Info MJ: Communication Subscriptions.CommunicationProvider */
+UPDATE __mj."EntityField" SET "Category" = 'Subscription Details', "GeneratedFormSection" = 'Category', "DisplayName" = 'Communication Provider Name'
+WHERE
+  "ID" = '44671E36-24CE-40B7-A8F7-34CF2AECB562';
+/* UPDATE Entity Field Category Info MJ: Communication Subscriptions.Credential */
+UPDATE __mj."EntityField" SET "Category" = 'Subscription Details', "GeneratedFormSection" = 'Category', "DisplayName" = 'Credential Name'
+WHERE
+  "ID" = 'E32DE7DF-8EEA-4532-8059-1A179B5D8B86';
+/* UPDATE Entity Field Category Info MJ: Communication Subscriptions.BaseMessageType */
+UPDATE __mj."EntityField" SET "Category" = 'Subscription Details', "GeneratedFormSection" = 'Category', "DisplayName" = 'Base Message Type Name'
+WHERE
+  "ID" = '66CA8791-E3B1-4C1A-A2C0-5DB43BECD79C';
+
+/* Set entity icon to fa fa-rss */
+UPDATE __mj."Entity" SET "Icon" = 'fa fa-rss', "__mj_UpdatedAt" = NOW()
+WHERE
+  "ID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E';
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntitySetting" WHERE "EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND "Name" = 'FieldCategoryInfo') THEN
+    INSERT INTO __mj."EntitySetting" ("ID", "EntityID", "Name", "Value", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('b65e3313-1e14-52b9-ac12-2bcb1cb5cd9b', '9EB05D02-29ED-4EE6-B5A9-77936078A25E', 'FieldCategoryInfo', '{
+  "Lifecycle and Status": {
+    "description": "Subscription lifecycle status, expiration, renewal, and error tracking",
+    "icon": "fa fa-heartbeat"
+  },
+  "Subscription Details": {
+    "description": "Core provider subscription and target routing identifiers",
+    "icon": "fa fa-info-circle"
+  },
+  "System Metadata": {
+    "description": "System-managed audit and tracking fields",
+    "icon": "fa fa-cog"
+  },
+  "Webhook and Configuration": {
+    "description": "Webhook URLs, verification hashes, and provider configuration",
+    "icon": "fa fa-code"
+  }
+}', NOW(), NOW());
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntitySetting" WHERE "EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND "Name" = 'FieldCategoryIcons') THEN
+    INSERT INTO __mj."EntitySetting" ("ID", "EntityID", "Name", "Value", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('3fd9bb49-4cf9-56b5-b99a-1d3f98df76b3', '9EB05D02-29ED-4EE6-B5A9-77936078A25E', 'FieldCategoryIcons', '{
+  "Lifecycle and Status": "fa fa-heartbeat",
+  "Subscription Details": "fa fa-info-circle",
+  "System Metadata": "fa fa-cog",
+  "Webhook and Configuration": "fa fa-code"
+}', NOW(), NOW());
+  END IF;
+END $$;
+
+/* Set DefaultForNewUser=false for NEW entity (category: supporting, confidence: high) */
+UPDATE __mj."ApplicationEntity" SET "DefaultForNewUser" = FALSE, "__mj_UpdatedAt" = NOW()
+WHERE
+  "EntityID" = '9EB05D02-29ED-4EE6-B5A9-77936078A25E';
 
 -- ===================== CodeGen (native PG, baked) =====================
 
@@ -3411,7 +4351,6 @@ CREATE OR REPLACE FUNCTION "__mj"."spCreateAIAgentUserPolicy"(
     p_calendarchannelmode varchar(30) DEFAULT NULL,
     p_homeconversationid_clear boolean DEFAULT false,
     p_homeconversationid UUID DEFAULT NULL,
-    p_smschannelmode varchar(30) DEFAULT NULL,
     p_autoapplyowntasksuggestions BOOLEAN DEFAULT NULL,
     p_autoapplyconfidencethreshold_clear boolean DEFAULT false,
     p_autoapplyconfidencethreshold decimal(5, 4) DEFAULT NULL,
@@ -3449,7 +4388,6 @@ BEGIN
                 "InstructionsOverride",
                 "CalendarChannelMode",
                 "HomeConversationID",
-                "SMSChannelMode",
                 "AutoApplyOwnTaskSuggestions",
                 "AutoApplyConfidenceThreshold",
                 "AutoApplyAllowedChangeTypes",
@@ -3481,7 +4419,6 @@ BEGIN
                 CASE WHEN p_instructionsoverride_clear = true THEN NULL ELSE COALESCE(p_instructionsoverride, NULL) END,
                 COALESCE(p_calendarchannelmode, 'ProposeWithApproval'),
                 CASE WHEN p_homeconversationid_clear = true THEN NULL ELSE COALESCE(p_homeconversationid, NULL) END,
-                COALESCE(p_smschannelmode, 'Disabled'),
                 COALESCE(p_autoapplyowntasksuggestions, FALSE),
                 CASE WHEN p_autoapplyconfidencethreshold_clear = true THEN NULL ELSE COALESCE(p_autoapplyconfidencethreshold, NULL) END,
                 CASE WHEN p_autoapplyallowedchangetypes_clear = true THEN NULL ELSE COALESCE(p_autoapplyallowedchangetypes, NULL) END,
@@ -3553,7 +4490,6 @@ CREATE OR REPLACE FUNCTION "__mj"."spUpdateAIAgentUserPolicy"(
     p_calendarchannelmode varchar(30) DEFAULT NULL,
     p_homeconversationid_clear boolean DEFAULT false,
     p_homeconversationid UUID DEFAULT NULL,
-    p_smschannelmode varchar(30) DEFAULT NULL,
     p_autoapplyowntasksuggestions BOOLEAN DEFAULT NULL,
     p_autoapplyconfidencethreshold_clear boolean DEFAULT false,
     p_autoapplyconfidencethreshold decimal(5, 4) DEFAULT NULL,
@@ -3589,7 +4525,6 @@ BEGIN
         "InstructionsOverride" = CASE WHEN p_instructionsoverride_clear = true THEN NULL ELSE COALESCE(p_instructionsoverride, "InstructionsOverride") END,
         "CalendarChannelMode" = COALESCE(p_calendarchannelmode, "CalendarChannelMode"),
         "HomeConversationID" = CASE WHEN p_homeconversationid_clear = true THEN NULL ELSE COALESCE(p_homeconversationid, "HomeConversationID") END,
-        "SMSChannelMode" = COALESCE(p_smschannelmode, "SMSChannelMode"),
         "AutoApplyOwnTaskSuggestions" = COALESCE(p_autoapplyowntasksuggestions, "AutoApplyOwnTaskSuggestions"),
         "AutoApplyConfidenceThreshold" = CASE WHEN p_autoapplyconfidencethreshold_clear = true THEN NULL ELSE COALESCE(p_autoapplyconfidencethreshold, "AutoApplyConfidenceThreshold") END,
         "AutoApplyAllowedChangeTypes" = CASE WHEN p_autoapplyallowedchangetypes_clear = true THEN NULL ELSE COALESCE(p_autoapplyallowedchangetypes, "AutoApplyAllowedChangeTypes") END,
@@ -3680,6 +4615,499 @@ END;
 $$ LANGUAGE plpgsql;
 GRANT EXECUTE ON FUNCTION "__mj"."spDeleteAIAgentUserPolicy" TO "cdp_Developer";
 GRANT EXECUTE ON FUNCTION "__mj"."spDeleteAIAgentUserPolicy" TO "cdp_Integration";
+
+-- ============================================================
+-- PostgreSQL Generated SQL for Entity: MJ: AI Agent User Policy Communication Channels
+-- Item: Index for Foreign Keys
+-- ============================================================
+-- Skipped when another non-partial index already leads with the column.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index ix
+        INNER JOIN pg_class t ON t.oid = ix.indrelid
+        INNER JOIN pg_namespace n ON n.oid = t.relnamespace
+        WHERE n.nspname = '__mj'
+          AND t.relname = 'AIAgentUserPolicyCommunicationChannel'
+          AND ix.indpred IS NULL
+          AND ix.indnkeyatts >= 1
+              AND ix.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = 'AgentUserPolicyID')
+    ) THEN
+        CREATE INDEX IF NOT EXISTS "idx_auto_mj_fkey_ai_agent_user_policy_communication_channel_age"
+            ON "__mj"."AIAgentUserPolicyCommunicationChannel" ("AgentUserPolicyID");
+    END IF;
+END
+$$;
+
+-- Skipped when another non-partial index already leads with the column.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index ix
+        INNER JOIN pg_class t ON t.oid = ix.indrelid
+        INNER JOIN pg_namespace n ON n.oid = t.relnamespace
+        WHERE n.nspname = '__mj'
+          AND t.relname = 'AIAgentUserPolicyCommunicationChannel'
+          AND ix.indpred IS NULL
+          AND ix.indnkeyatts >= 1
+              AND ix.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = 'CommunicationBaseMessageTypeID')
+    ) THEN
+        CREATE INDEX IF NOT EXISTS "idx_auto_mj_fkey_ai_agent_user_policy_communication_channel_com"
+            ON "__mj"."AIAgentUserPolicyCommunicationChannel" ("CommunicationBaseMessageTypeID");
+    END IF;
+END
+$$;
+
+-- Skipped when another non-partial index already leads with the column.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index ix
+        INNER JOIN pg_class t ON t.oid = ix.indrelid
+        INNER JOIN pg_namespace n ON n.oid = t.relnamespace
+        WHERE n.nspname = '__mj'
+          AND t.relname = 'AIAgentUserPolicyCommunicationChannel'
+          AND ix.indpred IS NULL
+          AND ix.indnkeyatts >= 1
+              AND ix.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = 'CommunicationProviderID')
+    ) THEN
+        CREATE INDEX IF NOT EXISTS "idx_auto_mj_fkey_ai_agent_user_policy_communication_channel_com"
+            ON "__mj"."AIAgentUserPolicyCommunicationChannel" ("CommunicationProviderID");
+    END IF;
+END
+$$;
+
+-- ============================================================
+-- PostgreSQL Generated SQL for Entity: MJ: AI Agent User Policy Communication Channels
+-- Item: vwAIAgentUserPolicyCommunicationChannels
+-- ============================================================
+
+------------------------------------------------------------
+----- BASE VIEW FOR ENTITY:      MJ: AI Agent User Policy Communication Channels
+-----               SCHEMA:      __mj
+-----               BASE TABLE:  AIAgentUserPolicyCommunicationChannel
+-----               PRIMARY KEY: ID
+------------------------------------------------------------
+DO $vw_regen$
+DECLARE
+  vsql CONSTANT TEXT := $vsql$CREATE OR REPLACE VIEW "__mj"."vwAIAgentUserPolicyCommunicationChannels"
+AS
+SELECT
+    a.*,
+    MJAIAgentUserPolicy_AgentUserPolicyID."DisplayNameOverride" AS "AgentUserPolicy",
+    MJCommunicationBaseMessageType_CommunicationBaseMessageTypeID."Type" AS "CommunicationBaseMessageType",
+    MJCommunicationProvider_CommunicationProviderID."Name" AS "CommunicationProvider"
+FROM
+    "__mj"."AIAgentUserPolicyCommunicationChannel" AS a
+LEFT OUTER JOIN
+    "__mj"."AIAgentUserPolicy" AS MJAIAgentUserPolicy_AgentUserPolicyID
+  ON
+    "a"."AgentUserPolicyID" = MJAIAgentUserPolicy_AgentUserPolicyID."ID"
+LEFT OUTER JOIN
+    "__mj"."CommunicationBaseMessageType" AS MJCommunicationBaseMessageType_CommunicationBaseMessageTypeID
+  ON
+    "a"."CommunicationBaseMessageTypeID" = MJCommunicationBaseMessageType_CommunicationBaseMessageTypeID."ID"
+LEFT OUTER JOIN
+    "__mj"."CommunicationProvider" AS MJCommunicationProvider_CommunicationProviderID
+  ON
+    "a"."CommunicationProviderID" = MJCommunicationProvider_CommunicationProviderID."ID"
+$vsql$;
+  rec RECORD;
+BEGIN
+  EXECUTE vsql;
+EXCEPTION WHEN invalid_table_definition THEN
+  -- 42P16: column rename/reorder/type change. CREATE OR REPLACE can't handle
+  -- non-additive shape changes — must DROP CASCADE + recreate. CASCADE drops
+  -- every dependent view (anything that JOINs this view in its body), so we
+  -- capture each dependent's definition + grants BEFORE the drop and replay
+  -- them afterward (best-effort). Without this, on a fresh-DB replay where
+  -- one entity's wrapper triggers (e.g. vwAIModelTypes shape changed since
+  -- baseline V202605021056), CASCADE wipes downstream views (vwAIModels)
+  -- that the wrapper for this entity doesn't know how to recreate, and
+  -- those views stay permanently missing.
+  CREATE TEMP TABLE IF NOT EXISTS _vw_regen_deps (
+    schema_name TEXT,
+    view_name   TEXT,
+    relkind     CHAR(1),
+    definition  TEXT,
+    grants_sql  TEXT,
+    depth       INT
+  ) ON COMMIT DROP;
+  DELETE FROM _vw_regen_deps;
+
+  -- Every view that DROP ... CASCADE removes: direct dependents AND theirs, transitively.
+  -- Capturing only direct dependents restored vwTestRuns after a vwTestSuiteRuns regen but
+  -- not vwConversations / vwConversationDetails, which select from vwTestRuns — they and their
+  -- CRUD functions stayed permanently missing. depth is the LONGEST path from the target, so
+  -- replaying in depth order always recreates a view after every view it reads.
+  CREATE TEMP TABLE IF NOT EXISTS _vw_regen_dep_oids (
+    view_oid OID,
+    depth    INT
+  ) ON COMMIT DROP;
+  DELETE FROM _vw_regen_dep_oids;
+  INSERT INTO _vw_regen_dep_oids (view_oid, depth)
+  WITH RECURSIVE deps(view_oid, depth) AS (
+      SELECT DISTINCT dc.oid, 1
+      FROM pg_depend d
+      JOIN pg_rewrite r ON r.oid = d.objid AND d.classid = 'pg_rewrite'::regclass
+      JOIN pg_class dc ON dc.oid = r.ev_class AND dc.relkind IN ('v', 'm')
+      JOIN pg_class tc ON tc.oid = d.refobjid
+      JOIN pg_namespace tn ON tn.oid = tc.relnamespace
+      WHERE tn.nspname = '__mj'
+        AND tc.relname = 'vwAIAgentUserPolicyCommunicationChannels'
+        AND tc.relkind IN ('v', 'm')
+        AND dc.oid <> tc.oid
+    UNION
+      SELECT dc.oid, deps.depth + 1
+      FROM deps
+      JOIN pg_depend d ON d.refobjid = deps.view_oid
+      JOIN pg_rewrite r ON r.oid = d.objid AND d.classid = 'pg_rewrite'::regclass
+      JOIN pg_class dc ON dc.oid = r.ev_class AND dc.relkind IN ('v', 'm')
+      WHERE dc.oid <> deps.view_oid
+        AND deps.depth < 50
+  )
+  SELECT view_oid, MAX(depth) FROM deps GROUP BY view_oid;
+
+  -- Capture dependent FUNCTIONS too. CASCADE drops every function with
+  -- RETURNS SETOF <view> (the codegen-emitted spCreate/spUpdate/spDelete
+  -- pattern) when the target view is dropped. Without restoring them,
+  -- post-codegen CRUD validation reports those routines as missing —
+  -- e.g. "MJ: Recommendation Items → missing create routine
+  -- spCreateRecommendationItem" — even though the next codegen pass
+  -- emits them. The restored definitions are pg_get_functiondef() output
+  -- which is a complete CREATE OR REPLACE FUNCTION statement plus a
+  -- trailing semicolon; replaying them verbatim recreates the function
+  -- with its original body, parameter list, and return type.
+  CREATE TEMP TABLE IF NOT EXISTS _vw_regen_fn_deps (
+    schema_name TEXT,
+    fn_name     TEXT,
+    fn_oid      OID,
+    definition  TEXT
+  ) ON COMMIT DROP;
+  DELETE FROM _vw_regen_fn_deps;
+
+  -- Capture dependents. NOTES on the grants_sql build:
+  --   - Resolve role name via pg_get_userbyid(oid) — returns the bare,
+  --     unquoted role name (or 'unknown (OID=N)' if the oid no longer
+  --     exists). pg_get_userbyid is a public catalog function available to
+  --     every database user, including unprivileged accounts on managed
+  --     PostgreSQL services (Amazon RDS, Azure Database for PostgreSQL,
+  --     Cloud SQL) where pg_authid is restricted to the rds_superuser /
+  --     azure_pg_admin / cloudsqlsuperuser group. Earlier revisions joined
+  --     to pg_authid which works on self-hosted PG but fails with
+  --     "permission denied for table pg_authid" on managed services.
+  --   - The earlier (broken) approach cast (aclexplode).grantee::regrole::text
+  --     which RETURNS the role name pre-quoted when it contains uppercase
+  --     (e.g. cdp_Developer comes back already wrapped); calling quote_ident
+  --     on the already-quoted string double-wrapped and the GRANT failed at
+  --     replay with "role does not exist". Using
+  --     pg_get_userbyid returns a bare name and lets quote_ident wrap it
+  --     correctly exactly once.
+  --   - PUBLIC is grantee oid 0; pg_get_userbyid(0) returns 'unknown
+  --     (OID=0)' so handle the PUBLIC case explicitly and use it as the
+  --     literal 'PUBLIC' rather than quote_ident on the synthetic name.
+  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, definition, grants_sql, depth)
+  SELECT
+      dn.nspname,
+      dc.relname,
+      dc.relkind,
+      pg_get_viewdef(dc.oid),
+      (SELECT string_agg(
+          'GRANT ' || g.privilege || ' ON ' || quote_ident(dn.nspname) || '.' || quote_ident(dc.relname) ||
+          ' TO ' || (CASE WHEN g.grantee_oid = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(g.grantee_oid)) END) || ';',
+          E'
+')
+       FROM (
+           SELECT (aclexplode(dc.relacl)).grantee AS grantee_oid,
+                  (aclexplode(dc.relacl)).privilege_type AS privilege
+       ) g
+       WHERE g.privilege IN ('SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER')),
+      o.depth
+  FROM _vw_regen_dep_oids o
+  JOIN pg_class dc ON dc.oid = o.view_oid
+  JOIN pg_namespace dn ON dn.oid = dc.relnamespace;
+
+  -- Capture dependent functions. Two paths matter on PG:
+  --   1. Functions whose RETURN type references the view (RETURNS SETOF
+  --      <view>) — pg_depend records this as type=pg_type → pg_class.
+  --   2. Functions whose body references the view (used by sql functions
+  --      and by some plpgsql edge cases) — pg_depend records this as
+  --      pg_proc → pg_class.
+  -- pg_get_functiondef returns a complete CREATE OR REPLACE FUNCTION
+  -- statement that we replay verbatim. We DO include RETURNS-only
+  -- references because that's the dominant codegen pattern (sp* CRUD
+  -- functions all RETURNS SETOF the matching vwX).
+  -- The set is the target view plus every view captured above, because CASCADE drops the
+  -- functions of each of them, not only the target's.
+  INSERT INTO _vw_regen_fn_deps (schema_name, fn_name, fn_oid, definition)
+  SELECT DISTINCT
+      pn.nspname,
+      pp.proname,
+      pp.oid,
+      pg_get_functiondef(pp.oid)
+  FROM pg_proc pp
+  JOIN pg_namespace pn ON pn.oid = pp.pronamespace
+  WHERE pp.prokind IN ('f', 'p')
+    AND EXISTS (
+      SELECT 1
+      FROM pg_class c
+      WHERE (c.oid IN (SELECT view_oid FROM _vw_regen_dep_oids)
+             OR c.oid = (SELECT tc.oid FROM pg_class tc
+                         JOIN pg_namespace tn ON tn.oid = tc.relnamespace
+                         WHERE tn.nspname = '__mj'
+                           AND tc.relname = 'vwAIAgentUserPolicyCommunicationChannels'
+                           AND tc.relkind IN ('v', 'm')))
+        AND (pp.prorettype = c.reltype
+             OR EXISTS (SELECT 1 FROM pg_depend d
+                        WHERE d.classid = 'pg_proc'::regclass
+                          AND d.objid = pp.oid
+                          AND d.refobjid = c.oid))
+  );
+
+  DROP VIEW IF EXISTS "__mj"."vwAIAgentUserPolicyCommunicationChannels" CASCADE;
+  EXECUTE vsql;
+
+  -- Replay captured dependents. Best-effort: log + continue on failure.
+  -- IMPORTANT: the CREATE VIEW and the GRANTs run in SEPARATE inner BEGIN
+  -- blocks. PL/pgSQL's BEGIN ... EXCEPTION creates an implicit savepoint
+  -- and rolls back EVERY statement in the block on any exception. If we
+  -- combined CREATE+GRANT in one block and a GRANT failed (e.g. role not
+  -- present in target environment), the just-recreated VIEW would also
+  -- get rolled back and stay missing — the exact failure mode this
+  -- wrapper exists to prevent.
+  FOR rec IN SELECT schema_name, view_name, relkind, definition, grants_sql FROM _vw_regen_deps ORDER BY depth, view_name LOOP
+    BEGIN
+      IF rec.relkind = 'm' THEN
+        EXECUTE 'CREATE MATERIALIZED VIEW ' || quote_ident(rec.schema_name) || '.' || quote_ident(rec.view_name) || ' AS ' || rec.definition;
+      ELSE
+        EXECUTE 'CREATE VIEW ' || quote_ident(rec.schema_name) || '.' || quote_ident(rec.view_name) || ' AS ' || rec.definition;
+      END IF;
+    EXCEPTION WHEN OTHERS THEN
+      RAISE NOTICE 'Best-effort restore skipped dependent %.%: %', rec.schema_name, rec.view_name, SQLERRM;
+    END;
+
+    IF rec.grants_sql IS NOT NULL THEN
+      BEGIN
+        EXECUTE rec.grants_sql;
+      EXCEPTION WHEN OTHERS THEN
+        RAISE NOTICE 'Best-effort grant restore skipped %.%: %', rec.schema_name, rec.view_name, SQLERRM;
+      END;
+    END IF;
+  END LOOP;
+
+  -- Replay captured dependent functions AFTER all dependent views are
+  -- restored — most codegen-emitted sp* functions reference both the
+  -- target view AND the dependent views in their bodies/return types.
+  -- Wrapped per-function in its own savepoint so a single failure
+  -- doesn't poison subsequent restores or the just-recreated target.
+  FOR rec IN SELECT schema_name, fn_name, definition FROM _vw_regen_fn_deps LOOP
+    BEGIN
+      EXECUTE rec.definition;
+    EXCEPTION WHEN OTHERS THEN
+      RAISE NOTICE 'Best-effort restore skipped dependent function %.%: %', rec.schema_name, rec.fn_name, SQLERRM;
+    END;
+  END LOOP;
+
+  DROP TABLE _vw_regen_deps;
+  DROP TABLE _vw_regen_dep_oids;
+  DROP TABLE _vw_regen_fn_deps;
+END $vw_regen$;
+GRANT SELECT ON "__mj"."vwAIAgentUserPolicyCommunicationChannels" TO "cdp_UI";
+GRANT SELECT ON "__mj"."vwAIAgentUserPolicyCommunicationChannels" TO "cdp_Developer";
+GRANT SELECT ON "__mj"."vwAIAgentUserPolicyCommunicationChannels" TO "cdp_Integration";
+
+-- ============================================================
+-- PostgreSQL Generated SQL for Entity: MJ: AI Agent User Policy Communication Channels
+-- Item: spCreateAIAgentUserPolicyCommunicationChannel
+-- ============================================================
+
+------------------------------------------------------------
+----- CREATE FUNCTION FOR AIAgentUserPolicyCommunicationChannel
+------------------------------------------------------------
+DO $do$
+DECLARE r RECORD;
+BEGIN
+    FOR r IN SELECT oid::regprocedure AS sig
+             FROM pg_proc
+             WHERE proname = 'spCreateAIAgentUserPolicyCommunicationChannel'
+               AND pronamespace = '__mj'::regnamespace
+    LOOP
+        EXECUTE 'DROP FUNCTION ' || r.sig::text;
+    END LOOP;
+END
+$do$;
+
+CREATE OR REPLACE FUNCTION "__mj"."spCreateAIAgentUserPolicyCommunicationChannel"(
+    p_id UUID DEFAULT NULL,
+    p_agentuserpolicyid UUID DEFAULT NULL,
+    p_communicationbasemessagetypeid UUID DEFAULT NULL,
+    p_communicationproviderid_clear boolean DEFAULT false,
+    p_communicationproviderid UUID DEFAULT NULL,
+    p_mode varchar(30) DEFAULT NULL,
+    p_settingsjson_clear boolean DEFAULT false,
+    p_settingsjson TEXT DEFAULT NULL
+) RETURNS SETOF "__mj"."vwAIAgentUserPolicyCommunicationChannels" AS $$
+DECLARE
+    v_new_id UUID;
+BEGIN
+    v_new_id := COALESCE(p_id, gen_random_uuid());
+    INSERT INTO "__mj"."AIAgentUserPolicyCommunicationChannel"
+        (
+            "ID",
+            "AgentUserPolicyID",
+                "CommunicationBaseMessageTypeID",
+                "CommunicationProviderID",
+                "Mode",
+                "SettingsJSON"
+        )
+    VALUES
+        (
+            v_new_id,
+            p_agentuserpolicyid,
+                p_communicationbasemessagetypeid,
+                CASE WHEN p_communicationproviderid_clear = true THEN NULL ELSE COALESCE(p_communicationproviderid, NULL) END,
+                COALESCE(p_mode, 'Disabled'),
+                CASE WHEN p_settingsjson_clear = true THEN NULL ELSE COALESCE(p_settingsjson, NULL) END
+        )
+    ;
+
+    RETURN QUERY
+    SELECT * FROM "__mj"."vwAIAgentUserPolicyCommunicationChannels"
+    WHERE "ID" = v_new_id;
+END;
+$$ LANGUAGE plpgsql;
+GRANT EXECUTE ON FUNCTION "__mj"."spCreateAIAgentUserPolicyCommunicationChannel" TO "cdp_Developer";
+GRANT EXECUTE ON FUNCTION "__mj"."spCreateAIAgentUserPolicyCommunicationChannel" TO "cdp_Integration";
+
+
+-- ============================================================
+-- PostgreSQL Generated SQL for Entity: MJ: AI Agent User Policy Communication Channels
+-- Item: spUpdateAIAgentUserPolicyCommunicationChannel
+-- ============================================================
+
+------------------------------------------------------------
+----- UPDATE FUNCTION FOR AIAgentUserPolicyCommunicationChannel
+------------------------------------------------------------
+DO $do$
+DECLARE r RECORD;
+BEGIN
+    FOR r IN SELECT oid::regprocedure AS sig
+             FROM pg_proc
+             WHERE proname = 'spUpdateAIAgentUserPolicyCommunicationChannel'
+               AND pronamespace = '__mj'::regnamespace
+    LOOP
+        EXECUTE 'DROP FUNCTION ' || r.sig::text;
+    END LOOP;
+END
+$do$;
+
+CREATE OR REPLACE FUNCTION "__mj"."spUpdateAIAgentUserPolicyCommunicationChannel"(
+    p_id UUID,
+    p_agentuserpolicyid UUID DEFAULT NULL,
+    p_communicationbasemessagetypeid UUID DEFAULT NULL,
+    p_communicationproviderid_clear boolean DEFAULT false,
+    p_communicationproviderid UUID DEFAULT NULL,
+    p_mode varchar(30) DEFAULT NULL,
+    p_settingsjson_clear boolean DEFAULT false,
+    p_settingsjson TEXT DEFAULT NULL
+) RETURNS SETOF "__mj"."vwAIAgentUserPolicyCommunicationChannels" AS $$
+DECLARE
+    v_updated_count INTEGER;
+BEGIN
+    UPDATE "__mj"."AIAgentUserPolicyCommunicationChannel"
+    SET
+        "AgentUserPolicyID" = COALESCE(p_agentuserpolicyid, "AgentUserPolicyID"),
+        "CommunicationBaseMessageTypeID" = COALESCE(p_communicationbasemessagetypeid, "CommunicationBaseMessageTypeID"),
+        "CommunicationProviderID" = CASE WHEN p_communicationproviderid_clear = true THEN NULL ELSE COALESCE(p_communicationproviderid, "CommunicationProviderID") END,
+        "Mode" = COALESCE(p_mode, "Mode"),
+        "SettingsJSON" = CASE WHEN p_settingsjson_clear = true THEN NULL ELSE COALESCE(p_settingsjson, "SettingsJSON") END,
+        "__mj_UpdatedAt" = (NOW() AT TIME ZONE 'UTC')
+    WHERE
+        "ID" = p_id;
+
+    GET DIAGNOSTICS v_updated_count = ROW_COUNT;
+
+    IF v_updated_count = 0 THEN
+        -- Nothing was updated, return empty result set
+        RETURN;
+    END IF;
+
+    -- Return the updated record from the base view
+    RETURN QUERY
+    SELECT * FROM "__mj"."vwAIAgentUserPolicyCommunicationChannels"
+    WHERE "ID" = p_id;
+END;
+$$ LANGUAGE plpgsql;
+GRANT EXECUTE ON FUNCTION "__mj"."spUpdateAIAgentUserPolicyCommunicationChannel" TO "cdp_Developer";
+GRANT EXECUTE ON FUNCTION "__mj"."spUpdateAIAgentUserPolicyCommunicationChannel" TO "cdp_Integration";
+
+
+------------------------------------------------------------
+----- TRIGGER FOR __mj_UpdatedAt field for the AIAgentUserPolicyCommunicationChannel table
+------------------------------------------------------------
+CREATE OR REPLACE FUNCTION "__mj"."fn_trg_update_ai_agent_user_policy_communication_channel"()
+RETURNS TRIGGER AS $$
+BEGIN
+    NEW."__mj_UpdatedAt" := NOW() AT TIME ZONE 'UTC';
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS "trg_update_ai_agent_user_policy_communication_channel" ON "__mj"."AIAgentUserPolicyCommunicationChannel";
+
+CREATE TRIGGER "trg_update_ai_agent_user_policy_communication_channel"
+BEFORE UPDATE ON "__mj"."AIAgentUserPolicyCommunicationChannel"
+FOR EACH ROW
+EXECUTE FUNCTION "__mj"."fn_trg_update_ai_agent_user_policy_communication_channel"();
+
+
+
+-- ============================================================
+-- PostgreSQL Generated SQL for Entity: MJ: AI Agent User Policy Communication Channels
+-- Item: spDeleteAIAgentUserPolicyCommunicationChannel
+-- ============================================================
+
+------------------------------------------------------------
+----- DELETE FUNCTION FOR AIAgentUserPolicyCommunicationChannel
+------------------------------------------------------------
+DO $do$
+DECLARE r RECORD;
+BEGIN
+    FOR r IN SELECT oid::regprocedure AS sig
+             FROM pg_proc
+             WHERE proname = 'spDeleteAIAgentUserPolicyCommunicationChannel'
+               AND pronamespace = '__mj'::regnamespace
+    LOOP
+        EXECUTE 'DROP FUNCTION ' || r.sig::text;
+    END LOOP;
+END
+$do$;
+
+CREATE OR REPLACE FUNCTION "__mj"."spDeleteAIAgentUserPolicyCommunicationChannel"(
+    p_id UUID
+) RETURNS TABLE("ID" UUID) AS $$
+#variable_conflict use_column
+DECLARE
+    v_affected_count INTEGER;
+BEGIN
+
+    DELETE FROM "__mj"."AIAgentUserPolicyCommunicationChannel"
+    WHERE "ID" = p_id;
+
+    GET DIAGNOSTICS v_affected_count = ROW_COUNT;
+
+    IF v_affected_count = 0 THEN
+        RETURN QUERY SELECT NULL::UUID AS "ID";
+    ELSE
+        RETURN QUERY SELECT p_id AS "ID";
+    END IF;
+END;
+$$ LANGUAGE plpgsql;
+GRANT EXECUTE ON FUNCTION "__mj"."spDeleteAIAgentUserPolicyCommunicationChannel" TO "cdp_Developer";
+GRANT EXECUTE ON FUNCTION "__mj"."spDeleteAIAgentUserPolicyCommunicationChannel" TO "cdp_Integration";
 
 -- ============================================================
 -- PostgreSQL Generated SQL for Entity: MJ: Communication Endpoint Principals
@@ -5482,6 +6910,446 @@ GRANT EXECUTE ON FUNCTION "__mj"."spDeleteCommunicationSubscription" TO "cdp_Dev
 GRANT EXECUTE ON FUNCTION "__mj"."spDeleteCommunicationSubscription" TO "cdp_Integration";
 
 -- ============================================================
+-- PostgreSQL Generated SQL for Entity: MJ: Conversation Detail Source Types
+-- Item: Index for Foreign Keys
+-- ============================================================
+-- Skipped when another non-partial index already leads with the column.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index ix
+        INNER JOIN pg_class t ON t.oid = ix.indrelid
+        INNER JOIN pg_namespace n ON n.oid = t.relnamespace
+        WHERE n.nspname = '__mj'
+          AND t.relname = 'ConversationDetailSourceType'
+          AND ix.indpred IS NULL
+          AND ix.indnkeyatts >= 1
+              AND ix.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = 'CommunicationBaseMessageTypeID')
+    ) THEN
+        CREATE INDEX IF NOT EXISTS "idx_auto_mj_fkey_conversation_detail_source_type_communication_"
+            ON "__mj"."ConversationDetailSourceType" ("CommunicationBaseMessageTypeID");
+    END IF;
+END
+$$;
+
+-- ============================================================
+-- PostgreSQL Generated SQL for Entity: MJ: Conversation Detail Source Types
+-- Item: vwConversationDetailSourceTypes
+-- ============================================================
+
+------------------------------------------------------------
+----- BASE VIEW FOR ENTITY:      MJ: Conversation Detail Source Types
+-----               SCHEMA:      __mj
+-----               BASE TABLE:  ConversationDetailSourceType
+-----               PRIMARY KEY: ID
+------------------------------------------------------------
+DO $vw_regen$
+DECLARE
+  vsql CONSTANT TEXT := $vsql$CREATE OR REPLACE VIEW "__mj"."vwConversationDetailSourceTypes"
+AS
+SELECT
+    c.*,
+    MJCommunicationBaseMessageType_CommunicationBaseMessageTypeID."Type" AS "CommunicationBaseMessageType"
+FROM
+    "__mj"."ConversationDetailSourceType" AS c
+LEFT OUTER JOIN
+    "__mj"."CommunicationBaseMessageType" AS MJCommunicationBaseMessageType_CommunicationBaseMessageTypeID
+  ON
+    "c"."CommunicationBaseMessageTypeID" = MJCommunicationBaseMessageType_CommunicationBaseMessageTypeID."ID"
+$vsql$;
+  rec RECORD;
+BEGIN
+  EXECUTE vsql;
+EXCEPTION WHEN invalid_table_definition THEN
+  -- 42P16: column rename/reorder/type change. CREATE OR REPLACE can't handle
+  -- non-additive shape changes — must DROP CASCADE + recreate. CASCADE drops
+  -- every dependent view (anything that JOINs this view in its body), so we
+  -- capture each dependent's definition + grants BEFORE the drop and replay
+  -- them afterward (best-effort). Without this, on a fresh-DB replay where
+  -- one entity's wrapper triggers (e.g. vwAIModelTypes shape changed since
+  -- baseline V202605021056), CASCADE wipes downstream views (vwAIModels)
+  -- that the wrapper for this entity doesn't know how to recreate, and
+  -- those views stay permanently missing.
+  CREATE TEMP TABLE IF NOT EXISTS _vw_regen_deps (
+    schema_name TEXT,
+    view_name   TEXT,
+    relkind     CHAR(1),
+    definition  TEXT,
+    grants_sql  TEXT,
+    depth       INT
+  ) ON COMMIT DROP;
+  DELETE FROM _vw_regen_deps;
+
+  -- Every view that DROP ... CASCADE removes: direct dependents AND theirs, transitively.
+  -- Capturing only direct dependents restored vwTestRuns after a vwTestSuiteRuns regen but
+  -- not vwConversations / vwConversationDetails, which select from vwTestRuns — they and their
+  -- CRUD functions stayed permanently missing. depth is the LONGEST path from the target, so
+  -- replaying in depth order always recreates a view after every view it reads.
+  CREATE TEMP TABLE IF NOT EXISTS _vw_regen_dep_oids (
+    view_oid OID,
+    depth    INT
+  ) ON COMMIT DROP;
+  DELETE FROM _vw_regen_dep_oids;
+  INSERT INTO _vw_regen_dep_oids (view_oid, depth)
+  WITH RECURSIVE deps(view_oid, depth) AS (
+      SELECT DISTINCT dc.oid, 1
+      FROM pg_depend d
+      JOIN pg_rewrite r ON r.oid = d.objid AND d.classid = 'pg_rewrite'::regclass
+      JOIN pg_class dc ON dc.oid = r.ev_class AND dc.relkind IN ('v', 'm')
+      JOIN pg_class tc ON tc.oid = d.refobjid
+      JOIN pg_namespace tn ON tn.oid = tc.relnamespace
+      WHERE tn.nspname = '__mj'
+        AND tc.relname = 'vwConversationDetailSourceTypes'
+        AND tc.relkind IN ('v', 'm')
+        AND dc.oid <> tc.oid
+    UNION
+      SELECT dc.oid, deps.depth + 1
+      FROM deps
+      JOIN pg_depend d ON d.refobjid = deps.view_oid
+      JOIN pg_rewrite r ON r.oid = d.objid AND d.classid = 'pg_rewrite'::regclass
+      JOIN pg_class dc ON dc.oid = r.ev_class AND dc.relkind IN ('v', 'm')
+      WHERE dc.oid <> deps.view_oid
+        AND deps.depth < 50
+  )
+  SELECT view_oid, MAX(depth) FROM deps GROUP BY view_oid;
+
+  -- Capture dependent FUNCTIONS too. CASCADE drops every function with
+  -- RETURNS SETOF <view> (the codegen-emitted spCreate/spUpdate/spDelete
+  -- pattern) when the target view is dropped. Without restoring them,
+  -- post-codegen CRUD validation reports those routines as missing —
+  -- e.g. "MJ: Recommendation Items → missing create routine
+  -- spCreateRecommendationItem" — even though the next codegen pass
+  -- emits them. The restored definitions are pg_get_functiondef() output
+  -- which is a complete CREATE OR REPLACE FUNCTION statement plus a
+  -- trailing semicolon; replaying them verbatim recreates the function
+  -- with its original body, parameter list, and return type.
+  CREATE TEMP TABLE IF NOT EXISTS _vw_regen_fn_deps (
+    schema_name TEXT,
+    fn_name     TEXT,
+    fn_oid      OID,
+    definition  TEXT
+  ) ON COMMIT DROP;
+  DELETE FROM _vw_regen_fn_deps;
+
+  -- Capture dependents. NOTES on the grants_sql build:
+  --   - Resolve role name via pg_get_userbyid(oid) — returns the bare,
+  --     unquoted role name (or 'unknown (OID=N)' if the oid no longer
+  --     exists). pg_get_userbyid is a public catalog function available to
+  --     every database user, including unprivileged accounts on managed
+  --     PostgreSQL services (Amazon RDS, Azure Database for PostgreSQL,
+  --     Cloud SQL) where pg_authid is restricted to the rds_superuser /
+  --     azure_pg_admin / cloudsqlsuperuser group. Earlier revisions joined
+  --     to pg_authid which works on self-hosted PG but fails with
+  --     "permission denied for table pg_authid" on managed services.
+  --   - The earlier (broken) approach cast (aclexplode).grantee::regrole::text
+  --     which RETURNS the role name pre-quoted when it contains uppercase
+  --     (e.g. cdp_Developer comes back already wrapped); calling quote_ident
+  --     on the already-quoted string double-wrapped and the GRANT failed at
+  --     replay with "role does not exist". Using
+  --     pg_get_userbyid returns a bare name and lets quote_ident wrap it
+  --     correctly exactly once.
+  --   - PUBLIC is grantee oid 0; pg_get_userbyid(0) returns 'unknown
+  --     (OID=0)' so handle the PUBLIC case explicitly and use it as the
+  --     literal 'PUBLIC' rather than quote_ident on the synthetic name.
+  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, definition, grants_sql, depth)
+  SELECT
+      dn.nspname,
+      dc.relname,
+      dc.relkind,
+      pg_get_viewdef(dc.oid),
+      (SELECT string_agg(
+          'GRANT ' || g.privilege || ' ON ' || quote_ident(dn.nspname) || '.' || quote_ident(dc.relname) ||
+          ' TO ' || (CASE WHEN g.grantee_oid = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(g.grantee_oid)) END) || ';',
+          E'
+')
+       FROM (
+           SELECT (aclexplode(dc.relacl)).grantee AS grantee_oid,
+                  (aclexplode(dc.relacl)).privilege_type AS privilege
+       ) g
+       WHERE g.privilege IN ('SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER')),
+      o.depth
+  FROM _vw_regen_dep_oids o
+  JOIN pg_class dc ON dc.oid = o.view_oid
+  JOIN pg_namespace dn ON dn.oid = dc.relnamespace;
+
+  -- Capture dependent functions. Two paths matter on PG:
+  --   1. Functions whose RETURN type references the view (RETURNS SETOF
+  --      <view>) — pg_depend records this as type=pg_type → pg_class.
+  --   2. Functions whose body references the view (used by sql functions
+  --      and by some plpgsql edge cases) — pg_depend records this as
+  --      pg_proc → pg_class.
+  -- pg_get_functiondef returns a complete CREATE OR REPLACE FUNCTION
+  -- statement that we replay verbatim. We DO include RETURNS-only
+  -- references because that's the dominant codegen pattern (sp* CRUD
+  -- functions all RETURNS SETOF the matching vwX).
+  -- The set is the target view plus every view captured above, because CASCADE drops the
+  -- functions of each of them, not only the target's.
+  INSERT INTO _vw_regen_fn_deps (schema_name, fn_name, fn_oid, definition)
+  SELECT DISTINCT
+      pn.nspname,
+      pp.proname,
+      pp.oid,
+      pg_get_functiondef(pp.oid)
+  FROM pg_proc pp
+  JOIN pg_namespace pn ON pn.oid = pp.pronamespace
+  WHERE pp.prokind IN ('f', 'p')
+    AND EXISTS (
+      SELECT 1
+      FROM pg_class c
+      WHERE (c.oid IN (SELECT view_oid FROM _vw_regen_dep_oids)
+             OR c.oid = (SELECT tc.oid FROM pg_class tc
+                         JOIN pg_namespace tn ON tn.oid = tc.relnamespace
+                         WHERE tn.nspname = '__mj'
+                           AND tc.relname = 'vwConversationDetailSourceTypes'
+                           AND tc.relkind IN ('v', 'm')))
+        AND (pp.prorettype = c.reltype
+             OR EXISTS (SELECT 1 FROM pg_depend d
+                        WHERE d.classid = 'pg_proc'::regclass
+                          AND d.objid = pp.oid
+                          AND d.refobjid = c.oid))
+  );
+
+  DROP VIEW IF EXISTS "__mj"."vwConversationDetailSourceTypes" CASCADE;
+  EXECUTE vsql;
+
+  -- Replay captured dependents. Best-effort: log + continue on failure.
+  -- IMPORTANT: the CREATE VIEW and the GRANTs run in SEPARATE inner BEGIN
+  -- blocks. PL/pgSQL's BEGIN ... EXCEPTION creates an implicit savepoint
+  -- and rolls back EVERY statement in the block on any exception. If we
+  -- combined CREATE+GRANT in one block and a GRANT failed (e.g. role not
+  -- present in target environment), the just-recreated VIEW would also
+  -- get rolled back and stay missing — the exact failure mode this
+  -- wrapper exists to prevent.
+  FOR rec IN SELECT schema_name, view_name, relkind, definition, grants_sql FROM _vw_regen_deps ORDER BY depth, view_name LOOP
+    BEGIN
+      IF rec.relkind = 'm' THEN
+        EXECUTE 'CREATE MATERIALIZED VIEW ' || quote_ident(rec.schema_name) || '.' || quote_ident(rec.view_name) || ' AS ' || rec.definition;
+      ELSE
+        EXECUTE 'CREATE VIEW ' || quote_ident(rec.schema_name) || '.' || quote_ident(rec.view_name) || ' AS ' || rec.definition;
+      END IF;
+    EXCEPTION WHEN OTHERS THEN
+      RAISE NOTICE 'Best-effort restore skipped dependent %.%: %', rec.schema_name, rec.view_name, SQLERRM;
+    END;
+
+    IF rec.grants_sql IS NOT NULL THEN
+      BEGIN
+        EXECUTE rec.grants_sql;
+      EXCEPTION WHEN OTHERS THEN
+        RAISE NOTICE 'Best-effort grant restore skipped %.%: %', rec.schema_name, rec.view_name, SQLERRM;
+      END;
+    END IF;
+  END LOOP;
+
+  -- Replay captured dependent functions AFTER all dependent views are
+  -- restored — most codegen-emitted sp* functions reference both the
+  -- target view AND the dependent views in their bodies/return types.
+  -- Wrapped per-function in its own savepoint so a single failure
+  -- doesn't poison subsequent restores or the just-recreated target.
+  FOR rec IN SELECT schema_name, fn_name, definition FROM _vw_regen_fn_deps LOOP
+    BEGIN
+      EXECUTE rec.definition;
+    EXCEPTION WHEN OTHERS THEN
+      RAISE NOTICE 'Best-effort restore skipped dependent function %.%: %', rec.schema_name, rec.fn_name, SQLERRM;
+    END;
+  END LOOP;
+
+  DROP TABLE _vw_regen_deps;
+  DROP TABLE _vw_regen_dep_oids;
+  DROP TABLE _vw_regen_fn_deps;
+END $vw_regen$;
+GRANT SELECT ON "__mj"."vwConversationDetailSourceTypes" TO "cdp_UI";
+GRANT SELECT ON "__mj"."vwConversationDetailSourceTypes" TO "cdp_Developer";
+GRANT SELECT ON "__mj"."vwConversationDetailSourceTypes" TO "cdp_Integration";
+
+-- ============================================================
+-- PostgreSQL Generated SQL for Entity: MJ: Conversation Detail Source Types
+-- Item: spCreateConversationDetailSourceType
+-- ============================================================
+
+------------------------------------------------------------
+----- CREATE FUNCTION FOR ConversationDetailSourceType
+------------------------------------------------------------
+DO $do$
+DECLARE r RECORD;
+BEGIN
+    FOR r IN SELECT oid::regprocedure AS sig
+             FROM pg_proc
+             WHERE proname = 'spCreateConversationDetailSourceType'
+               AND pronamespace = '__mj'::regnamespace
+    LOOP
+        EXECUTE 'DROP FUNCTION ' || r.sig::text;
+    END LOOP;
+END
+$do$;
+
+CREATE OR REPLACE FUNCTION "__mj"."spCreateConversationDetailSourceType"(
+    p_id UUID DEFAULT NULL,
+    p_name varchar(100) DEFAULT NULL,
+    p_description_clear boolean DEFAULT false,
+    p_description varchar(500) DEFAULT NULL,
+    p_iconclass_clear boolean DEFAULT false,
+    p_iconclass varchar(100) DEFAULT NULL,
+    p_communicationbasemessagetypeid_clear boolean DEFAULT false,
+    p_communicationbasemessagetypeid UUID DEFAULT NULL
+) RETURNS SETOF "__mj"."vwConversationDetailSourceTypes" AS $$
+DECLARE
+    v_new_id UUID;
+BEGIN
+    v_new_id := COALESCE(p_id, gen_random_uuid());
+    INSERT INTO "__mj"."ConversationDetailSourceType"
+        (
+            "ID",
+            "Name",
+                "Description",
+                "IconClass",
+                "CommunicationBaseMessageTypeID"
+        )
+    VALUES
+        (
+            v_new_id,
+            p_name,
+                CASE WHEN p_description_clear = true THEN NULL ELSE COALESCE(p_description, NULL) END,
+                CASE WHEN p_iconclass_clear = true THEN NULL ELSE COALESCE(p_iconclass, NULL) END,
+                CASE WHEN p_communicationbasemessagetypeid_clear = true THEN NULL ELSE COALESCE(p_communicationbasemessagetypeid, NULL) END
+        )
+    ;
+
+    RETURN QUERY
+    SELECT * FROM "__mj"."vwConversationDetailSourceTypes"
+    WHERE "ID" = v_new_id;
+END;
+$$ LANGUAGE plpgsql;
+GRANT EXECUTE ON FUNCTION "__mj"."spCreateConversationDetailSourceType" TO "cdp_Developer";
+GRANT EXECUTE ON FUNCTION "__mj"."spCreateConversationDetailSourceType" TO "cdp_Integration";
+
+
+-- ============================================================
+-- PostgreSQL Generated SQL for Entity: MJ: Conversation Detail Source Types
+-- Item: spUpdateConversationDetailSourceType
+-- ============================================================
+
+------------------------------------------------------------
+----- UPDATE FUNCTION FOR ConversationDetailSourceType
+------------------------------------------------------------
+DO $do$
+DECLARE r RECORD;
+BEGIN
+    FOR r IN SELECT oid::regprocedure AS sig
+             FROM pg_proc
+             WHERE proname = 'spUpdateConversationDetailSourceType'
+               AND pronamespace = '__mj'::regnamespace
+    LOOP
+        EXECUTE 'DROP FUNCTION ' || r.sig::text;
+    END LOOP;
+END
+$do$;
+
+CREATE OR REPLACE FUNCTION "__mj"."spUpdateConversationDetailSourceType"(
+    p_id UUID,
+    p_name varchar(100) DEFAULT NULL,
+    p_description_clear boolean DEFAULT false,
+    p_description varchar(500) DEFAULT NULL,
+    p_iconclass_clear boolean DEFAULT false,
+    p_iconclass varchar(100) DEFAULT NULL,
+    p_communicationbasemessagetypeid_clear boolean DEFAULT false,
+    p_communicationbasemessagetypeid UUID DEFAULT NULL
+) RETURNS SETOF "__mj"."vwConversationDetailSourceTypes" AS $$
+DECLARE
+    v_updated_count INTEGER;
+BEGIN
+    UPDATE "__mj"."ConversationDetailSourceType"
+    SET
+        "Name" = COALESCE(p_name, "Name"),
+        "Description" = CASE WHEN p_description_clear = true THEN NULL ELSE COALESCE(p_description, "Description") END,
+        "IconClass" = CASE WHEN p_iconclass_clear = true THEN NULL ELSE COALESCE(p_iconclass, "IconClass") END,
+        "CommunicationBaseMessageTypeID" = CASE WHEN p_communicationbasemessagetypeid_clear = true THEN NULL ELSE COALESCE(p_communicationbasemessagetypeid, "CommunicationBaseMessageTypeID") END,
+        "__mj_UpdatedAt" = (NOW() AT TIME ZONE 'UTC')
+    WHERE
+        "ID" = p_id;
+
+    GET DIAGNOSTICS v_updated_count = ROW_COUNT;
+
+    IF v_updated_count = 0 THEN
+        -- Nothing was updated, return empty result set
+        RETURN;
+    END IF;
+
+    -- Return the updated record from the base view
+    RETURN QUERY
+    SELECT * FROM "__mj"."vwConversationDetailSourceTypes"
+    WHERE "ID" = p_id;
+END;
+$$ LANGUAGE plpgsql;
+GRANT EXECUTE ON FUNCTION "__mj"."spUpdateConversationDetailSourceType" TO "cdp_Developer";
+GRANT EXECUTE ON FUNCTION "__mj"."spUpdateConversationDetailSourceType" TO "cdp_Integration";
+
+
+------------------------------------------------------------
+----- TRIGGER FOR __mj_UpdatedAt field for the ConversationDetailSourceType table
+------------------------------------------------------------
+CREATE OR REPLACE FUNCTION "__mj"."fn_trg_update_conversation_detail_source_type"()
+RETURNS TRIGGER AS $$
+BEGIN
+    NEW."__mj_UpdatedAt" := NOW() AT TIME ZONE 'UTC';
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS "trg_update_conversation_detail_source_type" ON "__mj"."ConversationDetailSourceType";
+
+CREATE TRIGGER "trg_update_conversation_detail_source_type"
+BEFORE UPDATE ON "__mj"."ConversationDetailSourceType"
+FOR EACH ROW
+EXECUTE FUNCTION "__mj"."fn_trg_update_conversation_detail_source_type"();
+
+
+
+-- ============================================================
+-- PostgreSQL Generated SQL for Entity: MJ: Conversation Detail Source Types
+-- Item: spDeleteConversationDetailSourceType
+-- ============================================================
+
+------------------------------------------------------------
+----- DELETE FUNCTION FOR ConversationDetailSourceType
+------------------------------------------------------------
+DO $do$
+DECLARE r RECORD;
+BEGIN
+    FOR r IN SELECT oid::regprocedure AS sig
+             FROM pg_proc
+             WHERE proname = 'spDeleteConversationDetailSourceType'
+               AND pronamespace = '__mj'::regnamespace
+    LOOP
+        EXECUTE 'DROP FUNCTION ' || r.sig::text;
+    END LOOP;
+END
+$do$;
+
+CREATE OR REPLACE FUNCTION "__mj"."spDeleteConversationDetailSourceType"(
+    p_id UUID
+) RETURNS TABLE("ID" UUID) AS $$
+#variable_conflict use_column
+DECLARE
+    v_affected_count INTEGER;
+BEGIN
+
+    DELETE FROM "__mj"."ConversationDetailSourceType"
+    WHERE "ID" = p_id;
+
+    GET DIAGNOSTICS v_affected_count = ROW_COUNT;
+
+    IF v_affected_count = 0 THEN
+        RETURN QUERY SELECT NULL::UUID AS "ID";
+    ELSE
+        RETURN QUERY SELECT p_id AS "ID";
+    END IF;
+END;
+$$ LANGUAGE plpgsql;
+GRANT EXECUTE ON FUNCTION "__mj"."spDeleteConversationDetailSourceType" TO "cdp_Developer";
+GRANT EXECUTE ON FUNCTION "__mj"."spDeleteConversationDetailSourceType" TO "cdp_Integration";
+
+-- ============================================================
 -- PostgreSQL Generated SQL for Entity: MJ: Conversation Details
 -- Item: Index for Foreign Keys
 -- ============================================================
@@ -5661,6 +7529,26 @@ BEGIN
     ) THEN
         CREATE INDEX IF NOT EXISTS "idx_auto_mj_fkey_conversation_detail_branch_id"
             ON "__mj"."ConversationDetail" ("BranchID");
+    END IF;
+END
+$$;
+
+-- Skipped when another non-partial index already leads with the column.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index ix
+        INNER JOIN pg_class t ON t.oid = ix.indrelid
+        INNER JOIN pg_namespace n ON n.oid = t.relnamespace
+        WHERE n.nspname = '__mj'
+          AND t.relname = 'ConversationDetail'
+          AND ix.indpred IS NULL
+          AND ix.indnkeyatts >= 1
+              AND ix.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = 'SourceTypeID')
+    ) THEN
+        CREATE INDEX IF NOT EXISTS "idx_auto_mj_fkey_conversation_detail_source_type_id"
+            ON "__mj"."ConversationDetail" ("SourceTypeID");
     END IF;
 END
 $$;
@@ -5925,6 +7813,7 @@ SELECT
     MJAIAgent_AgentID."Name" AS "Agent",
     MJTestRun_TestRunID."Test" AS "TestRun",
     MJConversationBranch_BranchID."Name" AS "Branch",
+    MJConversationDetailSourceType_SourceTypeID."Name" AS "SourceType",
     MJEntity_SourceEntityID."Name" AS "SourceEntity",
     hier_ParentID."RootID" AS "RootParentID",
     hier_ParentID."Depth" AS "ParentIDDepth",
@@ -5965,6 +7854,10 @@ LEFT OUTER JOIN
     "__mj"."ConversationBranch" AS MJConversationBranch_BranchID
   ON
     "c"."BranchID" = MJConversationBranch_BranchID."ID"
+LEFT OUTER JOIN
+    "__mj"."ConversationDetailSourceType" AS MJConversationDetailSourceType_SourceTypeID
+  ON
+    "c"."SourceTypeID" = MJConversationDetailSourceType_SourceTypeID."ID"
 LEFT OUTER JOIN
     "__mj"."Entity" AS MJEntity_SourceEntityID
   ON
@@ -6254,8 +8147,8 @@ CREATE OR REPLACE FUNCTION "__mj"."spCreateConversationDetail"(
     p_branchid UUID DEFAULT NULL,
     p_replacedat_clear boolean DEFAULT false,
     p_replacedat TIMESTAMPTZ DEFAULT NULL,
-    p_sourcetype_clear boolean DEFAULT false,
-    p_sourcetype varchar(50) DEFAULT NULL,
+    p_sourcetypeid_clear boolean DEFAULT false,
+    p_sourcetypeid UUID DEFAULT NULL,
     p_sourceentityid_clear boolean DEFAULT false,
     p_sourceentityid UUID DEFAULT NULL,
     p_sourcerecordid_clear boolean DEFAULT false,
@@ -6299,7 +8192,7 @@ BEGIN
                 "MediaType",
                 "BranchID",
                 "ReplacedAt",
-                "SourceType",
+                "SourceTypeID",
                 "SourceEntityID",
                 "SourceRecordID"
         )
@@ -6337,7 +8230,7 @@ BEGIN
                 CASE WHEN p_mediatype_clear = true THEN NULL ELSE COALESCE(p_mediatype, NULL) END,
                 CASE WHEN p_branchid_clear = true THEN NULL ELSE COALESCE(p_branchid, NULL) END,
                 CASE WHEN p_replacedat_clear = true THEN NULL ELSE COALESCE(p_replacedat, NULL) END,
-                CASE WHEN p_sourcetype_clear = true THEN NULL ELSE COALESCE(p_sourcetype, NULL) END,
+                CASE WHEN p_sourcetypeid_clear = true THEN NULL ELSE COALESCE(p_sourcetypeid, NULL) END,
                 CASE WHEN p_sourceentityid_clear = true THEN NULL ELSE COALESCE(p_sourceentityid, NULL) END,
                 CASE WHEN p_sourcerecordid_clear = true THEN NULL ELSE COALESCE(p_sourcerecordid, NULL) END
         )
@@ -6431,8 +8324,8 @@ CREATE OR REPLACE FUNCTION "__mj"."spUpdateConversationDetail"(
     p_branchid UUID DEFAULT NULL,
     p_replacedat_clear boolean DEFAULT false,
     p_replacedat TIMESTAMPTZ DEFAULT NULL,
-    p_sourcetype_clear boolean DEFAULT false,
-    p_sourcetype varchar(50) DEFAULT NULL,
+    p_sourcetypeid_clear boolean DEFAULT false,
+    p_sourcetypeid UUID DEFAULT NULL,
     p_sourceentityid_clear boolean DEFAULT false,
     p_sourceentityid UUID DEFAULT NULL,
     p_sourcerecordid_clear boolean DEFAULT false,
@@ -6474,7 +8367,7 @@ BEGIN
         "MediaType" = CASE WHEN p_mediatype_clear = true THEN NULL ELSE COALESCE(p_mediatype, "MediaType") END,
         "BranchID" = CASE WHEN p_branchid_clear = true THEN NULL ELSE COALESCE(p_branchid, "BranchID") END,
         "ReplacedAt" = CASE WHEN p_replacedat_clear = true THEN NULL ELSE COALESCE(p_replacedat, "ReplacedAt") END,
-        "SourceType" = CASE WHEN p_sourcetype_clear = true THEN NULL ELSE COALESCE(p_sourcetype, "SourceType") END,
+        "SourceTypeID" = CASE WHEN p_sourcetypeid_clear = true THEN NULL ELSE COALESCE(p_sourcetypeid, "SourceTypeID") END,
         "SourceEntityID" = CASE WHEN p_sourceentityid_clear = true THEN NULL ELSE COALESCE(p_sourceentityid, "SourceEntityID") END,
         "SourceRecordID" = CASE WHEN p_sourcerecordid_clear = true THEN NULL ELSE COALESCE(p_sourcerecordid, "SourceRecordID") END,
         "__mj_UpdatedAt" = (NOW() AT TIME ZONE 'UTC')
@@ -7321,621 +9214,6 @@ END;
 $$ LANGUAGE plpgsql;
 GRANT EXECUTE ON FUNCTION "__mj"."spDeleteFieldSuggestion" TO "cdp_Developer";
 GRANT EXECUTE ON FUNCTION "__mj"."spDeleteFieldSuggestion" TO "cdp_Integration";
-
--- ============================================================
--- PostgreSQL Generated SQL for Entity: MJ: Notetaker Sessions
--- Item: Index for Foreign Keys
--- ============================================================
--- Skipped when another non-partial index already leads with the column.
-DO $$
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1
-        FROM pg_index ix
-        INNER JOIN pg_class t ON t.oid = ix.indrelid
-        INNER JOIN pg_namespace n ON n.oid = t.relnamespace
-        WHERE n.nspname = '__mj'
-          AND t.relname = 'NotetakerSession'
-          AND ix.indpred IS NULL
-          AND ix.indnkeyatts >= 1
-              AND ix.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = 'UserID')
-    ) THEN
-        CREATE INDEX IF NOT EXISTS "idx_auto_mj_fkey_notetaker_session_user_id"
-            ON "__mj"."NotetakerSession" ("UserID");
-    END IF;
-END
-$$;
-
--- Skipped when another non-partial index already leads with the column.
-DO $$
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1
-        FROM pg_index ix
-        INNER JOIN pg_class t ON t.oid = ix.indrelid
-        INNER JOIN pg_namespace n ON n.oid = t.relnamespace
-        WHERE n.nspname = '__mj'
-          AND t.relname = 'NotetakerSession'
-          AND ix.indpred IS NULL
-          AND ix.indnkeyatts >= 1
-              AND ix.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = 'LinkedEntityID')
-    ) THEN
-        CREATE INDEX IF NOT EXISTS "idx_auto_mj_fkey_notetaker_session_linked_entity_id"
-            ON "__mj"."NotetakerSession" ("LinkedEntityID");
-    END IF;
-END
-$$;
-
--- Skipped when another non-partial index already leads with the column.
-DO $$
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1
-        FROM pg_index ix
-        INNER JOIN pg_class t ON t.oid = ix.indrelid
-        INNER JOIN pg_namespace n ON n.oid = t.relnamespace
-        WHERE n.nspname = '__mj'
-          AND t.relname = 'NotetakerSession'
-          AND ix.indpred IS NULL
-          AND ix.indnkeyatts >= 1
-              AND ix.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = 'AudioFileID')
-    ) THEN
-        CREATE INDEX IF NOT EXISTS "idx_auto_mj_fkey_notetaker_session_audio_file_id"
-            ON "__mj"."NotetakerSession" ("AudioFileID");
-    END IF;
-END
-$$;
-
--- Skipped when another non-partial index already leads with the column.
-DO $$
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1
-        FROM pg_index ix
-        INNER JOIN pg_class t ON t.oid = ix.indrelid
-        INNER JOIN pg_namespace n ON n.oid = t.relnamespace
-        WHERE n.nspname = '__mj'
-          AND t.relname = 'NotetakerSession'
-          AND ix.indpred IS NULL
-          AND ix.indnkeyatts >= 1
-              AND ix.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = 'TranscriptionModelID')
-    ) THEN
-        CREATE INDEX IF NOT EXISTS "idx_auto_mj_fkey_notetaker_session_transcription_model_id"
-            ON "__mj"."NotetakerSession" ("TranscriptionModelID");
-    END IF;
-END
-$$;
-
--- ============================================================
--- PostgreSQL Generated SQL for Entity: MJ: Notetaker Sessions
--- Item: vwNotetakerSessions
--- ============================================================
-
-------------------------------------------------------------
------ BASE VIEW FOR ENTITY:      MJ: Notetaker Sessions
------               SCHEMA:      __mj
------               BASE TABLE:  NotetakerSession
------               PRIMARY KEY: ID
-------------------------------------------------------------
-DO $vw_regen$
-DECLARE
-  vsql CONSTANT TEXT := $vsql$CREATE OR REPLACE VIEW "__mj"."vwNotetakerSessions"
-AS
-SELECT
-    n.*,
-    MJUser_UserID."Name" AS "User",
-    MJEntity_LinkedEntityID."Name" AS "LinkedEntity",
-    MJFile_AudioFileID."Name" AS "AudioFile",
-    MJAIModel_TranscriptionModelID."Name" AS "TranscriptionModel"
-FROM
-    "__mj"."NotetakerSession" AS n
-LEFT OUTER JOIN
-    "__mj"."User" AS MJUser_UserID
-  ON
-    "n"."UserID" = MJUser_UserID."ID"
-LEFT OUTER JOIN
-    "__mj"."Entity" AS MJEntity_LinkedEntityID
-  ON
-    "n"."LinkedEntityID" = MJEntity_LinkedEntityID."ID"
-LEFT OUTER JOIN
-    "__mj"."File" AS MJFile_AudioFileID
-  ON
-    "n"."AudioFileID" = MJFile_AudioFileID."ID"
-LEFT OUTER JOIN
-    "__mj"."AIModel" AS MJAIModel_TranscriptionModelID
-  ON
-    "n"."TranscriptionModelID" = MJAIModel_TranscriptionModelID."ID"
-$vsql$;
-  rec RECORD;
-BEGIN
-  EXECUTE vsql;
-EXCEPTION WHEN invalid_table_definition THEN
-  -- 42P16: column rename/reorder/type change. CREATE OR REPLACE can't handle
-  -- non-additive shape changes — must DROP CASCADE + recreate. CASCADE drops
-  -- every dependent view (anything that JOINs this view in its body), so we
-  -- capture each dependent's definition + grants BEFORE the drop and replay
-  -- them afterward (best-effort). Without this, on a fresh-DB replay where
-  -- one entity's wrapper triggers (e.g. vwAIModelTypes shape changed since
-  -- baseline V202605021056), CASCADE wipes downstream views (vwAIModels)
-  -- that the wrapper for this entity doesn't know how to recreate, and
-  -- those views stay permanently missing.
-  CREATE TEMP TABLE IF NOT EXISTS _vw_regen_deps (
-    schema_name TEXT,
-    view_name   TEXT,
-    relkind     CHAR(1),
-    definition  TEXT,
-    grants_sql  TEXT,
-    depth       INT
-  ) ON COMMIT DROP;
-  DELETE FROM _vw_regen_deps;
-
-  -- Every view that DROP ... CASCADE removes: direct dependents AND theirs, transitively.
-  -- Capturing only direct dependents restored vwTestRuns after a vwTestSuiteRuns regen but
-  -- not vwConversations / vwConversationDetails, which select from vwTestRuns — they and their
-  -- CRUD functions stayed permanently missing. depth is the LONGEST path from the target, so
-  -- replaying in depth order always recreates a view after every view it reads.
-  CREATE TEMP TABLE IF NOT EXISTS _vw_regen_dep_oids (
-    view_oid OID,
-    depth    INT
-  ) ON COMMIT DROP;
-  DELETE FROM _vw_regen_dep_oids;
-  INSERT INTO _vw_regen_dep_oids (view_oid, depth)
-  WITH RECURSIVE deps(view_oid, depth) AS (
-      SELECT DISTINCT dc.oid, 1
-      FROM pg_depend d
-      JOIN pg_rewrite r ON r.oid = d.objid AND d.classid = 'pg_rewrite'::regclass
-      JOIN pg_class dc ON dc.oid = r.ev_class AND dc.relkind IN ('v', 'm')
-      JOIN pg_class tc ON tc.oid = d.refobjid
-      JOIN pg_namespace tn ON tn.oid = tc.relnamespace
-      WHERE tn.nspname = '__mj'
-        AND tc.relname = 'vwNotetakerSessions'
-        AND tc.relkind IN ('v', 'm')
-        AND dc.oid <> tc.oid
-    UNION
-      SELECT dc.oid, deps.depth + 1
-      FROM deps
-      JOIN pg_depend d ON d.refobjid = deps.view_oid
-      JOIN pg_rewrite r ON r.oid = d.objid AND d.classid = 'pg_rewrite'::regclass
-      JOIN pg_class dc ON dc.oid = r.ev_class AND dc.relkind IN ('v', 'm')
-      WHERE dc.oid <> deps.view_oid
-        AND deps.depth < 50
-  )
-  SELECT view_oid, MAX(depth) FROM deps GROUP BY view_oid;
-
-  -- Capture dependent FUNCTIONS too. CASCADE drops every function with
-  -- RETURNS SETOF <view> (the codegen-emitted spCreate/spUpdate/spDelete
-  -- pattern) when the target view is dropped. Without restoring them,
-  -- post-codegen CRUD validation reports those routines as missing —
-  -- e.g. "MJ: Recommendation Items → missing create routine
-  -- spCreateRecommendationItem" — even though the next codegen pass
-  -- emits them. The restored definitions are pg_get_functiondef() output
-  -- which is a complete CREATE OR REPLACE FUNCTION statement plus a
-  -- trailing semicolon; replaying them verbatim recreates the function
-  -- with its original body, parameter list, and return type.
-  CREATE TEMP TABLE IF NOT EXISTS _vw_regen_fn_deps (
-    schema_name TEXT,
-    fn_name     TEXT,
-    fn_oid      OID,
-    definition  TEXT
-  ) ON COMMIT DROP;
-  DELETE FROM _vw_regen_fn_deps;
-
-  -- Capture dependents. NOTES on the grants_sql build:
-  --   - Resolve role name via pg_get_userbyid(oid) — returns the bare,
-  --     unquoted role name (or 'unknown (OID=N)' if the oid no longer
-  --     exists). pg_get_userbyid is a public catalog function available to
-  --     every database user, including unprivileged accounts on managed
-  --     PostgreSQL services (Amazon RDS, Azure Database for PostgreSQL,
-  --     Cloud SQL) where pg_authid is restricted to the rds_superuser /
-  --     azure_pg_admin / cloudsqlsuperuser group. Earlier revisions joined
-  --     to pg_authid which works on self-hosted PG but fails with
-  --     "permission denied for table pg_authid" on managed services.
-  --   - The earlier (broken) approach cast (aclexplode).grantee::regrole::text
-  --     which RETURNS the role name pre-quoted when it contains uppercase
-  --     (e.g. cdp_Developer comes back already wrapped); calling quote_ident
-  --     on the already-quoted string double-wrapped and the GRANT failed at
-  --     replay with "role does not exist". Using
-  --     pg_get_userbyid returns a bare name and lets quote_ident wrap it
-  --     correctly exactly once.
-  --   - PUBLIC is grantee oid 0; pg_get_userbyid(0) returns 'unknown
-  --     (OID=0)' so handle the PUBLIC case explicitly and use it as the
-  --     literal 'PUBLIC' rather than quote_ident on the synthetic name.
-  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, definition, grants_sql, depth)
-  SELECT
-      dn.nspname,
-      dc.relname,
-      dc.relkind,
-      pg_get_viewdef(dc.oid),
-      (SELECT string_agg(
-          'GRANT ' || g.privilege || ' ON ' || quote_ident(dn.nspname) || '.' || quote_ident(dc.relname) ||
-          ' TO ' || (CASE WHEN g.grantee_oid = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(g.grantee_oid)) END) || ';',
-          E'
-')
-       FROM (
-           SELECT (aclexplode(dc.relacl)).grantee AS grantee_oid,
-                  (aclexplode(dc.relacl)).privilege_type AS privilege
-       ) g
-       WHERE g.privilege IN ('SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER')),
-      o.depth
-  FROM _vw_regen_dep_oids o
-  JOIN pg_class dc ON dc.oid = o.view_oid
-  JOIN pg_namespace dn ON dn.oid = dc.relnamespace;
-
-  -- Capture dependent functions. Two paths matter on PG:
-  --   1. Functions whose RETURN type references the view (RETURNS SETOF
-  --      <view>) — pg_depend records this as type=pg_type → pg_class.
-  --   2. Functions whose body references the view (used by sql functions
-  --      and by some plpgsql edge cases) — pg_depend records this as
-  --      pg_proc → pg_class.
-  -- pg_get_functiondef returns a complete CREATE OR REPLACE FUNCTION
-  -- statement that we replay verbatim. We DO include RETURNS-only
-  -- references because that's the dominant codegen pattern (sp* CRUD
-  -- functions all RETURNS SETOF the matching vwX).
-  -- The set is the target view plus every view captured above, because CASCADE drops the
-  -- functions of each of them, not only the target's.
-  INSERT INTO _vw_regen_fn_deps (schema_name, fn_name, fn_oid, definition)
-  SELECT DISTINCT
-      pn.nspname,
-      pp.proname,
-      pp.oid,
-      pg_get_functiondef(pp.oid)
-  FROM pg_proc pp
-  JOIN pg_namespace pn ON pn.oid = pp.pronamespace
-  WHERE pp.prokind IN ('f', 'p')
-    AND EXISTS (
-      SELECT 1
-      FROM pg_class c
-      WHERE (c.oid IN (SELECT view_oid FROM _vw_regen_dep_oids)
-             OR c.oid = (SELECT tc.oid FROM pg_class tc
-                         JOIN pg_namespace tn ON tn.oid = tc.relnamespace
-                         WHERE tn.nspname = '__mj'
-                           AND tc.relname = 'vwNotetakerSessions'
-                           AND tc.relkind IN ('v', 'm')))
-        AND (pp.prorettype = c.reltype
-             OR EXISTS (SELECT 1 FROM pg_depend d
-                        WHERE d.classid = 'pg_proc'::regclass
-                          AND d.objid = pp.oid
-                          AND d.refobjid = c.oid))
-  );
-
-  DROP VIEW IF EXISTS "__mj"."vwNotetakerSessions" CASCADE;
-  EXECUTE vsql;
-
-  -- Replay captured dependents. Best-effort: log + continue on failure.
-  -- IMPORTANT: the CREATE VIEW and the GRANTs run in SEPARATE inner BEGIN
-  -- blocks. PL/pgSQL's BEGIN ... EXCEPTION creates an implicit savepoint
-  -- and rolls back EVERY statement in the block on any exception. If we
-  -- combined CREATE+GRANT in one block and a GRANT failed (e.g. role not
-  -- present in target environment), the just-recreated VIEW would also
-  -- get rolled back and stay missing — the exact failure mode this
-  -- wrapper exists to prevent.
-  FOR rec IN SELECT schema_name, view_name, relkind, definition, grants_sql FROM _vw_regen_deps ORDER BY depth, view_name LOOP
-    BEGIN
-      IF rec.relkind = 'm' THEN
-        EXECUTE 'CREATE MATERIALIZED VIEW ' || quote_ident(rec.schema_name) || '.' || quote_ident(rec.view_name) || ' AS ' || rec.definition;
-      ELSE
-        EXECUTE 'CREATE VIEW ' || quote_ident(rec.schema_name) || '.' || quote_ident(rec.view_name) || ' AS ' || rec.definition;
-      END IF;
-    EXCEPTION WHEN OTHERS THEN
-      RAISE NOTICE 'Best-effort restore skipped dependent %.%: %', rec.schema_name, rec.view_name, SQLERRM;
-    END;
-
-    IF rec.grants_sql IS NOT NULL THEN
-      BEGIN
-        EXECUTE rec.grants_sql;
-      EXCEPTION WHEN OTHERS THEN
-        RAISE NOTICE 'Best-effort grant restore skipped %.%: %', rec.schema_name, rec.view_name, SQLERRM;
-      END;
-    END IF;
-  END LOOP;
-
-  -- Replay captured dependent functions AFTER all dependent views are
-  -- restored — most codegen-emitted sp* functions reference both the
-  -- target view AND the dependent views in their bodies/return types.
-  -- Wrapped per-function in its own savepoint so a single failure
-  -- doesn't poison subsequent restores or the just-recreated target.
-  FOR rec IN SELECT schema_name, fn_name, definition FROM _vw_regen_fn_deps LOOP
-    BEGIN
-      EXECUTE rec.definition;
-    EXCEPTION WHEN OTHERS THEN
-      RAISE NOTICE 'Best-effort restore skipped dependent function %.%: %', rec.schema_name, rec.fn_name, SQLERRM;
-    END;
-  END LOOP;
-
-  DROP TABLE _vw_regen_deps;
-  DROP TABLE _vw_regen_dep_oids;
-  DROP TABLE _vw_regen_fn_deps;
-END $vw_regen$;
-GRANT SELECT ON "__mj"."vwNotetakerSessions" TO "cdp_UI";
-GRANT SELECT ON "__mj"."vwNotetakerSessions" TO "cdp_Developer";
-GRANT SELECT ON "__mj"."vwNotetakerSessions" TO "cdp_Integration";
-
--- ============================================================
--- PostgreSQL Generated SQL for Entity: MJ: Notetaker Sessions
--- Item: spCreateNotetakerSession
--- ============================================================
-
-------------------------------------------------------------
------ CREATE FUNCTION FOR NotetakerSession
-------------------------------------------------------------
-DO $do$
-DECLARE r RECORD;
-BEGIN
-    FOR r IN SELECT oid::regprocedure AS sig
-             FROM pg_proc
-             WHERE proname = 'spCreateNotetakerSession'
-               AND pronamespace = '__mj'::regnamespace
-    LOOP
-        EXECUTE 'DROP FUNCTION ' || r.sig::text;
-    END LOOP;
-END
-$do$;
-
-CREATE OR REPLACE FUNCTION "__mj"."spCreateNotetakerSession"(
-    p_id UUID DEFAULT NULL,
-    p_userid UUID DEFAULT NULL,
-    p_title_clear boolean DEFAULT false,
-    p_title varchar(255) DEFAULT NULL,
-    p_capturesurface varchar(30) DEFAULT NULL,
-    p_status varchar(30) DEFAULT NULL,
-    p_linkedentityid_clear boolean DEFAULT false,
-    p_linkedentityid UUID DEFAULT NULL,
-    p_linkedrecordid_clear boolean DEFAULT false,
-    p_linkedrecordid varchar(450) DEFAULT NULL,
-    p_startedat TIMESTAMPTZ DEFAULT NULL,
-    p_endedat_clear boolean DEFAULT false,
-    p_endedat TIMESTAMPTZ DEFAULT NULL,
-    p_durationseconds_clear boolean DEFAULT false,
-    p_durationseconds int DEFAULT NULL,
-    p_disclosurenoticetext_clear boolean DEFAULT false,
-    p_disclosurenoticetext varchar(1000) DEFAULT NULL,
-    p_disclosurepostedat TIMESTAMPTZ DEFAULT NULL,
-    p_audioretentionmode varchar(40) DEFAULT NULL,
-    p_audiofileid_clear boolean DEFAULT false,
-    p_audiofileid UUID DEFAULT NULL,
-    p_audiodeleteafterat_clear boolean DEFAULT false,
-    p_audiodeleteafterat TIMESTAMPTZ DEFAULT NULL,
-    p_audiodeletedat_clear boolean DEFAULT false,
-    p_audiodeletedat TIMESTAMPTZ DEFAULT NULL,
-    p_transcriptionmodelid_clear boolean DEFAULT false,
-    p_transcriptionmodelid UUID DEFAULT NULL,
-    p_transcriptionmode varchar(20) DEFAULT NULL,
-    p_transcripttext_clear boolean DEFAULT false,
-    p_transcripttext TEXT DEFAULT NULL,
-    p_transcriptsegmentsjson_clear boolean DEFAULT false,
-    p_transcriptsegmentsjson TEXT DEFAULT NULL,
-    p_errormessage_clear boolean DEFAULT false,
-    p_errormessage TEXT DEFAULT NULL
-) RETURNS SETOF "__mj"."vwNotetakerSessions" AS $$
-DECLARE
-    v_new_id UUID;
-BEGIN
-    v_new_id := COALESCE(p_id, gen_random_uuid());
-    INSERT INTO "__mj"."NotetakerSession"
-        (
-            "ID",
-            "UserID",
-                "Title",
-                "CaptureSurface",
-                "Status",
-                "LinkedEntityID",
-                "LinkedRecordID",
-                "StartedAt",
-                "EndedAt",
-                "DurationSeconds",
-                "DisclosureNoticeText",
-                "DisclosurePostedAt",
-                "AudioRetentionMode",
-                "AudioFileID",
-                "AudioDeleteAfterAt",
-                "AudioDeletedAt",
-                "TranscriptionModelID",
-                "TranscriptionMode",
-                "TranscriptText",
-                "TranscriptSegmentsJSON",
-                "ErrorMessage"
-        )
-    VALUES
-        (
-            v_new_id,
-            p_userid,
-                CASE WHEN p_title_clear = true THEN NULL ELSE COALESCE(p_title, NULL) END,
-                COALESCE(p_capturesurface, 'Desktop'),
-                COALESCE(p_status, 'Recording'),
-                CASE WHEN p_linkedentityid_clear = true THEN NULL ELSE COALESCE(p_linkedentityid, NULL) END,
-                CASE WHEN p_linkedrecordid_clear = true THEN NULL ELSE COALESCE(p_linkedrecordid, NULL) END,
-                COALESCE(p_startedat, NOW() AT TIME ZONE 'UTC'),
-                CASE WHEN p_endedat_clear = true THEN NULL ELSE COALESCE(p_endedat, NULL) END,
-                CASE WHEN p_durationseconds_clear = true THEN NULL ELSE COALESCE(p_durationseconds, NULL) END,
-                CASE WHEN p_disclosurenoticetext_clear = true THEN NULL ELSE COALESCE(p_disclosurenoticetext, NULL) END,
-                p_disclosurepostedat,
-                COALESCE(p_audioretentionmode, 'Delete After Transcription'),
-                CASE WHEN p_audiofileid_clear = true THEN NULL ELSE COALESCE(p_audiofileid, NULL) END,
-                CASE WHEN p_audiodeleteafterat_clear = true THEN NULL ELSE COALESCE(p_audiodeleteafterat, NULL) END,
-                CASE WHEN p_audiodeletedat_clear = true THEN NULL ELSE COALESCE(p_audiodeletedat, NULL) END,
-                CASE WHEN p_transcriptionmodelid_clear = true THEN NULL ELSE COALESCE(p_transcriptionmodelid, NULL) END,
-                COALESCE(p_transcriptionmode, 'Cloud'),
-                CASE WHEN p_transcripttext_clear = true THEN NULL ELSE COALESCE(p_transcripttext, NULL) END,
-                CASE WHEN p_transcriptsegmentsjson_clear = true THEN NULL ELSE COALESCE(p_transcriptsegmentsjson, NULL) END,
-                CASE WHEN p_errormessage_clear = true THEN NULL ELSE COALESCE(p_errormessage, NULL) END
-        )
-    ;
-
-    RETURN QUERY
-    SELECT * FROM "__mj"."vwNotetakerSessions"
-    WHERE "ID" = v_new_id;
-END;
-$$ LANGUAGE plpgsql;
-GRANT EXECUTE ON FUNCTION "__mj"."spCreateNotetakerSession" TO "cdp_Developer";
-GRANT EXECUTE ON FUNCTION "__mj"."spCreateNotetakerSession" TO "cdp_Integration";
-
-
--- ============================================================
--- PostgreSQL Generated SQL for Entity: MJ: Notetaker Sessions
--- Item: spUpdateNotetakerSession
--- ============================================================
-
-------------------------------------------------------------
------ UPDATE FUNCTION FOR NotetakerSession
-------------------------------------------------------------
-DO $do$
-DECLARE r RECORD;
-BEGIN
-    FOR r IN SELECT oid::regprocedure AS sig
-             FROM pg_proc
-             WHERE proname = 'spUpdateNotetakerSession'
-               AND pronamespace = '__mj'::regnamespace
-    LOOP
-        EXECUTE 'DROP FUNCTION ' || r.sig::text;
-    END LOOP;
-END
-$do$;
-
-CREATE OR REPLACE FUNCTION "__mj"."spUpdateNotetakerSession"(
-    p_id UUID,
-    p_userid UUID DEFAULT NULL,
-    p_title_clear boolean DEFAULT false,
-    p_title varchar(255) DEFAULT NULL,
-    p_capturesurface varchar(30) DEFAULT NULL,
-    p_status varchar(30) DEFAULT NULL,
-    p_linkedentityid_clear boolean DEFAULT false,
-    p_linkedentityid UUID DEFAULT NULL,
-    p_linkedrecordid_clear boolean DEFAULT false,
-    p_linkedrecordid varchar(450) DEFAULT NULL,
-    p_startedat TIMESTAMPTZ DEFAULT NULL,
-    p_endedat_clear boolean DEFAULT false,
-    p_endedat TIMESTAMPTZ DEFAULT NULL,
-    p_durationseconds_clear boolean DEFAULT false,
-    p_durationseconds int DEFAULT NULL,
-    p_disclosurenoticetext_clear boolean DEFAULT false,
-    p_disclosurenoticetext varchar(1000) DEFAULT NULL,
-    p_disclosurepostedat TIMESTAMPTZ DEFAULT NULL,
-    p_audioretentionmode varchar(40) DEFAULT NULL,
-    p_audiofileid_clear boolean DEFAULT false,
-    p_audiofileid UUID DEFAULT NULL,
-    p_audiodeleteafterat_clear boolean DEFAULT false,
-    p_audiodeleteafterat TIMESTAMPTZ DEFAULT NULL,
-    p_audiodeletedat_clear boolean DEFAULT false,
-    p_audiodeletedat TIMESTAMPTZ DEFAULT NULL,
-    p_transcriptionmodelid_clear boolean DEFAULT false,
-    p_transcriptionmodelid UUID DEFAULT NULL,
-    p_transcriptionmode varchar(20) DEFAULT NULL,
-    p_transcripttext_clear boolean DEFAULT false,
-    p_transcripttext TEXT DEFAULT NULL,
-    p_transcriptsegmentsjson_clear boolean DEFAULT false,
-    p_transcriptsegmentsjson TEXT DEFAULT NULL,
-    p_errormessage_clear boolean DEFAULT false,
-    p_errormessage TEXT DEFAULT NULL
-) RETURNS SETOF "__mj"."vwNotetakerSessions" AS $$
-DECLARE
-    v_updated_count INTEGER;
-BEGIN
-    UPDATE "__mj"."NotetakerSession"
-    SET
-        "UserID" = COALESCE(p_userid, "UserID"),
-        "Title" = CASE WHEN p_title_clear = true THEN NULL ELSE COALESCE(p_title, "Title") END,
-        "CaptureSurface" = COALESCE(p_capturesurface, "CaptureSurface"),
-        "Status" = COALESCE(p_status, "Status"),
-        "LinkedEntityID" = CASE WHEN p_linkedentityid_clear = true THEN NULL ELSE COALESCE(p_linkedentityid, "LinkedEntityID") END,
-        "LinkedRecordID" = CASE WHEN p_linkedrecordid_clear = true THEN NULL ELSE COALESCE(p_linkedrecordid, "LinkedRecordID") END,
-        "StartedAt" = COALESCE(p_startedat, "StartedAt"),
-        "EndedAt" = CASE WHEN p_endedat_clear = true THEN NULL ELSE COALESCE(p_endedat, "EndedAt") END,
-        "DurationSeconds" = CASE WHEN p_durationseconds_clear = true THEN NULL ELSE COALESCE(p_durationseconds, "DurationSeconds") END,
-        "DisclosureNoticeText" = CASE WHEN p_disclosurenoticetext_clear = true THEN NULL ELSE COALESCE(p_disclosurenoticetext, "DisclosureNoticeText") END,
-        "DisclosurePostedAt" = COALESCE(p_disclosurepostedat, "DisclosurePostedAt"),
-        "AudioRetentionMode" = COALESCE(p_audioretentionmode, "AudioRetentionMode"),
-        "AudioFileID" = CASE WHEN p_audiofileid_clear = true THEN NULL ELSE COALESCE(p_audiofileid, "AudioFileID") END,
-        "AudioDeleteAfterAt" = CASE WHEN p_audiodeleteafterat_clear = true THEN NULL ELSE COALESCE(p_audiodeleteafterat, "AudioDeleteAfterAt") END,
-        "AudioDeletedAt" = CASE WHEN p_audiodeletedat_clear = true THEN NULL ELSE COALESCE(p_audiodeletedat, "AudioDeletedAt") END,
-        "TranscriptionModelID" = CASE WHEN p_transcriptionmodelid_clear = true THEN NULL ELSE COALESCE(p_transcriptionmodelid, "TranscriptionModelID") END,
-        "TranscriptionMode" = COALESCE(p_transcriptionmode, "TranscriptionMode"),
-        "TranscriptText" = CASE WHEN p_transcripttext_clear = true THEN NULL ELSE COALESCE(p_transcripttext, "TranscriptText") END,
-        "TranscriptSegmentsJSON" = CASE WHEN p_transcriptsegmentsjson_clear = true THEN NULL ELSE COALESCE(p_transcriptsegmentsjson, "TranscriptSegmentsJSON") END,
-        "ErrorMessage" = CASE WHEN p_errormessage_clear = true THEN NULL ELSE COALESCE(p_errormessage, "ErrorMessage") END,
-        "__mj_UpdatedAt" = (NOW() AT TIME ZONE 'UTC')
-    WHERE
-        "ID" = p_id;
-
-    GET DIAGNOSTICS v_updated_count = ROW_COUNT;
-
-    IF v_updated_count = 0 THEN
-        -- Nothing was updated, return empty result set
-        RETURN;
-    END IF;
-
-    -- Return the updated record from the base view
-    RETURN QUERY
-    SELECT * FROM "__mj"."vwNotetakerSessions"
-    WHERE "ID" = p_id;
-END;
-$$ LANGUAGE plpgsql;
-GRANT EXECUTE ON FUNCTION "__mj"."spUpdateNotetakerSession" TO "cdp_Developer";
-GRANT EXECUTE ON FUNCTION "__mj"."spUpdateNotetakerSession" TO "cdp_Integration";
-
-
-------------------------------------------------------------
------ TRIGGER FOR __mj_UpdatedAt field for the NotetakerSession table
-------------------------------------------------------------
-CREATE OR REPLACE FUNCTION "__mj"."fn_trg_update_notetaker_session"()
-RETURNS TRIGGER AS $$
-BEGIN
-    NEW."__mj_UpdatedAt" := NOW() AT TIME ZONE 'UTC';
-    RETURN NEW;
-END;
-$$ LANGUAGE plpgsql;
-
-DROP TRIGGER IF EXISTS "trg_update_notetaker_session" ON "__mj"."NotetakerSession";
-
-CREATE TRIGGER "trg_update_notetaker_session"
-BEFORE UPDATE ON "__mj"."NotetakerSession"
-FOR EACH ROW
-EXECUTE FUNCTION "__mj"."fn_trg_update_notetaker_session"();
-
-
-
--- ============================================================
--- PostgreSQL Generated SQL for Entity: MJ: Notetaker Sessions
--- Item: spDeleteNotetakerSession
--- ============================================================
-
-------------------------------------------------------------
------ DELETE FUNCTION FOR NotetakerSession
-------------------------------------------------------------
-DO $do$
-DECLARE r RECORD;
-BEGIN
-    FOR r IN SELECT oid::regprocedure AS sig
-             FROM pg_proc
-             WHERE proname = 'spDeleteNotetakerSession'
-               AND pronamespace = '__mj'::regnamespace
-    LOOP
-        EXECUTE 'DROP FUNCTION ' || r.sig::text;
-    END LOOP;
-END
-$do$;
-
-CREATE OR REPLACE FUNCTION "__mj"."spDeleteNotetakerSession"(
-    p_id UUID
-) RETURNS TABLE("ID" UUID) AS $$
-#variable_conflict use_column
-DECLARE
-    v_affected_count INTEGER;
-BEGIN
-
-    DELETE FROM "__mj"."NotetakerSession"
-    WHERE "ID" = p_id;
-
-    GET DIAGNOSTICS v_affected_count = ROW_COUNT;
-
-    IF v_affected_count = 0 THEN
-        RETURN QUERY SELECT NULL::UUID AS "ID";
-    ELSE
-        RETURN QUERY SELECT p_id AS "ID";
-    END IF;
-END;
-$$ LANGUAGE plpgsql;
-GRANT EXECUTE ON FUNCTION "__mj"."spDeleteNotetakerSession" TO "cdp_Developer";
-GRANT EXECUTE ON FUNCTION "__mj"."spDeleteNotetakerSession" TO "cdp_Integration";
 
 -- ============================================================
 -- PostgreSQL Generated SQL for Entity: MJ: AI Prompt Runs

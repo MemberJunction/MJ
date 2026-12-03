@@ -252,11 +252,36 @@
         }
     </mj-collapsible-panel>
 
+    <!-- Conversation Detail Source Types Section -->
+    <mj-collapsible-panel
+        SectionKey="mJConversationDetailSourceTypes"
+        SectionName="Conversation Detail Source Types"
+        Icon="fa-solid fa-tags"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJConversationDetailSourceTypes')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Conversation Detail Source Types','CommunicationBaseMessageTypeID')"
+                [NewRecordValues]="NewRecordValues('MJ: Conversation Detail Source Types','CommunicationBaseMessageTypeID')"
+                [AllowLoad]="IsSectionExpanded('mJConversationDetailSourceTypes')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJConversationDetailSourceTypes', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <!-- Communication Subscriptions Section -->
     <mj-collapsible-panel
         SectionKey="mJCommunicationSubscriptions"
         SectionName="Communication Subscriptions"
-        Icon="fa-solid fa-table"
+        Icon="fa-solid fa-rss"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -271,6 +296,31 @@
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
                 (AfterDataLoad)="SetSectionRowCount('mJCommunicationSubscriptions', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- AI Agent User Policy Communication Channels Section -->
+    <mj-collapsible-panel
+        SectionKey="mJAIAgentUserPolicyCommunicationChannels"
+        SectionName="AI Agent User Policy Communication Channels"
+        Icon="fa-solid fa-comments"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJAIAgentUserPolicyCommunicationChannels')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: AI Agent User Policy Communication Channels','CommunicationBaseMessageTypeID')"
+                [NewRecordValues]="NewRecordValues('MJ: AI Agent User Policy Communication Channels','CommunicationBaseMessageTypeID')"
+                [AllowLoad]="IsSectionExpanded('mJAIAgentUserPolicyCommunicationChannels')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJAIAgentUserPolicyCommunicationChannels', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

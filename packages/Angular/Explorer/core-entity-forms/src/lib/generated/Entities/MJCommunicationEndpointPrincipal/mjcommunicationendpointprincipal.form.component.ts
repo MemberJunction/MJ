@@ -15,7 +15,10 @@ export class MJCommunicationEndpointPrincipalFormComponent extends BaseFormCompo
     override async ngOnInit() {
         await super.ngOnInit();
         this.initSections([
-            { sectionKey: 'details', sectionName: 'Details', isExpanded: true }
+            { sectionKey: 'endpointPrincipal', sectionName: 'Endpoint & Principal', isExpanded: true },
+            { sectionKey: 'activityTimeline', sectionName: 'Activity Timeline', isExpanded: true },
+            { sectionKey: 'verificationStatus', sectionName: 'Verification Status', isExpanded: true },
+            { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false }
         ]);
     }
 }

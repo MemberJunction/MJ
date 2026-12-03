@@ -1701,33 +1701,6 @@
   },
   {
     "_comments": [
-      "Polymorphic foreign key declaration(s) on MJ: Notetaker Sessions: LinkedRecordID pairs with LinkedEntityID."
-    ],
-    "fields": {
-      "Name": "MJ: Notetaker Sessions"
-    },
-    "relatedEntities": {
-      "MJ: Entity Fields": [
-        {
-          "fields": {
-            "EntityIDFieldName": "LinkedEntityID"
-          },
-          "primaryKey": {
-            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Notetaker Sessions&Name=LinkedRecordID"
-          },
-          "sync": {
-            "lastModified": "2026-12-03T16:12:46.916Z",
-            "checksum": "ed09979be2c6bff484c8d45bb4c8fd4412cb093fc21c5f7f9ca8f1b8adca8769"
-          }
-        }
-      ]
-    },
-    "primaryKey": {
-      "ID": "@lookup:MJ: Entities.Name=MJ: Notetaker Sessions"
-    }
-  },
-  {
-    "_comments": [
       "Polymorphic foreign key declaration on MJ: Graph Links (D70, Finding 264): RecordID pairs with EntityID."
     ],
     "fields": {

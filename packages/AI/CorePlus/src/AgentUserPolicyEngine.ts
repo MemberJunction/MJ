@@ -15,6 +15,7 @@
 
 import { BaseEntity, BaseEntityEvent, IMetadataProvider, IRunViewProvider, LogError, Metadata, RunView, UserInfo } from '@memberjunction/core';
 import {
+    MJAIAgentUserPolicyCommunicationChannelEntity,
     MJAIAgentUserPolicyEntity,
     MJAIAgentUserPolicyEntity_IAgentUserActionPolicyRule,
     MJAIAgentUserPolicyEntity_IAgentUserEntityAccessRule,
@@ -35,6 +36,128 @@ import { Subscription } from 'rxjs';
 
 /** The entity whose rows this engine caches. */
 const POLICY_ENTITY_NAME = 'MJ: AI Agent User Policies';
+
+/**
+ * Fixed seeded IDs for `MJ: Communication Base Message Types` covering every channel
+ * governed by `MJ: AI Agent User Policy Communication Channels` (and legacy fallback columns).
+ */
+export const COMMUNICATION_BASE_MESSAGE_TYPE_IDS = {
+    EMAIL: 'F9A5CCEC-6A37-EF11-86D4-000D3A4E707E',
+    PHONE: 'FAA5CCEC-6A37-EF11-86D4-000D3A4E707E',
+    SMS: 'FBA5CCEC-6A37-EF11-86D4-000D3A4E707E',
+    MESSAGING: 'F10102BC-DE78-4B52-8A93-B1E41D4AAC11',
+    CALENDAR: '3E646BEA-A3D3-48F6-ABAD-9E0BEAD29FD9',
+} as const;
+
+/** Normalized communication channel mode union derived directly from the CodeGen entity. */
+export type NormalizedCommunicationChannelMode = MJAIAgentUserPolicyCommunicationChannelEntity['Mode'];
+
+/** Single-source legacy fallback map: `AIAgentUserPolicy.EmailChannelMode` -> normalized mode. */
+export const LEGACY_EMAIL_CHANNEL_MODE_MAP: Readonly<
+    Record<MJAIAgentUserPolicyEntity['EmailChannelMode'], NormalizedCommunicationChannelMode>
+> = {
+    Disabled: 'Disabled',
+    ReadOnly: 'Receive Only',
+    DraftOnly: 'Draft Only',
+    SendAsAgent: 'Reply Autonomous',
+    SendAsUser: 'Reply Autonomous',
+};
+
+/** Single-source legacy fallback map: `AIAgentUserPolicy.PhoneChannelMode` -> normalized mode. */
+export const LEGACY_PHONE_CHANNEL_MODE_MAP: Readonly<
+    Record<MJAIAgentUserPolicyEntity['PhoneChannelMode'], NormalizedCommunicationChannelMode>
+> = {
+    Disabled: 'Disabled',
+    InboundOnly: 'Receive Only',
+    OutboundWithApproval: 'Reply With Approval',
+    OutboundAutonomous: 'Reply Autonomous',
+};
+
+/** Single-source legacy fallback map: `AIAgentUserPolicy.MessagingChannelMode` -> normalized mode. */
+export const LEGACY_MESSAGING_CHANNEL_MODE_MAP: Readonly<
+    Record<MJAIAgentUserPolicyEntity['MessagingChannelMode'], NormalizedCommunicationChannelMode>
+> = {
+    Disabled: 'Disabled',
+    Enabled: 'Reply Autonomous',
+};
+
+/** Single-source legacy fallback map: `AIAgentUserPolicy.CalendarChannelMode` -> normalized mode. */
+export const LEGACY_CALENDAR_CHANNEL_MODE_MAP: Readonly<
+    Record<MJAIAgentUserPolicyEntity['CalendarChannelMode'], NormalizedCommunicationChannelMode>
+> = {
+    Disabled: 'Disabled',
+    ReadOnly: 'Receive Only',
+    ProposeWithApproval: 'Reply With Approval',
+    Autonomous: 'Reply Autonomous',
+};
+
+/** Minimal projection of a channel-policy row for {@link ResolveEffectiveCommunicationChannelMode}. */
+export type CommunicationChannelPolicyRow = Pick<
+    MJAIAgentUserPolicyCommunicationChannelEntity,
+    'CommunicationBaseMessageTypeID' | 'CommunicationProviderID' | 'Mode'
+>;
+
+/** Minimal projection of the parent policy for legacy fallback resolution. */
+export type LegacyPolicyChannelColumns = Partial<
+    Pick<
+        MJAIAgentUserPolicyEntity,
+        'EmailChannelMode' | 'PhoneChannelMode' | 'MessagingChannelMode' | 'CalendarChannelMode'
+    >
+>;
+
+/**
+ * Single-source channel-mode resolver for `MJ: AI Agent User Policy Communication Channels`.
+ *
+ * Strict precedence order (no caller should read deprecated `*ChannelMode` columns directly):
+ *  1. Provider-specific row (`CommunicationBaseMessageTypeID` + `CommunicationProviderID` match)
+ *  2. Base-type default row (`CommunicationBaseMessageTypeID` match + `CommunicationProviderID == null`)
+ *  3. Deprecated legacy column on `policy` mapped via the single-source fallback tables
+ *  4. `'Disabled'`
+ */
+export function ResolveEffectiveCommunicationChannelMode(
+    policy: LegacyPolicyChannelColumns | null | undefined,
+    channelRows: readonly CommunicationChannelPolicyRow[],
+    baseMessageTypeId: string,
+    providerId?: string | null
+): NormalizedCommunicationChannelMode {
+    if (providerId) {
+        const providerRow = channelRows.find(
+            (r) =>
+                UUIDsEqual(r.CommunicationBaseMessageTypeID, baseMessageTypeId) &&
+                r.CommunicationProviderID != null &&
+                UUIDsEqual(r.CommunicationProviderID, providerId)
+        );
+        if (providerRow) {
+            return providerRow.Mode;
+        }
+    }
+
+    const typeDefaultRow = channelRows.find(
+        (r) =>
+            UUIDsEqual(r.CommunicationBaseMessageTypeID, baseMessageTypeId) &&
+            r.CommunicationProviderID == null
+    );
+    if (typeDefaultRow) {
+        return typeDefaultRow.Mode;
+    }
+
+    if (policy) {
+        if (UUIDsEqual(baseMessageTypeId, COMMUNICATION_BASE_MESSAGE_TYPE_IDS.EMAIL) && policy.EmailChannelMode) {
+            return LEGACY_EMAIL_CHANNEL_MODE_MAP[policy.EmailChannelMode] ?? 'Disabled';
+        }
+        if (UUIDsEqual(baseMessageTypeId, COMMUNICATION_BASE_MESSAGE_TYPE_IDS.PHONE) && policy.PhoneChannelMode) {
+            return LEGACY_PHONE_CHANNEL_MODE_MAP[policy.PhoneChannelMode] ?? 'Disabled';
+        }
+        if (UUIDsEqual(baseMessageTypeId, COMMUNICATION_BASE_MESSAGE_TYPE_IDS.MESSAGING) && policy.MessagingChannelMode) {
+            return LEGACY_MESSAGING_CHANNEL_MODE_MAP[policy.MessagingChannelMode] ?? 'Disabled';
+        }
+        if (UUIDsEqual(baseMessageTypeId, COMMUNICATION_BASE_MESSAGE_TYPE_IDS.CALENDAR) && policy.CalendarChannelMode) {
+            return LEGACY_CALENDAR_CHANNEL_MODE_MAP[policy.CalendarChannelMode] ?? 'Disabled';
+        }
+    }
+
+    return 'Disabled';
+}
 
 /**
  * Strongly-typed default posture applied to newly created `MJ: AI Agent User Policies` records:

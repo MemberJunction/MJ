@@ -1,0 +1,38 @@
+[
+  {
+    "_comments": [
+      "Seeds Messaging base message type (covers Slack, Teams, WhatsApp, and chat adapters) so AIAgentUserPolicyCommunicationChannel covers every legacy channel mode."
+    ],
+    "fields": {
+      "Type": "Messaging",
+      "SupportsAttachments": true,
+      "SupportsSubjectLine": false,
+      "SupportsHtml": false
+    },
+    "primaryKey": {
+      "ID": "F10102BC-DE78-4B52-8A93-B1E41D4AAC11"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T22:29:14.513Z",
+      "checksum": "c984497002c868c8b409c20d9a2b53ae4a6dada9fa339b93cf7944e6f090541d"
+    }
+  },
+  {
+    "_comments": [
+      "Seeds Calendar base message type (covers calendar invites, updates, and scheduling) so AIAgentUserPolicyCommunicationChannel covers every legacy channel mode."
+    ],
+    "fields": {
+      "Type": "Calendar",
+      "SupportsAttachments": true,
+      "SupportsSubjectLine": true,
+      "SupportsHtml": true
+    },
+    "primaryKey": {
+      "ID": "3E646BEA-A3D3-48F6-ABAD-9E0BEAD29FD9"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T22:29:14.541Z",
+      "checksum": "1c595ec380b7f5c3613403d9f5c1ede5438b0539df1e07c5506565f9e0a1717d"
+    }
+  }
+]

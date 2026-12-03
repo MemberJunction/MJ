@@ -1,31 +1,34 @@
 -- =============================================================================
--- Chief of Staff Home Thread, Inbound Comms, Field Suggestions & Notetaker
--- Unified Schema Migration (Waves 4, 5, and 7 — MJ PR #7139)
+-- Chief of Staff Home Thread, Inbound Comms & Field Suggestions
+-- Unified Schema Migration (Waves 4 & 5 — MJ PR #7139)
 --
 -- Covers:
---   1. AIAgentUserPolicy: HomeConversationID (D6, §6.1), SMSChannelMode (§6.3),
---      Field Suggestion auto-apply policy columns (§7, D9), and mailbox
---      monitoring opt-in flags (D9, default off).
---   2. ConversationDetail: SourceType, SourceEntityID, SourceRecordID (§6.1).
---   3. FieldSuggestion: SuggestionGroupID, polymorphic evidence passage
---      reference (EvidenceEntityID / EvidenceRecordID / EvidencePassageRef),
---      apply/undo audit columns, widened Source (+ 'System') and Outcome
---      (+ 'Auto Applied', 'Undone') value lists (§7).
---   4. CommunicationLog: SenderAddress, ExternalThreadKey for inbound comms (§6.3).
---   5. CommunicationEndpointPrincipal: verified sender ownership columns (§6.3).
---   6. CommunicationSubscription: new table for MJ Comms inbound provider
---      subscriptions and renewal tracking (§6.3).
---   7. NotetakerSession: new table for first-party audio capture, mandatory
---      disclosure audit, audio retention lifecycle, and diarized transcripts (§8).
+--   1. AIAgentUserPolicy: HomeConversationID (D6, §6.1), Field Suggestion
+--      auto-apply policy columns (§7, D9), and mailbox monitoring opt-in flags
+--      (D9, default off). Legacy *ChannelMode columns remain intact for v6.x
+--      compatibility and are deprecated via metadata/entities/ JSON.
+--   2. AIAgentUserPolicyCommunicationChannel: normalized child table bound to
+--      CommunicationBaseMessageType (+ optional CommunicationProvider) with
+--      two filtered unique indexes for NULL / non-NULL provider overrides.
+--   3. ConversationDetailSourceType: metadata-seeded lookup table for turn
+--      provenance (seeded in metadata/conversation-detail-sources/).
+--   4. ConversationDetail: server-set SourceTypeID (NULL = ordinary chat turn),
+--      SourceEntityID, and polymorphic SourceRecordID (§6.1).
+--   5. FieldSuggestion: SuggestionGroupID, polymorphic evidence reference
+--      (EvidenceEntityID / EvidenceRecordID / positions-only EvidencePassageRef),
+--      PreviousValue + apply/undo audit columns, widened Source & Outcome (§7).
+--   6. CommunicationLog: SenderAddress, ExternalThreadKey for inbound comms (§6.3).
+--   7. CommunicationEndpointPrincipal: verified sender ownership columns (§6.3).
+--   8. CommunicationSubscription: MJ Comms inbound subscriptions & renewal (§6.3).
+--   9. spDeleteEntityWithCoreDependencies updated for ConversationDetail.SourceEntityID
+--      and FieldSuggestion.EvidenceEntityID.
 -- =============================================================================
 
 -- -----------------------------------------------------------------------------
--- 1. AIAgentUserPolicy (§6.1 HomeConversationID, §6.3 SMSChannelMode, §7 & D9)
+-- 1. AIAgentUserPolicy (§6.1 HomeConversationID, §7 & D9)
 -- -----------------------------------------------------------------------------
 ALTER TABLE [${flyway:defaultSchema}].[AIAgentUserPolicy]
 ADD [HomeConversationID] UNIQUEIDENTIFIER NULL,
-    [SMSChannelMode] NVARCHAR(30) COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL
-        CONSTRAINT [DF_AIAgentUserPolicy_SMSChannelMode] DEFAULT N'Disabled',
     [AutoApplyOwnTaskSuggestions] BIT NOT NULL
         CONSTRAINT [DF_AIAgentUserPolicy_AutoApplyOwnTaskSuggestions] DEFAULT 0,
     [AutoApplyConfidenceThreshold] DECIMAL(5, 4) NULL,
@@ -39,44 +42,88 @@ GO
 ALTER TABLE [${flyway:defaultSchema}].[AIAgentUserPolicy]
 ADD CONSTRAINT [FK_AIAgentUserPolicy_HomeConversation]
         FOREIGN KEY ([HomeConversationID]) REFERENCES [${flyway:defaultSchema}].[Conversation]([ID]),
-    CONSTRAINT [CK_AIAgentUserPolicy_SMSChannelMode]
-        CHECK ([SMSChannelMode] IN (N'Disabled', N'Receive Only', N'Reply With Approval', N'Reply Autonomous')),
     CONSTRAINT [CK_AIAgentUserPolicy_AutoApplyConfidenceThreshold]
         CHECK ([AutoApplyConfidenceThreshold] >= 0 AND [AutoApplyConfidenceThreshold] <= 1);
 GO
 
 -- -----------------------------------------------------------------------------
--- 2. ConversationDetail (§6.1 SourceType, SourceEntityID, SourceRecordID)
+-- 2. AIAgentUserPolicyCommunicationChannel (§6.3 Normalized Channel Policies)
+-- -----------------------------------------------------------------------------
+CREATE TABLE [${flyway:defaultSchema}].[AIAgentUserPolicyCommunicationChannel] (
+    [ID] UNIQUEIDENTIFIER NOT NULL
+        CONSTRAINT [DF_AIAgentUserPolicyCommunicationChannel_ID] DEFAULT NEWSEQUENTIALID(),
+    [AgentUserPolicyID] UNIQUEIDENTIFIER NOT NULL,
+    [CommunicationBaseMessageTypeID] UNIQUEIDENTIFIER NOT NULL,
+    [CommunicationProviderID] UNIQUEIDENTIFIER NULL,
+    [Mode] NVARCHAR(30) COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL
+        CONSTRAINT [DF_AIAgentUserPolicyCommChannel_Mode] DEFAULT N'Disabled',
+    [SettingsJSON] NVARCHAR(MAX) COLLATE SQL_Latin1_General_CP1_CI_AS NULL,
+    CONSTRAINT [PK_AIAgentUserPolicyCommunicationChannel] PRIMARY KEY CLUSTERED ([ID]),
+    CONSTRAINT [FK_AIAgentUserPolicyCommChannel_Policy]
+        FOREIGN KEY ([AgentUserPolicyID]) REFERENCES [${flyway:defaultSchema}].[AIAgentUserPolicy]([ID]),
+    CONSTRAINT [FK_AIAgentUserPolicyCommChannel_BaseMessageType]
+        FOREIGN KEY ([CommunicationBaseMessageTypeID]) REFERENCES [${flyway:defaultSchema}].[CommunicationBaseMessageType]([ID]),
+    CONSTRAINT [FK_AIAgentUserPolicyCommChannel_Provider]
+        FOREIGN KEY ([CommunicationProviderID]) REFERENCES [${flyway:defaultSchema}].[CommunicationProvider]([ID]),
+    CONSTRAINT [CK_AIAgentUserPolicyCommChannel_Mode]
+        CHECK ([Mode] IN (N'Disabled', N'Receive Only', N'Draft Only', N'Reply With Approval', N'Reply Autonomous'))
+);
+GO
+
+CREATE UNIQUE NONCLUSTERED INDEX [UX_AIAgentUserPolicyCommChannel_Policy_Type_Default]
+    ON [${flyway:defaultSchema}].[AIAgentUserPolicyCommunicationChannel] ([AgentUserPolicyID], [CommunicationBaseMessageTypeID])
+    WHERE [CommunicationProviderID] IS NULL;
+GO
+
+CREATE UNIQUE NONCLUSTERED INDEX [UX_AIAgentUserPolicyCommChannel_Policy_Type_Provider]
+    ON [${flyway:defaultSchema}].[AIAgentUserPolicyCommunicationChannel] ([AgentUserPolicyID], [CommunicationBaseMessageTypeID], [CommunicationProviderID])
+    WHERE [CommunicationProviderID] IS NOT NULL;
+GO
+
+CREATE NONCLUSTERED INDEX [IDX_AIAgentUserPolicyCommChannel_AgentUserPolicyID]
+    ON [${flyway:defaultSchema}].[AIAgentUserPolicyCommunicationChannel] ([AgentUserPolicyID]);
+GO
+
+-- -----------------------------------------------------------------------------
+-- 3. ConversationDetailSourceType (§6.1 Metadata-Seeded Turn Source Lookup)
+-- -----------------------------------------------------------------------------
+CREATE TABLE [${flyway:defaultSchema}].[ConversationDetailSourceType] (
+    [ID] UNIQUEIDENTIFIER NOT NULL
+        CONSTRAINT [DF_ConversationDetailSourceType_ID] DEFAULT NEWSEQUENTIALID(),
+    [Name] NVARCHAR(100) COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL,
+    [Description] NVARCHAR(500) COLLATE SQL_Latin1_General_CP1_CI_AS NULL,
+    [IconClass] NVARCHAR(100) COLLATE SQL_Latin1_General_CP1_CI_AS NULL,
+    [CommunicationBaseMessageTypeID] UNIQUEIDENTIFIER NULL,
+    CONSTRAINT [PK_ConversationDetailSourceType] PRIMARY KEY CLUSTERED ([ID]),
+    CONSTRAINT [UQ_ConversationDetailSourceType_Name] UNIQUE ([Name]),
+    CONSTRAINT [FK_ConversationDetailSourceType_BaseMessageType]
+        FOREIGN KEY ([CommunicationBaseMessageTypeID]) REFERENCES [${flyway:defaultSchema}].[CommunicationBaseMessageType]([ID])
+);
+GO
+
+-- -----------------------------------------------------------------------------
+-- 4. ConversationDetail (§6.1 Server-Set SourceTypeID, SourceEntityID, SourceRecordID)
 -- -----------------------------------------------------------------------------
 ALTER TABLE [${flyway:defaultSchema}].[ConversationDetail]
-ADD [SourceType] NVARCHAR(50) COLLATE SQL_Latin1_General_CP1_CI_AS NULL,
+ADD [SourceTypeID] UNIQUEIDENTIFIER NULL,
     [SourceEntityID] UNIQUEIDENTIFIER NULL,
     [SourceRecordID] NVARCHAR(450) COLLATE SQL_Latin1_General_CP1_CI_AS NULL;
 GO
 
 ALTER TABLE [${flyway:defaultSchema}].[ConversationDetail]
-ADD CONSTRAINT [FK_ConversationDetail_SourceEntity]
+ADD CONSTRAINT [FK_ConversationDetail_SourceType]
+        FOREIGN KEY ([SourceTypeID]) REFERENCES [${flyway:defaultSchema}].[ConversationDetailSourceType]([ID]),
+    CONSTRAINT [FK_ConversationDetail_SourceEntity]
         FOREIGN KEY ([SourceEntityID]) REFERENCES [${flyway:defaultSchema}].[Entity]([ID]),
-    CONSTRAINT [CK_ConversationDetail_SourceType]
-        CHECK ([SourceType] IN (
-            N'Chat',
-            N'Routine',
-            N'Wake',
-            N'Email',
-            N'SMS',
-            N'Phone',
-            N'Agent Channel',
-            N'Inter Agent',
-            N'Slack',
-            N'Teams',
-            N'WhatsApp',
-            N'Webhook',
-            N'System'
-        ));
+    CONSTRAINT [CK_ConversationDetail_SourcePair]
+        CHECK (
+            ([SourceEntityID] IS NULL AND [SourceRecordID] IS NULL) OR
+            ([SourceEntityID] IS NOT NULL AND [SourceRecordID] IS NOT NULL)
+        );
 GO
 
 -- -----------------------------------------------------------------------------
--- 3. FieldSuggestion (§7 Grouping, Provenance, Evidence Passage Ref, Undo)
+-- 5. FieldSuggestion (§7 Grouping, Provenance, Evidence Passage Ref, Undo)
 -- -----------------------------------------------------------------------------
 ALTER TABLE [${flyway:defaultSchema}].[FieldSuggestion]
 DROP CONSTRAINT [CK_FieldSuggestion_Source];
@@ -122,7 +169,7 @@ CREATE NONCLUSTERED INDEX [IDX_FieldSuggestion_SuggestionGroupID]
 GO
 
 -- -----------------------------------------------------------------------------
--- 4. CommunicationLog (§6.3 Inbound Sender & Thread Key)
+-- 6. CommunicationLog (§6.3 Inbound Sender & Thread Key)
 -- -----------------------------------------------------------------------------
 ALTER TABLE [${flyway:defaultSchema}].[CommunicationLog]
 ADD [SenderAddress] NVARCHAR(500) COLLATE SQL_Latin1_General_CP1_CI_AS NULL,
@@ -130,7 +177,7 @@ ADD [SenderAddress] NVARCHAR(500) COLLATE SQL_Latin1_General_CP1_CI_AS NULL,
 GO
 
 -- -----------------------------------------------------------------------------
--- 5. CommunicationEndpointPrincipal (§6.3 Verified Inbound Sender Ownership)
+-- 7. CommunicationEndpointPrincipal (§6.3 Verified Inbound Sender Ownership)
 -- -----------------------------------------------------------------------------
 ALTER TABLE [${flyway:defaultSchema}].[CommunicationEndpointPrincipal]
 ADD [IsVerified] BIT NOT NULL
@@ -147,7 +194,7 @@ ADD CONSTRAINT [CK_CommunicationEndpointPrincipal_VerificationMethod]
 GO
 
 -- -----------------------------------------------------------------------------
--- 6. CommunicationSubscription (§6.3 Inbound Comms Subscriptions & Renewal)
+-- 8. CommunicationSubscription (§6.3 Inbound Comms Subscriptions & Renewal)
 -- -----------------------------------------------------------------------------
 CREATE TABLE [${flyway:defaultSchema}].[CommunicationSubscription] (
     [ID] UNIQUEIDENTIFIER NOT NULL
@@ -182,69 +229,6 @@ CREATE NONCLUSTERED INDEX [IDX_CommunicationSubscription_Status_ExpiresAt]
     ON [${flyway:defaultSchema}].[CommunicationSubscription] ([Status], [ExpiresAt]);
 GO
 
--- -----------------------------------------------------------------------------
--- 7. NotetakerSession (§8 Capture, Mandatory Disclosure, Audio Retention, STT)
--- -----------------------------------------------------------------------------
-CREATE TABLE [${flyway:defaultSchema}].[NotetakerSession] (
-    [ID] UNIQUEIDENTIFIER NOT NULL
-        CONSTRAINT [DF_NotetakerSession_ID] DEFAULT NEWSEQUENTIALID(),
-    [UserID] UNIQUEIDENTIFIER NOT NULL,
-    [Title] NVARCHAR(255) COLLATE SQL_Latin1_General_CP1_CI_AS NULL,
-    [CaptureSurface] NVARCHAR(30) COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL
-        CONSTRAINT [DF_NotetakerSession_CaptureSurface] DEFAULT N'Desktop',
-    [Status] NVARCHAR(30) COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL
-        CONSTRAINT [DF_NotetakerSession_Status] DEFAULT N'Recording',
-    [LinkedEntityID] UNIQUEIDENTIFIER NULL,
-    [LinkedRecordID] NVARCHAR(450) COLLATE SQL_Latin1_General_CP1_CI_AS NULL,
-    [StartedAt] DATETIMEOFFSET NOT NULL
-        CONSTRAINT [DF_NotetakerSession_StartedAt] DEFAULT GETUTCDATE(),
-    [EndedAt] DATETIMEOFFSET NULL,
-    [DurationSeconds] INT NULL,
-    [DisclosureNoticeText] NVARCHAR(1000) COLLATE SQL_Latin1_General_CP1_CI_AS NULL,
-    [DisclosurePostedAt] DATETIMEOFFSET NOT NULL,
-    [AudioRetentionMode] NVARCHAR(40) COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL
-        CONSTRAINT [DF_NotetakerSession_AudioRetentionMode] DEFAULT N'Delete After Transcription',
-    [AudioFileID] UNIQUEIDENTIFIER NULL,
-    [AudioDeleteAfterAt] DATETIMEOFFSET NULL,
-    [AudioDeletedAt] DATETIMEOFFSET NULL,
-    [TranscriptionModelID] UNIQUEIDENTIFIER NULL,
-    [TranscriptionMode] NVARCHAR(20) COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL
-        CONSTRAINT [DF_NotetakerSession_TranscriptionMode] DEFAULT N'Cloud',
-    [TranscriptText] NVARCHAR(MAX) COLLATE SQL_Latin1_General_CP1_CI_AS NULL,
-    [TranscriptSegmentsJSON] NVARCHAR(MAX) COLLATE SQL_Latin1_General_CP1_CI_AS NULL,
-    [ErrorMessage] NVARCHAR(MAX) COLLATE SQL_Latin1_General_CP1_CI_AS NULL,
-    CONSTRAINT [PK_NotetakerSession] PRIMARY KEY CLUSTERED ([ID]),
-    CONSTRAINT [FK_NotetakerSession_User]
-        FOREIGN KEY ([UserID]) REFERENCES [${flyway:defaultSchema}].[User]([ID]),
-    CONSTRAINT [FK_NotetakerSession_LinkedEntity]
-        FOREIGN KEY ([LinkedEntityID]) REFERENCES [${flyway:defaultSchema}].[Entity]([ID]),
-    CONSTRAINT [FK_NotetakerSession_AudioFile]
-        FOREIGN KEY ([AudioFileID]) REFERENCES [${flyway:defaultSchema}].[File]([ID]),
-    CONSTRAINT [FK_NotetakerSession_TranscriptionModel]
-        FOREIGN KEY ([TranscriptionModelID]) REFERENCES [${flyway:defaultSchema}].[AIModel]([ID]),
-    CONSTRAINT [CK_NotetakerSession_CaptureSurface]
-        CHECK ([CaptureSurface] IN (N'Desktop', N'Mobile', N'Web')),
-    CONSTRAINT [CK_NotetakerSession_Status]
-        CHECK ([Status] IN (N'Recording', N'Uploading', N'Transcribing', N'Completed', N'Failed', N'Cancelled')),
-    CONSTRAINT [CK_NotetakerSession_DurationSeconds]
-        CHECK ([DurationSeconds] >= 0),
-    CONSTRAINT [CK_NotetakerSession_AudioRetentionMode]
-        CHECK ([AudioRetentionMode] IN (N'Delete After Transcription', N'Retain Temporarily', N'Retain Indefinitely')),
-    CONSTRAINT [CK_NotetakerSession_TranscriptionMode]
-        CHECK ([TranscriptionMode] IN (N'Cloud', N'Local')),
-    CONSTRAINT [CK_NotetakerSession_LinkedPair]
-        CHECK (
-            ([LinkedEntityID] IS NULL AND [LinkedRecordID] IS NULL) OR
-            ([LinkedEntityID] IS NOT NULL AND [LinkedRecordID] IS NOT NULL)
-        )
-);
-GO
-
-CREATE NONCLUSTERED INDEX [IDX_NotetakerSession_LinkedEntity_LinkedRecord]
-    ON [${flyway:defaultSchema}].[NotetakerSession] ([LinkedEntityID], [LinkedRecordID])
-    WHERE [LinkedEntityID] IS NOT NULL AND [LinkedRecordID] IS NOT NULL;
-GO
-
 -- =============================================================================
 -- Extended Properties (Table and Column Descriptions)
 -- =============================================================================
@@ -256,14 +240,6 @@ EXEC sp_addextendedproperty
     @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
     @level1type = N'TABLE', @level1name = 'AIAgentUserPolicy',
     @level2type = N'COLUMN', @level2name = 'HomeConversationID';
-GO
-
-EXEC sp_addextendedproperty
-    @name = N'MS_Description',
-    @value = N'Controls how this agent handles inbound and outbound SMS via MJ Comms: Disabled (default), Receive Only, Reply With Approval, or Reply Autonomous.',
-    @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
-    @level1type = N'TABLE', @level1name = 'AIAgentUserPolicy',
-    @level2type = N'COLUMN', @level2name = 'SMSChannelMode';
 GO
 
 EXEC sp_addextendedproperty
@@ -284,7 +260,7 @@ GO
 
 EXEC sp_addextendedproperty
     @name = N'MS_Description',
-    @value = N'JSON array of allowed change types (e.g. Status, DueDate, Complete, Assignee) eligible for automatic application on the user''s own tasks.',
+    @value = N'JSON array of IAgentUserAutoApplyChangeType entries eligible for automatic application on the user''s own tasks.',
     @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
     @level1type = N'TABLE', @level1name = 'AIAgentUserPolicy',
     @level2type = N'COLUMN', @level2name = 'AutoApplyAllowedChangeTypes';
@@ -306,18 +282,106 @@ EXEC sp_addextendedproperty
     @level2type = N'COLUMN', @level2name = 'MonitorAgentMailbox';
 GO
 
--- ConversationDetail
+-- AIAgentUserPolicyCommunicationChannel
 EXEC sp_addextendedproperty
     @name = N'MS_Description',
-    @value = N'Originating channel or trigger for this conversation turn (Chat, Routine, Wake, Email, SMS, Phone, Agent Channel, Inter Agent, Slack, Teams, WhatsApp, Webhook, or System).',
+    @value = N'Per-channel (and optional per-provider) inbound/outbound communication mode configuration for an AI Agent User Policy, bound directly to MJ Comms CommunicationBaseMessageType.',
     @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
-    @level1type = N'TABLE', @level1name = 'ConversationDetail',
-    @level2type = N'COLUMN', @level2name = 'SourceType';
+    @level1type = N'TABLE', @level1name = 'AIAgentUserPolicyCommunicationChannel';
 GO
 
 EXEC sp_addextendedproperty
     @name = N'MS_Description',
-    @value = N'Optional foreign key to Entity identifying the record type referenced by SourceRecordID.',
+    @value = N'Parent AI Agent User Policy that owns this channel configuration.',
+    @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
+    @level1type = N'TABLE', @level1name = 'AIAgentUserPolicyCommunicationChannel',
+    @level2type = N'COLUMN', @level2name = 'AgentUserPolicyID';
+GO
+
+EXEC sp_addextendedproperty
+    @name = N'MS_Description',
+    @value = N'MJ Comms base message type (e.g. Email, SMS, Phone, Messaging, Calendar) governed by this row.',
+    @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
+    @level1type = N'TABLE', @level1name = 'AIAgentUserPolicyCommunicationChannel',
+    @level2type = N'COLUMN', @level2name = 'CommunicationBaseMessageTypeID';
+GO
+
+EXEC sp_addextendedproperty
+    @name = N'MS_Description',
+    @value = N'Optional specific CommunicationProvider override; NULL applies as the default mode for the base message type.',
+    @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
+    @level1type = N'TABLE', @level1name = 'AIAgentUserPolicyCommunicationChannel',
+    @level2type = N'COLUMN', @level2name = 'CommunicationProviderID';
+GO
+
+EXEC sp_addextendedproperty
+    @name = N'MS_Description',
+    @value = N'Execution mode for this channel: Disabled (default), Receive Only, Draft Only, Reply With Approval, or Reply Autonomous.',
+    @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
+    @level1type = N'TABLE', @level1name = 'AIAgentUserPolicyCommunicationChannel',
+    @level2type = N'COLUMN', @level2name = 'Mode';
+GO
+
+EXEC sp_addextendedproperty
+    @name = N'MS_Description',
+    @value = N'Optional channel-specific JSON settings conforming to IAgentUserPolicyCommunicationChannelSettings.',
+    @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
+    @level1type = N'TABLE', @level1name = 'AIAgentUserPolicyCommunicationChannel',
+    @level2type = N'COLUMN', @level2name = 'SettingsJSON';
+GO
+
+-- ConversationDetailSourceType
+EXEC sp_addextendedproperty
+    @name = N'MS_Description',
+    @value = N'Metadata-seeded lookup table identifying the originating channel or trigger type of a ConversationDetail turn.',
+    @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
+    @level1type = N'TABLE', @level1name = 'ConversationDetailSourceType';
+GO
+
+EXEC sp_addextendedproperty
+    @name = N'MS_Description',
+    @value = N'Unique human-readable name for the conversation detail source type (e.g. Chat, Routine, Wake, Email, SMS).',
+    @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
+    @level1type = N'TABLE', @level1name = 'ConversationDetailSourceType',
+    @level2type = N'COLUMN', @level2name = 'Name';
+GO
+
+EXEC sp_addextendedproperty
+    @name = N'MS_Description',
+    @value = N'Description of when this source type is stamped on a conversation turn.',
+    @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
+    @level1type = N'TABLE', @level1name = 'ConversationDetailSourceType',
+    @level2type = N'COLUMN', @level2name = 'Description';
+GO
+
+EXEC sp_addextendedproperty
+    @name = N'MS_Description',
+    @value = N'Optional Font Awesome icon class rendered beside turns of this source type in the conversation UI.',
+    @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
+    @level1type = N'TABLE', @level1name = 'ConversationDetailSourceType',
+    @level2type = N'COLUMN', @level2name = 'IconClass';
+GO
+
+EXEC sp_addextendedproperty
+    @name = N'MS_Description',
+    @value = N'Optional link to MJ Comms CommunicationBaseMessageType when this source originates from a communications channel.',
+    @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
+    @level1type = N'TABLE', @level1name = 'ConversationDetailSourceType',
+    @level2type = N'COLUMN', @level2name = 'CommunicationBaseMessageTypeID';
+GO
+
+-- ConversationDetail
+EXEC sp_addextendedproperty
+    @name = N'MS_Description',
+    @value = N'Server-set foreign key to ConversationDetailSourceType identifying the originating channel or trigger for this turn; NULL represents an ordinary interactive chat turn. Non-system client writes are rejected.',
+    @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
+    @level1type = N'TABLE', @level1name = 'ConversationDetail',
+    @level2type = N'COLUMN', @level2name = 'SourceTypeID';
+GO
+
+EXEC sp_addextendedproperty
+    @name = N'MS_Description',
+    @value = N'Server-set optional foreign key to Entity identifying the record type referenced by SourceRecordID.',
     @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
     @level1type = N'TABLE', @level1name = 'ConversationDetail',
     @level2type = N'COLUMN', @level2name = 'SourceEntityID';
@@ -325,7 +389,7 @@ GO
 
 EXEC sp_addextendedproperty
     @name = N'MS_Description',
-    @value = N'Identifier of the originating record (e.g. CommunicationLog ID, ScheduledJobRun ID, or AIAgentRun ID) that produced this conversation turn.',
+    @value = N'Server-set identifier of the originating record (e.g. CommunicationLog ID, ScheduledJobRun ID, or AIAgentRun ID) that produced this turn.',
     @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
     @level1type = N'TABLE', @level1name = 'ConversationDetail',
     @level2type = N'COLUMN', @level2name = 'SourceRecordID';
@@ -342,7 +406,7 @@ GO
 
 EXEC sp_addextendedproperty
     @name = N'MS_Description',
-    @value = N'Polymorphic foreign key to Entity identifying the source record (e.g. Meeting, CommunicationLog, ConversationDetail) referenced as supporting evidence.',
+    @value = N'Polymorphic foreign key to Entity identifying the source record (e.g. TranscriptSegment, CommunicationLog, ConversationDetail) referenced as supporting evidence.',
     @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
     @level1type = N'TABLE', @level1name = 'FieldSuggestion',
     @level2type = N'COLUMN', @level2name = 'EvidenceEntityID';
@@ -350,7 +414,7 @@ GO
 
 EXEC sp_addextendedproperty
     @name = N'MS_Description',
-    @value = N'Primary key of the evidence record in EvidenceEntityID; checked against the viewer''s read permissions before rendering any supporting passage.',
+    @value = N'Primary key of the evidence record in EvidenceEntityID; checked server-side against the viewer''s read permissions before rendering any supporting passage.',
     @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
     @level1type = N'TABLE', @level1name = 'FieldSuggestion',
     @level2type = N'COLUMN', @level2name = 'EvidenceRecordID';
@@ -358,7 +422,7 @@ GO
 
 EXEC sp_addextendedproperty
     @name = N'MS_Description',
-    @value = N'Opaque passage locator (e.g. transcript segment ID or timestamp range) pointing into the evidence record without copying restricted source text.',
+    @value = N'Opaque positional locator only (e.g. segment ID, character offsets, or millisecond range) pointing into the evidence record; MUST NEVER store copied source text.',
     @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
     @level1type = N'TABLE', @level1name = 'FieldSuggestion',
     @level2type = N'COLUMN', @level2name = 'EvidencePassageRef';
@@ -366,7 +430,7 @@ GO
 
 EXEC sp_addextendedproperty
     @name = N'MS_Description',
-    @value = N'Serialized value of the target field captured immediately prior to applying this suggestion so applied changes can be undone cleanly.',
+    @value = N'Serialized value of the target field captured immediately prior to applying this suggestion so applied changes can be undone cleanly; gated by the target field''s Field-Level Security on read.',
     @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
     @level1type = N'TABLE', @level1name = 'FieldSuggestion',
     @level2type = N'COLUMN', @level2name = 'PreviousValue';
@@ -424,7 +488,7 @@ GO
 -- CommunicationEndpointPrincipal
 EXEC sp_addextendedproperty
     @name = N'MS_Description',
-    @value = N'Indicates whether this principal has proven ownership of the linked communication endpoint (e.g. via one-time SMS or email verification code).',
+    @value = N'When 1, confirms that the principal has verified ownership of this communication endpoint (e.g. via SMS or email verification code) so inbound messages may be trusted.',
     @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
     @level1type = N'TABLE', @level1name = 'CommunicationEndpointPrincipal',
     @level2type = N'COLUMN', @level2name = 'IsVerified';
@@ -432,7 +496,7 @@ GO
 
 EXEC sp_addextendedproperty
     @name = N'MS_Description',
-    @value = N'UTC timestamp when ownership of this endpoint was verified for this principal.',
+    @value = N'UTC timestamp when ownership of this endpoint was verified.',
     @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
     @level1type = N'TABLE', @level1name = 'CommunicationEndpointPrincipal',
     @level2type = N'COLUMN', @level2name = 'VerifiedAt';
@@ -440,7 +504,7 @@ GO
 
 EXEC sp_addextendedproperty
     @name = N'MS_Description',
-    @value = N'SHA-256 hash of a pending one-time verification code sent to this endpoint; cleared once verified or expired.',
+    @value = N'Encrypted server-only SHA-256 hash of an active one-time verification code; excluded from API responses and generated forms.',
     @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
     @level1type = N'TABLE', @level1name = 'CommunicationEndpointPrincipal',
     @level2type = N'COLUMN', @level2name = 'VerificationCodeHash';
@@ -448,7 +512,7 @@ GO
 
 EXEC sp_addextendedproperty
     @name = N'MS_Description',
-    @value = N'UTC expiration timestamp for the pending verification code stored in VerificationCodeHash.',
+    @value = N'UTC expiration timestamp for the active VerificationCodeHash.',
     @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
     @level1type = N'TABLE', @level1name = 'CommunicationEndpointPrincipal',
     @level2type = N'COLUMN', @level2name = 'VerificationCodeExpiresAt';
@@ -465,14 +529,38 @@ GO
 -- CommunicationSubscription
 EXEC sp_addextendedproperty
     @name = N'MS_Description',
-    @value = N'Tracks active inbound webhook and push subscriptions registered with MJ Comms providers (Twilio SMS, SendGrid Inbound Parse, Microsoft Graph, Gmail) including renewal schedules and authentication state.',
+    @value = N'Tracks MJ Comms inbound provider webhook/watch subscriptions (e.g. Twilio SMS, Microsoft Graph mail, Gmail watch, SendGrid Inbound Parse) and their renewal lifecycle.',
     @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
     @level1type = N'TABLE', @level1name = 'CommunicationSubscription';
 GO
 
 EXEC sp_addextendedproperty
     @name = N'MS_Description',
-    @value = N'Normalized inbound address, phone number, or mailbox resource path being subscribed to.',
+    @value = N'CommunicationProvider handling inbound delivery and subscription renewal.',
+    @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
+    @level1type = N'TABLE', @level1name = 'CommunicationSubscription',
+    @level2type = N'COLUMN', @level2name = 'CommunicationProviderID';
+GO
+
+EXEC sp_addextendedproperty
+    @name = N'MS_Description',
+    @value = N'Optional Credential used to authenticate subscription creation, renewal, and webhook verification.',
+    @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
+    @level1type = N'TABLE', @level1name = 'CommunicationSubscription',
+    @level2type = N'COLUMN', @level2name = 'CredentialID';
+GO
+
+EXEC sp_addextendedproperty
+    @name = N'MS_Description',
+    @value = N'Base message type (e.g. Email, SMS) covered by this inbound subscription.',
+    @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
+    @level1type = N'TABLE', @level1name = 'CommunicationSubscription',
+    @level2type = N'COLUMN', @level2name = 'BaseMessageTypeID';
+GO
+
+EXEC sp_addextendedproperty
+    @name = N'MS_Description',
+    @value = N'Inbound email address, mailbox identifier, or E.164 phone number monitored by this subscription.',
     @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
     @level1type = N'TABLE', @level1name = 'CommunicationSubscription',
     @level2type = N'COLUMN', @level2name = 'AddressOrMailbox';
@@ -480,7 +568,7 @@ GO
 
 EXEC sp_addextendedproperty
     @name = N'MS_Description',
-    @value = N'External subscription or webhook identifier returned by the communication provider.',
+    @value = N'External subscription or watch identifier returned by the communication provider.',
     @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
     @level1type = N'TABLE', @level1name = 'CommunicationSubscription',
     @level2type = N'COLUMN', @level2name = 'ProviderSubscriptionID';
@@ -488,7 +576,7 @@ GO
 
 EXEC sp_addextendedproperty
     @name = N'MS_Description',
-    @value = N'Callback URL registered with the provider for inbound webhook delivery.',
+    @value = N'Public ingress route URL registered with the provider (/comms/inbound/:providerKey/:credentialId); carries no embedded secrets or tokens (authentication uses provider signatures or ClientStateHash).',
     @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
     @level1type = N'TABLE', @level1name = 'CommunicationSubscription',
     @level2type = N'COLUMN', @level2name = 'WebhookCallbackURL';
@@ -496,7 +584,7 @@ GO
 
 EXEC sp_addextendedproperty
     @name = N'MS_Description',
-    @value = N'Hashed client-state or shared verification token checked on inbound notifications before queuing.',
+    @value = N'Encrypted server-only SHA-256 hash of the webhook clientState / shared verification secret; excluded from API responses and generated forms.',
     @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
     @level1type = N'TABLE', @level1name = 'CommunicationSubscription',
     @level2type = N'COLUMN', @level2name = 'ClientStateHash';
@@ -504,7 +592,7 @@ GO
 
 EXEC sp_addextendedproperty
     @name = N'MS_Description',
-    @value = N'UTC timestamp when this provider subscription expires and must be renewed.',
+    @value = N'UTC timestamp when the external provider subscription expires and must be renewed.',
     @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
     @level1type = N'TABLE', @level1name = 'CommunicationSubscription',
     @level2type = N'COLUMN', @level2name = 'ExpiresAt';
@@ -512,7 +600,7 @@ GO
 
 EXEC sp_addextendedproperty
     @name = N'MS_Description',
-    @value = N'UTC timestamp of the most recent successful subscription creation or renewal with the provider.',
+    @value = N'UTC timestamp of the most recent successful subscription renewal.',
     @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
     @level1type = N'TABLE', @level1name = 'CommunicationSubscription',
     @level2type = N'COLUMN', @level2name = 'LastRenewedAt';
@@ -520,7 +608,7 @@ GO
 
 EXEC sp_addextendedproperty
     @name = N'MS_Description',
-    @value = N'UTC timestamp of the most recent authenticated inbound notification received on this subscription.',
+    @value = N'UTC timestamp of the most recent authenticated inbound notification received for this subscription.',
     @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
     @level1type = N'TABLE', @level1name = 'CommunicationSubscription',
     @level2type = N'COLUMN', @level2name = 'LastNotificationAt';
@@ -528,7 +616,7 @@ GO
 
 EXEC sp_addextendedproperty
     @name = N'MS_Description',
-    @value = N'Lifecycle status of the inbound subscription (Pending, Active, Expiring, Expired, Error, or Disabled).',
+    @value = N'Lifecycle status of the inbound subscription: Pending, Active, Expiring, Expired, Error, or Disabled.',
     @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
     @level1type = N'TABLE', @level1name = 'CommunicationSubscription',
     @level2type = N'COLUMN', @level2name = 'Status';
@@ -536,7 +624,7 @@ GO
 
 EXEC sp_addextendedproperty
     @name = N'MS_Description',
-    @value = N'Most recent error message encountered when creating, renewing, or processing this subscription.',
+    @value = N'Most recent error encountered when creating, renewing, or processing notifications for this subscription.',
     @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
     @level1type = N'TABLE', @level1name = 'CommunicationSubscription',
     @level2type = N'COLUMN', @level2name = 'LastError';
@@ -544,148 +632,523 @@ GO
 
 EXEC sp_addextendedproperty
     @name = N'MS_Description',
-    @value = N'Optional JSON object containing provider-specific subscription parameters or cursor state (e.g. Gmail historyId, Graph resource path).',
+    @value = N'Provider-specific non-secret subscription configuration JSON conforming to ICommunicationSubscriptionConfiguration.',
     @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
     @level1type = N'TABLE', @level1name = 'CommunicationSubscription',
     @level2type = N'COLUMN', @level2name = 'Configuration';
 GO
 
--- NotetakerSession
-EXEC sp_addextendedproperty
-    @name = N'MS_Description',
-    @value = N'Tracks first-party audio capture sessions (desktop, mobile, web), mandatory participant disclosure audit, audio retention lifecycle, and speaker-diarized transcripts.',
-    @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
-    @level1type = N'TABLE', @level1name = 'NotetakerSession';
-GO
+-- -----------------------------------------------------------------------------
+-- 9. spDeleteEntityWithCoreDependencies update (ConversationDetail.SourceEntityID
+--    and FieldSuggestion.EvidenceEntityID)
+-- -----------------------------------------------------------------------------
+CREATE OR ALTER PROC [${flyway:defaultSchema}].[spDeleteEntityWithCoreDependencies]
+  @EntityID uniqueidentifier
+AS
+BEGIN
+SET NOCOUNT ON;
+SET XACT_ABORT ON;
 
-EXEC sp_addextendedproperty
-    @name = N'MS_Description',
-    @value = N'Optional human-readable title for the captured session or meeting.',
-    @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
-    @level1type = N'TABLE', @level1name = 'NotetakerSession',
-    @level2type = N'COLUMN', @level2name = 'Title';
-GO
+-- Own the transaction only when the caller has none (CodeGen calls in autocommit; a migration
+-- runner may already hold one, and its rollback then covers this proc too).
+DECLARE @OwnsTransaction bit = 0;
+IF @@TRANCOUNT = 0
+BEGIN
+    BEGIN TRANSACTION;
+    SET @OwnsTransaction = 1;
+END
 
-EXEC sp_addextendedproperty
-    @name = N'MS_Description',
-    @value = N'Client surface that captured audio for this session (Desktop, Mobile, or Web).',
-    @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
-    @level1type = N'TABLE', @level1name = 'NotetakerSession',
-    @level2type = N'COLUMN', @level2name = 'CaptureSurface';
-GO
+BEGIN TRY
 
-EXEC sp_addextendedproperty
-    @name = N'MS_Description',
-    @value = N'Processing lifecycle status of the capture session (Recording, Uploading, Transcribing, Completed, Failed, or Cancelled).',
-    @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
-    @level1type = N'TABLE', @level1name = 'NotetakerSession',
-    @level2type = N'COLUMN', @level2name = 'Status';
-GO
+    -- ── Precondition: refuse to start if something not covered by the policy points at this entity ──
+    -- @Handled is the policy's delete and null references. A reference marked block
+    -- (Entity.ParentID), a core table added after this migration, or an FK from an app schema is
+    -- reported here, before anything is deleted.
+    DECLARE @blockers nvarchar(max) = N'', @probe nvarchar(max) = N'';
 
-EXEC sp_addextendedproperty
-    @name = N'MS_Description',
-    @value = N'Primary key of the linked record (e.g. a Tasks Meeting ID) in LinkedEntityID to which this transcript attaches.',
-    @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
-    @level1type = N'TABLE', @level1name = 'NotetakerSession',
-    @level2type = N'COLUMN', @level2name = 'LinkedRecordID';
-GO
+    DECLARE @Handled TABLE (Pair nvarchar(400) PRIMARY KEY);
+    INSERT INTO @Handled (Pair) VALUES
+      (N'AccessControlRule.EntityID'), (N'ActionExecutionLog.TargetEntityID'),
+      (N'AIAgentContextItem.ItemEntityID'),
+      (N'AIAgentExample.PrimaryScopeEntityID'),
+      (N'AIAgentLearningCycleProposal.AppliedEntityID'),
+      (N'AIAgentLearningCycleProposal.PrimaryScopeEntityID'),
+      (N'AIAgentLearningCycleProposalSource.SourceEntityID'),
+      (N'AIAgentNote.PrimaryScopeEntityID'),
+      (N'AIAgentRun.PrimaryScopeEntityID'), (N'AIAgentSession.LinkedEntityID'),
+      (N'ApplicationEntity.EntityID'), (N'ArchiveConfigurationEntity.EntityID'),
+      (N'ArchiveRunDetail.EntityID'), (N'Artifact.DelegateEntityID'), (N'AuditLog.EntityID'),
+      (N'CalendarEventLink.EntityID'),
+      (N'ClusterAnalysis.EntityID'), (N'CompanyIntegrationEntityMap.EntityID'),
+      (N'CompanyIntegrationRecordMap.EntityID'), (N'CompanyIntegrationRunDetail.EntityID'),
+      (N'ContentSource.EntityID'), (N'Conversation.LinkedEntityID'), (N'ConversationDetail.SourceEntityID'), (N'DataContextItem.EntityID'),
+      (N'DatasetItem.EntityID'), (N'DuplicateRun.EntityID'), (N'EntityAction.EntityID'),
+      (N'EntityAction.ScopeEntityID'), (N'EntityAIAction.EntityID'), (N'EntityAIAction.OutputEntityID'),
+      (N'EntityAlternateBaseView.EntityID'), (N'EntityCommunicationMessageType.EntityID'),
+      (N'EntityDocument.EntityID'), (N'EntityField.EntityID'), (N'EntityField.RelatedEntityID'),
+      (N'EntityFormContribution.EntityID'), (N'EntityFormContribution.RelatedEntityID'),
+      (N'EntityFormOverride.EntityID'), (N'EntityIndex.EntityID'), (N'EntityOrganicKey.EntityID'),
+      (N'EntityOrganicKeyRelatedEntity.RelatedEntityID'), (N'EntityPermission.EntityID'),
+      (N'EntityRecordDocument.EntityID'), (N'EntityRelationship.EntityID'),
+      (N'EntityRelationship.RelatedEntityID'), (N'EntitySetting.EntityID'),
+      (N'EntityUniqueKey.EntityID'), (N'FeatureValue.EntityID'), (N'FieldSuggestion.EvidenceEntityID'),
+      (N'FileEntityRecordLink.EntityID'), (N'FormChromeRule.EntityID'),
+      (N'FormChromeRule.RelatedEntityID'), (N'GeneratedCode.LinkedEntityID'),
+      (N'GraphEdge.SourceEntityID'), (N'GraphEdge.TargetEntityID'), (N'GraphEdgeTypeEndpoint.EntityID'),
+      (N'GraphLink.EntityID'),
+      (N'IdentityClaim.EntityID'), (N'IntegrationURLFormat.EntityID'), (N'InteractionLink.EntityID'),
+      (N'List.EntityID'), (N'MaterializedResult.GeneratedEntityID'),
+      (N'MaterializedResult.SourceEntityID'), (N'MLModelScoringBinding.TargetEntityID'),
+      (N'MLScoringRun.ScopeEntityID'), (N'MLTrainingPipeline.TargetEntityID'), (N'ProcessRunDetail.EntityID'), (N'ProcessRun.EntityID'),
+      (N'QueryEntity.EntityID'), (N'QueryField.SourceEntityID'),
+      (N'RecommendationItem.DestinationEntityID'), (N'Recommendation.SourceEntityID'),
+      (N'RecordArtifact.EntityID'),
+      (N'RecordChange.EntityID'), (N'RecordCloneLogItem.EntityID'), (N'RecordCloneLog.RootEntityID'),
+      (N'RecordGeoCode.EntityID'), (N'RecordLink.SourceEntityID'), (N'RecordLink.TargetEntityID'),
+      (N'RecordMergeLog.EntityID'), (N'RecordProcess.EntityID'), (N'RecordProcessWatermark.EntityID'),
+      (N'ResourceType.CategoryEntityID'), (N'ResourceType.EntityID'),
+      (N'RubricEvaluation.ContextEntityID'), (N'RubricEvaluation.SubjectEntityID'),
+      (N'ScopedNotificationConfig.PrimaryScopeEntityID'), (N'ScopedPromptConfig.PrimaryScopeEntityID'),
+      (N'ScopedPromptPart.PrimaryScopeEntityID'), (N'SearchScopeEntity.EntityID'),
+      (N'SignatureRequest.EntityID'), (N'SystemEvent.EntityID'), (N'TaggedItem.EntityID'),
+      (N'TagScope.ScopeEntityID'), (N'TemplateParam.EntityID'), (N'TestRun.TargetLogEntityID'),
+      (N'UserApplicationEntity.EntityID'), (N'UserFavorite.EntityID'), (N'User.LinkedEntityID'),
+      (N'UserRecordLog.EntityID'), (N'UserViewCategory.EntityID'), (N'UserView.EntityID'),
+      (N'VersionLabel.EntityID'), (N'VersionLabelItem.EntityID'),
+      (N'CommunicationEndpointPrincipal.EntityID'), (N'CommunicationLog.EntityID'),
+      (N'CommunicationPrincipal.EntityID'), (N'CommunicationPrincipalPreference.EntityID'),
+      (N'CommunicationSenderType.EntityID'), (N'CommunicationSuppression.EntityID');
 
-EXEC sp_addextendedproperty
-    @name = N'MS_Description',
-    @value = N'UTC timestamp when audio capture started.',
-    @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
-    @level1type = N'TABLE', @level1name = 'NotetakerSession',
-    @level2type = N'COLUMN', @level2name = 'StartedAt';
-GO
+    -- FOR XML PATH concatenation is deterministic (the += accumulator idiom is not). Only enabled
+    -- NO_ACTION FKs can block the final DELETE; CASCADE / SET NULL / SET DEFAULT and disabled FKs
+    -- are cleared or ignored by SQL Server itself.
+    SELECT @probe = (
+        SELECT DISTINCT
+             N' UNION ALL SELECT ''' + REPLACE(SCHEMA_NAME(pt.schema_id) + '.' + pt.name + '.' + pc.name, '''', '''''')
+           + N''' WHERE EXISTS (SELECT 1 FROM ' + QUOTENAME(SCHEMA_NAME(pt.schema_id)) + N'.' + QUOTENAME(pt.name)
+           + N' WHERE ' + QUOTENAME(pc.name) + N' = @EntityID)'
+        FROM sys.foreign_keys fk
+        JOIN sys.tables rt ON rt.object_id = fk.referenced_object_id
+             AND rt.name = 'Entity' AND SCHEMA_NAME(rt.schema_id) = '${flyway:defaultSchema}'
+        JOIN sys.tables pt ON pt.object_id = fk.parent_object_id
+        JOIN sys.foreign_key_columns fkc ON fkc.constraint_object_id = fk.object_id
+        JOIN sys.columns pc ON pc.object_id = pt.object_id AND pc.column_id = fkc.parent_column_id
+        WHERE fk.delete_referential_action = 0
+          AND fk.is_disabled = 0
+          AND NOT (SCHEMA_NAME(pt.schema_id) = '${flyway:defaultSchema}'
+                   AND pt.name + '.' + pc.name IN (SELECT Pair FROM @Handled))
+        FOR XML PATH(''), TYPE
+    ).value('.', 'nvarchar(max)');
 
-EXEC sp_addextendedproperty
-    @name = N'MS_Description',
-    @value = N'UTC timestamp when audio capture ended.',
-    @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
-    @level1type = N'TABLE', @level1name = 'NotetakerSession',
-    @level2type = N'COLUMN', @level2name = 'EndedAt';
-GO
+    IF LEN(ISNULL(@probe, N'')) > 0
+    BEGIN
+        DECLARE @found TABLE (Ref nvarchar(400));
+        SET @probe = N'SELECT Ref FROM (SELECT CAST(NULL AS nvarchar(400)) Ref WHERE 1=0' + @probe + N') q;';
+        INSERT INTO @found (Ref) EXEC sp_executesql @probe, N'@EntityID uniqueidentifier', @EntityID = @EntityID;
 
-EXEC sp_addextendedproperty
-    @name = N'MS_Description',
-    @value = N'Total captured audio duration in whole seconds.',
-    @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
-    @level1type = N'TABLE', @level1name = 'NotetakerSession',
-    @level2type = N'COLUMN', @level2name = 'DurationSeconds';
-GO
+        SELECT @blockers = STUFF((SELECT N', ' + Ref FROM @found ORDER BY Ref FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)'), 1, 2, N'');
 
-EXEC sp_addextendedproperty
-    @name = N'MS_Description',
-    @value = N'Exact recording disclosure notice posted or displayed to meeting participants.',
-    @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
-    @level1type = N'TABLE', @level1name = 'NotetakerSession',
-    @level2type = N'COLUMN', @level2name = 'DisclosureNoticeText';
-GO
+        IF @blockers IS NOT NULL AND @blockers <> N''
+        BEGIN
+            DECLARE @msg nvarchar(2048) = N'Cannot delete entity ' + CAST(@EntityID AS nvarchar(50))
+                + N': rows still reference it through foreign keys this procedure does not clear ('
+                + LEFT(@blockers, 1600) + N'). Clear them first. Nothing has been deleted.';
+            THROW 50000, @msg, 1;
+        END
+    END
 
-EXEC sp_addextendedproperty
-    @name = N'MS_Description',
-    @value = N'Mandatory UTC timestamp proving the participant recording disclosure notice was shown/posted before capture proceeded.',
-    @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
-    @level1type = N'TABLE', @level1name = 'NotetakerSession',
-    @level2type = N'COLUMN', @level2name = 'DisclosurePostedAt';
-GO
+    -- ── Rows this proc deletes that other rows can reference: capture their IDs up front ──
+    -- (Taken before any delete, so every child statement below sees the full parent set.)
+    DECLARE @EntityFieldIDs TABLE (ID uniqueidentifier PRIMARY KEY);
+    INSERT INTO @EntityFieldIDs (ID) SELECT ID FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = @EntityID;
 
-EXEC sp_addextendedproperty
-    @name = N'MS_Description',
-    @value = N'Audio retention policy for this session: Delete After Transcription (default), Retain Temporarily, or Retain Indefinitely.',
-    @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
-    @level1type = N'TABLE', @level1name = 'NotetakerSession',
-    @level2type = N'COLUMN', @level2name = 'AudioRetentionMode';
-GO
+    DECLARE @EntityIndexIDs TABLE (ID uniqueidentifier PRIMARY KEY);
+    INSERT INTO @EntityIndexIDs (ID) SELECT ID FROM [${flyway:defaultSchema}].[EntityIndex] WHERE [EntityID] = @EntityID;
 
-EXEC sp_addextendedproperty
-    @name = N'MS_Description',
-    @value = N'Scheduled UTC timestamp after which retained audio stored in AudioFileID must be deleted.',
-    @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
-    @level1type = N'TABLE', @level1name = 'NotetakerSession',
-    @level2type = N'COLUMN', @level2name = 'AudioDeleteAfterAt';
-GO
+    DECLARE @UserViewIDs TABLE (ID uniqueidentifier PRIMARY KEY);
+    INSERT INTO @UserViewIDs (ID) SELECT ID FROM [${flyway:defaultSchema}].[UserView] WHERE [EntityID] = @EntityID;
 
-EXEC sp_addextendedproperty
-    @name = N'MS_Description',
-    @value = N'UTC timestamp when raw audio was purged from storage (either immediately after transcription or upon retention expiry).',
-    @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
-    @level1type = N'TABLE', @level1name = 'NotetakerSession',
-    @level2type = N'COLUMN', @level2name = 'AudioDeletedAt';
-GO
+    DECLARE @UserViewCategoryIDs TABLE (ID uniqueidentifier PRIMARY KEY);
+    INSERT INTO @UserViewCategoryIDs (ID) SELECT ID FROM [${flyway:defaultSchema}].[UserViewCategory] WHERE [EntityID] = @EntityID;
 
-EXEC sp_addextendedproperty
-    @name = N'MS_Description',
-    @value = N'Execution mode used to transcribe this session (Cloud or Local).',
-    @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
-    @level1type = N'TABLE', @level1name = 'NotetakerSession',
-    @level2type = N'COLUMN', @level2name = 'TranscriptionMode';
-GO
+    DECLARE @UserViewRunIDs TABLE (ID uniqueidentifier PRIMARY KEY);
+    INSERT INTO @UserViewRunIDs (ID) SELECT ID FROM [${flyway:defaultSchema}].[UserViewRun] WHERE [UserViewID] IN (SELECT ID FROM @UserViewIDs);
 
-EXEC sp_addextendedproperty
-    @name = N'MS_Description',
-    @value = N'Full plain-text transcript produced from the captured audio.',
-    @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
-    @level1type = N'TABLE', @level1name = 'NotetakerSession',
-    @level2type = N'COLUMN', @level2name = 'TranscriptText';
-GO
+    DECLARE @ListIDs TABLE (ID uniqueidentifier PRIMARY KEY);
+    INSERT INTO @ListIDs (ID) SELECT ID FROM [${flyway:defaultSchema}].[List] WHERE [EntityID] = @EntityID;
 
-EXEC sp_addextendedproperty
-    @name = N'MS_Description',
-    @value = N'JSON array of speaker-diarized transcript segments with speaker labels, start/end timestamps, and text.',
-    @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
-    @level1type = N'TABLE', @level1name = 'NotetakerSession',
-    @level2type = N'COLUMN', @level2name = 'TranscriptSegmentsJSON';
-GO
+    DECLARE @EntityDocumentIDs TABLE (ID uniqueidentifier PRIMARY KEY);
+    INSERT INTO @EntityDocumentIDs (ID) SELECT ID FROM [${flyway:defaultSchema}].[EntityDocument] WHERE [EntityID] = @EntityID;
 
-EXEC sp_addextendedproperty
-    @name = N'MS_Description',
-    @value = N'Error details if capture upload or transcription failed.',
-    @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
-    @level1type = N'TABLE', @level1name = 'NotetakerSession',
-    @level2type = N'COLUMN', @level2name = 'ErrorMessage';
-GO
+    DECLARE @EntityRecordDocumentIDs TABLE (ID uniqueidentifier PRIMARY KEY);
+    INSERT INTO @EntityRecordDocumentIDs (ID) SELECT ID FROM [${flyway:defaultSchema}].[EntityRecordDocument]
+        WHERE [EntityID] = @EntityID OR [EntityDocumentID] IN (SELECT ID FROM @EntityDocumentIDs);
 
+    DECLARE @DuplicateRunIDs TABLE (ID uniqueidentifier PRIMARY KEY);
+    INSERT INTO @DuplicateRunIDs (ID) SELECT ID FROM [${flyway:defaultSchema}].[DuplicateRun]
+        WHERE [EntityID] = @EntityID OR [EntityDocumentID] IN (SELECT ID FROM @EntityDocumentIDs);
+
+    DECLARE @DuplicateRunDetailIDs TABLE (ID uniqueidentifier PRIMARY KEY);
+    INSERT INTO @DuplicateRunDetailIDs (ID) SELECT ID FROM [${flyway:defaultSchema}].[DuplicateRunDetail]
+        WHERE [DuplicateRunID] IN (SELECT ID FROM @DuplicateRunIDs);
+
+    DECLARE @EntityActionIDs TABLE (ID uniqueidentifier PRIMARY KEY);
+    INSERT INTO @EntityActionIDs (ID) SELECT ID FROM [${flyway:defaultSchema}].[EntityAction]
+        WHERE [EntityID] = @EntityID OR [ScopeEntityID] = @EntityID;
+
+    DECLARE @AlternateBaseViewIDs TABLE (ID uniqueidentifier PRIMARY KEY);
+    INSERT INTO @AlternateBaseViewIDs (ID) SELECT ID FROM [${flyway:defaultSchema}].[EntityAlternateBaseView] WHERE [EntityID] = @EntityID;
+
+    DECLARE @MessageTypeIDs TABLE (ID uniqueidentifier PRIMARY KEY);
+    INSERT INTO @MessageTypeIDs (ID) SELECT ID FROM [${flyway:defaultSchema}].[EntityCommunicationMessageType] WHERE [EntityID] = @EntityID;
+
+    -- Communications V2: rows keyed to a record of this entity
+    DECLARE @CommsPrincipalIDs TABLE (ID uniqueidentifier PRIMARY KEY);
+    INSERT INTO @CommsPrincipalIDs (ID) SELECT ID FROM [${flyway:defaultSchema}].[CommunicationPrincipal] WHERE [EntityID] = @EntityID;
+
+    DECLARE @CommsPreferenceIDs TABLE (ID uniqueidentifier PRIMARY KEY);
+    INSERT INTO @CommsPreferenceIDs (ID) SELECT ID FROM [${flyway:defaultSchema}].[CommunicationPrincipalPreference] WHERE [EntityID] = @EntityID;
+
+    DECLARE @CommsSuppressionIDs TABLE (ID uniqueidentifier PRIMARY KEY);
+    -- Only principal-only suppressions go with the entity. A suppression that also names an endpoint
+    -- (a hard bounce or spam complaint recorded against a principal) keeps blocking that address.
+    INSERT INTO @CommsSuppressionIDs (ID) SELECT ID FROM [${flyway:defaultSchema}].[CommunicationSuppression]
+        WHERE [EntityID] = @EntityID AND [CommunicationEndpointID] IS NULL;
+
+    DECLARE @OrganicKeyIDs TABLE (ID uniqueidentifier PRIMARY KEY);
+    INSERT INTO @OrganicKeyIDs (ID) SELECT ID FROM [${flyway:defaultSchema}].[EntityOrganicKey] WHERE [EntityID] = @EntityID;
+
+    DECLARE @IntegrationEntityMapIDs TABLE (ID uniqueidentifier PRIMARY KEY);
+    INSERT INTO @IntegrationEntityMapIDs (ID) SELECT ID FROM [${flyway:defaultSchema}].[CompanyIntegrationEntityMap] WHERE [EntityID] = @EntityID;
+
+    DECLARE @IntegrationRunDetailIDs TABLE (ID uniqueidentifier PRIMARY KEY);
+    INSERT INTO @IntegrationRunDetailIDs (ID) SELECT ID FROM [${flyway:defaultSchema}].[CompanyIntegrationRunDetail] WHERE [EntityID] = @EntityID;
+
+    DECLARE @PipelineIDs TABLE (ID uniqueidentifier PRIMARY KEY);
+    INSERT INTO @PipelineIDs (ID) SELECT ID FROM [${flyway:defaultSchema}].[MLTrainingPipeline] WHERE [TargetEntityID] = @EntityID;
+
+    DECLARE @MLModelIDs TABLE (ID uniqueidentifier PRIMARY KEY);
+    INSERT INTO @MLModelIDs (ID) SELECT ID FROM [${flyway:defaultSchema}].[MLModel] WHERE [PipelineID] IN (SELECT ID FROM @PipelineIDs);
+
+    DECLARE @ProcessRunDetailIDs TABLE (ID uniqueidentifier PRIMARY KEY);
+    INSERT INTO @ProcessRunDetailIDs (ID) SELECT ID FROM [${flyway:defaultSchema}].[ProcessRunDetail] WHERE [EntityID] = @EntityID;
+
+    DECLARE @RecommendationIDs TABLE (ID uniqueidentifier PRIMARY KEY);
+    INSERT INTO @RecommendationIDs (ID) SELECT ID FROM [${flyway:defaultSchema}].[Recommendation] WHERE [SourceEntityID] = @EntityID;
+
+    DECLARE @RecordCloneLogIDs TABLE (ID uniqueidentifier PRIMARY KEY);
+    INSERT INTO @RecordCloneLogIDs (ID) SELECT ID FROM [${flyway:defaultSchema}].[RecordCloneLog] WHERE [RootEntityID] = @EntityID;
+
+    DECLARE @RecordMergeLogIDs TABLE (ID uniqueidentifier PRIMARY KEY);
+    INSERT INTO @RecordMergeLogIDs (ID) SELECT ID FROM [${flyway:defaultSchema}].[RecordMergeLog] WHERE [EntityID] = @EntityID;
+
+    DECLARE @RecordProcessIDs TABLE (ID uniqueidentifier PRIMARY KEY);
+    INSERT INTO @RecordProcessIDs (ID) SELECT ID FROM [${flyway:defaultSchema}].[RecordProcess] WHERE [EntityID] = @EntityID;
+
+    DECLARE @RubricEvaluationIDs TABLE (ID uniqueidentifier PRIMARY KEY);
+    INSERT INTO @RubricEvaluationIDs (ID) SELECT ID FROM [${flyway:defaultSchema}].[RubricEvaluation] WHERE [SubjectEntityID] = @EntityID;
+
+    DECLARE @ResourceTypeIDs TABLE (ID uniqueidentifier PRIMARY KEY);
+    INSERT INTO @ResourceTypeIDs (ID) SELECT ID FROM [${flyway:defaultSchema}].[ResourceType] WHERE [EntityID] = @EntityID;
+
+    DECLARE @AgentNoteIDs TABLE (ID uniqueidentifier PRIMARY KEY);
+    INSERT INTO @AgentNoteIDs (ID) SELECT ID FROM [${flyway:defaultSchema}].[AIAgentNote] WHERE [PrimaryScopeEntityID] = @EntityID;
+
+    DECLARE @AgentExampleIDs TABLE (ID uniqueidentifier PRIMARY KEY);
+    INSERT INTO @AgentExampleIDs (ID) SELECT ID FROM [${flyway:defaultSchema}].[AIAgentExample] WHERE [PrimaryScopeEntityID] = @EntityID;
+
+    DECLARE @ScopedPromptPartIDs TABLE (ID uniqueidentifier PRIMARY KEY);
+    INSERT INTO @ScopedPromptPartIDs (ID) SELECT ID FROM [${flyway:defaultSchema}].[ScopedPromptPart] WHERE [PrimaryScopeEntityID] = @EntityID;
+
+    DECLARE @GraphEdgeIDs TABLE (ID uniqueidentifier PRIMARY KEY);
+    INSERT INTO @GraphEdgeIDs (ID) SELECT ID FROM [${flyway:defaultSchema}].[GraphEdge]
+        WHERE [SourceEntityID] = @EntityID OR [TargetEntityID] = @EntityID;
+
+    DECLARE @ProposalIDs TABLE (ID uniqueidentifier PRIMARY KEY);
+    INSERT INTO @ProposalIDs (ID) SELECT ID FROM [${flyway:defaultSchema}].[AIAgentLearningCycleProposal]
+        WHERE [PrimaryScopeEntityID] = @EntityID;
+
+    -- RecordChange can be large, so its doomed set stays a subquery instead of a table variable.
+
+    -- ── Nullable references to this entity: cleared, the rows survive ──
+    UPDATE [${flyway:defaultSchema}].[ActionExecutionLog] SET [TargetEntityID] = NULL WHERE [TargetEntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[AIAgentLearningCycleProposal] SET [AppliedEntityID] = NULL, [AppliedRecordID] = NULL WHERE [AppliedEntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[AIAgentRun] SET [PrimaryScopeEntityID] = NULL WHERE [PrimaryScopeEntityID] = @EntityID;
+    -- CK_AIAgentSession_LinkBinding / CK_Conversation_LinkBinding / CK_Artifact_DelegateBinding: both columns or neither
+    UPDATE [${flyway:defaultSchema}].[AIAgentSession] SET [LinkedEntityID] = NULL, [LinkedRecordID] = NULL WHERE [LinkedEntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[Artifact] SET [DelegateEntityID] = NULL, [DelegateRecordID] = NULL WHERE [DelegateEntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[AuditLog] SET [EntityID] = NULL WHERE [EntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[ClusterAnalysis] SET [EntityID] = NULL WHERE [EntityID] = @EntityID;
+    -- CK_CommunicationLog_PrincipalPair: EntityID and RecordID are set together or not at all
+    UPDATE [${flyway:defaultSchema}].[CommunicationLog] SET [EntityID] = NULL, [RecordID] = NULL WHERE [EntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[CommunicationSenderType] SET [EntityID] = NULL WHERE [EntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[ContentSource] SET [EntityID] = NULL WHERE [EntityID] = @EntityID;
+    -- CK_Conversation_LinkBinding / CK_Conversation_AnchorLinkBinding: clear LinkedRecordID and anchor columns with LinkedEntityID
+    UPDATE [${flyway:defaultSchema}].[Conversation] SET [LinkedEntityID] = NULL, [LinkedRecordID] = NULL, [AnchorType] = NULL, [AnchorKey] = NULL, [AnchorMetadata] = NULL WHERE [LinkedEntityID] = @EntityID;
+    -- CK_ConversationDetail_SourcePair: both SourceEntityID and SourceRecordID or neither
+    UPDATE [${flyway:defaultSchema}].[ConversationDetail] SET [SourceEntityID] = NULL, [SourceRecordID] = NULL WHERE [SourceEntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[DataContextItem] SET [EntityID] = NULL WHERE [EntityID] = @EntityID;
+    -- Other entities' fields that point AT this entity (#3561)
+    UPDATE [${flyway:defaultSchema}].[EntityField] SET [RelatedEntityID] = NULL WHERE [RelatedEntityID] = @EntityID;
+    -- CK_FieldSuggestion_EvidencePair: clear EvidenceRecordID and EvidencePassageRef with EvidenceEntityID
+    UPDATE [${flyway:defaultSchema}].[FieldSuggestion] SET [EvidenceEntityID] = NULL, [EvidenceRecordID] = NULL, [EvidencePassageRef] = NULL WHERE [EvidenceEntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[GeneratedCode] SET [LinkedEntityID] = NULL WHERE [LinkedEntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[IdentityClaim] SET [EntityID] = NULL WHERE [EntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[MaterializedResult] SET [GeneratedEntityID] = NULL WHERE [GeneratedEntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[MaterializedResult] SET [SourceEntityID] = NULL WHERE [SourceEntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[MLModelScoringBinding] SET [TargetEntityID] = NULL WHERE [TargetEntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[ProcessRun] SET [EntityID] = NULL WHERE [EntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[QueryField] SET [SourceEntityID] = NULL WHERE [SourceEntityID] = @EntityID;
+    -- ResourceType references Entity twice; EntityID is a delete (below), CategoryEntityID is cleared (#4483)
+    UPDATE [${flyway:defaultSchema}].[ResourceType] SET [CategoryEntityID] = NULL WHERE [CategoryEntityID] = @EntityID;
+    -- CK_RubricEvaluation_ContextPair: both columns or neither
+    UPDATE [${flyway:defaultSchema}].[RubricEvaluation] SET [ContextEntityID] = NULL, [ContextRecordID] = NULL WHERE [ContextEntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[SignatureRequest] SET [EntityID] = NULL WHERE [EntityID] = @EntityID;
+    -- SystemEvent has a physical FK but no entity, so generated metadata does not list it
+    UPDATE [${flyway:defaultSchema}].[SystemEvent] SET [EntityID] = NULL WHERE [EntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[TemplateParam] SET [EntityID] = NULL WHERE [EntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[TestRun] SET [TargetLogEntityID] = NULL WHERE [TargetLogEntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[User] SET [LinkedEntityID] = NULL WHERE [LinkedEntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[VersionLabel] SET [EntityID] = NULL WHERE [EntityID] = @EntityID;
+
+    -- ── Nullable references to rows deleted below: cleared first ──
+    UPDATE [${flyway:defaultSchema}].[AIAgentNote] SET [ConsolidatedIntoNoteID] = NULL WHERE [ConsolidatedIntoNoteID] IN (SELECT ID FROM @AgentNoteIDs);
+    UPDATE [${flyway:defaultSchema}].[AIAgentNote] SET [OriginProposalID] = NULL WHERE [OriginProposalID] IN (SELECT ID FROM @ProposalIDs);
+    UPDATE [${flyway:defaultSchema}].[AISkill] SET [OriginProposalID] = NULL WHERE [OriginProposalID] IN (SELECT ID FROM @ProposalIDs);
+    UPDATE [${flyway:defaultSchema}].[AIAgentLearningCycleProposal] SET [SupersedesProposalID] = NULL WHERE [SupersedesProposalID] IN (SELECT ID FROM @ProposalIDs);
+    UPDATE [${flyway:defaultSchema}].[AIAgentLearningCycleProposal] SET [AppliedNoteID] = NULL WHERE [AppliedNoteID] IN (SELECT ID FROM @AgentNoteIDs);
+    UPDATE [${flyway:defaultSchema}].[AIAgentLearningCycleProposal] SET [AppliedGraphEdgeID] = NULL WHERE [AppliedGraphEdgeID] IN (SELECT ID FROM @GraphEdgeIDs);
+    UPDATE [${flyway:defaultSchema}].[ErrorLog] SET [CompanyIntegrationRunDetailID] = NULL WHERE [CompanyIntegrationRunDetailID] IN (SELECT ID FROM @IntegrationRunDetailIDs);
+    UPDATE [${flyway:defaultSchema}].[ActionExecutionLog] SET [EntityActionID] = NULL WHERE [EntityActionID] IN (SELECT ID FROM @EntityActionIDs);
+    UPDATE [${flyway:defaultSchema}].[EntityCommunicationMessageType] SET [CommunicationPrincipalID] = NULL WHERE [CommunicationPrincipalID] IN (SELECT ID FROM @CommsPrincipalIDs);
+    UPDATE [${flyway:defaultSchema}].[EntityAlternateBaseView] SET [ParentID] = NULL WHERE [ParentID] IN (SELECT ID FROM @AlternateBaseViewIDs);
+    UPDATE [${flyway:defaultSchema}].[QueryEntity] SET [AlternateBaseViewID] = NULL WHERE [AlternateBaseViewID] IN (SELECT ID FROM @AlternateBaseViewIDs);
+    UPDATE [${flyway:defaultSchema}].[ContentSource] SET [EntityDocumentID] = NULL WHERE [EntityDocumentID] IN (SELECT ID FROM @EntityDocumentIDs);
+    UPDATE [${flyway:defaultSchema}].[ContentItem] SET [EntityRecordDocumentID] = NULL WHERE [EntityRecordDocumentID] IN (SELECT ID FROM @EntityRecordDocumentIDs);
+    UPDATE [${flyway:defaultSchema}].[DuplicateRun] SET [SourceListID] = NULL WHERE [SourceListID] IN (SELECT ID FROM @ListIDs);
+    UPDATE [${flyway:defaultSchema}].[RecordProcess] SET [ScopeListID] = NULL WHERE [ScopeListID] IN (SELECT ID FROM @ListIDs);
+    UPDATE [${flyway:defaultSchema}].[MLTrainingRun] SET [ResultingModelID] = NULL WHERE [ResultingModelID] IN (SELECT ID FROM @MLModelIDs);
+    UPDATE [${flyway:defaultSchema}].[FeatureValue] SET [ProcessRunDetailID] = NULL WHERE [ProcessRunDetailID] IN (SELECT ID FROM @ProcessRunDetailIDs);
+    UPDATE [${flyway:defaultSchema}].[RecordChange] SET [RestoredFromID] = NULL
+        WHERE [RestoredFromID] IN (SELECT ID FROM [${flyway:defaultSchema}].[RecordChange] WHERE [EntityID] = @EntityID);
+    UPDATE [${flyway:defaultSchema}].[DuplicateRunDetailMatch] SET [RecordMergeLogID] = NULL WHERE [RecordMergeLogID] IN (SELECT ID FROM @RecordMergeLogIDs);
+    UPDATE [${flyway:defaultSchema}].[FeatureValueCache] SET [RecordProcessID] = NULL WHERE [RecordProcessID] IN (SELECT ID FROM @RecordProcessIDs);
+    UPDATE [${flyway:defaultSchema}].[MLModelScoringBinding] SET [RecordProcessID] = NULL WHERE [RecordProcessID] IN (SELECT ID FROM @RecordProcessIDs);
+    UPDATE [${flyway:defaultSchema}].[ProcessRun] SET [RecordProcessID] = NULL WHERE [RecordProcessID] IN (SELECT ID FROM @RecordProcessIDs);
+    UPDATE [${flyway:defaultSchema}].[MagicLinkInvite] SET [ResourceTypeID] = NULL WHERE [ResourceTypeID] IN (SELECT ID FROM @ResourceTypeIDs);
+    UPDATE [${flyway:defaultSchema}].[UserNotification] SET [ResourceTypeID] = NULL WHERE [ResourceTypeID] IN (SELECT ID FROM @ResourceTypeIDs);
+    UPDATE [${flyway:defaultSchema}].[RubricEvaluation] SET [SupersedesEvaluationID] = NULL WHERE [SupersedesEvaluationID] IN (SELECT ID FROM @RubricEvaluationIDs);
+    UPDATE [${flyway:defaultSchema}].[UserView] SET [CategoryID] = NULL WHERE [CategoryID] IN (SELECT ID FROM @UserViewCategoryIDs);
+    UPDATE [${flyway:defaultSchema}].[UserViewCategory] SET [ParentID] = NULL WHERE [ParentID] IN (SELECT ID FROM @UserViewCategoryIDs);
+    UPDATE [${flyway:defaultSchema}].[DataContextItem] SET [ViewID] = NULL WHERE [ViewID] IN (SELECT ID FROM @UserViewIDs);
+    UPDATE [${flyway:defaultSchema}].[EntityRelationship] SET [DisplayUserViewID] = NULL WHERE [DisplayUserViewID] IN (SELECT ID FROM @UserViewIDs);
+    UPDATE [${flyway:defaultSchema}].[List] SET [SourceViewID] = NULL WHERE [SourceViewID] IN (SELECT ID FROM @UserViewIDs);
+    UPDATE [${flyway:defaultSchema}].[RecordProcess] SET [ScopeViewID] = NULL WHERE [ScopeViewID] IN (SELECT ID FROM @UserViewIDs);
+
+    -- ── Deletes, children before parents ──
+
+    -- Entity fields and indexes: values, permissions, and index fields first; EntityField rows go last, just before Entity
+    DELETE FROM [${flyway:defaultSchema}].[EntityFieldValue] WHERE [EntityFieldID] IN (SELECT ID FROM @EntityFieldIDs);
+    DELETE FROM [${flyway:defaultSchema}].[EntityFieldPermission] WHERE [EntityFieldID] IN (SELECT ID FROM @EntityFieldIDs);
+    DELETE FROM [${flyway:defaultSchema}].[EntityIndexField]
+        WHERE [EntityFieldID] IN (SELECT ID FROM @EntityFieldIDs)
+           OR [EntityIndexID] IN (SELECT ID FROM @EntityIndexIDs);
+    DELETE FROM [${flyway:defaultSchema}].[EntityIndex] WHERE [EntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[QueryField] SET [SourceEntityFieldID] = NULL WHERE [SourceEntityFieldID] IN (SELECT ID FROM @EntityFieldIDs);
+
+    -- Saved-view run history
+    DELETE FROM [${flyway:defaultSchema}].[UserViewRunDetail] WHERE [UserViewRunID] IN (SELECT ID FROM @UserViewRunIDs);
+    DELETE FROM [${flyway:defaultSchema}].[UserViewRun] WHERE [UserViewID] IN (SELECT ID FROM @UserViewIDs);
+
+    -- Lists
+    DELETE FROM [${flyway:defaultSchema}].[ListDetail] WHERE [ListID] IN (SELECT ID FROM @ListIDs);
+    DELETE FROM [${flyway:defaultSchema}].[ListInvitation] WHERE [ListID] IN (SELECT ID FROM @ListIDs);
+    DELETE FROM [${flyway:defaultSchema}].[ListShare] WHERE [ListID] IN (SELECT ID FROM @ListIDs);
+    DELETE FROM [${flyway:defaultSchema}].[List] WHERE [EntityID] = @EntityID;
+
+    -- Duplicate detection (a run is tied to the entity directly or through its entity document)
+    DELETE FROM [${flyway:defaultSchema}].[DuplicateRunDetailMatch] WHERE [DuplicateRunDetailID] IN (SELECT ID FROM @DuplicateRunDetailIDs);
+    DELETE FROM [${flyway:defaultSchema}].[DuplicateRunDetail] WHERE [DuplicateRunID] IN (SELECT ID FROM @DuplicateRunIDs);
+    DELETE FROM [${flyway:defaultSchema}].[DuplicateRun] WHERE [EntityID] = @EntityID OR [EntityDocumentID] IN (SELECT ID FROM @EntityDocumentIDs);
+
+    -- Entity documents
+    DELETE FROM [${flyway:defaultSchema}].[EntityDocumentRun] WHERE [EntityDocumentID] IN (SELECT ID FROM @EntityDocumentIDs);
+    DELETE FROM [${flyway:defaultSchema}].[EntityDocumentSetting] WHERE [EntityDocumentID] IN (SELECT ID FROM @EntityDocumentIDs);
+    DELETE FROM [${flyway:defaultSchema}].[EntityRecordDocument] WHERE [EntityID] = @EntityID OR [EntityDocumentID] IN (SELECT ID FROM @EntityDocumentIDs);
+    DELETE FROM [${flyway:defaultSchema}].[EntityDocument] WHERE [EntityID] = @EntityID;
+
+    -- Entity actions (on this entity, or scoped to one of its records)
+    DELETE FROM [${flyway:defaultSchema}].[EntityActionFilter] WHERE [EntityActionID] IN (SELECT ID FROM @EntityActionIDs);
+    DELETE FROM [${flyway:defaultSchema}].[EntityActionInvocation] WHERE [EntityActionID] IN (SELECT ID FROM @EntityActionIDs);
+    DELETE FROM [${flyway:defaultSchema}].[EntityActionParam] WHERE [EntityActionID] IN (SELECT ID FROM @EntityActionIDs);
+    DELETE FROM [${flyway:defaultSchema}].[EntityAction] WHERE [EntityID] = @EntityID OR [ScopeEntityID] = @EntityID;
+
+    -- Communication message types
+    DELETE FROM [${flyway:defaultSchema}].[EntityCommunicationField] WHERE [EntityCommunicationMessageTypeID] IN (SELECT ID FROM @MessageTypeIDs);
+    DELETE FROM [${flyway:defaultSchema}].[EntityCommunicationMessageType] WHERE [EntityID] = @EntityID;
+
+    -- Communications V2. Preferences and principal-only suppressions record a choice made by a
+    -- record of this entity, so they go with it, and so do the consent audit rows that point at
+    -- them (an audit row must reference exactly one of the two: CK_CommunicationConsentAuditLog_OneSubject).
+    -- A suppression that also names an endpoint is kept, with its principal link cleared, so the
+    -- address stays blocked; its consent audit rows are kept with it.
+    -- trgCommunicationConsentAuditLog_AppendOnly refuses audit deletes unless this session key is set.
+    EXEC sp_set_session_context @key = N'MJ.CommsAuditErase', @value = 1;
+    DELETE FROM [${flyway:defaultSchema}].[CommunicationConsentAuditLog]
+        WHERE [CommunicationPrincipalPreferenceID] IN (SELECT ID FROM @CommsPreferenceIDs)
+           OR [CommunicationSuppressionID] IN (SELECT ID FROM @CommsSuppressionIDs);
+    EXEC sp_set_session_context @key = N'MJ.CommsAuditErase', @value = NULL;
+    DELETE FROM [${flyway:defaultSchema}].[CommunicationPrincipalPreference] WHERE [EntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[CommunicationSuppression] SET [EntityID] = NULL, [RecordID] = NULL
+        WHERE [EntityID] = @EntityID AND [CommunicationEndpointID] IS NOT NULL;
+    DELETE FROM [${flyway:defaultSchema}].[CommunicationSuppression] WHERE [EntityID] = @EntityID AND [CommunicationEndpointID] IS NULL;
+    DELETE FROM [${flyway:defaultSchema}].[CommunicationEndpointPrincipal] WHERE [EntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[CommunicationPrincipal] WHERE [EntityID] = @EntityID;
+
+    -- Organic keys
+    DELETE FROM [${flyway:defaultSchema}].[EntityOrganicKeyRelatedEntity] WHERE [RelatedEntityID] = @EntityID OR [EntityOrganicKeyID] IN (SELECT ID FROM @OrganicKeyIDs);
+    DELETE FROM [${flyway:defaultSchema}].[EntityOrganicKey] WHERE [EntityID] = @EntityID;
+
+    -- Company integrations
+    DELETE FROM [${flyway:defaultSchema}].[CompanyIntegrationFieldMap] WHERE [EntityMapID] IN (SELECT ID FROM @IntegrationEntityMapIDs);
+    DELETE FROM [${flyway:defaultSchema}].[CompanyIntegrationSyncWatermark] WHERE [EntityMapID] IN (SELECT ID FROM @IntegrationEntityMapIDs);
+    DELETE FROM [${flyway:defaultSchema}].[CompanyIntegrationEntityMap] WHERE [EntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[CompanyIntegrationRecordMap] WHERE [EntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[CompanyIntegrationRunDetail] WHERE [EntityID] = @EntityID;
+
+    -- ML pipelines targeting this entity, their models, runs and scoring bindings
+    UPDATE [${flyway:defaultSchema}].[MLModelPublishRecord] SET [SignOffID] = NULL WHERE [SignOffID] IN (SELECT ID FROM [${flyway:defaultSchema}].[MLModelPublishRecord] WHERE [ModelID] IN (SELECT ID FROM @MLModelIDs) OR ([ModelID] IS NULL AND [TrainingRunID] IN (SELECT ID FROM [${flyway:defaultSchema}].[MLTrainingRun] WHERE [PipelineID] IN (SELECT ID FROM @PipelineIDs))));
+    UPDATE [${flyway:defaultSchema}].[MLModelPublishRecord] SET [ReplacesModelID] = NULL WHERE [ReplacesModelID] IN (SELECT ID FROM @MLModelIDs);
+    DELETE FROM [${flyway:defaultSchema}].[MLModelPublishRecord] WHERE [ModelID] IN (SELECT ID FROM @MLModelIDs) OR ([ModelID] IS NULL AND [TrainingRunID] IN (SELECT ID FROM [${flyway:defaultSchema}].[MLTrainingRun] WHERE [PipelineID] IN (SELECT ID FROM @PipelineIDs)));
+    UPDATE [${flyway:defaultSchema}].[MLModelPublishRecord] SET [TrainingRunID] = NULL WHERE [TrainingRunID] IN (SELECT ID FROM [${flyway:defaultSchema}].[MLTrainingRun] WHERE [PipelineID] IN (SELECT ID FROM @PipelineIDs));
+    UPDATE [${flyway:defaultSchema}].[MLModel] SET [TrainingRunID] = NULL WHERE [TrainingRunID] IN (SELECT ID FROM [${flyway:defaultSchema}].[MLTrainingRun] WHERE [PipelineID] IN (SELECT ID FROM @PipelineIDs));
+    UPDATE [${flyway:defaultSchema}].[MLModel] SET [TrainingSnapshotID] = NULL WHERE [TrainingSnapshotID] IN (SELECT ID FROM [${flyway:defaultSchema}].[MLTrainingSnapshot] WHERE [PipelineID] IN (SELECT ID FROM @PipelineIDs));
+    DELETE FROM [${flyway:defaultSchema}].[FeatureValue] WHERE [Source] = N'Model' AND [MLModelID] IN (SELECT ID FROM @MLModelIDs);
+    UPDATE [${flyway:defaultSchema}].[FeatureValue] SET [MLModelID] = NULL WHERE [MLModelID] IN (SELECT ID FROM @MLModelIDs);
+    DELETE FROM [${flyway:defaultSchema}].[MLOutputBinding] WHERE [ModelID] IN (SELECT ID FROM @MLModelIDs);
+    DELETE FROM [${flyway:defaultSchema}].[FeatureValue] WHERE [MLScoringRunID] IN (SELECT ID FROM [${flyway:defaultSchema}].[MLScoringRun] WHERE [ModelID] IN (SELECT ID FROM @MLModelIDs));
+    DELETE FROM [${flyway:defaultSchema}].[MLScoringRun] WHERE [ModelID] IN (SELECT ID FROM @MLModelIDs);
+    UPDATE [${flyway:defaultSchema}].[MLScoringRun] SET [MLModelScoringBindingID] = NULL WHERE [MLModelScoringBindingID] IN (SELECT ID FROM [${flyway:defaultSchema}].[MLModelScoringBinding] WHERE [MLTrainingPipelineID] IN (SELECT ID FROM @PipelineIDs));
+    DELETE FROM [${flyway:defaultSchema}].[MLMonitoringResult] WHERE [ModelID] IN (SELECT ID FROM @MLModelIDs);
+    UPDATE [${flyway:defaultSchema}].[MLMonitoringResult] SET [ChallengerRunID] = NULL WHERE [ChallengerRunID] IN (SELECT ID FROM [${flyway:defaultSchema}].[MLTrainingRun] WHERE [PipelineID] IN (SELECT ID FROM @PipelineIDs));
+    DELETE FROM [${flyway:defaultSchema}].[FeatureValue] WHERE [MLModelScoringBindingID] IN (SELECT ID FROM [${flyway:defaultSchema}].[MLModelScoringBinding] WHERE [MLTrainingPipelineID] IN (SELECT ID FROM @PipelineIDs));
+    DELETE FROM [${flyway:defaultSchema}].[MLModelScoringBinding] WHERE [MLTrainingPipelineID] IN (SELECT ID FROM @PipelineIDs);
+    DELETE FROM [${flyway:defaultSchema}].[MLTrainingRun] WHERE [PipelineID] IN (SELECT ID FROM @PipelineIDs);
+    DELETE FROM [${flyway:defaultSchema}].[MLModel] WHERE [PipelineID] IN (SELECT ID FROM @PipelineIDs);
+    UPDATE [${flyway:defaultSchema}].[MLTrainingRun] SET [TrainingSnapshotID] = NULL WHERE [TrainingSnapshotID] IN (SELECT ID FROM [${flyway:defaultSchema}].[MLTrainingSnapshot] WHERE [PipelineID] IN (SELECT ID FROM @PipelineIDs));
+    DELETE FROM [${flyway:defaultSchema}].[MLTrainingSnapshot] WHERE [PipelineID] IN (SELECT ID FROM @PipelineIDs);
+    DELETE FROM [${flyway:defaultSchema}].[MLTrainingPipeline] WHERE [TargetEntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[FeatureValue] WHERE [MLScoringRunID] IN (SELECT ID FROM [${flyway:defaultSchema}].[MLScoringRun] WHERE [ScopeEntityID] = @EntityID);
+    DELETE FROM [${flyway:defaultSchema}].[MLScoringRun] WHERE [ScopeEntityID] = @EntityID;
+
+    -- Record processes and feature values
+    DELETE FROM [${flyway:defaultSchema}].[FeatureValue] WHERE [EntityID] = @EntityID OR [RecordProcessID] IN (SELECT ID FROM @RecordProcessIDs);
+    DELETE FROM [${flyway:defaultSchema}].[FeaturePipelineVersion] WHERE [RecordProcessID] IN (SELECT ID FROM @RecordProcessIDs);
+    DELETE FROM [${flyway:defaultSchema}].[RecordProcessWatermark] WHERE [EntityID] = @EntityID OR [RecordProcessID] IN (SELECT ID FROM @RecordProcessIDs);
+    DELETE FROM [${flyway:defaultSchema}].[RecordProcess] WHERE [EntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[ProcessRunDetail] WHERE [EntityID] = @EntityID;
+
+    -- Recommendations
+    DELETE FROM [${flyway:defaultSchema}].[RecommendationItem] WHERE [DestinationEntityID] = @EntityID OR [RecommendationID] IN (SELECT ID FROM @RecommendationIDs);
+    DELETE FROM [${flyway:defaultSchema}].[Recommendation] WHERE [SourceEntityID] = @EntityID;
+
+    -- Record history: version labels, changes, clone and merge logs
+    DELETE FROM [${flyway:defaultSchema}].[VersionLabelItem] WHERE [EntityID] = @EntityID
+        OR [RecordChangeID] IN (SELECT ID FROM [${flyway:defaultSchema}].[RecordChange] WHERE [EntityID] = @EntityID);
+    DELETE FROM [${flyway:defaultSchema}].[RecordChange] WHERE [EntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[RecordCloneLogItem] WHERE [EntityID] = @EntityID OR [RecordCloneLogID] IN (SELECT ID FROM @RecordCloneLogIDs);
+    DELETE FROM [${flyway:defaultSchema}].[RecordCloneLog] WHERE [RootEntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[RecordMergeDeletionLog] WHERE [RecordMergeLogID] IN (SELECT ID FROM @RecordMergeLogIDs);
+    DELETE FROM [${flyway:defaultSchema}].[RecordMergeLog] WHERE [EntityID] = @EntityID;
+
+    -- Rubric evaluations of this entity's records
+    DELETE FROM [${flyway:defaultSchema}].[RubricEvaluationScore] WHERE [EvaluationID] IN (SELECT ID FROM @RubricEvaluationIDs);
+    DELETE FROM [${flyway:defaultSchema}].[RubricEvaluation] WHERE [SubjectEntityID] = @EntityID;
+
+    -- Resource types for this entity, with their links, permissions and workspace items
+    DELETE FROM [${flyway:defaultSchema}].[ResourceLink] WHERE [ResourceTypeID] IN (SELECT ID FROM @ResourceTypeIDs);
+    DELETE FROM [${flyway:defaultSchema}].[ResourcePermission] WHERE [ResourceTypeID] IN (SELECT ID FROM @ResourceTypeIDs);
+    DELETE FROM [${flyway:defaultSchema}].[WorkspaceItem] WHERE [ResourceTypeID] IN (SELECT ID FROM @ResourceTypeIDs);
+    DELETE FROM [${flyway:defaultSchema}].[ResourceType] WHERE [EntityID] = @EntityID;
+
+    -- AI memory context items, proposal sources, note sources, and scoped learning proposals
+    DELETE FROM [${flyway:defaultSchema}].[AIAgentContextItem]
+        WHERE [ItemEntityID] = @EntityID
+           OR [AgentNoteID] IN (SELECT ID FROM @AgentNoteIDs)
+           OR [AgentExampleID] IN (SELECT ID FROM @AgentExampleIDs)
+           OR [ScopedPromptPartID] IN (SELECT ID FROM @ScopedPromptPartIDs);
+    DELETE FROM [${flyway:defaultSchema}].[AIAgentLearningCycleProposalSource]
+        WHERE [SourceEntityID] = @EntityID
+           OR [ProposalID] IN (SELECT ID FROM @ProposalIDs)
+           OR [SourceNoteID] IN (SELECT ID FROM @AgentNoteIDs)
+           OR [SourceGraphEdgeID] IN (SELECT ID FROM @GraphEdgeIDs);
+    DELETE FROM [${flyway:defaultSchema}].[AIAgentNoteSource]
+        WHERE [NoteID] IN (SELECT ID FROM @AgentNoteIDs)
+           OR [SourceNoteID] IN (SELECT ID FROM @AgentNoteIDs);
+    DELETE FROM [${flyway:defaultSchema}].[AIAgentLearningCycleProposal] WHERE [PrimaryScopeEntityID] = @EntityID;
+
+    -- Scope columns whose NULL means "global": delete rather than widen the scope
+    DELETE FROM [${flyway:defaultSchema}].[AIAgentNote] WHERE [PrimaryScopeEntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[AIAgentExample] WHERE [PrimaryScopeEntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[ScopedNotificationConfig] WHERE [PrimaryScopeEntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[ScopedPromptConfig] WHERE [PrimaryScopeEntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[ScopedPromptPart] WHERE [PrimaryScopeEntityID] = @EntityID;
+
+    -- Datasets: bump the parent so cached datasets refresh, then drop the item
+    UPDATE [${flyway:defaultSchema}].[Dataset] SET [__mj_UpdatedAt] = GETUTCDATE()
+        WHERE [ID] IN (SELECT [DatasetID] FROM [${flyway:defaultSchema}].[DatasetItem] WHERE [EntityID] = @EntityID);
+    DELETE FROM [${flyway:defaultSchema}].[DatasetItem] WHERE [EntityID] = @EntityID;
+
+    -- Saved views, then their categories (UserView.CategoryID was cleared above)
+    DELETE FROM [${flyway:defaultSchema}].[UserView] WHERE [EntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[UserViewCategory] WHERE [EntityID] = @EntityID;
+
+    -- Rows with no dependents of their own
+    DELETE FROM [${flyway:defaultSchema}].[AccessControlRule] WHERE [EntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[ApplicationEntity] WHERE [EntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[ArchiveConfigurationEntity] WHERE [EntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[ArchiveRunDetail] WHERE [EntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[CalendarEventLink] WHERE [EntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[EntityAIAction] WHERE [EntityID] = @EntityID OR [OutputEntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[EntityAlternateBaseView] WHERE [EntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[EntityFormContribution] WHERE [EntityID] = @EntityID OR [RelatedEntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[EntityFormOverride] WHERE [EntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[EntityPermission] WHERE [EntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [EntityID] = @EntityID OR [RelatedEntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[EntityUniqueKey] WHERE [EntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[FileEntityRecordLink] WHERE [EntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[FormChromeRule] WHERE [EntityID] = @EntityID OR [RelatedEntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[GraphEdge] WHERE [SourceEntityID] = @EntityID OR [TargetEntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[GraphEdgeTypeEndpoint] WHERE [EntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[GraphLink] WHERE [EntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[IntegrationURLFormat] WHERE [EntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[InteractionLink] WHERE [EntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[QueryEntity] WHERE [EntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[RecordArtifact] WHERE [EntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[RecordGeoCode] WHERE [EntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[RecordLink] WHERE [SourceEntityID] = @EntityID OR [TargetEntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[SearchScopeEntity] WHERE [EntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[TaggedItem] WHERE [EntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[TagScope] WHERE [ScopeEntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[UserApplicationEntity] WHERE [EntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[UserFavorite] WHERE [EntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[UserRecordLog] WHERE [EntityID] = @EntityID;
+
+    -- The entity's own fields, then the entity
+    DELETE FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[Entity] WHERE [ID] = @EntityID;
+
+    IF @OwnsTransaction = 1 COMMIT TRANSACTION;
+END TRY
+BEGIN CATCH
+    -- Never leave the audit-erase key set on a pooled connection.
+    EXEC sp_set_session_context @key = N'MJ.CommsAuditErase', @value = NULL;
+    IF @OwnsTransaction = 1 AND @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+    THROW;
+END CATCH
+END
+GO
 
 
 
@@ -744,6 +1207,168 @@ GO
 -- GENERATED BY MemberJunction CodeGen — DO NOT EDIT BY HAND
 -- =============================================================================
 
+/* SQL generated to create new entity MJ: AI Agent User Policy Communication Channels */
+
+      INSERT INTO [${flyway:defaultSchema}].[Entity] (
+         [ID],
+         [Name],
+         [DisplayName],
+         [Description],
+         [NameSuffix],
+         [BaseTable],
+         [BaseView],
+         [SchemaName],
+         [IncludeInAPI],
+         [AllowUserSearchAPI],
+         [AllowCaching],
+         [TrackRecordChanges],
+         [AuditRecordAccess],
+         [AuditViewRuns],
+         [AllowAllRowsAPI],
+         [AllowCreateAPI],
+         [AllowUpdateAPI],
+         [AllowDeleteAPI],
+         [UserViewMaxRows]
+         , [__mj_CreatedAt]
+         , [__mj_UpdatedAt]
+      )
+      VALUES (
+         '1ae6ba62-ce7f-457c-8fa3-e5d12ef86761',
+         'MJ: AI Agent User Policy Communication Channels',
+         'AI Agent User Policy Communication Channels',
+         'Per-channel (and optional per-provider) inbound/outbound communication mode configuration for an AI Agent User Policy, bound directly to MJ Comms CommunicationBaseMessageType.',
+         NULL,
+         'AIAgentUserPolicyCommunicationChannel',
+         'vwAIAgentUserPolicyCommunicationChannels',
+         '${flyway:defaultSchema}',
+         1,
+         1,
+         1,
+         1,
+         0,
+         0,
+         0,
+         1,
+         1,
+         1,
+         1000
+         , GETUTCDATE()
+         , GETUTCDATE()
+      );
+
+/* SQL generated to add entity MJ: AI Agent User Policy Communication Channels to application ID: 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E' */
+INSERT INTO [${flyway:defaultSchema}].[ApplicationEntity]
+                                    ([ApplicationID], [EntityID], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt]) VALUES
+                                    ('EBA5CCEC-6A37-EF11-86D4-000D3A4E707E', '1ae6ba62-ce7f-457c-8fa3-e5d12ef86761', (SELECT COALESCE(MAX([Sequence]),0)+1 FROM [${flyway:defaultSchema}].[ApplicationEntity] WHERE [ApplicationID] = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'), GETUTCDATE(), GETUTCDATE());
+
+/* SQL generated to add new permission for entity MJ: AI Agent User Policy Communication Channels for role UI */
+INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
+                ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
+              SELECT CAST('1ae6ba62-ce7f-457c-8fa3-e5d12ef86761' AS uniqueidentifier), CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
+              WHERE NOT EXISTS (
+                SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
+                WHERE [EntityID] = CAST('1ae6ba62-ce7f-457c-8fa3-e5d12ef86761' AS uniqueidentifier) AND [RoleID] = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+              );
+
+/* SQL generated to add new permission for entity MJ: AI Agent User Policy Communication Channels for role Developer */
+INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
+                ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
+              SELECT CAST('1ae6ba62-ce7f-457c-8fa3-e5d12ef86761' AS uniqueidentifier), CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              WHERE NOT EXISTS (
+                SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
+                WHERE [EntityID] = CAST('1ae6ba62-ce7f-457c-8fa3-e5d12ef86761' AS uniqueidentifier) AND [RoleID] = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+              );
+
+/* SQL generated to add new permission for entity MJ: AI Agent User Policy Communication Channels for role Integration */
+INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
+                ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
+              SELECT CAST('1ae6ba62-ce7f-457c-8fa3-e5d12ef86761' AS uniqueidentifier), CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              WHERE NOT EXISTS (
+                SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
+                WHERE [EntityID] = CAST('1ae6ba62-ce7f-457c-8fa3-e5d12ef86761' AS uniqueidentifier) AND [RoleID] = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+              );
+
+/* SQL generated to create new entity MJ: Conversation Detail Source Types */
+
+      INSERT INTO [${flyway:defaultSchema}].[Entity] (
+         [ID],
+         [Name],
+         [DisplayName],
+         [Description],
+         [NameSuffix],
+         [BaseTable],
+         [BaseView],
+         [SchemaName],
+         [IncludeInAPI],
+         [AllowUserSearchAPI],
+         [AllowCaching],
+         [TrackRecordChanges],
+         [AuditRecordAccess],
+         [AuditViewRuns],
+         [AllowAllRowsAPI],
+         [AllowCreateAPI],
+         [AllowUpdateAPI],
+         [AllowDeleteAPI],
+         [UserViewMaxRows]
+         , [__mj_CreatedAt]
+         , [__mj_UpdatedAt]
+      )
+      VALUES (
+         '8c7f93a7-47c1-4b4f-9894-4bd98182b53b',
+         'MJ: Conversation Detail Source Types',
+         'Conversation Detail Source Types',
+         'Metadata-seeded lookup table identifying the originating channel or trigger type of a ConversationDetail turn.',
+         NULL,
+         'ConversationDetailSourceType',
+         'vwConversationDetailSourceTypes',
+         '${flyway:defaultSchema}',
+         1,
+         1,
+         1,
+         1,
+         0,
+         0,
+         0,
+         1,
+         1,
+         1,
+         1000
+         , GETUTCDATE()
+         , GETUTCDATE()
+      );
+
+/* SQL generated to add entity MJ: Conversation Detail Source Types to application ID: 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E' */
+INSERT INTO [${flyway:defaultSchema}].[ApplicationEntity]
+                                    ([ApplicationID], [EntityID], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt]) VALUES
+                                    ('EBA5CCEC-6A37-EF11-86D4-000D3A4E707E', '8c7f93a7-47c1-4b4f-9894-4bd98182b53b', (SELECT COALESCE(MAX([Sequence]),0)+1 FROM [${flyway:defaultSchema}].[ApplicationEntity] WHERE [ApplicationID] = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'), GETUTCDATE(), GETUTCDATE());
+
+/* SQL generated to add new permission for entity MJ: Conversation Detail Source Types for role UI */
+INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
+                ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
+              SELECT CAST('8c7f93a7-47c1-4b4f-9894-4bd98182b53b' AS uniqueidentifier), CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
+              WHERE NOT EXISTS (
+                SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
+                WHERE [EntityID] = CAST('8c7f93a7-47c1-4b4f-9894-4bd98182b53b' AS uniqueidentifier) AND [RoleID] = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+              );
+
+/* SQL generated to add new permission for entity MJ: Conversation Detail Source Types for role Developer */
+INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
+                ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
+              SELECT CAST('8c7f93a7-47c1-4b4f-9894-4bd98182b53b' AS uniqueidentifier), CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              WHERE NOT EXISTS (
+                SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
+                WHERE [EntityID] = CAST('8c7f93a7-47c1-4b4f-9894-4bd98182b53b' AS uniqueidentifier) AND [RoleID] = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+              );
+
+/* SQL generated to add new permission for entity MJ: Conversation Detail Source Types for role Integration */
+INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
+                ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
+              SELECT CAST('8c7f93a7-47c1-4b4f-9894-4bd98182b53b' AS uniqueidentifier), CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              WHERE NOT EXISTS (
+                SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
+                WHERE [EntityID] = CAST('8c7f93a7-47c1-4b4f-9894-4bd98182b53b' AS uniqueidentifier) AND [RoleID] = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+              );
+
 /* SQL generated to create new entity MJ: Communication Subscriptions */
 
       INSERT INTO [${flyway:defaultSchema}].[Entity] (
@@ -770,10 +1395,10 @@ GO
          , [__mj_UpdatedAt]
       )
       VALUES (
-         '02ecd286-dc21-4635-a288-bf7d124b65f0',
+         '9eb05d02-29ed-4ee6-b5a9-77936078a25e',
          'MJ: Communication Subscriptions',
          'Communication Subscriptions',
-         'Tracks active inbound webhook and push subscriptions registered with MJ Comms providers (Twilio SMS, SendGrid Inbound Parse, Microsoft Graph, Gmail) including renewal schedules and authentication state.',
+         'Tracks MJ Comms inbound provider webhook/watch subscriptions (e.g. Twilio SMS, Microsoft Graph mail, Gmail watch, SendGrid Inbound Parse) and their renewal lifecycle.',
          NULL,
          'CommunicationSubscription',
          'vwCommunicationSubscriptions',
@@ -796,146 +1421,65 @@ GO
 /* SQL generated to add entity MJ: Communication Subscriptions to application ID: 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E' */
 INSERT INTO [${flyway:defaultSchema}].[ApplicationEntity]
                                     ([ApplicationID], [EntityID], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt]) VALUES
-                                    ('EBA5CCEC-6A37-EF11-86D4-000D3A4E707E', '02ecd286-dc21-4635-a288-bf7d124b65f0', (SELECT COALESCE(MAX([Sequence]),0)+1 FROM [${flyway:defaultSchema}].[ApplicationEntity] WHERE [ApplicationID] = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'), GETUTCDATE(), GETUTCDATE());
+                                    ('EBA5CCEC-6A37-EF11-86D4-000D3A4E707E', '9eb05d02-29ed-4ee6-b5a9-77936078a25e', (SELECT COALESCE(MAX([Sequence]),0)+1 FROM [${flyway:defaultSchema}].[ApplicationEntity] WHERE [ApplicationID] = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'), GETUTCDATE(), GETUTCDATE());
 
 /* SQL generated to add new permission for entity MJ: Communication Subscriptions for role UI */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('02ecd286-dc21-4635-a288-bf7d124b65f0' AS uniqueidentifier), CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('9eb05d02-29ed-4ee6-b5a9-77936078a25e' AS uniqueidentifier), CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('02ecd286-dc21-4635-a288-bf7d124b65f0' AS uniqueidentifier) AND [RoleID] = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('9eb05d02-29ed-4ee6-b5a9-77936078a25e' AS uniqueidentifier) AND [RoleID] = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to add new permission for entity MJ: Communication Subscriptions for role Developer */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('02ecd286-dc21-4635-a288-bf7d124b65f0' AS uniqueidentifier), CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('9eb05d02-29ed-4ee6-b5a9-77936078a25e' AS uniqueidentifier), CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('02ecd286-dc21-4635-a288-bf7d124b65f0' AS uniqueidentifier) AND [RoleID] = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('9eb05d02-29ed-4ee6-b5a9-77936078a25e' AS uniqueidentifier) AND [RoleID] = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to add new permission for entity MJ: Communication Subscriptions for role Integration */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('02ecd286-dc21-4635-a288-bf7d124b65f0' AS uniqueidentifier), CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('9eb05d02-29ed-4ee6-b5a9-77936078a25e' AS uniqueidentifier), CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('02ecd286-dc21-4635-a288-bf7d124b65f0' AS uniqueidentifier) AND [RoleID] = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('9eb05d02-29ed-4ee6-b5a9-77936078a25e' AS uniqueidentifier) AND [RoleID] = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
-/* SQL generated to create new entity MJ: Notetaker Sessions */
-
-      INSERT INTO [${flyway:defaultSchema}].[Entity] (
-         [ID],
-         [Name],
-         [DisplayName],
-         [Description],
-         [NameSuffix],
-         [BaseTable],
-         [BaseView],
-         [SchemaName],
-         [IncludeInAPI],
-         [AllowUserSearchAPI],
-         [AllowCaching],
-         [TrackRecordChanges],
-         [AuditRecordAccess],
-         [AuditViewRuns],
-         [AllowAllRowsAPI],
-         [AllowCreateAPI],
-         [AllowUpdateAPI],
-         [AllowDeleteAPI],
-         [UserViewMaxRows]
-         , [__mj_CreatedAt]
-         , [__mj_UpdatedAt]
-      )
-      VALUES (
-         '88a4a57e-ccd4-403e-bb42-09fb84508609',
-         'MJ: Notetaker Sessions',
-         'Notetaker Sessions',
-         'Tracks first-party audio capture sessions (desktop, mobile, web), mandatory participant disclosure audit, audio retention lifecycle, and speaker-diarized transcripts.',
-         NULL,
-         'NotetakerSession',
-         'vwNotetakerSessions',
-         '${flyway:defaultSchema}',
-         1,
-         1,
-         1,
-         1,
-         0,
-         0,
-         0,
-         1,
-         1,
-         1,
-         1000
-         , GETUTCDATE()
-         , GETUTCDATE()
-      );
-
-/* SQL generated to add entity MJ: Notetaker Sessions to application ID: 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E' */
-INSERT INTO [${flyway:defaultSchema}].[ApplicationEntity]
-                                    ([ApplicationID], [EntityID], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt]) VALUES
-                                    ('EBA5CCEC-6A37-EF11-86D4-000D3A4E707E', '88a4a57e-ccd4-403e-bb42-09fb84508609', (SELECT COALESCE(MAX([Sequence]),0)+1 FROM [${flyway:defaultSchema}].[ApplicationEntity] WHERE [ApplicationID] = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'), GETUTCDATE(), GETUTCDATE());
-
-/* SQL generated to add new permission for entity MJ: Notetaker Sessions for role UI */
-INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
-                ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('88a4a57e-ccd4-403e-bb42-09fb84508609' AS uniqueidentifier), CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
-              WHERE NOT EXISTS (
-                SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('88a4a57e-ccd4-403e-bb42-09fb84508609' AS uniqueidentifier) AND [RoleID] = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
-              );
-
-/* SQL generated to add new permission for entity MJ: Notetaker Sessions for role Developer */
-INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
-                ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('88a4a57e-ccd4-403e-bb42-09fb84508609' AS uniqueidentifier), CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
-              WHERE NOT EXISTS (
-                SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('88a4a57e-ccd4-403e-bb42-09fb84508609' AS uniqueidentifier) AND [RoleID] = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
-              );
-
-/* SQL generated to add new permission for entity MJ: Notetaker Sessions for role Integration */
-INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
-                ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('88a4a57e-ccd4-403e-bb42-09fb84508609' AS uniqueidentifier), CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
-              WHERE NOT EXISTS (
-                SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('88a4a57e-ccd4-403e-bb42-09fb84508609' AS uniqueidentifier) AND [RoleID] = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
-              );
-
-/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.NotetakerSession */
-ALTER TABLE [${flyway:defaultSchema}].[NotetakerSession] ADD [__mj_CreatedAt] DATETIMEOFFSET NULL;
+/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.ConversationDetailSourceType */
+ALTER TABLE [${flyway:defaultSchema}].[ConversationDetailSourceType] ADD [__mj_CreatedAt] DATETIMEOFFSET NULL;
 GO
 
-/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.NotetakerSession */
-UPDATE [${flyway:defaultSchema}].[NotetakerSession] SET [__mj_CreatedAt] = GETUTCDATE() WHERE [__mj_CreatedAt] IS NULL;
+/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.ConversationDetailSourceType */
+UPDATE [${flyway:defaultSchema}].[ConversationDetailSourceType] SET [__mj_CreatedAt] = GETUTCDATE() WHERE [__mj_CreatedAt] IS NULL;
 GO
 
-/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.NotetakerSession */
-ALTER TABLE [${flyway:defaultSchema}].[NotetakerSession] ALTER COLUMN [__mj_CreatedAt] DATETIMEOFFSET NOT NULL;
+/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.ConversationDetailSourceType */
+ALTER TABLE [${flyway:defaultSchema}].[ConversationDetailSourceType] ALTER COLUMN [__mj_CreatedAt] DATETIMEOFFSET NOT NULL;
 GO
 
-/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.NotetakerSession */
-ALTER TABLE [${flyway:defaultSchema}].[NotetakerSession] ADD CONSTRAINT [DF___mj_NotetakerSession___mj_CreatedAt] DEFAULT GETUTCDATE() FOR [__mj_CreatedAt];
+/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.ConversationDetailSourceType */
+ALTER TABLE [${flyway:defaultSchema}].[ConversationDetailSourceType] ADD CONSTRAINT [DF___mj_ConversationDetailSourceType___mj_CreatedAt] DEFAULT GETUTCDATE() FOR [__mj_CreatedAt];
 GO
 
-/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.NotetakerSession */
-ALTER TABLE [${flyway:defaultSchema}].[NotetakerSession] ADD [__mj_UpdatedAt] DATETIMEOFFSET NULL;
+/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.ConversationDetailSourceType */
+ALTER TABLE [${flyway:defaultSchema}].[ConversationDetailSourceType] ADD [__mj_UpdatedAt] DATETIMEOFFSET NULL;
 GO
 
-/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.NotetakerSession */
-UPDATE [${flyway:defaultSchema}].[NotetakerSession] SET [__mj_UpdatedAt] = GETUTCDATE() WHERE [__mj_UpdatedAt] IS NULL;
+/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.ConversationDetailSourceType */
+UPDATE [${flyway:defaultSchema}].[ConversationDetailSourceType] SET [__mj_UpdatedAt] = GETUTCDATE() WHERE [__mj_UpdatedAt] IS NULL;
 GO
 
-/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.NotetakerSession */
-ALTER TABLE [${flyway:defaultSchema}].[NotetakerSession] ALTER COLUMN [__mj_UpdatedAt] DATETIMEOFFSET NOT NULL;
+/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.ConversationDetailSourceType */
+ALTER TABLE [${flyway:defaultSchema}].[ConversationDetailSourceType] ALTER COLUMN [__mj_UpdatedAt] DATETIMEOFFSET NOT NULL;
 GO
 
-/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.NotetakerSession */
-ALTER TABLE [${flyway:defaultSchema}].[NotetakerSession] ADD CONSTRAINT [DF___mj_NotetakerSession___mj_UpdatedAt] DEFAULT GETUTCDATE() FOR [__mj_UpdatedAt];
+/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.ConversationDetailSourceType */
+ALTER TABLE [${flyway:defaultSchema}].[ConversationDetailSourceType] ADD CONSTRAINT [DF___mj_ConversationDetailSourceType___mj_UpdatedAt] DEFAULT GETUTCDATE() FOR [__mj_UpdatedAt];
 GO
 
 /* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.CommunicationSubscription */
@@ -970,9 +1514,41 @@ GO
 ALTER TABLE [${flyway:defaultSchema}].[CommunicationSubscription] ADD CONSTRAINT [DF___mj_CommunicationSubscription___mj_UpdatedAt] DEFAULT GETUTCDATE() FOR [__mj_UpdatedAt];
 GO
 
-/* SQL text to insert 65 new entity field(s) */
+/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.AIAgentUserPolicyCommunicationChannel */
+ALTER TABLE [${flyway:defaultSchema}].[AIAgentUserPolicyCommunicationChannel] ADD [__mj_CreatedAt] DATETIMEOFFSET NULL;
+GO
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '6a963340-b67d-413b-9d25-be72afb73317' OR (EntityID = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND Name = 'ID')) BEGIN
+/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.AIAgentUserPolicyCommunicationChannel */
+UPDATE [${flyway:defaultSchema}].[AIAgentUserPolicyCommunicationChannel] SET [__mj_CreatedAt] = GETUTCDATE() WHERE [__mj_CreatedAt] IS NULL;
+GO
+
+/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.AIAgentUserPolicyCommunicationChannel */
+ALTER TABLE [${flyway:defaultSchema}].[AIAgentUserPolicyCommunicationChannel] ALTER COLUMN [__mj_CreatedAt] DATETIMEOFFSET NOT NULL;
+GO
+
+/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.AIAgentUserPolicyCommunicationChannel */
+ALTER TABLE [${flyway:defaultSchema}].[AIAgentUserPolicyCommunicationChannel] ADD CONSTRAINT [DF___mj_AIAgentUserPolicyCommunicationChannel___mj_CreatedAt] DEFAULT GETUTCDATE() FOR [__mj_CreatedAt];
+GO
+
+/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.AIAgentUserPolicyCommunicationChannel */
+ALTER TABLE [${flyway:defaultSchema}].[AIAgentUserPolicyCommunicationChannel] ADD [__mj_UpdatedAt] DATETIMEOFFSET NULL;
+GO
+
+/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.AIAgentUserPolicyCommunicationChannel */
+UPDATE [${flyway:defaultSchema}].[AIAgentUserPolicyCommunicationChannel] SET [__mj_UpdatedAt] = GETUTCDATE() WHERE [__mj_UpdatedAt] IS NULL;
+GO
+
+/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.AIAgentUserPolicyCommunicationChannel */
+ALTER TABLE [${flyway:defaultSchema}].[AIAgentUserPolicyCommunicationChannel] ALTER COLUMN [__mj_UpdatedAt] DATETIMEOFFSET NOT NULL;
+GO
+
+/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.AIAgentUserPolicyCommunicationChannel */
+ALTER TABLE [${flyway:defaultSchema}].[AIAgentUserPolicyCommunicationChannel] ADD CONSTRAINT [DF___mj_AIAgentUserPolicyCommunicationChannel___mj_UpdatedAt] DEFAULT GETUTCDATE() FOR [__mj_UpdatedAt];
+GO
+
+/* SQL text to insert 56 new entity field(s) */
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '77918287-536b-42ac-a5fb-1c51d7587f62' OR (EntityID = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD' AND Name = 'IsVerified')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -1005,1461 +1581,12 @@ GO
          )
          VALUES
          (
-            '6a963340-b67d-413b-9d25-be72afb73317',
-            '88A4A57E-CCD4-403E-BB42-09FB84508609', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609'),
-            'ID',
-            'ID',
-            NULL,
-            'uniqueidentifier',
-            16,
-            0,
-            0,
-            0,
-            'newsequentialid()',
-            0,
-            0,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            1,
-            1,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '83537d02-a712-4d4e-ad8f-67680facdfe1' OR (EntityID = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND Name = 'UserID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '83537d02-a712-4d4e-ad8f-67680facdfe1',
-            '88A4A57E-CCD4-403E-BB42-09FB84508609', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609'),
-            'UserID',
-            'User ID',
-            NULL,
-            'uniqueidentifier',
-            16,
-            0,
-            0,
-            0,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            'E1238F34-2837-EF11-86D4-6045BDEE16E6',
-            'ID',
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'c9442035-fd26-487e-9018-0af945bbf01b' OR (EntityID = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND Name = 'Title')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'c9442035-fd26-487e-9018-0af945bbf01b',
-            '88A4A57E-CCD4-403E-BB42-09FB84508609', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609'),
-            'Title',
-            'Title',
-            'Optional human-readable title for the captured session or meeting.',
-            'nvarchar',
-            510,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'ffae3b8e-9b1b-48d7-88f1-c0f5de3cd8d7' OR (EntityID = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND Name = 'CaptureSurface')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'ffae3b8e-9b1b-48d7-88f1-c0f5de3cd8d7',
-            '88A4A57E-CCD4-403E-BB42-09FB84508609', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609'),
-            'CaptureSurface',
-            'Capture Surface',
-            'Client surface that captured audio for this session (Desktop, Mobile, or Web).',
-            'nvarchar',
-            60,
-            0,
-            0,
-            0,
-            'Desktop',
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'f90b1c79-ccaa-446b-96bf-f0a670c05fbb' OR (EntityID = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND Name = 'Status')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'f90b1c79-ccaa-446b-96bf-f0a670c05fbb',
-            '88A4A57E-CCD4-403E-BB42-09FB84508609', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609'),
-            'Status',
-            'Status',
-            'Processing lifecycle status of the capture session (Recording, Uploading, Transcribing, Completed, Failed, or Cancelled).',
-            'nvarchar',
-            60,
-            0,
-            0,
-            0,
-            'Recording',
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '81817746-e709-4039-b10b-d7d4aac036c2' OR (EntityID = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND Name = 'LinkedEntityID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '81817746-e709-4039-b10b-d7d4aac036c2',
-            '88A4A57E-CCD4-403E-BB42-09FB84508609', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609'),
-            'LinkedEntityID',
-            'Linked Entity ID',
-            NULL,
-            'uniqueidentifier',
-            16,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            'E0238F34-2837-EF11-86D4-6045BDEE16E6',
-            'ID',
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'd9635c52-f64e-4810-b040-ee995200c854' OR (EntityID = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND Name = 'LinkedRecordID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'd9635c52-f64e-4810-b040-ee995200c854',
-            '88A4A57E-CCD4-403E-BB42-09FB84508609', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609'),
-            'LinkedRecordID',
-            'Linked Record ID',
-            'Primary key of the linked record (e.g. a Tasks Meeting ID) in LinkedEntityID to which this transcript attaches.',
-            'nvarchar',
-            900,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '734c7f1e-ab78-40b6-b907-85f550801eb8' OR (EntityID = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND Name = 'StartedAt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '734c7f1e-ab78-40b6-b907-85f550801eb8',
-            '88A4A57E-CCD4-403E-BB42-09FB84508609', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609'),
-            'StartedAt',
-            'Started At',
-            'UTC timestamp when audio capture started.',
-            'datetimeoffset',
-            10,
-            34,
-            7,
-            0,
-            'getutcdate()',
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'c296f644-486e-452f-96aa-148a31c30a9e' OR (EntityID = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND Name = 'EndedAt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'c296f644-486e-452f-96aa-148a31c30a9e',
-            '88A4A57E-CCD4-403E-BB42-09FB84508609', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609'),
-            'EndedAt',
-            'Ended At',
-            'UTC timestamp when audio capture ended.',
-            'datetimeoffset',
-            10,
-            34,
-            7,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'f0cec500-fd5a-47bf-8de2-cd08d94279ba' OR (EntityID = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND Name = 'DurationSeconds')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'f0cec500-fd5a-47bf-8de2-cd08d94279ba',
-            '88A4A57E-CCD4-403E-BB42-09FB84508609', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609'),
-            'DurationSeconds',
-            'Duration Seconds',
-            'Total captured audio duration in whole seconds.',
-            'int',
-            4,
-            10,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '78c28b3e-1ff4-4696-918a-747d15ad9f5d' OR (EntityID = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND Name = 'DisclosureNoticeText')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '78c28b3e-1ff4-4696-918a-747d15ad9f5d',
-            '88A4A57E-CCD4-403E-BB42-09FB84508609', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609'),
-            'DisclosureNoticeText',
-            'Disclosure Notice Text',
-            'Exact recording disclosure notice posted or displayed to meeting participants.',
-            'nvarchar',
-            2000,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '0a96ca93-d943-4d51-bba4-e7fd48ea4a5a' OR (EntityID = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND Name = 'DisclosurePostedAt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '0a96ca93-d943-4d51-bba4-e7fd48ea4a5a',
-            '88A4A57E-CCD4-403E-BB42-09FB84508609', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609'),
-            'DisclosurePostedAt',
-            'Disclosure Posted At',
-            'Mandatory UTC timestamp proving the participant recording disclosure notice was shown/posted before capture proceeded.',
-            'datetimeoffset',
-            10,
-            34,
-            7,
-            0,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'd8d731ce-4235-4220-ae93-15369d28a338' OR (EntityID = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND Name = 'AudioRetentionMode')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'd8d731ce-4235-4220-ae93-15369d28a338',
-            '88A4A57E-CCD4-403E-BB42-09FB84508609', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609'),
-            'AudioRetentionMode',
-            'Audio Retention Mode',
-            'Audio retention policy for this session: Delete After Transcription (default), Retain Temporarily, or Retain Indefinitely.',
-            'nvarchar',
-            80,
-            0,
-            0,
-            0,
-            'Delete After Transcription',
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'feeb1542-c9a7-49c5-b3b4-bdb72edf8dfb' OR (EntityID = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND Name = 'AudioFileID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'feeb1542-c9a7-49c5-b3b4-bdb72edf8dfb',
-            '88A4A57E-CCD4-403E-BB42-09FB84508609', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609'),
-            'AudioFileID',
-            'Audio File ID',
-            NULL,
-            'uniqueidentifier',
-            16,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            '29248F34-2837-EF11-86D4-6045BDEE16E6',
-            'ID',
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '5b111fb2-d2c0-4d90-afd8-d4c8b08f6cab' OR (EntityID = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND Name = 'AudioDeleteAfterAt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '5b111fb2-d2c0-4d90-afd8-d4c8b08f6cab',
-            '88A4A57E-CCD4-403E-BB42-09FB84508609', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609'),
-            'AudioDeleteAfterAt',
-            'Audio Delete After At',
-            'Scheduled UTC timestamp after which retained audio stored in AudioFileID must be deleted.',
-            'datetimeoffset',
-            10,
-            34,
-            7,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'e9063cdf-774b-454b-9dc2-b7f89baa00ce' OR (EntityID = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND Name = 'AudioDeletedAt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'e9063cdf-774b-454b-9dc2-b7f89baa00ce',
-            '88A4A57E-CCD4-403E-BB42-09FB84508609', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609'),
-            'AudioDeletedAt',
-            'Audio Deleted At',
-            'UTC timestamp when raw audio was purged from storage (either immediately after transcription or upon retention expiry).',
-            'datetimeoffset',
-            10,
-            34,
-            7,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '720153c6-6407-4584-9983-6cf609d1eed5' OR (EntityID = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND Name = 'TranscriptionModelID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '720153c6-6407-4584-9983-6cf609d1eed5',
-            '88A4A57E-CCD4-403E-BB42-09FB84508609', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609'),
-            'TranscriptionModelID',
-            'Transcription Model ID',
-            NULL,
-            'uniqueidentifier',
-            16,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            'FD238F34-2837-EF11-86D4-6045BDEE16E6',
-            'ID',
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '434fe1ab-a430-4aea-9507-0a75d552ae70' OR (EntityID = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND Name = 'TranscriptionMode')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '434fe1ab-a430-4aea-9507-0a75d552ae70',
-            '88A4A57E-CCD4-403E-BB42-09FB84508609', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609'),
-            'TranscriptionMode',
-            'Transcription Mode',
-            'Execution mode used to transcribe this session (Cloud or Local).',
-            'nvarchar',
-            40,
-            0,
-            0,
-            0,
-            'Cloud',
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '7ccc66a8-fb98-4be6-a77d-5e8036ccebdf' OR (EntityID = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND Name = 'TranscriptText')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '7ccc66a8-fb98-4be6-a77d-5e8036ccebdf',
-            '88A4A57E-CCD4-403E-BB42-09FB84508609', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609'),
-            'TranscriptText',
-            'Transcript Text',
-            'Full plain-text transcript produced from the captured audio.',
-            'nvarchar',
-            -1,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'f7131a19-aa6a-4e34-8123-bef147075444' OR (EntityID = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND Name = 'TranscriptSegmentsJSON')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'f7131a19-aa6a-4e34-8123-bef147075444',
-            '88A4A57E-CCD4-403E-BB42-09FB84508609', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609'),
-            'TranscriptSegmentsJSON',
-            'Transcript Segments JSON',
-            'JSON array of speaker-diarized transcript segments with speaker labels, start/end timestamps, and text.',
-            'nvarchar',
-            -1,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'c380ecc9-562c-4d0c-af7e-3680c5d9bc64' OR (EntityID = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND Name = 'ErrorMessage')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'c380ecc9-562c-4d0c-af7e-3680c5d9bc64',
-            '88A4A57E-CCD4-403E-BB42-09FB84508609', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609'),
-            'ErrorMessage',
-            'Error Message',
-            'Error details if capture upload or transcription failed.',
-            'nvarchar',
-            -1,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '8e3f5007-ee28-4ceb-9419-9b3edcbff4b0' OR (EntityID = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND Name = '__mj_CreatedAt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '8e3f5007-ee28-4ceb-9419-9b3edcbff4b0',
-            '88A4A57E-CCD4-403E-BB42-09FB84508609', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609'),
-            '__mj_CreatedAt',
-            'Created At',
-            NULL,
-            'datetimeoffset',
-            10,
-            34,
-            7,
-            0,
-            'getutcdate()',
-            0,
-            0,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'acff696c-b698-4655-bfea-e2b3d7999a71' OR (EntityID = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND Name = '__mj_UpdatedAt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'acff696c-b698-4655-bfea-e2b3d7999a71',
-            '88A4A57E-CCD4-403E-BB42-09FB84508609', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609'),
-            '__mj_UpdatedAt',
-            'Updated At',
-            NULL,
-            'datetimeoffset',
-            10,
-            34,
-            7,
-            0,
-            'getutcdate()',
-            0,
-            0,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '3ea577b1-4b3f-43ea-b066-4ff60d010706' OR (EntityID = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD' AND Name = 'IsVerified')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '3ea577b1-4b3f-43ea-b066-4ff60d010706',
+            '77918287-536b-42ac-a5fb-1c51d7587f62',
             'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD', -- Entity: MJ: Communication Endpoint Principals
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD'),
             'IsVerified',
             'Is Verified',
-            'Indicates whether this principal has proven ownership of the linked communication endpoint (e.g. via one-time SMS or email verification code).',
+            'When 1, confirms that the principal has verified ownership of this communication endpoint (e.g. via SMS or email verification code) so inbound messages may be trusted.',
             'bit',
             1,
             1,
@@ -2484,7 +1611,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'c0143c96-ddda-4498-99d3-89f26c1bf22d' OR (EntityID = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD' AND Name = 'VerifiedAt')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '4cd520ab-4e70-4c78-b5ed-2fdc3743ba53' OR (EntityID = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD' AND Name = 'VerifiedAt')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -2517,12 +1644,12 @@ GO
          )
          VALUES
          (
-            'c0143c96-ddda-4498-99d3-89f26c1bf22d',
+            '4cd520ab-4e70-4c78-b5ed-2fdc3743ba53',
             'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD', -- Entity: MJ: Communication Endpoint Principals
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD'),
             'VerifiedAt',
             'Verified At',
-            'UTC timestamp when ownership of this endpoint was verified for this principal.',
+            'UTC timestamp when ownership of this endpoint was verified.',
             'datetimeoffset',
             10,
             34,
@@ -2547,7 +1674,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'e022759a-129e-45de-b718-8dc8a2bf8a46' OR (EntityID = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD' AND Name = 'VerificationCodeHash')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'b19e8216-9938-4d19-8c08-b935eec919a8' OR (EntityID = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD' AND Name = 'VerificationCodeHash')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -2580,12 +1707,12 @@ GO
          )
          VALUES
          (
-            'e022759a-129e-45de-b718-8dc8a2bf8a46',
+            'b19e8216-9938-4d19-8c08-b935eec919a8',
             'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD', -- Entity: MJ: Communication Endpoint Principals
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD'),
             'VerificationCodeHash',
             'Verification Code Hash',
-            'SHA-256 hash of a pending one-time verification code sent to this endpoint; cleared once verified or expired.',
+            'Encrypted server-only SHA-256 hash of an active one-time verification code; excluded from API responses and generated forms.',
             'nvarchar',
             256,
             0,
@@ -2610,7 +1737,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'dcce2681-d20c-4f70-b855-3207409528b9' OR (EntityID = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD' AND Name = 'VerificationCodeExpiresAt')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '7c3cb0f3-08fa-42bd-9d50-7f2a4139b49e' OR (EntityID = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD' AND Name = 'VerificationCodeExpiresAt')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -2643,12 +1770,12 @@ GO
          )
          VALUES
          (
-            'dcce2681-d20c-4f70-b855-3207409528b9',
+            '7c3cb0f3-08fa-42bd-9d50-7f2a4139b49e',
             'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD', -- Entity: MJ: Communication Endpoint Principals
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD'),
             'VerificationCodeExpiresAt',
             'Verification Code Expires At',
-            'UTC expiration timestamp for the pending verification code stored in VerificationCodeHash.',
+            'UTC expiration timestamp for the active VerificationCodeHash.',
             'datetimeoffset',
             10,
             34,
@@ -2673,7 +1800,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'b99f7c71-b581-46d1-91e6-4d7ce054ee57' OR (EntityID = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD' AND Name = 'VerificationMethod')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '31dff341-f4eb-4e2a-9d98-d0790d03b7e1' OR (EntityID = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD' AND Name = 'VerificationMethod')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -2706,7 +1833,7 @@ GO
          )
          VALUES
          (
-            'b99f7c71-b581-46d1-91e6-4d7ce054ee57',
+            '31dff341-f4eb-4e2a-9d98-d0790d03b7e1',
             'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD', -- Entity: MJ: Communication Endpoint Principals
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD'),
             'VerificationMethod',
@@ -2736,7 +1863,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'e9801aac-8e13-4834-8bec-f9803d37942b' OR (EntityID = '12248F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'SourceType')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '6001ae7a-8d5f-4dfd-8cc4-6ced0df4dfce' OR (EntityID = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B' AND Name = 'ID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -2769,20 +1896,335 @@ GO
          )
          VALUES
          (
-            'e9801aac-8e13-4834-8bec-f9803d37942b',
-            '12248F34-2837-EF11-86D4-6045BDEE16E6', -- Entity: MJ: Conversation Details
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '12248F34-2837-EF11-86D4-6045BDEE16E6'),
-            'SourceType',
-            'Source Type',
-            'Originating channel or trigger for this conversation turn (Chat, Routine, Wake, Email, SMS, Phone, Agent Channel, Inter Agent, Slack, Teams, WhatsApp, Webhook, or System).',
+            '6001ae7a-8d5f-4dfd-8cc4-6ced0df4dfce',
+            '8C7F93A7-47C1-4B4F-9894-4BD98182B53B', -- Entity: MJ: Conversation Detail Source Types
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B'),
+            'ID',
+            'ID',
+            NULL,
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            0,
+            'newsequentialid()',
+            0,
+            0,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            1,
+            1,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '9fe84ff3-e9a2-4515-a8a1-d6b1fe8e69c2' OR (EntityID = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B' AND Name = 'Name')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '9fe84ff3-e9a2-4515-a8a1-d6b1fe8e69c2',
+            '8C7F93A7-47C1-4B4F-9894-4BD98182B53B', -- Entity: MJ: Conversation Detail Source Types
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B'),
+            'Name',
+            'Name',
+            'Unique human-readable name for the conversation detail source type (e.g. Chat, Routine, Wake, Email, SMS).',
             'nvarchar',
-            100,
+            200,
+            0,
+            0,
+            0,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            1,
+            1,
+            0,
+            1,
+            0,
+            1,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '79f9aa1c-a58c-4a73-a1b4-8d99372b9004' OR (EntityID = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B' AND Name = 'Description')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '79f9aa1c-a58c-4a73-a1b4-8d99372b9004',
+            '8C7F93A7-47C1-4B4F-9894-4BD98182B53B', -- Entity: MJ: Conversation Detail Source Types
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B'),
+            'Description',
+            'Description',
+            'Description of when this source type is stamped on a conversation turn.',
+            'nvarchar',
+            1000,
             0,
             0,
             1,
             NULL,
             0,
             1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '39853eda-54f6-4103-bd38-1b3d50df813e' OR (EntityID = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B' AND Name = 'IconClass')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '39853eda-54f6-4103-bd38-1b3d50df813e',
+            '8C7F93A7-47C1-4B4F-9894-4BD98182B53B', -- Entity: MJ: Conversation Detail Source Types
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B'),
+            'IconClass',
+            'Icon Class',
+            'Optional Font Awesome icon class rendered beside turns of this source type in the conversation UI.',
+            'nvarchar',
+            200,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'e04564be-6387-4dee-9a1b-9066eff02fba' OR (EntityID = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B' AND Name = 'CommunicationBaseMessageTypeID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'e04564be-6387-4dee-9a1b-9066eff02fba',
+            '8C7F93A7-47C1-4B4F-9894-4BD98182B53B', -- Entity: MJ: Conversation Detail Source Types
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B'),
+            'CommunicationBaseMessageTypeID',
+            'Communication Base Message Type ID',
+            'Optional link to MJ Comms CommunicationBaseMessageType when this source originates from a communications channel.',
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            '47248F34-2837-EF11-86D4-6045BDEE16E6',
+            'ID',
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'a6496caa-1768-4a5c-81a4-cc35110fd292' OR (EntityID = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B' AND Name = '__mj_CreatedAt')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'a6496caa-1768-4a5c-81a4-cc35110fd292',
+            '8C7F93A7-47C1-4B4F-9894-4BD98182B53B', -- Entity: MJ: Conversation Detail Source Types
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B'),
+            '__mj_CreatedAt',
+            'Created At',
+            NULL,
+            'datetimeoffset',
+            10,
+            34,
+            7,
+            0,
+            'getutcdate()',
+            0,
+            0,
             0,
             0,
             NULL,
@@ -2799,7 +2241,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '6c369aa9-e938-4970-81bf-85bada509098' OR (EntityID = '12248F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'SourceEntityID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'eafc2d35-fecc-42d3-b551-6925533af2d6' OR (EntityID = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B' AND Name = '__mj_UpdatedAt')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -2832,12 +2274,138 @@ GO
          )
          VALUES
          (
-            '6c369aa9-e938-4970-81bf-85bada509098',
+            'eafc2d35-fecc-42d3-b551-6925533af2d6',
+            '8C7F93A7-47C1-4B4F-9894-4BD98182B53B', -- Entity: MJ: Conversation Detail Source Types
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B'),
+            '__mj_UpdatedAt',
+            'Updated At',
+            NULL,
+            'datetimeoffset',
+            10,
+            34,
+            7,
+            0,
+            'getutcdate()',
+            0,
+            0,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '46cd22a0-8e05-4c2c-9a26-ce148e28bbf1' OR (EntityID = '12248F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'SourceTypeID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '46cd22a0-8e05-4c2c-9a26-ce148e28bbf1',
+            '12248F34-2837-EF11-86D4-6045BDEE16E6', -- Entity: MJ: Conversation Details
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '12248F34-2837-EF11-86D4-6045BDEE16E6'),
+            'SourceTypeID',
+            'Source Type ID',
+            'Server-set foreign key to ConversationDetailSourceType identifying the originating channel or trigger for this turn; NULL represents an ordinary interactive chat turn. Non-system client writes are rejected.',
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            '8C7F93A7-47C1-4B4F-9894-4BD98182B53B',
+            'ID',
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '3f1238d7-85b0-4e8a-89d3-48f513235d5f' OR (EntityID = '12248F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'SourceEntityID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '3f1238d7-85b0-4e8a-89d3-48f513235d5f',
             '12248F34-2837-EF11-86D4-6045BDEE16E6', -- Entity: MJ: Conversation Details
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '12248F34-2837-EF11-86D4-6045BDEE16E6'),
             'SourceEntityID',
             'Source Entity ID',
-            'Optional foreign key to Entity identifying the record type referenced by SourceRecordID.',
+            'Server-set optional foreign key to Entity identifying the record type referenced by SourceRecordID.',
             'uniqueidentifier',
             16,
             0,
@@ -2862,7 +2430,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '17f9c1fc-9f13-4de3-9f1f-d263b9e0f16b' OR (EntityID = '12248F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'SourceRecordID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '37d3de74-162a-4cd3-b051-1728d4c68042' OR (EntityID = '12248F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'SourceRecordID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -2895,12 +2463,12 @@ GO
          )
          VALUES
          (
-            '17f9c1fc-9f13-4de3-9f1f-d263b9e0f16b',
+            '37d3de74-162a-4cd3-b051-1728d4c68042',
             '12248F34-2837-EF11-86D4-6045BDEE16E6', -- Entity: MJ: Conversation Details
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '12248F34-2837-EF11-86D4-6045BDEE16E6'),
             'SourceRecordID',
             'Source Record ID',
-            'Identifier of the originating record (e.g. CommunicationLog ID, ScheduledJobRun ID, or AIAgentRun ID) that produced this conversation turn.',
+            'Server-set identifier of the originating record (e.g. CommunicationLog ID, ScheduledJobRun ID, or AIAgentRun ID) that produced this turn.',
             'nvarchar',
             900,
             0,
@@ -2925,7 +2493,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '237cbcd2-dfad-4d6c-aca6-9a87f914808c' OR (EntityID = '46248F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'SenderAddress')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '311e8e47-e323-4864-abad-4c65899a2dff' OR (EntityID = '46248F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'SenderAddress')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -2958,7 +2526,7 @@ GO
          )
          VALUES
          (
-            '237cbcd2-dfad-4d6c-aca6-9a87f914808c',
+            '311e8e47-e323-4864-abad-4c65899a2dff',
             '46248F34-2837-EF11-86D4-6045BDEE16E6', -- Entity: MJ: Communication Logs
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '46248F34-2837-EF11-86D4-6045BDEE16E6'),
             'SenderAddress',
@@ -2988,7 +2556,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '462d11cf-6d19-4455-9fdc-85952f8df3a1' OR (EntityID = '46248F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'ExternalThreadKey')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '3f54c499-a0ed-4101-ad3e-ce801dea82af' OR (EntityID = '46248F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'ExternalThreadKey')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -3021,7 +2589,7 @@ GO
          )
          VALUES
          (
-            '462d11cf-6d19-4455-9fdc-85952f8df3a1',
+            '3f54c499-a0ed-4101-ad3e-ce801dea82af',
             '46248F34-2837-EF11-86D4-6045BDEE16E6', -- Entity: MJ: Communication Logs
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '46248F34-2837-EF11-86D4-6045BDEE16E6'),
             'ExternalThreadKey',
@@ -3051,7 +2619,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '00ceea5e-3aa8-4663-a63d-5282e254ccbb' OR (EntityID = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND Name = 'SuggestionGroupID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'c3c3a85e-cdf9-41f3-b9f3-5fc21bb3313a' OR (EntityID = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND Name = 'SuggestionGroupID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -3084,7 +2652,7 @@ GO
          )
          VALUES
          (
-            '00ceea5e-3aa8-4663-a63d-5282e254ccbb',
+            'c3c3a85e-cdf9-41f3-b9f3-5fc21bb3313a',
             '02E26617-130C-4A5A-B4D2-76F06F01C6A1', -- Entity: MJ: Field Suggestions
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '02E26617-130C-4A5A-B4D2-76F06F01C6A1'),
             'SuggestionGroupID',
@@ -3114,7 +2682,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'c6eb8327-74e8-455f-ac54-dc12cc0a2d1b' OR (EntityID = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND Name = 'EvidenceEntityID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'c7b9d0a6-d50f-4e31-aae4-361824832207' OR (EntityID = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND Name = 'EvidenceEntityID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -3147,12 +2715,12 @@ GO
          )
          VALUES
          (
-            'c6eb8327-74e8-455f-ac54-dc12cc0a2d1b',
+            'c7b9d0a6-d50f-4e31-aae4-361824832207',
             '02E26617-130C-4A5A-B4D2-76F06F01C6A1', -- Entity: MJ: Field Suggestions
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '02E26617-130C-4A5A-B4D2-76F06F01C6A1'),
             'EvidenceEntityID',
             'Evidence Entity ID',
-            'Polymorphic foreign key to Entity identifying the source record (e.g. Meeting, CommunicationLog, ConversationDetail) referenced as supporting evidence.',
+            'Polymorphic foreign key to Entity identifying the source record (e.g. TranscriptSegment, CommunicationLog, ConversationDetail) referenced as supporting evidence.',
             'uniqueidentifier',
             16,
             0,
@@ -3177,7 +2745,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '7197836a-7164-44c5-9bd7-ef742598b138' OR (EntityID = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND Name = 'EvidenceRecordID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'b6ecd6c4-6428-4477-95be-336d5b9b0f5c' OR (EntityID = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND Name = 'EvidenceRecordID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -3210,12 +2778,12 @@ GO
          )
          VALUES
          (
-            '7197836a-7164-44c5-9bd7-ef742598b138',
+            'b6ecd6c4-6428-4477-95be-336d5b9b0f5c',
             '02E26617-130C-4A5A-B4D2-76F06F01C6A1', -- Entity: MJ: Field Suggestions
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '02E26617-130C-4A5A-B4D2-76F06F01C6A1'),
             'EvidenceRecordID',
             'Evidence Record ID',
-            'Primary key of the evidence record in EvidenceEntityID; checked against the viewer''s read permissions before rendering any supporting passage.',
+            'Primary key of the evidence record in EvidenceEntityID; checked server-side against the viewer''s read permissions before rendering any supporting passage.',
             'nvarchar',
             900,
             0,
@@ -3240,7 +2808,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '75ea3204-5a30-477d-a7dd-0c09a9ccdfdd' OR (EntityID = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND Name = 'EvidencePassageRef')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'a66ce6e9-0899-452e-9519-2243262c2681' OR (EntityID = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND Name = 'EvidencePassageRef')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -3273,12 +2841,12 @@ GO
          )
          VALUES
          (
-            '75ea3204-5a30-477d-a7dd-0c09a9ccdfdd',
+            'a66ce6e9-0899-452e-9519-2243262c2681',
             '02E26617-130C-4A5A-B4D2-76F06F01C6A1', -- Entity: MJ: Field Suggestions
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '02E26617-130C-4A5A-B4D2-76F06F01C6A1'),
             'EvidencePassageRef',
             'Evidence Passage Ref',
-            'Opaque passage locator (e.g. transcript segment ID or timestamp range) pointing into the evidence record without copying restricted source text.',
+            'Opaque positional locator only (e.g. segment ID, character offsets, or millisecond range) pointing into the evidence record; MUST NEVER store copied source text.',
             'nvarchar',
             1000,
             0,
@@ -3303,7 +2871,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '3bf38cde-33c4-4298-a60d-507ce49e462a' OR (EntityID = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND Name = 'PreviousValue')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '67188a5a-3112-4d01-80f2-d1e5c7c24bda' OR (EntityID = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND Name = 'PreviousValue')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -3336,12 +2904,12 @@ GO
          )
          VALUES
          (
-            '3bf38cde-33c4-4298-a60d-507ce49e462a',
+            '67188a5a-3112-4d01-80f2-d1e5c7c24bda',
             '02E26617-130C-4A5A-B4D2-76F06F01C6A1', -- Entity: MJ: Field Suggestions
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '02E26617-130C-4A5A-B4D2-76F06F01C6A1'),
             'PreviousValue',
             'Previous Value',
-            'Serialized value of the target field captured immediately prior to applying this suggestion so applied changes can be undone cleanly.',
+            'Serialized value of the target field captured immediately prior to applying this suggestion so applied changes can be undone cleanly; gated by the target field''s Field-Level Security on read.',
             'nvarchar',
             -1,
             0,
@@ -3366,7 +2934,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '320c7fee-401e-493f-8048-e54ed3b3e765' OR (EntityID = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND Name = 'AppliedAt')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'd8c90d9a-2b59-45bd-b8cc-12e2d26bdc89' OR (EntityID = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND Name = 'AppliedAt')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -3399,7 +2967,7 @@ GO
          )
          VALUES
          (
-            '320c7fee-401e-493f-8048-e54ed3b3e765',
+            'd8c90d9a-2b59-45bd-b8cc-12e2d26bdc89',
             '02E26617-130C-4A5A-B4D2-76F06F01C6A1', -- Entity: MJ: Field Suggestions
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '02E26617-130C-4A5A-B4D2-76F06F01C6A1'),
             'AppliedAt',
@@ -3429,7 +2997,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'a73d6196-dee1-4792-b872-1e4de22503f5' OR (EntityID = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND Name = 'AppliedByUserID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'ae6736e2-a9f2-4292-a93c-78e37ecf574c' OR (EntityID = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND Name = 'AppliedByUserID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -3462,7 +3030,7 @@ GO
          )
          VALUES
          (
-            'a73d6196-dee1-4792-b872-1e4de22503f5',
+            'ae6736e2-a9f2-4292-a93c-78e37ecf574c',
             '02E26617-130C-4A5A-B4D2-76F06F01C6A1', -- Entity: MJ: Field Suggestions
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '02E26617-130C-4A5A-B4D2-76F06F01C6A1'),
             'AppliedByUserID',
@@ -3492,7 +3060,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'cdac0fb0-ef75-409c-a0ca-5482c45136ac' OR (EntityID = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND Name = 'UndoneAt')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'af4c98ec-8e76-4536-813e-e7f0f83f3ed6' OR (EntityID = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND Name = 'UndoneAt')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -3525,7 +3093,7 @@ GO
          )
          VALUES
          (
-            'cdac0fb0-ef75-409c-a0ca-5482c45136ac',
+            'af4c98ec-8e76-4536-813e-e7f0f83f3ed6',
             '02E26617-130C-4A5A-B4D2-76F06F01C6A1', -- Entity: MJ: Field Suggestions
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '02E26617-130C-4A5A-B4D2-76F06F01C6A1'),
             'UndoneAt',
@@ -3555,7 +3123,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'c18cfd7a-6563-4493-aaa7-82a27d27f756' OR (EntityID = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND Name = 'UndoneByUserID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'd980ab5a-dfb6-4969-8079-d8cc31c6f889' OR (EntityID = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND Name = 'UndoneByUserID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -3588,7 +3156,7 @@ GO
          )
          VALUES
          (
-            'c18cfd7a-6563-4493-aaa7-82a27d27f756',
+            'd980ab5a-dfb6-4969-8079-d8cc31c6f889',
             '02E26617-130C-4A5A-B4D2-76F06F01C6A1', -- Entity: MJ: Field Suggestions
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '02E26617-130C-4A5A-B4D2-76F06F01C6A1'),
             'UndoneByUserID',
@@ -3618,7 +3186,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '75e6cb16-1602-43bf-b7c0-27b82b47fb97' OR (EntityID = '62925804-D598-45A7-A338-B2604AE96F11' AND Name = 'HomeConversationID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '7da9ce98-e23d-4353-a8bc-0270913727dd' OR (EntityID = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND Name = 'ID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -3651,7 +3219,1015 @@ GO
          )
          VALUES
          (
-            '75e6cb16-1602-43bf-b7c0-27b82b47fb97',
+            '7da9ce98-e23d-4353-a8bc-0270913727dd',
+            '9EB05D02-29ED-4EE6-B5A9-77936078A25E', -- Entity: MJ: Communication Subscriptions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'),
+            'ID',
+            'ID',
+            NULL,
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            0,
+            'newsequentialid()',
+            0,
+            0,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            1,
+            1,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '858c186b-d542-4bc3-b995-8c5fd9f8e67d' OR (EntityID = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND Name = 'CommunicationProviderID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '858c186b-d542-4bc3-b995-8c5fd9f8e67d',
+            '9EB05D02-29ED-4EE6-B5A9-77936078A25E', -- Entity: MJ: Communication Subscriptions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'),
+            'CommunicationProviderID',
+            'Communication Provider ID',
+            'CommunicationProvider handling inbound delivery and subscription renewal.',
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            0,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            '43248F34-2837-EF11-86D4-6045BDEE16E6',
+            'ID',
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '516344ad-5ada-4d41-92e1-45b5e71acf95' OR (EntityID = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND Name = 'CredentialID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '516344ad-5ada-4d41-92e1-45b5e71acf95',
+            '9EB05D02-29ED-4EE6-B5A9-77936078A25E', -- Entity: MJ: Communication Subscriptions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'),
+            'CredentialID',
+            'Credential ID',
+            'Optional Credential used to authenticate subscription creation, renewal, and webhook verification.',
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            '7E023DDF-82C6-4B0C-9650-8D35699B9FD0',
+            'ID',
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'cb591cfd-1eed-4056-bab5-620f03fd054d' OR (EntityID = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND Name = 'BaseMessageTypeID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'cb591cfd-1eed-4056-bab5-620f03fd054d',
+            '9EB05D02-29ED-4EE6-B5A9-77936078A25E', -- Entity: MJ: Communication Subscriptions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'),
+            'BaseMessageTypeID',
+            'Base Message Type ID',
+            'Base message type (e.g. Email, SMS) covered by this inbound subscription.',
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            0,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            '47248F34-2837-EF11-86D4-6045BDEE16E6',
+            'ID',
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '0d5d17fd-8aec-4f97-804f-79662c76bb97' OR (EntityID = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND Name = 'AddressOrMailbox')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '0d5d17fd-8aec-4f97-804f-79662c76bb97',
+            '9EB05D02-29ED-4EE6-B5A9-77936078A25E', -- Entity: MJ: Communication Subscriptions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'),
+            'AddressOrMailbox',
+            'Address Or Mailbox',
+            'Inbound email address, mailbox identifier, or E.164 phone number monitored by this subscription.',
+            'nvarchar',
+            1000,
+            0,
+            0,
+            0,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'cd856aad-a5c2-4883-8ae2-e368165cecf7' OR (EntityID = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND Name = 'ProviderSubscriptionID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'cd856aad-a5c2-4883-8ae2-e368165cecf7',
+            '9EB05D02-29ED-4EE6-B5A9-77936078A25E', -- Entity: MJ: Communication Subscriptions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'),
+            'ProviderSubscriptionID',
+            'Provider Subscription ID',
+            'External subscription or watch identifier returned by the communication provider.',
+            'nvarchar',
+            1000,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '38123e49-20a9-42a3-981e-504ddff8329d' OR (EntityID = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND Name = 'WebhookCallbackURL')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '38123e49-20a9-42a3-981e-504ddff8329d',
+            '9EB05D02-29ED-4EE6-B5A9-77936078A25E', -- Entity: MJ: Communication Subscriptions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'),
+            'WebhookCallbackURL',
+            'Webhook Callback URL',
+            'Public ingress route URL registered with the provider (/comms/inbound/:providerKey/:credentialId); carries no embedded secrets or tokens (authentication uses provider signatures or ClientStateHash).',
+            'nvarchar',
+            2000,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'ed4138ab-29eb-42fc-b98a-85e79501bf6b' OR (EntityID = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND Name = 'ClientStateHash')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'ed4138ab-29eb-42fc-b98a-85e79501bf6b',
+            '9EB05D02-29ED-4EE6-B5A9-77936078A25E', -- Entity: MJ: Communication Subscriptions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'),
+            'ClientStateHash',
+            'Client State Hash',
+            'Encrypted server-only SHA-256 hash of the webhook clientState / shared verification secret; excluded from API responses and generated forms.',
+            'nvarchar',
+            256,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '006fda48-36a7-4c38-9811-aff52792a817' OR (EntityID = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND Name = 'ExpiresAt')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '006fda48-36a7-4c38-9811-aff52792a817',
+            '9EB05D02-29ED-4EE6-B5A9-77936078A25E', -- Entity: MJ: Communication Subscriptions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'),
+            'ExpiresAt',
+            'Expires At',
+            'UTC timestamp when the external provider subscription expires and must be renewed.',
+            'datetimeoffset',
+            10,
+            34,
+            7,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'd67896d6-1274-4b70-bc20-75d5cea83979' OR (EntityID = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND Name = 'LastRenewedAt')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'd67896d6-1274-4b70-bc20-75d5cea83979',
+            '9EB05D02-29ED-4EE6-B5A9-77936078A25E', -- Entity: MJ: Communication Subscriptions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'),
+            'LastRenewedAt',
+            'Last Renewed At',
+            'UTC timestamp of the most recent successful subscription renewal.',
+            'datetimeoffset',
+            10,
+            34,
+            7,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '6b68a865-27da-4536-80e8-d64059ecf419' OR (EntityID = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND Name = 'LastNotificationAt')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '6b68a865-27da-4536-80e8-d64059ecf419',
+            '9EB05D02-29ED-4EE6-B5A9-77936078A25E', -- Entity: MJ: Communication Subscriptions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'),
+            'LastNotificationAt',
+            'Last Notification At',
+            'UTC timestamp of the most recent authenticated inbound notification received for this subscription.',
+            'datetimeoffset',
+            10,
+            34,
+            7,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'c41f949c-2e6f-4394-96b7-6f593debf698' OR (EntityID = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND Name = 'Status')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'c41f949c-2e6f-4394-96b7-6f593debf698',
+            '9EB05D02-29ED-4EE6-B5A9-77936078A25E', -- Entity: MJ: Communication Subscriptions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'),
+            'Status',
+            'Status',
+            'Lifecycle status of the inbound subscription: Pending, Active, Expiring, Expired, Error, or Disabled.',
+            'nvarchar',
+            60,
+            0,
+            0,
+            0,
+            'Pending',
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'abbe0f27-c3b7-4c37-b343-6925ed32833e' OR (EntityID = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND Name = 'LastError')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'abbe0f27-c3b7-4c37-b343-6925ed32833e',
+            '9EB05D02-29ED-4EE6-B5A9-77936078A25E', -- Entity: MJ: Communication Subscriptions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'),
+            'LastError',
+            'Last Error',
+            'Most recent error encountered when creating, renewing, or processing notifications for this subscription.',
+            'nvarchar',
+            -1,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'f275410c-dadd-4376-bc5e-f448464d93fa' OR (EntityID = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND Name = 'Configuration')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'f275410c-dadd-4376-bc5e-f448464d93fa',
+            '9EB05D02-29ED-4EE6-B5A9-77936078A25E', -- Entity: MJ: Communication Subscriptions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'),
+            'Configuration',
+            'Configuration',
+            'Provider-specific non-secret subscription configuration JSON conforming to ICommunicationSubscriptionConfiguration.',
+            'nvarchar',
+            -1,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'c40d232b-b603-4643-859e-b9cebab7d430' OR (EntityID = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND Name = '__mj_CreatedAt')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'c40d232b-b603-4643-859e-b9cebab7d430',
+            '9EB05D02-29ED-4EE6-B5A9-77936078A25E', -- Entity: MJ: Communication Subscriptions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'),
+            '__mj_CreatedAt',
+            'Created At',
+            NULL,
+            'datetimeoffset',
+            10,
+            34,
+            7,
+            0,
+            'getutcdate()',
+            0,
+            0,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '7f35e058-9ca7-4e67-ba86-dad12acee3ce' OR (EntityID = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND Name = '__mj_UpdatedAt')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '7f35e058-9ca7-4e67-ba86-dad12acee3ce',
+            '9EB05D02-29ED-4EE6-B5A9-77936078A25E', -- Entity: MJ: Communication Subscriptions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'),
+            '__mj_UpdatedAt',
+            'Updated At',
+            NULL,
+            'datetimeoffset',
+            10,
+            34,
+            7,
+            0,
+            'getutcdate()',
+            0,
+            0,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'f0faa48d-3554-427d-b6d3-64e16dc6f752' OR (EntityID = '62925804-D598-45A7-A338-B2604AE96F11' AND Name = 'HomeConversationID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'f0faa48d-3554-427d-b6d3-64e16dc6f752',
             '62925804-D598-45A7-A338-B2604AE96F11', -- Entity: MJ: AI Agent User Policies
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '62925804-D598-45A7-A338-B2604AE96F11'),
             'HomeConversationID',
@@ -3681,7 +4257,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '8b929a92-d07c-4aca-b63a-9e9be8a6eedc' OR (EntityID = '62925804-D598-45A7-A338-B2604AE96F11' AND Name = 'SMSChannelMode')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '17d8d916-56df-4042-83b0-486dc595b514' OR (EntityID = '62925804-D598-45A7-A338-B2604AE96F11' AND Name = 'AutoApplyOwnTaskSuggestions')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -3714,70 +4290,7 @@ GO
          )
          VALUES
          (
-            '8b929a92-d07c-4aca-b63a-9e9be8a6eedc',
-            '62925804-D598-45A7-A338-B2604AE96F11', -- Entity: MJ: AI Agent User Policies
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '62925804-D598-45A7-A338-B2604AE96F11'),
-            'SMSChannelMode',
-            'SMS Channel Mode',
-            'Controls how this agent handles inbound and outbound SMS via MJ Comms: Disabled (default), Receive Only, Reply With Approval, or Reply Autonomous.',
-            'nvarchar',
-            60,
-            0,
-            0,
-            0,
-            'Disabled',
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '4ec15527-0002-436e-8485-c4646bf47461' OR (EntityID = '62925804-D598-45A7-A338-B2604AE96F11' AND Name = 'AutoApplyOwnTaskSuggestions')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '4ec15527-0002-436e-8485-c4646bf47461',
+            '17d8d916-56df-4042-83b0-486dc595b514',
             '62925804-D598-45A7-A338-B2604AE96F11', -- Entity: MJ: AI Agent User Policies
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '62925804-D598-45A7-A338-B2604AE96F11'),
             'AutoApplyOwnTaskSuggestions',
@@ -3807,7 +4320,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '6d9957da-c8f8-46db-86e6-ade63fffaf3c' OR (EntityID = '62925804-D598-45A7-A338-B2604AE96F11' AND Name = 'AutoApplyConfidenceThreshold')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '81f69d27-f11b-4877-a165-3fbe2dd6c36f' OR (EntityID = '62925804-D598-45A7-A338-B2604AE96F11' AND Name = 'AutoApplyConfidenceThreshold')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -3840,7 +4353,7 @@ GO
          )
          VALUES
          (
-            '6d9957da-c8f8-46db-86e6-ade63fffaf3c',
+            '81f69d27-f11b-4877-a165-3fbe2dd6c36f',
             '62925804-D598-45A7-A338-B2604AE96F11', -- Entity: MJ: AI Agent User Policies
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '62925804-D598-45A7-A338-B2604AE96F11'),
             'AutoApplyConfidenceThreshold',
@@ -3870,7 +4383,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '71a77409-9b36-46d7-afb7-8fa85c5b0a36' OR (EntityID = '62925804-D598-45A7-A338-B2604AE96F11' AND Name = 'AutoApplyAllowedChangeTypes')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '5709d55b-47dd-4205-a0d8-30624c56cfad' OR (EntityID = '62925804-D598-45A7-A338-B2604AE96F11' AND Name = 'AutoApplyAllowedChangeTypes')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -3903,12 +4416,12 @@ GO
          )
          VALUES
          (
-            '71a77409-9b36-46d7-afb7-8fa85c5b0a36',
+            '5709d55b-47dd-4205-a0d8-30624c56cfad',
             '62925804-D598-45A7-A338-B2604AE96F11', -- Entity: MJ: AI Agent User Policies
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '62925804-D598-45A7-A338-B2604AE96F11'),
             'AutoApplyAllowedChangeTypes',
             'Auto Apply Allowed Change Types',
-            'JSON array of allowed change types (e.g. Status, DueDate, Complete, Assignee) eligible for automatic application on the user''s own tasks.',
+            'JSON array of IAgentUserAutoApplyChangeType entries eligible for automatic application on the user''s own tasks.',
             'nvarchar',
             -1,
             0,
@@ -3933,7 +4446,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '3defe6e3-4b5f-4d3b-8408-f2661914033c' OR (EntityID = '62925804-D598-45A7-A338-B2604AE96F11' AND Name = 'MonitorOwnMailbox')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '8565d74d-67ca-4b1c-84db-4f05f719d5ea' OR (EntityID = '62925804-D598-45A7-A338-B2604AE96F11' AND Name = 'MonitorOwnMailbox')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -3966,7 +4479,7 @@ GO
          )
          VALUES
          (
-            '3defe6e3-4b5f-4d3b-8408-f2661914033c',
+            '8565d74d-67ca-4b1c-84db-4f05f719d5ea',
             '62925804-D598-45A7-A338-B2604AE96F11', -- Entity: MJ: AI Agent User Policies
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '62925804-D598-45A7-A338-B2604AE96F11'),
             'MonitorOwnMailbox',
@@ -3996,7 +4509,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '71c388ee-33f5-4595-ac9a-6c05638668a7' OR (EntityID = '62925804-D598-45A7-A338-B2604AE96F11' AND Name = 'MonitorAgentMailbox')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'dcf677c7-5faf-4171-b1ec-ad3dc9b5d9be' OR (EntityID = '62925804-D598-45A7-A338-B2604AE96F11' AND Name = 'MonitorAgentMailbox')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -4029,7 +4542,7 @@ GO
          )
          VALUES
          (
-            '71c388ee-33f5-4595-ac9a-6c05638668a7',
+            'dcf677c7-5faf-4171-b1ec-ad3dc9b5d9be',
             '62925804-D598-45A7-A338-B2604AE96F11', -- Entity: MJ: AI Agent User Policies
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '62925804-D598-45A7-A338-B2604AE96F11'),
             'MonitorAgentMailbox',
@@ -4059,7 +4572,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '13a8b636-907d-4eb5-bcbd-14c554242fe4' OR (EntityID = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND Name = 'ID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'cf957697-f3ef-4c0b-8e30-a40f1b3f3200' OR (EntityID = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND Name = 'ID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -4092,9 +4605,9 @@ GO
          )
          VALUES
          (
-            '13a8b636-907d-4eb5-bcbd-14c554242fe4',
-            '02ECD286-DC21-4635-A288-BF7D124B65F0', -- Entity: MJ: Communication Subscriptions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '02ECD286-DC21-4635-A288-BF7D124B65F0'),
+            'cf957697-f3ef-4c0b-8e30-a40f1b3f3200',
+            '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761', -- Entity: MJ: AI Agent User Policy Communication Channels
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761'),
             'ID',
             'ID',
             NULL,
@@ -4122,7 +4635,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '8b45399c-2b76-4dd9-a033-7ffa42099bc1' OR (EntityID = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND Name = 'CommunicationProviderID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '4cbcdf6a-235f-4340-aea0-0f6b7d0b5c5c' OR (EntityID = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND Name = 'AgentUserPolicyID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -4155,12 +4668,12 @@ GO
          )
          VALUES
          (
-            '8b45399c-2b76-4dd9-a033-7ffa42099bc1',
-            '02ECD286-DC21-4635-A288-BF7D124B65F0', -- Entity: MJ: Communication Subscriptions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '02ECD286-DC21-4635-A288-BF7D124B65F0'),
-            'CommunicationProviderID',
-            'Communication Provider ID',
-            NULL,
+            '4cbcdf6a-235f-4340-aea0-0f6b7d0b5c5c',
+            '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761', -- Entity: MJ: AI Agent User Policy Communication Channels
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761'),
+            'AgentUserPolicyID',
+            'Agent User Policy ID',
+            'Parent AI Agent User Policy that owns this channel configuration.',
             'uniqueidentifier',
             16,
             0,
@@ -4171,7 +4684,7 @@ GO
             1,
             0,
             0,
-            '43248F34-2837-EF11-86D4-6045BDEE16E6',
+            '62925804-D598-45A7-A338-B2604AE96F11',
             'ID',
             0,
             0,
@@ -4185,7 +4698,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'f2b9f9a3-6f9d-43cd-89b4-80b6f8ca4097' OR (EntityID = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND Name = 'CredentialID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '1f2e505c-a43f-41db-855b-9d748984da4b' OR (EntityID = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND Name = 'CommunicationBaseMessageTypeID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -4218,75 +4731,12 @@ GO
          )
          VALUES
          (
-            'f2b9f9a3-6f9d-43cd-89b4-80b6f8ca4097',
-            '02ECD286-DC21-4635-A288-BF7D124B65F0', -- Entity: MJ: Communication Subscriptions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '02ECD286-DC21-4635-A288-BF7D124B65F0'),
-            'CredentialID',
-            'Credential ID',
-            NULL,
-            'uniqueidentifier',
-            16,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            '7E023DDF-82C6-4B0C-9650-8D35699B9FD0',
-            'ID',
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'bc2f1d68-779a-4b65-abe1-3c4544a114e1' OR (EntityID = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND Name = 'BaseMessageTypeID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'bc2f1d68-779a-4b65-abe1-3c4544a114e1',
-            '02ECD286-DC21-4635-A288-BF7D124B65F0', -- Entity: MJ: Communication Subscriptions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '02ECD286-DC21-4635-A288-BF7D124B65F0'),
-            'BaseMessageTypeID',
-            'Base Message Type ID',
-            NULL,
+            '1f2e505c-a43f-41db-855b-9d748984da4b',
+            '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761', -- Entity: MJ: AI Agent User Policy Communication Channels
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761'),
+            'CommunicationBaseMessageTypeID',
+            'Communication Base Message Type ID',
+            'MJ Comms base message type (e.g. Email, SMS, Phone, Messaging, Calendar) governed by this row.',
             'uniqueidentifier',
             16,
             0,
@@ -4311,7 +4761,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'aa0ef5c5-f25c-4015-9e52-46d30f3b4061' OR (EntityID = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND Name = 'AddressOrMailbox')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'c079f2fa-0b4d-4888-ad2c-85ada788b3d4' OR (EntityID = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND Name = 'CommunicationProviderID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -4344,77 +4794,14 @@ GO
          )
          VALUES
          (
-            'aa0ef5c5-f25c-4015-9e52-46d30f3b4061',
-            '02ECD286-DC21-4635-A288-BF7D124B65F0', -- Entity: MJ: Communication Subscriptions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '02ECD286-DC21-4635-A288-BF7D124B65F0'),
-            'AddressOrMailbox',
-            'Address Or Mailbox',
-            'Normalized inbound address, phone number, or mailbox resource path being subscribed to.',
-            'nvarchar',
-            1000,
-            0,
-            0,
-            0,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'eca4ac08-6f48-4a87-9444-9fcf5db2028f' OR (EntityID = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND Name = 'ProviderSubscriptionID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'eca4ac08-6f48-4a87-9444-9fcf5db2028f',
-            '02ECD286-DC21-4635-A288-BF7D124B65F0', -- Entity: MJ: Communication Subscriptions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '02ECD286-DC21-4635-A288-BF7D124B65F0'),
-            'ProviderSubscriptionID',
-            'Provider Subscription ID',
-            'External subscription or webhook identifier returned by the communication provider.',
-            'nvarchar',
-            1000,
+            'c079f2fa-0b4d-4888-ad2c-85ada788b3d4',
+            '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761', -- Entity: MJ: AI Agent User Policy Communication Channels
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761'),
+            'CommunicationProviderID',
+            'Communication Provider ID',
+            'Optional specific CommunicationProvider override; NULL applies as the default mode for the base message type.',
+            'uniqueidentifier',
+            16,
             0,
             0,
             1,
@@ -4423,11 +4810,11 @@ GO
             1,
             0,
             0,
-            NULL,
-            NULL,
+            '43248F34-2837-EF11-86D4-6045BDEE16E6',
+            'ID',
             0,
             0,
-            0,
+            1,
             0,
             0,
             0,
@@ -4437,7 +4824,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'ffe99212-0fb3-4875-8df4-9d60588f5c22' OR (EntityID = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND Name = 'WebhookCallbackURL')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '53cc0e79-2204-4192-8245-4178ccfec32a' OR (EntityID = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND Name = 'Mode')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -4470,333 +4857,18 @@ GO
          )
          VALUES
          (
-            'ffe99212-0fb3-4875-8df4-9d60588f5c22',
-            '02ECD286-DC21-4635-A288-BF7D124B65F0', -- Entity: MJ: Communication Subscriptions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '02ECD286-DC21-4635-A288-BF7D124B65F0'),
-            'WebhookCallbackURL',
-            'Webhook Callback URL',
-            'Callback URL registered with the provider for inbound webhook delivery.',
-            'nvarchar',
-            2000,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'cbfd52a3-e071-41b0-b64e-609fd26a298b' OR (EntityID = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND Name = 'ClientStateHash')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'cbfd52a3-e071-41b0-b64e-609fd26a298b',
-            '02ECD286-DC21-4635-A288-BF7D124B65F0', -- Entity: MJ: Communication Subscriptions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '02ECD286-DC21-4635-A288-BF7D124B65F0'),
-            'ClientStateHash',
-            'Client State Hash',
-            'Hashed client-state or shared verification token checked on inbound notifications before queuing.',
-            'nvarchar',
-            256,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '28c9a4c3-15e9-45d8-ab72-362ba85d7201' OR (EntityID = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND Name = 'ExpiresAt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '28c9a4c3-15e9-45d8-ab72-362ba85d7201',
-            '02ECD286-DC21-4635-A288-BF7D124B65F0', -- Entity: MJ: Communication Subscriptions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '02ECD286-DC21-4635-A288-BF7D124B65F0'),
-            'ExpiresAt',
-            'Expires At',
-            'UTC timestamp when this provider subscription expires and must be renewed.',
-            'datetimeoffset',
-            10,
-            34,
-            7,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '3a1e5c00-7c0e-4d3f-94f3-50c9694f2f2e' OR (EntityID = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND Name = 'LastRenewedAt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '3a1e5c00-7c0e-4d3f-94f3-50c9694f2f2e',
-            '02ECD286-DC21-4635-A288-BF7D124B65F0', -- Entity: MJ: Communication Subscriptions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '02ECD286-DC21-4635-A288-BF7D124B65F0'),
-            'LastRenewedAt',
-            'Last Renewed At',
-            'UTC timestamp of the most recent successful subscription creation or renewal with the provider.',
-            'datetimeoffset',
-            10,
-            34,
-            7,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'fc991c0a-9935-4e45-ae39-22e46376765f' OR (EntityID = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND Name = 'LastNotificationAt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'fc991c0a-9935-4e45-ae39-22e46376765f',
-            '02ECD286-DC21-4635-A288-BF7D124B65F0', -- Entity: MJ: Communication Subscriptions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '02ECD286-DC21-4635-A288-BF7D124B65F0'),
-            'LastNotificationAt',
-            'Last Notification At',
-            'UTC timestamp of the most recent authenticated inbound notification received on this subscription.',
-            'datetimeoffset',
-            10,
-            34,
-            7,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '75ef989e-1f29-4adf-9fb7-5dfabe0ee857' OR (EntityID = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND Name = 'Status')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '75ef989e-1f29-4adf-9fb7-5dfabe0ee857',
-            '02ECD286-DC21-4635-A288-BF7D124B65F0', -- Entity: MJ: Communication Subscriptions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '02ECD286-DC21-4635-A288-BF7D124B65F0'),
-            'Status',
-            'Status',
-            'Lifecycle status of the inbound subscription (Pending, Active, Expiring, Expired, Error, or Disabled).',
+            '53cc0e79-2204-4192-8245-4178ccfec32a',
+            '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761', -- Entity: MJ: AI Agent User Policy Communication Channels
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761'),
+            'Mode',
+            'Mode',
+            'Execution mode for this channel: Disabled (default), Receive Only, Draft Only, Reply With Approval, or Reply Autonomous.',
             'nvarchar',
             60,
             0,
             0,
             0,
-            'Pending',
+            'Disabled',
             0,
             1,
             0,
@@ -4806,7 +4878,7 @@ GO
             0,
             0,
             0,
-            0,
+            1,
             0,
             0,
             'Search',
@@ -4815,7 +4887,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '0b90f7f5-cb5b-4b5a-9f13-8251a046bf19' OR (EntityID = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND Name = 'LastError')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'ddb87cc9-7887-40f7-9e80-adb763170bea' OR (EntityID = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND Name = 'SettingsJSON')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -4848,12 +4920,12 @@ GO
          )
          VALUES
          (
-            '0b90f7f5-cb5b-4b5a-9f13-8251a046bf19',
-            '02ECD286-DC21-4635-A288-BF7D124B65F0', -- Entity: MJ: Communication Subscriptions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '02ECD286-DC21-4635-A288-BF7D124B65F0'),
-            'LastError',
-            'Last Error',
-            'Most recent error message encountered when creating, renewing, or processing this subscription.',
+            'ddb87cc9-7887-40f7-9e80-adb763170bea',
+            '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761', -- Entity: MJ: AI Agent User Policy Communication Channels
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761'),
+            'SettingsJSON',
+            'Settings JSON',
+            'Optional channel-specific JSON settings conforming to IAgentUserPolicyCommunicationChannelSettings.',
             'nvarchar',
             -1,
             0,
@@ -4878,7 +4950,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '62aa65ed-bc9b-47ac-aed5-334162af40c0' OR (EntityID = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND Name = 'Configuration')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '18f226b5-8cdf-4847-8146-b729cab13bd5' OR (EntityID = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND Name = '__mj_CreatedAt')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -4911,72 +4983,9 @@ GO
          )
          VALUES
          (
-            '62aa65ed-bc9b-47ac-aed5-334162af40c0',
-            '02ECD286-DC21-4635-A288-BF7D124B65F0', -- Entity: MJ: Communication Subscriptions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '02ECD286-DC21-4635-A288-BF7D124B65F0'),
-            'Configuration',
-            'Configuration',
-            'Optional JSON object containing provider-specific subscription parameters or cursor state (e.g. Gmail historyId, Graph resource path).',
-            'nvarchar',
-            -1,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '2c936b07-07d2-4fe3-a3cc-75efa0a0e633' OR (EntityID = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND Name = '__mj_CreatedAt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '2c936b07-07d2-4fe3-a3cc-75efa0a0e633',
-            '02ECD286-DC21-4635-A288-BF7D124B65F0', -- Entity: MJ: Communication Subscriptions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '02ECD286-DC21-4635-A288-BF7D124B65F0'),
+            '18f226b5-8cdf-4847-8146-b729cab13bd5',
+            '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761', -- Entity: MJ: AI Agent User Policy Communication Channels
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761'),
             '__mj_CreatedAt',
             'Created At',
             NULL,
@@ -5004,7 +5013,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '3ef33550-e2ee-4df2-9b22-a32cb51cff6b' OR (EntityID = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND Name = '__mj_UpdatedAt')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '99b930c4-211c-4b77-83a0-c9114de85531' OR (EntityID = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND Name = '__mj_UpdatedAt')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5037,9 +5046,9 @@ GO
          )
          VALUES
          (
-            '3ef33550-e2ee-4df2-9b22-a32cb51cff6b',
-            '02ECD286-DC21-4635-A288-BF7D124B65F0', -- Entity: MJ: Communication Subscriptions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '02ECD286-DC21-4635-A288-BF7D124B65F0'),
+            '99b930c4-211c-4b77-83a0-c9114de85531',
+            '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761', -- Entity: MJ: AI Agent User Policy Communication Channels
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761'),
             '__mj_UpdatedAt',
             'Updated At',
             NULL,
@@ -5067,281 +5076,127 @@ GO
          )
       END;
 
-/* SQL text to sync entity unique keys (1 added, 0 updated, 0 removed) */
-INSERT INTO [${flyway:defaultSchema}].[EntityUniqueKey] ([ID], [EntityID], [Name], [FieldNames], [FilterDefinition]) VALUES ('4628fffc-5ad8-45d0-af45-f58e595ccd51', 'F967CB64-3229-46C8-93BB-C46296A199EF', 'UX_AIAgentLearningCycleProposal_ApprovalRequestID', 'ApprovalRequestID', '([ApprovalRequestID] IS NOT NULL)');
+/* SQL text to sync entity unique keys (4 added, 0 updated, 0 removed) */
+INSERT INTO [${flyway:defaultSchema}].[EntityUniqueKey] ([ID], [EntityID], [Name], [FieldNames], [FilterDefinition]) VALUES ('d0b29b16-c4c6-4e91-acd9-6ed986e59f94', '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761', 'UX_AIAgentUserPolicyCommChannel_Policy_Type_Default', 'AgentUserPolicyID,CommunicationBaseMessageTypeID', '([CommunicationProviderID] IS NULL)');
+INSERT INTO [${flyway:defaultSchema}].[EntityUniqueKey] ([ID], [EntityID], [Name], [FieldNames], [FilterDefinition]) VALUES ('05699600-074a-447c-a0e0-e74cabf94708', '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761', 'UX_AIAgentUserPolicyCommChannel_Policy_Type_Provider', 'AgentUserPolicyID,CommunicationBaseMessageTypeID,CommunicationProviderID', '([CommunicationProviderID] IS NOT NULL)');
+INSERT INTO [${flyway:defaultSchema}].[EntityUniqueKey] ([ID], [EntityID], [Name], [FieldNames], [FilterDefinition]) VALUES ('fa19ab89-c9f1-4f62-a756-7666336ac107', '8C7F93A7-47C1-4B4F-9894-4BD98182B53B', 'UQ_ConversationDetailSourceType_Name', 'Name', NULL);
 
-/* SQL text to sync entity indexes (6 added, 0 updated, 0 removed) */
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '55dcc6cc-cf33-41ef-9eb2-781af2daa5cd', '02E26617-130C-4A5A-B4D2-76F06F01C6A1', 'IDX_FieldSuggestion_SuggestionGroupID', 'BTree', 'NONCLUSTERED', 0, 0, 0, '([SuggestionGroupID] IS NOT NULL)', 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND existing.[Name] = 'IDX_FieldSuggestion_SuggestionGroupID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '192df59a-a3b3-4807-a060-fa5ce7401fd9', ei.[ID], '00CEEA5E-3AA8-4663-A63D-5282E254CCBB', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND ei.[Name] = 'IDX_FieldSuggestion_SuggestionGroupID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'ba045ee6-5939-4205-9e0a-9465ff9e8cb7', '02ECD286-DC21-4635-A288-BF7D124B65F0', 'IDX_CommunicationSubscription_Status_ExpiresAt', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND existing.[Name] = 'IDX_CommunicationSubscription_Status_ExpiresAt');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '1ba69527-18a1-46fd-91ea-7b839bc5dd01', ei.[ID], '75EF989E-1F29-4ADF-9FB7-5DFABE0EE857', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND ei.[Name] = 'IDX_CommunicationSubscription_Status_ExpiresAt' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '250dd026-3b61-4b8e-9e82-3ec7498a3c2d', ei.[ID], '28C9A4C3-15E9-45D8-AB72-362BA85D7201', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND ei.[Name] = 'IDX_CommunicationSubscription_Status_ExpiresAt' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'feb7062c-dd9f-468c-83d6-1f50249a320e', '02ECD286-DC21-4635-A288-BF7D124B65F0', 'PK_CommunicationSubscription', 'BTree', 'CLUSTERED', 1, 1, 1, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND existing.[Name] = 'PK_CommunicationSubscription');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'ef6cf7b7-e027-464e-9fc7-61f322cea882', ei.[ID], '13A8B636-907D-4EB5-BCBD-14C554242FE4', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND ei.[Name] = 'PK_CommunicationSubscription' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '4c0046dd-c478-466a-8124-26cf4985d8e8', '88A4A57E-CCD4-403E-BB42-09FB84508609', 'IDX_NotetakerSession_LinkedEntity_LinkedRecord', 'BTree', 'NONCLUSTERED', 0, 0, 0, '([LinkedEntityID] IS NOT NULL AND [LinkedRecordID] IS NOT NULL)', 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND existing.[Name] = 'IDX_NotetakerSession_LinkedEntity_LinkedRecord');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '6a2c573d-b5e5-4173-a0c9-7cae84587db9', ei.[ID], '81817746-E709-4039-B10B-D7D4AAC036C2', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND ei.[Name] = 'IDX_NotetakerSession_LinkedEntity_LinkedRecord' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '116a6ba6-d33a-416e-a304-e8121e548fcb', ei.[ID], 'D9635C52-F64E-4810-B040-EE995200C854', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND ei.[Name] = 'IDX_NotetakerSession_LinkedEntity_LinkedRecord' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '2ee5d597-5253-40f1-a0ce-008d177559f7', '88A4A57E-CCD4-403E-BB42-09FB84508609', 'PK_NotetakerSession', 'BTree', 'CLUSTERED', 1, 1, 1, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND existing.[Name] = 'PK_NotetakerSession');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '56595971-4437-485c-9e03-057a6196f860', ei.[ID], '6A963340-B67D-413B-9D25-BE72AFB73317', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND ei.[Name] = 'PK_NotetakerSession' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '11385aa2-5f5e-458b-9eda-4f5673c2c95f', 'F967CB64-3229-46C8-93BB-C46296A199EF', 'UX_AIAgentLearningCycleProposal_ApprovalRequestID', 'BTree', 'NONCLUSTERED', 1, 0, 0, '([ApprovalRequestID] IS NOT NULL)', 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'F967CB64-3229-46C8-93BB-C46296A199EF' AND existing.[Name] = 'UX_AIAgentLearningCycleProposal_ApprovalRequestID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '728fe29c-6e4a-45a0-b853-e03195e1f94a', ei.[ID], '916FDBFC-E213-4AA4-B994-D3F8CB20B32C', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'F967CB64-3229-46C8-93BB-C46296A199EF' AND ei.[Name] = 'UX_AIAgentLearningCycleProposal_ApprovalRequestID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+/* SQL text to sync entity indexes (9 added, 0 updated, 0 removed) */
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'b4a5fd2b-1739-4740-8486-0954a0bf7112', '02E26617-130C-4A5A-B4D2-76F06F01C6A1', 'IDX_FieldSuggestion_SuggestionGroupID', 'BTree', 'NONCLUSTERED', 0, 0, 0, '([SuggestionGroupID] IS NOT NULL)', 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND existing.[Name] = 'IDX_FieldSuggestion_SuggestionGroupID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '5b8d1d6b-5042-4d58-8cd7-e0c1d3784239', ei.[ID], 'C3C3A85E-CDF9-41F3-B9F3-5FC21BB3313A', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND ei.[Name] = 'IDX_FieldSuggestion_SuggestionGroupID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '90a076f4-3f16-4dea-a4f2-aef4d1582291', '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761', 'IDX_AIAgentUserPolicyCommChannel_AgentUserPolicyID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND existing.[Name] = 'IDX_AIAgentUserPolicyCommChannel_AgentUserPolicyID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '25e03659-7fdf-449f-8213-7b7b41131b7c', ei.[ID], '4CBCDF6A-235F-4340-AEA0-0F6B7D0B5C5C', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND ei.[Name] = 'IDX_AIAgentUserPolicyCommChannel_AgentUserPolicyID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'ab84180b-112e-4a2c-b2ee-78a7837cce07', '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761', 'PK_AIAgentUserPolicyCommunicationChannel', 'BTree', 'CLUSTERED', 1, 1, 1, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND existing.[Name] = 'PK_AIAgentUserPolicyCommunicationChannel');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '52f779d2-9bb6-40e0-a2d2-7c79417b909d', ei.[ID], 'CF957697-F3EF-4C0B-8E30-A40F1B3F3200', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND ei.[Name] = 'PK_AIAgentUserPolicyCommunicationChannel' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'bc715f13-1ba2-4f65-a841-64917eeaf684', '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761', 'UX_AIAgentUserPolicyCommChannel_Policy_Type_Default', 'BTree', 'NONCLUSTERED', 1, 0, 0, '([CommunicationProviderID] IS NULL)', 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND existing.[Name] = 'UX_AIAgentUserPolicyCommChannel_Policy_Type_Default');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'd2adbda5-49f6-4a69-acc5-4a0c623f08a9', ei.[ID], '4CBCDF6A-235F-4340-AEA0-0F6B7D0B5C5C', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND ei.[Name] = 'UX_AIAgentUserPolicyCommChannel_Policy_Type_Default' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '13fa7048-ca8e-4833-903f-a0bbb27d4507', ei.[ID], '1F2E505C-A43F-41DB-855B-9D748984DA4B', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND ei.[Name] = 'UX_AIAgentUserPolicyCommChannel_Policy_Type_Default' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '6ff3d0a1-655e-44d3-be94-db2dd426f339', '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761', 'UX_AIAgentUserPolicyCommChannel_Policy_Type_Provider', 'BTree', 'NONCLUSTERED', 1, 0, 0, '([CommunicationProviderID] IS NOT NULL)', 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND existing.[Name] = 'UX_AIAgentUserPolicyCommChannel_Policy_Type_Provider');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '3c5acba8-75e8-4800-bf1d-182f72782272', ei.[ID], '4CBCDF6A-235F-4340-AEA0-0F6B7D0B5C5C', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND ei.[Name] = 'UX_AIAgentUserPolicyCommChannel_Policy_Type_Provider' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '4db7e242-4e64-42d7-934c-c945c3718ff9', ei.[ID], '1F2E505C-A43F-41DB-855B-9D748984DA4B', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND ei.[Name] = 'UX_AIAgentUserPolicyCommChannel_Policy_Type_Provider' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'c3697b2a-7098-4a1e-86ef-446cc67763d7', ei.[ID], 'C079F2FA-0B4D-4888-AD2C-85ADA788B3D4', NULL, 3, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND ei.[Name] = 'UX_AIAgentUserPolicyCommChannel_Policy_Type_Provider' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 3);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '7ad5a63e-1dad-497e-b5fb-b658905a2bbc', '8C7F93A7-47C1-4B4F-9894-4BD98182B53B', 'PK_ConversationDetailSourceType', 'BTree', 'CLUSTERED', 1, 1, 1, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B' AND existing.[Name] = 'PK_ConversationDetailSourceType');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'af4e12d9-b873-4974-a87c-7ef0e8c3c8bc', ei.[ID], '6001AE7A-8D5F-4DFD-8CC4-6CED0DF4DFCE', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B' AND ei.[Name] = 'PK_ConversationDetailSourceType' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'ced6ba28-3ef2-45ce-9948-e77a6d118358', '8C7F93A7-47C1-4B4F-9894-4BD98182B53B', 'UQ_ConversationDetailSourceType_Name', 'BTree', 'NONCLUSTERED', 1, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B' AND existing.[Name] = 'UQ_ConversationDetailSourceType_Name');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'a2c4b1bb-fdac-4e28-8203-ef8050ed1874', ei.[ID], '9FE84FF3-E9A2-4515-A8A1-D6B1FE8E69C2', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B' AND ei.[Name] = 'UQ_ConversationDetailSourceType_Name' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '7bc29aa1-35df-4b36-a75a-c9ec3bf9f4bc', '9EB05D02-29ED-4EE6-B5A9-77936078A25E', 'IDX_CommunicationSubscription_Status_ExpiresAt', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND existing.[Name] = 'IDX_CommunicationSubscription_Status_ExpiresAt');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '64817cd2-4fbb-4338-a0b4-fc5f1418fff9', ei.[ID], 'C41F949C-2E6F-4394-96B7-6F593DEBF698', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND ei.[Name] = 'IDX_CommunicationSubscription_Status_ExpiresAt' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '68912677-cced-44f8-a62e-5f2c5b9ce6a0', ei.[ID], '006FDA48-36A7-4C38-9811-AFF52792A817', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND ei.[Name] = 'IDX_CommunicationSubscription_Status_ExpiresAt' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'c475b31d-0a7b-49ea-b541-63bb668f91bf', '9EB05D02-29ED-4EE6-B5A9-77936078A25E', 'PK_CommunicationSubscription', 'BTree', 'CLUSTERED', 1, 1, 1, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND existing.[Name] = 'PK_CommunicationSubscription');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '5ff460e9-359f-49f7-97b6-f222f76826c0', ei.[ID], '7DA9CE98-E23D-4353-A8BC-0270913727DD', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND ei.[Name] = 'PK_CommunicationSubscription' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
 
-/* SQL text to sync 4 entity field value row(s) for entity field ID 8B929A92-D07C-4ACA-B63A-9E9BE8A6EEDC */
+/* SQL text to sync 5 entity field value row(s) for entity field ID 53CC0E79-2204-4192-8245-4178CCFEC32A */
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('692c933d-0e36-404f-8ede-1cbff007a9e8', '8B929A92-D07C-4ACA-B63A-9E9BE8A6EEDC', 1, 'Disabled', 'Disabled', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('8bccb74e-791f-4244-bd8b-926d90efa9d9', '53CC0E79-2204-4192-8245-4178CCFEC32A', 1, 'Disabled', 'Disabled', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('ab1f6faf-d829-458b-8260-c3a2ef607879', '8B929A92-D07C-4ACA-B63A-9E9BE8A6EEDC', 2, 'Receive Only', 'Receive Only', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('670e0a1e-0491-4698-bf56-df1cfec70f2b', '53CC0E79-2204-4192-8245-4178CCFEC32A', 2, 'Draft Only', 'Draft Only', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('4dade8b4-463d-463e-8400-551837c89159', '8B929A92-D07C-4ACA-B63A-9E9BE8A6EEDC', 3, 'Reply Autonomous', 'Reply Autonomous', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('739bfd85-8539-46c7-9cf9-b3ec86d9be63', '53CC0E79-2204-4192-8245-4178CCFEC32A', 3, 'Receive Only', 'Receive Only', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('42416c37-b79f-4bc1-9ba5-650e74c28d73', '8B929A92-D07C-4ACA-B63A-9E9BE8A6EEDC', 4, 'Reply With Approval', 'Reply With Approval', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('58d3ea1a-9672-4752-a653-f9e4ac9d7313', '53CC0E79-2204-4192-8245-4178CCFEC32A', 4, 'Reply Autonomous', 'Reply Autonomous', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('0350a9a0-3e11-4812-8db8-8995d55cc3ea', '53CC0E79-2204-4192-8245-4178CCFEC32A', 5, 'Reply With Approval', 'Reply With Approval', 'Check', GETUTCDATE(), GETUTCDATE());
 
-/* SQL text to update ValueListType for entity field ID 8B929A92-D07C-4ACA-B63A-9E9BE8A6EEDC */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='8B929A92-D07C-4ACA-B63A-9E9BE8A6EEDC';
-
-/* SQL text to sync 13 entity field value row(s) for entity field ID E9801AAC-8E13-4834-8BEC-F9803D37942B */
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('fc344d7c-82c5-45e7-b013-1097f8f28edb', 'E9801AAC-8E13-4834-8BEC-F9803D37942B', 1, 'Agent Channel', 'Agent Channel', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('3b94c678-fb12-447c-acd4-10c0a772fee7', 'E9801AAC-8E13-4834-8BEC-F9803D37942B', 2, 'Chat', 'Chat', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('307783b5-0b70-4d4f-b3f9-3b05d8b44c07', 'E9801AAC-8E13-4834-8BEC-F9803D37942B', 3, 'Email', 'Email', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('1a2f1780-d69c-4f55-9829-644eeaf721fd', 'E9801AAC-8E13-4834-8BEC-F9803D37942B', 4, 'Inter Agent', 'Inter Agent', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('69aeae56-d2d7-4233-be33-dbb4bbb3db4d', 'E9801AAC-8E13-4834-8BEC-F9803D37942B', 5, 'Phone', 'Phone', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('5e80cbcf-f68b-4573-848e-6703dcff57ee', 'E9801AAC-8E13-4834-8BEC-F9803D37942B', 6, 'Routine', 'Routine', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('64d0cd3d-679a-4c39-9555-cf159e2b307c', 'E9801AAC-8E13-4834-8BEC-F9803D37942B', 7, 'SMS', 'SMS', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('788b7b49-7c4c-4c4f-823d-cb8aac67d1e4', 'E9801AAC-8E13-4834-8BEC-F9803D37942B', 8, 'Slack', 'Slack', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('20897ead-d246-48d0-8a67-f849180b06ea', 'E9801AAC-8E13-4834-8BEC-F9803D37942B', 9, 'System', 'System', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('518ddd6d-4348-4293-b5a6-d3ec90a7799a', 'E9801AAC-8E13-4834-8BEC-F9803D37942B', 10, 'Teams', 'Teams', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('366ec43b-24a1-4c93-bbe8-48a23f4e8a8c', 'E9801AAC-8E13-4834-8BEC-F9803D37942B', 11, 'Wake', 'Wake', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('bf5d2703-d5e6-4579-93db-ca0d84f5dc15', 'E9801AAC-8E13-4834-8BEC-F9803D37942B', 12, 'Webhook', 'Webhook', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('cecfae4f-fc55-4f0f-a937-d1a55fc51251', 'E9801AAC-8E13-4834-8BEC-F9803D37942B', 13, 'WhatsApp', 'WhatsApp', 'Check', GETUTCDATE(), GETUTCDATE());
-
-/* SQL text to update ValueListType for entity field ID E9801AAC-8E13-4834-8BEC-F9803D37942B */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='E9801AAC-8E13-4834-8BEC-F9803D37942B';
+/* SQL text to update ValueListType for entity field ID 53CC0E79-2204-4192-8245-4178CCFEC32A */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='53CC0E79-2204-4192-8245-4178CCFEC32A';
 
 /* SQL text to sync 1 entity field value row(s) for entity field ID 40A7DF8E-E415-4B54-A45D-7E1C8C5B9476 */
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('25953959-a828-4735-825e-a23745cc53fb', '40A7DF8E-E415-4B54-A45D-7E1C8C5B9476', 5, 'System', 'System', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('3ac0cd0d-5506-4f86-b607-94e8c21c7d81', '40A7DF8E-E415-4B54-A45D-7E1C8C5B9476', 5, 'System', 'System', 'Check', GETUTCDATE(), GETUTCDATE());
 
 /* SQL text to sync 4 entity field value row(s) for entity field ID 191079EE-EF74-4BBA-B055-2E03E5EC3D44 */
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('e953cf90-8bac-40c0-96b8-4550904ad9b2', '191079EE-EF74-4BBA-B055-2E03E5EC3D44', 2, 'Auto Applied', 'Auto Applied', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('946fbe7f-aba0-4fd9-b392-d769a8553adf', '191079EE-EF74-4BBA-B055-2E03E5EC3D44', 2, 'Auto Applied', 'Auto Applied', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('11f92535-340b-4726-87a1-422b490eb35e', '191079EE-EF74-4BBA-B055-2E03E5EC3D44', 5, 'Undone', 'Undone', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('ed7e05cf-1ff6-4b68-9698-6b87d69a98e9', '191079EE-EF74-4BBA-B055-2E03E5EC3D44', 5, 'Undone', 'Undone', 'Check', GETUTCDATE(), GETUTCDATE());
 UPDATE [${flyway:defaultSchema}].[EntityFieldValue] SET Sequence=3 WHERE ID='71D1C742-7F33-4170-8769-092DB138B1D6';
 UPDATE [${flyway:defaultSchema}].[EntityFieldValue] SET Sequence=4 WHERE ID='B5FFB136-F213-4968-8CBC-A89729519388';
 
-/* SQL text to sync 4 entity field value row(s) for entity field ID B99F7C71-B581-46D1-91E6-4D7CE054EE57 */
+/* SQL text to sync 4 entity field value row(s) for entity field ID 31DFF341-F4EB-4E2A-9D98-D0790D03B7E1 */
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('1220fc5f-6989-4272-bfad-4563a3bdd1ab', 'B99F7C71-B581-46D1-91E6-4D7CE054EE57', 1, 'Admin', 'Admin', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('cb341c08-da24-4316-b46f-cc12a04a7042', '31DFF341-F4EB-4E2A-9D98-D0790D03B7E1', 1, 'Admin', 'Admin', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('b07efef0-8c03-4a98-857e-0085c9a25bfa', 'B99F7C71-B581-46D1-91E6-4D7CE054EE57', 2, 'Email Code', 'Email Code', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('f3805d0e-bd86-4051-bc3b-0634b5bc609b', '31DFF341-F4EB-4E2A-9D98-D0790D03B7E1', 2, 'Email Code', 'Email Code', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('8a9fb7d2-0d03-4be1-ab42-d44ad284a7ca', 'B99F7C71-B581-46D1-91E6-4D7CE054EE57', 3, 'SMS Code', 'SMS Code', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('182af82a-29b4-40fd-82a7-5e1c5dc3d80b', '31DFF341-F4EB-4E2A-9D98-D0790D03B7E1', 3, 'SMS Code', 'SMS Code', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('95e85739-bf20-4f84-8d3c-8bb5f1b68e63', 'B99F7C71-B581-46D1-91E6-4D7CE054EE57', 4, 'SSO', 'SSO', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('5f573696-3938-4b53-9415-b625e26732d2', '31DFF341-F4EB-4E2A-9D98-D0790D03B7E1', 4, 'SSO', 'SSO', 'Check', GETUTCDATE(), GETUTCDATE());
 
-/* SQL text to update ValueListType for entity field ID B99F7C71-B581-46D1-91E6-4D7CE054EE57 */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='B99F7C71-B581-46D1-91E6-4D7CE054EE57';
+/* SQL text to update ValueListType for entity field ID 31DFF341-F4EB-4E2A-9D98-D0790D03B7E1 */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='31DFF341-F4EB-4E2A-9D98-D0790D03B7E1';
 
-/* SQL text to sync 6 entity field value row(s) for entity field ID 75EF989E-1F29-4ADF-9FB7-5DFABE0EE857 */
+/* SQL text to sync 6 entity field value row(s) for entity field ID C41F949C-2E6F-4394-96B7-6F593DEBF698 */
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('58809f8b-f6f2-4ef0-9577-0c2de3ff7b19', '75EF989E-1F29-4ADF-9FB7-5DFABE0EE857', 1, 'Active', 'Active', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('40616abe-a2a7-457e-a180-aa64cdeb194d', 'C41F949C-2E6F-4394-96B7-6F593DEBF698', 1, 'Active', 'Active', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('0d3391f3-0489-45eb-ab45-19df3ca02748', '75EF989E-1F29-4ADF-9FB7-5DFABE0EE857', 2, 'Disabled', 'Disabled', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('a96f443b-f23e-4149-935e-7b92e7aa4139', 'C41F949C-2E6F-4394-96B7-6F593DEBF698', 2, 'Disabled', 'Disabled', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('18b1867f-4299-49b9-9bf5-12f22579106e', '75EF989E-1F29-4ADF-9FB7-5DFABE0EE857', 3, 'Error', 'Error', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('37d12c54-89d5-429c-bfb0-6c65838e69d7', 'C41F949C-2E6F-4394-96B7-6F593DEBF698', 3, 'Error', 'Error', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('7ed009f2-a90a-409e-9122-b67d6aaa196f', '75EF989E-1F29-4ADF-9FB7-5DFABE0EE857', 4, 'Expired', 'Expired', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('33879a47-7b7f-49e2-8f8e-9dbb61fa61d7', 'C41F949C-2E6F-4394-96B7-6F593DEBF698', 4, 'Expired', 'Expired', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('c0962a75-24f0-4906-b5c3-c1092601e10c', '75EF989E-1F29-4ADF-9FB7-5DFABE0EE857', 5, 'Expiring', 'Expiring', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('0e6646d8-d823-4323-95c8-20c14e09fa1e', 'C41F949C-2E6F-4394-96B7-6F593DEBF698', 5, 'Expiring', 'Expiring', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('4f97f748-fd81-4d28-9caf-d82863ad1308', '75EF989E-1F29-4ADF-9FB7-5DFABE0EE857', 6, 'Pending', 'Pending', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('35521d74-f960-4326-9bf6-4801424b2d45', 'C41F949C-2E6F-4394-96B7-6F593DEBF698', 6, 'Pending', 'Pending', 'Check', GETUTCDATE(), GETUTCDATE());
 
-/* SQL text to update ValueListType for entity field ID 75EF989E-1F29-4ADF-9FB7-5DFABE0EE857 */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='75EF989E-1F29-4ADF-9FB7-5DFABE0EE857';
-
-/* SQL text to sync 3 entity field value row(s) for entity field ID FFAE3B8E-9B1B-48D7-88F1-C0F5DE3CD8D7 */
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('595385b5-fb75-40f0-9afb-d9a230aed1e2', 'FFAE3B8E-9B1B-48D7-88F1-C0F5DE3CD8D7', 1, 'Desktop', 'Desktop', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('2f76ce4a-d18a-43c5-b18e-cb144177799c', 'FFAE3B8E-9B1B-48D7-88F1-C0F5DE3CD8D7', 2, 'Mobile', 'Mobile', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('7af5113f-d6de-4b9b-b42a-dcdb5abc621a', 'FFAE3B8E-9B1B-48D7-88F1-C0F5DE3CD8D7', 3, 'Web', 'Web', 'Check', GETUTCDATE(), GETUTCDATE());
-
-/* SQL text to update ValueListType for entity field ID FFAE3B8E-9B1B-48D7-88F1-C0F5DE3CD8D7 */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='FFAE3B8E-9B1B-48D7-88F1-C0F5DE3CD8D7';
-
-/* SQL text to sync 6 entity field value row(s) for entity field ID F90B1C79-CCAA-446B-96BF-F0A670C05FBB */
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('153cc55a-5f5f-4e6e-8ee3-9388442d0603', 'F90B1C79-CCAA-446B-96BF-F0A670C05FBB', 1, 'Cancelled', 'Cancelled', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('8c0748ed-fd89-4913-a3fd-f434a3aac3dc', 'F90B1C79-CCAA-446B-96BF-F0A670C05FBB', 2, 'Completed', 'Completed', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('2103579a-92ee-4fc4-9440-50e438f65b2e', 'F90B1C79-CCAA-446B-96BF-F0A670C05FBB', 3, 'Failed', 'Failed', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('54b37fc4-7c95-416e-90f3-2cf5fb05999d', 'F90B1C79-CCAA-446B-96BF-F0A670C05FBB', 4, 'Recording', 'Recording', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('78851535-3daa-4c3e-86ee-bcd287f5b3f7', 'F90B1C79-CCAA-446B-96BF-F0A670C05FBB', 5, 'Transcribing', 'Transcribing', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('4aa15ebc-ca39-4cfb-a24c-2e9851a40e60', 'F90B1C79-CCAA-446B-96BF-F0A670C05FBB', 6, 'Uploading', 'Uploading', 'Check', GETUTCDATE(), GETUTCDATE());
-
-/* SQL text to update ValueListType for entity field ID F90B1C79-CCAA-446B-96BF-F0A670C05FBB */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='F90B1C79-CCAA-446B-96BF-F0A670C05FBB';
-
-/* SQL text to sync 3 entity field value row(s) for entity field ID D8D731CE-4235-4220-AE93-15369D28A338 */
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('c092daae-3623-4a29-ad4b-bce9eef89334', 'D8D731CE-4235-4220-AE93-15369D28A338', 1, 'Delete After Transcription', 'Delete After Transcription', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('ac0b06e1-86f9-4240-bf4f-44343a9e329c', 'D8D731CE-4235-4220-AE93-15369D28A338', 2, 'Retain Indefinitely', 'Retain Indefinitely', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('44a61cc5-325e-43a5-821f-db4910fa38c4', 'D8D731CE-4235-4220-AE93-15369D28A338', 3, 'Retain Temporarily', 'Retain Temporarily', 'Check', GETUTCDATE(), GETUTCDATE());
-
-/* SQL text to update ValueListType for entity field ID D8D731CE-4235-4220-AE93-15369D28A338 */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='D8D731CE-4235-4220-AE93-15369D28A338';
-
-/* SQL text to sync 2 entity field value row(s) for entity field ID 434FE1AB-A430-4AEA-9507-0A75D552AE70 */
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('54e4528c-0be8-42f3-95f1-77c34f60d1db', '434FE1AB-A430-4AEA-9507-0A75D552AE70', 1, 'Cloud', 'Cloud', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('28b867bc-be69-472c-8d1e-153a934a57f1', '434FE1AB-A430-4AEA-9507-0A75D552AE70', 2, 'Local', 'Local', 'Check', GETUTCDATE(), GETUTCDATE());
-
-/* SQL text to update ValueListType for entity field ID 434FE1AB-A430-4AEA-9507-0A75D552AE70 */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='434FE1AB-A430-4AEA-9507-0A75D552AE70';
-
-/* Deterministic search-flag hygiene — seed name fields */
-
-         UPDATE [${flyway:defaultSchema}].[EntityField]
-         SET [IncludeInUserSearchAPI] = 1,
-             [UserSearchPredicateAPI] = 'BeginsWith'
-         WHERE [ID] IN (
-            SELECT ranked.[ID] FROM (
-               SELECT f.[ID],
-                      ROW_NUMBER() OVER (
-                         PARTITION BY f.[EntityID]
-                         ORDER BY f.[Sequence], f.[Name]
-                      ) AS rn
-               FROM [${flyway:defaultSchema}].[EntityField] f
-               INNER JOIN [${flyway:defaultSchema}].[Entity] e ON e.[ID] = f.[EntityID]
-               WHERE LOWER(f.[Name]) IN ('name','title','firstname','lastname','middlename','displayname','fullname','label')
-                 AND f.[AutoUpdateIncludeInUserSearchAPI] = 1
-                 AND f.[IncludeInUserSearchAPI] = 0
-                 AND ISNULL(f.[IsPrimaryKey], 0) = 0
-                 AND ISNULL(f.[IsVirtual], 0) = 0
-                 AND LOWER(f.[Type]) IN ('nvarchar','varchar','char','nchar')
-                 AND ISNULL(f.[Length], 0) <> -1
-                 AND e.[VirtualEntity] = 0
-                 AND e.[AllowUserSearchAPI] = 1
-                 AND ISNULL(e.[FullTextSearchEnabled], 0) = 0
-                 AND NOT ((e.[Name] = 'Logs' OR e.[Name] LIKE '% Logs') OR (e.[Name] = 'Log' OR e.[Name] LIKE '% Log') OR (e.[Name] = 'Runs' OR e.[Name] LIKE '% Runs') OR (e.[Name] = 'Run' OR e.[Name] LIKE '% Run') OR (e.[Name] = 'Run History' OR e.[Name] LIKE '% Run History') OR (e.[Name] = 'Run Steps' OR e.[Name] LIKE '% Run Steps') OR (e.[Name] = 'Run Messages' OR e.[Name] LIKE '% Run Messages') OR (e.[Name] = 'Execution Logs' OR e.[Name] LIKE '% Execution Logs') OR (e.[Name] = 'Details' OR e.[Name] LIKE '% Details') OR (e.[Name] = 'Detail' OR e.[Name] LIKE '% Detail') OR (e.[Name] = 'Lines' OR e.[Name] LIKE '% Lines') OR (e.[Name] = 'Line' OR e.[Name] LIKE '% Line') OR (e.[Name] = 'Items' OR e.[Name] LIKE '% Items') OR (e.[Name] = 'Item' OR e.[Name] LIKE '% Item') OR (e.[Name] = 'Steps' OR e.[Name] LIKE '% Steps') OR (e.[Name] = 'Step' OR e.[Name] LIKE '% Step') OR (e.[Name] = 'Params' OR e.[Name] LIKE '% Params') OR (e.[Name] = 'Param' OR e.[Name] LIKE '% Param') OR (e.[Name] = 'Mappings' OR e.[Name] LIKE '% Mappings') OR (e.[Name] = 'Mapping' OR e.[Name] LIKE '% Mapping') OR (e.[Name] = 'Audit' OR e.[Name] LIKE 'Audit %' OR e.[Name] LIKE '% Audit' OR e.[Name] LIKE '% Audit %') OR (e.[Name] = 'Record Change' OR e.[Name] LIKE 'Record Change %' OR e.[Name] LIKE '% Record Change' OR e.[Name] LIKE '% Record Change %'))
-                 AND e.[SchemaName] NOT IN ('sys','staging')
-                 AND NOT EXISTS (
-               SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] f2
-               WHERE f2.[EntityID] = e.[ID]
-                 AND f2.[IncludeInUserSearchAPI] = 1
-            )
-            ) ranked
-            WHERE ranked.rn <= 3
-         );
+/* SQL text to update ValueListType for entity field ID C41F949C-2E6F-4394-96B7-6F593DEBF698 */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='C41F949C-2E6F-4394-96B7-6F593DEBF698';
 
 /* Deterministic search-flag hygiene — clear AllowUserSearchAPI */
 
@@ -5363,122 +5218,131 @@ UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID
          );
 
 
-/* Create Entity Relationship: MJ: Entities -> MJ: Notetaker Sessions (One To Many via LinkedEntityID) */
+/* Create Entity Relationship: MJ: Conversation Detail Source Types -> MJ: Conversation Details (One To Many via SourceTypeID) */
    IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '0ab02dbb-383a-4e40-aa32-bcce82d6d890' OR ([EntityID] = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND [RelatedEntityJoinField] = 'LinkedEntityID')
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '24836a4f-2d8d-4f98-980d-90f9d0c819bf' OR ([EntityID] = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B' AND [RelatedEntityID] = '12248F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityJoinField] = 'SourceTypeID')
    )
    BEGIN
       INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('0ab02dbb-383a-4e40-aa32-bcce82d6d890', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '88A4A57E-CCD4-403E-BB42-09FB84508609', 'LinkedEntityID', 'One To Many', 1, 1, 109, GETUTCDATE(), GETUTCDATE())
+                    VALUES ('24836a4f-2d8d-4f98-980d-90f9d0c819bf', '8C7F93A7-47C1-4B4F-9894-4BD98182B53B', '12248F34-2837-EF11-86D4-6045BDEE16E6', 'SourceTypeID', 'One To Many', 1, 1, 1, GETUTCDATE(), GETUTCDATE())
    END;
 
 
 /* Create Entity Relationship: MJ: Entities -> MJ: Conversation Details (One To Many via SourceEntityID) */
    IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '0fb5ecb1-95ca-493a-b77f-c33c1f4ca86c' OR ([EntityID] = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '12248F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityJoinField] = 'SourceEntityID')
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '3af922cc-3e93-4a1b-bb68-2f63954eabee' OR ([EntityID] = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '12248F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityJoinField] = 'SourceEntityID')
    )
    BEGIN
       INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('0fb5ecb1-95ca-493a-b77f-c33c1f4ca86c', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '12248F34-2837-EF11-86D4-6045BDEE16E6', 'SourceEntityID', 'One To Many', 1, 1, 110, GETUTCDATE(), GETUTCDATE())
+                    VALUES ('3af922cc-3e93-4a1b-bb68-2f63954eabee', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '12248F34-2837-EF11-86D4-6045BDEE16E6', 'SourceEntityID', 'One To Many', 1, 1, 109, GETUTCDATE(), GETUTCDATE())
    END;
 
 
 /* Create Entity Relationship: MJ: Entities -> MJ: Field Suggestions (One To Many via EvidenceEntityID) */
    IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '8348052a-bd0e-45d3-a9a0-878b59ca7781' OR ([EntityID] = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND [RelatedEntityJoinField] = 'EvidenceEntityID')
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '24ba6d52-1223-48b1-b3b0-0792f4f1c711' OR ([EntityID] = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND [RelatedEntityJoinField] = 'EvidenceEntityID')
    )
    BEGIN
       INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('8348052a-bd0e-45d3-a9a0-878b59ca7781', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '02E26617-130C-4A5A-B4D2-76F06F01C6A1', 'EvidenceEntityID', 'One To Many', 1, 1, 111, GETUTCDATE(), GETUTCDATE())
-   END;
-
-
-/* Create Entity Relationship: MJ: Users -> MJ: Notetaker Sessions (One To Many via UserID) */
-   IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'b978dade-aa6e-4736-be49-4186750cadca' OR ([EntityID] = 'E1238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND [RelatedEntityJoinField] = 'UserID')
-   )
-   BEGIN
-      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('b978dade-aa6e-4736-be49-4186750cadca', 'E1238F34-2837-EF11-86D4-6045BDEE16E6', '88A4A57E-CCD4-403E-BB42-09FB84508609', 'UserID', 'One To Many', 1, 1, 150, GETUTCDATE(), GETUTCDATE())
+                    VALUES ('24ba6d52-1223-48b1-b3b0-0792f4f1c711', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '02E26617-130C-4A5A-B4D2-76F06F01C6A1', 'EvidenceEntityID', 'One To Many', 1, 1, 110, GETUTCDATE(), GETUTCDATE())
    END;
 
 
 /* Create Entity Relationship: MJ: Users -> MJ: Field Suggestions (One To Many via AppliedByUserID) */
    IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '01ca8f74-e70c-4d99-b611-a023353e511d' OR ([EntityID] = 'E1238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND [RelatedEntityJoinField] = 'AppliedByUserID')
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '28728337-8844-4e65-b4aa-3b2f84c869e8' OR ([EntityID] = 'E1238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND [RelatedEntityJoinField] = 'AppliedByUserID')
    )
    BEGIN
       INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('01ca8f74-e70c-4d99-b611-a023353e511d', 'E1238F34-2837-EF11-86D4-6045BDEE16E6', '02E26617-130C-4A5A-B4D2-76F06F01C6A1', 'AppliedByUserID', 'One To Many', 1, 1, 151, GETUTCDATE(), GETUTCDATE())
+                    VALUES ('28728337-8844-4e65-b4aa-3b2f84c869e8', 'E1238F34-2837-EF11-86D4-6045BDEE16E6', '02E26617-130C-4A5A-B4D2-76F06F01C6A1', 'AppliedByUserID', 'One To Many', 1, 1, 150, GETUTCDATE(), GETUTCDATE())
    END;
                     
 /* Create Entity Relationship: MJ: Users -> MJ: Field Suggestions (One To Many via UndoneByUserID) */
    IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '58adc5f7-a88f-4be1-94c0-6f01b99e9046' OR ([EntityID] = 'E1238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND [RelatedEntityJoinField] = 'UndoneByUserID')
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'c4cf8099-aa10-4e0c-8d62-ebe12655a445' OR ([EntityID] = 'E1238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND [RelatedEntityJoinField] = 'UndoneByUserID')
    )
    BEGIN
       INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('58adc5f7-a88f-4be1-94c0-6f01b99e9046', 'E1238F34-2837-EF11-86D4-6045BDEE16E6', '02E26617-130C-4A5A-B4D2-76F06F01C6A1', 'UndoneByUserID', 'One To Many', 1, 1, 152, GETUTCDATE(), GETUTCDATE())
-   END;
-
-
-/* Create Entity Relationship: MJ: AI Models -> MJ: Notetaker Sessions (One To Many via TranscriptionModelID) */
-   IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '93dd494b-bbc6-40d2-b41d-12f33d4d0740' OR ([EntityID] = 'FD238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND [RelatedEntityJoinField] = 'TranscriptionModelID')
-   )
-   BEGIN
-      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('93dd494b-bbc6-40d2-b41d-12f33d4d0740', 'FD238F34-2837-EF11-86D4-6045BDEE16E6', '88A4A57E-CCD4-403E-BB42-09FB84508609', 'TranscriptionModelID', 'One To Many', 1, 1, 34, GETUTCDATE(), GETUTCDATE())
+                    VALUES ('c4cf8099-aa10-4e0c-8d62-ebe12655a445', 'E1238F34-2837-EF11-86D4-6045BDEE16E6', '02E26617-130C-4A5A-B4D2-76F06F01C6A1', 'UndoneByUserID', 'One To Many', 1, 1, 151, GETUTCDATE(), GETUTCDATE())
    END;
 
 
 /* Create Entity Relationship: MJ: Conversations -> MJ: AI Agent User Policies (One To Many via HomeConversationID) */
    IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '3ce44973-43f0-450e-a4e1-2ff495565a6c' OR ([EntityID] = '13248F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '62925804-D598-45A7-A338-B2604AE96F11' AND [RelatedEntityJoinField] = 'HomeConversationID')
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'f1ba244f-1856-48e2-92b8-b216638a147c' OR ([EntityID] = '13248F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '62925804-D598-45A7-A338-B2604AE96F11' AND [RelatedEntityJoinField] = 'HomeConversationID')
    )
    BEGIN
       INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('3ce44973-43f0-450e-a4e1-2ff495565a6c', '13248F34-2837-EF11-86D4-6045BDEE16E6', '62925804-D598-45A7-A338-B2604AE96F11', 'HomeConversationID', 'One To Many', 1, 1, 15, GETUTCDATE(), GETUTCDATE())
-   END;
-
-
-/* Create Entity Relationship: MJ: Files -> MJ: Notetaker Sessions (One To Many via AudioFileID) */
-   IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '100aa32f-949f-4022-bcf5-382783c74ded' OR ([EntityID] = '29248F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND [RelatedEntityJoinField] = 'AudioFileID')
-   )
-   BEGIN
-      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('100aa32f-949f-4022-bcf5-382783c74ded', '29248F34-2837-EF11-86D4-6045BDEE16E6', '88A4A57E-CCD4-403E-BB42-09FB84508609', 'AudioFileID', 'One To Many', 1, 1, 15, GETUTCDATE(), GETUTCDATE())
+                    VALUES ('f1ba244f-1856-48e2-92b8-b216638a147c', '13248F34-2837-EF11-86D4-6045BDEE16E6', '62925804-D598-45A7-A338-B2604AE96F11', 'HomeConversationID', 'One To Many', 1, 1, 15, GETUTCDATE(), GETUTCDATE())
    END;
 
 
 /* Create Entity Relationship: MJ: Communication Providers -> MJ: Communication Subscriptions (One To Many via CommunicationProviderID) */
    IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'c48ed03b-a588-4aab-a09e-1ef622af1a37' OR ([EntityID] = '43248F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND [RelatedEntityJoinField] = 'CommunicationProviderID')
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '795be327-d97f-4966-88c2-953f9ffc54fc' OR ([EntityID] = '43248F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND [RelatedEntityJoinField] = 'CommunicationProviderID')
    )
    BEGIN
       INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('c48ed03b-a588-4aab-a09e-1ef622af1a37', '43248F34-2837-EF11-86D4-6045BDEE16E6', '02ECD286-DC21-4635-A288-BF7D124B65F0', 'CommunicationProviderID', 'One To Many', 1, 1, 9, GETUTCDATE(), GETUTCDATE())
+                    VALUES ('795be327-d97f-4966-88c2-953f9ffc54fc', '43248F34-2837-EF11-86D4-6045BDEE16E6', '9EB05D02-29ED-4EE6-B5A9-77936078A25E', 'CommunicationProviderID', 'One To Many', 1, 1, 9, GETUTCDATE(), GETUTCDATE())
    END;
 
 
-/* Create Entity Relationship: MJ: Communication Base Message Types -> MJ: Communication Subscriptions (One To Many via BaseMessageTypeID) */
+/* Create Entity Relationship: MJ: Communication Providers -> MJ: AI Agent User Policy Communication Channels (One To Many via CommunicationProviderID) */
    IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'a11b2b17-0877-4ba5-841e-33eb603e8b48' OR ([EntityID] = '47248F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND [RelatedEntityJoinField] = 'BaseMessageTypeID')
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '9ac46f51-4dd5-485e-aa57-a9f8b24d755a' OR ([EntityID] = '43248F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND [RelatedEntityJoinField] = 'CommunicationProviderID')
    )
    BEGIN
       INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('a11b2b17-0877-4ba5-841e-33eb603e8b48', '47248F34-2837-EF11-86D4-6045BDEE16E6', '02ECD286-DC21-4635-A288-BF7D124B65F0', 'BaseMessageTypeID', 'One To Many', 1, 1, 7, GETUTCDATE(), GETUTCDATE())
+                    VALUES ('9ac46f51-4dd5-485e-aa57-a9f8b24d755a', '43248F34-2837-EF11-86D4-6045BDEE16E6', '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761', 'CommunicationProviderID', 'One To Many', 1, 1, 10, GETUTCDATE(), GETUTCDATE())
+   END;
+
+
+/* Create Entity Relationship: MJ: Communication Base Message Types -> MJ: Conversation Detail Source Types (One To Many via CommunicationBaseMessageTypeID) */
+   IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'ebc6e879-4ba1-4719-8aee-711ee680499b' OR ([EntityID] = '47248F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B' AND [RelatedEntityJoinField] = 'CommunicationBaseMessageTypeID')
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
+                    VALUES ('ebc6e879-4ba1-4719-8aee-711ee680499b', '47248F34-2837-EF11-86D4-6045BDEE16E6', '8C7F93A7-47C1-4B4F-9894-4BD98182B53B', 'CommunicationBaseMessageTypeID', 'One To Many', 1, 1, 7, GETUTCDATE(), GETUTCDATE())
+   END;
+                    
+/* Create Entity Relationship: MJ: Communication Base Message Types -> MJ: Communication Subscriptions (One To Many via BaseMessageTypeID) */
+   IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '17062f78-c6fb-44b5-b2de-7cdd24590934' OR ([EntityID] = '47248F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND [RelatedEntityJoinField] = 'BaseMessageTypeID')
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
+                    VALUES ('17062f78-c6fb-44b5-b2de-7cdd24590934', '47248F34-2837-EF11-86D4-6045BDEE16E6', '9EB05D02-29ED-4EE6-B5A9-77936078A25E', 'BaseMessageTypeID', 'One To Many', 1, 1, 8, GETUTCDATE(), GETUTCDATE())
+   END;
+
+
+/* Create Entity Relationship: MJ: Communication Base Message Types -> MJ: AI Agent User Policy Communication Channels (One To Many via CommunicationBaseMessageTypeID) */
+   IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'b49c4b36-45ca-47d7-b7a8-9dcf2af5d0b5' OR ([EntityID] = '47248F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND [RelatedEntityJoinField] = 'CommunicationBaseMessageTypeID')
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
+                    VALUES ('b49c4b36-45ca-47d7-b7a8-9dcf2af5d0b5', '47248F34-2837-EF11-86D4-6045BDEE16E6', '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761', 'CommunicationBaseMessageTypeID', 'One To Many', 1, 1, 9, GETUTCDATE(), GETUTCDATE())
    END;
 
 
 /* Create Entity Relationship: MJ: Credentials -> MJ: Communication Subscriptions (One To Many via CredentialID) */
    IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '5192f910-da29-4b8f-99fc-0a81567981c8' OR ([EntityID] = '7E023DDF-82C6-4B0C-9650-8D35699B9FD0' AND [RelatedEntityID] = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND [RelatedEntityJoinField] = 'CredentialID')
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'c165df95-39a8-4a8e-b613-04b035cab20d' OR ([EntityID] = '7E023DDF-82C6-4B0C-9650-8D35699B9FD0' AND [RelatedEntityID] = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND [RelatedEntityJoinField] = 'CredentialID')
    )
    BEGIN
       INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('5192f910-da29-4b8f-99fc-0a81567981c8', '7E023DDF-82C6-4B0C-9650-8D35699B9FD0', '02ECD286-DC21-4635-A288-BF7D124B65F0', 'CredentialID', 'One To Many', 1, 1, 17, GETUTCDATE(), GETUTCDATE())
+                    VALUES ('c165df95-39a8-4a8e-b613-04b035cab20d', '7E023DDF-82C6-4B0C-9650-8D35699B9FD0', '9EB05D02-29ED-4EE6-B5A9-77936078A25E', 'CredentialID', 'One To Many', 1, 1, 17, GETUTCDATE(), GETUTCDATE())
+   END;
+
+
+/* Create Entity Relationship: MJ: AI Agent User Policies -> MJ: AI Agent User Policy Communication Channels (One To Many via AgentUserPolicyID) */
+   IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '67eb1869-3e25-497c-b3a1-cb9cdc8fd10b' OR ([EntityID] = '62925804-D598-45A7-A338-B2604AE96F11' AND [RelatedEntityID] = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND [RelatedEntityJoinField] = 'AgentUserPolicyID')
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
+                    VALUES ('67eb1869-3e25-497c-b3a1-cb9cdc8fd10b', '62925804-D598-45A7-A338-B2604AE96F11', '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761', 'AgentUserPolicyID', 'One To Many', 1, 1, 1, GETUTCDATE(), GETUTCDATE())
    END;
 
 /* Update attributes on "MJ: Conversations" from additionalSchemaInfo */
@@ -5491,8 +5355,14 @@ UPDATE [${flyway:defaultSchema}].[Entity]
                               SET [__mj_UpdatedAt] = GETUTCDATE(), [SubtypeSelector] = '{"Path": "CommentTypeID.ExtensionEntity", "UseForLoadedRecords": true, "AutoEnsureOnSave": true, "Driver": {"Path": "CommentTypeID.DriverClass", "BaseClass": "CommentTypeDriver"}, "UIDriver": {"Path": "CommentTypeID.UIDriverClass"}}'
                               WHERE [ID] = 'B46E1990-487D-45D6-B91E-A77D58ED0229';
 
-/* SQL text to update entity field related entity name field map for entity field ID 75E6CB16-1602-43BF-B7C0-27B82B47FB97 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='75E6CB16-1602-43BF-B7C0-27B82B47FB97', @RelatedEntityNameFieldMap='HomeConversation';
+/* SQL text to update entity field related entity name field map for entity field ID F0FAA48D-3554-427D-B6D3-64E16DC6F752 */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='F0FAA48D-3554-427D-B6D3-64E16DC6F752', @RelatedEntityNameFieldMap='HomeConversation';
+
+/* SQL text to update entity field related entity name field map for entity field ID 1F2E505C-A43F-41DB-855B-9D748984DA4B */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='1F2E505C-A43F-41DB-855B-9D748984DA4B', @RelatedEntityNameFieldMap='CommunicationBaseMessageType';
+
+/* SQL text to update entity field related entity name field map for entity field ID C079F2FA-0B4D-4888-AD2C-85ADA788B3D4 */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='C079F2FA-0B4D-4888-AD2C-85ADA788B3D4', @RelatedEntityNameFieldMap='CommunicationProvider';
 
 /* Index for Foreign Keys for AIAgentUserPolicy */
 -----------------------------------------------------------------
@@ -5719,7 +5589,6 @@ CREATE PROCEDURE [${flyway:defaultSchema}].[spCreateAIAgentUserPolicy]
     @InstructionsOverride nvarchar(MAX) = NULL,
     @HomeConversationID_Clear bit = 0,
     @HomeConversationID uniqueidentifier = NULL,
-    @SMSChannelMode nvarchar(30) = NULL,
     @AutoApplyOwnTaskSuggestions bit = NULL,
     @AutoApplyConfidenceThreshold_Clear bit = 0,
     @AutoApplyConfidenceThreshold decimal(5, 4) = NULL,
@@ -5760,7 +5629,6 @@ BEGIN
                 [ActionPolicyRules],
                 [InstructionsOverride],
                 [HomeConversationID],
-                [SMSChannelMode],
                 [AutoApplyOwnTaskSuggestions],
                 [AutoApplyConfidenceThreshold],
                 [AutoApplyAllowedChangeTypes],
@@ -5793,7 +5661,6 @@ BEGIN
                 CASE WHEN @ActionPolicyRules_Clear = 1 THEN NULL ELSE ISNULL(@ActionPolicyRules, NULL) END,
                 CASE WHEN @InstructionsOverride_Clear = 1 THEN NULL ELSE ISNULL(@InstructionsOverride, NULL) END,
                 CASE WHEN @HomeConversationID_Clear = 1 THEN NULL ELSE ISNULL(@HomeConversationID, NULL) END,
-                ISNULL(@SMSChannelMode, 'Disabled'),
                 ISNULL(@AutoApplyOwnTaskSuggestions, 0),
                 CASE WHEN @AutoApplyConfidenceThreshold_Clear = 1 THEN NULL ELSE ISNULL(@AutoApplyConfidenceThreshold, NULL) END,
                 CASE WHEN @AutoApplyAllowedChangeTypes_Clear = 1 THEN NULL ELSE ISNULL(@AutoApplyAllowedChangeTypes, NULL) END,
@@ -5828,7 +5695,6 @@ BEGIN
                 [ActionPolicyRules],
                 [InstructionsOverride],
                 [HomeConversationID],
-                [SMSChannelMode],
                 [AutoApplyOwnTaskSuggestions],
                 [AutoApplyConfidenceThreshold],
                 [AutoApplyAllowedChangeTypes],
@@ -5860,7 +5726,6 @@ BEGIN
                 CASE WHEN @ActionPolicyRules_Clear = 1 THEN NULL ELSE ISNULL(@ActionPolicyRules, NULL) END,
                 CASE WHEN @InstructionsOverride_Clear = 1 THEN NULL ELSE ISNULL(@InstructionsOverride, NULL) END,
                 CASE WHEN @HomeConversationID_Clear = 1 THEN NULL ELSE ISNULL(@HomeConversationID, NULL) END,
-                ISNULL(@SMSChannelMode, 'Disabled'),
                 ISNULL(@AutoApplyOwnTaskSuggestions, 0),
                 CASE WHEN @AutoApplyConfidenceThreshold_Clear = 1 THEN NULL ELSE ISNULL(@AutoApplyConfidenceThreshold, NULL) END,
                 CASE WHEN @AutoApplyAllowedChangeTypes_Clear = 1 THEN NULL ELSE ISNULL(@AutoApplyAllowedChangeTypes, NULL) END,
@@ -5933,7 +5798,6 @@ CREATE PROCEDURE [${flyway:defaultSchema}].[spUpdateAIAgentUserPolicy]
     @InstructionsOverride nvarchar(MAX) = NULL,
     @HomeConversationID_Clear bit = 0,
     @HomeConversationID uniqueidentifier = NULL,
-    @SMSChannelMode nvarchar(30) = NULL,
     @AutoApplyOwnTaskSuggestions bit = NULL,
     @AutoApplyConfidenceThreshold_Clear bit = 0,
     @AutoApplyConfidenceThreshold decimal(5, 4) = NULL,
@@ -5969,7 +5833,6 @@ BEGIN
         [ActionPolicyRules] = CASE WHEN @ActionPolicyRules_Clear = 1 THEN NULL ELSE ISNULL(@ActionPolicyRules, [ActionPolicyRules]) END,
         [InstructionsOverride] = CASE WHEN @InstructionsOverride_Clear = 1 THEN NULL ELSE ISNULL(@InstructionsOverride, [InstructionsOverride]) END,
         [HomeConversationID] = CASE WHEN @HomeConversationID_Clear = 1 THEN NULL ELSE ISNULL(@HomeConversationID, [HomeConversationID]) END,
-        [SMSChannelMode] = ISNULL(@SMSChannelMode, [SMSChannelMode]),
         [AutoApplyOwnTaskSuggestions] = ISNULL(@AutoApplyOwnTaskSuggestions, [AutoApplyOwnTaskSuggestions]),
         [AutoApplyConfidenceThreshold] = CASE WHEN @AutoApplyConfidenceThreshold_Clear = 1 THEN NULL ELSE ISNULL(@AutoApplyConfidenceThreshold, [AutoApplyConfidenceThreshold]) END,
         [AutoApplyAllowedChangeTypes] = CASE WHEN @AutoApplyAllowedChangeTypes_Clear = 1 THEN NULL ELSE ISNULL(@AutoApplyAllowedChangeTypes, [AutoApplyAllowedChangeTypes]) END,
@@ -6080,6 +5943,359 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgentUserPolicy] TO [cdp_D
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgentUserPolicy] FROM [cdp_Developer]
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgentUserPolicy] FROM [cdp_Integration]
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgentUserPolicy] TO [cdp_Developer], [cdp_Integration];
+
+/* Index for Foreign Keys for AIAgentUserPolicyCommunicationChannel */
+-----------------------------------------------------------------
+-- SQL Code Generation
+-- Entity: MJ: AI Agent User Policy Communication Channels
+-- Item: Index for Foreign Keys
+--
+-- This was generated by the MemberJunction CodeGen tool.
+-- This file should NOT be edited by hand.
+-----------------------------------------------------------------
+-- Index for foreign key AgentUserPolicyID in table AIAgentUserPolicyCommunicationChannel
+-- Skipped when the index exists or another unfiltered index already leads with the column.
+IF NOT EXISTS (
+    SELECT 1
+    FROM sys.indexes
+    WHERE name = 'IDX_AUTO_MJ_FKEY_AIAgentUserPolicyCommunicationChannel_AgentUserPolicyID'
+    AND object_id = OBJECT_ID('[${flyway:defaultSchema}].[AIAgentUserPolicyCommunicationChannel]')
+    UNION ALL
+    SELECT 1
+    FROM sys.indexes i
+    WHERE i.object_id = OBJECT_ID('[${flyway:defaultSchema}].[AIAgentUserPolicyCommunicationChannel]')
+    AND i.has_filter = 0
+    AND i.is_disabled = 0
+    AND i.is_hypothetical = 0
+    AND (
+        SELECT COUNT(*)
+        FROM sys.index_columns ic
+        WHERE ic.object_id = i.object_id
+        AND ic.index_id = i.index_id
+        AND ic.is_included_column = 0
+        AND ((ic.key_ordinal = 1 AND COL_NAME(ic.object_id, ic.column_id) = 'AgentUserPolicyID'))
+    ) = 1
+)
+CREATE INDEX IDX_AUTO_MJ_FKEY_AIAgentUserPolicyCommunicationChannel_AgentUserPolicyID ON [${flyway:defaultSchema}].[AIAgentUserPolicyCommunicationChannel] ([AgentUserPolicyID]);
+
+-- Index for foreign key CommunicationBaseMessageTypeID in table AIAgentUserPolicyCommunicationChannel
+-- Skipped when the index exists or another unfiltered index already leads with the column.
+IF NOT EXISTS (
+    SELECT 1
+    FROM sys.indexes
+    WHERE name = 'IDX_AUTO_MJ_FKEY_AIAgentUserPolicyCommunicationChannel_CommunicationBaseMessageTypeID'
+    AND object_id = OBJECT_ID('[${flyway:defaultSchema}].[AIAgentUserPolicyCommunicationChannel]')
+    UNION ALL
+    SELECT 1
+    FROM sys.indexes i
+    WHERE i.object_id = OBJECT_ID('[${flyway:defaultSchema}].[AIAgentUserPolicyCommunicationChannel]')
+    AND i.has_filter = 0
+    AND i.is_disabled = 0
+    AND i.is_hypothetical = 0
+    AND (
+        SELECT COUNT(*)
+        FROM sys.index_columns ic
+        WHERE ic.object_id = i.object_id
+        AND ic.index_id = i.index_id
+        AND ic.is_included_column = 0
+        AND ((ic.key_ordinal = 1 AND COL_NAME(ic.object_id, ic.column_id) = 'CommunicationBaseMessageTypeID'))
+    ) = 1
+)
+CREATE INDEX IDX_AUTO_MJ_FKEY_AIAgentUserPolicyCommunicationChannel_CommunicationBaseMessageTypeID ON [${flyway:defaultSchema}].[AIAgentUserPolicyCommunicationChannel] ([CommunicationBaseMessageTypeID]);
+
+-- Index for foreign key CommunicationProviderID in table AIAgentUserPolicyCommunicationChannel
+-- Skipped when the index exists or another unfiltered index already leads with the column.
+IF NOT EXISTS (
+    SELECT 1
+    FROM sys.indexes
+    WHERE name = 'IDX_AUTO_MJ_FKEY_AIAgentUserPolicyCommunicationChannel_CommunicationProviderID'
+    AND object_id = OBJECT_ID('[${flyway:defaultSchema}].[AIAgentUserPolicyCommunicationChannel]')
+    UNION ALL
+    SELECT 1
+    FROM sys.indexes i
+    WHERE i.object_id = OBJECT_ID('[${flyway:defaultSchema}].[AIAgentUserPolicyCommunicationChannel]')
+    AND i.has_filter = 0
+    AND i.is_disabled = 0
+    AND i.is_hypothetical = 0
+    AND (
+        SELECT COUNT(*)
+        FROM sys.index_columns ic
+        WHERE ic.object_id = i.object_id
+        AND ic.index_id = i.index_id
+        AND ic.is_included_column = 0
+        AND ((ic.key_ordinal = 1 AND COL_NAME(ic.object_id, ic.column_id) = 'CommunicationProviderID'))
+    ) = 1
+)
+CREATE INDEX IDX_AUTO_MJ_FKEY_AIAgentUserPolicyCommunicationChannel_CommunicationProviderID ON [${flyway:defaultSchema}].[AIAgentUserPolicyCommunicationChannel] ([CommunicationProviderID]);
+
+/* Base View SQL for MJ: AI Agent User Policy Communication Channels */
+-----------------------------------------------------------------
+-- SQL Code Generation
+-- Entity: MJ: AI Agent User Policy Communication Channels
+-- Item: vwAIAgentUserPolicyCommunicationChannels
+--
+-- This was generated by the MemberJunction CodeGen tool.
+-- This file should NOT be edited by hand.
+-----------------------------------------------------------------
+
+------------------------------------------------------------
+----- BASE VIEW FOR ENTITY:      MJ: AI Agent User Policy Communication Channels
+-----               SCHEMA:      ${flyway:defaultSchema}
+-----               BASE TABLE:  AIAgentUserPolicyCommunicationChannel
+-----               PRIMARY KEY: ID
+------------------------------------------------------------
+IF OBJECT_ID('[${flyway:defaultSchema}].[vwAIAgentUserPolicyCommunicationChannels]', 'V') IS NOT NULL
+    DROP VIEW [${flyway:defaultSchema}].[vwAIAgentUserPolicyCommunicationChannels];
+GO
+
+CREATE VIEW [${flyway:defaultSchema}].[vwAIAgentUserPolicyCommunicationChannels]
+AS
+SELECT
+    a.*,
+    MJCommunicationBaseMessageType_CommunicationBaseMessageTypeID.[Type] AS [CommunicationBaseMessageType],
+    MJCommunicationProvider_CommunicationProviderID.[Name] AS [CommunicationProvider]
+FROM
+    [${flyway:defaultSchema}].[AIAgentUserPolicyCommunicationChannel] AS a
+LEFT OUTER JOIN
+    [${flyway:defaultSchema}].[CommunicationBaseMessageType] AS MJCommunicationBaseMessageType_CommunicationBaseMessageTypeID
+  ON
+    [a].[CommunicationBaseMessageTypeID] = MJCommunicationBaseMessageType_CommunicationBaseMessageTypeID.[ID]
+LEFT OUTER JOIN
+    [${flyway:defaultSchema}].[CommunicationProvider] AS MJCommunicationProvider_CommunicationProviderID
+  ON
+    [a].[CommunicationProviderID] = MJCommunicationProvider_CommunicationProviderID.[ID]
+GO
+GRANT SELECT ON [${flyway:defaultSchema}].[vwAIAgentUserPolicyCommunicationChannels] TO [cdp_UI], [cdp_Developer], [cdp_Integration];
+
+/* Base View Permissions SQL for MJ: AI Agent User Policy Communication Channels */
+-----------------------------------------------------------------
+-- SQL Code Generation
+-- Entity: MJ: AI Agent User Policy Communication Channels
+-- Item: Permissions for vwAIAgentUserPolicyCommunicationChannels
+--
+-- This was generated by the MemberJunction CodeGen tool.
+-- This file should NOT be edited by hand.
+-----------------------------------------------------------------
+
+GRANT SELECT ON [${flyway:defaultSchema}].[vwAIAgentUserPolicyCommunicationChannels] TO [cdp_UI], [cdp_Developer], [cdp_Integration];
+
+/* spCreate SQL for MJ: AI Agent User Policy Communication Channels */
+-----------------------------------------------------------------
+-- SQL Code Generation
+-- Entity: MJ: AI Agent User Policy Communication Channels
+-- Item: spCreateAIAgentUserPolicyCommunicationChannel
+--
+-- This was generated by the MemberJunction CodeGen tool.
+-- This file should NOT be edited by hand.
+-----------------------------------------------------------------
+
+------------------------------------------------------------
+----- CREATE PROCEDURE FOR AIAgentUserPolicyCommunicationChannel
+------------------------------------------------------------
+IF OBJECT_ID('[${flyway:defaultSchema}].[spCreateAIAgentUserPolicyCommunicationChannel]', 'P') IS NOT NULL
+    DROP PROCEDURE [${flyway:defaultSchema}].[spCreateAIAgentUserPolicyCommunicationChannel];
+GO
+
+CREATE PROCEDURE [${flyway:defaultSchema}].[spCreateAIAgentUserPolicyCommunicationChannel]
+    @ID uniqueidentifier = NULL,
+    @AgentUserPolicyID uniqueidentifier,
+    @CommunicationBaseMessageTypeID uniqueidentifier,
+    @CommunicationProviderID_Clear bit = 0,
+    @CommunicationProviderID uniqueidentifier = NULL,
+    @Mode nvarchar(30) = NULL,
+    @SettingsJSON_Clear bit = 0,
+    @SettingsJSON nvarchar(MAX) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @InsertedRow TABLE ([ID] UNIQUEIDENTIFIER)
+
+    IF @ID IS NOT NULL
+    BEGIN
+        -- User provided a value, use it
+        INSERT INTO [${flyway:defaultSchema}].[AIAgentUserPolicyCommunicationChannel]
+            (
+                [ID],
+                [AgentUserPolicyID],
+                [CommunicationBaseMessageTypeID],
+                [CommunicationProviderID],
+                [Mode],
+                [SettingsJSON]
+            )
+        OUTPUT INSERTED.[ID] INTO @InsertedRow
+        VALUES
+            (
+                @ID,
+                @AgentUserPolicyID,
+                @CommunicationBaseMessageTypeID,
+                CASE WHEN @CommunicationProviderID_Clear = 1 THEN NULL ELSE ISNULL(@CommunicationProviderID, NULL) END,
+                ISNULL(@Mode, 'Disabled'),
+                CASE WHEN @SettingsJSON_Clear = 1 THEN NULL ELSE ISNULL(@SettingsJSON, NULL) END
+            )
+    END
+    ELSE
+    BEGIN
+        -- No value provided, let database use its default (e.g., NEWSEQUENTIALID())
+        INSERT INTO [${flyway:defaultSchema}].[AIAgentUserPolicyCommunicationChannel]
+            (
+                [AgentUserPolicyID],
+                [CommunicationBaseMessageTypeID],
+                [CommunicationProviderID],
+                [Mode],
+                [SettingsJSON]
+            )
+        OUTPUT INSERTED.[ID] INTO @InsertedRow
+        VALUES
+            (
+                @AgentUserPolicyID,
+                @CommunicationBaseMessageTypeID,
+                CASE WHEN @CommunicationProviderID_Clear = 1 THEN NULL ELSE ISNULL(@CommunicationProviderID, NULL) END,
+                ISNULL(@Mode, 'Disabled'),
+                CASE WHEN @SettingsJSON_Clear = 1 THEN NULL ELSE ISNULL(@SettingsJSON, NULL) END
+            )
+    END
+    -- return the new record from the base view, which might have some calculated fields
+    SELECT * FROM [${flyway:defaultSchema}].[vwAIAgentUserPolicyCommunicationChannels] WHERE [ID] = (SELECT [ID] FROM @InsertedRow)
+END
+GO
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spCreateAIAgentUserPolicyCommunicationChannel] TO [cdp_Developer], [cdp_Integration];
+
+/* spCreate Permissions for MJ: AI Agent User Policy Communication Channels */
+
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spCreateAIAgentUserPolicyCommunicationChannel] TO [cdp_Developer], [cdp_Integration];
+
+/* spUpdate SQL for MJ: AI Agent User Policy Communication Channels */
+-----------------------------------------------------------------
+-- SQL Code Generation
+-- Entity: MJ: AI Agent User Policy Communication Channels
+-- Item: spUpdateAIAgentUserPolicyCommunicationChannel
+--
+-- This was generated by the MemberJunction CodeGen tool.
+-- This file should NOT be edited by hand.
+-----------------------------------------------------------------
+
+------------------------------------------------------------
+----- UPDATE PROCEDURE FOR AIAgentUserPolicyCommunicationChannel
+------------------------------------------------------------
+IF OBJECT_ID('[${flyway:defaultSchema}].[spUpdateAIAgentUserPolicyCommunicationChannel]', 'P') IS NOT NULL
+    DROP PROCEDURE [${flyway:defaultSchema}].[spUpdateAIAgentUserPolicyCommunicationChannel];
+GO
+
+CREATE PROCEDURE [${flyway:defaultSchema}].[spUpdateAIAgentUserPolicyCommunicationChannel]
+    @ID uniqueidentifier,
+    @AgentUserPolicyID uniqueidentifier = NULL,
+    @CommunicationBaseMessageTypeID uniqueidentifier = NULL,
+    @CommunicationProviderID_Clear bit = 0,
+    @CommunicationProviderID uniqueidentifier = NULL,
+    @Mode nvarchar(30) = NULL,
+    @SettingsJSON_Clear bit = 0,
+    @SettingsJSON nvarchar(MAX) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    UPDATE
+        [${flyway:defaultSchema}].[AIAgentUserPolicyCommunicationChannel]
+    SET
+        [AgentUserPolicyID] = ISNULL(@AgentUserPolicyID, [AgentUserPolicyID]),
+        [CommunicationBaseMessageTypeID] = ISNULL(@CommunicationBaseMessageTypeID, [CommunicationBaseMessageTypeID]),
+        [CommunicationProviderID] = CASE WHEN @CommunicationProviderID_Clear = 1 THEN NULL ELSE ISNULL(@CommunicationProviderID, [CommunicationProviderID]) END,
+        [Mode] = ISNULL(@Mode, [Mode]),
+        [SettingsJSON] = CASE WHEN @SettingsJSON_Clear = 1 THEN NULL ELSE ISNULL(@SettingsJSON, [SettingsJSON]) END,
+        [__mj_UpdatedAt] = GETUTCDATE()
+    WHERE
+        [ID] = @ID
+
+    -- Check if the update was successful
+    IF @@ROWCOUNT = 0
+        -- Nothing was updated, return no rows, but column structure from base view intact, semantically correct this way.
+        SELECT TOP 0 * FROM [${flyway:defaultSchema}].[vwAIAgentUserPolicyCommunicationChannels] WHERE 1=0
+    ELSE
+        -- Return the updated record so the caller can see the updated values and any calculated fields
+        SELECT
+                                        *
+                                    FROM
+                                        [${flyway:defaultSchema}].[vwAIAgentUserPolicyCommunicationChannels]
+                                    WHERE
+                                        [ID] = @ID
+                                    
+END
+GO
+
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spUpdateAIAgentUserPolicyCommunicationChannel] TO [cdp_Developer], [cdp_Integration]
+GO
+
+------------------------------------------------------------
+----- TRIGGER FOR __mj_UpdatedAt field for the AIAgentUserPolicyCommunicationChannel table
+------------------------------------------------------------
+IF OBJECT_ID('[${flyway:defaultSchema}].[trgUpdateAIAgentUserPolicyCommunicationChannel]', 'TR') IS NOT NULL
+    DROP TRIGGER [${flyway:defaultSchema}].[trgUpdateAIAgentUserPolicyCommunicationChannel];
+GO
+CREATE TRIGGER [${flyway:defaultSchema}].trgUpdateAIAgentUserPolicyCommunicationChannel
+ON [${flyway:defaultSchema}].[AIAgentUserPolicyCommunicationChannel]
+AFTER UPDATE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF NOT UPDATE([__mj_UpdatedAt])
+    BEGIN
+        UPDATE
+            [${flyway:defaultSchema}].[AIAgentUserPolicyCommunicationChannel]
+        SET
+            __mj_UpdatedAt = GETUTCDATE()
+        FROM
+            [${flyway:defaultSchema}].[AIAgentUserPolicyCommunicationChannel] AS _organicTable
+        INNER JOIN
+            INSERTED AS I ON
+            _organicTable.[ID] = I.[ID];
+    END
+END;
+GO
+
+/* spUpdate Permissions for MJ: AI Agent User Policy Communication Channels */
+
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spUpdateAIAgentUserPolicyCommunicationChannel] TO [cdp_Developer], [cdp_Integration];
+
+/* spDelete SQL for MJ: AI Agent User Policy Communication Channels */
+-----------------------------------------------------------------
+-- SQL Code Generation
+-- Entity: MJ: AI Agent User Policy Communication Channels
+-- Item: spDeleteAIAgentUserPolicyCommunicationChannel
+--
+-- This was generated by the MemberJunction CodeGen tool.
+-- This file should NOT be edited by hand.
+-----------------------------------------------------------------
+
+------------------------------------------------------------
+----- DELETE PROCEDURE FOR AIAgentUserPolicyCommunicationChannel
+------------------------------------------------------------
+IF OBJECT_ID('[${flyway:defaultSchema}].[spDeleteAIAgentUserPolicyCommunicationChannel]', 'P') IS NOT NULL
+    DROP PROCEDURE [${flyway:defaultSchema}].[spDeleteAIAgentUserPolicyCommunicationChannel];
+GO
+
+CREATE PROCEDURE [${flyway:defaultSchema}].[spDeleteAIAgentUserPolicyCommunicationChannel]
+    @ID uniqueidentifier
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    DELETE FROM
+        [${flyway:defaultSchema}].[AIAgentUserPolicyCommunicationChannel]
+    WHERE
+        [ID] = @ID
+
+
+    -- Check if the delete was successful
+    IF @@ROWCOUNT = 0
+        SELECT NULL AS [ID] -- Return NULL for all primary key fields to indicate no record was deleted
+    ELSE
+        SELECT @ID AS [ID] -- Return the primary key values to indicate we successfully deleted the record
+END
+GO
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgentUserPolicyCommunicationChannel] TO [cdp_Developer], [cdp_Integration];
+
+/* spDelete Permissions for MJ: AI Agent User Policy Communication Channels */
+
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgentUserPolicyCommunicationChannel] TO [cdp_Developer], [cdp_Integration];
 
 /* Index for Foreign Keys for CommunicationEndpointPrincipal */
 -----------------------------------------------------------------
@@ -7174,14 +7390,14 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteCommunicationLog] TO [cdp_In
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteCommunicationLog] FROM [cdp_Integration]
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteCommunicationLog] TO [cdp_Integration];
 
-/* SQL text to update entity field related entity name field map for entity field ID 8B45399C-2B76-4DD9-A033-7FFA42099BC1 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='8B45399C-2B76-4DD9-A033-7FFA42099BC1', @RelatedEntityNameFieldMap='CommunicationProvider';
+/* SQL text to update entity field related entity name field map for entity field ID 858C186B-D542-4BC3-B995-8C5FD9F8E67D */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='858C186B-D542-4BC3-B995-8C5FD9F8E67D', @RelatedEntityNameFieldMap='CommunicationProvider';
 
-/* SQL text to update entity field related entity name field map for entity field ID F2B9F9A3-6F9D-43CD-89B4-80B6F8CA4097 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='F2B9F9A3-6F9D-43CD-89B4-80B6F8CA4097', @RelatedEntityNameFieldMap='Credential';
+/* SQL text to update entity field related entity name field map for entity field ID 516344AD-5ADA-4D41-92E1-45B5E71ACF95 */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='516344AD-5ADA-4D41-92E1-45B5E71ACF95', @RelatedEntityNameFieldMap='Credential';
 
-/* SQL text to update entity field related entity name field map for entity field ID BC2F1D68-779A-4B65-ABE1-3C4544A114E1 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='BC2F1D68-779A-4B65-ABE1-3C4544A114E1', @RelatedEntityNameFieldMap='BaseMessageType';
+/* SQL text to update entity field related entity name field map for entity field ID CB591CFD-1EED-4056-BAB5-620F03FD054D */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='CB591CFD-1EED-4056-BAB5-620F03FD054D', @RelatedEntityNameFieldMap='BaseMessageType';
 
 /* Index for Foreign Keys for CommunicationSubscription */
 -----------------------------------------------------------------
@@ -7611,8 +7827,307 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteCommunicationSubscription] T
 
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteCommunicationSubscription] TO [cdp_Developer], [cdp_Integration];
 
-/* SQL text to update entity field related entity name field map for entity field ID 6C369AA9-E938-4970-81BF-85BADA509098 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='6C369AA9-E938-4970-81BF-85BADA509098', @RelatedEntityNameFieldMap='SourceEntity';
+/* SQL text to update entity field related entity name field map for entity field ID E04564BE-6387-4DEE-9A1B-9066EFF02FBA */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='E04564BE-6387-4DEE-9A1B-9066EFF02FBA', @RelatedEntityNameFieldMap='CommunicationBaseMessageType';
+
+/* SQL text to update entity field related entity name field map for entity field ID 46CD22A0-8E05-4C2C-9A26-CE148E28BBF1 */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='46CD22A0-8E05-4C2C-9A26-CE148E28BBF1', @RelatedEntityNameFieldMap='SourceType';
+
+/* SQL text to update entity field related entity name field map for entity field ID 3F1238D7-85B0-4E8A-89D3-48F513235D5F */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='3F1238D7-85B0-4E8A-89D3-48F513235D5F', @RelatedEntityNameFieldMap='SourceEntity';
+
+/* Index for Foreign Keys for ConversationDetailSourceType */
+-----------------------------------------------------------------
+-- SQL Code Generation
+-- Entity: MJ: Conversation Detail Source Types
+-- Item: Index for Foreign Keys
+--
+-- This was generated by the MemberJunction CodeGen tool.
+-- This file should NOT be edited by hand.
+-----------------------------------------------------------------
+-- Index for foreign key CommunicationBaseMessageTypeID in table ConversationDetailSourceType
+-- Skipped when the index exists or another unfiltered index already leads with the column.
+IF NOT EXISTS (
+    SELECT 1
+    FROM sys.indexes
+    WHERE name = 'IDX_AUTO_MJ_FKEY_ConversationDetailSourceType_CommunicationBaseMessageTypeID'
+    AND object_id = OBJECT_ID('[${flyway:defaultSchema}].[ConversationDetailSourceType]')
+    UNION ALL
+    SELECT 1
+    FROM sys.indexes i
+    WHERE i.object_id = OBJECT_ID('[${flyway:defaultSchema}].[ConversationDetailSourceType]')
+    AND i.has_filter = 0
+    AND i.is_disabled = 0
+    AND i.is_hypothetical = 0
+    AND (
+        SELECT COUNT(*)
+        FROM sys.index_columns ic
+        WHERE ic.object_id = i.object_id
+        AND ic.index_id = i.index_id
+        AND ic.is_included_column = 0
+        AND ((ic.key_ordinal = 1 AND COL_NAME(ic.object_id, ic.column_id) = 'CommunicationBaseMessageTypeID'))
+    ) = 1
+)
+CREATE INDEX IDX_AUTO_MJ_FKEY_ConversationDetailSourceType_CommunicationBaseMessageTypeID ON [${flyway:defaultSchema}].[ConversationDetailSourceType] ([CommunicationBaseMessageTypeID]);
+
+/* Base View SQL for MJ: Conversation Detail Source Types */
+-----------------------------------------------------------------
+-- SQL Code Generation
+-- Entity: MJ: Conversation Detail Source Types
+-- Item: vwConversationDetailSourceTypes
+--
+-- This was generated by the MemberJunction CodeGen tool.
+-- This file should NOT be edited by hand.
+-----------------------------------------------------------------
+
+------------------------------------------------------------
+----- BASE VIEW FOR ENTITY:      MJ: Conversation Detail Source Types
+-----               SCHEMA:      ${flyway:defaultSchema}
+-----               BASE TABLE:  ConversationDetailSourceType
+-----               PRIMARY KEY: ID
+------------------------------------------------------------
+IF OBJECT_ID('[${flyway:defaultSchema}].[vwConversationDetailSourceTypes]', 'V') IS NOT NULL
+    DROP VIEW [${flyway:defaultSchema}].[vwConversationDetailSourceTypes];
+GO
+
+CREATE VIEW [${flyway:defaultSchema}].[vwConversationDetailSourceTypes]
+AS
+SELECT
+    c.*,
+    MJCommunicationBaseMessageType_CommunicationBaseMessageTypeID.[Type] AS [CommunicationBaseMessageType]
+FROM
+    [${flyway:defaultSchema}].[ConversationDetailSourceType] AS c
+LEFT OUTER JOIN
+    [${flyway:defaultSchema}].[CommunicationBaseMessageType] AS MJCommunicationBaseMessageType_CommunicationBaseMessageTypeID
+  ON
+    [c].[CommunicationBaseMessageTypeID] = MJCommunicationBaseMessageType_CommunicationBaseMessageTypeID.[ID]
+GO
+GRANT SELECT ON [${flyway:defaultSchema}].[vwConversationDetailSourceTypes] TO [cdp_UI], [cdp_Developer], [cdp_Integration];
+
+/* Base View Permissions SQL for MJ: Conversation Detail Source Types */
+-----------------------------------------------------------------
+-- SQL Code Generation
+-- Entity: MJ: Conversation Detail Source Types
+-- Item: Permissions for vwConversationDetailSourceTypes
+--
+-- This was generated by the MemberJunction CodeGen tool.
+-- This file should NOT be edited by hand.
+-----------------------------------------------------------------
+
+GRANT SELECT ON [${flyway:defaultSchema}].[vwConversationDetailSourceTypes] TO [cdp_UI], [cdp_Developer], [cdp_Integration];
+
+/* spCreate SQL for MJ: Conversation Detail Source Types */
+-----------------------------------------------------------------
+-- SQL Code Generation
+-- Entity: MJ: Conversation Detail Source Types
+-- Item: spCreateConversationDetailSourceType
+--
+-- This was generated by the MemberJunction CodeGen tool.
+-- This file should NOT be edited by hand.
+-----------------------------------------------------------------
+
+------------------------------------------------------------
+----- CREATE PROCEDURE FOR ConversationDetailSourceType
+------------------------------------------------------------
+IF OBJECT_ID('[${flyway:defaultSchema}].[spCreateConversationDetailSourceType]', 'P') IS NOT NULL
+    DROP PROCEDURE [${flyway:defaultSchema}].[spCreateConversationDetailSourceType];
+GO
+
+CREATE PROCEDURE [${flyway:defaultSchema}].[spCreateConversationDetailSourceType]
+    @ID uniqueidentifier = NULL,
+    @Name nvarchar(100),
+    @Description_Clear bit = 0,
+    @Description nvarchar(500) = NULL,
+    @IconClass_Clear bit = 0,
+    @IconClass nvarchar(100) = NULL,
+    @CommunicationBaseMessageTypeID_Clear bit = 0,
+    @CommunicationBaseMessageTypeID uniqueidentifier = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @InsertedRow TABLE ([ID] UNIQUEIDENTIFIER)
+
+    IF @ID IS NOT NULL
+    BEGIN
+        -- User provided a value, use it
+        INSERT INTO [${flyway:defaultSchema}].[ConversationDetailSourceType]
+            (
+                [ID],
+                [Name],
+                [Description],
+                [IconClass],
+                [CommunicationBaseMessageTypeID]
+            )
+        OUTPUT INSERTED.[ID] INTO @InsertedRow
+        VALUES
+            (
+                @ID,
+                @Name,
+                CASE WHEN @Description_Clear = 1 THEN NULL ELSE ISNULL(@Description, NULL) END,
+                CASE WHEN @IconClass_Clear = 1 THEN NULL ELSE ISNULL(@IconClass, NULL) END,
+                CASE WHEN @CommunicationBaseMessageTypeID_Clear = 1 THEN NULL ELSE ISNULL(@CommunicationBaseMessageTypeID, NULL) END
+            )
+    END
+    ELSE
+    BEGIN
+        -- No value provided, let database use its default (e.g., NEWSEQUENTIALID())
+        INSERT INTO [${flyway:defaultSchema}].[ConversationDetailSourceType]
+            (
+                [Name],
+                [Description],
+                [IconClass],
+                [CommunicationBaseMessageTypeID]
+            )
+        OUTPUT INSERTED.[ID] INTO @InsertedRow
+        VALUES
+            (
+                @Name,
+                CASE WHEN @Description_Clear = 1 THEN NULL ELSE ISNULL(@Description, NULL) END,
+                CASE WHEN @IconClass_Clear = 1 THEN NULL ELSE ISNULL(@IconClass, NULL) END,
+                CASE WHEN @CommunicationBaseMessageTypeID_Clear = 1 THEN NULL ELSE ISNULL(@CommunicationBaseMessageTypeID, NULL) END
+            )
+    END
+    -- return the new record from the base view, which might have some calculated fields
+    SELECT * FROM [${flyway:defaultSchema}].[vwConversationDetailSourceTypes] WHERE [ID] = (SELECT [ID] FROM @InsertedRow)
+END
+GO
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spCreateConversationDetailSourceType] TO [cdp_Developer], [cdp_Integration];
+
+/* spCreate Permissions for MJ: Conversation Detail Source Types */
+
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spCreateConversationDetailSourceType] TO [cdp_Developer], [cdp_Integration];
+
+/* spUpdate SQL for MJ: Conversation Detail Source Types */
+-----------------------------------------------------------------
+-- SQL Code Generation
+-- Entity: MJ: Conversation Detail Source Types
+-- Item: spUpdateConversationDetailSourceType
+--
+-- This was generated by the MemberJunction CodeGen tool.
+-- This file should NOT be edited by hand.
+-----------------------------------------------------------------
+
+------------------------------------------------------------
+----- UPDATE PROCEDURE FOR ConversationDetailSourceType
+------------------------------------------------------------
+IF OBJECT_ID('[${flyway:defaultSchema}].[spUpdateConversationDetailSourceType]', 'P') IS NOT NULL
+    DROP PROCEDURE [${flyway:defaultSchema}].[spUpdateConversationDetailSourceType];
+GO
+
+CREATE PROCEDURE [${flyway:defaultSchema}].[spUpdateConversationDetailSourceType]
+    @ID uniqueidentifier,
+    @Name nvarchar(100) = NULL,
+    @Description_Clear bit = 0,
+    @Description nvarchar(500) = NULL,
+    @IconClass_Clear bit = 0,
+    @IconClass nvarchar(100) = NULL,
+    @CommunicationBaseMessageTypeID_Clear bit = 0,
+    @CommunicationBaseMessageTypeID uniqueidentifier = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    UPDATE
+        [${flyway:defaultSchema}].[ConversationDetailSourceType]
+    SET
+        [Name] = ISNULL(@Name, [Name]),
+        [Description] = CASE WHEN @Description_Clear = 1 THEN NULL ELSE ISNULL(@Description, [Description]) END,
+        [IconClass] = CASE WHEN @IconClass_Clear = 1 THEN NULL ELSE ISNULL(@IconClass, [IconClass]) END,
+        [CommunicationBaseMessageTypeID] = CASE WHEN @CommunicationBaseMessageTypeID_Clear = 1 THEN NULL ELSE ISNULL(@CommunicationBaseMessageTypeID, [CommunicationBaseMessageTypeID]) END,
+        [__mj_UpdatedAt] = GETUTCDATE()
+    WHERE
+        [ID] = @ID
+
+    -- Check if the update was successful
+    IF @@ROWCOUNT = 0
+        -- Nothing was updated, return no rows, but column structure from base view intact, semantically correct this way.
+        SELECT TOP 0 * FROM [${flyway:defaultSchema}].[vwConversationDetailSourceTypes] WHERE 1=0
+    ELSE
+        -- Return the updated record so the caller can see the updated values and any calculated fields
+        SELECT
+                                        *
+                                    FROM
+                                        [${flyway:defaultSchema}].[vwConversationDetailSourceTypes]
+                                    WHERE
+                                        [ID] = @ID
+                                    
+END
+GO
+
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spUpdateConversationDetailSourceType] TO [cdp_Developer], [cdp_Integration]
+GO
+
+------------------------------------------------------------
+----- TRIGGER FOR __mj_UpdatedAt field for the ConversationDetailSourceType table
+------------------------------------------------------------
+IF OBJECT_ID('[${flyway:defaultSchema}].[trgUpdateConversationDetailSourceType]', 'TR') IS NOT NULL
+    DROP TRIGGER [${flyway:defaultSchema}].[trgUpdateConversationDetailSourceType];
+GO
+CREATE TRIGGER [${flyway:defaultSchema}].trgUpdateConversationDetailSourceType
+ON [${flyway:defaultSchema}].[ConversationDetailSourceType]
+AFTER UPDATE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF NOT UPDATE([__mj_UpdatedAt])
+    BEGIN
+        UPDATE
+            [${flyway:defaultSchema}].[ConversationDetailSourceType]
+        SET
+            __mj_UpdatedAt = GETUTCDATE()
+        FROM
+            [${flyway:defaultSchema}].[ConversationDetailSourceType] AS _organicTable
+        INNER JOIN
+            INSERTED AS I ON
+            _organicTable.[ID] = I.[ID];
+    END
+END;
+GO
+
+/* spUpdate Permissions for MJ: Conversation Detail Source Types */
+
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spUpdateConversationDetailSourceType] TO [cdp_Developer], [cdp_Integration];
+
+/* spDelete SQL for MJ: Conversation Detail Source Types */
+-----------------------------------------------------------------
+-- SQL Code Generation
+-- Entity: MJ: Conversation Detail Source Types
+-- Item: spDeleteConversationDetailSourceType
+--
+-- This was generated by the MemberJunction CodeGen tool.
+-- This file should NOT be edited by hand.
+-----------------------------------------------------------------
+
+------------------------------------------------------------
+----- DELETE PROCEDURE FOR ConversationDetailSourceType
+------------------------------------------------------------
+IF OBJECT_ID('[${flyway:defaultSchema}].[spDeleteConversationDetailSourceType]', 'P') IS NOT NULL
+    DROP PROCEDURE [${flyway:defaultSchema}].[spDeleteConversationDetailSourceType];
+GO
+
+CREATE PROCEDURE [${flyway:defaultSchema}].[spDeleteConversationDetailSourceType]
+    @ID uniqueidentifier
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    DELETE FROM
+        [${flyway:defaultSchema}].[ConversationDetailSourceType]
+    WHERE
+        [ID] = @ID
+
+
+    -- Check if the delete was successful
+    IF @@ROWCOUNT = 0
+        SELECT NULL AS [ID] -- Return NULL for all primary key fields to indicate no record was deleted
+    ELSE
+        SELECT @ID AS [ID] -- Return the primary key values to indicate we successfully deleted the record
+END
+GO
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteConversationDetailSourceType] TO [cdp_Developer], [cdp_Integration];
+
+/* spDelete Permissions for MJ: Conversation Detail Source Types */
+
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteConversationDetailSourceType] TO [cdp_Developer], [cdp_Integration];
 
 /* Index for Foreign Keys for ConversationDetail */
 -----------------------------------------------------------------
@@ -7847,6 +8362,31 @@ IF NOT EXISTS (
     ) = 1
 )
 CREATE INDEX IDX_AUTO_MJ_FKEY_ConversationDetail_BranchID ON [${flyway:defaultSchema}].[ConversationDetail] ([BranchID]);
+
+-- Index for foreign key SourceTypeID in table ConversationDetail
+-- Skipped when the index exists or another unfiltered index already leads with the column.
+IF NOT EXISTS (
+    SELECT 1
+    FROM sys.indexes
+    WHERE name = 'IDX_AUTO_MJ_FKEY_ConversationDetail_SourceTypeID'
+    AND object_id = OBJECT_ID('[${flyway:defaultSchema}].[ConversationDetail]')
+    UNION ALL
+    SELECT 1
+    FROM sys.indexes i
+    WHERE i.object_id = OBJECT_ID('[${flyway:defaultSchema}].[ConversationDetail]')
+    AND i.has_filter = 0
+    AND i.is_disabled = 0
+    AND i.is_hypothetical = 0
+    AND (
+        SELECT COUNT(*)
+        FROM sys.index_columns ic
+        WHERE ic.object_id = i.object_id
+        AND ic.index_id = i.index_id
+        AND ic.is_included_column = 0
+        AND ((ic.key_ordinal = 1 AND COL_NAME(ic.object_id, ic.column_id) = 'SourceTypeID'))
+    ) = 1
+)
+CREATE INDEX IDX_AUTO_MJ_FKEY_ConversationDetail_SourceTypeID ON [${flyway:defaultSchema}].[ConversationDetail] ([SourceTypeID]);
 
 -- Index for foreign key SourceEntityID in table ConversationDetail
 -- Skipped when the index exists or another unfiltered index already leads with the column.
@@ -8156,6 +8696,7 @@ SELECT
     MJAIAgent_AgentID.[Name] AS [Agent],
     MJTestRun_TestRunID.[Test] AS [TestRun],
     MJConversationBranch_BranchID.[Name] AS [Branch],
+    MJConversationDetailSourceType_SourceTypeID.[Name] AS [SourceType],
     MJEntity_SourceEntityID.[Name] AS [SourceEntity],
     hier_ParentID.RootID AS [RootParentID],
     hier_ParentID.Depth AS [ParentIDDepth],
@@ -8196,6 +8737,10 @@ LEFT OUTER JOIN
     [${flyway:defaultSchema}].[ConversationBranch] AS MJConversationBranch_BranchID
   ON
     [c].[BranchID] = MJConversationBranch_BranchID.[ID]
+LEFT OUTER JOIN
+    [${flyway:defaultSchema}].[ConversationDetailSourceType] AS MJConversationDetailSourceType_SourceTypeID
+  ON
+    [c].[SourceTypeID] = MJConversationDetailSourceType_SourceTypeID.[ID]
 LEFT OUTER JOIN
     [${flyway:defaultSchema}].[Entity] AS MJEntity_SourceEntityID
   ON
@@ -8297,8 +8842,8 @@ CREATE PROCEDURE [${flyway:defaultSchema}].[spCreateConversationDetail]
     @BranchID uniqueidentifier = NULL,
     @ReplacedAt_Clear bit = 0,
     @ReplacedAt datetimeoffset = NULL,
-    @SourceType_Clear bit = 0,
-    @SourceType nvarchar(50) = NULL,
+    @SourceTypeID_Clear bit = 0,
+    @SourceTypeID uniqueidentifier = NULL,
     @SourceEntityID_Clear bit = 0,
     @SourceEntityID uniqueidentifier = NULL,
     @SourceRecordID_Clear bit = 0,
@@ -8345,7 +8890,7 @@ BEGIN
                 [MediaType],
                 [BranchID],
                 [ReplacedAt],
-                [SourceType],
+                [SourceTypeID],
                 [SourceEntityID],
                 [SourceRecordID]
             )
@@ -8384,7 +8929,7 @@ BEGIN
                 CASE WHEN @MediaType_Clear = 1 THEN NULL ELSE ISNULL(@MediaType, NULL) END,
                 CASE WHEN @BranchID_Clear = 1 THEN NULL ELSE ISNULL(@BranchID, NULL) END,
                 CASE WHEN @ReplacedAt_Clear = 1 THEN NULL ELSE ISNULL(@ReplacedAt, NULL) END,
-                CASE WHEN @SourceType_Clear = 1 THEN NULL ELSE ISNULL(@SourceType, NULL) END,
+                CASE WHEN @SourceTypeID_Clear = 1 THEN NULL ELSE ISNULL(@SourceTypeID, NULL) END,
                 CASE WHEN @SourceEntityID_Clear = 1 THEN NULL ELSE ISNULL(@SourceEntityID, NULL) END,
                 CASE WHEN @SourceRecordID_Clear = 1 THEN NULL ELSE ISNULL(@SourceRecordID, NULL) END
             )
@@ -8425,7 +8970,7 @@ BEGIN
                 [MediaType],
                 [BranchID],
                 [ReplacedAt],
-                [SourceType],
+                [SourceTypeID],
                 [SourceEntityID],
                 [SourceRecordID]
             )
@@ -8463,7 +9008,7 @@ BEGIN
                 CASE WHEN @MediaType_Clear = 1 THEN NULL ELSE ISNULL(@MediaType, NULL) END,
                 CASE WHEN @BranchID_Clear = 1 THEN NULL ELSE ISNULL(@BranchID, NULL) END,
                 CASE WHEN @ReplacedAt_Clear = 1 THEN NULL ELSE ISNULL(@ReplacedAt, NULL) END,
-                CASE WHEN @SourceType_Clear = 1 THEN NULL ELSE ISNULL(@SourceType, NULL) END,
+                CASE WHEN @SourceTypeID_Clear = 1 THEN NULL ELSE ISNULL(@SourceTypeID, NULL) END,
                 CASE WHEN @SourceEntityID_Clear = 1 THEN NULL ELSE ISNULL(@SourceEntityID, NULL) END,
                 CASE WHEN @SourceRecordID_Clear = 1 THEN NULL ELSE ISNULL(@SourceRecordID, NULL) END
             )
@@ -8558,8 +9103,8 @@ CREATE PROCEDURE [${flyway:defaultSchema}].[spUpdateConversationDetail]
     @BranchID uniqueidentifier = NULL,
     @ReplacedAt_Clear bit = 0,
     @ReplacedAt datetimeoffset = NULL,
-    @SourceType_Clear bit = 0,
-    @SourceType nvarchar(50) = NULL,
+    @SourceTypeID_Clear bit = 0,
+    @SourceTypeID uniqueidentifier = NULL,
     @SourceEntityID_Clear bit = 0,
     @SourceEntityID uniqueidentifier = NULL,
     @SourceRecordID_Clear bit = 0,
@@ -8601,7 +9146,7 @@ BEGIN
         [MediaType] = CASE WHEN @MediaType_Clear = 1 THEN NULL ELSE ISNULL(@MediaType, [MediaType]) END,
         [BranchID] = CASE WHEN @BranchID_Clear = 1 THEN NULL ELSE ISNULL(@BranchID, [BranchID]) END,
         [ReplacedAt] = CASE WHEN @ReplacedAt_Clear = 1 THEN NULL ELSE ISNULL(@ReplacedAt, [ReplacedAt]) END,
-        [SourceType] = CASE WHEN @SourceType_Clear = 1 THEN NULL ELSE ISNULL(@SourceType, [SourceType]) END,
+        [SourceTypeID] = CASE WHEN @SourceTypeID_Clear = 1 THEN NULL ELSE ISNULL(@SourceTypeID, [SourceTypeID]) END,
         [SourceEntityID] = CASE WHEN @SourceEntityID_Clear = 1 THEN NULL ELSE ISNULL(@SourceEntityID, [SourceEntityID]) END,
         [SourceRecordID] = CASE WHEN @SourceRecordID_Clear = 1 THEN NULL ELSE ISNULL(@SourceRecordID, [SourceRecordID]) END,
         [__mj_UpdatedAt] = GETUTCDATE()
@@ -9080,16 +9625,16 @@ BEGIN
     DECLARE @MJConversationDetails_ParentID_MediaType nvarchar(20)
     DECLARE @MJConversationDetails_ParentID_BranchID uniqueidentifier
     DECLARE @MJConversationDetails_ParentID_ReplacedAt datetimeoffset
-    DECLARE @MJConversationDetails_ParentID_SourceType nvarchar(50)
+    DECLARE @MJConversationDetails_ParentID_SourceTypeID uniqueidentifier
     DECLARE @MJConversationDetails_ParentID_SourceEntityID uniqueidentifier
     DECLARE @MJConversationDetails_ParentID_SourceRecordID nvarchar(450)
     DECLARE cascade_update_MJConversationDetails_ParentID_cursor CURSOR FOR
-        SELECT [ID], [ConversationID], [ExternalID], [Role], [Message], [Error], [HiddenToUser], [UserRating], [UserFeedback], [ReflectionInsights], [SummaryOfEarlierConversation], [UserID], [ArtifactID], [ArtifactVersionID], [CompletionTime], [IsPinned], [ParentID], [AgentID], [Status], [SuggestedResponses], [TestRunID], [ResponseForm], [ActionableCommands], [AutomaticCommands], [OriginalMessageChanged], [AgentSessionID], [TurnEndedAt], [UtteranceStartMs], [UtteranceEndMs], [MediaType], [BranchID], [ReplacedAt], [SourceType], [SourceEntityID], [SourceRecordID]
+        SELECT [ID], [ConversationID], [ExternalID], [Role], [Message], [Error], [HiddenToUser], [UserRating], [UserFeedback], [ReflectionInsights], [SummaryOfEarlierConversation], [UserID], [ArtifactID], [ArtifactVersionID], [CompletionTime], [IsPinned], [ParentID], [AgentID], [Status], [SuggestedResponses], [TestRunID], [ResponseForm], [ActionableCommands], [AutomaticCommands], [OriginalMessageChanged], [AgentSessionID], [TurnEndedAt], [UtteranceStartMs], [UtteranceEndMs], [MediaType], [BranchID], [ReplacedAt], [SourceTypeID], [SourceEntityID], [SourceRecordID]
         FROM [${flyway:defaultSchema}].[ConversationDetail]
         WHERE [ParentID] = @ID
 
     OPEN cascade_update_MJConversationDetails_ParentID_cursor
-    FETCH NEXT FROM cascade_update_MJConversationDetails_ParentID_cursor INTO @MJConversationDetails_ParentIDID, @MJConversationDetails_ParentID_ConversationID, @MJConversationDetails_ParentID_ExternalID, @MJConversationDetails_ParentID_Role, @MJConversationDetails_ParentID_Message, @MJConversationDetails_ParentID_Error, @MJConversationDetails_ParentID_HiddenToUser, @MJConversationDetails_ParentID_UserRating, @MJConversationDetails_ParentID_UserFeedback, @MJConversationDetails_ParentID_ReflectionInsights, @MJConversationDetails_ParentID_SummaryOfEarlierConversation, @MJConversationDetails_ParentID_UserID, @MJConversationDetails_ParentID_ArtifactID, @MJConversationDetails_ParentID_ArtifactVersionID, @MJConversationDetails_ParentID_CompletionTime, @MJConversationDetails_ParentID_IsPinned, @MJConversationDetails_ParentID_ParentID, @MJConversationDetails_ParentID_AgentID, @MJConversationDetails_ParentID_Status, @MJConversationDetails_ParentID_SuggestedResponses, @MJConversationDetails_ParentID_TestRunID, @MJConversationDetails_ParentID_ResponseForm, @MJConversationDetails_ParentID_ActionableCommands, @MJConversationDetails_ParentID_AutomaticCommands, @MJConversationDetails_ParentID_OriginalMessageChanged, @MJConversationDetails_ParentID_AgentSessionID, @MJConversationDetails_ParentID_TurnEndedAt, @MJConversationDetails_ParentID_UtteranceStartMs, @MJConversationDetails_ParentID_UtteranceEndMs, @MJConversationDetails_ParentID_MediaType, @MJConversationDetails_ParentID_BranchID, @MJConversationDetails_ParentID_ReplacedAt, @MJConversationDetails_ParentID_SourceType, @MJConversationDetails_ParentID_SourceEntityID, @MJConversationDetails_ParentID_SourceRecordID
+    FETCH NEXT FROM cascade_update_MJConversationDetails_ParentID_cursor INTO @MJConversationDetails_ParentIDID, @MJConversationDetails_ParentID_ConversationID, @MJConversationDetails_ParentID_ExternalID, @MJConversationDetails_ParentID_Role, @MJConversationDetails_ParentID_Message, @MJConversationDetails_ParentID_Error, @MJConversationDetails_ParentID_HiddenToUser, @MJConversationDetails_ParentID_UserRating, @MJConversationDetails_ParentID_UserFeedback, @MJConversationDetails_ParentID_ReflectionInsights, @MJConversationDetails_ParentID_SummaryOfEarlierConversation, @MJConversationDetails_ParentID_UserID, @MJConversationDetails_ParentID_ArtifactID, @MJConversationDetails_ParentID_ArtifactVersionID, @MJConversationDetails_ParentID_CompletionTime, @MJConversationDetails_ParentID_IsPinned, @MJConversationDetails_ParentID_ParentID, @MJConversationDetails_ParentID_AgentID, @MJConversationDetails_ParentID_Status, @MJConversationDetails_ParentID_SuggestedResponses, @MJConversationDetails_ParentID_TestRunID, @MJConversationDetails_ParentID_ResponseForm, @MJConversationDetails_ParentID_ActionableCommands, @MJConversationDetails_ParentID_AutomaticCommands, @MJConversationDetails_ParentID_OriginalMessageChanged, @MJConversationDetails_ParentID_AgentSessionID, @MJConversationDetails_ParentID_TurnEndedAt, @MJConversationDetails_ParentID_UtteranceStartMs, @MJConversationDetails_ParentID_UtteranceEndMs, @MJConversationDetails_ParentID_MediaType, @MJConversationDetails_ParentID_BranchID, @MJConversationDetails_ParentID_ReplacedAt, @MJConversationDetails_ParentID_SourceTypeID, @MJConversationDetails_ParentID_SourceEntityID, @MJConversationDetails_ParentID_SourceRecordID
 
     WHILE @@FETCH_STATUS = 0
     BEGIN
@@ -9097,9 +9642,9 @@ BEGIN
         SET @MJConversationDetails_ParentID_ParentID = NULL
 
         -- Call the update SP for the related entity
-        EXEC [${flyway:defaultSchema}].[spUpdateConversationDetail] @ID = @MJConversationDetails_ParentIDID, @ConversationID = @MJConversationDetails_ParentID_ConversationID, @ExternalID = @MJConversationDetails_ParentID_ExternalID, @Role = @MJConversationDetails_ParentID_Role, @Message = @MJConversationDetails_ParentID_Message, @Error = @MJConversationDetails_ParentID_Error, @HiddenToUser = @MJConversationDetails_ParentID_HiddenToUser, @UserRating = @MJConversationDetails_ParentID_UserRating, @UserFeedback = @MJConversationDetails_ParentID_UserFeedback, @ReflectionInsights = @MJConversationDetails_ParentID_ReflectionInsights, @SummaryOfEarlierConversation = @MJConversationDetails_ParentID_SummaryOfEarlierConversation, @UserID = @MJConversationDetails_ParentID_UserID, @ArtifactID = @MJConversationDetails_ParentID_ArtifactID, @ArtifactVersionID = @MJConversationDetails_ParentID_ArtifactVersionID, @CompletionTime = @MJConversationDetails_ParentID_CompletionTime, @IsPinned = @MJConversationDetails_ParentID_IsPinned, @ParentID_Clear = 1, @ParentID = @MJConversationDetails_ParentID_ParentID, @AgentID = @MJConversationDetails_ParentID_AgentID, @Status = @MJConversationDetails_ParentID_Status, @SuggestedResponses = @MJConversationDetails_ParentID_SuggestedResponses, @TestRunID = @MJConversationDetails_ParentID_TestRunID, @ResponseForm = @MJConversationDetails_ParentID_ResponseForm, @ActionableCommands = @MJConversationDetails_ParentID_ActionableCommands, @AutomaticCommands = @MJConversationDetails_ParentID_AutomaticCommands, @OriginalMessageChanged = @MJConversationDetails_ParentID_OriginalMessageChanged, @AgentSessionID = @MJConversationDetails_ParentID_AgentSessionID, @TurnEndedAt = @MJConversationDetails_ParentID_TurnEndedAt, @UtteranceStartMs = @MJConversationDetails_ParentID_UtteranceStartMs, @UtteranceEndMs = @MJConversationDetails_ParentID_UtteranceEndMs, @MediaType = @MJConversationDetails_ParentID_MediaType, @BranchID = @MJConversationDetails_ParentID_BranchID, @ReplacedAt = @MJConversationDetails_ParentID_ReplacedAt, @SourceType = @MJConversationDetails_ParentID_SourceType, @SourceEntityID = @MJConversationDetails_ParentID_SourceEntityID, @SourceRecordID = @MJConversationDetails_ParentID_SourceRecordID
+        EXEC [${flyway:defaultSchema}].[spUpdateConversationDetail] @ID = @MJConversationDetails_ParentIDID, @ConversationID = @MJConversationDetails_ParentID_ConversationID, @ExternalID = @MJConversationDetails_ParentID_ExternalID, @Role = @MJConversationDetails_ParentID_Role, @Message = @MJConversationDetails_ParentID_Message, @Error = @MJConversationDetails_ParentID_Error, @HiddenToUser = @MJConversationDetails_ParentID_HiddenToUser, @UserRating = @MJConversationDetails_ParentID_UserRating, @UserFeedback = @MJConversationDetails_ParentID_UserFeedback, @ReflectionInsights = @MJConversationDetails_ParentID_ReflectionInsights, @SummaryOfEarlierConversation = @MJConversationDetails_ParentID_SummaryOfEarlierConversation, @UserID = @MJConversationDetails_ParentID_UserID, @ArtifactID = @MJConversationDetails_ParentID_ArtifactID, @ArtifactVersionID = @MJConversationDetails_ParentID_ArtifactVersionID, @CompletionTime = @MJConversationDetails_ParentID_CompletionTime, @IsPinned = @MJConversationDetails_ParentID_IsPinned, @ParentID_Clear = 1, @ParentID = @MJConversationDetails_ParentID_ParentID, @AgentID = @MJConversationDetails_ParentID_AgentID, @Status = @MJConversationDetails_ParentID_Status, @SuggestedResponses = @MJConversationDetails_ParentID_SuggestedResponses, @TestRunID = @MJConversationDetails_ParentID_TestRunID, @ResponseForm = @MJConversationDetails_ParentID_ResponseForm, @ActionableCommands = @MJConversationDetails_ParentID_ActionableCommands, @AutomaticCommands = @MJConversationDetails_ParentID_AutomaticCommands, @OriginalMessageChanged = @MJConversationDetails_ParentID_OriginalMessageChanged, @AgentSessionID = @MJConversationDetails_ParentID_AgentSessionID, @TurnEndedAt = @MJConversationDetails_ParentID_TurnEndedAt, @UtteranceStartMs = @MJConversationDetails_ParentID_UtteranceStartMs, @UtteranceEndMs = @MJConversationDetails_ParentID_UtteranceEndMs, @MediaType = @MJConversationDetails_ParentID_MediaType, @BranchID = @MJConversationDetails_ParentID_BranchID, @ReplacedAt = @MJConversationDetails_ParentID_ReplacedAt, @SourceTypeID = @MJConversationDetails_ParentID_SourceTypeID, @SourceEntityID = @MJConversationDetails_ParentID_SourceEntityID, @SourceRecordID = @MJConversationDetails_ParentID_SourceRecordID
 
-        FETCH NEXT FROM cascade_update_MJConversationDetails_ParentID_cursor INTO @MJConversationDetails_ParentIDID, @MJConversationDetails_ParentID_ConversationID, @MJConversationDetails_ParentID_ExternalID, @MJConversationDetails_ParentID_Role, @MJConversationDetails_ParentID_Message, @MJConversationDetails_ParentID_Error, @MJConversationDetails_ParentID_HiddenToUser, @MJConversationDetails_ParentID_UserRating, @MJConversationDetails_ParentID_UserFeedback, @MJConversationDetails_ParentID_ReflectionInsights, @MJConversationDetails_ParentID_SummaryOfEarlierConversation, @MJConversationDetails_ParentID_UserID, @MJConversationDetails_ParentID_ArtifactID, @MJConversationDetails_ParentID_ArtifactVersionID, @MJConversationDetails_ParentID_CompletionTime, @MJConversationDetails_ParentID_IsPinned, @MJConversationDetails_ParentID_ParentID, @MJConversationDetails_ParentID_AgentID, @MJConversationDetails_ParentID_Status, @MJConversationDetails_ParentID_SuggestedResponses, @MJConversationDetails_ParentID_TestRunID, @MJConversationDetails_ParentID_ResponseForm, @MJConversationDetails_ParentID_ActionableCommands, @MJConversationDetails_ParentID_AutomaticCommands, @MJConversationDetails_ParentID_OriginalMessageChanged, @MJConversationDetails_ParentID_AgentSessionID, @MJConversationDetails_ParentID_TurnEndedAt, @MJConversationDetails_ParentID_UtteranceStartMs, @MJConversationDetails_ParentID_UtteranceEndMs, @MJConversationDetails_ParentID_MediaType, @MJConversationDetails_ParentID_BranchID, @MJConversationDetails_ParentID_ReplacedAt, @MJConversationDetails_ParentID_SourceType, @MJConversationDetails_ParentID_SourceEntityID, @MJConversationDetails_ParentID_SourceRecordID
+        FETCH NEXT FROM cascade_update_MJConversationDetails_ParentID_cursor INTO @MJConversationDetails_ParentIDID, @MJConversationDetails_ParentID_ConversationID, @MJConversationDetails_ParentID_ExternalID, @MJConversationDetails_ParentID_Role, @MJConversationDetails_ParentID_Message, @MJConversationDetails_ParentID_Error, @MJConversationDetails_ParentID_HiddenToUser, @MJConversationDetails_ParentID_UserRating, @MJConversationDetails_ParentID_UserFeedback, @MJConversationDetails_ParentID_ReflectionInsights, @MJConversationDetails_ParentID_SummaryOfEarlierConversation, @MJConversationDetails_ParentID_UserID, @MJConversationDetails_ParentID_ArtifactID, @MJConversationDetails_ParentID_ArtifactVersionID, @MJConversationDetails_ParentID_CompletionTime, @MJConversationDetails_ParentID_IsPinned, @MJConversationDetails_ParentID_ParentID, @MJConversationDetails_ParentID_AgentID, @MJConversationDetails_ParentID_Status, @MJConversationDetails_ParentID_SuggestedResponses, @MJConversationDetails_ParentID_TestRunID, @MJConversationDetails_ParentID_ResponseForm, @MJConversationDetails_ParentID_ActionableCommands, @MJConversationDetails_ParentID_AutomaticCommands, @MJConversationDetails_ParentID_OriginalMessageChanged, @MJConversationDetails_ParentID_AgentSessionID, @MJConversationDetails_ParentID_TurnEndedAt, @MJConversationDetails_ParentID_UtteranceStartMs, @MJConversationDetails_ParentID_UtteranceEndMs, @MJConversationDetails_ParentID_MediaType, @MJConversationDetails_ParentID_BranchID, @MJConversationDetails_ParentID_ReplacedAt, @MJConversationDetails_ParentID_SourceTypeID, @MJConversationDetails_ParentID_SourceEntityID, @MJConversationDetails_ParentID_SourceRecordID
     END
 
     CLOSE cascade_update_MJConversationDetails_ParentID_cursor
@@ -9184,14 +9729,14 @@ REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteConversationDetail] FROM [c
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteConversationDetail] FROM [cdp_UI]
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteConversationDetail] TO [cdp_Developer], [cdp_UI], [cdp_Integration];
 
-/* SQL text to update entity field related entity name field map for entity field ID C6EB8327-74E8-455F-AC54-DC12CC0A2D1B */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='C6EB8327-74E8-455F-AC54-DC12CC0A2D1B', @RelatedEntityNameFieldMap='EvidenceEntity';
+/* SQL text to update entity field related entity name field map for entity field ID C7B9D0A6-D50F-4E31-AAE4-361824832207 */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='C7B9D0A6-D50F-4E31-AAE4-361824832207', @RelatedEntityNameFieldMap='EvidenceEntity';
 
-/* SQL text to update entity field related entity name field map for entity field ID A73D6196-DEE1-4792-B872-1E4DE22503F5 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='A73D6196-DEE1-4792-B872-1E4DE22503F5', @RelatedEntityNameFieldMap='AppliedByUser';
+/* SQL text to update entity field related entity name field map for entity field ID AE6736E2-A9F2-4292-A93C-78E37ECF574C */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='AE6736E2-A9F2-4292-A93C-78E37ECF574C', @RelatedEntityNameFieldMap='AppliedByUser';
 
-/* SQL text to update entity field related entity name field map for entity field ID C18CFD7A-6563-4493-AAA7-82A27D27F756 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='C18CFD7A-6563-4493-AAA7-82A27D27F756', @RelatedEntityNameFieldMap='UndoneByUser';
+/* SQL text to update entity field related entity name field map for entity field ID D980AB5A-DFB6-4969-8079-D8CC31C6F889 */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='D980AB5A-DFB6-4969-8079-D8CC31C6F889', @RelatedEntityNameFieldMap='UndoneByUser';
 
 /* Index for Foreign Keys for FieldSuggestion */
 -----------------------------------------------------------------
@@ -9677,533 +10222,6 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteFieldSuggestion] TO [cdp_Dev
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteFieldSuggestion] FROM [cdp_Developer]
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteFieldSuggestion] FROM [cdp_Integration]
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteFieldSuggestion] TO [cdp_Developer], [cdp_Integration];
-
-/* SQL text to update entity field related entity name field map for entity field ID 83537D02-A712-4D4E-AD8F-67680FACDFE1 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='83537D02-A712-4D4E-AD8F-67680FACDFE1', @RelatedEntityNameFieldMap='User';
-
-/* SQL text to update entity field related entity name field map for entity field ID 81817746-E709-4039-B10B-D7D4AAC036C2 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='81817746-E709-4039-B10B-D7D4AAC036C2', @RelatedEntityNameFieldMap='LinkedEntity';
-
-/* SQL text to update entity field related entity name field map for entity field ID FEEB1542-C9A7-49C5-B3B4-BDB72EDF8DFB */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='FEEB1542-C9A7-49C5-B3B4-BDB72EDF8DFB', @RelatedEntityNameFieldMap='AudioFile';
-
-/* SQL text to update entity field related entity name field map for entity field ID 720153C6-6407-4584-9983-6CF609D1EED5 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='720153C6-6407-4584-9983-6CF609D1EED5', @RelatedEntityNameFieldMap='TranscriptionModel';
-
-/* Index for Foreign Keys for NotetakerSession */
------------------------------------------------------------------
--- SQL Code Generation
--- Entity: MJ: Notetaker Sessions
--- Item: Index for Foreign Keys
---
--- This was generated by the MemberJunction CodeGen tool.
--- This file should NOT be edited by hand.
------------------------------------------------------------------
--- Index for foreign key UserID in table NotetakerSession
--- Skipped when the index exists or another unfiltered index already leads with the column.
-IF NOT EXISTS (
-    SELECT 1
-    FROM sys.indexes
-    WHERE name = 'IDX_AUTO_MJ_FKEY_NotetakerSession_UserID'
-    AND object_id = OBJECT_ID('[${flyway:defaultSchema}].[NotetakerSession]')
-    UNION ALL
-    SELECT 1
-    FROM sys.indexes i
-    WHERE i.object_id = OBJECT_ID('[${flyway:defaultSchema}].[NotetakerSession]')
-    AND i.has_filter = 0
-    AND i.is_disabled = 0
-    AND i.is_hypothetical = 0
-    AND (
-        SELECT COUNT(*)
-        FROM sys.index_columns ic
-        WHERE ic.object_id = i.object_id
-        AND ic.index_id = i.index_id
-        AND ic.is_included_column = 0
-        AND ((ic.key_ordinal = 1 AND COL_NAME(ic.object_id, ic.column_id) = 'UserID'))
-    ) = 1
-)
-CREATE INDEX IDX_AUTO_MJ_FKEY_NotetakerSession_UserID ON [${flyway:defaultSchema}].[NotetakerSession] ([UserID]);
-
--- Index for foreign key LinkedEntityID in table NotetakerSession
--- Skipped when the index exists or another unfiltered index already leads with the column.
-IF NOT EXISTS (
-    SELECT 1
-    FROM sys.indexes
-    WHERE name = 'IDX_AUTO_MJ_FKEY_NotetakerSession_LinkedEntityID'
-    AND object_id = OBJECT_ID('[${flyway:defaultSchema}].[NotetakerSession]')
-    UNION ALL
-    SELECT 1
-    FROM sys.indexes i
-    WHERE i.object_id = OBJECT_ID('[${flyway:defaultSchema}].[NotetakerSession]')
-    AND i.has_filter = 0
-    AND i.is_disabled = 0
-    AND i.is_hypothetical = 0
-    AND (
-        SELECT COUNT(*)
-        FROM sys.index_columns ic
-        WHERE ic.object_id = i.object_id
-        AND ic.index_id = i.index_id
-        AND ic.is_included_column = 0
-        AND ((ic.key_ordinal = 1 AND COL_NAME(ic.object_id, ic.column_id) = 'LinkedEntityID'))
-    ) = 1
-)
-CREATE INDEX IDX_AUTO_MJ_FKEY_NotetakerSession_LinkedEntityID ON [${flyway:defaultSchema}].[NotetakerSession] ([LinkedEntityID]);
-
--- Index for foreign key AudioFileID in table NotetakerSession
--- Skipped when the index exists or another unfiltered index already leads with the column.
-IF NOT EXISTS (
-    SELECT 1
-    FROM sys.indexes
-    WHERE name = 'IDX_AUTO_MJ_FKEY_NotetakerSession_AudioFileID'
-    AND object_id = OBJECT_ID('[${flyway:defaultSchema}].[NotetakerSession]')
-    UNION ALL
-    SELECT 1
-    FROM sys.indexes i
-    WHERE i.object_id = OBJECT_ID('[${flyway:defaultSchema}].[NotetakerSession]')
-    AND i.has_filter = 0
-    AND i.is_disabled = 0
-    AND i.is_hypothetical = 0
-    AND (
-        SELECT COUNT(*)
-        FROM sys.index_columns ic
-        WHERE ic.object_id = i.object_id
-        AND ic.index_id = i.index_id
-        AND ic.is_included_column = 0
-        AND ((ic.key_ordinal = 1 AND COL_NAME(ic.object_id, ic.column_id) = 'AudioFileID'))
-    ) = 1
-)
-CREATE INDEX IDX_AUTO_MJ_FKEY_NotetakerSession_AudioFileID ON [${flyway:defaultSchema}].[NotetakerSession] ([AudioFileID]);
-
--- Index for foreign key TranscriptionModelID in table NotetakerSession
--- Skipped when the index exists or another unfiltered index already leads with the column.
-IF NOT EXISTS (
-    SELECT 1
-    FROM sys.indexes
-    WHERE name = 'IDX_AUTO_MJ_FKEY_NotetakerSession_TranscriptionModelID'
-    AND object_id = OBJECT_ID('[${flyway:defaultSchema}].[NotetakerSession]')
-    UNION ALL
-    SELECT 1
-    FROM sys.indexes i
-    WHERE i.object_id = OBJECT_ID('[${flyway:defaultSchema}].[NotetakerSession]')
-    AND i.has_filter = 0
-    AND i.is_disabled = 0
-    AND i.is_hypothetical = 0
-    AND (
-        SELECT COUNT(*)
-        FROM sys.index_columns ic
-        WHERE ic.object_id = i.object_id
-        AND ic.index_id = i.index_id
-        AND ic.is_included_column = 0
-        AND ((ic.key_ordinal = 1 AND COL_NAME(ic.object_id, ic.column_id) = 'TranscriptionModelID'))
-    ) = 1
-)
-CREATE INDEX IDX_AUTO_MJ_FKEY_NotetakerSession_TranscriptionModelID ON [${flyway:defaultSchema}].[NotetakerSession] ([TranscriptionModelID]);
-
-/* Base View SQL for MJ: Notetaker Sessions */
------------------------------------------------------------------
--- SQL Code Generation
--- Entity: MJ: Notetaker Sessions
--- Item: vwNotetakerSessions
---
--- This was generated by the MemberJunction CodeGen tool.
--- This file should NOT be edited by hand.
------------------------------------------------------------------
-
-------------------------------------------------------------
------ BASE VIEW FOR ENTITY:      MJ: Notetaker Sessions
------               SCHEMA:      ${flyway:defaultSchema}
------               BASE TABLE:  NotetakerSession
------               PRIMARY KEY: ID
-------------------------------------------------------------
-IF OBJECT_ID('[${flyway:defaultSchema}].[vwNotetakerSessions]', 'V') IS NOT NULL
-    DROP VIEW [${flyway:defaultSchema}].[vwNotetakerSessions];
-GO
-
-CREATE VIEW [${flyway:defaultSchema}].[vwNotetakerSessions]
-AS
-SELECT
-    n.*,
-    MJUser_UserID.[Name] AS [User],
-    MJEntity_LinkedEntityID.[Name] AS [LinkedEntity],
-    MJFile_AudioFileID.[Name] AS [AudioFile],
-    MJAIModel_TranscriptionModelID.[Name] AS [TranscriptionModel]
-FROM
-    [${flyway:defaultSchema}].[NotetakerSession] AS n
-LEFT OUTER JOIN
-    [${flyway:defaultSchema}].[User] AS MJUser_UserID
-  ON
-    [n].[UserID] = MJUser_UserID.[ID]
-LEFT OUTER JOIN
-    [${flyway:defaultSchema}].[Entity] AS MJEntity_LinkedEntityID
-  ON
-    [n].[LinkedEntityID] = MJEntity_LinkedEntityID.[ID]
-LEFT OUTER JOIN
-    [${flyway:defaultSchema}].[File] AS MJFile_AudioFileID
-  ON
-    [n].[AudioFileID] = MJFile_AudioFileID.[ID]
-LEFT OUTER JOIN
-    [${flyway:defaultSchema}].[AIModel] AS MJAIModel_TranscriptionModelID
-  ON
-    [n].[TranscriptionModelID] = MJAIModel_TranscriptionModelID.[ID]
-GO
-GRANT SELECT ON [${flyway:defaultSchema}].[vwNotetakerSessions] TO [cdp_UI], [cdp_Developer], [cdp_Integration];
-
-/* Base View Permissions SQL for MJ: Notetaker Sessions */
------------------------------------------------------------------
--- SQL Code Generation
--- Entity: MJ: Notetaker Sessions
--- Item: Permissions for vwNotetakerSessions
---
--- This was generated by the MemberJunction CodeGen tool.
--- This file should NOT be edited by hand.
------------------------------------------------------------------
-
-GRANT SELECT ON [${flyway:defaultSchema}].[vwNotetakerSessions] TO [cdp_UI], [cdp_Developer], [cdp_Integration];
-
-/* spCreate SQL for MJ: Notetaker Sessions */
------------------------------------------------------------------
--- SQL Code Generation
--- Entity: MJ: Notetaker Sessions
--- Item: spCreateNotetakerSession
---
--- This was generated by the MemberJunction CodeGen tool.
--- This file should NOT be edited by hand.
------------------------------------------------------------------
-
-------------------------------------------------------------
------ CREATE PROCEDURE FOR NotetakerSession
-------------------------------------------------------------
-IF OBJECT_ID('[${flyway:defaultSchema}].[spCreateNotetakerSession]', 'P') IS NOT NULL
-    DROP PROCEDURE [${flyway:defaultSchema}].[spCreateNotetakerSession];
-GO
-
-CREATE PROCEDURE [${flyway:defaultSchema}].[spCreateNotetakerSession]
-    @ID uniqueidentifier = NULL,
-    @UserID uniqueidentifier,
-    @Title_Clear bit = 0,
-    @Title nvarchar(255) = NULL,
-    @CaptureSurface nvarchar(30) = NULL,
-    @Status nvarchar(30) = NULL,
-    @LinkedEntityID_Clear bit = 0,
-    @LinkedEntityID uniqueidentifier = NULL,
-    @LinkedRecordID_Clear bit = 0,
-    @LinkedRecordID nvarchar(450) = NULL,
-    @StartedAt datetimeoffset = NULL,
-    @EndedAt_Clear bit = 0,
-    @EndedAt datetimeoffset = NULL,
-    @DurationSeconds_Clear bit = 0,
-    @DurationSeconds int = NULL,
-    @DisclosureNoticeText_Clear bit = 0,
-    @DisclosureNoticeText nvarchar(1000) = NULL,
-    @DisclosurePostedAt datetimeoffset,
-    @AudioRetentionMode nvarchar(40) = NULL,
-    @AudioFileID_Clear bit = 0,
-    @AudioFileID uniqueidentifier = NULL,
-    @AudioDeleteAfterAt_Clear bit = 0,
-    @AudioDeleteAfterAt datetimeoffset = NULL,
-    @AudioDeletedAt_Clear bit = 0,
-    @AudioDeletedAt datetimeoffset = NULL,
-    @TranscriptionModelID_Clear bit = 0,
-    @TranscriptionModelID uniqueidentifier = NULL,
-    @TranscriptionMode nvarchar(20) = NULL,
-    @TranscriptText_Clear bit = 0,
-    @TranscriptText nvarchar(MAX) = NULL,
-    @TranscriptSegmentsJSON_Clear bit = 0,
-    @TranscriptSegmentsJSON nvarchar(MAX) = NULL,
-    @ErrorMessage_Clear bit = 0,
-    @ErrorMessage nvarchar(MAX) = NULL
-AS
-BEGIN
-    SET NOCOUNT ON;
-    DECLARE @InsertedRow TABLE ([ID] UNIQUEIDENTIFIER)
-
-    IF @ID IS NOT NULL
-    BEGIN
-        -- User provided a value, use it
-        INSERT INTO [${flyway:defaultSchema}].[NotetakerSession]
-            (
-                [ID],
-                [UserID],
-                [Title],
-                [CaptureSurface],
-                [Status],
-                [LinkedEntityID],
-                [LinkedRecordID],
-                [StartedAt],
-                [EndedAt],
-                [DurationSeconds],
-                [DisclosureNoticeText],
-                [DisclosurePostedAt],
-                [AudioRetentionMode],
-                [AudioFileID],
-                [AudioDeleteAfterAt],
-                [AudioDeletedAt],
-                [TranscriptionModelID],
-                [TranscriptionMode],
-                [TranscriptText],
-                [TranscriptSegmentsJSON],
-                [ErrorMessage]
-            )
-        OUTPUT INSERTED.[ID] INTO @InsertedRow
-        VALUES
-            (
-                @ID,
-                @UserID,
-                CASE WHEN @Title_Clear = 1 THEN NULL ELSE ISNULL(@Title, NULL) END,
-                ISNULL(@CaptureSurface, 'Desktop'),
-                ISNULL(@Status, 'Recording'),
-                CASE WHEN @LinkedEntityID_Clear = 1 THEN NULL ELSE ISNULL(@LinkedEntityID, NULL) END,
-                CASE WHEN @LinkedRecordID_Clear = 1 THEN NULL ELSE ISNULL(@LinkedRecordID, NULL) END,
-                ISNULL(@StartedAt, getutcdate()),
-                CASE WHEN @EndedAt_Clear = 1 THEN NULL ELSE ISNULL(@EndedAt, NULL) END,
-                CASE WHEN @DurationSeconds_Clear = 1 THEN NULL ELSE ISNULL(@DurationSeconds, NULL) END,
-                CASE WHEN @DisclosureNoticeText_Clear = 1 THEN NULL ELSE ISNULL(@DisclosureNoticeText, NULL) END,
-                @DisclosurePostedAt,
-                ISNULL(@AudioRetentionMode, 'Delete After Transcription'),
-                CASE WHEN @AudioFileID_Clear = 1 THEN NULL ELSE ISNULL(@AudioFileID, NULL) END,
-                CASE WHEN @AudioDeleteAfterAt_Clear = 1 THEN NULL ELSE ISNULL(@AudioDeleteAfterAt, NULL) END,
-                CASE WHEN @AudioDeletedAt_Clear = 1 THEN NULL ELSE ISNULL(@AudioDeletedAt, NULL) END,
-                CASE WHEN @TranscriptionModelID_Clear = 1 THEN NULL ELSE ISNULL(@TranscriptionModelID, NULL) END,
-                ISNULL(@TranscriptionMode, 'Cloud'),
-                CASE WHEN @TranscriptText_Clear = 1 THEN NULL ELSE ISNULL(@TranscriptText, NULL) END,
-                CASE WHEN @TranscriptSegmentsJSON_Clear = 1 THEN NULL ELSE ISNULL(@TranscriptSegmentsJSON, NULL) END,
-                CASE WHEN @ErrorMessage_Clear = 1 THEN NULL ELSE ISNULL(@ErrorMessage, NULL) END
-            )
-    END
-    ELSE
-    BEGIN
-        -- No value provided, let database use its default (e.g., NEWSEQUENTIALID())
-        INSERT INTO [${flyway:defaultSchema}].[NotetakerSession]
-            (
-                [UserID],
-                [Title],
-                [CaptureSurface],
-                [Status],
-                [LinkedEntityID],
-                [LinkedRecordID],
-                [StartedAt],
-                [EndedAt],
-                [DurationSeconds],
-                [DisclosureNoticeText],
-                [DisclosurePostedAt],
-                [AudioRetentionMode],
-                [AudioFileID],
-                [AudioDeleteAfterAt],
-                [AudioDeletedAt],
-                [TranscriptionModelID],
-                [TranscriptionMode],
-                [TranscriptText],
-                [TranscriptSegmentsJSON],
-                [ErrorMessage]
-            )
-        OUTPUT INSERTED.[ID] INTO @InsertedRow
-        VALUES
-            (
-                @UserID,
-                CASE WHEN @Title_Clear = 1 THEN NULL ELSE ISNULL(@Title, NULL) END,
-                ISNULL(@CaptureSurface, 'Desktop'),
-                ISNULL(@Status, 'Recording'),
-                CASE WHEN @LinkedEntityID_Clear = 1 THEN NULL ELSE ISNULL(@LinkedEntityID, NULL) END,
-                CASE WHEN @LinkedRecordID_Clear = 1 THEN NULL ELSE ISNULL(@LinkedRecordID, NULL) END,
-                ISNULL(@StartedAt, getutcdate()),
-                CASE WHEN @EndedAt_Clear = 1 THEN NULL ELSE ISNULL(@EndedAt, NULL) END,
-                CASE WHEN @DurationSeconds_Clear = 1 THEN NULL ELSE ISNULL(@DurationSeconds, NULL) END,
-                CASE WHEN @DisclosureNoticeText_Clear = 1 THEN NULL ELSE ISNULL(@DisclosureNoticeText, NULL) END,
-                @DisclosurePostedAt,
-                ISNULL(@AudioRetentionMode, 'Delete After Transcription'),
-                CASE WHEN @AudioFileID_Clear = 1 THEN NULL ELSE ISNULL(@AudioFileID, NULL) END,
-                CASE WHEN @AudioDeleteAfterAt_Clear = 1 THEN NULL ELSE ISNULL(@AudioDeleteAfterAt, NULL) END,
-                CASE WHEN @AudioDeletedAt_Clear = 1 THEN NULL ELSE ISNULL(@AudioDeletedAt, NULL) END,
-                CASE WHEN @TranscriptionModelID_Clear = 1 THEN NULL ELSE ISNULL(@TranscriptionModelID, NULL) END,
-                ISNULL(@TranscriptionMode, 'Cloud'),
-                CASE WHEN @TranscriptText_Clear = 1 THEN NULL ELSE ISNULL(@TranscriptText, NULL) END,
-                CASE WHEN @TranscriptSegmentsJSON_Clear = 1 THEN NULL ELSE ISNULL(@TranscriptSegmentsJSON, NULL) END,
-                CASE WHEN @ErrorMessage_Clear = 1 THEN NULL ELSE ISNULL(@ErrorMessage, NULL) END
-            )
-    END
-    -- return the new record from the base view, which might have some calculated fields
-    SELECT * FROM [${flyway:defaultSchema}].[vwNotetakerSessions] WHERE [ID] = (SELECT [ID] FROM @InsertedRow)
-END
-GO
-GRANT EXECUTE ON [${flyway:defaultSchema}].[spCreateNotetakerSession] TO [cdp_Developer], [cdp_Integration];
-
-/* spCreate Permissions for MJ: Notetaker Sessions */
-
-GRANT EXECUTE ON [${flyway:defaultSchema}].[spCreateNotetakerSession] TO [cdp_Developer], [cdp_Integration];
-
-/* spUpdate SQL for MJ: Notetaker Sessions */
------------------------------------------------------------------
--- SQL Code Generation
--- Entity: MJ: Notetaker Sessions
--- Item: spUpdateNotetakerSession
---
--- This was generated by the MemberJunction CodeGen tool.
--- This file should NOT be edited by hand.
------------------------------------------------------------------
-
-------------------------------------------------------------
------ UPDATE PROCEDURE FOR NotetakerSession
-------------------------------------------------------------
-IF OBJECT_ID('[${flyway:defaultSchema}].[spUpdateNotetakerSession]', 'P') IS NOT NULL
-    DROP PROCEDURE [${flyway:defaultSchema}].[spUpdateNotetakerSession];
-GO
-
-CREATE PROCEDURE [${flyway:defaultSchema}].[spUpdateNotetakerSession]
-    @ID uniqueidentifier,
-    @UserID uniqueidentifier = NULL,
-    @Title_Clear bit = 0,
-    @Title nvarchar(255) = NULL,
-    @CaptureSurface nvarchar(30) = NULL,
-    @Status nvarchar(30) = NULL,
-    @LinkedEntityID_Clear bit = 0,
-    @LinkedEntityID uniqueidentifier = NULL,
-    @LinkedRecordID_Clear bit = 0,
-    @LinkedRecordID nvarchar(450) = NULL,
-    @StartedAt datetimeoffset = NULL,
-    @EndedAt_Clear bit = 0,
-    @EndedAt datetimeoffset = NULL,
-    @DurationSeconds_Clear bit = 0,
-    @DurationSeconds int = NULL,
-    @DisclosureNoticeText_Clear bit = 0,
-    @DisclosureNoticeText nvarchar(1000) = NULL,
-    @DisclosurePostedAt datetimeoffset = NULL,
-    @AudioRetentionMode nvarchar(40) = NULL,
-    @AudioFileID_Clear bit = 0,
-    @AudioFileID uniqueidentifier = NULL,
-    @AudioDeleteAfterAt_Clear bit = 0,
-    @AudioDeleteAfterAt datetimeoffset = NULL,
-    @AudioDeletedAt_Clear bit = 0,
-    @AudioDeletedAt datetimeoffset = NULL,
-    @TranscriptionModelID_Clear bit = 0,
-    @TranscriptionModelID uniqueidentifier = NULL,
-    @TranscriptionMode nvarchar(20) = NULL,
-    @TranscriptText_Clear bit = 0,
-    @TranscriptText nvarchar(MAX) = NULL,
-    @TranscriptSegmentsJSON_Clear bit = 0,
-    @TranscriptSegmentsJSON nvarchar(MAX) = NULL,
-    @ErrorMessage_Clear bit = 0,
-    @ErrorMessage nvarchar(MAX) = NULL
-AS
-BEGIN
-    SET NOCOUNT ON;
-    UPDATE
-        [${flyway:defaultSchema}].[NotetakerSession]
-    SET
-        [UserID] = ISNULL(@UserID, [UserID]),
-        [Title] = CASE WHEN @Title_Clear = 1 THEN NULL ELSE ISNULL(@Title, [Title]) END,
-        [CaptureSurface] = ISNULL(@CaptureSurface, [CaptureSurface]),
-        [Status] = ISNULL(@Status, [Status]),
-        [LinkedEntityID] = CASE WHEN @LinkedEntityID_Clear = 1 THEN NULL ELSE ISNULL(@LinkedEntityID, [LinkedEntityID]) END,
-        [LinkedRecordID] = CASE WHEN @LinkedRecordID_Clear = 1 THEN NULL ELSE ISNULL(@LinkedRecordID, [LinkedRecordID]) END,
-        [StartedAt] = ISNULL(@StartedAt, [StartedAt]),
-        [EndedAt] = CASE WHEN @EndedAt_Clear = 1 THEN NULL ELSE ISNULL(@EndedAt, [EndedAt]) END,
-        [DurationSeconds] = CASE WHEN @DurationSeconds_Clear = 1 THEN NULL ELSE ISNULL(@DurationSeconds, [DurationSeconds]) END,
-        [DisclosureNoticeText] = CASE WHEN @DisclosureNoticeText_Clear = 1 THEN NULL ELSE ISNULL(@DisclosureNoticeText, [DisclosureNoticeText]) END,
-        [DisclosurePostedAt] = ISNULL(@DisclosurePostedAt, [DisclosurePostedAt]),
-        [AudioRetentionMode] = ISNULL(@AudioRetentionMode, [AudioRetentionMode]),
-        [AudioFileID] = CASE WHEN @AudioFileID_Clear = 1 THEN NULL ELSE ISNULL(@AudioFileID, [AudioFileID]) END,
-        [AudioDeleteAfterAt] = CASE WHEN @AudioDeleteAfterAt_Clear = 1 THEN NULL ELSE ISNULL(@AudioDeleteAfterAt, [AudioDeleteAfterAt]) END,
-        [AudioDeletedAt] = CASE WHEN @AudioDeletedAt_Clear = 1 THEN NULL ELSE ISNULL(@AudioDeletedAt, [AudioDeletedAt]) END,
-        [TranscriptionModelID] = CASE WHEN @TranscriptionModelID_Clear = 1 THEN NULL ELSE ISNULL(@TranscriptionModelID, [TranscriptionModelID]) END,
-        [TranscriptionMode] = ISNULL(@TranscriptionMode, [TranscriptionMode]),
-        [TranscriptText] = CASE WHEN @TranscriptText_Clear = 1 THEN NULL ELSE ISNULL(@TranscriptText, [TranscriptText]) END,
-        [TranscriptSegmentsJSON] = CASE WHEN @TranscriptSegmentsJSON_Clear = 1 THEN NULL ELSE ISNULL(@TranscriptSegmentsJSON, [TranscriptSegmentsJSON]) END,
-        [ErrorMessage] = CASE WHEN @ErrorMessage_Clear = 1 THEN NULL ELSE ISNULL(@ErrorMessage, [ErrorMessage]) END,
-        [__mj_UpdatedAt] = GETUTCDATE()
-    WHERE
-        [ID] = @ID
-
-    -- Check if the update was successful
-    IF @@ROWCOUNT = 0
-        -- Nothing was updated, return no rows, but column structure from base view intact, semantically correct this way.
-        SELECT TOP 0 * FROM [${flyway:defaultSchema}].[vwNotetakerSessions] WHERE 1=0
-    ELSE
-        -- Return the updated record so the caller can see the updated values and any calculated fields
-        SELECT
-                                        *
-                                    FROM
-                                        [${flyway:defaultSchema}].[vwNotetakerSessions]
-                                    WHERE
-                                        [ID] = @ID
-                                    
-END
-GO
-
-GRANT EXECUTE ON [${flyway:defaultSchema}].[spUpdateNotetakerSession] TO [cdp_Developer], [cdp_Integration]
-GO
-
-------------------------------------------------------------
------ TRIGGER FOR __mj_UpdatedAt field for the NotetakerSession table
-------------------------------------------------------------
-IF OBJECT_ID('[${flyway:defaultSchema}].[trgUpdateNotetakerSession]', 'TR') IS NOT NULL
-    DROP TRIGGER [${flyway:defaultSchema}].[trgUpdateNotetakerSession];
-GO
-CREATE TRIGGER [${flyway:defaultSchema}].trgUpdateNotetakerSession
-ON [${flyway:defaultSchema}].[NotetakerSession]
-AFTER UPDATE
-AS
-BEGIN
-    SET NOCOUNT ON;
-    IF NOT UPDATE([__mj_UpdatedAt])
-    BEGIN
-        UPDATE
-            [${flyway:defaultSchema}].[NotetakerSession]
-        SET
-            __mj_UpdatedAt = GETUTCDATE()
-        FROM
-            [${flyway:defaultSchema}].[NotetakerSession] AS _organicTable
-        INNER JOIN
-            INSERTED AS I ON
-            _organicTable.[ID] = I.[ID];
-    END
-END;
-GO
-
-/* spUpdate Permissions for MJ: Notetaker Sessions */
-
-GRANT EXECUTE ON [${flyway:defaultSchema}].[spUpdateNotetakerSession] TO [cdp_Developer], [cdp_Integration];
-
-/* spDelete SQL for MJ: Notetaker Sessions */
------------------------------------------------------------------
--- SQL Code Generation
--- Entity: MJ: Notetaker Sessions
--- Item: spDeleteNotetakerSession
---
--- This was generated by the MemberJunction CodeGen tool.
--- This file should NOT be edited by hand.
------------------------------------------------------------------
-
-------------------------------------------------------------
------ DELETE PROCEDURE FOR NotetakerSession
-------------------------------------------------------------
-IF OBJECT_ID('[${flyway:defaultSchema}].[spDeleteNotetakerSession]', 'P') IS NOT NULL
-    DROP PROCEDURE [${flyway:defaultSchema}].[spDeleteNotetakerSession];
-GO
-
-CREATE PROCEDURE [${flyway:defaultSchema}].[spDeleteNotetakerSession]
-    @ID uniqueidentifier
-AS
-BEGIN
-    SET NOCOUNT ON;
-
-    DELETE FROM
-        [${flyway:defaultSchema}].[NotetakerSession]
-    WHERE
-        [ID] = @ID
-
-
-    -- Check if the delete was successful
-    IF @@ROWCOUNT = 0
-        SELECT NULL AS [ID] -- Return NULL for all primary key fields to indicate no record was deleted
-    ELSE
-        SELECT @ID AS [ID] -- Return the primary key values to indicate we successfully deleted the record
-END
-GO
-GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteNotetakerSession] TO [cdp_Developer], [cdp_Integration];
-
-/* spDelete Permissions for MJ: Notetaker Sessions */
-
-GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteNotetakerSession] TO [cdp_Developer], [cdp_Integration];
 
 /* spDelete SQL for MJ: AI Prompt Runs */
 -----------------------------------------------------------------
@@ -10827,16 +10845,16 @@ BEGIN
     DECLARE @MJConversationDetails_ArtifactVersionID_MediaType nvarchar(20)
     DECLARE @MJConversationDetails_ArtifactVersionID_BranchID uniqueidentifier
     DECLARE @MJConversationDetails_ArtifactVersionID_ReplacedAt datetimeoffset
-    DECLARE @MJConversationDetails_ArtifactVersionID_SourceType nvarchar(50)
+    DECLARE @MJConversationDetails_ArtifactVersionID_SourceTypeID uniqueidentifier
     DECLARE @MJConversationDetails_ArtifactVersionID_SourceEntityID uniqueidentifier
     DECLARE @MJConversationDetails_ArtifactVersionID_SourceRecordID nvarchar(450)
     DECLARE cascade_update_MJConversationDetails_ArtifactVersionID_cursor CURSOR FOR
-        SELECT [ID], [ConversationID], [ExternalID], [Role], [Message], [Error], [HiddenToUser], [UserRating], [UserFeedback], [ReflectionInsights], [SummaryOfEarlierConversation], [UserID], [ArtifactID], [ArtifactVersionID], [CompletionTime], [IsPinned], [ParentID], [AgentID], [Status], [SuggestedResponses], [TestRunID], [ResponseForm], [ActionableCommands], [AutomaticCommands], [OriginalMessageChanged], [AgentSessionID], [TurnEndedAt], [UtteranceStartMs], [UtteranceEndMs], [MediaType], [BranchID], [ReplacedAt], [SourceType], [SourceEntityID], [SourceRecordID]
+        SELECT [ID], [ConversationID], [ExternalID], [Role], [Message], [Error], [HiddenToUser], [UserRating], [UserFeedback], [ReflectionInsights], [SummaryOfEarlierConversation], [UserID], [ArtifactID], [ArtifactVersionID], [CompletionTime], [IsPinned], [ParentID], [AgentID], [Status], [SuggestedResponses], [TestRunID], [ResponseForm], [ActionableCommands], [AutomaticCommands], [OriginalMessageChanged], [AgentSessionID], [TurnEndedAt], [UtteranceStartMs], [UtteranceEndMs], [MediaType], [BranchID], [ReplacedAt], [SourceTypeID], [SourceEntityID], [SourceRecordID]
         FROM [${flyway:defaultSchema}].[ConversationDetail]
         WHERE [ArtifactVersionID] = @ID
 
     OPEN cascade_update_MJConversationDetails_ArtifactVersionID_cursor
-    FETCH NEXT FROM cascade_update_MJConversationDetails_ArtifactVersionID_cursor INTO @MJConversationDetails_ArtifactVersionIDID, @MJConversationDetails_ArtifactVersionID_ConversationID, @MJConversationDetails_ArtifactVersionID_ExternalID, @MJConversationDetails_ArtifactVersionID_Role, @MJConversationDetails_ArtifactVersionID_Message, @MJConversationDetails_ArtifactVersionID_Error, @MJConversationDetails_ArtifactVersionID_HiddenToUser, @MJConversationDetails_ArtifactVersionID_UserRating, @MJConversationDetails_ArtifactVersionID_UserFeedback, @MJConversationDetails_ArtifactVersionID_ReflectionInsights, @MJConversationDetails_ArtifactVersionID_SummaryOfEarlierConversation, @MJConversationDetails_ArtifactVersionID_UserID, @MJConversationDetails_ArtifactVersionID_ArtifactID, @MJConversationDetails_ArtifactVersionID_ArtifactVersionID, @MJConversationDetails_ArtifactVersionID_CompletionTime, @MJConversationDetails_ArtifactVersionID_IsPinned, @MJConversationDetails_ArtifactVersionID_ParentID, @MJConversationDetails_ArtifactVersionID_AgentID, @MJConversationDetails_ArtifactVersionID_Status, @MJConversationDetails_ArtifactVersionID_SuggestedResponses, @MJConversationDetails_ArtifactVersionID_TestRunID, @MJConversationDetails_ArtifactVersionID_ResponseForm, @MJConversationDetails_ArtifactVersionID_ActionableCommands, @MJConversationDetails_ArtifactVersionID_AutomaticCommands, @MJConversationDetails_ArtifactVersionID_OriginalMessageChanged, @MJConversationDetails_ArtifactVersionID_AgentSessionID, @MJConversationDetails_ArtifactVersionID_TurnEndedAt, @MJConversationDetails_ArtifactVersionID_UtteranceStartMs, @MJConversationDetails_ArtifactVersionID_UtteranceEndMs, @MJConversationDetails_ArtifactVersionID_MediaType, @MJConversationDetails_ArtifactVersionID_BranchID, @MJConversationDetails_ArtifactVersionID_ReplacedAt, @MJConversationDetails_ArtifactVersionID_SourceType, @MJConversationDetails_ArtifactVersionID_SourceEntityID, @MJConversationDetails_ArtifactVersionID_SourceRecordID
+    FETCH NEXT FROM cascade_update_MJConversationDetails_ArtifactVersionID_cursor INTO @MJConversationDetails_ArtifactVersionIDID, @MJConversationDetails_ArtifactVersionID_ConversationID, @MJConversationDetails_ArtifactVersionID_ExternalID, @MJConversationDetails_ArtifactVersionID_Role, @MJConversationDetails_ArtifactVersionID_Message, @MJConversationDetails_ArtifactVersionID_Error, @MJConversationDetails_ArtifactVersionID_HiddenToUser, @MJConversationDetails_ArtifactVersionID_UserRating, @MJConversationDetails_ArtifactVersionID_UserFeedback, @MJConversationDetails_ArtifactVersionID_ReflectionInsights, @MJConversationDetails_ArtifactVersionID_SummaryOfEarlierConversation, @MJConversationDetails_ArtifactVersionID_UserID, @MJConversationDetails_ArtifactVersionID_ArtifactID, @MJConversationDetails_ArtifactVersionID_ArtifactVersionID, @MJConversationDetails_ArtifactVersionID_CompletionTime, @MJConversationDetails_ArtifactVersionID_IsPinned, @MJConversationDetails_ArtifactVersionID_ParentID, @MJConversationDetails_ArtifactVersionID_AgentID, @MJConversationDetails_ArtifactVersionID_Status, @MJConversationDetails_ArtifactVersionID_SuggestedResponses, @MJConversationDetails_ArtifactVersionID_TestRunID, @MJConversationDetails_ArtifactVersionID_ResponseForm, @MJConversationDetails_ArtifactVersionID_ActionableCommands, @MJConversationDetails_ArtifactVersionID_AutomaticCommands, @MJConversationDetails_ArtifactVersionID_OriginalMessageChanged, @MJConversationDetails_ArtifactVersionID_AgentSessionID, @MJConversationDetails_ArtifactVersionID_TurnEndedAt, @MJConversationDetails_ArtifactVersionID_UtteranceStartMs, @MJConversationDetails_ArtifactVersionID_UtteranceEndMs, @MJConversationDetails_ArtifactVersionID_MediaType, @MJConversationDetails_ArtifactVersionID_BranchID, @MJConversationDetails_ArtifactVersionID_ReplacedAt, @MJConversationDetails_ArtifactVersionID_SourceTypeID, @MJConversationDetails_ArtifactVersionID_SourceEntityID, @MJConversationDetails_ArtifactVersionID_SourceRecordID
 
     WHILE @@FETCH_STATUS = 0
     BEGIN
@@ -10844,9 +10862,9 @@ BEGIN
         SET @MJConversationDetails_ArtifactVersionID_ArtifactVersionID = NULL
 
         -- Call the update SP for the related entity
-        EXEC [${flyway:defaultSchema}].[spUpdateConversationDetail] @ID = @MJConversationDetails_ArtifactVersionIDID, @ConversationID = @MJConversationDetails_ArtifactVersionID_ConversationID, @ExternalID = @MJConversationDetails_ArtifactVersionID_ExternalID, @Role = @MJConversationDetails_ArtifactVersionID_Role, @Message = @MJConversationDetails_ArtifactVersionID_Message, @Error = @MJConversationDetails_ArtifactVersionID_Error, @HiddenToUser = @MJConversationDetails_ArtifactVersionID_HiddenToUser, @UserRating = @MJConversationDetails_ArtifactVersionID_UserRating, @UserFeedback = @MJConversationDetails_ArtifactVersionID_UserFeedback, @ReflectionInsights = @MJConversationDetails_ArtifactVersionID_ReflectionInsights, @SummaryOfEarlierConversation = @MJConversationDetails_ArtifactVersionID_SummaryOfEarlierConversation, @UserID = @MJConversationDetails_ArtifactVersionID_UserID, @ArtifactID = @MJConversationDetails_ArtifactVersionID_ArtifactID, @ArtifactVersionID_Clear = 1, @ArtifactVersionID = @MJConversationDetails_ArtifactVersionID_ArtifactVersionID, @CompletionTime = @MJConversationDetails_ArtifactVersionID_CompletionTime, @IsPinned = @MJConversationDetails_ArtifactVersionID_IsPinned, @ParentID = @MJConversationDetails_ArtifactVersionID_ParentID, @AgentID = @MJConversationDetails_ArtifactVersionID_AgentID, @Status = @MJConversationDetails_ArtifactVersionID_Status, @SuggestedResponses = @MJConversationDetails_ArtifactVersionID_SuggestedResponses, @TestRunID = @MJConversationDetails_ArtifactVersionID_TestRunID, @ResponseForm = @MJConversationDetails_ArtifactVersionID_ResponseForm, @ActionableCommands = @MJConversationDetails_ArtifactVersionID_ActionableCommands, @AutomaticCommands = @MJConversationDetails_ArtifactVersionID_AutomaticCommands, @OriginalMessageChanged = @MJConversationDetails_ArtifactVersionID_OriginalMessageChanged, @AgentSessionID = @MJConversationDetails_ArtifactVersionID_AgentSessionID, @TurnEndedAt = @MJConversationDetails_ArtifactVersionID_TurnEndedAt, @UtteranceStartMs = @MJConversationDetails_ArtifactVersionID_UtteranceStartMs, @UtteranceEndMs = @MJConversationDetails_ArtifactVersionID_UtteranceEndMs, @MediaType = @MJConversationDetails_ArtifactVersionID_MediaType, @BranchID = @MJConversationDetails_ArtifactVersionID_BranchID, @ReplacedAt = @MJConversationDetails_ArtifactVersionID_ReplacedAt, @SourceType = @MJConversationDetails_ArtifactVersionID_SourceType, @SourceEntityID = @MJConversationDetails_ArtifactVersionID_SourceEntityID, @SourceRecordID = @MJConversationDetails_ArtifactVersionID_SourceRecordID
+        EXEC [${flyway:defaultSchema}].[spUpdateConversationDetail] @ID = @MJConversationDetails_ArtifactVersionIDID, @ConversationID = @MJConversationDetails_ArtifactVersionID_ConversationID, @ExternalID = @MJConversationDetails_ArtifactVersionID_ExternalID, @Role = @MJConversationDetails_ArtifactVersionID_Role, @Message = @MJConversationDetails_ArtifactVersionID_Message, @Error = @MJConversationDetails_ArtifactVersionID_Error, @HiddenToUser = @MJConversationDetails_ArtifactVersionID_HiddenToUser, @UserRating = @MJConversationDetails_ArtifactVersionID_UserRating, @UserFeedback = @MJConversationDetails_ArtifactVersionID_UserFeedback, @ReflectionInsights = @MJConversationDetails_ArtifactVersionID_ReflectionInsights, @SummaryOfEarlierConversation = @MJConversationDetails_ArtifactVersionID_SummaryOfEarlierConversation, @UserID = @MJConversationDetails_ArtifactVersionID_UserID, @ArtifactID = @MJConversationDetails_ArtifactVersionID_ArtifactID, @ArtifactVersionID_Clear = 1, @ArtifactVersionID = @MJConversationDetails_ArtifactVersionID_ArtifactVersionID, @CompletionTime = @MJConversationDetails_ArtifactVersionID_CompletionTime, @IsPinned = @MJConversationDetails_ArtifactVersionID_IsPinned, @ParentID = @MJConversationDetails_ArtifactVersionID_ParentID, @AgentID = @MJConversationDetails_ArtifactVersionID_AgentID, @Status = @MJConversationDetails_ArtifactVersionID_Status, @SuggestedResponses = @MJConversationDetails_ArtifactVersionID_SuggestedResponses, @TestRunID = @MJConversationDetails_ArtifactVersionID_TestRunID, @ResponseForm = @MJConversationDetails_ArtifactVersionID_ResponseForm, @ActionableCommands = @MJConversationDetails_ArtifactVersionID_ActionableCommands, @AutomaticCommands = @MJConversationDetails_ArtifactVersionID_AutomaticCommands, @OriginalMessageChanged = @MJConversationDetails_ArtifactVersionID_OriginalMessageChanged, @AgentSessionID = @MJConversationDetails_ArtifactVersionID_AgentSessionID, @TurnEndedAt = @MJConversationDetails_ArtifactVersionID_TurnEndedAt, @UtteranceStartMs = @MJConversationDetails_ArtifactVersionID_UtteranceStartMs, @UtteranceEndMs = @MJConversationDetails_ArtifactVersionID_UtteranceEndMs, @MediaType = @MJConversationDetails_ArtifactVersionID_MediaType, @BranchID = @MJConversationDetails_ArtifactVersionID_BranchID, @ReplacedAt = @MJConversationDetails_ArtifactVersionID_ReplacedAt, @SourceTypeID = @MJConversationDetails_ArtifactVersionID_SourceTypeID, @SourceEntityID = @MJConversationDetails_ArtifactVersionID_SourceEntityID, @SourceRecordID = @MJConversationDetails_ArtifactVersionID_SourceRecordID
 
-        FETCH NEXT FROM cascade_update_MJConversationDetails_ArtifactVersionID_cursor INTO @MJConversationDetails_ArtifactVersionIDID, @MJConversationDetails_ArtifactVersionID_ConversationID, @MJConversationDetails_ArtifactVersionID_ExternalID, @MJConversationDetails_ArtifactVersionID_Role, @MJConversationDetails_ArtifactVersionID_Message, @MJConversationDetails_ArtifactVersionID_Error, @MJConversationDetails_ArtifactVersionID_HiddenToUser, @MJConversationDetails_ArtifactVersionID_UserRating, @MJConversationDetails_ArtifactVersionID_UserFeedback, @MJConversationDetails_ArtifactVersionID_ReflectionInsights, @MJConversationDetails_ArtifactVersionID_SummaryOfEarlierConversation, @MJConversationDetails_ArtifactVersionID_UserID, @MJConversationDetails_ArtifactVersionID_ArtifactID, @MJConversationDetails_ArtifactVersionID_ArtifactVersionID, @MJConversationDetails_ArtifactVersionID_CompletionTime, @MJConversationDetails_ArtifactVersionID_IsPinned, @MJConversationDetails_ArtifactVersionID_ParentID, @MJConversationDetails_ArtifactVersionID_AgentID, @MJConversationDetails_ArtifactVersionID_Status, @MJConversationDetails_ArtifactVersionID_SuggestedResponses, @MJConversationDetails_ArtifactVersionID_TestRunID, @MJConversationDetails_ArtifactVersionID_ResponseForm, @MJConversationDetails_ArtifactVersionID_ActionableCommands, @MJConversationDetails_ArtifactVersionID_AutomaticCommands, @MJConversationDetails_ArtifactVersionID_OriginalMessageChanged, @MJConversationDetails_ArtifactVersionID_AgentSessionID, @MJConversationDetails_ArtifactVersionID_TurnEndedAt, @MJConversationDetails_ArtifactVersionID_UtteranceStartMs, @MJConversationDetails_ArtifactVersionID_UtteranceEndMs, @MJConversationDetails_ArtifactVersionID_MediaType, @MJConversationDetails_ArtifactVersionID_BranchID, @MJConversationDetails_ArtifactVersionID_ReplacedAt, @MJConversationDetails_ArtifactVersionID_SourceType, @MJConversationDetails_ArtifactVersionID_SourceEntityID, @MJConversationDetails_ArtifactVersionID_SourceRecordID
+        FETCH NEXT FROM cascade_update_MJConversationDetails_ArtifactVersionID_cursor INTO @MJConversationDetails_ArtifactVersionIDID, @MJConversationDetails_ArtifactVersionID_ConversationID, @MJConversationDetails_ArtifactVersionID_ExternalID, @MJConversationDetails_ArtifactVersionID_Role, @MJConversationDetails_ArtifactVersionID_Message, @MJConversationDetails_ArtifactVersionID_Error, @MJConversationDetails_ArtifactVersionID_HiddenToUser, @MJConversationDetails_ArtifactVersionID_UserRating, @MJConversationDetails_ArtifactVersionID_UserFeedback, @MJConversationDetails_ArtifactVersionID_ReflectionInsights, @MJConversationDetails_ArtifactVersionID_SummaryOfEarlierConversation, @MJConversationDetails_ArtifactVersionID_UserID, @MJConversationDetails_ArtifactVersionID_ArtifactID, @MJConversationDetails_ArtifactVersionID_ArtifactVersionID, @MJConversationDetails_ArtifactVersionID_CompletionTime, @MJConversationDetails_ArtifactVersionID_IsPinned, @MJConversationDetails_ArtifactVersionID_ParentID, @MJConversationDetails_ArtifactVersionID_AgentID, @MJConversationDetails_ArtifactVersionID_Status, @MJConversationDetails_ArtifactVersionID_SuggestedResponses, @MJConversationDetails_ArtifactVersionID_TestRunID, @MJConversationDetails_ArtifactVersionID_ResponseForm, @MJConversationDetails_ArtifactVersionID_ActionableCommands, @MJConversationDetails_ArtifactVersionID_AutomaticCommands, @MJConversationDetails_ArtifactVersionID_OriginalMessageChanged, @MJConversationDetails_ArtifactVersionID_AgentSessionID, @MJConversationDetails_ArtifactVersionID_TurnEndedAt, @MJConversationDetails_ArtifactVersionID_UtteranceStartMs, @MJConversationDetails_ArtifactVersionID_UtteranceEndMs, @MJConversationDetails_ArtifactVersionID_MediaType, @MJConversationDetails_ArtifactVersionID_BranchID, @MJConversationDetails_ArtifactVersionID_ReplacedAt, @MJConversationDetails_ArtifactVersionID_SourceTypeID, @MJConversationDetails_ArtifactVersionID_SourceEntityID, @MJConversationDetails_ArtifactVersionID_SourceRecordID
     END
 
     CLOSE cascade_update_MJConversationDetails_ArtifactVersionID_cursor
@@ -10971,16 +10989,16 @@ BEGIN
     DECLARE @MJConversationDetails_ArtifactID_MediaType nvarchar(20)
     DECLARE @MJConversationDetails_ArtifactID_BranchID uniqueidentifier
     DECLARE @MJConversationDetails_ArtifactID_ReplacedAt datetimeoffset
-    DECLARE @MJConversationDetails_ArtifactID_SourceType nvarchar(50)
+    DECLARE @MJConversationDetails_ArtifactID_SourceTypeID uniqueidentifier
     DECLARE @MJConversationDetails_ArtifactID_SourceEntityID uniqueidentifier
     DECLARE @MJConversationDetails_ArtifactID_SourceRecordID nvarchar(450)
     DECLARE cascade_update_MJConversationDetails_ArtifactID_cursor CURSOR FOR
-        SELECT [ID], [ConversationID], [ExternalID], [Role], [Message], [Error], [HiddenToUser], [UserRating], [UserFeedback], [ReflectionInsights], [SummaryOfEarlierConversation], [UserID], [ArtifactID], [ArtifactVersionID], [CompletionTime], [IsPinned], [ParentID], [AgentID], [Status], [SuggestedResponses], [TestRunID], [ResponseForm], [ActionableCommands], [AutomaticCommands], [OriginalMessageChanged], [AgentSessionID], [TurnEndedAt], [UtteranceStartMs], [UtteranceEndMs], [MediaType], [BranchID], [ReplacedAt], [SourceType], [SourceEntityID], [SourceRecordID]
+        SELECT [ID], [ConversationID], [ExternalID], [Role], [Message], [Error], [HiddenToUser], [UserRating], [UserFeedback], [ReflectionInsights], [SummaryOfEarlierConversation], [UserID], [ArtifactID], [ArtifactVersionID], [CompletionTime], [IsPinned], [ParentID], [AgentID], [Status], [SuggestedResponses], [TestRunID], [ResponseForm], [ActionableCommands], [AutomaticCommands], [OriginalMessageChanged], [AgentSessionID], [TurnEndedAt], [UtteranceStartMs], [UtteranceEndMs], [MediaType], [BranchID], [ReplacedAt], [SourceTypeID], [SourceEntityID], [SourceRecordID]
         FROM [${flyway:defaultSchema}].[ConversationDetail]
         WHERE [ArtifactID] = @ID
 
     OPEN cascade_update_MJConversationDetails_ArtifactID_cursor
-    FETCH NEXT FROM cascade_update_MJConversationDetails_ArtifactID_cursor INTO @MJConversationDetails_ArtifactIDID, @MJConversationDetails_ArtifactID_ConversationID, @MJConversationDetails_ArtifactID_ExternalID, @MJConversationDetails_ArtifactID_Role, @MJConversationDetails_ArtifactID_Message, @MJConversationDetails_ArtifactID_Error, @MJConversationDetails_ArtifactID_HiddenToUser, @MJConversationDetails_ArtifactID_UserRating, @MJConversationDetails_ArtifactID_UserFeedback, @MJConversationDetails_ArtifactID_ReflectionInsights, @MJConversationDetails_ArtifactID_SummaryOfEarlierConversation, @MJConversationDetails_ArtifactID_UserID, @MJConversationDetails_ArtifactID_ArtifactID, @MJConversationDetails_ArtifactID_ArtifactVersionID, @MJConversationDetails_ArtifactID_CompletionTime, @MJConversationDetails_ArtifactID_IsPinned, @MJConversationDetails_ArtifactID_ParentID, @MJConversationDetails_ArtifactID_AgentID, @MJConversationDetails_ArtifactID_Status, @MJConversationDetails_ArtifactID_SuggestedResponses, @MJConversationDetails_ArtifactID_TestRunID, @MJConversationDetails_ArtifactID_ResponseForm, @MJConversationDetails_ArtifactID_ActionableCommands, @MJConversationDetails_ArtifactID_AutomaticCommands, @MJConversationDetails_ArtifactID_OriginalMessageChanged, @MJConversationDetails_ArtifactID_AgentSessionID, @MJConversationDetails_ArtifactID_TurnEndedAt, @MJConversationDetails_ArtifactID_UtteranceStartMs, @MJConversationDetails_ArtifactID_UtteranceEndMs, @MJConversationDetails_ArtifactID_MediaType, @MJConversationDetails_ArtifactID_BranchID, @MJConversationDetails_ArtifactID_ReplacedAt, @MJConversationDetails_ArtifactID_SourceType, @MJConversationDetails_ArtifactID_SourceEntityID, @MJConversationDetails_ArtifactID_SourceRecordID
+    FETCH NEXT FROM cascade_update_MJConversationDetails_ArtifactID_cursor INTO @MJConversationDetails_ArtifactIDID, @MJConversationDetails_ArtifactID_ConversationID, @MJConversationDetails_ArtifactID_ExternalID, @MJConversationDetails_ArtifactID_Role, @MJConversationDetails_ArtifactID_Message, @MJConversationDetails_ArtifactID_Error, @MJConversationDetails_ArtifactID_HiddenToUser, @MJConversationDetails_ArtifactID_UserRating, @MJConversationDetails_ArtifactID_UserFeedback, @MJConversationDetails_ArtifactID_ReflectionInsights, @MJConversationDetails_ArtifactID_SummaryOfEarlierConversation, @MJConversationDetails_ArtifactID_UserID, @MJConversationDetails_ArtifactID_ArtifactID, @MJConversationDetails_ArtifactID_ArtifactVersionID, @MJConversationDetails_ArtifactID_CompletionTime, @MJConversationDetails_ArtifactID_IsPinned, @MJConversationDetails_ArtifactID_ParentID, @MJConversationDetails_ArtifactID_AgentID, @MJConversationDetails_ArtifactID_Status, @MJConversationDetails_ArtifactID_SuggestedResponses, @MJConversationDetails_ArtifactID_TestRunID, @MJConversationDetails_ArtifactID_ResponseForm, @MJConversationDetails_ArtifactID_ActionableCommands, @MJConversationDetails_ArtifactID_AutomaticCommands, @MJConversationDetails_ArtifactID_OriginalMessageChanged, @MJConversationDetails_ArtifactID_AgentSessionID, @MJConversationDetails_ArtifactID_TurnEndedAt, @MJConversationDetails_ArtifactID_UtteranceStartMs, @MJConversationDetails_ArtifactID_UtteranceEndMs, @MJConversationDetails_ArtifactID_MediaType, @MJConversationDetails_ArtifactID_BranchID, @MJConversationDetails_ArtifactID_ReplacedAt, @MJConversationDetails_ArtifactID_SourceTypeID, @MJConversationDetails_ArtifactID_SourceEntityID, @MJConversationDetails_ArtifactID_SourceRecordID
 
     WHILE @@FETCH_STATUS = 0
     BEGIN
@@ -10988,9 +11006,9 @@ BEGIN
         SET @MJConversationDetails_ArtifactID_ArtifactID = NULL
 
         -- Call the update SP for the related entity
-        EXEC [${flyway:defaultSchema}].[spUpdateConversationDetail] @ID = @MJConversationDetails_ArtifactIDID, @ConversationID = @MJConversationDetails_ArtifactID_ConversationID, @ExternalID = @MJConversationDetails_ArtifactID_ExternalID, @Role = @MJConversationDetails_ArtifactID_Role, @Message = @MJConversationDetails_ArtifactID_Message, @Error = @MJConversationDetails_ArtifactID_Error, @HiddenToUser = @MJConversationDetails_ArtifactID_HiddenToUser, @UserRating = @MJConversationDetails_ArtifactID_UserRating, @UserFeedback = @MJConversationDetails_ArtifactID_UserFeedback, @ReflectionInsights = @MJConversationDetails_ArtifactID_ReflectionInsights, @SummaryOfEarlierConversation = @MJConversationDetails_ArtifactID_SummaryOfEarlierConversation, @UserID = @MJConversationDetails_ArtifactID_UserID, @ArtifactID_Clear = 1, @ArtifactID = @MJConversationDetails_ArtifactID_ArtifactID, @ArtifactVersionID = @MJConversationDetails_ArtifactID_ArtifactVersionID, @CompletionTime = @MJConversationDetails_ArtifactID_CompletionTime, @IsPinned = @MJConversationDetails_ArtifactID_IsPinned, @ParentID = @MJConversationDetails_ArtifactID_ParentID, @AgentID = @MJConversationDetails_ArtifactID_AgentID, @Status = @MJConversationDetails_ArtifactID_Status, @SuggestedResponses = @MJConversationDetails_ArtifactID_SuggestedResponses, @TestRunID = @MJConversationDetails_ArtifactID_TestRunID, @ResponseForm = @MJConversationDetails_ArtifactID_ResponseForm, @ActionableCommands = @MJConversationDetails_ArtifactID_ActionableCommands, @AutomaticCommands = @MJConversationDetails_ArtifactID_AutomaticCommands, @OriginalMessageChanged = @MJConversationDetails_ArtifactID_OriginalMessageChanged, @AgentSessionID = @MJConversationDetails_ArtifactID_AgentSessionID, @TurnEndedAt = @MJConversationDetails_ArtifactID_TurnEndedAt, @UtteranceStartMs = @MJConversationDetails_ArtifactID_UtteranceStartMs, @UtteranceEndMs = @MJConversationDetails_ArtifactID_UtteranceEndMs, @MediaType = @MJConversationDetails_ArtifactID_MediaType, @BranchID = @MJConversationDetails_ArtifactID_BranchID, @ReplacedAt = @MJConversationDetails_ArtifactID_ReplacedAt, @SourceType = @MJConversationDetails_ArtifactID_SourceType, @SourceEntityID = @MJConversationDetails_ArtifactID_SourceEntityID, @SourceRecordID = @MJConversationDetails_ArtifactID_SourceRecordID
+        EXEC [${flyway:defaultSchema}].[spUpdateConversationDetail] @ID = @MJConversationDetails_ArtifactIDID, @ConversationID = @MJConversationDetails_ArtifactID_ConversationID, @ExternalID = @MJConversationDetails_ArtifactID_ExternalID, @Role = @MJConversationDetails_ArtifactID_Role, @Message = @MJConversationDetails_ArtifactID_Message, @Error = @MJConversationDetails_ArtifactID_Error, @HiddenToUser = @MJConversationDetails_ArtifactID_HiddenToUser, @UserRating = @MJConversationDetails_ArtifactID_UserRating, @UserFeedback = @MJConversationDetails_ArtifactID_UserFeedback, @ReflectionInsights = @MJConversationDetails_ArtifactID_ReflectionInsights, @SummaryOfEarlierConversation = @MJConversationDetails_ArtifactID_SummaryOfEarlierConversation, @UserID = @MJConversationDetails_ArtifactID_UserID, @ArtifactID_Clear = 1, @ArtifactID = @MJConversationDetails_ArtifactID_ArtifactID, @ArtifactVersionID = @MJConversationDetails_ArtifactID_ArtifactVersionID, @CompletionTime = @MJConversationDetails_ArtifactID_CompletionTime, @IsPinned = @MJConversationDetails_ArtifactID_IsPinned, @ParentID = @MJConversationDetails_ArtifactID_ParentID, @AgentID = @MJConversationDetails_ArtifactID_AgentID, @Status = @MJConversationDetails_ArtifactID_Status, @SuggestedResponses = @MJConversationDetails_ArtifactID_SuggestedResponses, @TestRunID = @MJConversationDetails_ArtifactID_TestRunID, @ResponseForm = @MJConversationDetails_ArtifactID_ResponseForm, @ActionableCommands = @MJConversationDetails_ArtifactID_ActionableCommands, @AutomaticCommands = @MJConversationDetails_ArtifactID_AutomaticCommands, @OriginalMessageChanged = @MJConversationDetails_ArtifactID_OriginalMessageChanged, @AgentSessionID = @MJConversationDetails_ArtifactID_AgentSessionID, @TurnEndedAt = @MJConversationDetails_ArtifactID_TurnEndedAt, @UtteranceStartMs = @MJConversationDetails_ArtifactID_UtteranceStartMs, @UtteranceEndMs = @MJConversationDetails_ArtifactID_UtteranceEndMs, @MediaType = @MJConversationDetails_ArtifactID_MediaType, @BranchID = @MJConversationDetails_ArtifactID_BranchID, @ReplacedAt = @MJConversationDetails_ArtifactID_ReplacedAt, @SourceTypeID = @MJConversationDetails_ArtifactID_SourceTypeID, @SourceEntityID = @MJConversationDetails_ArtifactID_SourceEntityID, @SourceRecordID = @MJConversationDetails_ArtifactID_SourceRecordID
 
-        FETCH NEXT FROM cascade_update_MJConversationDetails_ArtifactID_cursor INTO @MJConversationDetails_ArtifactIDID, @MJConversationDetails_ArtifactID_ConversationID, @MJConversationDetails_ArtifactID_ExternalID, @MJConversationDetails_ArtifactID_Role, @MJConversationDetails_ArtifactID_Message, @MJConversationDetails_ArtifactID_Error, @MJConversationDetails_ArtifactID_HiddenToUser, @MJConversationDetails_ArtifactID_UserRating, @MJConversationDetails_ArtifactID_UserFeedback, @MJConversationDetails_ArtifactID_ReflectionInsights, @MJConversationDetails_ArtifactID_SummaryOfEarlierConversation, @MJConversationDetails_ArtifactID_UserID, @MJConversationDetails_ArtifactID_ArtifactID, @MJConversationDetails_ArtifactID_ArtifactVersionID, @MJConversationDetails_ArtifactID_CompletionTime, @MJConversationDetails_ArtifactID_IsPinned, @MJConversationDetails_ArtifactID_ParentID, @MJConversationDetails_ArtifactID_AgentID, @MJConversationDetails_ArtifactID_Status, @MJConversationDetails_ArtifactID_SuggestedResponses, @MJConversationDetails_ArtifactID_TestRunID, @MJConversationDetails_ArtifactID_ResponseForm, @MJConversationDetails_ArtifactID_ActionableCommands, @MJConversationDetails_ArtifactID_AutomaticCommands, @MJConversationDetails_ArtifactID_OriginalMessageChanged, @MJConversationDetails_ArtifactID_AgentSessionID, @MJConversationDetails_ArtifactID_TurnEndedAt, @MJConversationDetails_ArtifactID_UtteranceStartMs, @MJConversationDetails_ArtifactID_UtteranceEndMs, @MJConversationDetails_ArtifactID_MediaType, @MJConversationDetails_ArtifactID_BranchID, @MJConversationDetails_ArtifactID_ReplacedAt, @MJConversationDetails_ArtifactID_SourceType, @MJConversationDetails_ArtifactID_SourceEntityID, @MJConversationDetails_ArtifactID_SourceRecordID
+        FETCH NEXT FROM cascade_update_MJConversationDetails_ArtifactID_cursor INTO @MJConversationDetails_ArtifactIDID, @MJConversationDetails_ArtifactID_ConversationID, @MJConversationDetails_ArtifactID_ExternalID, @MJConversationDetails_ArtifactID_Role, @MJConversationDetails_ArtifactID_Message, @MJConversationDetails_ArtifactID_Error, @MJConversationDetails_ArtifactID_HiddenToUser, @MJConversationDetails_ArtifactID_UserRating, @MJConversationDetails_ArtifactID_UserFeedback, @MJConversationDetails_ArtifactID_ReflectionInsights, @MJConversationDetails_ArtifactID_SummaryOfEarlierConversation, @MJConversationDetails_ArtifactID_UserID, @MJConversationDetails_ArtifactID_ArtifactID, @MJConversationDetails_ArtifactID_ArtifactVersionID, @MJConversationDetails_ArtifactID_CompletionTime, @MJConversationDetails_ArtifactID_IsPinned, @MJConversationDetails_ArtifactID_ParentID, @MJConversationDetails_ArtifactID_AgentID, @MJConversationDetails_ArtifactID_Status, @MJConversationDetails_ArtifactID_SuggestedResponses, @MJConversationDetails_ArtifactID_TestRunID, @MJConversationDetails_ArtifactID_ResponseForm, @MJConversationDetails_ArtifactID_ActionableCommands, @MJConversationDetails_ArtifactID_AutomaticCommands, @MJConversationDetails_ArtifactID_OriginalMessageChanged, @MJConversationDetails_ArtifactID_AgentSessionID, @MJConversationDetails_ArtifactID_TurnEndedAt, @MJConversationDetails_ArtifactID_UtteranceStartMs, @MJConversationDetails_ArtifactID_UtteranceEndMs, @MJConversationDetails_ArtifactID_MediaType, @MJConversationDetails_ArtifactID_BranchID, @MJConversationDetails_ArtifactID_ReplacedAt, @MJConversationDetails_ArtifactID_SourceTypeID, @MJConversationDetails_ArtifactID_SourceEntityID, @MJConversationDetails_ArtifactID_SourceRecordID
     END
 
     CLOSE cascade_update_MJConversationDetails_ArtifactID_cursor
@@ -11106,16 +11124,16 @@ BEGIN
     DECLARE @MJConversationDetails_BranchID_MediaType nvarchar(20)
     DECLARE @MJConversationDetails_BranchID_BranchID uniqueidentifier
     DECLARE @MJConversationDetails_BranchID_ReplacedAt datetimeoffset
-    DECLARE @MJConversationDetails_BranchID_SourceType nvarchar(50)
+    DECLARE @MJConversationDetails_BranchID_SourceTypeID uniqueidentifier
     DECLARE @MJConversationDetails_BranchID_SourceEntityID uniqueidentifier
     DECLARE @MJConversationDetails_BranchID_SourceRecordID nvarchar(450)
     DECLARE cascade_update_MJConversationDetails_BranchID_cursor CURSOR FOR
-        SELECT [ID], [ConversationID], [ExternalID], [Role], [Message], [Error], [HiddenToUser], [UserRating], [UserFeedback], [ReflectionInsights], [SummaryOfEarlierConversation], [UserID], [ArtifactID], [ArtifactVersionID], [CompletionTime], [IsPinned], [ParentID], [AgentID], [Status], [SuggestedResponses], [TestRunID], [ResponseForm], [ActionableCommands], [AutomaticCommands], [OriginalMessageChanged], [AgentSessionID], [TurnEndedAt], [UtteranceStartMs], [UtteranceEndMs], [MediaType], [BranchID], [ReplacedAt], [SourceType], [SourceEntityID], [SourceRecordID]
+        SELECT [ID], [ConversationID], [ExternalID], [Role], [Message], [Error], [HiddenToUser], [UserRating], [UserFeedback], [ReflectionInsights], [SummaryOfEarlierConversation], [UserID], [ArtifactID], [ArtifactVersionID], [CompletionTime], [IsPinned], [ParentID], [AgentID], [Status], [SuggestedResponses], [TestRunID], [ResponseForm], [ActionableCommands], [AutomaticCommands], [OriginalMessageChanged], [AgentSessionID], [TurnEndedAt], [UtteranceStartMs], [UtteranceEndMs], [MediaType], [BranchID], [ReplacedAt], [SourceTypeID], [SourceEntityID], [SourceRecordID]
         FROM [${flyway:defaultSchema}].[ConversationDetail]
         WHERE [BranchID] = @ID
 
     OPEN cascade_update_MJConversationDetails_BranchID_cursor
-    FETCH NEXT FROM cascade_update_MJConversationDetails_BranchID_cursor INTO @MJConversationDetails_BranchIDID, @MJConversationDetails_BranchID_ConversationID, @MJConversationDetails_BranchID_ExternalID, @MJConversationDetails_BranchID_Role, @MJConversationDetails_BranchID_Message, @MJConversationDetails_BranchID_Error, @MJConversationDetails_BranchID_HiddenToUser, @MJConversationDetails_BranchID_UserRating, @MJConversationDetails_BranchID_UserFeedback, @MJConversationDetails_BranchID_ReflectionInsights, @MJConversationDetails_BranchID_SummaryOfEarlierConversation, @MJConversationDetails_BranchID_UserID, @MJConversationDetails_BranchID_ArtifactID, @MJConversationDetails_BranchID_ArtifactVersionID, @MJConversationDetails_BranchID_CompletionTime, @MJConversationDetails_BranchID_IsPinned, @MJConversationDetails_BranchID_ParentID, @MJConversationDetails_BranchID_AgentID, @MJConversationDetails_BranchID_Status, @MJConversationDetails_BranchID_SuggestedResponses, @MJConversationDetails_BranchID_TestRunID, @MJConversationDetails_BranchID_ResponseForm, @MJConversationDetails_BranchID_ActionableCommands, @MJConversationDetails_BranchID_AutomaticCommands, @MJConversationDetails_BranchID_OriginalMessageChanged, @MJConversationDetails_BranchID_AgentSessionID, @MJConversationDetails_BranchID_TurnEndedAt, @MJConversationDetails_BranchID_UtteranceStartMs, @MJConversationDetails_BranchID_UtteranceEndMs, @MJConversationDetails_BranchID_MediaType, @MJConversationDetails_BranchID_BranchID, @MJConversationDetails_BranchID_ReplacedAt, @MJConversationDetails_BranchID_SourceType, @MJConversationDetails_BranchID_SourceEntityID, @MJConversationDetails_BranchID_SourceRecordID
+    FETCH NEXT FROM cascade_update_MJConversationDetails_BranchID_cursor INTO @MJConversationDetails_BranchIDID, @MJConversationDetails_BranchID_ConversationID, @MJConversationDetails_BranchID_ExternalID, @MJConversationDetails_BranchID_Role, @MJConversationDetails_BranchID_Message, @MJConversationDetails_BranchID_Error, @MJConversationDetails_BranchID_HiddenToUser, @MJConversationDetails_BranchID_UserRating, @MJConversationDetails_BranchID_UserFeedback, @MJConversationDetails_BranchID_ReflectionInsights, @MJConversationDetails_BranchID_SummaryOfEarlierConversation, @MJConversationDetails_BranchID_UserID, @MJConversationDetails_BranchID_ArtifactID, @MJConversationDetails_BranchID_ArtifactVersionID, @MJConversationDetails_BranchID_CompletionTime, @MJConversationDetails_BranchID_IsPinned, @MJConversationDetails_BranchID_ParentID, @MJConversationDetails_BranchID_AgentID, @MJConversationDetails_BranchID_Status, @MJConversationDetails_BranchID_SuggestedResponses, @MJConversationDetails_BranchID_TestRunID, @MJConversationDetails_BranchID_ResponseForm, @MJConversationDetails_BranchID_ActionableCommands, @MJConversationDetails_BranchID_AutomaticCommands, @MJConversationDetails_BranchID_OriginalMessageChanged, @MJConversationDetails_BranchID_AgentSessionID, @MJConversationDetails_BranchID_TurnEndedAt, @MJConversationDetails_BranchID_UtteranceStartMs, @MJConversationDetails_BranchID_UtteranceEndMs, @MJConversationDetails_BranchID_MediaType, @MJConversationDetails_BranchID_BranchID, @MJConversationDetails_BranchID_ReplacedAt, @MJConversationDetails_BranchID_SourceTypeID, @MJConversationDetails_BranchID_SourceEntityID, @MJConversationDetails_BranchID_SourceRecordID
 
     WHILE @@FETCH_STATUS = 0
     BEGIN
@@ -11123,9 +11141,9 @@ BEGIN
         SET @MJConversationDetails_BranchID_BranchID = NULL
 
         -- Call the update SP for the related entity
-        EXEC [${flyway:defaultSchema}].[spUpdateConversationDetail] @ID = @MJConversationDetails_BranchIDID, @ConversationID = @MJConversationDetails_BranchID_ConversationID, @ExternalID = @MJConversationDetails_BranchID_ExternalID, @Role = @MJConversationDetails_BranchID_Role, @Message = @MJConversationDetails_BranchID_Message, @Error = @MJConversationDetails_BranchID_Error, @HiddenToUser = @MJConversationDetails_BranchID_HiddenToUser, @UserRating = @MJConversationDetails_BranchID_UserRating, @UserFeedback = @MJConversationDetails_BranchID_UserFeedback, @ReflectionInsights = @MJConversationDetails_BranchID_ReflectionInsights, @SummaryOfEarlierConversation = @MJConversationDetails_BranchID_SummaryOfEarlierConversation, @UserID = @MJConversationDetails_BranchID_UserID, @ArtifactID = @MJConversationDetails_BranchID_ArtifactID, @ArtifactVersionID = @MJConversationDetails_BranchID_ArtifactVersionID, @CompletionTime = @MJConversationDetails_BranchID_CompletionTime, @IsPinned = @MJConversationDetails_BranchID_IsPinned, @ParentID = @MJConversationDetails_BranchID_ParentID, @AgentID = @MJConversationDetails_BranchID_AgentID, @Status = @MJConversationDetails_BranchID_Status, @SuggestedResponses = @MJConversationDetails_BranchID_SuggestedResponses, @TestRunID = @MJConversationDetails_BranchID_TestRunID, @ResponseForm = @MJConversationDetails_BranchID_ResponseForm, @ActionableCommands = @MJConversationDetails_BranchID_ActionableCommands, @AutomaticCommands = @MJConversationDetails_BranchID_AutomaticCommands, @OriginalMessageChanged = @MJConversationDetails_BranchID_OriginalMessageChanged, @AgentSessionID = @MJConversationDetails_BranchID_AgentSessionID, @TurnEndedAt = @MJConversationDetails_BranchID_TurnEndedAt, @UtteranceStartMs = @MJConversationDetails_BranchID_UtteranceStartMs, @UtteranceEndMs = @MJConversationDetails_BranchID_UtteranceEndMs, @MediaType = @MJConversationDetails_BranchID_MediaType, @BranchID_Clear = 1, @BranchID = @MJConversationDetails_BranchID_BranchID, @ReplacedAt = @MJConversationDetails_BranchID_ReplacedAt, @SourceType = @MJConversationDetails_BranchID_SourceType, @SourceEntityID = @MJConversationDetails_BranchID_SourceEntityID, @SourceRecordID = @MJConversationDetails_BranchID_SourceRecordID
+        EXEC [${flyway:defaultSchema}].[spUpdateConversationDetail] @ID = @MJConversationDetails_BranchIDID, @ConversationID = @MJConversationDetails_BranchID_ConversationID, @ExternalID = @MJConversationDetails_BranchID_ExternalID, @Role = @MJConversationDetails_BranchID_Role, @Message = @MJConversationDetails_BranchID_Message, @Error = @MJConversationDetails_BranchID_Error, @HiddenToUser = @MJConversationDetails_BranchID_HiddenToUser, @UserRating = @MJConversationDetails_BranchID_UserRating, @UserFeedback = @MJConversationDetails_BranchID_UserFeedback, @ReflectionInsights = @MJConversationDetails_BranchID_ReflectionInsights, @SummaryOfEarlierConversation = @MJConversationDetails_BranchID_SummaryOfEarlierConversation, @UserID = @MJConversationDetails_BranchID_UserID, @ArtifactID = @MJConversationDetails_BranchID_ArtifactID, @ArtifactVersionID = @MJConversationDetails_BranchID_ArtifactVersionID, @CompletionTime = @MJConversationDetails_BranchID_CompletionTime, @IsPinned = @MJConversationDetails_BranchID_IsPinned, @ParentID = @MJConversationDetails_BranchID_ParentID, @AgentID = @MJConversationDetails_BranchID_AgentID, @Status = @MJConversationDetails_BranchID_Status, @SuggestedResponses = @MJConversationDetails_BranchID_SuggestedResponses, @TestRunID = @MJConversationDetails_BranchID_TestRunID, @ResponseForm = @MJConversationDetails_BranchID_ResponseForm, @ActionableCommands = @MJConversationDetails_BranchID_ActionableCommands, @AutomaticCommands = @MJConversationDetails_BranchID_AutomaticCommands, @OriginalMessageChanged = @MJConversationDetails_BranchID_OriginalMessageChanged, @AgentSessionID = @MJConversationDetails_BranchID_AgentSessionID, @TurnEndedAt = @MJConversationDetails_BranchID_TurnEndedAt, @UtteranceStartMs = @MJConversationDetails_BranchID_UtteranceStartMs, @UtteranceEndMs = @MJConversationDetails_BranchID_UtteranceEndMs, @MediaType = @MJConversationDetails_BranchID_MediaType, @BranchID_Clear = 1, @BranchID = @MJConversationDetails_BranchID_BranchID, @ReplacedAt = @MJConversationDetails_BranchID_ReplacedAt, @SourceTypeID = @MJConversationDetails_BranchID_SourceTypeID, @SourceEntityID = @MJConversationDetails_BranchID_SourceEntityID, @SourceRecordID = @MJConversationDetails_BranchID_SourceRecordID
 
-        FETCH NEXT FROM cascade_update_MJConversationDetails_BranchID_cursor INTO @MJConversationDetails_BranchIDID, @MJConversationDetails_BranchID_ConversationID, @MJConversationDetails_BranchID_ExternalID, @MJConversationDetails_BranchID_Role, @MJConversationDetails_BranchID_Message, @MJConversationDetails_BranchID_Error, @MJConversationDetails_BranchID_HiddenToUser, @MJConversationDetails_BranchID_UserRating, @MJConversationDetails_BranchID_UserFeedback, @MJConversationDetails_BranchID_ReflectionInsights, @MJConversationDetails_BranchID_SummaryOfEarlierConversation, @MJConversationDetails_BranchID_UserID, @MJConversationDetails_BranchID_ArtifactID, @MJConversationDetails_BranchID_ArtifactVersionID, @MJConversationDetails_BranchID_CompletionTime, @MJConversationDetails_BranchID_IsPinned, @MJConversationDetails_BranchID_ParentID, @MJConversationDetails_BranchID_AgentID, @MJConversationDetails_BranchID_Status, @MJConversationDetails_BranchID_SuggestedResponses, @MJConversationDetails_BranchID_TestRunID, @MJConversationDetails_BranchID_ResponseForm, @MJConversationDetails_BranchID_ActionableCommands, @MJConversationDetails_BranchID_AutomaticCommands, @MJConversationDetails_BranchID_OriginalMessageChanged, @MJConversationDetails_BranchID_AgentSessionID, @MJConversationDetails_BranchID_TurnEndedAt, @MJConversationDetails_BranchID_UtteranceStartMs, @MJConversationDetails_BranchID_UtteranceEndMs, @MJConversationDetails_BranchID_MediaType, @MJConversationDetails_BranchID_BranchID, @MJConversationDetails_BranchID_ReplacedAt, @MJConversationDetails_BranchID_SourceType, @MJConversationDetails_BranchID_SourceEntityID, @MJConversationDetails_BranchID_SourceRecordID
+        FETCH NEXT FROM cascade_update_MJConversationDetails_BranchID_cursor INTO @MJConversationDetails_BranchIDID, @MJConversationDetails_BranchID_ConversationID, @MJConversationDetails_BranchID_ExternalID, @MJConversationDetails_BranchID_Role, @MJConversationDetails_BranchID_Message, @MJConversationDetails_BranchID_Error, @MJConversationDetails_BranchID_HiddenToUser, @MJConversationDetails_BranchID_UserRating, @MJConversationDetails_BranchID_UserFeedback, @MJConversationDetails_BranchID_ReflectionInsights, @MJConversationDetails_BranchID_SummaryOfEarlierConversation, @MJConversationDetails_BranchID_UserID, @MJConversationDetails_BranchID_ArtifactID, @MJConversationDetails_BranchID_ArtifactVersionID, @MJConversationDetails_BranchID_CompletionTime, @MJConversationDetails_BranchID_IsPinned, @MJConversationDetails_BranchID_ParentID, @MJConversationDetails_BranchID_AgentID, @MJConversationDetails_BranchID_Status, @MJConversationDetails_BranchID_SuggestedResponses, @MJConversationDetails_BranchID_TestRunID, @MJConversationDetails_BranchID_ResponseForm, @MJConversationDetails_BranchID_ActionableCommands, @MJConversationDetails_BranchID_AutomaticCommands, @MJConversationDetails_BranchID_OriginalMessageChanged, @MJConversationDetails_BranchID_AgentSessionID, @MJConversationDetails_BranchID_TurnEndedAt, @MJConversationDetails_BranchID_UtteranceStartMs, @MJConversationDetails_BranchID_UtteranceEndMs, @MJConversationDetails_BranchID_MediaType, @MJConversationDetails_BranchID_BranchID, @MJConversationDetails_BranchID_ReplacedAt, @MJConversationDetails_BranchID_SourceTypeID, @MJConversationDetails_BranchID_SourceEntityID, @MJConversationDetails_BranchID_SourceRecordID
     END
 
     CLOSE cascade_update_MJConversationDetails_BranchID_cursor
@@ -11416,19 +11434,18 @@ BEGIN
     DECLARE @MJAIAgentUserPolicies_HomeConversationID_ActionPolicyRules nvarchar(MAX)
     DECLARE @MJAIAgentUserPolicies_HomeConversationID_InstructionsOverride nvarchar(MAX)
     DECLARE @MJAIAgentUserPolicies_HomeConversationID_HomeConversationID uniqueidentifier
-    DECLARE @MJAIAgentUserPolicies_HomeConversationID_SMSChannelMode nvarchar(30)
     DECLARE @MJAIAgentUserPolicies_HomeConversationID_AutoApplyOwnTaskSuggestions bit
     DECLARE @MJAIAgentUserPolicies_HomeConversationID_AutoApplyConfidenceThreshold decimal(5, 4)
     DECLARE @MJAIAgentUserPolicies_HomeConversationID_AutoApplyAllowedChangeTypes nvarchar(MAX)
     DECLARE @MJAIAgentUserPolicies_HomeConversationID_MonitorOwnMailbox bit
     DECLARE @MJAIAgentUserPolicies_HomeConversationID_MonitorAgentMailbox bit
     DECLARE cascade_update_MJAIAgentUserPolicies_HomeConversationID_cursor CURSOR FOR
-        SELECT [ID], [AgentID], [UserID], [DisplayNameOverride], [PreferredPersonaID], [Status], [OnboardingStatus], [OnboardedAt], [CoordinationMode], [DefaultDataAccessMode], [EmailChannelMode], [PhoneChannelMode], [MessagingChannelMode], [CalendarChannelMode], [AllowInterAgentCoordination], [RequireApprovalForExternalComms], [RequireApprovalForFinancials], [RequireApprovalForDestructiveActions], [AutoApproveAmountThreshold], [EntityAccessRules], [ActionPolicyRules], [InstructionsOverride], [HomeConversationID], [SMSChannelMode], [AutoApplyOwnTaskSuggestions], [AutoApplyConfidenceThreshold], [AutoApplyAllowedChangeTypes], [MonitorOwnMailbox], [MonitorAgentMailbox]
+        SELECT [ID], [AgentID], [UserID], [DisplayNameOverride], [PreferredPersonaID], [Status], [OnboardingStatus], [OnboardedAt], [CoordinationMode], [DefaultDataAccessMode], [EmailChannelMode], [PhoneChannelMode], [MessagingChannelMode], [CalendarChannelMode], [AllowInterAgentCoordination], [RequireApprovalForExternalComms], [RequireApprovalForFinancials], [RequireApprovalForDestructiveActions], [AutoApproveAmountThreshold], [EntityAccessRules], [ActionPolicyRules], [InstructionsOverride], [HomeConversationID], [AutoApplyOwnTaskSuggestions], [AutoApplyConfidenceThreshold], [AutoApplyAllowedChangeTypes], [MonitorOwnMailbox], [MonitorAgentMailbox]
         FROM [${flyway:defaultSchema}].[AIAgentUserPolicy]
         WHERE [HomeConversationID] = @ID
 
     OPEN cascade_update_MJAIAgentUserPolicies_HomeConversationID_cursor
-    FETCH NEXT FROM cascade_update_MJAIAgentUserPolicies_HomeConversationID_cursor INTO @MJAIAgentUserPolicies_HomeConversationIDID, @MJAIAgentUserPolicies_HomeConversationID_AgentID, @MJAIAgentUserPolicies_HomeConversationID_UserID, @MJAIAgentUserPolicies_HomeConversationID_DisplayNameOverride, @MJAIAgentUserPolicies_HomeConversationID_PreferredPersonaID, @MJAIAgentUserPolicies_HomeConversationID_Status, @MJAIAgentUserPolicies_HomeConversationID_OnboardingStatus, @MJAIAgentUserPolicies_HomeConversationID_OnboardedAt, @MJAIAgentUserPolicies_HomeConversationID_CoordinationMode, @MJAIAgentUserPolicies_HomeConversationID_DefaultDataAccessMode, @MJAIAgentUserPolicies_HomeConversationID_EmailChannelMode, @MJAIAgentUserPolicies_HomeConversationID_PhoneChannelMode, @MJAIAgentUserPolicies_HomeConversationID_MessagingChannelMode, @MJAIAgentUserPolicies_HomeConversationID_CalendarChannelMode, @MJAIAgentUserPolicies_HomeConversationID_AllowInterAgentCoordination, @MJAIAgentUserPolicies_HomeConversationID_RequireApprovalForExternalComms, @MJAIAgentUserPolicies_HomeConversationID_RequireApprovalForFinancials, @MJAIAgentUserPolicies_HomeConversationID_RequireApprovalForDestructiveActions, @MJAIAgentUserPolicies_HomeConversationID_AutoApproveAmountThreshold, @MJAIAgentUserPolicies_HomeConversationID_EntityAccessRules, @MJAIAgentUserPolicies_HomeConversationID_ActionPolicyRules, @MJAIAgentUserPolicies_HomeConversationID_InstructionsOverride, @MJAIAgentUserPolicies_HomeConversationID_HomeConversationID, @MJAIAgentUserPolicies_HomeConversationID_SMSChannelMode, @MJAIAgentUserPolicies_HomeConversationID_AutoApplyOwnTaskSuggestions, @MJAIAgentUserPolicies_HomeConversationID_AutoApplyConfidenceThreshold, @MJAIAgentUserPolicies_HomeConversationID_AutoApplyAllowedChangeTypes, @MJAIAgentUserPolicies_HomeConversationID_MonitorOwnMailbox, @MJAIAgentUserPolicies_HomeConversationID_MonitorAgentMailbox
+    FETCH NEXT FROM cascade_update_MJAIAgentUserPolicies_HomeConversationID_cursor INTO @MJAIAgentUserPolicies_HomeConversationIDID, @MJAIAgentUserPolicies_HomeConversationID_AgentID, @MJAIAgentUserPolicies_HomeConversationID_UserID, @MJAIAgentUserPolicies_HomeConversationID_DisplayNameOverride, @MJAIAgentUserPolicies_HomeConversationID_PreferredPersonaID, @MJAIAgentUserPolicies_HomeConversationID_Status, @MJAIAgentUserPolicies_HomeConversationID_OnboardingStatus, @MJAIAgentUserPolicies_HomeConversationID_OnboardedAt, @MJAIAgentUserPolicies_HomeConversationID_CoordinationMode, @MJAIAgentUserPolicies_HomeConversationID_DefaultDataAccessMode, @MJAIAgentUserPolicies_HomeConversationID_EmailChannelMode, @MJAIAgentUserPolicies_HomeConversationID_PhoneChannelMode, @MJAIAgentUserPolicies_HomeConversationID_MessagingChannelMode, @MJAIAgentUserPolicies_HomeConversationID_CalendarChannelMode, @MJAIAgentUserPolicies_HomeConversationID_AllowInterAgentCoordination, @MJAIAgentUserPolicies_HomeConversationID_RequireApprovalForExternalComms, @MJAIAgentUserPolicies_HomeConversationID_RequireApprovalForFinancials, @MJAIAgentUserPolicies_HomeConversationID_RequireApprovalForDestructiveActions, @MJAIAgentUserPolicies_HomeConversationID_AutoApproveAmountThreshold, @MJAIAgentUserPolicies_HomeConversationID_EntityAccessRules, @MJAIAgentUserPolicies_HomeConversationID_ActionPolicyRules, @MJAIAgentUserPolicies_HomeConversationID_InstructionsOverride, @MJAIAgentUserPolicies_HomeConversationID_HomeConversationID, @MJAIAgentUserPolicies_HomeConversationID_AutoApplyOwnTaskSuggestions, @MJAIAgentUserPolicies_HomeConversationID_AutoApplyConfidenceThreshold, @MJAIAgentUserPolicies_HomeConversationID_AutoApplyAllowedChangeTypes, @MJAIAgentUserPolicies_HomeConversationID_MonitorOwnMailbox, @MJAIAgentUserPolicies_HomeConversationID_MonitorAgentMailbox
 
     WHILE @@FETCH_STATUS = 0
     BEGIN
@@ -11436,9 +11453,9 @@ BEGIN
         SET @MJAIAgentUserPolicies_HomeConversationID_HomeConversationID = NULL
 
         -- Call the update SP for the related entity
-        EXEC [${flyway:defaultSchema}].[spUpdateAIAgentUserPolicy] @ID = @MJAIAgentUserPolicies_HomeConversationIDID, @AgentID = @MJAIAgentUserPolicies_HomeConversationID_AgentID, @UserID = @MJAIAgentUserPolicies_HomeConversationID_UserID, @DisplayNameOverride = @MJAIAgentUserPolicies_HomeConversationID_DisplayNameOverride, @PreferredPersonaID = @MJAIAgentUserPolicies_HomeConversationID_PreferredPersonaID, @Status = @MJAIAgentUserPolicies_HomeConversationID_Status, @OnboardingStatus = @MJAIAgentUserPolicies_HomeConversationID_OnboardingStatus, @OnboardedAt = @MJAIAgentUserPolicies_HomeConversationID_OnboardedAt, @CoordinationMode = @MJAIAgentUserPolicies_HomeConversationID_CoordinationMode, @DefaultDataAccessMode = @MJAIAgentUserPolicies_HomeConversationID_DefaultDataAccessMode, @EmailChannelMode = @MJAIAgentUserPolicies_HomeConversationID_EmailChannelMode, @PhoneChannelMode = @MJAIAgentUserPolicies_HomeConversationID_PhoneChannelMode, @MessagingChannelMode = @MJAIAgentUserPolicies_HomeConversationID_MessagingChannelMode, @CalendarChannelMode = @MJAIAgentUserPolicies_HomeConversationID_CalendarChannelMode, @AllowInterAgentCoordination = @MJAIAgentUserPolicies_HomeConversationID_AllowInterAgentCoordination, @RequireApprovalForExternalComms = @MJAIAgentUserPolicies_HomeConversationID_RequireApprovalForExternalComms, @RequireApprovalForFinancials = @MJAIAgentUserPolicies_HomeConversationID_RequireApprovalForFinancials, @RequireApprovalForDestructiveActions = @MJAIAgentUserPolicies_HomeConversationID_RequireApprovalForDestructiveActions, @AutoApproveAmountThreshold = @MJAIAgentUserPolicies_HomeConversationID_AutoApproveAmountThreshold, @EntityAccessRules = @MJAIAgentUserPolicies_HomeConversationID_EntityAccessRules, @ActionPolicyRules = @MJAIAgentUserPolicies_HomeConversationID_ActionPolicyRules, @InstructionsOverride = @MJAIAgentUserPolicies_HomeConversationID_InstructionsOverride, @HomeConversationID_Clear = 1, @HomeConversationID = @MJAIAgentUserPolicies_HomeConversationID_HomeConversationID, @SMSChannelMode = @MJAIAgentUserPolicies_HomeConversationID_SMSChannelMode, @AutoApplyOwnTaskSuggestions = @MJAIAgentUserPolicies_HomeConversationID_AutoApplyOwnTaskSuggestions, @AutoApplyConfidenceThreshold = @MJAIAgentUserPolicies_HomeConversationID_AutoApplyConfidenceThreshold, @AutoApplyAllowedChangeTypes = @MJAIAgentUserPolicies_HomeConversationID_AutoApplyAllowedChangeTypes, @MonitorOwnMailbox = @MJAIAgentUserPolicies_HomeConversationID_MonitorOwnMailbox, @MonitorAgentMailbox = @MJAIAgentUserPolicies_HomeConversationID_MonitorAgentMailbox
+        EXEC [${flyway:defaultSchema}].[spUpdateAIAgentUserPolicy] @ID = @MJAIAgentUserPolicies_HomeConversationIDID, @AgentID = @MJAIAgentUserPolicies_HomeConversationID_AgentID, @UserID = @MJAIAgentUserPolicies_HomeConversationID_UserID, @DisplayNameOverride = @MJAIAgentUserPolicies_HomeConversationID_DisplayNameOverride, @PreferredPersonaID = @MJAIAgentUserPolicies_HomeConversationID_PreferredPersonaID, @Status = @MJAIAgentUserPolicies_HomeConversationID_Status, @OnboardingStatus = @MJAIAgentUserPolicies_HomeConversationID_OnboardingStatus, @OnboardedAt = @MJAIAgentUserPolicies_HomeConversationID_OnboardedAt, @CoordinationMode = @MJAIAgentUserPolicies_HomeConversationID_CoordinationMode, @DefaultDataAccessMode = @MJAIAgentUserPolicies_HomeConversationID_DefaultDataAccessMode, @EmailChannelMode = @MJAIAgentUserPolicies_HomeConversationID_EmailChannelMode, @PhoneChannelMode = @MJAIAgentUserPolicies_HomeConversationID_PhoneChannelMode, @MessagingChannelMode = @MJAIAgentUserPolicies_HomeConversationID_MessagingChannelMode, @CalendarChannelMode = @MJAIAgentUserPolicies_HomeConversationID_CalendarChannelMode, @AllowInterAgentCoordination = @MJAIAgentUserPolicies_HomeConversationID_AllowInterAgentCoordination, @RequireApprovalForExternalComms = @MJAIAgentUserPolicies_HomeConversationID_RequireApprovalForExternalComms, @RequireApprovalForFinancials = @MJAIAgentUserPolicies_HomeConversationID_RequireApprovalForFinancials, @RequireApprovalForDestructiveActions = @MJAIAgentUserPolicies_HomeConversationID_RequireApprovalForDestructiveActions, @AutoApproveAmountThreshold = @MJAIAgentUserPolicies_HomeConversationID_AutoApproveAmountThreshold, @EntityAccessRules = @MJAIAgentUserPolicies_HomeConversationID_EntityAccessRules, @ActionPolicyRules = @MJAIAgentUserPolicies_HomeConversationID_ActionPolicyRules, @InstructionsOverride = @MJAIAgentUserPolicies_HomeConversationID_InstructionsOverride, @HomeConversationID_Clear = 1, @HomeConversationID = @MJAIAgentUserPolicies_HomeConversationID_HomeConversationID, @AutoApplyOwnTaskSuggestions = @MJAIAgentUserPolicies_HomeConversationID_AutoApplyOwnTaskSuggestions, @AutoApplyConfidenceThreshold = @MJAIAgentUserPolicies_HomeConversationID_AutoApplyConfidenceThreshold, @AutoApplyAllowedChangeTypes = @MJAIAgentUserPolicies_HomeConversationID_AutoApplyAllowedChangeTypes, @MonitorOwnMailbox = @MJAIAgentUserPolicies_HomeConversationID_MonitorOwnMailbox, @MonitorAgentMailbox = @MJAIAgentUserPolicies_HomeConversationID_MonitorAgentMailbox
 
-        FETCH NEXT FROM cascade_update_MJAIAgentUserPolicies_HomeConversationID_cursor INTO @MJAIAgentUserPolicies_HomeConversationIDID, @MJAIAgentUserPolicies_HomeConversationID_AgentID, @MJAIAgentUserPolicies_HomeConversationID_UserID, @MJAIAgentUserPolicies_HomeConversationID_DisplayNameOverride, @MJAIAgentUserPolicies_HomeConversationID_PreferredPersonaID, @MJAIAgentUserPolicies_HomeConversationID_Status, @MJAIAgentUserPolicies_HomeConversationID_OnboardingStatus, @MJAIAgentUserPolicies_HomeConversationID_OnboardedAt, @MJAIAgentUserPolicies_HomeConversationID_CoordinationMode, @MJAIAgentUserPolicies_HomeConversationID_DefaultDataAccessMode, @MJAIAgentUserPolicies_HomeConversationID_EmailChannelMode, @MJAIAgentUserPolicies_HomeConversationID_PhoneChannelMode, @MJAIAgentUserPolicies_HomeConversationID_MessagingChannelMode, @MJAIAgentUserPolicies_HomeConversationID_CalendarChannelMode, @MJAIAgentUserPolicies_HomeConversationID_AllowInterAgentCoordination, @MJAIAgentUserPolicies_HomeConversationID_RequireApprovalForExternalComms, @MJAIAgentUserPolicies_HomeConversationID_RequireApprovalForFinancials, @MJAIAgentUserPolicies_HomeConversationID_RequireApprovalForDestructiveActions, @MJAIAgentUserPolicies_HomeConversationID_AutoApproveAmountThreshold, @MJAIAgentUserPolicies_HomeConversationID_EntityAccessRules, @MJAIAgentUserPolicies_HomeConversationID_ActionPolicyRules, @MJAIAgentUserPolicies_HomeConversationID_InstructionsOverride, @MJAIAgentUserPolicies_HomeConversationID_HomeConversationID, @MJAIAgentUserPolicies_HomeConversationID_SMSChannelMode, @MJAIAgentUserPolicies_HomeConversationID_AutoApplyOwnTaskSuggestions, @MJAIAgentUserPolicies_HomeConversationID_AutoApplyConfidenceThreshold, @MJAIAgentUserPolicies_HomeConversationID_AutoApplyAllowedChangeTypes, @MJAIAgentUserPolicies_HomeConversationID_MonitorOwnMailbox, @MJAIAgentUserPolicies_HomeConversationID_MonitorAgentMailbox
+        FETCH NEXT FROM cascade_update_MJAIAgentUserPolicies_HomeConversationID_cursor INTO @MJAIAgentUserPolicies_HomeConversationIDID, @MJAIAgentUserPolicies_HomeConversationID_AgentID, @MJAIAgentUserPolicies_HomeConversationID_UserID, @MJAIAgentUserPolicies_HomeConversationID_DisplayNameOverride, @MJAIAgentUserPolicies_HomeConversationID_PreferredPersonaID, @MJAIAgentUserPolicies_HomeConversationID_Status, @MJAIAgentUserPolicies_HomeConversationID_OnboardingStatus, @MJAIAgentUserPolicies_HomeConversationID_OnboardedAt, @MJAIAgentUserPolicies_HomeConversationID_CoordinationMode, @MJAIAgentUserPolicies_HomeConversationID_DefaultDataAccessMode, @MJAIAgentUserPolicies_HomeConversationID_EmailChannelMode, @MJAIAgentUserPolicies_HomeConversationID_PhoneChannelMode, @MJAIAgentUserPolicies_HomeConversationID_MessagingChannelMode, @MJAIAgentUserPolicies_HomeConversationID_CalendarChannelMode, @MJAIAgentUserPolicies_HomeConversationID_AllowInterAgentCoordination, @MJAIAgentUserPolicies_HomeConversationID_RequireApprovalForExternalComms, @MJAIAgentUserPolicies_HomeConversationID_RequireApprovalForFinancials, @MJAIAgentUserPolicies_HomeConversationID_RequireApprovalForDestructiveActions, @MJAIAgentUserPolicies_HomeConversationID_AutoApproveAmountThreshold, @MJAIAgentUserPolicies_HomeConversationID_EntityAccessRules, @MJAIAgentUserPolicies_HomeConversationID_ActionPolicyRules, @MJAIAgentUserPolicies_HomeConversationID_InstructionsOverride, @MJAIAgentUserPolicies_HomeConversationID_HomeConversationID, @MJAIAgentUserPolicies_HomeConversationID_AutoApplyOwnTaskSuggestions, @MJAIAgentUserPolicies_HomeConversationID_AutoApplyConfidenceThreshold, @MJAIAgentUserPolicies_HomeConversationID_AutoApplyAllowedChangeTypes, @MJAIAgentUserPolicies_HomeConversationID_MonitorOwnMailbox, @MJAIAgentUserPolicies_HomeConversationID_MonitorAgentMailbox
     END
 
     CLOSE cascade_update_MJAIAgentUserPolicies_HomeConversationID_cursor
@@ -13191,16 +13208,16 @@ BEGIN
     DECLARE @MJConversationDetails_AgentID_MediaType nvarchar(20)
     DECLARE @MJConversationDetails_AgentID_BranchID uniqueidentifier
     DECLARE @MJConversationDetails_AgentID_ReplacedAt datetimeoffset
-    DECLARE @MJConversationDetails_AgentID_SourceType nvarchar(50)
+    DECLARE @MJConversationDetails_AgentID_SourceTypeID uniqueidentifier
     DECLARE @MJConversationDetails_AgentID_SourceEntityID uniqueidentifier
     DECLARE @MJConversationDetails_AgentID_SourceRecordID nvarchar(450)
     DECLARE cascade_update_MJConversationDetails_AgentID_cursor CURSOR FOR
-        SELECT [ID], [ConversationID], [ExternalID], [Role], [Message], [Error], [HiddenToUser], [UserRating], [UserFeedback], [ReflectionInsights], [SummaryOfEarlierConversation], [UserID], [ArtifactID], [ArtifactVersionID], [CompletionTime], [IsPinned], [ParentID], [AgentID], [Status], [SuggestedResponses], [TestRunID], [ResponseForm], [ActionableCommands], [AutomaticCommands], [OriginalMessageChanged], [AgentSessionID], [TurnEndedAt], [UtteranceStartMs], [UtteranceEndMs], [MediaType], [BranchID], [ReplacedAt], [SourceType], [SourceEntityID], [SourceRecordID]
+        SELECT [ID], [ConversationID], [ExternalID], [Role], [Message], [Error], [HiddenToUser], [UserRating], [UserFeedback], [ReflectionInsights], [SummaryOfEarlierConversation], [UserID], [ArtifactID], [ArtifactVersionID], [CompletionTime], [IsPinned], [ParentID], [AgentID], [Status], [SuggestedResponses], [TestRunID], [ResponseForm], [ActionableCommands], [AutomaticCommands], [OriginalMessageChanged], [AgentSessionID], [TurnEndedAt], [UtteranceStartMs], [UtteranceEndMs], [MediaType], [BranchID], [ReplacedAt], [SourceTypeID], [SourceEntityID], [SourceRecordID]
         FROM [${flyway:defaultSchema}].[ConversationDetail]
         WHERE [AgentID] = @ID
 
     OPEN cascade_update_MJConversationDetails_AgentID_cursor
-    FETCH NEXT FROM cascade_update_MJConversationDetails_AgentID_cursor INTO @MJConversationDetails_AgentIDID, @MJConversationDetails_AgentID_ConversationID, @MJConversationDetails_AgentID_ExternalID, @MJConversationDetails_AgentID_Role, @MJConversationDetails_AgentID_Message, @MJConversationDetails_AgentID_Error, @MJConversationDetails_AgentID_HiddenToUser, @MJConversationDetails_AgentID_UserRating, @MJConversationDetails_AgentID_UserFeedback, @MJConversationDetails_AgentID_ReflectionInsights, @MJConversationDetails_AgentID_SummaryOfEarlierConversation, @MJConversationDetails_AgentID_UserID, @MJConversationDetails_AgentID_ArtifactID, @MJConversationDetails_AgentID_ArtifactVersionID, @MJConversationDetails_AgentID_CompletionTime, @MJConversationDetails_AgentID_IsPinned, @MJConversationDetails_AgentID_ParentID, @MJConversationDetails_AgentID_AgentID, @MJConversationDetails_AgentID_Status, @MJConversationDetails_AgentID_SuggestedResponses, @MJConversationDetails_AgentID_TestRunID, @MJConversationDetails_AgentID_ResponseForm, @MJConversationDetails_AgentID_ActionableCommands, @MJConversationDetails_AgentID_AutomaticCommands, @MJConversationDetails_AgentID_OriginalMessageChanged, @MJConversationDetails_AgentID_AgentSessionID, @MJConversationDetails_AgentID_TurnEndedAt, @MJConversationDetails_AgentID_UtteranceStartMs, @MJConversationDetails_AgentID_UtteranceEndMs, @MJConversationDetails_AgentID_MediaType, @MJConversationDetails_AgentID_BranchID, @MJConversationDetails_AgentID_ReplacedAt, @MJConversationDetails_AgentID_SourceType, @MJConversationDetails_AgentID_SourceEntityID, @MJConversationDetails_AgentID_SourceRecordID
+    FETCH NEXT FROM cascade_update_MJConversationDetails_AgentID_cursor INTO @MJConversationDetails_AgentIDID, @MJConversationDetails_AgentID_ConversationID, @MJConversationDetails_AgentID_ExternalID, @MJConversationDetails_AgentID_Role, @MJConversationDetails_AgentID_Message, @MJConversationDetails_AgentID_Error, @MJConversationDetails_AgentID_HiddenToUser, @MJConversationDetails_AgentID_UserRating, @MJConversationDetails_AgentID_UserFeedback, @MJConversationDetails_AgentID_ReflectionInsights, @MJConversationDetails_AgentID_SummaryOfEarlierConversation, @MJConversationDetails_AgentID_UserID, @MJConversationDetails_AgentID_ArtifactID, @MJConversationDetails_AgentID_ArtifactVersionID, @MJConversationDetails_AgentID_CompletionTime, @MJConversationDetails_AgentID_IsPinned, @MJConversationDetails_AgentID_ParentID, @MJConversationDetails_AgentID_AgentID, @MJConversationDetails_AgentID_Status, @MJConversationDetails_AgentID_SuggestedResponses, @MJConversationDetails_AgentID_TestRunID, @MJConversationDetails_AgentID_ResponseForm, @MJConversationDetails_AgentID_ActionableCommands, @MJConversationDetails_AgentID_AutomaticCommands, @MJConversationDetails_AgentID_OriginalMessageChanged, @MJConversationDetails_AgentID_AgentSessionID, @MJConversationDetails_AgentID_TurnEndedAt, @MJConversationDetails_AgentID_UtteranceStartMs, @MJConversationDetails_AgentID_UtteranceEndMs, @MJConversationDetails_AgentID_MediaType, @MJConversationDetails_AgentID_BranchID, @MJConversationDetails_AgentID_ReplacedAt, @MJConversationDetails_AgentID_SourceTypeID, @MJConversationDetails_AgentID_SourceEntityID, @MJConversationDetails_AgentID_SourceRecordID
 
     WHILE @@FETCH_STATUS = 0
     BEGIN
@@ -13208,9 +13225,9 @@ BEGIN
         SET @MJConversationDetails_AgentID_AgentID = NULL
 
         -- Call the update SP for the related entity
-        EXEC [${flyway:defaultSchema}].[spUpdateConversationDetail] @ID = @MJConversationDetails_AgentIDID, @ConversationID = @MJConversationDetails_AgentID_ConversationID, @ExternalID = @MJConversationDetails_AgentID_ExternalID, @Role = @MJConversationDetails_AgentID_Role, @Message = @MJConversationDetails_AgentID_Message, @Error = @MJConversationDetails_AgentID_Error, @HiddenToUser = @MJConversationDetails_AgentID_HiddenToUser, @UserRating = @MJConversationDetails_AgentID_UserRating, @UserFeedback = @MJConversationDetails_AgentID_UserFeedback, @ReflectionInsights = @MJConversationDetails_AgentID_ReflectionInsights, @SummaryOfEarlierConversation = @MJConversationDetails_AgentID_SummaryOfEarlierConversation, @UserID = @MJConversationDetails_AgentID_UserID, @ArtifactID = @MJConversationDetails_AgentID_ArtifactID, @ArtifactVersionID = @MJConversationDetails_AgentID_ArtifactVersionID, @CompletionTime = @MJConversationDetails_AgentID_CompletionTime, @IsPinned = @MJConversationDetails_AgentID_IsPinned, @ParentID = @MJConversationDetails_AgentID_ParentID, @AgentID_Clear = 1, @AgentID = @MJConversationDetails_AgentID_AgentID, @Status = @MJConversationDetails_AgentID_Status, @SuggestedResponses = @MJConversationDetails_AgentID_SuggestedResponses, @TestRunID = @MJConversationDetails_AgentID_TestRunID, @ResponseForm = @MJConversationDetails_AgentID_ResponseForm, @ActionableCommands = @MJConversationDetails_AgentID_ActionableCommands, @AutomaticCommands = @MJConversationDetails_AgentID_AutomaticCommands, @OriginalMessageChanged = @MJConversationDetails_AgentID_OriginalMessageChanged, @AgentSessionID = @MJConversationDetails_AgentID_AgentSessionID, @TurnEndedAt = @MJConversationDetails_AgentID_TurnEndedAt, @UtteranceStartMs = @MJConversationDetails_AgentID_UtteranceStartMs, @UtteranceEndMs = @MJConversationDetails_AgentID_UtteranceEndMs, @MediaType = @MJConversationDetails_AgentID_MediaType, @BranchID = @MJConversationDetails_AgentID_BranchID, @ReplacedAt = @MJConversationDetails_AgentID_ReplacedAt, @SourceType = @MJConversationDetails_AgentID_SourceType, @SourceEntityID = @MJConversationDetails_AgentID_SourceEntityID, @SourceRecordID = @MJConversationDetails_AgentID_SourceRecordID
+        EXEC [${flyway:defaultSchema}].[spUpdateConversationDetail] @ID = @MJConversationDetails_AgentIDID, @ConversationID = @MJConversationDetails_AgentID_ConversationID, @ExternalID = @MJConversationDetails_AgentID_ExternalID, @Role = @MJConversationDetails_AgentID_Role, @Message = @MJConversationDetails_AgentID_Message, @Error = @MJConversationDetails_AgentID_Error, @HiddenToUser = @MJConversationDetails_AgentID_HiddenToUser, @UserRating = @MJConversationDetails_AgentID_UserRating, @UserFeedback = @MJConversationDetails_AgentID_UserFeedback, @ReflectionInsights = @MJConversationDetails_AgentID_ReflectionInsights, @SummaryOfEarlierConversation = @MJConversationDetails_AgentID_SummaryOfEarlierConversation, @UserID = @MJConversationDetails_AgentID_UserID, @ArtifactID = @MJConversationDetails_AgentID_ArtifactID, @ArtifactVersionID = @MJConversationDetails_AgentID_ArtifactVersionID, @CompletionTime = @MJConversationDetails_AgentID_CompletionTime, @IsPinned = @MJConversationDetails_AgentID_IsPinned, @ParentID = @MJConversationDetails_AgentID_ParentID, @AgentID_Clear = 1, @AgentID = @MJConversationDetails_AgentID_AgentID, @Status = @MJConversationDetails_AgentID_Status, @SuggestedResponses = @MJConversationDetails_AgentID_SuggestedResponses, @TestRunID = @MJConversationDetails_AgentID_TestRunID, @ResponseForm = @MJConversationDetails_AgentID_ResponseForm, @ActionableCommands = @MJConversationDetails_AgentID_ActionableCommands, @AutomaticCommands = @MJConversationDetails_AgentID_AutomaticCommands, @OriginalMessageChanged = @MJConversationDetails_AgentID_OriginalMessageChanged, @AgentSessionID = @MJConversationDetails_AgentID_AgentSessionID, @TurnEndedAt = @MJConversationDetails_AgentID_TurnEndedAt, @UtteranceStartMs = @MJConversationDetails_AgentID_UtteranceStartMs, @UtteranceEndMs = @MJConversationDetails_AgentID_UtteranceEndMs, @MediaType = @MJConversationDetails_AgentID_MediaType, @BranchID = @MJConversationDetails_AgentID_BranchID, @ReplacedAt = @MJConversationDetails_AgentID_ReplacedAt, @SourceTypeID = @MJConversationDetails_AgentID_SourceTypeID, @SourceEntityID = @MJConversationDetails_AgentID_SourceEntityID, @SourceRecordID = @MJConversationDetails_AgentID_SourceRecordID
 
-        FETCH NEXT FROM cascade_update_MJConversationDetails_AgentID_cursor INTO @MJConversationDetails_AgentIDID, @MJConversationDetails_AgentID_ConversationID, @MJConversationDetails_AgentID_ExternalID, @MJConversationDetails_AgentID_Role, @MJConversationDetails_AgentID_Message, @MJConversationDetails_AgentID_Error, @MJConversationDetails_AgentID_HiddenToUser, @MJConversationDetails_AgentID_UserRating, @MJConversationDetails_AgentID_UserFeedback, @MJConversationDetails_AgentID_ReflectionInsights, @MJConversationDetails_AgentID_SummaryOfEarlierConversation, @MJConversationDetails_AgentID_UserID, @MJConversationDetails_AgentID_ArtifactID, @MJConversationDetails_AgentID_ArtifactVersionID, @MJConversationDetails_AgentID_CompletionTime, @MJConversationDetails_AgentID_IsPinned, @MJConversationDetails_AgentID_ParentID, @MJConversationDetails_AgentID_AgentID, @MJConversationDetails_AgentID_Status, @MJConversationDetails_AgentID_SuggestedResponses, @MJConversationDetails_AgentID_TestRunID, @MJConversationDetails_AgentID_ResponseForm, @MJConversationDetails_AgentID_ActionableCommands, @MJConversationDetails_AgentID_AutomaticCommands, @MJConversationDetails_AgentID_OriginalMessageChanged, @MJConversationDetails_AgentID_AgentSessionID, @MJConversationDetails_AgentID_TurnEndedAt, @MJConversationDetails_AgentID_UtteranceStartMs, @MJConversationDetails_AgentID_UtteranceEndMs, @MJConversationDetails_AgentID_MediaType, @MJConversationDetails_AgentID_BranchID, @MJConversationDetails_AgentID_ReplacedAt, @MJConversationDetails_AgentID_SourceType, @MJConversationDetails_AgentID_SourceEntityID, @MJConversationDetails_AgentID_SourceRecordID
+        FETCH NEXT FROM cascade_update_MJConversationDetails_AgentID_cursor INTO @MJConversationDetails_AgentIDID, @MJConversationDetails_AgentID_ConversationID, @MJConversationDetails_AgentID_ExternalID, @MJConversationDetails_AgentID_Role, @MJConversationDetails_AgentID_Message, @MJConversationDetails_AgentID_Error, @MJConversationDetails_AgentID_HiddenToUser, @MJConversationDetails_AgentID_UserRating, @MJConversationDetails_AgentID_UserFeedback, @MJConversationDetails_AgentID_ReflectionInsights, @MJConversationDetails_AgentID_SummaryOfEarlierConversation, @MJConversationDetails_AgentID_UserID, @MJConversationDetails_AgentID_ArtifactID, @MJConversationDetails_AgentID_ArtifactVersionID, @MJConversationDetails_AgentID_CompletionTime, @MJConversationDetails_AgentID_IsPinned, @MJConversationDetails_AgentID_ParentID, @MJConversationDetails_AgentID_AgentID, @MJConversationDetails_AgentID_Status, @MJConversationDetails_AgentID_SuggestedResponses, @MJConversationDetails_AgentID_TestRunID, @MJConversationDetails_AgentID_ResponseForm, @MJConversationDetails_AgentID_ActionableCommands, @MJConversationDetails_AgentID_AutomaticCommands, @MJConversationDetails_AgentID_OriginalMessageChanged, @MJConversationDetails_AgentID_AgentSessionID, @MJConversationDetails_AgentID_TurnEndedAt, @MJConversationDetails_AgentID_UtteranceStartMs, @MJConversationDetails_AgentID_UtteranceEndMs, @MJConversationDetails_AgentID_MediaType, @MJConversationDetails_AgentID_BranchID, @MJConversationDetails_AgentID_ReplacedAt, @MJConversationDetails_AgentID_SourceTypeID, @MJConversationDetails_AgentID_SourceEntityID, @MJConversationDetails_AgentID_SourceRecordID
     END
 
     CLOSE cascade_update_MJConversationDetails_AgentID_cursor
@@ -13600,7 +13617,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgent] TO [cdp_UI], [cdp_D
 
 /* SQL text to insert 12 new entity field(s) */
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'aa0d9e0b-f5ac-4c05-a0f2-22be290d27b7' OR (EntityID = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND Name = 'User')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'fac76742-d5a0-4bc0-9877-08e32f513fd2' OR (EntityID = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B' AND Name = 'CommunicationBaseMessageType')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -13633,11 +13650,11 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgent] TO [cdp_UI], [cdp_D
          )
          VALUES
          (
-            'aa0d9e0b-f5ac-4c05-a0f2-22be290d27b7',
-            '88A4A57E-CCD4-403E-BB42-09FB84508609', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609'),
-            'User',
-            'User',
+            'fac76742-d5a0-4bc0-9877-08e32f513fd2',
+            '8C7F93A7-47C1-4B4F-9894-4BD98182B53B', -- Entity: MJ: Conversation Detail Source Types
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B'),
+            'CommunicationBaseMessageType',
+            'Communication Base Message Type',
             NULL,
             'nvarchar',
             200,
@@ -13663,7 +13680,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgent] TO [cdp_UI], [cdp_D
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '800da993-6ee0-42ec-ac00-62a7eee475e2' OR (EntityID = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND Name = 'LinkedEntity')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '9a2456d2-6b66-412c-a20e-ae2bd9550ca9' OR (EntityID = '12248F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'SourceType')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -13696,14 +13713,14 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgent] TO [cdp_UI], [cdp_D
          )
          VALUES
          (
-            '800da993-6ee0-42ec-ac00-62a7eee475e2',
-            '88A4A57E-CCD4-403E-BB42-09FB84508609', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609'),
-            'LinkedEntity',
-            'Linked Entity',
+            '9a2456d2-6b66-412c-a20e-ae2bd9550ca9',
+            '12248F34-2837-EF11-86D4-6045BDEE16E6', -- Entity: MJ: Conversation Details
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '12248F34-2837-EF11-86D4-6045BDEE16E6'),
+            'SourceType',
+            'Source Type',
             NULL,
             'nvarchar',
-            510,
+            200,
             0,
             0,
             1,
@@ -13726,7 +13743,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgent] TO [cdp_UI], [cdp_D
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'c843b9d6-926a-45e5-a7a1-890b2500501a' OR (EntityID = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND Name = 'AudioFile')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'c42c111d-0ce6-48b4-b721-2acf26540b58' OR (EntityID = '12248F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'SourceEntity')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -13759,133 +13776,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgent] TO [cdp_UI], [cdp_D
          )
          VALUES
          (
-            'c843b9d6-926a-45e5-a7a1-890b2500501a',
-            '88A4A57E-CCD4-403E-BB42-09FB84508609', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609'),
-            'AudioFile',
-            'Audio File',
-            NULL,
-            'nvarchar',
-            1000,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            0,
-            1,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'a8167831-0762-4bc0-816f-f0499cc95ddd' OR (EntityID = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND Name = 'TranscriptionModel')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'a8167831-0762-4bc0-816f-f0499cc95ddd',
-            '88A4A57E-CCD4-403E-BB42-09FB84508609', -- Entity: MJ: Notetaker Sessions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609'),
-            'TranscriptionModel',
-            'Transcription Model',
-            NULL,
-            'nvarchar',
-            100,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            0,
-            1,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '98a03fd0-e54c-4dd9-9402-00dd090d435f' OR (EntityID = '12248F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'SourceEntity')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '98a03fd0-e54c-4dd9-9402-00dd090d435f',
+            'c42c111d-0ce6-48b4-b721-2acf26540b58',
             '12248F34-2837-EF11-86D4-6045BDEE16E6', -- Entity: MJ: Conversation Details
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '12248F34-2837-EF11-86D4-6045BDEE16E6'),
             'SourceEntity',
@@ -13915,7 +13806,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgent] TO [cdp_UI], [cdp_D
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '86fceb83-3d6d-4590-b04e-2c5131f87e45' OR (EntityID = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND Name = 'EvidenceEntity')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '17df90a5-b153-4f58-9524-7688ea39ef45' OR (EntityID = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND Name = 'EvidenceEntity')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -13948,7 +13839,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgent] TO [cdp_UI], [cdp_D
          )
          VALUES
          (
-            '86fceb83-3d6d-4590-b04e-2c5131f87e45',
+            '17df90a5-b153-4f58-9524-7688ea39ef45',
             '02E26617-130C-4A5A-B4D2-76F06F01C6A1', -- Entity: MJ: Field Suggestions
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '02E26617-130C-4A5A-B4D2-76F06F01C6A1'),
             'EvidenceEntity',
@@ -13978,7 +13869,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgent] TO [cdp_UI], [cdp_D
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '504efb9a-1988-4ab6-9179-8cc59b9581e1' OR (EntityID = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND Name = 'AppliedByUser')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'a7a9a3a8-5a55-42ed-876a-a2c22cb54488' OR (EntityID = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND Name = 'AppliedByUser')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -14011,7 +13902,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgent] TO [cdp_UI], [cdp_D
          )
          VALUES
          (
-            '504efb9a-1988-4ab6-9179-8cc59b9581e1',
+            'a7a9a3a8-5a55-42ed-876a-a2c22cb54488',
             '02E26617-130C-4A5A-B4D2-76F06F01C6A1', -- Entity: MJ: Field Suggestions
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '02E26617-130C-4A5A-B4D2-76F06F01C6A1'),
             'AppliedByUser',
@@ -14041,7 +13932,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgent] TO [cdp_UI], [cdp_D
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'd97d229e-fa4e-44ac-a016-b4aa4a5b5c78' OR (EntityID = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND Name = 'UndoneByUser')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '5d64d213-db81-4427-a880-e5d2b4d3dc05' OR (EntityID = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND Name = 'UndoneByUser')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -14074,7 +13965,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgent] TO [cdp_UI], [cdp_D
          )
          VALUES
          (
-            'd97d229e-fa4e-44ac-a016-b4aa4a5b5c78',
+            '5d64d213-db81-4427-a880-e5d2b4d3dc05',
             '02E26617-130C-4A5A-B4D2-76F06F01C6A1', -- Entity: MJ: Field Suggestions
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '02E26617-130C-4A5A-B4D2-76F06F01C6A1'),
             'UndoneByUser',
@@ -14104,7 +13995,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgent] TO [cdp_UI], [cdp_D
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'a85563bd-961f-4395-bbd7-2ad0bb20c464' OR (EntityID = '62925804-D598-45A7-A338-B2604AE96F11' AND Name = 'HomeConversation')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '44671e36-24ce-40b7-a8f7-34cf2aecb562' OR (EntityID = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND Name = 'CommunicationProvider')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -14137,7 +14028,196 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgent] TO [cdp_UI], [cdp_D
          )
          VALUES
          (
-            'a85563bd-961f-4395-bbd7-2ad0bb20c464',
+            '44671e36-24ce-40b7-a8f7-34cf2aecb562',
+            '9EB05D02-29ED-4EE6-B5A9-77936078A25E', -- Entity: MJ: Communication Subscriptions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'),
+            'CommunicationProvider',
+            'Communication Provider',
+            NULL,
+            'nvarchar',
+            510,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            0,
+            1,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'e32de7df-8eea-4532-8059-1a179b5d8b86' OR (EntityID = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND Name = 'Credential')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'e32de7df-8eea-4532-8059-1a179b5d8b86',
+            '9EB05D02-29ED-4EE6-B5A9-77936078A25E', -- Entity: MJ: Communication Subscriptions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'),
+            'Credential',
+            'Credential',
+            NULL,
+            'nvarchar',
+            400,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            0,
+            1,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '66ca8791-e3b1-4c1a-a2c0-5db43becd79c' OR (EntityID = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND Name = 'BaseMessageType')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '66ca8791-e3b1-4c1a-a2c0-5db43becd79c',
+            '9EB05D02-29ED-4EE6-B5A9-77936078A25E', -- Entity: MJ: Communication Subscriptions
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '9EB05D02-29ED-4EE6-B5A9-77936078A25E'),
+            'BaseMessageType',
+            'Base Message Type',
+            NULL,
+            'nvarchar',
+            200,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            0,
+            1,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '0e7ed300-341f-406b-8a63-4fbcae81f4ec' OR (EntityID = '62925804-D598-45A7-A338-B2604AE96F11' AND Name = 'HomeConversation')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '0e7ed300-341f-406b-8a63-4fbcae81f4ec',
             '62925804-D598-45A7-A338-B2604AE96F11', -- Entity: MJ: AI Agent User Policies
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '62925804-D598-45A7-A338-B2604AE96F11'),
             'HomeConversation',
@@ -14167,7 +14247,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgent] TO [cdp_UI], [cdp_D
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '9dec79e0-8d07-4d82-9f30-7a5ee7029457' OR (EntityID = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND Name = 'CommunicationProvider')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'b8c8a326-55f7-42c3-a34e-d43660060bf0' OR (EntityID = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND Name = 'CommunicationBaseMessageType')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -14200,9 +14280,72 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgent] TO [cdp_UI], [cdp_D
          )
          VALUES
          (
-            '9dec79e0-8d07-4d82-9f30-7a5ee7029457',
-            '02ECD286-DC21-4635-A288-BF7D124B65F0', -- Entity: MJ: Communication Subscriptions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '02ECD286-DC21-4635-A288-BF7D124B65F0'),
+            'b8c8a326-55f7-42c3-a34e-d43660060bf0',
+            '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761', -- Entity: MJ: AI Agent User Policy Communication Channels
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761'),
+            'CommunicationBaseMessageType',
+            'Communication Base Message Type',
+            NULL,
+            'nvarchar',
+            200,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            0,
+            1,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '9ccedf0a-2c6b-44e8-b3ae-0bc681f1d792' OR (EntityID = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND Name = 'CommunicationProvider')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '9ccedf0a-2c6b-44e8-b3ae-0bc681f1d792',
+            '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761', -- Entity: MJ: AI Agent User Policy Communication Channels
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761'),
             'CommunicationProvider',
             'Communication Provider',
             NULL,
@@ -14230,159 +14373,1204 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgent] TO [cdp_UI], [cdp_D
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'f62d43c2-c125-4739-9c8d-3bca669b78ec' OR (EntityID = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND Name = 'Credential')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'f62d43c2-c125-4739-9c8d-3bca669b78ec',
-            '02ECD286-DC21-4635-A288-BF7D124B65F0', -- Entity: MJ: Communication Subscriptions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '02ECD286-DC21-4635-A288-BF7D124B65F0'),
-            'Credential',
-            'Credential',
-            NULL,
-            'nvarchar',
-            400,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            0,
-            1,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'f6eefc50-d566-42fe-ace2-9fcaff281aa4' OR (EntityID = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND Name = 'BaseMessageType')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'f6eefc50-d566-42fe-ace2-9fcaff281aa4',
-            '02ECD286-DC21-4635-A288-BF7D124B65F0', -- Entity: MJ: Communication Subscriptions
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '02ECD286-DC21-4635-A288-BF7D124B65F0'),
-            'BaseMessageType',
-            'Base Message Type',
-            NULL,
-            'nvarchar',
-            200,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            0,
-            1,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
 /* SQL text to sync entity indexes (14 added, 0 updated, 0 removed) */
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'de2b6b7b-ea72-4d4f-a764-878e70c64975', '02E26617-130C-4A5A-B4D2-76F06F01C6A1', 'IDX_AUTO_MJ_FKEY_FieldSuggestion_AppliedByUserID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_FieldSuggestion_AppliedByUserID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '224f45b8-7451-4c6a-bd6d-e93543313288', ei.[ID], 'A73D6196-DEE1-4792-B872-1E4DE22503F5', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_FieldSuggestion_AppliedByUserID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '65516278-39af-4112-9af3-1976c10af6c3', '02E26617-130C-4A5A-B4D2-76F06F01C6A1', 'IDX_AUTO_MJ_FKEY_FieldSuggestion_EvidenceEntityID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_FieldSuggestion_EvidenceEntityID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '2ea70962-ab38-4938-949c-abffeca69e9e', ei.[ID], 'C6EB8327-74E8-455F-AC54-DC12CC0A2D1B', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_FieldSuggestion_EvidenceEntityID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '8ae04801-1c9d-4d23-8fb4-49e7cfd9e8ec', '02E26617-130C-4A5A-B4D2-76F06F01C6A1', 'IDX_AUTO_MJ_FKEY_FieldSuggestion_UndoneByUserID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_FieldSuggestion_UndoneByUserID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '4e64fac7-25a4-4afa-8af4-17e5d0ff4ead', ei.[ID], 'C18CFD7A-6563-4493-AAA7-82A27D27F756', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_FieldSuggestion_UndoneByUserID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'e079ec2f-f694-4140-a537-1cbdb44da978', '02ECD286-DC21-4635-A288-BF7D124B65F0', 'IDX_AUTO_MJ_FKEY_CommunicationSubscription_BaseMessageTypeID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_CommunicationSubscription_BaseMessageTypeID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '2e8ad8f4-963a-45da-86ba-28a13059400a', ei.[ID], 'BC2F1D68-779A-4B65-ABE1-3C4544A114E1', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_CommunicationSubscription_BaseMessageTypeID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'b50197c1-a48f-492b-9308-31c281477aa6', '02ECD286-DC21-4635-A288-BF7D124B65F0', 'IDX_AUTO_MJ_FKEY_CommunicationSubscription_CommunicationProviderID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_CommunicationSubscription_CommunicationProviderID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '94a09254-e378-462a-8a05-b80e7e13a598', ei.[ID], '8B45399C-2B76-4DD9-A033-7FFA42099BC1', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_CommunicationSubscription_CommunicationProviderID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '7d4076a5-3bd0-40c6-bb60-d7a1558eb5df', '02ECD286-DC21-4635-A288-BF7D124B65F0', 'IDX_AUTO_MJ_FKEY_CommunicationSubscription_CredentialID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_CommunicationSubscription_CredentialID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'fe296762-87f5-4f15-8ba2-7b2f470cb8af', ei.[ID], 'F2B9F9A3-6F9D-43CD-89B4-80B6F8CA4097', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '02ECD286-DC21-4635-A288-BF7D124B65F0' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_CommunicationSubscription_CredentialID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '1d7dca17-6725-443a-8d50-aed83beb414d', '12248F34-2837-EF11-86D4-6045BDEE16E6', 'IDX_AUTO_MJ_FKEY_ConversationDetail_SourceEntityID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '12248F34-2837-EF11-86D4-6045BDEE16E6' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_ConversationDetail_SourceEntityID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'c76f55d6-6e2a-4a8d-a7c4-74808fb5579b', ei.[ID], '6C369AA9-E938-4970-81BF-85BADA509098', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '12248F34-2837-EF11-86D4-6045BDEE16E6' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_ConversationDetail_SourceEntityID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'fef3e8e5-0fc5-4a42-8143-18fdd61c3be3', '46248F34-2837-EF11-86D4-6045BDEE16E6', 'IDX_AUTO_MJ_FKEY_CommunicationLog_RecordID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '46248F34-2837-EF11-86D4-6045BDEE16E6' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_CommunicationLog_RecordID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'fdf88b24-ba27-4756-82d2-af51a107c081', ei.[ID], 'A14CAAE2-22F9-44E4-96E7-64C91B83CD76', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '46248F34-2837-EF11-86D4-6045BDEE16E6' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_CommunicationLog_RecordID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '23feb4d3-359b-4203-814d-b520a155518b', '62925804-D598-45A7-A338-B2604AE96F11', 'IDX_AUTO_MJ_FKEY_AIAgentUserPolicy_HomeConversationID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '62925804-D598-45A7-A338-B2604AE96F11' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_AIAgentUserPolicy_HomeConversationID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '19869276-d003-47c2-8a6a-24890306e545', ei.[ID], '75E6CB16-1602-43BF-B7C0-27B82B47FB97', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '62925804-D598-45A7-A338-B2604AE96F11' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_AIAgentUserPolicy_HomeConversationID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'ef4ec0a3-1751-4d52-ac8e-a4b36419e90d', '88A4A57E-CCD4-403E-BB42-09FB84508609', 'IDX_AUTO_MJ_FKEY_NotetakerSession_AudioFileID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerSession_AudioFileID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '656c520d-58b3-454c-8bf2-cb31b72796ea', ei.[ID], 'FEEB1542-C9A7-49C5-B3B4-BDB72EDF8DFB', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerSession_AudioFileID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'a8f130b1-5b9d-43ef-b1fe-39e53ab3e35b', '88A4A57E-CCD4-403E-BB42-09FB84508609', 'IDX_AUTO_MJ_FKEY_NotetakerSession_LinkedEntityID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerSession_LinkedEntityID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '8594e016-0056-4ae4-825f-b76525e64ba4', ei.[ID], '81817746-E709-4039-B10B-D7D4AAC036C2', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerSession_LinkedEntityID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '9a9c2600-1553-4f52-be8c-14784ceba2d4', '88A4A57E-CCD4-403E-BB42-09FB84508609', 'IDX_AUTO_MJ_FKEY_NotetakerSession_TranscriptionModelID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerSession_TranscriptionModelID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '58939e57-ac4f-40fe-92f9-2976cb818117', ei.[ID], '720153C6-6407-4584-9983-6CF609D1EED5', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerSession_TranscriptionModelID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'dc49e6f8-efa4-4ad0-b46c-428189729149', '88A4A57E-CCD4-403E-BB42-09FB84508609', 'IDX_AUTO_MJ_FKEY_NotetakerSession_UserID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerSession_UserID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '273fb118-3a01-445a-ac36-4e935b698efe', ei.[ID], '83537D02-A712-4D4E-AD8F-67680FACDFE1', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '88A4A57E-CCD4-403E-BB42-09FB84508609' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_NotetakerSession_UserID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'a3a39147-bfa4-4d26-a96a-2f88d8166d09', 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD', 'IDX_AUTO_MJ_FKEY_CommunicationEndpointPrincipal_RecordID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_CommunicationEndpointPrincipal_RecordID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '5c91e462-f1cd-44ba-b8a2-7929eb6bded6', ei.[ID], '57F9A202-6937-4A00-BA2B-A6CD93B81FFA', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_CommunicationEndpointPrincipal_RecordID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '4d3fb043-54b2-4a1a-b5a8-cd206250e63d', '02E26617-130C-4A5A-B4D2-76F06F01C6A1', 'IDX_AUTO_MJ_FKEY_FieldSuggestion_AppliedByUserID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_FieldSuggestion_AppliedByUserID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'ddb08dbb-83e1-4a8f-86a6-3c9196888bcd', ei.[ID], 'AE6736E2-A9F2-4292-A93C-78E37ECF574C', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_FieldSuggestion_AppliedByUserID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'ef7a61d8-b34b-4de0-b8c2-758ada5a7636', '02E26617-130C-4A5A-B4D2-76F06F01C6A1', 'IDX_AUTO_MJ_FKEY_FieldSuggestion_EvidenceEntityID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_FieldSuggestion_EvidenceEntityID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'ddbe637b-e04d-41ed-bbfe-437b72fbcc7e', ei.[ID], 'C7B9D0A6-D50F-4E31-AAE4-361824832207', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_FieldSuggestion_EvidenceEntityID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '8e05a5c3-602d-4b63-a8e2-dbb2a325d51f', '02E26617-130C-4A5A-B4D2-76F06F01C6A1', 'IDX_AUTO_MJ_FKEY_FieldSuggestion_UndoneByUserID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_FieldSuggestion_UndoneByUserID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '36d559ad-591b-4731-98e3-209e002c35de', ei.[ID], 'D980AB5A-DFB6-4969-8079-D8CC31C6F889', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '02E26617-130C-4A5A-B4D2-76F06F01C6A1' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_FieldSuggestion_UndoneByUserID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '01460e9d-0347-4321-83ff-8b72b442da0e', '12248F34-2837-EF11-86D4-6045BDEE16E6', 'IDX_AUTO_MJ_FKEY_ConversationDetail_SourceEntityID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '12248F34-2837-EF11-86D4-6045BDEE16E6' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_ConversationDetail_SourceEntityID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '8e82d72b-8444-49b3-b421-9fb480744c5a', ei.[ID], '3F1238D7-85B0-4E8A-89D3-48F513235D5F', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '12248F34-2837-EF11-86D4-6045BDEE16E6' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_ConversationDetail_SourceEntityID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '8649c532-5636-446d-9f3c-f0e667fa8831', '12248F34-2837-EF11-86D4-6045BDEE16E6', 'IDX_AUTO_MJ_FKEY_ConversationDetail_SourceTypeID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '12248F34-2837-EF11-86D4-6045BDEE16E6' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_ConversationDetail_SourceTypeID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '4a735a6b-0bb4-4cee-a55c-d1dad4cc8578', ei.[ID], '46CD22A0-8E05-4C2C-9A26-CE148E28BBF1', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '12248F34-2837-EF11-86D4-6045BDEE16E6' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_ConversationDetail_SourceTypeID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '6bd50981-b551-4b09-9220-c4674f043d2e', '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761', 'IDX_AUTO_MJ_FKEY_AIAgentUserPolicyCommunicationChannel_CommunicationBaseMessageTypeID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_AIAgentUserPolicyCommunicationChannel_CommunicationBaseMessageTypeID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '6bcc289b-1a78-40bb-b8ff-8a7add057a36', ei.[ID], '1F2E505C-A43F-41DB-855B-9D748984DA4B', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_AIAgentUserPolicyCommunicationChannel_CommunicationBaseMessageTypeID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '3f0f8b97-da4c-4035-9f00-3be7b2e5bcb2', '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761', 'IDX_AUTO_MJ_FKEY_AIAgentUserPolicyCommunicationChannel_CommunicationProviderID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_AIAgentUserPolicyCommunicationChannel_CommunicationProviderID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'a003f140-bdba-422e-b5f4-cbc29d5d4d46', ei.[ID], 'C079F2FA-0B4D-4888-AD2C-85ADA788B3D4', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_AIAgentUserPolicyCommunicationChannel_CommunicationProviderID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'ee80c7c8-97b2-4825-a02f-f5ff4248d1fb', '46248F34-2837-EF11-86D4-6045BDEE16E6', 'IDX_AUTO_MJ_FKEY_CommunicationLog_RecordID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '46248F34-2837-EF11-86D4-6045BDEE16E6' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_CommunicationLog_RecordID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '018bab42-a64d-43f5-899f-aa195bbe1164', ei.[ID], 'A14CAAE2-22F9-44E4-96E7-64C91B83CD76', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '46248F34-2837-EF11-86D4-6045BDEE16E6' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_CommunicationLog_RecordID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'ecb0b5eb-2579-4bb7-ac0a-ce1cba0c6f3c', '62925804-D598-45A7-A338-B2604AE96F11', 'IDX_AUTO_MJ_FKEY_AIAgentUserPolicy_HomeConversationID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '62925804-D598-45A7-A338-B2604AE96F11' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_AIAgentUserPolicy_HomeConversationID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'f970964e-d812-4dec-bd2f-e2f1cf6cf5ec', ei.[ID], 'F0FAA48D-3554-427D-B6D3-64E16DC6F752', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '62925804-D598-45A7-A338-B2604AE96F11' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_AIAgentUserPolicy_HomeConversationID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '5dfacd7e-ecd7-410d-8c51-204a33a019bb', '8C7F93A7-47C1-4B4F-9894-4BD98182B53B', 'IDX_AUTO_MJ_FKEY_ConversationDetailSourceType_CommunicationBaseMessageTypeID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_ConversationDetailSourceType_CommunicationBaseMessageTypeID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'faa742b1-953a-4028-b0da-ac7b30937d27', ei.[ID], 'E04564BE-6387-4DEE-9A1B-9066EFF02FBA', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_ConversationDetailSourceType_CommunicationBaseMessageTypeID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '94c7ee2d-33d0-4ddd-b31a-a161f576f6bb', '9EB05D02-29ED-4EE6-B5A9-77936078A25E', 'IDX_AUTO_MJ_FKEY_CommunicationSubscription_BaseMessageTypeID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_CommunicationSubscription_BaseMessageTypeID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'c9c738e7-d7f2-43db-bd8b-22fa767420ac', ei.[ID], 'CB591CFD-1EED-4056-BAB5-620F03FD054D', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_CommunicationSubscription_BaseMessageTypeID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '0f919159-db4c-40dc-b433-130bc415c045', '9EB05D02-29ED-4EE6-B5A9-77936078A25E', 'IDX_AUTO_MJ_FKEY_CommunicationSubscription_CommunicationProviderID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_CommunicationSubscription_CommunicationProviderID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '2c79dd7b-1e6d-4cf8-80dd-51919cc78eef', ei.[ID], '858C186B-D542-4BC3-B995-8C5FD9F8E67D', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_CommunicationSubscription_CommunicationProviderID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'f8577741-327a-44ed-8e52-570a88dc3a74', '9EB05D02-29ED-4EE6-B5A9-77936078A25E', 'IDX_AUTO_MJ_FKEY_CommunicationSubscription_CredentialID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_CommunicationSubscription_CredentialID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '0a8aeda0-d01f-4619-bf65-91040ff57a98', ei.[ID], '516344AD-5ADA-4D41-92E1-45B5E71ACF95', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_CommunicationSubscription_CredentialID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '3df9560d-9b58-4786-b44a-4997c6a1cfdd', 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD', 'IDX_AUTO_MJ_FKEY_CommunicationEndpointPrincipal_RecordID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_CommunicationEndpointPrincipal_RecordID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '31908134-a6a4-4091-a6b1-55f26242c432', ei.[ID], '57F9A202-6937-4A00-BA2B-A6CD93B81FFA', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_CommunicationEndpointPrincipal_RecordID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+
+/* Set field properties for entity */
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET IsNameField = 1
+               WHERE ID = '53CC0E79-2204-4192-8245-4178CCFEC32A'
+               AND AutoUpdateIsNameField = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = 'B8C8A326-55F7-42C3-A34E-D43660060BF0'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '9CCEDF0A-2C6B-44E8-B3AE-0BC681F1D792'
+               AND AutoUpdateDefaultInView = 1;
+
+/* Set field properties for entity */
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '77918287-536B-42AC-A5FB-1C51D7587F62'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '31DFF341-F4EB-4E2A-9D98-D0790D03B7E1'
+               AND AutoUpdateDefaultInView = 1;
+
+/* Set field properties for entity */
+
+            UPDATE [${flyway:defaultSchema}].[Entity]
+            SET AllowUserSearchAPI = 0
+            WHERE ID = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B'
+            AND AutoUpdateAllowUserSearchAPI = 1;
+
+/* Set field properties for entity */
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET IsNameField = 0
+               WHERE ID = 'BB4C17F0-6F36-EF11-86D4-6045BDEE16E6'
+               AND AutoUpdateIsNameField = 1;
+
+/* Set field properties for entity */
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET IsNameField = 1
+               WHERE ID = '0D5D17FD-8AEC-4F97-804F-79662C76BB97'
+               AND AutoUpdateIsNameField = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '006FDA48-36A7-4C38-9811-AFF52792A817'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = 'C41F949C-2E6F-4394-96B7-6F593DEBF698'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '44671E36-24CE-40B7-A8F7-34CF2AECB562'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '66CA8791-E3B1-4C1A-A2C0-5DB43BECD79C'
+               AND AutoUpdateDefaultInView = 1;
+
+/* Set field properties for entity */
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET IsNameField = 1
+               WHERE ID = 'A6F489E4-A280-406B-8386-200ACFB10313'
+               AND AutoUpdateIsNameField = 1;
+
+/* Set categories for 10 fields */
+
+-- UPDATE Entity Field Category Info MJ: AI Agent User Policy Communication Channels.ID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'CF957697-F3EF-4C0B-8E30-A40F1B3F3200';
+
+-- UPDATE Entity Field Category Info MJ: AI Agent User Policy Communication Channels.AgentUserPolicyID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Channel Configuration',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Agent User Policy'
+WHERE 
+   ID = '4CBCDF6A-235F-4340-AEA0-0F6B7D0B5C5C';
+
+-- UPDATE Entity Field Category Info MJ: AI Agent User Policy Communication Channels.CommunicationBaseMessageTypeID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Channel Configuration',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Communication Base Message Type'
+WHERE 
+   ID = '1F2E505C-A43F-41DB-855B-9D748984DA4B';
+
+-- UPDATE Entity Field Category Info MJ: AI Agent User Policy Communication Channels.CommunicationProviderID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Channel Configuration',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Communication Provider'
+WHERE 
+   ID = 'C079F2FA-0B4D-4888-AD2C-85ADA788B3D4';
+
+-- UPDATE Entity Field Category Info MJ: AI Agent User Policy Communication Channels.Mode 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Channel Configuration',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '53CC0E79-2204-4192-8245-4178CCFEC32A';
+
+-- UPDATE Entity Field Category Info MJ: AI Agent User Policy Communication Channels.SettingsJSON 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Channel Configuration',
+   GeneratedFormSection = 'Category',
+   ExtendedType = 'JSON'
+WHERE 
+   ID = 'DDB87CC9-7887-40F7-9E80-ADB763170BEA';
+
+-- UPDATE Entity Field Category Info MJ: AI Agent User Policy Communication Channels.CommunicationBaseMessageType 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Channel Configuration',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Base Message Type Name'
+WHERE 
+   ID = 'B8C8A326-55F7-42C3-A34E-D43660060BF0';
+
+-- UPDATE Entity Field Category Info MJ: AI Agent User Policy Communication Channels.CommunicationProvider 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Channel Configuration',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Provider Name'
+WHERE 
+   ID = '9CCEDF0A-2C6B-44E8-B3AE-0BC681F1D792';
+
+-- UPDATE Entity Field Category Info MJ: AI Agent User Policy Communication Channels.__mj_CreatedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '18F226B5-8CDF-4847-8146-B729CAB13BD5';
+
+-- UPDATE Entity Field Category Info MJ: AI Agent User Policy Communication Channels.__mj_UpdatedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '99B930C4-211C-4B77-83A0-C9114DE85531';
+
+/* Set entity icon to fa fa-comments */
+
+               UPDATE [${flyway:defaultSchema}].[Entity]
+               SET [Icon] = 'fa fa-comments', [__mj_UpdatedAt] = GETUTCDATE()
+               WHERE [ID] = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761';
+
+/* Insert FieldCategoryInfo setting for entity */
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND [Name] = 'FieldCategoryInfo'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
+               VALUES ('696bf9c1-2ae5-50ed-a85c-d6e778f4401c', '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761', 'FieldCategoryInfo', '{
+  "Channel Configuration": {
+    "description": "Configuration settings, modes, and provider details for communication channels",
+    "icon": "fa fa-sliders-h"
+  },
+  "System Metadata": {
+    "description": "System-managed audit and tracking fields",
+    "icon": "fa fa-cog"
+  }
+}', GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* Insert FieldCategoryIcons setting (legacy) */
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761' AND [Name] = 'FieldCategoryIcons'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
+               VALUES ('73aa61ab-c306-5590-821d-bbc39c431f7e', '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761', 'FieldCategoryIcons', '{
+  "Channel Configuration": "fa fa-sliders-h",
+  "System Metadata": "fa fa-cog"
+}', GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* Set DefaultForNewUser=false for NEW entity (category: supporting, confidence: high) */
+
+         UPDATE [${flyway:defaultSchema}].[ApplicationEntity]
+         SET [DefaultForNewUser] = 0, [__mj_UpdatedAt] = GETUTCDATE()
+         WHERE [EntityID] = '1AE6BA62-CE7F-457C-8FA3-E5D12EF86761';
+
+/* Set categories for 13 fields */
+
+-- UPDATE Entity Field Category Info MJ: Field Suggestions.SuggestionGroupID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Suggestion Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'C3C3A85E-CDF9-41F3-B9F3-5FC21BB3313A';
+
+-- UPDATE Entity Field Category Info MJ: Field Suggestions.EvidenceEntityID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Suggestion Details',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Evidence Entity'
+WHERE 
+   ID = 'C7B9D0A6-D50F-4E31-AAE4-361824832207';
+
+-- UPDATE Entity Field Category Info MJ: Field Suggestions.EvidenceRecordID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Suggestion Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'B6ECD6C4-6428-4477-95BE-336D5B9B0F5C';
+
+-- UPDATE Entity Field Category Info MJ: Field Suggestions.EvidencePassageRef 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Suggestion Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'A66CE6E9-0899-452E-9519-2243262C2681';
+
+-- UPDATE Entity Field Category Info MJ: Field Suggestions.PreviousValue 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Suggestion Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '67188A5A-3112-4D01-80F2-D1E5C7C24BDA';
+
+-- UPDATE Entity Field Category Info MJ: Field Suggestions.AppliedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Suggestion Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'D8C90D9A-2B59-45BD-B8CC-12E2D26BDC89';
+
+-- UPDATE Entity Field Category Info MJ: Field Suggestions.AppliedByUserID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Suggestion Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'AE6736E2-A9F2-4292-A93C-78E37ECF574C';
+
+-- UPDATE Entity Field Category Info MJ: Field Suggestions.UndoneAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Suggestion Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'AF4C98EC-8E76-4536-813E-E7F0F83F3ED6';
+
+-- UPDATE Entity Field Category Info MJ: Field Suggestions.UndoneByUserID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Suggestion Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'D980AB5A-DFB6-4969-8079-D8CC31C6F889';
+
+-- UPDATE Entity Field Category Info MJ: Field Suggestions.ParentID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Conversation Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'D735C44A-520A-489C-AB95-D1603F57CBB9';
+
+-- UPDATE Entity Field Category Info MJ: Field Suggestions.EvidenceEntity 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Suggestion Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '17DF90A5-B153-4F58-9524-7688EA39EF45';
+
+-- UPDATE Entity Field Category Info MJ: Field Suggestions.AppliedByUser 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Suggestion Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'A7A9A3A8-5A55-42ED-876A-A2C22CB54488';
+
+-- UPDATE Entity Field Category Info MJ: Field Suggestions.UndoneByUser 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Suggestion Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '5D64D213-DB81-4427-A880-E5D2B4D3DC05';
+
+/* Set categories for 8 fields */
+
+-- UPDATE Entity Field Category Info MJ: Conversation Detail Source Types.ID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '6001AE7A-8D5F-4DFD-8CC4-6CED0DF4DFCE';
+
+-- UPDATE Entity Field Category Info MJ: Conversation Detail Source Types.Name 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Source Type Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '9FE84FF3-E9A2-4515-A8A1-D6B1FE8E69C2';
+
+-- UPDATE Entity Field Category Info MJ: Conversation Detail Source Types.Description 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Source Type Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '79F9AA1C-A58C-4A73-A1B4-8D99372B9004';
+
+-- UPDATE Entity Field Category Info MJ: Conversation Detail Source Types.IconClass 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Source Type Details',
+   GeneratedFormSection = 'Category',
+   ExtendedType = 'Icon'
+WHERE 
+   ID = '39853EDA-54F6-4103-BD38-1B3D50DF813E';
+
+-- UPDATE Entity Field Category Info MJ: Conversation Detail Source Types.CommunicationBaseMessageTypeID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Communication Settings',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'E04564BE-6387-4DEE-9A1B-9066EFF02FBA';
+
+-- UPDATE Entity Field Category Info MJ: Conversation Detail Source Types.CommunicationBaseMessageType 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Communication Settings',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'FAC76742-D5A0-4BC0-9877-08E32F513FD2';
+
+-- UPDATE Entity Field Category Info MJ: Conversation Detail Source Types.__mj_CreatedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'A6496CAA-1768-4A5C-81A4-CC35110FD292';
+
+-- UPDATE Entity Field Category Info MJ: Conversation Detail Source Types.__mj_UpdatedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'EAFC2D35-FECC-42D3-B551-6925533AF2D6';
+
+/* Set entity icon to fa fa-tags */
+
+               UPDATE [${flyway:defaultSchema}].[Entity]
+               SET [Icon] = 'fa fa-tags', [__mj_UpdatedAt] = GETUTCDATE()
+               WHERE [ID] = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B';
+
+/* Insert FieldCategoryInfo setting for entity */
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B' AND [Name] = 'FieldCategoryInfo'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
+               VALUES ('07278788-b604-53ab-a050-6ecc33e6f002', '8C7F93A7-47C1-4B4F-9894-4BD98182B53B', 'FieldCategoryInfo', '{
+  "Communication Settings": {
+    "description": "Mapping to communication channel base message types",
+    "icon": "fa fa-comments"
+  },
+  "Source Type Details": {
+    "description": "Core identifying attributes including name, description, and UI icon",
+    "icon": "fa fa-info-circle"
+  },
+  "System Metadata": {
+    "description": "System-managed audit and tracking fields",
+    "icon": "fa fa-cog"
+  }
+}', GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* Insert FieldCategoryIcons setting (legacy) */
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B' AND [Name] = 'FieldCategoryIcons'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
+               VALUES ('2b55ddbf-adb9-5052-be45-f18451a6c750', '8C7F93A7-47C1-4B4F-9894-4BD98182B53B', 'FieldCategoryIcons', '{
+  "Communication Settings": "fa fa-comments",
+  "Source Type Details": "fa fa-info-circle",
+  "System Metadata": "fa fa-cog"
+}', GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* Set DefaultForNewUser=false for NEW entity (category: reference, confidence: high) */
+
+         UPDATE [${flyway:defaultSchema}].[ApplicationEntity]
+         SET [DefaultForNewUser] = 0, [__mj_UpdatedAt] = GETUTCDATE()
+         WHERE [EntityID] = '8C7F93A7-47C1-4B4F-9894-4BD98182B53B';
+
+/* Set categories for 14 fields */
+
+-- UPDATE Entity Field Category Info MJ: Communication Endpoint Principals.ID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '10FEB1F0-E5ED-47BB-AFBC-3A6F9DAAACE6';
+
+-- UPDATE Entity Field Category Info MJ: Communication Endpoint Principals.CommunicationEndpointID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Endpoint & Principal',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '54E46C58-9B60-4DB9-B26B-2A3371C784A0';
+
+-- UPDATE Entity Field Category Info MJ: Communication Endpoint Principals.EntityID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Endpoint & Principal',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '297F9C52-08BF-4D8D-93B7-D37183D8DDE5';
+
+-- UPDATE Entity Field Category Info MJ: Communication Endpoint Principals.RecordID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Endpoint & Principal',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '57F9A202-6937-4A00-BA2B-A6CD93B81FFA';
+
+-- UPDATE Entity Field Category Info MJ: Communication Endpoint Principals.Entity 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Endpoint & Principal',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'E82660F1-6E1A-4E94-9AC1-A8C070787CBF';
+
+-- UPDATE Entity Field Category Info MJ: Communication Endpoint Principals.FirstSeenAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Activity Timeline',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '83743398-6D8B-4E99-9ED2-C29930A17755';
+
+-- UPDATE Entity Field Category Info MJ: Communication Endpoint Principals.LastSeenAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Activity Timeline',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '8C93DDB8-D1CF-4F34-9EE4-8CF168CA877F';
+
+-- UPDATE Entity Field Category Info MJ: Communication Endpoint Principals.IsVerified 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Verification Status',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '77918287-536B-42AC-A5FB-1C51D7587F62';
+
+-- UPDATE Entity Field Category Info MJ: Communication Endpoint Principals.VerifiedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Verification Status',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '4CD520AB-4E70-4C78-B5ED-2FDC3743BA53';
+
+-- UPDATE Entity Field Category Info MJ: Communication Endpoint Principals.VerificationCodeHash 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Verification Status',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'B19E8216-9938-4D19-8C08-B935EEC919A8';
+
+-- UPDATE Entity Field Category Info MJ: Communication Endpoint Principals.VerificationCodeExpiresAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Verification Status',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '7C3CB0F3-08FA-42BD-9D50-7F2A4139B49E';
+
+-- UPDATE Entity Field Category Info MJ: Communication Endpoint Principals.VerificationMethod 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Verification Status',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '31DFF341-F4EB-4E2A-9D98-D0790D03B7E1';
+
+-- UPDATE Entity Field Category Info MJ: Communication Endpoint Principals.__mj_CreatedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '93D8AE76-B0B0-43E6-8C21-78B140E49887';
+
+-- UPDATE Entity Field Category Info MJ: Communication Endpoint Principals.__mj_UpdatedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '0A169DC2-C882-42EC-9E3E-14C3637EF574';
+
+/* Set entity icon to fa fa-link */
+
+               UPDATE [${flyway:defaultSchema}].[Entity]
+               SET [Icon] = 'fa fa-link', [__mj_UpdatedAt] = GETUTCDATE()
+               WHERE [ID] = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD';
+
+/* Insert FieldCategoryInfo setting for entity */
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD' AND [Name] = 'FieldCategoryInfo'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
+               VALUES ('1afa1569-10f3-55d5-94d6-dddc3dc5dee9', 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD', 'FieldCategoryInfo', '{
+  "Activity Timeline": {
+    "description": "Timestamps tracking when endpoints were first and last observed in use",
+    "icon": "fa fa-clock"
+  },
+  "Endpoint & Principal": {
+    "description": "Relationships linking communication endpoints to polymorphic principal records",
+    "icon": "fa fa-network-wired"
+  },
+  "System Metadata": {
+    "description": "System-managed audit and tracking fields",
+    "icon": "fa fa-cog"
+  },
+  "Verification Status": {
+    "description": "Security and ownership verification details for the endpoint",
+    "icon": "fa fa-shield-alt"
+  }
+}', GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* Insert FieldCategoryIcons setting (legacy) */
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD' AND [Name] = 'FieldCategoryIcons'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
+               VALUES ('fc5159ea-b67d-54f9-a08f-c7f5e68b1426', 'A9FE8C6F-4434-47C1-8046-1660D3E8E9FD', 'FieldCategoryIcons', '{
+  "Activity Timeline": "fa fa-clock",
+  "Endpoint & Principal": "fa fa-network-wired",
+  "System Metadata": "fa fa-cog",
+  "Verification Status": "fa fa-shield-alt"
+}', GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* Set categories for 5 fields */
+
+-- UPDATE Entity Field Category Info MJ: Conversation Details.SourceTypeID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Related Entities',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Source Type'
+WHERE 
+   ID = '46CD22A0-8E05-4C2C-9A26-CE148E28BBF1';
+
+-- UPDATE Entity Field Category Info MJ: Conversation Details.SourceEntityID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Related Entities',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Source Entity'
+WHERE 
+   ID = '3F1238D7-85B0-4E8A-89D3-48F513235D5F';
+
+-- UPDATE Entity Field Category Info MJ: Conversation Details.SourceRecordID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Related Entities',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '37D3DE74-162A-4CD3-B051-1728D4C68042';
+
+-- UPDATE Entity Field Category Info MJ: Conversation Details.SourceType 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Related Entities',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '9A2456D2-6B66-412C-A20E-AE2BD9550CA9';
+
+-- UPDATE Entity Field Category Info MJ: Conversation Details.SourceEntity 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Related Entities',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'C42C111D-0CE6-48B4-B721-2ACF26540B58';
+
+/* Set categories for 21 fields */
+
+-- UPDATE Entity Field Category Info MJ: Communication Logs.EntityID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Target Relationships',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'D1667DF3-401A-4416-8844-1A49B17B9F1E';
+
+-- UPDATE Entity Field Category Info MJ: Communication Logs.RecordID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Target Relationships',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'A14CAAE2-22F9-44E4-96E7-64C91B83CD76';
+
+-- UPDATE Entity Field Category Info MJ: Communication Logs.CommunicationEndpointID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Message Identification',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '01B56DC0-B05B-4AAC-A58F-3A543B95A084';
+
+-- UPDATE Entity Field Category Info MJ: Communication Logs.RecipientAddress 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Message Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '4DF3C0E3-1A21-4EB6-A479-C401036201EA';
+
+-- UPDATE Entity Field Category Info MJ: Communication Logs.CommunicationSenderID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Message Identification',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '790D1726-4EE0-4878-8AC5-AE610522FD32';
+
+-- UPDATE Entity Field Category Info MJ: Communication Logs.CommunicationPreferenceID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Message Identification',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '014346E1-73E5-46D5-9456-59581E290267';
+
+-- UPDATE Entity Field Category Info MJ: Communication Logs.MessageClass 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Message Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '6194E3F1-E346-4668-907B-510FADB777D7';
+
+-- UPDATE Entity Field Category Info MJ: Communication Logs.ScheduledAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Message Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'D9C59466-4F3C-4533-975E-D31EEB1D6044';
+
+-- UPDATE Entity Field Category Info MJ: Communication Logs.ProviderMessageID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Message Identification',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '62C0E81C-392B-4B1F-8519-94B65E2A5688';
+
+-- UPDATE Entity Field Category Info MJ: Communication Logs.UnsubscribeToken 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Tracking and Compliance',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '8789697D-D801-4030-973C-2927D080785E';
+
+-- UPDATE Entity Field Category Info MJ: Communication Logs.TrackingToken 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Tracking and Compliance',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '26B20D9E-06E5-4B8B-B726-3C48D411106C';
+
+-- UPDATE Entity Field Category Info MJ: Communication Logs.CorrelationData 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '9BD18098-D8A7-4F73-A896-5A1EEB74BA83';
+
+-- UPDATE Entity Field Category Info MJ: Communication Logs.ComplianceDecision 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Tracking and Compliance',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '0BA3F867-5036-4BFD-A384-BFFCFDB4DE04';
+
+-- UPDATE Entity Field Category Info MJ: Communication Logs.IsDryRun 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Message Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '59F3E4CE-B2AC-4578-8CF7-4182A2116A8A';
+
+-- UPDATE Entity Field Category Info MJ: Communication Logs.DeferredPayload 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Message Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '95D8C901-9961-48BD-B788-B0A5E96B52DF';
+
+-- UPDATE Entity Field Category Info MJ: Communication Logs.SenderAddress 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Message Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '311E8E47-E323-4864-ABAD-4C65899A2DFF';
+
+-- UPDATE Entity Field Category Info MJ: Communication Logs.ExternalThreadKey 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Message Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '3F54C499-A0ED-4101-AD3E-CE801DEA82AF';
+
+-- UPDATE Entity Field Category Info MJ: Communication Logs.CommunicationRun 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Message Identification',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '7731BC0C-A260-41F3-95CC-1C00E21973D5';
+
+-- UPDATE Entity Field Category Info MJ: Communication Logs.Entity 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Target Relationships',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '3D20420D-8B95-4F1C-926C-37D144928A2B';
+
+-- UPDATE Entity Field Category Info MJ: Communication Logs.CommunicationSender 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Message Identification',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '6890DE56-C94B-45E1-8DF9-65A26499D3E5';
+
+-- UPDATE Entity Field Category Info MJ: Communication Logs.CommunicationPreference 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Message Identification',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '162D7697-3B90-490D-9F2C-B15E87771526';
+
+/* Update FieldCategoryInfo setting for entity */
+
+                  UPDATE [${flyway:defaultSchema}].[EntitySetting]
+                  SET [Value] = '{
+  "Message Details": {
+    "description": "",
+    "icon": "fa fa-envelope"
+  },
+  "Message Identification": {
+    "description": "",
+    "icon": "fa fa-id-badge"
+  },
+  "System Metadata": {
+    "description": "",
+    "icon": "fa fa-cog"
+  },
+  "Target Relationships": {
+    "description": "Polymorphic associations linking messages to principal records and entities",
+    "icon": "fa fa-link"
+  },
+  "Tracking and Compliance": {
+    "description": "Tokens, tracking metadata, and compliance decision records",
+    "icon": "fa fa-shield-alt"
+  }
+}', [__mj_UpdatedAt] = GETUTCDATE()
+                  WHERE [EntityID] = '46248F34-2837-EF11-86D4-6045BDEE16E6' AND [Name] = 'FieldCategoryInfo';
+
+/* Update FieldCategoryIcons setting (legacy) */
+
+                  UPDATE [${flyway:defaultSchema}].[EntitySetting]
+                  SET [Value] = '{
+  "Message Details": "fa fa-envelope",
+  "Message Identification": "fa fa-id-badge",
+  "System Metadata": "fa fa-cog",
+  "Target Relationships": "fa fa-link",
+  "Tracking and Compliance": "fa fa-shield-alt"
+}', [__mj_UpdatedAt] = GETUTCDATE()
+                  WHERE [EntityID] = '46248F34-2837-EF11-86D4-6045BDEE16E6' AND [Name] = 'FieldCategoryIcons';
+
+/* Set categories for 7 fields */
+
+-- UPDATE Entity Field Category Info MJ: AI Agent User Policies.HomeConversationID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Personalization',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'F0FAA48D-3554-427D-B6D3-64E16DC6F752';
+
+-- UPDATE Entity Field Category Info MJ: AI Agent User Policies.AutoApplyOwnTaskSuggestions 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Task Automation',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Auto-Apply Own Task Suggestions'
+WHERE 
+   ID = '17D8D916-56DF-4042-83B0-486DC595B514';
+
+-- UPDATE Entity Field Category Info MJ: AI Agent User Policies.AutoApplyConfidenceThreshold 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Task Automation',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Auto-Apply Confidence Threshold'
+WHERE 
+   ID = '81F69D27-F11B-4877-A165-3FBE2DD6C36F';
+
+-- UPDATE Entity Field Category Info MJ: AI Agent User Policies.AutoApplyAllowedChangeTypes 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Task Automation',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Auto-Apply Allowed Change Types',
+   ExtendedType = 'JSON'
+WHERE 
+   ID = '5709D55B-47DD-4205-A0D8-30624C56CFAD';
+
+-- UPDATE Entity Field Category Info MJ: AI Agent User Policies.MonitorOwnMailbox 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Task Automation',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '8565D74D-67CA-4B1C-84DB-4F05F719D5EA';
+
+-- UPDATE Entity Field Category Info MJ: AI Agent User Policies.MonitorAgentMailbox 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Task Automation',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'DCF677C7-5FAF-4171-B1EC-AD3DC9B5D9BE';
+
+-- UPDATE Entity Field Category Info MJ: AI Agent User Policies.HomeConversation 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Personalization',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '0E7ED300-341F-406B-8A63-4FBCAE81F4EC';
+
+/* Update FieldCategoryInfo setting for entity */
+
+                  UPDATE [${flyway:defaultSchema}].[EntitySetting]
+                  SET [Value] = '{
+  "Approval Gates": {
+    "description": "Rules requiring user approval for financials, communications, and destructive actions",
+    "icon": "fa fa-user-check"
+  },
+  "Channel Permissions": {
+    "description": "Communication channel modes and inter-agent coordination settings",
+    "icon": "fa fa-comments"
+  },
+  "Onboarding": {
+    "description": "Onboarding progression and completion timestamps",
+    "icon": "fa fa-clipboard-check"
+  },
+  "Personalization": {
+    "description": "User-specific personas, display names, and standing instructions",
+    "icon": "fa fa-user-cog"
+  },
+  "Policy Configuration": {
+    "description": "Core configuration settings, lifecycle status, and agent-user mapping",
+    "icon": "fa fa-sliders-h"
+  },
+  "Security and Access Control": {
+    "description": "Data access modes, entity access rules, and action policies",
+    "icon": "fa fa-lock"
+  },
+  "System Metadata": {
+    "description": "System-managed audit and tracking fields",
+    "icon": "fa fa-cog"
+  },
+  "Task Automation": {
+    "description": "Settings governing automated task suggestions, confidence thresholds, and mailbox monitoring behaviors",
+    "icon": "fa fa-robot"
+  }
+}', [__mj_UpdatedAt] = GETUTCDATE()
+                  WHERE [EntityID] = '62925804-D598-45A7-A338-B2604AE96F11' AND [Name] = 'FieldCategoryInfo';
+
+/* Update FieldCategoryIcons setting (legacy) */
+
+                  UPDATE [${flyway:defaultSchema}].[EntitySetting]
+                  SET [Value] = '{
+  "Approval Gates": "fa fa-user-check",
+  "Channel Permissions": "fa fa-comments",
+  "Onboarding": "fa fa-clipboard-check",
+  "Personalization": "fa fa-user-cog",
+  "Policy Configuration": "fa fa-sliders-h",
+  "Security and Access Control": "fa fa-lock",
+  "System Metadata": "fa fa-cog",
+  "Task Automation": "fa fa-robot"
+}', [__mj_UpdatedAt] = GETUTCDATE()
+                  WHERE [EntityID] = '62925804-D598-45A7-A338-B2604AE96F11' AND [Name] = 'FieldCategoryIcons';
+
+/* Set categories for 19 fields */
+
+-- UPDATE Entity Field Category Info MJ: Communication Subscriptions.ID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '7DA9CE98-E23D-4353-A8BC-0270913727DD';
+
+-- UPDATE Entity Field Category Info MJ: Communication Subscriptions.CommunicationProviderID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Subscription Details',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Communication Provider'
+WHERE 
+   ID = '858C186B-D542-4BC3-B995-8C5FD9F8E67D';
+
+-- UPDATE Entity Field Category Info MJ: Communication Subscriptions.CredentialID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Subscription Details',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Credential'
+WHERE 
+   ID = '516344AD-5ADA-4D41-92E1-45B5E71ACF95';
+
+-- UPDATE Entity Field Category Info MJ: Communication Subscriptions.BaseMessageTypeID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Subscription Details',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Base Message Type'
+WHERE 
+   ID = 'CB591CFD-1EED-4056-BAB5-620F03FD054D';
+
+-- UPDATE Entity Field Category Info MJ: Communication Subscriptions.AddressOrMailbox 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Subscription Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '0D5D17FD-8AEC-4F97-804F-79662C76BB97';
+
+-- UPDATE Entity Field Category Info MJ: Communication Subscriptions.ProviderSubscriptionID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Subscription Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'CD856AAD-A5C2-4883-8AE2-E368165CECF7';
+
+-- UPDATE Entity Field Category Info MJ: Communication Subscriptions.WebhookCallbackURL 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Webhook and Configuration',
+   GeneratedFormSection = 'Category',
+   ExtendedType = 'URL'
+WHERE 
+   ID = '38123E49-20A9-42A3-981E-504DDFF8329D';
+
+-- UPDATE Entity Field Category Info MJ: Communication Subscriptions.ClientStateHash 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Webhook and Configuration',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'ED4138AB-29EB-42FC-B98A-85E79501BF6B';
+
+-- UPDATE Entity Field Category Info MJ: Communication Subscriptions.ExpiresAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Lifecycle and Status',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '006FDA48-36A7-4C38-9811-AFF52792A817';
+
+-- UPDATE Entity Field Category Info MJ: Communication Subscriptions.LastRenewedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Lifecycle and Status',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'D67896D6-1274-4B70-BC20-75D5CEA83979';
+
+-- UPDATE Entity Field Category Info MJ: Communication Subscriptions.LastNotificationAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Lifecycle and Status',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '6B68A865-27DA-4536-80E8-D64059ECF419';
+
+-- UPDATE Entity Field Category Info MJ: Communication Subscriptions.Status 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Lifecycle and Status',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'C41F949C-2E6F-4394-96B7-6F593DEBF698';
+
+-- UPDATE Entity Field Category Info MJ: Communication Subscriptions.LastError 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Lifecycle and Status',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'ABBE0F27-C3B7-4C37-B343-6925ED32833E';
+
+-- UPDATE Entity Field Category Info MJ: Communication Subscriptions.Configuration 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Webhook and Configuration',
+   GeneratedFormSection = 'Category',
+   ExtendedType = 'JSON'
+WHERE 
+   ID = 'F275410C-DADD-4376-BC5E-F448464D93FA';
+
+-- UPDATE Entity Field Category Info MJ: Communication Subscriptions.__mj_CreatedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'C40D232B-B603-4643-859E-B9CEBAB7D430';
+
+-- UPDATE Entity Field Category Info MJ: Communication Subscriptions.__mj_UpdatedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '7F35E058-9CA7-4E67-BA86-DAD12ACEE3CE';
+
+-- UPDATE Entity Field Category Info MJ: Communication Subscriptions.CommunicationProvider 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Subscription Details',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Communication Provider Name'
+WHERE 
+   ID = '44671E36-24CE-40B7-A8F7-34CF2AECB562';
+
+-- UPDATE Entity Field Category Info MJ: Communication Subscriptions.Credential 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Subscription Details',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Credential Name'
+WHERE 
+   ID = 'E32DE7DF-8EEA-4532-8059-1A179B5D8B86';
+
+-- UPDATE Entity Field Category Info MJ: Communication Subscriptions.BaseMessageType 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Subscription Details',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Base Message Type Name'
+WHERE 
+   ID = '66CA8791-E3B1-4C1A-A2C0-5DB43BECD79C';
+
+/* Set entity icon to fa fa-rss */
+
+               UPDATE [${flyway:defaultSchema}].[Entity]
+               SET [Icon] = 'fa fa-rss', [__mj_UpdatedAt] = GETUTCDATE()
+               WHERE [ID] = '9EB05D02-29ED-4EE6-B5A9-77936078A25E';
+
+/* Insert FieldCategoryInfo setting for entity */
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND [Name] = 'FieldCategoryInfo'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
+               VALUES ('b65e3313-1e14-52b9-ac12-2bcb1cb5cd9b', '9EB05D02-29ED-4EE6-B5A9-77936078A25E', 'FieldCategoryInfo', '{
+  "Lifecycle and Status": {
+    "description": "Subscription lifecycle status, expiration, renewal, and error tracking",
+    "icon": "fa fa-heartbeat"
+  },
+  "Subscription Details": {
+    "description": "Core provider subscription and target routing identifiers",
+    "icon": "fa fa-info-circle"
+  },
+  "System Metadata": {
+    "description": "System-managed audit and tracking fields",
+    "icon": "fa fa-cog"
+  },
+  "Webhook and Configuration": {
+    "description": "Webhook URLs, verification hashes, and provider configuration",
+    "icon": "fa fa-code"
+  }
+}', GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* Insert FieldCategoryIcons setting (legacy) */
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = '9EB05D02-29ED-4EE6-B5A9-77936078A25E' AND [Name] = 'FieldCategoryIcons'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
+               VALUES ('3fd9bb49-4cf9-56b5-b99a-1d3f98df76b3', '9EB05D02-29ED-4EE6-B5A9-77936078A25E', 'FieldCategoryIcons', '{
+  "Lifecycle and Status": "fa fa-heartbeat",
+  "Subscription Details": "fa fa-info-circle",
+  "System Metadata": "fa fa-cog",
+  "Webhook and Configuration": "fa fa-code"
+}', GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* Set DefaultForNewUser=false for NEW entity (category: supporting, confidence: high) */
+
+         UPDATE [${flyway:defaultSchema}].[ApplicationEntity]
+         SET [DefaultForNewUser] = 0, [__mj_UpdatedAt] = GETUTCDATE()
+         WHERE [EntityID] = '9EB05D02-29ED-4EE6-B5A9-77936078A25E';
 
