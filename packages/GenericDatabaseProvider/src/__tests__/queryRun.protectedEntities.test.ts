@@ -249,4 +249,29 @@ describe('Stored queries reading PostRunView-protected entities', () => {
         expect(res.Success).toBe(false);
         expect(pgProvider.Executed).toEqual([]);
     });
+
+    it('Item 7: LogUnscopedProtectedEntityQueriesAtStartup logs Approved role-less queries reading protected entities and skips role-gated, draft, and built-in self-scoped queries', () => {
+        const logged: string[] = [];
+        const queries = [
+            makeQuery('SELECT ID FROM __mj.vwConversationDetails', 'Approved', [], 'q-affected-1', 'CustomHostDetailsReport'),
+            makeQuery('SELECT ID FROM __mj.vwConversations', 'Approved', ['role-1'], 'q-rolegated-1', 'RoleGatedConvQuery'),
+            makeQuery('SELECT ID FROM __mj.vwConversations', 'Pending', [], 'q-draft-1', 'DraftConvQuery'),
+            makeQuery('SELECT ID FROM __mj.vwConversationDetails', 'Approved', [], '8f84dfb4-c38e-4b8d-80e7-9ccf30039e77', 'GetConversationComplete'),
+        ];
+
+        const affected = provider.LogUnscopedProtectedEntityQueriesAtStartup(queries, (msg) => logged.push(msg));
+        expect(affected).toHaveLength(1);
+        expect(affected[0]).toEqual({
+            QueryID: 'q-affected-1',
+            QueryName: 'CustomHostDetailsReport',
+            ProtectedEntities: ['MJ: Conversation Details'],
+        });
+        expect(logged).toHaveLength(1);
+        expect(logged[0]).toContain('[Security Startup Notice]');
+        expect(logged[0]).toContain('CustomHostDetailsReport');
+        expect(logged[0]).toContain('MJ: Conversation Details');
+        expect(logged[0]).not.toContain('RoleGatedConvQuery');
+        expect(logged[0]).not.toContain('DraftConvQuery');
+        expect(logged[0]).not.toContain('GetConversationComplete');
+    });
 });
