@@ -1140,3 +1140,53 @@ export function GetServerSecurityPredicates(params: RunViewParams | null | undef
     const list = (params as RunViewParamsWithServerPredicates)[SERVER_SECURITY_PREDICATES_SYMBOL];
     return Array.isArray(list) ? list : [];
 }
+
+/**
+ * Narrow, single-statement DB RLS session scope (`mj.scope_resource_type` / `mj.scope_resource_id`)
+ * attached by trusted server `PreRunView` security hooks (e.g. explicitly audited `Support & Compliance`
+ * reads) so the role never receives ambient DB RLS exemption while still permitting narrowly scoped,
+ * audited reads.
+ */
+export interface ServerSecuritySessionScope {
+    readonly ResourceType?: string;
+    readonly ResourceID?: string;
+    readonly ActingPersonID?: string;
+}
+
+const SERVER_SECURITY_SESSION_SCOPE_SYMBOL: symbol = Symbol.for('__MJ_RUNVIEW_SERVER_SECURITY_SESSION_SCOPE__');
+type RunViewParamsWithSessionScope = RunViewParams & Record<symbol, ServerSecuritySessionScope | undefined>;
+
+/**
+ * Attaches a single-statement RLS session scope to a shallow copy of `params` via an own enumerable
+ * Symbol property (unforgeable across JSON/GraphQL/REST transports).
+ */
+export function AttachServerSecuritySessionScope(
+    params: RunViewParams,
+    scope: ServerSecuritySessionScope
+): RunViewParams {
+    const resourceType = scope.ResourceType?.trim() || undefined;
+    const resourceId = scope.ResourceID?.trim() || undefined;
+    const actingPersonId = scope.ActingPersonID?.trim() || undefined;
+    if (!resourceId && !actingPersonId) {
+        return params;
+    }
+    const next: RunViewParamsWithSessionScope = { ...params };
+    next[SERVER_SECURITY_SESSION_SCOPE_SYMBOL] = {
+        ...(resourceType ? { ResourceType: resourceType } : {}),
+        ...(resourceId ? { ResourceID: resourceId } : {}),
+        ...(actingPersonId ? { ActingPersonID: actingPersonId } : {}),
+    };
+    return next;
+}
+
+/**
+ * Reads any single-statement RLS session scope attached via {@link AttachServerSecuritySessionScope}.
+ */
+export function GetServerSecuritySessionScope(
+    params: RunViewParams | null | undefined
+): ServerSecuritySessionScope | undefined {
+    if (!params || typeof params !== 'object') {
+        return undefined;
+    }
+    return (params as RunViewParamsWithSessionScope)[SERVER_SECURITY_SESSION_SCOPE_SYMBOL];
+}

@@ -43,6 +43,21 @@ import {
 /** `MJ: Resource Types.ID` for `MJ: Projects` (conversation folders). */
 const PROJECTS_RESOURCE_TYPE_ID = '88D0DF27-AF8F-43AC-9EC4-2AC314F49355';
 
+/** `MJ: Roles.ID` for the built-in `Feedback Reviewer` role (Master Plan D4). */
+export const FEEDBACK_REVIEWER_ROLE_ID = '7F1C4E92-5A8B-4D31-9C24-E6A8F1D203B1';
+
+/** Returns true when `user` holds the built-in `Feedback Reviewer` role. */
+export function UserHasFeedbackReviewerRole(user: UserInfo | undefined): boolean {
+    if (!user?.UserRoles || user.UserRoles.length === 0) {
+        return false;
+    }
+    return user.UserRoles.some(
+        (ur) =>
+            (ur.RoleID && UUIDsEqual(ur.RoleID, FEEDBACK_REVIEWER_ROLE_ID)) ||
+            (ur.Role ?? '').trim().toLowerCase() === 'feedback reviewer'
+    );
+}
+
 /**
  * Maximum UUID literals per SQL `IN (...)` chunk. Kept at 200 so generated predicates stay well
  * below SQL Server's 2,100-parameter / expression-tree stack ceiling and avoid deep PostgreSQL
@@ -1030,6 +1045,22 @@ export async function BuildConversationReadableSqlPredicate(
     }
 
     // 2. Authenticated user branches
+    const entityLower = targetEntityName.trim().toLowerCase();
+    const isFeedbackReviewer = UserHasFeedbackReviewerRole(user);
+
+    // Feedback Reviewer (D4): granted read access to all ConversationDetailRating rows
+    // (mirrors `Feedback Reviewer: All Ratings` DB RLS filter).
+    if (isFeedbackReviewer && entityLower === 'mj: conversation detail ratings') {
+        return {
+            SQL: '1 = 1',
+            NonAnchoredSQL: '1 = 1',
+            AnchoredCandidateSQL: null,
+            IsExact: true,
+            AnchoredOverflowed: false,
+            SupportScope: null,
+        };
+    }
+
     const nonAnchoredBranches: string[] = [];
     let isExact = true;
 
@@ -1130,8 +1161,23 @@ export async function BuildConversationReadableSqlPredicate(
         }
     }
 
+    // 2g. Feedback Reviewer (D4): non-anchored, non-channel rated conversations only (never Comments/Field Suggestions/Agent Channels)
+    if (isFeedbackReviewer && isDirectConversationsEntity) {
+        const detailView = quoteEntityView(provider, dialect, 'MJ: Conversation Details', 'vwConversationDetails');
+        const ratingView = quoteEntityView(provider, dialect, 'MJ: Conversation Detail Ratings', 'vwConversationDetailRatings');
+        const qId = dialect.QuoteIdentifier('ID');
+        const qConvId = dialect.QuoteIdentifier('ConversationID');
+        const qUserRating = dialect.QuoteIdentifier('UserRating');
+        const qConvDetailId = dialect.QuoteIdentifier('ConversationDetailID');
+        nonAnchoredBranches.push(
+            `(${nonAnchoredGuard} AND ${nonChannelGuard} AND ${c('ID')} IN (SELECT _mj_cd.${qConvId} FROM ${detailView} _mj_cd ` +
+                `WHERE _mj_cd.${qUserRating} IS NOT NULL OR _mj_cd.${qId} IN ` +
+                `(SELECT _mj_cdr.${qConvDetailId} FROM ${ratingView} _mj_cdr)))`
+        );
+    }
+
     const nonAnchoredWhere = nonAnchoredBranches.length > 0 ? nonAnchoredBranches.join(' OR ') : '1 = 0';
-    const nonAnchoredSql = wrapForEntityKind(provider, dialect, kind, isDirectConversationsEntity, nonAnchoredWhere);
+    let nonAnchoredSql = wrapForEntityKind(provider, dialect, kind, isDirectConversationsEntity, nonAnchoredWhere);
 
     // 2e. Anchored conversations readable via linked entity/record/field security
     const anchored = await resolveReadableAnchoredConversationIds(provider, dialect, user, kind, params);
@@ -1179,8 +1225,25 @@ export async function BuildConversationReadableSqlPredicate(
     }
 
     const combinedConvWhere = allBranches.length > 0 ? allBranches.join(' OR ') : '1 = 0';
+    let combinedSql = wrapForEntityKind(provider, dialect, kind, isDirectConversationsEntity, combinedConvWhere);
+
+    // 2h. Feedback Reviewer (D4) on MJ: Conversation Details: rated detail rows on non-anchored, non-channel conversations
+    if (isFeedbackReviewer && entityLower === 'mj: conversation details') {
+        const convView = quoteEntityView(provider, dialect, 'MJ: Conversations', 'vwConversations');
+        const ratingView = quoteEntityView(provider, dialect, 'MJ: Conversation Detail Ratings', 'vwConversationDetailRatings');
+        const qId = dialect.QuoteIdentifier('ID');
+        const qConvId = dialect.QuoteIdentifier('ConversationID');
+        const qUserRating = dialect.QuoteIdentifier('UserRating');
+        const qConvDetailId = dialect.QuoteIdentifier('ConversationDetailID');
+        const ratedDetailBranch =
+            `((${qUserRating} IS NOT NULL OR ${qId} IN (SELECT _mj_cdr.${qConvDetailId} FROM ${ratingView} _mj_cdr)) ` +
+            `AND ${qConvId} IN (SELECT _mj_c.${qId} FROM ${convView} _mj_c WHERE ${nonAnchoredGuard} AND ${nonChannelGuard}))`;
+        combinedSql = combinedSql === '1 = 0' ? ratedDetailBranch : `((${combinedSql}) OR ${ratedDetailBranch})`;
+        nonAnchoredSql = nonAnchoredSql === '1 = 0' ? ratedDetailBranch : `((${nonAnchoredSql}) OR ${ratedDetailBranch})`;
+    }
+
     return {
-        SQL: wrapForEntityKind(provider, dialect, kind, isDirectConversationsEntity, combinedConvWhere),
+        SQL: combinedSql,
         NonAnchoredSQL: nonAnchoredSql,
         AnchoredCandidateSQL: anchoredCandidateSql,
         IsExact: isExact,

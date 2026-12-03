@@ -150,11 +150,29 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
                         `$$;`,
                     ].join('\n')
                 );
+                const referencedSchemas = new Set<string>([rules.SchemaName]);
+                for (const clause of opRule.FilteredRoles) {
+                    for (const obj of clause.Classification.ReferencedObjects) {
+                        if (obj.Schema && obj.Schema.trim().length > 0) {
+                            referencedSchemas.add(obj.Schema.trim());
+                        }
+                    }
+                }
+                const grantLines = [...referencedSchemas]
+                    .sort((a, b) => a.localeCompare(b))
+                    .flatMap(sch => {
+                        const schQ = quotePGIdent(sch);
+                        return [
+                            `        EXECUTE 'GRANT USAGE ON SCHEMA ${escapePGString(schQ)} TO ${escapePGString(quotePGIdent(bypassRoleRaw))}';`,
+                            `        EXECUTE 'GRANT SELECT ON ALL TABLES IN SCHEMA ${escapePGString(schQ)} TO ${escapePGString(quotePGIdent(bypassRoleRaw))}';`,
+                        ];
+                    });
                 statements.push(
                     [
                         `DO $$`,
                         `BEGIN`,
                         `    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${bypassRole}') THEN`,
+                        ...grantLines,
                         `        EXECUTE 'ALTER FUNCTION ${escapePGString(fnQ)}(${escapePGString(paramTypes)}) OWNER TO ${escapePGString(quotePGIdent(bypassRoleRaw))}';`,
                         `    END IF;`,
                         `END $$;`,
@@ -401,6 +419,8 @@ function resolvePGColumnType(
         case 'varchar':
         case 'nchar':
         case 'char':
+        case 'character varying':
+        case 'character':
         case 'ntext':
         case 'xml':
         case 'text':
@@ -425,7 +445,18 @@ function sanitizePGIdent(name: string): string {
     return name.toLowerCase().replace(/[^a-z0-9_]/g, '_');
 }
 
+function fnv1aHex8(input: string): string {
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < input.length; i++) {
+        hash ^= input.charCodeAt(i);
+        hash = Math.imul(hash, 0x01000193) >>> 0;
+    }
+    return hash.toString(16).padStart(8, '0');
+}
+
 function buildPGIndexName(tableName: string, columns: readonly string[]): string {
     const raw = `idx_rls_${sanitizePGIdent(tableName)}_${columns.map(sanitizePGIdent).join('_')}`;
-    return raw.length <= 63 ? raw : raw.slice(0, 63); // PostgreSQL NAMEDATALEN limit is 63 bytes
+    // PostgreSQL NAMEDATALEN limit is 63 bytes: append an 8-char hash suffix when truncating
+    // so two distinct long composite column lists never collide on the same 63-byte prefix.
+    return raw.length <= 63 ? raw : `${raw.slice(0, 54)}_${fnv1aHex8(raw)}`;
 }

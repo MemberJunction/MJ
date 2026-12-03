@@ -7,7 +7,7 @@
  * @module @memberjunction/sqlserver-dataprovider/types
  */
 
-import { ProviderConfigDataBase, UserInfo, DiagnosticContext, RLSSessionStamp } from '@memberjunction/core';
+import { ProviderConfigDataBase, UserInfo, DiagnosticContext, RLSSessionStamp, type RLSEnforcementRolloutConfig } from '@memberjunction/core';
 import type { SameBatchRLSStampResult } from '@memberjunction/generic-database-provider';
 import sql from 'mssql';
 
@@ -119,6 +119,12 @@ export class SQLServerProviderConfigData extends ProviderConfigDataBase<SQLServe
   get CheckRefreshIntervalSeconds(): number {
     return this.Data.CheckRefreshIntervalSeconds;
   }
+
+  /**
+   * Optional database-level RLS rollout configuration applied immediately after provider metadata
+   * loads and BEFORE `StartupManager.Startup` runs (matching the PostgreSQL startup order).
+   */
+  public RLSEnforcementRolloutConfig?: RLSEnforcementRolloutConfig;
 
   constructor(
     connectionPool: sql.ConnectionPool,

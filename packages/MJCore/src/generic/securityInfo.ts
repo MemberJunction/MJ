@@ -628,12 +628,19 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
         const ret = this.substituteTokens(rawFilterText, user, allowBracketIdentifiers);
         const unresolvedMatch = ret.match(/\{\{(?:User|Acting)\w+\}\}/);
         if (unresolvedMatch) {
-            if (options?.unresolvedBehavior === 'match-nothing') {
-                // API-key row filters fail closed AND diagnosably: '' substitution is only
-                // safe for equality shapes (Col <> '' or LIKE '%%' match everything), so an
-                // unresolved token collapses the ENTIRE filter to a predicate that matches
-                // nothing regardless of the expression's operators.
-                LogError('Row filter has unresolved token after markup — resolving filter to (1=0): ' + unresolvedMatch[0] + ' in filter: ' + rawFilterText);
+            // Session-scoped {{Acting*}} tokens have no value outside an explicit acting/audit
+            // context; fail closed to (1=0) rather than emitting raw '{{Acting*}}' into SQL
+            // (which crashes UUID/typed columns on both SQL Server and PostgreSQL).
+            if (
+                options?.unresolvedBehavior === 'match-nothing' ||
+                (options?.unresolvedBehavior !== 'legacy' && unresolvedMatch[0].startsWith('{{Acting'))
+            ) {
+                // Fail closed AND diagnosably: '' substitution is only safe for equality shapes
+                // (Col <> '' or LIKE '%%' match everything), so an unresolved token collapses
+                // the ENTIRE filter to a predicate that matches nothing regardless of operators.
+                if (options?.unresolvedBehavior === 'match-nothing') {
+                    LogError('Row filter has unresolved token after markup — resolving filter to (1=0): ' + unresolvedMatch[0] + ' in filter: ' + rawFilterText);
+                }
                 return '(1=0)';
             }
             LogError('RLS filter has unresolved token after markup: ' + unresolvedMatch[0] + ' in filter: ' + rawFilterText);
@@ -656,7 +663,7 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
      */
     public MarkupFilterParameterized(user: UserInfo, binder: RowFilterParameterBinder, options?: MarkupFilterOptions): string {
         const literal = this.MarkupFilterText(user, options);
-        if (!user || (literal === '(1=0)' && options?.unresolvedBehavior === 'match-nothing')) {
+        if (!user || literal === '(1=0)') {
             return literal;
         }
         const rawFilterText = options?.platform ? this.GetPlatformFilterText(options.platform) : this.FilterText;

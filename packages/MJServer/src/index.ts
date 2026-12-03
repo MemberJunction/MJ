@@ -660,15 +660,11 @@ const setupComplete$ = new ReplaySubject(1);
 function configureRLSEnforcementOnServerProvider(provider: GenericDatabaseProvider): void {
   const rlsCfg = configInfo.rlsEnforcement;
   if (rlsCfg) {
-    provider.RLSEnforcementRolloutConfig = {
+    provider.ConfigureRLSEnforcementRollout({
       Mode: rlsCfg.mode,
       EntityOverrides: rlsCfg.entityOverrides,
       AllowBootstrapEntities: rlsCfg.allowBootstrapEntities,
-    };
-    const hasEnabledOverride = Object.values(rlsCfg.entityOverrides ?? {}).some(v => v === 'on');
-    if (rlsCfg.mode !== 'off' || hasEnabledOverride) {
-      provider.EnableRLSSessionStamping = true;
-    }
+    });
     provider.ValidateRLSEnforcementRolloutAtStartup();
   }
 }
@@ -1038,6 +1034,13 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     config.ConcurrencyCheck = configInfo.databaseSettings?.concurrencyCheck ?? 'off';
     config.DeltaUpdates = configInfo.databaseSettings?.deltaUpdates ?? true;
     config.LoadQueryMetadata = configInfo.databaseSettings?.loadQueryMetadata ?? false;
+    if (configInfo.rlsEnforcement) {
+      config.RLSEnforcementRolloutConfig = {
+        Mode: configInfo.rlsEnforcement.mode,
+        EntityOverrides: configInfo.rlsEnforcement.entityOverrides,
+        AllowBootstrapEntities: configInfo.rlsEnforcement.allowBootstrapEntities,
+      };
+    }
     // MJAPI is a long-running server, so entry-point default is 'full' engine pre-warm;
     // MJ_STARTUP_MODE / mj.config.cjs startup.mode can override per the shared precedence chain
     const startupMode = ResolveStartupMode({ configValue: configInfo.startup?.mode, defaultMode: 'full' });

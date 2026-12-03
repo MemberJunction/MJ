@@ -883,6 +883,14 @@ export function CompileRLSEntityEnforcementRules(
         Delete: compileOperationRule('Delete', entityPerms, filtersById, entitySchema, catalog, platform),
     };
 
+    // Detect N-hop mutual policy cycles (e.g. Conversation <-> ConversationDetail <-> ConversationDetailRating)
+    // on PostgreSQL so cyclic policies use SECURITY DEFINER helpers and never trigger plan-time
+    // `infinite recursion detected in policy for relation ...`, while non-cyclic cross-table
+    // references remain inline policies (preserving fail-closed cross-table intersection).
+    if (platform === 'postgresql' && allEntities && allEntities.length > 0) {
+        applyCrossEntityCycleHelpers(entity, operations, filtersById, catalog, allEntities);
+    }
+
     const opList = ALL_RLS_OPERATIONS.map(op => operations[op]);
     const hasAnyRLSFilter = opList.some(op => op.HasAnyFilter);
     let effectiveLayer: RLSFilterEnforcementLayer = 'Native';
@@ -920,6 +928,12 @@ export function CompileRLSEntityEnforcementRules(
                 parentJoins.add(p);
             }
             for (const idx of clause.Classification.RequiredIndexes) {
+                const indexableCols = idx.Columns.filter(col =>
+                    isIndexableRLSKeyColumn(idx.SchemaName, idx.TableName, col, allEntities ?? [entity])
+                );
+                if (indexableCols.length === 0) {
+                    continue;
+                }
                 const key = `${idx.SchemaName.toLowerCase()}.${idx.TableName.toLowerCase()}`;
                 let entry = indexMap.get(key);
                 if (!entry) {
@@ -931,7 +945,7 @@ export function CompileRLSEntityEnforcementRules(
                     };
                     indexMap.set(key, entry);
                 }
-                for (const col of idx.Columns) {
+                for (const col of indexableCols) {
                     entry.Columns.add(col);
                 }
             }
@@ -1124,11 +1138,283 @@ export function GenerateEntityRLSEnforcementPlan(
 // ---------------------------------------------------------------------------
 
 /** Mirrors `EntityPermissionInfo.IsDeny` safely even on plain object mocks. */
+const NON_INDEXABLE_LOB_TYPES = new Set<string>([
+    'text',
+    'ntext',
+    'image',
+    'xml',
+    'json',
+    'jsonb',
+    'geography',
+    'geometry',
+    'bytea',
+]);
+
+const BOUNDED_STRING_OR_BINARY_TYPES = new Set<string>([
+    'nvarchar',
+    'nchar',
+    'varchar',
+    'char',
+    'varbinary',
+    'binary',
+    'character varying',
+]);
+
+/** Max UTF-16 character length safe inside a SQL Server B-tree index key (1700-byte limit; 450 * 2 = 900 bytes). */
+const MAX_INDEXABLE_STRING_LENGTH = 450;
+
+/**
+ * Returns `false` for unbounded LOB / `(MAX)` / oversized string columns (such as `NVARCHAR(MAX)`
+ * `AdditionalData` JSON columns) that cannot serve as B-tree index keys on SQL Server (Error 1919)
+ * or risk exceeding PostgreSQL's 2704-byte btree tuple limit.
+ */
+function isIndexableRLSKeyColumn(
+    schemaName: string,
+    tableName: string,
+    columnName: string,
+    entities: readonly EntityInfo[]
+): boolean {
+    const sLower = schemaName.trim().toLowerCase();
+    const tLower = tableName.trim().toLowerCase();
+    const cLower = columnName.trim().toLowerCase();
+    const targetEntity = entities.find(
+        e => (e.SchemaName ?? '').trim().toLowerCase() === sLower &&
+             (e.BaseTable ?? '').trim().toLowerCase() === tLower
+    );
+    const field = targetEntity?.Fields?.find(f => (f.Name ?? '').trim().toLowerCase() === cLower);
+    if (!field) {
+        return true;
+    }
+    const rawType = (field.Type ?? '').trim().toLowerCase();
+    if (NON_INDEXABLE_LOB_TYPES.has(rawType)) {
+        return false;
+    }
+    const fullType = (field.SQLFullType ?? '').trim().toLowerCase();
+    if (fullType.includes('(max)')) {
+        return false;
+    }
+    if (BOUNDED_STRING_OR_BINARY_TYPES.has(rawType)) {
+        if (typeof field.Length === 'number' && (field.Length < 0 || field.Length > MAX_INDEXABLE_STRING_LENGTH)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 function isDenyPermission(perm: EntityPermissionInfo): boolean {
     if (typeof perm.IsDeny === 'boolean') {
         return perm.IsDeny;
     }
     return (perm.Type || 'Allow').trim().toLowerCase() === 'deny';
+}
+
+/**
+ * Builds the directed table-reference graph of PostgreSQL `Read` RLS policies across `allEntities`
+ * and marks any operation on `entity` whose referenced tables can transitively reach
+ * `entity.BaseTable` (cycle length >= 1) with `RequiresSelfReferenceHelper = true`.
+ *
+ * Non-cyclic cross-table references (e.g. `A -> B` where `B` cannot reach `A`) are intentionally
+ * left with `RequiresSelfReferenceHelper = false` so PostgreSQL keeps them as inline policies.
+ */
+function applyCrossEntityCycleHelpers(
+    entity: EntityInfo,
+    operations: Record<RLSOperationType, RLSOperationEnforcementRule>,
+    filtersById: ReadonlyMap<string, RowLevelSecurityFilterInfo>,
+    catalog: RLSFilterCatalog,
+    allEntities: readonly EntityInfo[]
+): void {
+    const defaultSchema = catalog.DefaultSchema ?? '__mj';
+    const targetTableKey = canonicalTableKey(entity.SchemaName, entity.BaseTable, defaultSchema);
+    if (!targetTableKey) {
+        return;
+    }
+
+    // Only build the cross-entity graph if at least one operation on `entity` references another table
+    // and isn't already marked for a self-reference helper.
+    const lookup = buildObjectToTableKeyMap(allEntities, defaultSchema);
+    const opDirectTargets = new Map<RLSOperationType, Set<string>>();
+    let anyCandidateOp = false;
+    for (const op of ALL_RLS_OPERATIONS) {
+        const rule = operations[op];
+        if (rule.RequiresSelfReferenceHelper || rule.FilteredRoles.length === 0) {
+            continue;
+        }
+        const targets = new Set<string>();
+        for (const clause of rule.FilteredRoles) {
+            collectReferencedTableKeys(clause.Classification, lookup, defaultSchema, targets);
+        }
+        if (targets.size > 0) {
+            opDirectTargets.set(op, targets);
+            anyCandidateOp = true;
+        }
+    }
+    if (!anyCandidateOp) {
+        return;
+    }
+
+    // Build outgoing `Read`-policy edges for every entity in `allEntities` that has at least one Read RLS filter.
+    const readGraph = new Map<string, Set<string>>();
+    const ownReadTargets = new Set<string>();
+    for (const clause of operations.Read.FilteredRoles) {
+        collectReferencedTableKeys(clause.Classification, lookup, defaultSchema, ownReadTargets);
+    }
+    if (ownReadTargets.size > 0) {
+        readGraph.set(targetTableKey, ownReadTargets);
+    }
+
+    for (const other of allEntities) {
+        const otherKey = canonicalTableKey(other.SchemaName, other.BaseTable, defaultSchema);
+        if (!otherKey || otherKey === targetTableKey) {
+            continue;
+        }
+        const readFilterIds = new Set<string>();
+        for (const perm of other.Permissions ?? []) {
+            if (!isDenyPermission(perm) && perm.CanRead && perm.ReadRLSFilterID) {
+                readFilterIds.add(NormalizeUUID(perm.ReadRLSFilterID));
+            }
+        }
+        if (readFilterIds.size === 0) {
+            continue;
+        }
+        const otherSchema =
+            catalog.Entities.find(ce => ce.EntityName.toLowerCase() === other.Name.toLowerCase()) ??
+            BuildRLSFilterEntitySchema(other);
+        let edges = readGraph.get(otherKey);
+        if (!edges) {
+            edges = new Set<string>();
+            readGraph.set(otherKey, edges);
+        }
+        for (const filterId of readFilterIds) {
+            const filter = findFilterById(filtersById, filterId);
+            if (!filter) {
+                continue;
+            }
+            const rawSQL = GetEffectiveRLSFilterTextForPlatform(filter, 'postgresql');
+            const classification = ClassifyRowLevelSecurityFilterForPlatform(rawSQL, 'postgresql', otherSchema, catalog);
+            collectReferencedTableKeys(classification, lookup, defaultSchema, edges);
+        }
+    }
+
+    // For each candidate operation on `entity`, BFS from its direct targets over `readGraph`.
+    // If `targetTableKey` is reachable, `entity` participates in a mutual policy cycle.
+    for (const [op, directTargets] of opDirectTargets.entries()) {
+        if (canReachTargetTable(directTargets, targetTableKey, readGraph)) {
+            operations[op] = {
+                ...operations[op],
+                RequiresSelfReferenceHelper: true,
+            };
+        }
+    }
+}
+
+function canonicalTableKey(
+    schemaName: string | null | undefined,
+    tableName: string | null | undefined,
+    defaultSchema: string
+): string | null {
+    const t = (tableName ?? '').trim().toLowerCase();
+    if (!t) {
+        return null;
+    }
+    const s = (schemaName ?? '').trim().toLowerCase() || defaultSchema.trim().toLowerCase();
+    return `${s}.${t}`;
+}
+
+function buildObjectToTableKeyMap(
+    entities: readonly EntityInfo[],
+    defaultSchema: string
+): ReadonlyMap<string, string> {
+    const map = new Map<string, string>();
+    const defSchema = defaultSchema.trim().toLowerCase();
+    for (const e of entities) {
+        const key = canonicalTableKey(e.SchemaName, e.BaseTable, defSchema);
+        if (!key) {
+            continue;
+        }
+        const s = (e.SchemaName ?? '').trim().toLowerCase() || defSchema;
+        const bt = (e.BaseTable ?? '').trim().toLowerCase();
+        map.set(`${s}.${bt}`, key);
+        if (!map.has(bt)) {
+            map.set(bt, key);
+        }
+        const bv = (e.BaseView ?? '').trim().toLowerCase();
+        if (bv) {
+            map.set(`${s}.${bv}`, key);
+            if (!map.has(bv)) {
+                map.set(bv, key);
+            }
+        }
+        for (const abv of e.AlternateBaseViews ?? []) {
+            if (abv.IsUsable && abv.ViewName) {
+                const as = (abv.EffectiveSchemaName ?? e.SchemaName ?? '').trim().toLowerCase() || defSchema;
+                const av = abv.ViewName.trim().toLowerCase();
+                map.set(`${as}.${av}`, key);
+                if (!map.has(av)) {
+                    map.set(av, key);
+                }
+            }
+        }
+    }
+    return map;
+}
+
+function collectReferencedTableKeys(
+    classification: IRowLevelSecurityPlatformClassification,
+    lookup: ReadonlyMap<string, string>,
+    defaultSchema: string,
+    out: Set<string>
+): void {
+    const defSchema = defaultSchema.trim().toLowerCase();
+    for (const obj of classification.ReferencedObjects) {
+        const nameLower = obj.Name.trim().toLowerCase();
+        const schemaLower = (obj.Schema ?? '').trim().toLowerCase() || defSchema;
+        const resolved = lookup.get(`${schemaLower}.${nameLower}`) ?? lookup.get(nameLower);
+        if (resolved) {
+            out.add(resolved);
+        }
+    }
+    for (const parentJoin of classification.RequiredParentJoins) {
+        const norm = parentJoin.trim().toLowerCase();
+        const resolved = lookup.get(norm) ?? norm;
+        if (resolved) {
+            out.add(resolved);
+        }
+    }
+}
+
+function canReachTargetTable(
+    startNodes: ReadonlySet<string>,
+    targetKey: string,
+    graph: ReadonlyMap<string, ReadonlySet<string>>
+): boolean {
+    const visited = new Set<string>();
+    const queue: string[] = [];
+    for (const s of startNodes) {
+        if (s === targetKey) {
+            return true;
+        }
+        if (!visited.has(s)) {
+            visited.add(s);
+            queue.push(s);
+        }
+    }
+    while (queue.length > 0) {
+        const current = queue.shift()!;
+        const nextNodes = graph.get(current);
+        if (!nextNodes) {
+            continue;
+        }
+        for (const nxt of nextNodes) {
+            if (nxt === targetKey) {
+                return true;
+            }
+            if (!visited.has(nxt)) {
+                visited.add(nxt);
+                queue.push(nxt);
+            }
+        }
+    }
+    return false;
 }
 
 function compileOperationRule(

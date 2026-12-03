@@ -2128,6 +2128,17 @@
           "primaryKey": {
             "ID": "5b91e4a2-7c3f-4d88-9e12-3f6a8b5c2d91"
           }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT218 - Phase 1b Sensitive RLS Enforcement",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "6c82f5b3-8d4a-4e99-8f23-4a7b9c6d3e02"
+          }
         }
       ]
     },

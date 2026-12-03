@@ -472,8 +472,21 @@ async function nrp6BypassRoleOwnerForceAndDefaultOff(ctx: IntegrationCheckContex
 
     const mainProvider = ctx.Provider as GenericDatabaseProvider;
     Assert(
-        mainProvider.EnableRLSSessionStamping === false,
-        `NRP6 [${h.EngineLabel}] main provider must default EnableRLSSessionStamping to false`
+        mainProvider.RLSEnforcementRolloutConfig.Mode === 'sensitive',
+        `NRP6 [${h.EngineLabel}] main provider RLSEnforcementRolloutConfig.Mode must default to 'sensitive' ` +
+        `(got '${mainProvider.RLSEnforcementRolloutConfig.Mode}')`
+    );
+    Assert(
+        mainProvider.EnableRLSSessionStamping === true,
+        `NRP6 [${h.EngineLabel}] main provider must have EnableRLSSessionStamping === true under mode 'sensitive'`
+    );
+    // Raw unconfigured provider instances must still default EnableRLSSessionStamping to false.
+    const freshUnconfiguredProvider = mainProvider.PlatformKey === 'postgresql'
+        ? new PostgreSQLDataProvider()
+        : new SQLServerDataProvider();
+    Assert(
+        freshUnconfiguredProvider.EnableRLSSessionStamping === false,
+        `NRP6 [${h.EngineLabel}] unconfigured provider instance must default EnableRLSSessionStamping to false`
     );
 
     const forceOk = await h.VerifyOwnerForceRlsActive();

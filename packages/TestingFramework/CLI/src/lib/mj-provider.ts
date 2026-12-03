@@ -3,7 +3,7 @@ import { UUIDsEqual } from '@memberjunction/global';
 import { setupSQLServerClient, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
 // `UserCache` moved to generic-database-provider upstream (dialect-neutral Refresh); the rest of
 // this line is this branch's PG-parity work, which the merged body below still uses.
-import { UserCache, resolveDbPlatformFromEnv, GetServerPrincipal } from '@memberjunction/generic-database-provider';
+import { GenericDatabaseProvider, UserCache, resolveDbPlatformFromEnv, GetServerPrincipal } from '@memberjunction/generic-database-provider';
 import sql from 'mssql';
 import dotenv from 'dotenv';
 import path from 'path';
@@ -148,6 +148,7 @@ For security, use environment variables:
         dbSchema || '__mj',
         180000
       );
+      providerConfig.RLSEnforcementRolloutConfig = { Mode: 'sensitive' };
 
       await setupSQLServerClient(providerConfig);
       activeProvider = Metadata.Provider; // global-provider-ok: CLI just installed this single provider
@@ -253,6 +254,9 @@ async function initializePostgresProvider(cfg: ResolvedDbConfig): Promise<void> 
   pgProvider = provider as unknown as { Close?: () => Promise<void> };
 
   await refreshUserCacheFromPG(provider, coreSchema);
+  if (provider instanceof GenericDatabaseProvider) {
+    provider.ConfigureRLSEnforcementRollout({ Mode: 'sensitive' });
+  }
   await runStartupEngines(provider);
 }
 

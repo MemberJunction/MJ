@@ -42,6 +42,7 @@ import {
     RunView,
     RunViewParams,
     GetServerSecurityPredicates,
+    GetServerSecuritySessionScope,
     RunViewParameters,
     RunViewParameterScalar,
     RunViewParameterValue,
@@ -661,6 +662,21 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         this.LogUnstampedRLSStatements = source.LogUnstampedRLSStatements;
         this.OnUnstampedRLSStatement = source.OnUnstampedRLSStatement;
         this.RLSEnforcementRolloutConfig = source.RLSEnforcementRolloutConfig;
+    }
+
+    /**
+     * Configures database-level RLS rollout mode and arms per-statement session stamping
+     * whenever rollout is active (`Mode !== 'off'` or any `EntityOverrides` entry is `'on'`).
+     * Centralizes rollout + stamping activation in the base provider (Master Plan §4.3).
+     */
+    public ConfigureRLSEnforcementRollout(
+        config?: RLSEnforcementRolloutConfig | null,
+        defaultMode: RLSEnforcementRolloutConfig['Mode'] = 'sensitive'
+    ): void {
+        const effective: RLSEnforcementRolloutConfig = config ?? { Mode: defaultMode };
+        this.RLSEnforcementRolloutConfig = effective;
+        const hasEnabledOverride = Object.values(effective.EntityOverrides ?? {}).some(v => v === 'on');
+        this.EnableRLSSessionStamping = effective.Mode !== 'off' || hasEnabledOverride;
     }
 
     /**
@@ -4030,7 +4046,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         params: RunViewParams | null | undefined,
         countExecutor?: (countSQL: string) => Promise<CountOnlyRow[]>,
     ): boolean {
-        if (!params || countExecutor) {
+        if (!params || countExecutor || GetServerSecuritySessionScope(params)) {
             return false;
         }
         if (params.ResultType && params.ResultType !== 'simple' && params.ResultType !== 'count_only') {
@@ -4153,8 +4169,35 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         contextUser?: UserInfo,
         countExecutor?: (countSQL: string) => Promise<CountOnlyRow[]>,
     ): Promise<RunViewResult<T>> {
+        const sessionScope = GetServerSecuritySessionScope(params);
+        const effectiveContextUser =
+            sessionScope && contextUser
+                ? (Object.assign(
+                      Object.create(Object.getPrototypeOf(contextUser) as object),
+                      contextUser,
+                      {
+                          ...(sessionScope.ResourceID
+                              ? {
+                                    MagicLinkScope: {
+                                        ResourceType: sessionScope.ResourceType ?? contextUser.MagicLinkScope?.ResourceType ?? 'ServerScope',
+                                        ResourceID: sessionScope.ResourceID,
+                                    },
+                                }
+                              : {}),
+                          ...(sessionScope.ActingPersonID
+                              ? {
+                                    APIKeyActingContext: {
+                                        ...(contextUser.APIKeyActingContext ?? {}),
+                                        ActingPersonID: sessionScope.ActingPersonID,
+                                    },
+                                }
+                              : {}),
+                      }
+                  ) as UserInfo)
+                : contextUser;
+
         const singleFlightKey = this.canCoalesceRunViewInFlight(params, countExecutor)
-            ? this.buildSingleFlightRunViewKey(params, contextUser)
+            ? this.buildSingleFlightRunViewKey(params, effectiveContextUser)
             : null;
 
         if (singleFlightKey) {
@@ -4173,7 +4216,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 hasJoiners: false,
             };
 
-            const executionPromise = this.executeRunViewCore<unknown>(params, contextUser, countExecutor)
+            const executionPromise = this.executeRunViewCore<unknown>(params, effectiveContextUser, countExecutor)
                 .finally(() => {
                     if (GenericDatabaseProvider._inFlightRunViews.get(singleFlightKey) === entry) {
                         GenericDatabaseProvider._inFlightRunViews.delete(singleFlightKey);
@@ -4188,7 +4231,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 : (result as RunViewResult<T>);
         }
 
-        return this.executeRunViewCore<T>(params, contextUser, countExecutor);
+        return this.executeRunViewCore<T>(params, effectiveContextUser, countExecutor);
     }
 
     private async executeRunViewCore<T = unknown>(
@@ -9859,7 +9902,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const syntheticRow = this.BuildRLSSyntheticRowProjectionsParameterized(
             entity,
             entityInfo,
-            false,
+            true,
             rlsBinder?.Parameters?.length ?? 0
         );
         const allParams: RowFilterBoundParameter[] = [
@@ -9898,9 +9941,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
         const referencedColumns = this.TryExtractSimpleFilterColumns(rlsWhereClause);
         if (referencedColumns) {
-            const dirtyNames = new Set(
-                entity.Fields.filter(f => f.Dirty).map(f => f.Name.trim().toLowerCase())
-            );
+            const dirtyNames = this.collectDirtyFieldNamesWithISAParents(entity);
             const touchesFilterColumn = referencedColumns.some(c => dirtyNames.has(c));
             if (!touchesFilterColumn) {
                 return true; // pre-image check already passed and no filter-referenced column changed
@@ -9910,7 +9951,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const syntheticRow = this.BuildRLSSyntheticRowProjectionsParameterized(
             entity,
             entityInfo,
-            false,
+            true,
             rlsBinder?.Parameters?.length ?? 0
         );
         const allParams: RowFilterBoundParameter[] = [
@@ -9961,9 +10002,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         if (dirtyOnlyOptimization) {
             const referencedColumns = this.TryExtractSimpleFilterColumns(trimmed);
             if (referencedColumns) {
-                const dirtyNames = new Set(
-                    entity.Fields.filter(f => f.Dirty).map(f => f.Name.trim().toLowerCase())
-                );
+                const dirtyNames = this.collectDirtyFieldNamesWithISAParents(entity);
                 const touchesFilterColumn = referencedColumns.some(c => dirtyNames.has(c));
                 if (!touchesFilterColumn) {
                     return true;
@@ -9984,6 +10023,24 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             LogError(`EvaluateSyntheticRowWhereClause failed for entity '${entity.EntityInfo?.Name}': ${err instanceof Error ? err.message : String(err)}`);
             return false;
         }
+    }
+
+    /**
+     * Collects all lower-cased dirty field names on `entity` and every ancestor in its IS-A
+     * parent chain (`entity.ISAParent`) so parent-side mutations never bypass post-image RLS checks.
+     */
+    private collectDirtyFieldNamesWithISAParents(entity: BaseEntity): Set<string> {
+        const dirtyNames = new Set<string>();
+        const visited = new Set<BaseEntity>();
+        for (let cur: BaseEntity | null = entity; cur && !visited.has(cur); cur = cur.ISAParent) {
+            visited.add(cur);
+            for (const f of cur.Fields ?? []) {
+                if (f.Dirty) {
+                    dirtyNames.add(f.Name.trim().toLowerCase());
+                }
+            }
+        }
+        return dirtyNames;
     }
 
     /**

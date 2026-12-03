@@ -9,6 +9,7 @@ import {
     RowLevelSecurityFilterInfo,
     UserInfo,
 } from '@memberjunction/core';
+import type { CodeGenConnection, CodeGenTransaction } from '../Database/codeGenDatabaseProvider';
 import { ReconcileRLSEnforcement } from '../Database/reconcileRLSEnforcement';
 
 function makeEntity(init: {
@@ -179,6 +180,309 @@ describe('ReconcileRLSEnforcement (CodeGen pass)', () => {
             expect(result.PlansGenerated[0].EffectiveLayer).toBe('View');
             expect(result.PlansGenerated[0].EnforcementDDL).toContain('LEFT JOIN "__mj"."User"');
             expect(result.PlansGenerated[0].EnforcementDDL).not.toContain('$vsql$');
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
+
+    it('rolls back SQL Server DDL, preserves previous on-disk enforcement, warns, and downgrades filter from Native when the DB rejects apply', async () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-rls-apply-fail-mssql-'));
+        try {
+            const schemaDir = path.join(tmpDir, '__mj');
+            fs.mkdirSync(schemaDir, { recursive: true });
+            const sqlFilePath = path.join(schemaDir, '_rls_enforcement.Conversation.sql');
+            const previousDDL = '-- previous verified SQL Server policy';
+            fs.writeFileSync(sqlFilePath, previousDDL, 'utf8');
+
+            const stored = {
+                ID: FILTER_ID,
+                Name: 'Own Conversations',
+                FilterText: "UserID = '{{UserID}}'",
+                EnforcementAnalysis: null as string | null,
+                EnforcementLayer: null as 'Native' | 'View' | 'Application' | null,
+                EnforcementAnalyzedAt: null as Date | null,
+            };
+            const filterInfo = new RowLevelSecurityFilterInfo(stored);
+            const convEntity = makeEntity({
+                ID: CONV_ID,
+                Name: 'MJ: Conversations',
+                SchemaName: '__mj',
+                BaseTable: 'Conversation',
+                BaseView: 'vwConversations',
+                Fields: [
+                    { Name: 'ID', IsPrimaryKey: true },
+                    { Name: 'UserID' },
+                ],
+                Permissions: [
+                    new EntityPermissionInfo({
+                        EntityID: CONV_ID,
+                        RoleID: ROLE_UI,
+                        CanRead: true,
+                        ReadRLSFilterID: FILTER_ID,
+                    }),
+                ],
+            });
+
+            const saveSpy = vi.fn(async () => true);
+            const mockProvider = {
+                Entities: [convEntity],
+                RowLevelSecurityFilters: [filterInfo],
+                GetEntityObject: vi.fn(async () => ({
+                    Load: vi.fn(async () => true),
+                    get EnforcementAnalysis() { return stored.EnforcementAnalysis; },
+                    set EnforcementAnalysis(v: string | null) { stored.EnforcementAnalysis = v; },
+                    get EnforcementLayer() { return stored.EnforcementLayer; },
+                    set EnforcementLayer(v: 'Native' | 'View' | 'Application' | null) { stored.EnforcementLayer = v; },
+                    get EnforcementAnalyzedAt() { return stored.EnforcementAnalyzedAt; },
+                    set EnforcementAnalyzedAt(v: Date | null) { stored.EnforcementAnalyzedAt = v; },
+                    Save: saveSpy,
+                })),
+            } as unknown as IMetadataProvider;
+
+            const txCommit = vi.fn(async () => undefined);
+            const txRollback = vi.fn(async () => undefined);
+            const txQuery = vi.fn(async (sql: string) => {
+                if (sql.includes('CREATE SECURITY POLICY')) {
+                    throw new Error('Msg 33503: Predicate function could not be schema-bound');
+                }
+                return { recordset: [] };
+            });
+            const mockTx: CodeGenTransaction = {
+                query: txQuery,
+                commit: txCommit,
+                rollback: txRollback,
+            };
+            const mockConn = {
+                beginTransaction: vi.fn(async () => mockTx),
+                query: vi.fn(async () => ({ recordset: [] })),
+            } as unknown as CodeGenConnection;
+
+            const result = await ReconcileRLSEnforcement(
+                mockProvider,
+                mockUser,
+                { mode: 'sensitive' },
+                tmpDir,
+                mockConn
+            );
+
+            // Warning, NOT a broken deploy:
+            expect(result.Success).toBe(true);
+            expect(result.FailedApplyEntities).toEqual(['MJ: Conversations']);
+            expect(result.PlansGenerated).toHaveLength(0);
+            expect(result.FilesWritten).toHaveLength(0);
+            expect(result.Warnings.some(w => w.includes('Msg 33503') && w.includes('rolled back'))).toBe(true);
+
+            // Transaction rolled back (never committed), preserving previous DB enforcement + disk file:
+            expect(txCommit).not.toHaveBeenCalled();
+            expect(txRollback).toHaveBeenCalledTimes(1);
+            expect(fs.readFileSync(sqlFilePath, 'utf8')).toBe(previousDDL);
+
+            // Bound filter downgraded away from Native with the DB compile failure recorded in EnforcementAnalysis:
+            expect(stored.EnforcementLayer).toBe('Application');
+            expect(filterInfo.EnforcementLayer).toBe('Application');
+            expect(stored.EnforcementAnalysis).toContain('Msg 33503');
+            const parsed = JSON.parse(stored.EnforcementAnalysis!) as {
+                Platforms: { sqlserver: { Layer: string; Reasons: string[] } };
+            };
+            expect(parsed.Platforms.sqlserver.Layer).toBe('Application');
+            expect(parsed.Platforms.sqlserver.Reasons.some(r => r.includes('Msg 33503'))).toBe(true);
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
+
+    it('rolls back PostgreSQL DDL and downgrades filter on DB rejection, and commits + writes file on success', async () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-rls-apply-pg-'));
+        try {
+            const stored = {
+                ID: FILTER_ID,
+                Name: 'Own Conversations PG',
+                FilterText: "UserID = '{{UserID}}'",
+                EnforcementAnalysis: null as string | null,
+                EnforcementLayer: null as 'Native' | 'View' | 'Application' | null,
+                EnforcementAnalyzedAt: null as Date | null,
+            };
+            const filterInfo = new RowLevelSecurityFilterInfo(stored);
+            const convEntity = makeEntity({
+                ID: CONV_ID,
+                Name: 'MJ: Conversations',
+                SchemaName: '__mj',
+                BaseTable: 'Conversation',
+                BaseView: 'vwConversations',
+                Fields: [
+                    { Name: 'ID', IsPrimaryKey: true },
+                    { Name: 'UserID' },
+                ],
+                Permissions: [
+                    new EntityPermissionInfo({
+                        EntityID: CONV_ID,
+                        RoleID: ROLE_UI,
+                        CanRead: true,
+                        ReadRLSFilterID: FILTER_ID,
+                    }),
+                ],
+            });
+
+            const mockProvider = {
+                PlatformKey: 'postgresql',
+                Entities: [convEntity],
+                RowLevelSecurityFilters: [filterInfo],
+                GetEntityObject: vi.fn(async () => ({
+                    Load: vi.fn(async () => true),
+                    get EnforcementAnalysis() { return stored.EnforcementAnalysis; },
+                    set EnforcementAnalysis(v: string | null) { stored.EnforcementAnalysis = v; },
+                    get EnforcementLayer() { return stored.EnforcementLayer; },
+                    set EnforcementLayer(v: 'Native' | 'View' | 'Application' | null) { stored.EnforcementLayer = v; },
+                    get EnforcementAnalyzedAt() { return stored.EnforcementAnalyzedAt; },
+                    set EnforcementAnalyzedAt(v: Date | null) { stored.EnforcementAnalyzedAt = v; },
+                    Save: vi.fn(async () => true),
+                })),
+            } as unknown as IMetadataProvider;
+
+            // 1. Rejection on PG -> rolled back, downgraded to Application
+            const rejectCommit = vi.fn(async () => undefined);
+            const rejectRollback = vi.fn(async () => undefined);
+            const rejectConn = {
+                beginTransaction: vi.fn(async () => ({
+                    query: vi.fn(async () => {
+                        throw new Error('ERROR: operator does not exist: uuid = text');
+                    }),
+                    commit: rejectCommit,
+                    rollback: rejectRollback,
+                })),
+                query: vi.fn(async () => ({ recordset: [] })),
+            } as unknown as CodeGenConnection;
+
+            const rejected = await ReconcileRLSEnforcement(
+                mockProvider,
+                mockUser,
+                { mode: 'sensitive' },
+                tmpDir,
+                rejectConn
+            );
+            expect(rejected.Success).toBe(true);
+            expect(rejected.FailedApplyEntities).toEqual(['MJ: Conversations']);
+            expect(rejectCommit).not.toHaveBeenCalled();
+            expect(rejectRollback).toHaveBeenCalledTimes(1);
+            expect(stored.EnforcementLayer).toBe('Application');
+            expect(fs.existsSync(path.join(tmpDir, '__mj', '_rls_enforcement.Conversation.sql'))).toBe(false);
+
+            // 2. Clean PG apply -> commits transaction, writes SQL file, keeps Native
+            const okCommit = vi.fn(async () => undefined);
+            const okRollback = vi.fn(async () => undefined);
+            const okConn = {
+                beginTransaction: vi.fn(async () => ({
+                    query: vi.fn(async () => ({ recordset: [] })),
+                    commit: okCommit,
+                    rollback: okRollback,
+                })),
+                query: vi.fn(async () => ({ recordset: [] })),
+            } as unknown as CodeGenConnection;
+
+            const applied = await ReconcileRLSEnforcement(
+                mockProvider,
+                mockUser,
+                { mode: 'sensitive' },
+                tmpDir,
+                okConn
+            );
+            expect(applied.Success).toBe(true);
+            expect(applied.FailedApplyEntities).toEqual([]);
+            expect(applied.PlansGenerated).toHaveLength(1);
+            expect(okCommit).toHaveBeenCalledTimes(1);
+            expect(okRollback).not.toHaveBeenCalled();
+            expect(stored.EnforcementLayer).toBe('Native');
+            expect(fs.existsSync(path.join(tmpDir, '__mj', '_rls_enforcement.Conversation.sql'))).toBe(true);
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
+
+    it('rolls back View-layer DDL and downgrades filter from View to Application when the DB rejects view apply', async () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-rls-apply-view-fail-'));
+        try {
+            const schemaDir = path.join(tmpDir, '__mj');
+            fs.mkdirSync(schemaDir, { recursive: true });
+            fs.writeFileSync(
+                path.join(schemaDir, 'vwConversations.view.generated.sql'),
+                `CREATE VIEW [__mj].[vwConversations] AS\nSELECT c.[ID], u.[Email] AS [User]\nFROM [__mj].[Conversation] c\nLEFT JOIN [__mj].[User] u ON u.[ID] = c.[UserID]`,
+                'utf8'
+            );
+
+            const stored = {
+                ID: FILTER_ID,
+                Name: 'View-Only User Filter',
+                FilterText: "[User] = '{{UserEmail}}'",
+                EnforcementAnalysis: null as string | null,
+                EnforcementLayer: null as 'Native' | 'View' | 'Application' | null,
+                EnforcementAnalyzedAt: null as Date | null,
+            };
+            const filterInfo = new RowLevelSecurityFilterInfo(stored);
+            const viewConvEntity = makeEntity({
+                ID: CONV_ID,
+                Name: 'MJ: Conversations',
+                SchemaName: '__mj',
+                BaseTable: 'Conversation',
+                BaseView: 'vwConversations',
+                Fields: [
+                    { Name: 'ID', IsPrimaryKey: true },
+                    { Name: 'UserID' },
+                    { Name: 'User', IsVirtual: true, Type: 'nvarchar' },
+                ],
+                Permissions: [
+                    new EntityPermissionInfo({
+                        EntityID: CONV_ID,
+                        RoleID: ROLE_UI,
+                        CanRead: true,
+                        ReadRLSFilterID: FILTER_ID,
+                    }),
+                ],
+            });
+
+            const mockProvider = {
+                Entities: [viewConvEntity],
+                RowLevelSecurityFilters: [filterInfo],
+                GetEntityObject: vi.fn(async () => ({
+                    Load: vi.fn(async () => true),
+                    get EnforcementAnalysis() { return stored.EnforcementAnalysis; },
+                    set EnforcementAnalysis(v: string | null) { stored.EnforcementAnalysis = v; },
+                    get EnforcementLayer() { return stored.EnforcementLayer; },
+                    set EnforcementLayer(v: 'Native' | 'View' | 'Application' | null) { stored.EnforcementLayer = v; },
+                    get EnforcementAnalyzedAt() { return stored.EnforcementAnalyzedAt; },
+                    set EnforcementAnalyzedAt(v: Date | null) { stored.EnforcementAnalyzedAt = v; },
+                    Save: vi.fn(async () => true),
+                })),
+            } as unknown as IMetadataProvider;
+
+            const txCommit = vi.fn(async () => undefined);
+            const txRollback = vi.fn(async () => undefined);
+            const mockConn = {
+                beginTransaction: vi.fn(async () => ({
+                    query: vi.fn(async () => {
+                        throw new Error('Msg 207: Invalid column name in View wrapper');
+                    }),
+                    commit: txCommit,
+                    rollback: txRollback,
+                })),
+                query: vi.fn(async () => ({ recordset: [] })),
+            } as unknown as CodeGenConnection;
+
+            const result = await ReconcileRLSEnforcement(
+                mockProvider,
+                mockUser,
+                { mode: 'sensitive' },
+                tmpDir,
+                mockConn
+            );
+
+            expect(result.Success).toBe(true);
+            expect(result.FailedApplyEntities).toEqual(['MJ: Conversations']);
+            expect(result.PlansGenerated).toHaveLength(0);
+            expect(txCommit).not.toHaveBeenCalled();
+            expect(txRollback).toHaveBeenCalledTimes(1);
+            expect(stored.EnforcementLayer).toBe('Application');
+            expect(filterInfo.EnforcementLayer).toBe('Application');
+            expect(stored.EnforcementAnalysis).toContain('Msg 207');
         } finally {
             fs.rmSync(tmpDir, { recursive: true, force: true });
         }

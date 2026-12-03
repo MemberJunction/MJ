@@ -79,7 +79,9 @@
       "CanUpdate": true,
       "CanDelete": false,
       "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Agent Channels - Participants Only",
-      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Agent Channels - Participants Only"
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Agent Channels - Participants Only",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Conversations",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Conversations"
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Agent Channels&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
@@ -99,7 +101,9 @@
       "CanUpdate": true,
       "CanDelete": false,
       "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Agent Channel Participants - Participants Only",
-      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Agent Channel Participants - Participants Only"
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Agent Channel Participants - Participants Only",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Agent Channel Participant Create",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Agent Channel Participant"
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Agent Channel Participants&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"

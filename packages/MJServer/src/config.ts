@@ -1382,12 +1382,16 @@ const configInfoSchema = z.object({
   startup: startupSchema.optional().default({}),
   limits: LimitsConfigSchema.optional(),
   rlsEnforcement: z.object({
-    mode: z.enum(['off', 'sensitive', 'all']).default('off'),
+    mode: z.enum(['off', 'sensitive', 'all']).default('sensitive'),
     entityOverrides: z.record(z.string(), z.enum(['on', 'off'])).optional(),
     allowBootstrapEntities: z.boolean().default(false),
     bypassRoleName: z.string().optional(),
     classifyFilters: z.boolean().default(true),
-  }).optional(),
+  }).default({
+    mode: 'sensitive',
+    allowBootstrapEntities: false,
+    classifyFilters: true,
+  }),
 
   apiKey: z.string().optional(),
   baseUrl: z.string().default('http://localhost'),

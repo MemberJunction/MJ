@@ -350,7 +350,7 @@ export async function ProbeRoleRowFilterAgainstEntity(
     contextUser: UserInfo
 ): Promise<string | null> {
     const predicate = new RowLevelSecurityFilterInfo({ FilterText: filterText })
-        .MarkupFilterText(contextUser)
+        .MarkupFilterText(contextUser, { unresolvedBehavior: 'legacy' })
         .replace(/\{\{\w+\}\}/g, () => UNRESOLVED_TOKEN_PLACEHOLDER);
     const sql =
         `SELECT 1 AS ${provider.QuoteIdentifier('Probe')} ` +

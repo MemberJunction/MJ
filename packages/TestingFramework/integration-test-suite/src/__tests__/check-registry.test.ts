@@ -161,6 +161,7 @@ import { CanonWave4ContextResolverChecks } from '../checks/canon-wave4-context-r
 import { CanonWave4InstancePrecedenceChecks } from '../checks/canon-wave4-instance-precedence.checks';
 import { ConversationReadHardeningChecks } from '../checks/conversation-read-hardening.checks';
 import { NativeRLSProofSliceChecks } from '../checks/native-rls-proof-slice.checks';
+import { Phase1bSensitiveRLSChecks } from '../checks/phase1b-sensitive-rls.checks';
 
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
 
@@ -386,6 +387,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['canon-wave4-instance-precedence', CanonWave4InstancePrecedenceChecks, 3], // W4I1-W4I3 Wave 4 Slice 4.5 D62 agent instance instructions, persona precedence & owner-first conflict routing (IT215)
         ['conversation-read-hardening', ConversationReadHardeningChecks, 12], // CRH1-CRH12 conversation read authorization, child entities, feedback queries, single-record reads, counts, role grants & support audit, mentions, anchored writes, PG caller SQL, positive controls, pagination & batched audit, anchored overflow & request-scoped cache (IT216)
         ['native-rls-proof-slice', NativeRLSProofSliceChecks, 11], // NRP1-NRP11 Wave 2a+2b native RLS proof slice & live dual-DB driver enforcement parity (IT217)
+        ['phase1b-sensitive-rls', Phase1bSensitiveRLSChecks, 6], // PS1-PS6 Wave 3 Phase 1b sensitive RLS enforcement, §9 frozen tests & dual-DB parity (IT218)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -575,6 +577,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'performance-benchmark': 23,
         'permission-engine': 15,
         'perplexity-decider': 5,
+        'phase1b-sensitive-rls': 6,
         'predictive-shadow-drift': 2,
         'predictive-studio': 5,
         'prompt-eval-harness': 7,
@@ -773,7 +776,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(317);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(318);
     });
 });
 
@@ -1074,6 +1077,12 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'permission-engine.PE11',
         'permission-engine.PE12',
         'permission-engine.PE13',
+        'phase1b-sensitive-rls.PS1',
+        'phase1b-sensitive-rls.PS2',
+        'phase1b-sensitive-rls.PS3',
+        'phase1b-sensitive-rls.PS4',
+        'phase1b-sensitive-rls.PS5',
+        'phase1b-sensitive-rls.PS6',
         'ps-gate-c1-s1-1.G1.1',
         'ps-gate-c1-s1-3.G2.22',
         'ps-gate-c1-s2-2.G1.2',
