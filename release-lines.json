@@ -96,7 +96,7 @@
     "5.51": {
       "status": "maintenance",
       "certifiedBuild": "5.51.0",
-      "newest": "5.51.5",
+      "newest": "5.51.6",
       "candidateDate": "2026-07-31",
       "certifiedDate": "2026-08-14",
       "supportEnds": "2027-02-14",
@@ -115,6 +115,9 @@
           "dbImpact": "none"
         },
         "5.51.5": {
+          "dbImpact": "none"
+        },
+        "5.51.6": {
           "dbImpact": "none"
         }
       },
