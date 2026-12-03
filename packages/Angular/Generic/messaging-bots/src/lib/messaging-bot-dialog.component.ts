@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, Input, OnChanges, Output, SimpleChanges, inject } from '@angular/core';
+import { ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, Input, OnInit, Output, inject } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import {
@@ -18,7 +18,17 @@ import { UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MJButtonDirective, MJDialogActionsComponent, MJDialogComponent } from '@memberjunction/ng-ui-components';
 import { DownloadBase64File } from './download-base64-file';
-import { CheckBotForm, EditBotForm, EndpointPreview, ErrorFor, NewBotForm, ToSaveInput, type MessagingBotFormValues, type TeamsAppScope } from './messaging-bot-form';
+import {
+    CheckBotForm,
+    EditBotForm,
+    EndpointPreview,
+    ErrorFor,
+    NewBotForm,
+    ToSaveInput,
+    UnplacedErrors,
+    type MessagingBotFormValues,
+    type TeamsAppScope,
+} from './messaging-bot-form';
 
 interface ScopeOption {
     Value: TeamsAppScope;
@@ -47,6 +57,9 @@ interface ScopeOption {
       }
       @if (Message) {
         <div class="mb-error">{{ Message }}</div>
+      }
+      @for (error of GeneralErrors; track $index) {
+        <div class="mb-error">{{ error.Message }}</div>
       }
 
       <h4>From Azure</h4>
@@ -145,8 +158,19 @@ interface ScopeOption {
       .mb-error { border: 1px solid var(--mj-status-error); }
     `],
 })
-export class MessagingBotDialogComponent extends BaseAngularComponent implements OnChanges {
-    @Input() Visible = false;
+export class MessagingBotDialogComponent extends BaseAngularComponent implements OnInit {
+    /** Shows the dialog. Each open loads the bot or the agent again. */
+    @Input()
+    set Visible(value: boolean) {
+        const opening = value && !this._visible;
+        this._visible = value;
+        if (opening && this.initialized) {
+            void this.load();
+        }
+    }
+    get Visible(): boolean {
+        return this._visible;
+    }
     /** Agent of a new agent bot. Empty, with no `BotID`, adds the main bot. */
     @Input() AgentID: string | null = null;
     /** Bot to edit. */
@@ -169,11 +193,24 @@ export class MessagingBotDialogComponent extends BaseAngularComponent implements
     ];
 
     private readonly cdr = inject(ChangeDetectorRef);
+    private _visible = false;
+    private initialized = false;
 
-    public async ngOnChanges(changes: SimpleChanges): Promise<void> {
-        if (changes['Visible'] && this.Visible) {
+    public async ngOnInit(): Promise<void> {
+        this.initialized = true;
+        if (this._visible) {
             await this.load();
         }
+    }
+
+    /** The bot cache of this component's provider. */
+    private get botEngine(): MessagingBotEngine {
+        return MessagingBotEngine.GetProviderInstance(this.ProviderToUse, MessagingBotEngine) as MessagingBotEngine;
+    }
+
+    /** The agent cache of this component's provider. */
+    private get agentEngine(): AIEngineBase {
+        return AIEngineBase.GetProviderInstance(this.ProviderToUse, AIEngineBase) as AIEngineBase;
     }
 
     public get Title(): string {
@@ -184,11 +221,16 @@ export class MessagingBotDialogComponent extends BaseAngularComponent implements
     }
 
     public get EndpointURL(): string | null {
-        return this.SaveResult?.EndpointURL ?? EndpointPreview(this.SetupInfo?.EndpointBaseURL ?? null, this.Values, MessagingBotEngine.Instance.Bots, this.AgentName);
+        return this.SaveResult?.EndpointURL ?? EndpointPreview(this.SetupInfo?.EndpointBaseURL ?? null, this.Values, this.botEngine.Bots, this.AgentName);
     }
 
     public get CanBuildPackage(): boolean {
         return (this.SetupInfo?.MissingPublisherFields.length ?? 1) === 0;
+    }
+
+    /** Errors with no input in the dialog, such as `BotID` and `AgentID`. */
+    public get GeneralErrors(): MessagingBotFieldError[] {
+        return UnplacedErrors(this.Errors);
     }
 
     public FieldError(field: string): string | null {
@@ -228,7 +270,8 @@ export class MessagingBotDialogComponent extends BaseAngularComponent implements
     }
 
     public async Save(): Promise<void> {
-        this.Errors = CheckBotForm(this.Values, MessagingBotEngine.Instance.Bots);
+        this.Message = null;
+        this.Errors = CheckBotForm(this.Values, this.botEngine.Bots);
         if (this.Errors.length > 0) {
             this.cdr.markForCheck();
             return;
@@ -239,11 +282,14 @@ export class MessagingBotDialogComponent extends BaseAngularComponent implements
                 this.Message = result.ErrorMessage ?? 'The save failed.';
             } else if (!result.Output.Success) {
                 this.Errors = result.Output.Errors;
+                if (this.Errors.length === 0) {
+                    this.Message = 'The save failed.';
+                }
             } else {
                 this.SaveResult = result.Output;
                 this.Values.BotID = result.Output.BotID;
                 this.Values.ClientSecret = '';
-                await MessagingBotEngine.Instance.Config(true, undefined, this.ProviderToUse);
+                await this.botEngine.Config(true, undefined, this.ProviderToUse);
                 this.Saved.emit(result.Output);
             }
         });
@@ -276,21 +322,24 @@ export class MessagingBotDialogComponent extends BaseAngularComponent implements
     }
 
     private async load(): Promise<void> {
+        this.Values = NewBotForm(null, null);
+        this.SetupInfo = null;
+        this.AgentName = null;
         this.Errors = [];
         this.CheckResult = null;
         this.SaveResult = null;
         this.Message = null;
         await this.run(async () => {
-            await MessagingBotEngine.Instance.Config(false, undefined, this.ProviderToUse);
-            await AIEngineBase.Instance.Config(false, undefined, this.ProviderToUse);
+            await this.botEngine.Config(false, undefined, this.ProviderToUse);
+            await this.agentEngine.Config(false, undefined, this.ProviderToUse);
             const setup = await new MessagingBotsGetSetupInfoOperation().Execute({}, { provider: this.ProviderToUse });
             this.SetupInfo = setup.Success && setup.Output ? setup.Output : null;
             if (!this.SetupInfo) {
                 this.Message = setup.ErrorMessage ?? 'Could not read the Teams setup.';
             }
-            const bot = this.BotID ? MessagingBotEngine.Instance.Bots.find((candidate) => UUIDsEqual(candidate.ID, this.BotID)) : undefined;
+            const bot = this.BotID ? this.botEngine.Bots.find((candidate) => UUIDsEqual(candidate.ID, this.BotID)) : undefined;
             const agentID = bot?.AgentID ?? this.AgentID;
-            const agent = agentID ? AIEngineBase.Instance.Agents.find((candidate) => UUIDsEqual(candidate.ID, agentID)) : undefined;
+            const agent = agentID ? this.agentEngine.Agents.find((candidate) => UUIDsEqual(candidate.ID, agentID)) : undefined;
             this.AgentName = agent?.Name ?? null;
             this.Values = bot
                 ? EditBotForm(bot)

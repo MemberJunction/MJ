@@ -150,3 +150,21 @@ export function EndpointPreview(
 export function ErrorFor(errors: readonly MessagingBotFieldError[], field: string): string | null {
     return errors.find((error) => error.Field === field)?.Message ?? null;
 }
+
+/** The error fields that the dialog shows next to an input. */
+export const DIALOG_FIELD_NAMES: readonly string[] = [
+    'Name',
+    'AppID',
+    'TenantID',
+    'ClientSecret',
+    'AppSettings.ShortName',
+    'AppSettings.ShortDescription',
+    'AppSettings.FullDescription',
+    'AppSettings.ColorIconPngBase64',
+    'AppSettings.Scopes',
+];
+
+/** The errors that have no input in the dialog, such as `BotID` and `AgentID`. The dialog shows them at the top. */
+export function UnplacedErrors(errors: readonly MessagingBotFieldError[]): MessagingBotFieldError[] {
+    return errors.filter((error) => !DIALOG_FIELD_NAMES.includes(error.Field));
+}

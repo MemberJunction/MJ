@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { MessagingBotRow } from '@memberjunction/core-entities';
-import { CheckBotForm, EditBotForm, EndpointPreview, IconFromLogoURL, NewBotForm, ToSaveInput } from './messaging-bot-form';
+import { CheckBotForm, EditBotForm, EndpointPreview, IconFromLogoURL, NewBotForm, ToSaveInput, UnplacedErrors } from './messaging-bot-form';
 
 const APP_ID = '11111111-2222-3333-4444-555555555555';
 const TENANT_ID = '22222222-3333-4444-5555-666666666666';
@@ -75,5 +75,18 @@ describe('EndpointPreview', () => {
     });
     it('returns null when Teams is off', () => {
         expect(EndpointPreview(null, NewBotForm(sage, null), [], 'Sage')).toBeNull();
+    });
+});
+
+describe('UnplacedErrors', () => {
+    it('returns the errors that have no field in the dialog', () => {
+        const errors = [
+            { Field: 'Name', Message: 'Enter a name.' },
+            { Field: 'BotID', Message: 'The bot was not found.' },
+            { Field: 'AppSettings.ShortName', Message: 'Too long.' },
+            { Field: 'AgentID', Message: 'The agent already has a bot.' },
+            { Field: 'AppSettings.FullName', Message: 'Too long.' },
+        ];
+        expect(UnplacedErrors(errors).map((error) => error.Field)).toEqual(['BotID', 'AgentID', 'AppSettings.FullName']);
     });
 });

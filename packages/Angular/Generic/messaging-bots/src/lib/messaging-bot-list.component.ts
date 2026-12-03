@@ -2,12 +2,15 @@ import { ChangeDetectionStrategy, ChangeDetectorRef, Component, OnDestroy, OnIni
 import { FormsModule } from '@angular/forms';
 import { AIAgentPermissionHelper, AIEngineBase } from '@memberjunction/ai-engine-base';
 import {
+    ApplicationSettingEngine,
     MESSAGING_BOTS_ENTITY,
     MessagingBotEngine,
     MessagingBotsBuildAppPackageOperation,
     MessagingBotsDeleteOperation,
     MessagingBotsGetSetupInfoOperation,
     MissingPublisherFields,
+    ParseTeamsPublisherDetails,
+    TEAMS_PUBLISHER_DETAILS_SETTING,
     type ITeamsPublisherDetails,
     type MJMessagingBotEntityExtended,
     type MessagingBotsGetSetupInfoOutput,
@@ -64,10 +67,10 @@ interface AgentOption {
               <td>{{ bot.AppVersion }}</td>
               <td class="mb-actions">
                 <button mjButton variant="secondary" size="sm" (click)="OpenDialog(bot.ID, bot.AgentID)">Edit</button>
-                <button mjButton variant="secondary" size="sm" (click)="ToggleStatus(bot)">{{ bot.Status === 'Active' ? 'Disable' : 'Enable' }}</button>
-                <button mjButton variant="secondary" size="sm" [disabled]="!PublisherComplete" (click)="DownloadPackage(bot)">Download app package</button>
+                <button mjButton variant="secondary" size="sm" [disabled]="Busy" (click)="ToggleStatus(bot)">{{ bot.Status === 'Active' ? 'Disable' : 'Enable' }}</button>
+                <button mjButton variant="secondary" size="sm" [disabled]="Busy || !PublisherComplete" (click)="DownloadPackage(bot)">Download app package</button>
                 @if (IsDeleting(bot)) {
-                  <button mjButton variant="primary" size="sm" (click)="Delete(bot)">Delete</button>
+                  <button mjButton variant="danger" size="sm" [disabled]="Busy" (click)="Delete(bot)">Delete</button>
                   <button mjButton variant="secondary" size="sm" (click)="DeletingID = null">Keep</button>
                 } @else {
                   <button mjButton variant="secondary" size="sm" (click)="DeletingID = bot.ID">Delete…</button>
@@ -91,12 +94,12 @@ interface AgentOption {
       <label class="mb-field">Default tenant ID for new bots<input type="text" name="DefaultTenantID" [(ngModel)]="Publisher.DefaultTenantID" /></label>
       <label class="mb-field">Icon background color (#RRGGBB)<input type="text" name="AccentColor" [(ngModel)]="Publisher.AccentColor" /></label>
       <div class="mb-row">
-        <button mjButton variant="primary" size="sm" (click)="SavePublisher()">Save publisher details</button>
+        <button mjButton variant="primary" size="sm" [disabled]="Busy" (click)="SavePublisher()">Save publisher details</button>
         @if (PublisherMessage) { <span class="mb-muted">{{ PublisherMessage }}</span> }
       </div>
     </section>
 
-    <mj-messaging-bot-dialog [Visible]="DialogVisible" [BotID]="DialogBotID" [AgentID]="DialogAgentID" [Provider]="Provider"
+    <mj-messaging-bot-dialog [Provider]="Provider" [BotID]="DialogBotID" [AgentID]="DialogAgentID" [Visible]="DialogVisible"
       (Saved)="OnSaved()" (Closed)="DialogVisible = false"></mj-messaging-bot-dialog>
     `,
     styles: [`
@@ -125,25 +128,25 @@ export class MessagingBotListComponent extends BaseAngularComponent implements O
     public DialogVisible = false;
     public DialogBotID: string | null = null;
     public DialogAgentID: string | null = null;
+    public Busy = false;
 
     private readonly cdr = inject(ChangeDetectorRef);
     private subscription: Subscription | null = null;
 
     public async ngOnInit(): Promise<void> {
-        try {
-            await MessagingBotEngine.Instance.Config(false, undefined, this.ProviderToUse);
-            await AIEngineBase.Instance.Config(false, undefined, this.ProviderToUse);
-            this.subscription = MessagingBotEngine.Instance.Bots$.subscribe((bots) => {
+        await this.run(async () => {
+            const provider = this.ProviderToUse;
+            await this.settingEngine.Config(false, undefined, provider);
+            await this.botEngine.Config(false, undefined, provider);
+            await this.agentEngine.Config(false, undefined, provider);
+            this.subscription = this.botEngine.Bots$.subscribe((bots) => {
                 this.Bots = bots.filter((bot) => bot.Platform === 'Teams');
                 this.cdr.markForCheck();
             });
             await this.loadSetupInfo();
-            const details = MessagingBotEngine.Instance.TeamsPublisherDetails;
+            const details = ParseTeamsPublisherDetails(this.settingEngine.GetSetting(TEAMS_PUBLISHER_DETAILS_SETTING));
             this.Publisher = { ...this.Publisher, ...details };
-        } catch (error) {
-            this.Message = error instanceof Error ? error.message : String(error);
-        }
-        this.cdr.markForCheck();
+        });
     }
 
     public ngOnDestroy(): void {
@@ -161,7 +164,7 @@ export class MessagingBotListComponent extends BaseAngularComponent implements O
     /** Active, directly runnable agents that have no Teams bot yet. */
     public get AgentsWithoutBot(): AgentOption[] {
         const agentsWithBot = new UUIDSet(this.Bots.flatMap((bot) => (bot.AgentID ? [bot.AgentID] : [])));
-        return AIEngineBase.Instance.Agents
+        return this.agentEngine.Agents
             .filter((agent) => agent.Status === 'Active' && !!agent.Name && AIAgentPermissionHelper.IsDirectlyDiscoverable(agent))
             .filter((agent) => !agentsWithBot.Has(agent.ID))
             .map((agent) => ({ ID: agent.ID, Name: agent.Name ?? '' }))
@@ -177,7 +180,7 @@ export class MessagingBotListComponent extends BaseAngularComponent implements O
         if (!bot.AgentID) {
             return 'All agents (main bot)';
         }
-        return AIEngineBase.Instance.Agents.find((agent) => UUIDsEqual(agent.ID, bot.AgentID))?.Name ?? bot.AgentID;
+        return this.agentEngine.Agents.find((agent) => UUIDsEqual(agent.ID, bot.AgentID))?.Name ?? bot.AgentID;
     }
 
     public EndpointFor(bot: MJMessagingBotEntityExtended): string {
@@ -197,55 +200,77 @@ export class MessagingBotListComponent extends BaseAngularComponent implements O
 
     public async OnSaved(): Promise<void> {
         this.NewAgentID = null;
-        await MessagingBotEngine.Instance.Config(true, undefined, this.ProviderToUse);
+        await this.run(() => this.botEngine.Config(true, undefined, this.ProviderToUse));
     }
 
     /** Disables or enables a bot with a normal entity save. */
     public async ToggleStatus(bot: MJMessagingBotEntityExtended): Promise<void> {
-        const record = await this.ProviderToUse.GetEntityObject<MJMessagingBotEntityExtended>(MESSAGING_BOTS_ENTITY);
-        if (!(await record.Load(bot.ID))) {
-            this.Message = 'The bot was not found.';
-        } else {
+        await this.run(async () => {
+            const provider = this.ProviderToUse;
+            const record = await provider.GetEntityObject<MJMessagingBotEntityExtended>(MESSAGING_BOTS_ENTITY, provider.CurrentUser);
+            if (!(await record.Load(bot.ID))) {
+                this.Message = 'The bot was not found.';
+                return;
+            }
             record.Status = record.Status === 'Active' ? 'Disabled' : 'Active';
             if (!(await record.Save())) {
                 this.Message = record.LatestResult?.CompleteMessage ?? 'The save failed.';
-            } else {
-                await MessagingBotEngine.Instance.Config(true, undefined, this.ProviderToUse);
+                return;
             }
-        }
-        this.cdr.markForCheck();
+            await this.botEngine.Config(true, undefined, provider);
+        });
     }
 
     public async DownloadPackage(bot: MJMessagingBotEntityExtended): Promise<void> {
-        const result = await new MessagingBotsBuildAppPackageOperation().Execute({ BotID: bot.ID }, { provider: this.ProviderToUse });
-        if (result.Success && result.Output) {
+        await this.run(async () => {
+            const result = await new MessagingBotsBuildAppPackageOperation().Execute({ BotID: bot.ID }, { provider: this.ProviderToUse });
+            if (!result.Success || !result.Output) {
+                this.Message = result.ErrorMessage ?? 'The app package could not be built.';
+                return;
+            }
             DownloadBase64File(result.Output.FileName, result.Output.ZipBase64);
-            await MessagingBotEngine.Instance.Config(true, undefined, this.ProviderToUse);
-        } else {
-            this.Message = result.ErrorMessage ?? 'The app package could not be built.';
-        }
-        this.cdr.markForCheck();
+            await this.botEngine.Config(true, undefined, this.ProviderToUse);
+        });
     }
 
     public async Delete(bot: MJMessagingBotEntityExtended): Promise<void> {
-        const result = await new MessagingBotsDeleteOperation().Execute({ BotID: bot.ID }, { provider: this.ProviderToUse });
-        this.DeletingID = null;
-        if (!result.Success) {
-            this.Message = result.ErrorMessage ?? 'The delete failed.';
-        }
-        await MessagingBotEngine.Instance.Config(true, undefined, this.ProviderToUse);
-        this.cdr.markForCheck();
+        await this.run(async () => {
+            this.DeletingID = null;
+            const result = await new MessagingBotsDeleteOperation().Execute({ BotID: bot.ID }, { provider: this.ProviderToUse });
+            if (!result.Success) {
+                this.Message = result.ErrorMessage ?? 'The delete failed.';
+            }
+            await this.botEngine.Config(true, undefined, this.ProviderToUse);
+        });
     }
 
+    /** Saves the publisher details as the global Application Setting. */
     public async SavePublisher(): Promise<void> {
-        const saved = await MessagingBotEngine.Instance.SaveTeamsPublisherDetails({
-            ...this.Publisher,
-            DefaultTenantID: this.Publisher.DefaultTenantID?.trim() || null,
-            AccentColor: this.Publisher.AccentColor?.trim() || null,
+        await this.run(async () => {
+            const details: ITeamsPublisherDetails = {
+                ...this.Publisher,
+                DefaultTenantID: this.Publisher.DefaultTenantID?.trim() || null,
+                AccentColor: this.Publisher.AccentColor?.trim() || null,
+            };
+            const saved = await this.settingEngine.SetSetting(TEAMS_PUBLISHER_DETAILS_SETTING, JSON.stringify(details), undefined, this.ProviderToUse.CurrentUser);
+            this.PublisherMessage = saved ? 'Saved.' : 'The save failed.';
+            await this.loadSetupInfo();
         });
-        this.PublisherMessage = saved ? 'Saved.' : 'The save failed.';
-        await this.loadSetupInfo();
-        this.cdr.markForCheck();
+    }
+
+    /** The bot cache of this component's provider. */
+    private get botEngine(): MessagingBotEngine {
+        return MessagingBotEngine.GetProviderInstance(this.ProviderToUse, MessagingBotEngine) as MessagingBotEngine;
+    }
+
+    /** The agent cache of this component's provider. */
+    private get agentEngine(): AIEngineBase {
+        return AIEngineBase.GetProviderInstance(this.ProviderToUse, AIEngineBase) as AIEngineBase;
+    }
+
+    /** The Application Setting cache of this component's provider. */
+    private get settingEngine(): ApplicationSettingEngine {
+        return ApplicationSettingEngine.GetProviderInstance(this.ProviderToUse, ApplicationSettingEngine) as ApplicationSettingEngine;
     }
 
     private async loadSetupInfo(): Promise<void> {
@@ -253,6 +278,21 @@ export class MessagingBotListComponent extends BaseAngularComponent implements O
         this.SetupInfo = setup.Success && setup.Output ? setup.Output : null;
         if (!this.SetupInfo) {
             this.Message = setup.ErrorMessage ?? 'Could not read the Teams setup.';
+        }
+    }
+
+    /** Runs one action with the busy flag on, and shows a thrown error. */
+    private async run(action: () => Promise<void>): Promise<void> {
+        this.Busy = true;
+        this.Message = null;
+        this.cdr.markForCheck();
+        try {
+            await action();
+        } catch (error) {
+            this.Message = error instanceof Error ? error.message : String(error);
+        } finally {
+            this.Busy = false;
+            this.cdr.markForCheck();
         }
     }
 }
