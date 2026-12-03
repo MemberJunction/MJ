@@ -1,6 +1,6 @@
 import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
-import { LogError, Metadata } from '@memberjunction/core';
+import { LogError } from '@memberjunction/core';
 import {
     CanonGraphEngine,
     GraphEngine,
@@ -8,6 +8,7 @@ import {
     type ExpiredProvisionalProcessingResult,
 } from '@memberjunction/core-entities';
 import {
+    ResetFailedCanonProposalReview,
     RunCanonProposalReviewBatch,
     type CanonProposalReviewBatchCaps,
     type CanonProposalReviewBatchItemOutcome,
@@ -30,6 +31,8 @@ export interface ReviewCanonProposalsActionResult extends ActionResultSimple {
     SkippedCount?: number;
     AttemptCapReachedCount?: number;
     PendingRemainingCount?: number;
+    NonGraphScopeCount?: number;
+    FailedReviewCount?: number;
     ExpiredProvisionalRaisedCount?: number;
     CapsApplied?: CanonProposalReviewBatchCaps;
     Items?: readonly CanonProposalReviewBatchItemOutcome[];
@@ -60,7 +63,7 @@ export class ReviewCanonProposalsAction extends BaseAction {
                     Message: 'ContextUser is required to run Review Canon Proposals.',
                 };
             }
-            const provider = params.Provider ?? params.ContextUser.OwningProvider ?? Metadata.Provider;
+            const provider = params.Provider ?? params.ContextUser.OwningProvider;
             if (!provider) {
                 return {
                     Success: false,
@@ -69,6 +72,11 @@ export class ReviewCanonProposalsAction extends BaseAction {
                 };
             }
             await CanonGraphEngine.Instance.EnsureConfigured(params.ContextUser, provider);
+
+            const resetProposalId = GetGraphActionString(params, 'ResetProposalID');
+            if (resetProposalId) {
+                await ResetFailedCanonProposalReview(resetProposalId, params.ContextUser, provider);
+            }
 
             const graphName = GetGraphActionString(params, 'GraphName');
             const proposalId = GetGraphActionString(params, 'ProposalID');
@@ -146,6 +154,8 @@ export class ReviewCanonProposalsAction extends BaseAction {
                 SkippedCount: batchResult.SkippedCount,
                 AttemptCapReachedCount: batchResult.AttemptCapReachedCount,
                 PendingRemainingCount: batchResult.PendingRemainingCount,
+                NonGraphScopeCount: batchResult.NonGraphScopeCount,
+                FailedReviewCount: batchResult.FailedReviewCount,
                 ExpiredProvisionalRaisedCount: expiredRaisedCount,
                 CapsApplied: batchResult.CapsApplied,
                 Items: batchResult.Items,

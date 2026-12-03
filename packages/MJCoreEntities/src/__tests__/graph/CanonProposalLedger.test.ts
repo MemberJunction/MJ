@@ -1807,9 +1807,10 @@ describe('LearningCycleProposalMaterializer', () => {
                         return [];
                     }
                     if (sqlMode === 'already-applied') {
-                        return [{ ID: VALID_PROPOSAL_UUID, Status: 'Applied' }];
+                        return [{ ID: VALID_PROPOSAL_UUID, Status: 'Applied', ProposalType: 'Create Canon Concept' }];
                     }
-                    return [{ ID: VALID_PROPOSAL_UUID, Status: env.proposals.get(VALID_PROPOSAL_UUID)?.Status ?? 'Awaiting Approval' }];
+                    const pRow = env.proposals.get(VALID_PROPOSAL_UUID);
+                    return [{ ID: VALID_PROPOSAL_UUID, Status: pRow?.Status ?? 'Awaiting Approval', ProposalType: pRow?.ProposalType ?? 'Create Canon Concept' }];
                 },
             }) as IMetadataProvider;
 
@@ -2885,7 +2886,8 @@ describe('LearningCycleProposalMaterializer', () => {
                 if (sql.includes('AIAgentRequest')) {
                     return [{ ID: id, Status: String(sqlEnv.requests.get(id)?.Status ?? 'Requested') }];
                 }
-                return [{ ID: id, Status: String(sqlEnv.proposals.get(id)?.Status ?? 'Awaiting Approval') }];
+                const pRow = sqlEnv.proposals.get(id);
+                return [{ ID: id, Status: String(pRow?.Status ?? 'Awaiting Approval'), ProposalType: pRow?.ProposalType ?? 'Create Canon Concept' }];
             },
         }) as IMetadataProvider;
         // Even if a malicious caller passes SkipApprovalRequestClose via runtime cast, direct SettleCanonProposal ignores it and locks + closes the request!

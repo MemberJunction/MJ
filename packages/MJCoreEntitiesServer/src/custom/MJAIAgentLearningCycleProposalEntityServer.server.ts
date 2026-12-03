@@ -61,12 +61,6 @@ import {
     LEARNING_CYCLE_PROPOSALS_ENTITY,
 } from './CanonProposalAndContextReadSecurityHooks';
 import {
-    HasActiveServerInternalProposalScope,
-    IsEntityBlindSampleRedacted,
-    RedactBlindSampledProposalEntity,
-    ShouldWithholdBlindSampledProposal,
-} from './CanonProposalBlindSampleRedactor';
-import {
     CheckRequiredRelationalConceptTarget,
     CheckServerOnlyProposalTxVars,
     ComputeAndStampServerScoreAsync,
@@ -203,15 +197,7 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
             return false;
         }
         const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
-        const visible = await EnforceProposalDirectLoadVisibility(this, this.ContextCurrentUser, provider);
-        if (!visible) {
-            return false;
-        }
-        // Finding 595: server-side D41 blind-sample withholding on direct InnerLoad until settled.
-        if (ShouldWithholdBlindSampledProposal(this.Status, this.ReviewBrief, this.ContextCurrentUser)) {
-            RedactBlindSampledProposalEntity(this);
-        }
-        return true;
+        return EnforceProposalDirectLoadVisibility(this, this.ContextCurrentUser, provider);
     }
 
     public override async ValidateAsync(): Promise<ValidationResult> {
@@ -381,21 +367,6 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
     }
 
     private async evaluateUpdateGovernanceErrorsAsync(errors: ValidationErrorInfo[]): Promise<ValidationErrorInfo[]> {
-        // Finding 740: refuse saving an entity loaded with D41 blind-sample redaction outside a
-        // server-engine scope so non-delta full-row updates (spUpdate) can never overwrite stored
-        // AIReviewer* / ReviewBrief columns with null/redacted placeholders.
-        if (IsEntityBlindSampleRedacted(this) && !HasActiveServerInternalProposalScope()) {
-            errors.push(
-                new ValidationErrorInfo(
-                    'ReviewBrief',
-                    'Cannot save a blind-sample-redacted MJ: AI Agent Learning Cycle Proposals entity directly; settle through MJ: AI Agent Requests or reload inside a server-engine scope (Finding 740).',
-                    this.ReviewBrief,
-                    ValidationErrorType.Failure,
-                ),
-            );
-            return errors;
-        }
-
         const inSettlement = IsInProposalSettlementScope(this.ID);
         const inWithdraw = IsInProposalWithdrawScope(this.ID);
         const inDetachTarget = IsInProposalDetachTargetScope(this.ID);
@@ -433,12 +404,12 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
             return errors;
         }
         const anyScoreFieldDirty = PROPOSAL_SCORE_SERVER_ONLY_FIELDS.some((f) => this.GetFieldByName(f)?.Dirty === true);
-        if (!statusChanged && serverFieldCheck.IsPureAuthorizedAIReviewUpdate) {
+        if (!statusChanged && (serverFieldCheck.IsPureAuthorizedAIReviewUpdate || serverFieldCheck.IsPureAuthorizedReviewResetUpdate)) {
             if (storedStatus !== 'Awaiting Approval') {
                 errors.push(
                     new ValidationErrorInfo(
                         'Status',
-                        `AI review fields may only be stamped while Status is 'Awaiting Approval' (stored status: '${storedStatus ?? ''}').`,
+                        `AI review fields may only be stamped or reset while Status is 'Awaiting Approval' (stored status: '${storedStatus ?? ''}').`,
                         this.Status,
                         ValidationErrorType.Failure,
                     ),

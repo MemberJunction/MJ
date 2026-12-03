@@ -19,8 +19,11 @@ import {
 } from '@angular/core';
 import { CompositeKey, IMetadataProvider, RunView } from '@memberjunction/core';
 import {
+    AGENT_REQUESTS_ENTITY,
     GraphEngine,
     MJAIAgentLearningCycleProposalEntity,
+    MJAIAgentRequestEntity,
+    MJGraphConceptEntity,
     MJGraphDecisionClassEntity,
     MJGraphEntity,
     PROPOSAL_LEDGER_ENTITY,
@@ -34,6 +37,7 @@ import {
 } from './canon-review-queue.helpers';
 
 const GRAPH_ENTITY_NAME = 'MJ: Graphs';
+const GRAPH_CONCEPTS_ENTITY = 'MJ: Graph Concepts';
 const GRAPH_DECISION_CLASSES_ENTITY = 'MJ: Graph Decision Classes';
 
 type GraphSummaryRow = Pick<MJGraphEntity, 'ID' | 'Name' | 'GraphType' | 'Status'>;
@@ -43,7 +47,15 @@ type DecisionClassConfigRow = Pick<
 >;
 type ProposalStatRow = Pick<
     MJAIAgentLearningCycleProposalEntity,
-    'PrimaryScopeRecordID' | 'ProposalType' | 'Status' | 'AIReviewerDecision' | 'HumanOverruleReason' | 'ReviewBrief'
+    | 'PrimaryScopeRecordID'
+    | 'ProposalType'
+    | 'AppliedGraphConceptID'
+    | 'ApprovalRequestID'
+    | 'PromotionRoute'
+    | 'Status'
+    | 'AIReviewerDecision'
+    | 'HumanOverruleReason'
+    | 'ReviewBrief'
 >;
 
 @Component({
@@ -136,8 +148,19 @@ export class CanonFleetViewComponent extends BaseAngularComponent implements OnI
                 rv.RunView<ProposalStatRow>(
                     {
                         EntityName: PROPOSAL_LEDGER_ENTITY,
-                        // D41: strictly counts-only metrics — ReviewBrief is parsed ONLY for IsRecommendationHidden blind-sample flag!
-                        Fields: ['PrimaryScopeRecordID', 'ProposalType', 'Status', 'AIReviewerDecision', 'HumanOverruleReason', 'ReviewBrief'],
+                        // D41 / Finding 753: counts-only metrics + ApprovalRequestID/PromotionRoute/AppliedGraphConceptID
+                        // so Fleet View filters strictly to human-settled proposals and keys classes via FormatDecisionClassKey.
+                        Fields: [
+                            'PrimaryScopeRecordID',
+                            'ProposalType',
+                            'AppliedGraphConceptID',
+                            'ApprovalRequestID',
+                            'PromotionRoute',
+                            'Status',
+                            'AIReviewerDecision',
+                            'HumanOverruleReason',
+                            'ReviewBrief',
+                        ],
                         ExtraFilter:
                             `${scopeFilter}[PrimaryScopeRecordID] IN (${graphInClause}) ` +
                             `AND [Status] IN ('Approved', 'Applied', 'Rejected')`,
@@ -155,6 +178,54 @@ export class CanonFleetViewComponent extends BaseAngularComponent implements OnI
                 throw new Error(proposalsRes.ErrorMessage || 'Failed loading settled proposal statistics.');
             }
 
+            const settledProposals = proposalsRes.Results ?? [];
+            const requestIds = Array.from(
+                new UUIDSet(settledProposals.map((p) => p.ApprovalRequestID).filter((id): id is string => Boolean(id))),
+            );
+            const conceptIds = Array.from(
+                new UUIDSet(settledProposals.map((p) => p.AppliedGraphConceptID).filter((id): id is string => Boolean(id))),
+            );
+            const humanSettledRequestIds = new UUIDSet();
+            const conceptTypeById = new UUIDMap<string>();
+
+            const [reqRes, conceptRes] = await Promise.all([
+                requestIds.length > 0
+                    ? rv.RunView<Pick<MJAIAgentRequestEntity, 'ID' | 'ResponseByUserID'>>(
+                          {
+                              EntityName: AGENT_REQUESTS_ENTITY,
+                              Fields: ['ID', 'ResponseByUserID'],
+                              ExtraFilter: `[ID] IN (${requestIds.map((id) => `'${EscapeSQLString(id)}'`).join(',')}) AND [ResponseByUserID] IS NOT NULL`,
+                              ResultType: 'simple',
+                              IgnoreMaxRows: true,
+                          },
+                          user,
+                      )
+                    : Promise.resolve({ Success: true, Results: [] as Pick<MJAIAgentRequestEntity, 'ID' | 'ResponseByUserID'>[] }),
+                conceptIds.length > 0
+                    ? rv.RunView<Pick<MJGraphConceptEntity, 'ID' | 'ConceptType'>>(
+                          {
+                              EntityName: GRAPH_CONCEPTS_ENTITY,
+                              Fields: ['ID', 'ConceptType'],
+                              ExtraFilter: `[ID] IN (${conceptIds.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
+                              ResultType: 'simple',
+                              IgnoreMaxRows: true,
+                          },
+                          user,
+                      )
+                    : Promise.resolve({ Success: true, Results: [] as Pick<MJGraphConceptEntity, 'ID' | 'ConceptType'>[] }),
+            ]);
+
+            if (reqRes.Success) {
+                for (const r of reqRes.Results ?? []) {
+                    if (r.ID && r.ResponseByUserID) humanSettledRequestIds.Add(r.ID);
+                }
+            }
+            if (conceptRes.Success) {
+                for (const c of conceptRes.Results ?? []) {
+                    if (c.ID && c.ConceptType) conceptTypeById.Set(c.ID, c.ConceptType);
+                }
+            }
+
             const classesByGraph = new UUIDMap<DecisionClassConfigRow[]>();
             for (const dc of classesRes.Results ?? []) {
                 if (!readableIds.Has(dc.GraphID)) continue;
@@ -164,7 +235,7 @@ export class CanonFleetViewComponent extends BaseAngularComponent implements OnI
             }
 
             const statsByGraph = new UUIDMap<ProposalStatRow[]>();
-            for (const p of proposalsRes.Results ?? []) {
+            for (const p of settledProposals) {
                 const gid = p.PrimaryScopeRecordID?.trim() ?? '';
                 if (gid.length === 0 || !readableIds.Has(gid)) continue;
                 const list = statsByGraph.Get(gid) ?? [];
@@ -179,6 +250,10 @@ export class CanonFleetViewComponent extends BaseAngularComponent implements OnI
                     { ID: entry.Graph.ID, Name: entry.Graph.Name, CanApprove: entry.CanApprove },
                     classesByGraph.Get(entry.Graph.ID) ?? [],
                     statsByGraph.Get(entry.Graph.ID) ?? [],
+                    {
+                        HumanSettledRequestIds: humanSettledRequestIds,
+                        ConceptTypeById: conceptTypeById,
+                    },
                 );
                 groups.push({
                     GraphID: entry.Graph.ID,

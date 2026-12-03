@@ -17,7 +17,12 @@ const APPLICATION_SETTINGS_ENTITY = 'MJ: Application Settings';
 const APPLICATIONS_ENTITY = 'MJ: Applications';
 const KNOWLEDGE_HUB_APP_NAME = 'Knowledge Hub';
 const EXTERNAL_AUDIENCE_DECISION_CLASS_LOWER = 'graph:externalaudience';
-const INTERNALLY_BLOCKED_DECISION_CLASS_SUBSTRINGS = [':policy', ':process', 'resolve graph contradiction'] as const;
+const INTERNALLY_BLOCKED_DECISION_CLASS_SUBSTRINGS = [
+    ':policy',
+    ':process',
+    'resolve graph contradiction',
+    'ratify provisional item',
+] as const;
 
 /**
  * Returns true when `decisionClass` is ALWAYS ineligible for automatic approval suggestions
@@ -130,6 +135,18 @@ export function ComputeDecisionClassAutonomySuggestion(
                 AgreementRate: agreementRate,
                 ShouldSuggest: false,
                 Reason: 'Decision class is already in Auto mode.',
+            };
+        }
+        if (decisionCount === 0) {
+            return {
+                GraphID: rec.GraphID,
+                DecisionClass: rec.DecisionClass,
+                CurrentMode: rec.CurrentMode,
+                SuggestedMode: null,
+                DecisionCount: 0,
+                AgreementRate: 0,
+                ShouldSuggest: false,
+                Reason: `Not enough data: 0 human blind-sample decisions observed yet (need DecisionCount >= ${minCount} and AgreementRate > ${minRate}).`,
             };
         }
         if (decisionCount < minCount || agreementRate <= minRate) {

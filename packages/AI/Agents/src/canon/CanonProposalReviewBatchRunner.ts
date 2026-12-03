@@ -1,6 +1,6 @@
 /**
  * @fileoverview Production Canon Proposal AI Review Batch Runner (Wave 5 Slice 5.2 / Findings
- * 594–596, 609, 633, 728–735, 739, 741, 747, 749 & 750).
+ * 594–596, 609, 633, 728–735, 739, 741, 747, 749, 750, 752–759, 768 & 769).
  *
  * @module @memberjunction/ai-agents
  */
@@ -8,7 +8,7 @@
 import {
     CompositeKey,
     LogError,
-    Metadata,
+    RunInEntityTransaction,
     RunView,
     ServerOperationScopeManager,
     type IMetadataProvider,
@@ -16,16 +16,18 @@ import {
 } from '@memberjunction/core';
 import {
     AGENT_REQUESTS_ENTITY,
-    ClassifyReviewBriefBlindSample,
+    ApplyAutomaticProposalPromotion,
     ComputeDecisionClassAutonomySuggestionsFromSettings,
-    DidAIReviewerAgreeWithDecision,
+    EvaluateHumanAIAgreement,
     FormatDecisionClassKey,
     GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
+    GRAPH_PROPOSAL_REVIEW_RESET_OPERATION,
     GraphEngine,
-    MapProposalStatusToHumanDecision,
+    LockAndReadProposalRowInTx,
     ProcessExpiredProvisionalProposals,
     PROPOSAL_LEDGER_ENTITY,
     RunWithInMemoryProposalLock,
+    type AutomaticProposalPromotionResult,
     type DecisionClassAgreementRecord,
     type DecisionClassAutonomySuggestion,
     type ExpiredProvisionalProcessingResult,
@@ -34,7 +36,7 @@ import {
     type MJGraphConceptEntity,
     type MJGraphDecisionClassEntity,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     GetConfiguredCanonReviewerModelIDs,
     ResolveIndependentReviewerModelID,
@@ -52,6 +54,16 @@ import {
 const GRAPHS_ENTITY = 'MJ: Graphs';
 const GRAPH_CONCEPTS_ENTITY = 'MJ: Graph Concepts';
 const GRAPH_DECISION_CLASSES_ENTITY = 'MJ: Graph Decision Classes';
+
+type TransactableProvider = Parameters<typeof RunInEntityTransaction>[0];
+
+function toTransactableProvider(provider: IMetadataProvider): TransactableProvider {
+    return 'SupportsEntityTransactions' in provider &&
+        (provider as { SupportsEntityTransactions?: boolean }).SupportsEntityTransactions === true &&
+        'BeginEntityTransaction' in provider
+        ? (provider as TransactableProvider)
+        : undefined;
+}
 
 /** Input parameters for {@link RunCanonProposalReviewBatch}. */
 export interface RunCanonProposalReviewBatchParams {
@@ -82,6 +94,8 @@ export interface CanonProposalReviewBatchItemOutcome {
     readonly AttemptCount?: number;
     readonly AttemptCapReached?: boolean;
     readonly ErrorMessage?: string;
+    /** Populated when AI review stamp succeeded but subsequent auto-promotion threw (Finding 769). */
+    readonly AutoPromotionError?: string;
 }
 
 /** Proposal explicitly skipped by {@link RunCanonProposalReviewBatch} with reason (Findings 730 & 731). */
@@ -105,6 +119,10 @@ export interface RunCanonProposalReviewBatchResult {
     readonly SkippedCount: number;
     readonly AttemptCapReachedCount: number;
     readonly PendingRemainingCount: number;
+    /** Count of open `Awaiting Approval` proposals whose scope is not `MJ: Graphs` (Finding 756). */
+    readonly NonGraphScopeCount: number;
+    /** Count of open `Awaiting Approval` proposals in `GraphIDs` currently in `AIReviewState = 'Failed'` or at attempt cap (Finding 756). */
+    readonly FailedReviewCount: number;
     readonly CapsApplied: CanonProposalReviewBatchCaps;
     readonly AutonomyHistoryTruncated: boolean;
     readonly Items: readonly CanonProposalReviewBatchItemOutcome[];
@@ -114,38 +132,11 @@ export interface RunCanonProposalReviewBatchResult {
     readonly AutonomySuggestions: readonly DecisionClassAutonomySuggestion[];
 }
 
-interface ReviewAttemptStateEnvelope {
-    readonly ReviewState?: 'Retrying' | 'Failed';
-    readonly ReviewAttemptCount?: number;
-    readonly MaxReviewAttempts?: number;
-    readonly LastReviewError?: string;
-    readonly LastReviewAttemptAt?: string;
-    readonly IsRecommendationHidden?: boolean;
-}
-
-function parseReviewAttemptState(reviewBrief: string | null | undefined): {
-    readonly State: 'Retrying' | 'Failed' | null;
-    readonly AttemptCount: number;
-} {
-    if (!reviewBrief || typeof reviewBrief !== 'string') {
-        return { State: null, AttemptCount: 0 };
-    }
-    const parsed = SafeJSONParse<ReviewAttemptStateEnvelope>(reviewBrief);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return { State: null, AttemptCount: 0 };
-    }
-    const count =
-        typeof parsed.ReviewAttemptCount === 'number' && Number.isFinite(parsed.ReviewAttemptCount) && parsed.ReviewAttemptCount >= 0
-            ? Math.floor(parsed.ReviewAttemptCount)
-            : 0;
-    const state = parsed.ReviewState === 'Failed' || parsed.ReviewState === 'Retrying' ? parsed.ReviewState : null;
-    return { State: state, AttemptCount: count };
-}
-
-function resolveBatchProvider(params: RunCanonProposalReviewBatchParams): IMetadataProvider {
-    const provider = params.Provider ?? params.ContextUser?.OwningProvider ?? Metadata.Provider;
+function resolveBatchProvider(params: { readonly Provider?: IMetadataProvider; readonly ContextUser: UserInfo }): IMetadataProvider {
+    // Finding 768: never silently fall back to global Metadata.Provider; require explicit Provider or ContextUser.OwningProvider.
+    const provider = params.Provider ?? params.ContextUser?.OwningProvider;
     if (!provider) {
-        throw new Error('RunCanonProposalReviewBatch: no metadata provider available (pass params.Provider).');
+        throw new Error('RunCanonProposalReviewBatch: no metadata provider available (pass params.Provider, Finding 768).');
     }
     return provider;
 }
@@ -163,7 +154,97 @@ function extractAuthoritativeProposalGraphId(
 }
 
 /**
- * Production orchestrator for Canon Wave 5 Slices 5.2 & 5.3 (Findings 594–596, 609, 633, 728–735, 739, 747, 749, 750).
+ * Resets a `'Failed'` (or attempt-capped) AI review state on an open `'Awaiting Approval'` proposal
+ * back to `'Pending'` with `AIReviewAttemptCount = 0` so it can be retried (Finding 756).
+ * Requires `Owner` OR per-graph `Approve` permission on the proposal's authoritative graph.
+ */
+export async function ResetFailedCanonProposalReview(
+    proposalId: string,
+    contextUser: UserInfo,
+    provider?: IMetadataProvider,
+): Promise<{ readonly ProposalID: string; readonly Reset: boolean }> {
+    const trimmedId = (proposalId ?? '').trim();
+    if (!trimmedId) {
+        throw new Error('ResetFailedCanonProposalReview: proposalId is required.');
+    }
+    const resolvedProvider = resolveBatchProvider({ Provider: provider, ContextUser: contextUser });
+    const graphsEntityId = resolvedProvider.EntityByName?.(GRAPHS_ENTITY)?.ID ?? null;
+
+    const entity = await resolvedProvider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, contextUser);
+    if (!(await entity.InnerLoad(CompositeKey.FromID(trimmedId)))) { // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
+        throw new Error(`ResetFailedCanonProposalReview: proposal '${trimmedId}' not found or unreadable.`);
+    }
+    const graphId = extractAuthoritativeProposalGraphId(entity, graphsEntityId);
+    const isOwner = contextUser.Type?.trim().toLowerCase() === 'owner';
+    if (!isOwner) {
+        if (!graphId) {
+            throw new Error(
+                `ResetFailedCanonProposalReview: proposal '${trimmedId}' has no authoritative graph scope; Owner permission required (Finding 756).`,
+            );
+        }
+        const canApprove = await GraphEngine.Instance.CanUserApproveGraph(contextUser, graphId, resolvedProvider);
+        if (!canApprove) {
+            throw new Error(
+                `ResetFailedCanonProposalReview: user '${contextUser.Name || contextUser.ID}' lacks Owner or Approve permission on graph '${graphId}' (Finding 756).`,
+            );
+        }
+    }
+
+    const doReset = async (): Promise<void> => {
+        if (typeof (resolvedProvider as { ExecuteSQL?: unknown }).ExecuteSQL === 'function') {
+            const locked = await LockAndReadProposalRowInTx(trimmedId, contextUser, resolvedProvider, 'AI review reset');
+            if (locked.Status !== 'Awaiting Approval' || locked.AIReviewedAt != null) {
+                throw new Error(
+                    `ResetFailedCanonProposalReview: proposal '${trimmedId}' is already reviewed or not 'Awaiting Approval' (Status='${locked.Status}').`,
+                );
+            }
+        } else if (entity.Status !== 'Awaiting Approval' || entity.AIReviewedAt != null) {
+            throw new Error(
+                `ResetFailedCanonProposalReview: proposal '${trimmedId}' is already reviewed or not 'Awaiting Approval' (Status='${entity.Status}').`,
+            );
+        }
+        entity.AIReviewAttemptCount = 0;
+        entity.AIReviewState = 'Pending';
+        entity.AIReviewLastError = null;
+        const saved = await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_REVIEW_RESET_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+                userId: contextUser.ID,
+                targetRecordId: entity.ID,
+            },
+            () => entity.Save(),
+        );
+        if (!saved) {
+            throw new Error(
+                `ResetFailedCanonProposalReview: failed saving reset on proposal '${trimmedId}': ${entity.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+            );
+        }
+    };
+
+    const txProvider = toTransactableProvider(resolvedProvider);
+    if (txProvider) {
+        await RunWithInMemoryProposalLock(
+            trimmedId,
+            resolvedProvider,
+            `Proposal '${trimmedId}' is locked concurrently.`,
+            () => RunInEntityTransaction(txProvider, doReset),
+        );
+    } else {
+        await RunWithInMemoryProposalLock(
+            trimmedId,
+            resolvedProvider,
+            `Proposal '${trimmedId}' is locked concurrently.`,
+            doReset,
+        );
+    }
+    return { ProposalID: entity.ID, Reset: true };
+}
+
+/**
+ * Production orchestrator for Canon Wave 5 Slices 5.2 & 5.3 (Findings 594–596, 609, 633,
+ * 728–735, 739, 747, 749, 750, 752–759, 768 & 769).
  */
 export async function RunCanonProposalReviewBatch(
     params: RunCanonProposalReviewBatchParams,
@@ -174,165 +255,46 @@ export async function RunCanonProposalReviewBatch(
     const caps = await ReadCanonReviewBatchCaps(params.MaxProposals, contextUser, provider);
 
     if (uniqueGraphIds.length === 0) {
-        return {
-            ReviewedCount: 0,
-            AutoPromotedCount: 0,
-            FailedCount: 0,
-            SkippedCount: 0,
-            AttemptCapReachedCount: 0,
-            PendingRemainingCount: 0,
-            CapsApplied: caps,
-            AutonomyHistoryTruncated: false,
-            Items: [],
-            SkippedItems: [],
-            ExpiredProvisionalResults: [],
-            ExpiryErrors: [],
-            AutonomySuggestions: [],
-        };
+        return buildEmptyBatchResult(caps);
     }
 
-    for (const gid of uniqueGraphIds) {
-        const canUse = await GraphEngine.Instance.CanUserUseGraph(contextUser, gid, provider);
-        if (!canUse) {
-            throw new Error(
-                `RunCanonProposalReviewBatch: user '${contextUser.Name || contextUser.ID}' lacks Use permission on graph '${gid}' (A36).`,
-            );
-        }
-    }
-
-    const explicitReviewerModelId = params.ReviewerModelID?.trim() || null;
-    if (explicitReviewerModelId && !params.ReviewerModel) {
-        const configuredIds = await GetConfiguredCanonReviewerModelIDs(contextUser);
-        if (!configuredIds.some((id) => UUIDsEqual(id, explicitReviewerModelId))) {
-            throw new Error(
-                `RunCanonProposalReviewBatch: ReviewerModelID '${explicitReviewerModelId}' is not an active model in the 'Canon Proposal Reviewer' configuration (Finding 734).`,
-            );
-        }
-    }
+    await verifyBatchCallerAuthorizationAndModel(uniqueGraphIds, params, contextUser, provider);
 
     const runAIReview = params.RunAIReview !== false;
     const runProvisionalExpiry = params.RunProvisionalExpiry !== false;
     const autoPromote = params.AutoPromote !== false;
     const now = params.Now ?? new Date();
     const graphsEntityId = provider.EntityByName?.(GRAPHS_ENTITY)?.ID ?? null;
-    const allowedGraphSet = new UUIDSet(uniqueGraphIds);
+    const explicitReviewerModelId = params.ReviewerModelID?.trim() || null;
 
-    const items: CanonProposalReviewBatchItemOutcome[] = [];
-    const skippedItems: CanonProposalReviewBatchSkippedItem[] = [];
-    let reviewedCount = 0;
-    let autoPromotedCount = 0;
-    let failedCount = 0;
-    let attemptCapReachedCount = 0;
-    let pendingRemainingCount = 0;
+    const reviewOutcome = runAIReview
+        ? await executeAIReviewStage({
+              GraphIDs: uniqueGraphIds,
+              GraphsEntityID: graphsEntityId,
+              SingleProposalID: params.ProposalID ?? null,
+              ExplicitReviewerModelID: explicitReviewerModelId,
+              ReviewerModel: params.ReviewerModel,
+              AutoPromote: autoPromote,
+              Now: now,
+              Caps: caps,
+              ContextUser: contextUser,
+              Provider: provider,
+          })
+        : {
+              ReviewedCount: 0,
+              AutoPromotedCount: 0,
+              FailedCount: 0,
+              AttemptCapReachedCount: 0,
+              PendingRemainingCount: 0,
+              NonGraphScopeCount: 0,
+              FailedReviewCount: 0,
+              Items: [] as CanonProposalReviewBatchItemOutcome[],
+              SkippedItems: [] as CanonProposalReviewBatchSkippedItem[],
+          };
 
-    if (runAIReview) {
-        const loaded = await loadPendingProposalsForReview(
-            uniqueGraphIds,
-            allowedGraphSet,
-            graphsEntityId,
-            params.ProposalID ?? null,
-            caps,
-            contextUser,
-            provider,
-        );
-        pendingRemainingCount = loaded.PendingRemainingCount;
-        skippedItems.push(...loaded.SkippedItems);
-
-        for (const proposal of loaded.Proposals) {
-            const graphId = extractAuthoritativeProposalGraphId(proposal, graphsEntityId);
-            if (!graphId || !allowedGraphSet.Has(graphId)) {
-                skippedItems.push({
-                    ProposalID: proposal.ID,
-                    GraphID: graphId,
-                    Reason: 'Proposal has no valid target graph within the authorized GraphIDs scope (Finding 729).',
-                });
-                continue;
-            }
-            const priorAttempt = parseReviewAttemptState(proposal.ReviewBrief);
-            if (priorAttempt.State === 'Failed' || priorAttempt.AttemptCount >= caps.MaxReviewAttempts) {
-                skippedItems.push({
-                    ProposalID: proposal.ID,
-                    GraphID: graphId,
-                    Reason: `Review attempt cap reached (${priorAttempt.AttemptCount}/${caps.MaxReviewAttempts}); marked Failed (Finding 731).`,
-                });
-                continue;
-            }
-            try {
-                const reviewerModelId =
-                    explicitReviewerModelId ||
-                    (await ResolveIndependentReviewerModelID(proposal.ProposingModelID, contextUser));
-                const [evidenceResult, dependentsResult] = await Promise.all([
-                    LoadProposalEvidenceLinksForReview(proposal.ID, caps.MaxEvidenceLinks, contextUser, provider),
-                    LoadProposalDependentsForReview(proposal, caps.MaxDependents, contextUser, provider),
-                ]);
-                const result: ReviewCanonProposalWithAIResult = await ReviewCanonProposalWithAI({
-                    Proposal: proposal,
-                    GraphID: graphId,
-                    ReviewerModelID: reviewerModelId,
-                    TargetSummary: `${proposal.ProposalType}: ${proposal.Title}`,
-                    EvidenceLinks: evidenceResult.Links,
-                    EvidenceLinksTruncated: evidenceResult.Truncated,
-                    TotalEvidenceLinksCount: evidenceResult.TotalCount,
-                    Dependents: dependentsResult.Dependents,
-                    DependentsTruncated: dependentsResult.Truncated,
-                    TotalDependentsCount: dependentsResult.TotalCount,
-                    ReviewerModel: params.ReviewerModel,
-                    ReviewedAt: now,
-                    AutoPromoteAfterReview: autoPromote,
-                    ContextUser: contextUser,
-                    Provider: provider,
-                });
-                reviewedCount++;
-                const promoted = result.AutoPromotionResult?.Promoted === true;
-                if (promoted) autoPromotedCount++;
-                items.push({
-                    ProposalID: proposal.ID,
-                    GraphID: graphId,
-                    Success: true,
-                    Decision: result.Proposal.AIReviewerDecision,
-                    AutoPromoted: promoted,
-                    TargetStatus: result.AutoPromotionResult?.TargetStatus ?? null,
-                    AttemptCount: priorAttempt.AttemptCount + 1,
-                    AttemptCapReached: false,
-                });
-            } catch (err: unknown) {
-                const msg = err instanceof Error ? err.message : String(err);
-                LogError(`RunCanonProposalReviewBatch: failed reviewing proposal '${proposal.ID}': ${msg}`);
-                const nextAttempt = priorAttempt.AttemptCount + 1;
-                const capReached = nextAttempt >= caps.MaxReviewAttempts;
-                await recordFailedReviewAttemptOnProposal(proposal, nextAttempt, caps.MaxReviewAttempts, msg, now, contextUser, provider);
-                failedCount++;
-                if (capReached) attemptCapReachedCount++;
-                items.push({
-                    ProposalID: proposal.ID,
-                    GraphID: graphId,
-                    Success: false,
-                    Decision: null,
-                    AutoPromoted: false,
-                    TargetStatus: null,
-                    AttemptCount: nextAttempt,
-                    AttemptCapReached: capReached,
-                    ErrorMessage: msg,
-                });
-            }
-        }
-    }
-
-    const expiredResults: ExpiredProvisionalProcessingResult[] = [];
-    const expiryErrors: CanonProposalReviewExpiryError[] = [];
-    if (runProvisionalExpiry) {
-        for (const gid of uniqueGraphIds) {
-            try {
-                expiredResults.push(
-                    await ProcessExpiredProvisionalProposals(gid, contextUser, provider, { Now: now }),
-                );
-            } catch (err: unknown) {
-                const msg = err instanceof Error ? err.message : String(err);
-                LogError(`RunCanonProposalReviewBatch: ProcessExpiredProvisionalProposals failed on graph '${gid}': ${msg}`);
-                expiryErrors.push({ GraphID: gid, ErrorMessage: msg });
-            }
-        }
-    }
+    const expiryOutcome = runProvisionalExpiry
+        ? await executeProvisionalExpiryStage(uniqueGraphIds, now, contextUser, provider)
+        : { Results: [] as ExpiredProvisionalProcessingResult[], Errors: [] as CanonProposalReviewExpiryError[] };
 
     const autonomy = await computeReadOnlyAutonomySuggestions(
         uniqueGraphIds,
@@ -342,64 +304,425 @@ export async function RunCanonProposalReviewBatch(
     );
 
     return {
-        ReviewedCount: reviewedCount,
-        AutoPromotedCount: autoPromotedCount,
-        FailedCount: failedCount,
-        SkippedCount: skippedItems.length,
-        AttemptCapReachedCount: attemptCapReachedCount,
-        PendingRemainingCount: pendingRemainingCount,
+        ReviewedCount: reviewOutcome.ReviewedCount,
+        AutoPromotedCount: reviewOutcome.AutoPromotedCount,
+        FailedCount: reviewOutcome.FailedCount,
+        SkippedCount: reviewOutcome.SkippedItems.length,
+        AttemptCapReachedCount: reviewOutcome.AttemptCapReachedCount,
+        PendingRemainingCount: reviewOutcome.PendingRemainingCount,
+        NonGraphScopeCount: reviewOutcome.NonGraphScopeCount,
+        FailedReviewCount: reviewOutcome.FailedReviewCount,
         CapsApplied: caps,
         AutonomyHistoryTruncated: autonomy.Truncated,
-        Items: items,
-        SkippedItems: skippedItems,
-        ExpiredProvisionalResults: expiredResults,
-        ExpiryErrors: expiryErrors,
+        Items: reviewOutcome.Items,
+        SkippedItems: reviewOutcome.SkippedItems,
+        ExpiredProvisionalResults: expiryOutcome.Results,
+        ExpiryErrors: expiryOutcome.Errors,
         AutonomySuggestions: autonomy.Suggestions,
     };
 }
 
-async function recordFailedReviewAttemptOnProposal(
-    proposal: MJAIAgentLearningCycleProposalEntity,
-    attemptCount: number,
-    maxAttempts: number,
-    errorMessage: string,
-    now: Date,
+function buildEmptyBatchResult(caps: CanonProposalReviewBatchCaps): RunCanonProposalReviewBatchResult {
+    return {
+        ReviewedCount: 0,
+        AutoPromotedCount: 0,
+        FailedCount: 0,
+        SkippedCount: 0,
+        AttemptCapReachedCount: 0,
+        PendingRemainingCount: 0,
+        NonGraphScopeCount: 0,
+        FailedReviewCount: 0,
+        CapsApplied: caps,
+        AutonomyHistoryTruncated: false,
+        Items: [],
+        SkippedItems: [],
+        ExpiredProvisionalResults: [],
+        ExpiryErrors: [],
+        AutonomySuggestions: [],
+    };
+}
+
+async function verifyBatchCallerAuthorizationAndModel(
+    uniqueGraphIds: readonly string[],
+    params: RunCanonProposalReviewBatchParams,
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<void> {
-    if (proposal.Status !== 'Awaiting Approval' || proposal.AIReviewedAt != null) return;
-    const envelope: ReviewAttemptStateEnvelope = {
-        ReviewState: attemptCount >= maxAttempts ? 'Failed' : 'Retrying',
-        ReviewAttemptCount: attemptCount,
-        MaxReviewAttempts: maxAttempts,
-        LastReviewError: errorMessage.slice(0, 1000),
-        LastReviewAttemptAt: now.toISOString(),
-        IsRecommendationHidden: false,
-    };
-    try {
-        await RunWithInMemoryProposalLock(
-            proposal.ID,
-            provider,
-            `Proposal '${proposal.ID}' is locked while recording AI review attempt failure.`,
-            async () => {
-                proposal.ReviewBrief = JSON.stringify(envelope);
-                await ServerOperationScopeManager.Instance.RunWithAuthority(
-                    {
-                        operationKey: GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
-                        source: 'ServerEngine',
-                        allowedEntities: [PROPOSAL_LEDGER_ENTITY],
-                        userId: proposal.ContextCurrentUser?.ID ?? contextUser.ID,
-                        targetRecordId: proposal.ID,
-                    },
-                    () => proposal.Save(),
-                );
-            },
-        );
-    } catch (saveErr: unknown) {
-        LogError(
-            `RunCanonProposalReviewBatch: failed persisting attempt state (${attemptCount}/${maxAttempts}) on proposal '${proposal.ID}': ${saveErr instanceof Error ? saveErr.message : String(saveErr)}`,
-        );
+    for (const gid of uniqueGraphIds) {
+        const canUse = await GraphEngine.Instance.CanUserUseGraph(contextUser, gid, provider);
+        if (!canUse) {
+            throw new Error(
+                `RunCanonProposalReviewBatch: user '${contextUser.Name || contextUser.ID}' lacks Use permission on graph '${gid}' (A36).`,
+            );
+        }
     }
+    const explicitReviewerModelId = params.ReviewerModelID?.trim() || null;
+    if (explicitReviewerModelId && !params.ReviewerModel) {
+        const configuredIds = await GetConfiguredCanonReviewerModelIDs(contextUser);
+        if (!configuredIds.some((id) => UUIDsEqual(id, explicitReviewerModelId))) {
+            throw new Error(
+                `RunCanonProposalReviewBatch: ReviewerModelID '${explicitReviewerModelId}' is not an active model in the 'Canon Proposal Reviewer' configuration (Finding 734).`,
+            );
+        }
+    }
+}
+
+async function executeAIReviewStage(input: {
+    readonly GraphIDs: readonly string[];
+    readonly GraphsEntityID: string | null;
+    readonly SingleProposalID: string | null;
+    readonly ExplicitReviewerModelID: string | null;
+    readonly ReviewerModel?: ICanonAIReviewerModel;
+    readonly AutoPromote: boolean;
+    readonly Now: Date;
+    readonly Caps: CanonProposalReviewBatchCaps;
+    readonly ContextUser: UserInfo;
+    readonly Provider: IMetadataProvider;
+}): Promise<{
+    readonly ReviewedCount: number;
+    readonly AutoPromotedCount: number;
+    readonly FailedCount: number;
+    readonly AttemptCapReachedCount: number;
+    readonly PendingRemainingCount: number;
+    readonly NonGraphScopeCount: number;
+    readonly FailedReviewCount: number;
+    readonly Items: CanonProposalReviewBatchItemOutcome[];
+    readonly SkippedItems: CanonProposalReviewBatchSkippedItem[];
+}> {
+    const allowedGraphSet = new UUIDSet(input.GraphIDs);
+    const loaded = await loadPendingProposalsForReview(
+        input.GraphIDs,
+        allowedGraphSet,
+        input.GraphsEntityID,
+        input.SingleProposalID,
+        input.Caps,
+        input.ContextUser,
+        input.Provider,
+    );
+    const diagnosticCounts = input.SingleProposalID
+        ? { NonGraphScopeCount: 0, FailedReviewCount: 0 }
+        : await countExcludedUnreviewedProposals(
+              input.GraphIDs,
+              input.GraphsEntityID,
+              input.Caps.MaxReviewAttempts,
+              input.ContextUser,
+              input.Provider,
+          );
+
+    const items: CanonProposalReviewBatchItemOutcome[] = [];
+    const skippedItems: CanonProposalReviewBatchSkippedItem[] = [...loaded.SkippedItems];
+    let reviewedCount = 0;
+    let autoPromotedCount = 0;
+    let failedCount = 0;
+    let attemptCapReachedCount = 0;
+
+    for (const proposal of loaded.Proposals) {
+        const graphId = extractAuthoritativeProposalGraphId(proposal, input.GraphsEntityID);
+        if (!graphId || !allowedGraphSet.Has(graphId)) {
+            skippedItems.push({
+                ProposalID: proposal.ID,
+                GraphID: graphId,
+                Reason: 'Proposal has no valid target graph within the authorized GraphIDs scope (Finding 729).',
+            });
+            continue;
+        }
+        const priorAttempts = Math.max(0, Math.floor(Number(proposal.AIReviewAttemptCount ?? 0)));
+        if (proposal.AIReviewState === 'Failed' || priorAttempts >= input.Caps.MaxReviewAttempts) {
+            skippedItems.push({
+                ProposalID: proposal.ID,
+                GraphID: graphId,
+                Reason: `Review attempt cap reached (${priorAttempts}/${input.Caps.MaxReviewAttempts}); marked Failed (Finding 755).`,
+            });
+            continue;
+        }
+
+        const outcome = await processSingleProposalInBatch({
+            Proposal: proposal,
+            GraphID: graphId,
+            PriorAttempts: priorAttempts,
+            ExplicitReviewerModelID: input.ExplicitReviewerModelID,
+            ReviewerModel: input.ReviewerModel,
+            AutoPromote: input.AutoPromote,
+            Now: input.Now,
+            Caps: input.Caps,
+            ContextUser: input.ContextUser,
+            Provider: input.Provider,
+        });
+        items.push(outcome);
+        if (outcome.Success) {
+            reviewedCount++;
+            if (outcome.AutoPromoted) autoPromotedCount++;
+        } else {
+            failedCount++;
+            if (outcome.AttemptCapReached) attemptCapReachedCount++;
+        }
+    }
+
+    return {
+        ReviewedCount: reviewedCount,
+        AutoPromotedCount: autoPromotedCount,
+        FailedCount: failedCount,
+        AttemptCapReachedCount: attemptCapReachedCount,
+        PendingRemainingCount: loaded.PendingRemainingCount,
+        NonGraphScopeCount: diagnosticCounts.NonGraphScopeCount,
+        FailedReviewCount: diagnosticCounts.FailedReviewCount + attemptCapReachedCount,
+        Items: items,
+        SkippedItems: skippedItems,
+    };
+}
+
+async function processSingleProposalInBatch(input: {
+    readonly Proposal: MJAIAgentLearningCycleProposalEntity;
+    readonly GraphID: string;
+    readonly PriorAttempts: number;
+    readonly ExplicitReviewerModelID: string | null;
+    readonly ReviewerModel?: ICanonAIReviewerModel;
+    readonly AutoPromote: boolean;
+    readonly Now: Date;
+    readonly Caps: CanonProposalReviewBatchCaps;
+    readonly ContextUser: UserInfo;
+    readonly Provider: IMetadataProvider;
+}): Promise<CanonProposalReviewBatchItemOutcome> {
+    const { Proposal: proposal, GraphID: graphId, Caps: caps, ContextUser: contextUser, Provider: provider } = input;
+    let reviewResult: ReviewCanonProposalWithAIResult;
+    try {
+        const reviewerModelId =
+            input.ExplicitReviewerModelID ||
+            (await ResolveIndependentReviewerModelID(proposal.ProposingModelID, contextUser));
+        const [evidenceResult, dependentsResult] = await Promise.all([
+            LoadProposalEvidenceLinksForReview(proposal.ID, caps.MaxEvidenceLinks, contextUser, provider, {
+                TargetGraphID: graphId,
+                ProposerUserID: proposal.UserID,
+            }),
+            LoadProposalDependentsForReview(proposal, caps.MaxDependents, contextUser, provider),
+        ]);
+        // Finding 769: run AI review stamp first with AutoPromoteAfterReview = false so an auto-promotion
+        // error after the stamp is already saved NEVER marks the review itself failed or increments retry state.
+        reviewResult = await ReviewCanonProposalWithAI({
+            Proposal: proposal,
+            GraphID: graphId,
+            ReviewerModelID: reviewerModelId,
+            TargetSummary: `${proposal.ProposalType}: ${proposal.Title}`,
+            EvidenceLinks: evidenceResult.Links,
+            EvidenceLinksTruncated: evidenceResult.Truncated,
+            TotalEvidenceLinksCount: evidenceResult.TotalCount,
+            Dependents: dependentsResult.Dependents,
+            DependentsTruncated: dependentsResult.Truncated,
+            TotalDependentsCount: dependentsResult.TotalCount,
+            ReviewerModel: input.ReviewerModel,
+            ReviewedAt: input.Now,
+            AutoPromoteAfterReview: false,
+            ContextUser: contextUser,
+            Provider: provider,
+        });
+    } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        LogError(`RunCanonProposalReviewBatch: failed reviewing proposal '${proposal.ID}': ${msg}`);
+        const recorded = await recordFailedReviewAttemptOnProposal(
+            proposal.ID,
+            input.PriorAttempts,
+            caps.MaxReviewAttempts,
+            msg,
+            contextUser,
+            provider,
+        );
+        return {
+            ProposalID: proposal.ID,
+            GraphID: graphId,
+            Success: false,
+            Decision: null,
+            AutoPromoted: false,
+            TargetStatus: null,
+            AttemptCount: recorded.AttemptCount,
+            AttemptCapReached: recorded.CapReached,
+            ErrorMessage: recorded.SaveError ? `${msg} (attempt state save failed: ${recorded.SaveError})` : msg,
+        };
+    }
+
+    // Finding 753 & 769: only attempt auto-promotion for non-blind Approve verdicts; isolate errors after stamp save.
+    let autoPromotionResult: AutomaticProposalPromotionResult | null = null;
+    let autoPromotionError: string | undefined;
+    if (
+        input.AutoPromote &&
+        !reviewResult.Brief.IsRecommendationHidden &&
+        reviewResult.Brief.Recommendation?.Decision === 'Approve' &&
+        proposal.Status === 'Awaiting Approval' &&
+        (proposal.AppliedGraphConceptID || proposal.AppliedGraphEdgeID) &&
+        toTransactableProvider(provider)
+    ) {
+        try {
+            autoPromotionResult = await ApplyAutomaticProposalPromotion(
+                { Proposal: proposal, Now: input.Now },
+                contextUser,
+                provider,
+            );
+        } catch (promoErr: unknown) {
+            autoPromotionError = promoErr instanceof Error ? promoErr.message : String(promoErr);
+            LogError(`RunCanonProposalReviewBatch: post-review auto-promotion failed on proposal '${proposal.ID}': ${autoPromotionError}`);
+        }
+    }
+
+    return {
+        ProposalID: proposal.ID,
+        GraphID: graphId,
+        Success: true,
+        Decision: reviewResult.Brief.IsRecommendationHidden ? null : reviewResult.Proposal.AIReviewerDecision,
+        AutoPromoted: autoPromotionResult?.Promoted === true,
+        TargetStatus: autoPromotionResult?.TargetStatus ?? null,
+        AttemptCount: input.PriorAttempts + 1,
+        AttemptCapReached: false,
+        ...(autoPromotionError ? { AutoPromotionError: autoPromotionError } : {}),
+    };
+}
+
+async function executeProvisionalExpiryStage(
+    uniqueGraphIds: readonly string[],
+    now: Date,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<{ readonly Results: ExpiredProvisionalProcessingResult[]; readonly Errors: CanonProposalReviewExpiryError[] }> {
+    const results: ExpiredProvisionalProcessingResult[] = [];
+    const errors: CanonProposalReviewExpiryError[] = [];
+    for (const gid of uniqueGraphIds) {
+        try {
+            results.push(await ProcessExpiredProvisionalProposals(gid, contextUser, provider, { Now: now }));
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            LogError(`RunCanonProposalReviewBatch: ProcessExpiredProvisionalProposals failed on graph '${gid}': ${msg}`);
+            errors.push({ GraphID: gid, ErrorMessage: msg });
+        }
+    }
+    return { Results: results, Errors: errors };
+}
+
+/**
+ * Finding 755: reloads stored proposal state under lock/transaction, increments `AIReviewAttemptCount`,
+ * sets `AIReviewState` (`'Retrying'` or `'Failed'`) and `AIReviewLastError`, and verifies `Save()`.
+ */
+async function recordFailedReviewAttemptOnProposal(
+    proposalId: string,
+    fallbackPriorAttempts: number,
+    maxAttempts: number,
+    errorMessage: string,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<{ readonly AttemptCount: number; readonly CapReached: boolean; readonly SaveError?: string }> {
+    let nextAttempt = fallbackPriorAttempts + 1;
+    let capReached = nextAttempt >= maxAttempts;
+
+    const persistAttempt = async (): Promise<void> => {
+        if (typeof (provider as { ExecuteSQL?: unknown }).ExecuteSQL === 'function') {
+            const locked = await LockAndReadProposalRowInTx(proposalId, contextUser, provider, 'AI review attempt');
+            if (locked.Status !== 'Awaiting Approval' || locked.AIReviewedAt != null) {
+                return;
+            }
+            nextAttempt = Math.max(0, Math.floor(Number(locked.AIReviewAttemptCount ?? 0))) + 1;
+            capReached = nextAttempt >= maxAttempts;
+        }
+        const fresh = await provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, contextUser);
+        if (!(await fresh.InnerLoad(CompositeKey.FromID(proposalId)))) { // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
+            throw new Error(`Could not reload proposal '${proposalId}' to record failed AI review attempt.`);
+        }
+        if (fresh.Status !== 'Awaiting Approval' || fresh.AIReviewedAt != null) {
+            return;
+        }
+        if (typeof (provider as { ExecuteSQL?: unknown }).ExecuteSQL !== 'function') {
+            nextAttempt = Math.max(fallbackPriorAttempts, Math.floor(Number(fresh.AIReviewAttemptCount ?? 0))) + 1;
+            capReached = nextAttempt >= maxAttempts;
+        }
+        fresh.AIReviewAttemptCount = nextAttempt;
+        fresh.AIReviewState = capReached ? 'Failed' : 'Retrying';
+        fresh.AIReviewLastError = errorMessage.slice(0, 1000);
+        const saved = await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+                userId: contextUser.ID,
+                targetRecordId: fresh.ID,
+            },
+            () => fresh.Save(),
+        );
+        if (!saved) {
+            throw new Error(fresh.LatestResult?.CompleteMessage ?? 'proposal.Save() returned false');
+        }
+    };
+
+    try {
+        const txProvider = toTransactableProvider(provider);
+        if (txProvider) {
+            await RunWithInMemoryProposalLock(
+                proposalId,
+                provider,
+                `Proposal '${proposalId}' is locked while recording AI review attempt failure.`,
+                () => RunInEntityTransaction(txProvider, persistAttempt),
+            );
+        } else {
+            await RunWithInMemoryProposalLock(
+                proposalId,
+                provider,
+                `Proposal '${proposalId}' is locked while recording AI review attempt failure.`,
+                persistAttempt,
+            );
+        }
+        return { AttemptCount: nextAttempt, CapReached: capReached };
+    } catch (saveErr: unknown) {
+        const saveMsg = saveErr instanceof Error ? saveErr.message : String(saveErr);
+        LogError(
+            `RunCanonProposalReviewBatch: failed persisting attempt state (${nextAttempt}/${maxAttempts}) on proposal '${proposalId}': ${saveMsg}`,
+        );
+        return { AttemptCount: nextAttempt, CapReached: capReached, SaveError: saveMsg };
+    }
+}
+
+async function countExcludedUnreviewedProposals(
+    graphIds: readonly string[],
+    graphsEntityId: string | null,
+    maxReviewAttempts: number,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<{ readonly NonGraphScopeCount: number; readonly FailedReviewCount: number }> {
+    const rv = RunView.FromMetadataProvider(provider);
+    const scopeClause = graphsEntityId ? `[PrimaryScopeEntityID] = '${EscapeSQLString(graphsEntityId)}' AND ` : '';
+    const graphList = graphIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+    const nonGraphFilter = graphsEntityId
+        ? `[Status] = 'Awaiting Approval' AND [AIReviewedAt] IS NULL AND ([PrimaryScopeEntityID] IS NULL OR [PrimaryScopeEntityID] <> '${EscapeSQLString(graphsEntityId)}')`
+        : `[Status] = 'Awaiting Approval' AND [AIReviewedAt] IS NULL AND [PrimaryScopeRecordID] IS NULL`;
+    const failedFilter =
+        `${scopeClause}[PrimaryScopeRecordID] IN (${graphList}) ` +
+        `AND [Status] = 'Awaiting Approval' AND [AIReviewedAt] IS NULL ` +
+        `AND ([AIReviewState] = 'Failed' OR [AIReviewAttemptCount] >= ${maxReviewAttempts})`;
+
+    const [nonGraphRes, failedRes] = await ServerOperationScopeManager.Instance.RunWithAuthority(
+        {
+            operationKey: GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
+            source: 'ServerEngine',
+            allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+            userId: contextUser.ID,
+        },
+        () =>
+            rv.RunViews(
+                [
+                    {
+                        EntityName: PROPOSAL_LEDGER_ENTITY,
+                        ExtraFilter: nonGraphFilter,
+                        ResultType: 'count_only',
+                        BypassCache: true,
+                    },
+                    {
+                        EntityName: PROPOSAL_LEDGER_ENTITY,
+                        ExtraFilter: failedFilter,
+                        ResultType: 'count_only',
+                        BypassCache: true,
+                    },
+                ],
+                contextUser,
+            ),
+    );
+    return {
+        NonGraphScopeCount: nonGraphRes?.Success ? (nonGraphRes.TotalRowCount ?? 0) : 0,
+        FailedReviewCount: failedRes?.Success ? (failedRes.TotalRowCount ?? 0) : 0,
+    };
 }
 
 async function loadPendingProposalsForReview(
@@ -448,10 +771,10 @@ async function loadPendingProposalsForReview(
                 `RunCanonProposalReviewBatch: proposal '${entity.ID}' has status '${entity.Status}' (only 'Awaiting Approval' proposals may be reviewed).`,
             );
         }
-        const priorAttempt = parseReviewAttemptState(entity.ReviewBrief);
-        if (priorAttempt.State === 'Failed' || priorAttempt.AttemptCount >= caps.MaxReviewAttempts) {
+        const priorAttempts = Math.max(0, Math.floor(Number(entity.AIReviewAttemptCount ?? 0)));
+        if (entity.AIReviewState === 'Failed' || priorAttempts >= caps.MaxReviewAttempts) {
             throw new Error(
-                `RunCanonProposalReviewBatch: proposal '${entity.ID}' has reached the maximum review attempt cap (${priorAttempt.AttemptCount}/${caps.MaxReviewAttempts}) and is marked Failed (Finding 731).`,
+                `RunCanonProposalReviewBatch: proposal '${entity.ID}' has reached the maximum review attempt cap (${priorAttempts}/${caps.MaxReviewAttempts}) and is marked Failed (Finding 755).`,
             );
         }
         return { Proposals: [entity], SkippedItems: [], PendingRemainingCount: 0 };
@@ -460,10 +783,13 @@ async function loadPendingProposalsForReview(
     const rv = RunView.FromMetadataProvider(provider);
     const scopeClause = graphsEntityId ? `[PrimaryScopeEntityID] = '${EscapeSQLString(graphsEntityId)}' AND ` : '';
     const graphList = graphIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+    // Findings 730 & 755: scan ALL open unreviewed proposals (with or without ProposingModelID) while
+    // excluding Failed and attempt-capped rows directly in SQL using dedicated columns.
     const filter =
         `${scopeClause}[PrimaryScopeRecordID] IN (${graphList}) ` +
         `AND [Status] = 'Awaiting Approval' AND [AIReviewedAt] IS NULL ` +
-        `AND ([ReviewBrief] IS NULL OR [ReviewBrief] NOT LIKE '%"ReviewState":"Failed"%')`;
+        `AND ([AIReviewState] IS NULL OR [AIReviewState] IN ('Pending', 'Retrying')) ` +
+        `AND [AIReviewAttemptCount] < ${caps.MaxReviewAttempts}`;
     const res = await ServerOperationScopeManager.Instance.RunWithAuthority(
         {
             operationKey: GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
@@ -508,7 +834,7 @@ async function computeReadOnlyAutonomySuggestions(
         {
             operationKey: GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
             source: 'ServerEngine',
-            allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+            allowedEntities: [PROPOSAL_LEDGER_ENTITY, GRAPH_DECISION_CLASSES_ENTITY],
             userId: contextUser.ID,
         },
         async () => {
@@ -519,7 +845,6 @@ async function computeReadOnlyAutonomySuggestions(
                               EntityName: GRAPH_DECISION_CLASSES_ENTITY,
                               Fields: ['GraphID', 'DecisionClass', 'Mode'],
                               ExtraFilter: `[GraphID] IN (${graphList})`,
-                              OrderBy: 'DecisionClass ASC',
                               MaxRows: maxHistoryRows + 1,
                               ResultType: 'simple' as const,
                               BypassCache: true,
@@ -536,9 +861,12 @@ async function computeReadOnlyAutonomySuggestions(
                         'AIReviewerDecision',
                         'Status',
                         'ApprovalRequestID',
+                        'PromotionRoute',
                         'ReviewBrief',
                     ],
-                    ExtraFilter: `${scopeClause}[PrimaryScopeRecordID] IN (${graphList}) AND [AIReviewerDecision] IS NOT NULL AND [Status] IN ('Applied', 'Rejected')`,
+                    ExtraFilter:
+                        `${scopeClause}[PrimaryScopeRecordID] IN (${graphList}) ` +
+                        `AND [AIReviewerDecision] IS NOT NULL AND [Status] IN ('Approved', 'Applied', 'Rejected')`,
                     OrderBy: '__mj_UpdatedAt DESC',
                     MaxRows: maxHistoryRows + 1,
                     ResultType: 'simple' as const,
@@ -562,17 +890,21 @@ async function computeReadOnlyAutonomySuggestions(
     const rawClasses = (classRes.Results ?? []) as Pick<MJGraphDecisionClassEntity, 'GraphID' | 'DecisionClass' | 'Mode'>[];
     const rawProposals = (propRes.Results ?? []) as Pick<
         MJAIAgentLearningCycleProposalEntity,
-        'ID' | 'PrimaryScopeRecordID' | 'ProposalType' | 'AppliedGraphConceptID' | 'AIReviewerDecision' | 'Status' | 'ApprovalRequestID' | 'ReviewBrief'
+        | 'ID'
+        | 'PrimaryScopeRecordID'
+        | 'ProposalType'
+        | 'AppliedGraphConceptID'
+        | 'AIReviewerDecision'
+        | 'Status'
+        | 'ApprovalRequestID'
+        | 'PromotionRoute'
+        | 'ReviewBrief'
     >[];
     const truncated = rawClasses.length > maxHistoryRows || rawProposals.length > maxHistoryRows;
     const classes = rawClasses.slice(0, maxHistoryRows);
     const settledProposals = rawProposals.slice(0, maxHistoryRows);
 
-    // Finding 739: count ONLY human-settled (`ResponseByUserID IS NOT NULL`) AND D41 blind-sampled rows.
-    const blindSettled = settledProposals.filter(
-        (p) => p.ApprovalRequestID && p.PrimaryScopeRecordID && p.AIReviewerDecision && ClassifyReviewBriefBlindSample(p.ReviewBrief) === 'blind',
-    );
-    const requestIds = Array.from(new UUIDSet(blindSettled.map((p) => p.ApprovalRequestID!).filter(Boolean)));
+    const requestIds = Array.from(new UUIDSet(settledProposals.map((p) => p.ApprovalRequestID).filter((id): id is string => Boolean(id))));
     const humanRequestIds = new UUIDSet();
     if (requestIds.length > 0) {
         const reqRes = await rv.RunView<Pick<MJAIAgentRequestEntity, 'ID' | 'ResponseByUserID'>>(
@@ -594,7 +926,7 @@ async function computeReadOnlyAutonomySuggestions(
         }
     }
 
-    const conceptIds = Array.from(new UUIDSet(blindSettled.map((p) => p.AppliedGraphConceptID).filter((id): id is string => Boolean(id))));
+    const conceptIds = Array.from(new UUIDSet(settledProposals.map((p) => p.AppliedGraphConceptID).filter((id): id is string => Boolean(id))));
     const conceptTypeById = new UUIDMap<string>();
     if (conceptIds.length > 0) {
         const cRes = await rv.RunView<Pick<MJGraphConceptEntity, 'ID' | 'ConceptType'>>(
@@ -616,17 +948,21 @@ async function computeReadOnlyAutonomySuggestions(
         }
     }
 
+    // Finding 753: single canonical EvaluateHumanAIAgreement; track all observed classes so classes
+    // with 0 blind decisions explicitly surface "Not enough data" rather than silently vanishing.
     const countsByKey = new Map<string, { graphId: string; decisionClass: string; decisions: number; agreements: number }>();
-    for (const p of blindSettled) {
-        if (!p.ApprovalRequestID || !humanRequestIds.Has(p.ApprovalRequestID) || !p.PrimaryScopeRecordID || !p.AIReviewerDecision) continue;
-        const outcome = MapProposalStatusToHumanDecision(p.Status);
-        if (!outcome) continue;
+    for (const p of settledProposals) {
+        if (!p.PrimaryScopeRecordID) continue;
+        const evalResult = EvaluateHumanAIAgreement(p, { HumanSettledRequestIds: humanRequestIds });
+        if (!evalResult.IsHumanSettled || evalResult.AgreedWithAI === null) continue;
         const conceptType = p.AppliedGraphConceptID ? (conceptTypeById.Get(p.AppliedGraphConceptID) ?? null) : null;
         const classDisplay = FormatDecisionClassKey(p.ProposalType, conceptType);
         const bucketKey = `${p.PrimaryScopeRecordID.toLowerCase()}::${classDisplay.toLowerCase()}`;
         const cur = countsByKey.get(bucketKey) ?? { graphId: p.PrimaryScopeRecordID, decisionClass: classDisplay, decisions: 0, agreements: 0 };
-        cur.decisions++;
-        if (DidAIReviewerAgreeWithDecision(p.AIReviewerDecision, outcome)) cur.agreements++;
+        if (evalResult.IsBlindSample) {
+            cur.decisions++;
+            if (evalResult.AgreedWithAI) cur.agreements++;
+        }
         countsByKey.set(bucketKey, cur);
     }
 

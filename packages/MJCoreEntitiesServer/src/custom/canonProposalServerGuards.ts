@@ -23,10 +23,14 @@ import {
     ExtractPreservedAssertedScoringSignals,
     GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
     GRAPH_PROPOSAL_OVERRULE_STAMP_OPERATION,
+    GRAPH_PROPOSAL_PROVISIONAL_EXPIRY_OPERATION,
+    GRAPH_PROPOSAL_REVIEW_RESET_OPERATION,
     GRAPH_PROPOSAL_SCORE_STAMP_OPERATION,
     GRAPH_PROPOSAL_VERIFICATION_STAMP_OPERATION,
     GRAPH_PROPOSAL_WITHDRAW_OPERATION,
     PROPOSAL_TYPES_REQUIRING_CONCEPT_TARGET,
+    PROVISIONAL_EXPIRY_SAMPLER_STRATEGY,
+    RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE,
     ResolveCanonProposalScoringInput,
     StampProposalImpactAndConfidence,
     type D61ProposalPolicyEvaluation,
@@ -66,7 +70,7 @@ export const PROPOSAL_VERIFICATION_SERVER_ONLY_FIELDS = [
     'VerificationEvidence',
 ] as const;
 
-/** AI Reviewer columns writable ONLY inside `GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION` (Finding 589). */
+/** AI Reviewer columns writable ONLY inside `GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION` (or settlement reveal / review reset, Findings 589, 752, 755 & 756). */
 export const PROPOSAL_AI_REVIEWER_SERVER_ONLY_FIELDS = [
     'AIReviewerDecision',
     'AIReviewerModelID',
@@ -74,6 +78,22 @@ export const PROPOSAL_AI_REVIEWER_SERVER_ONLY_FIELDS = [
     'AIReviewerConfidence',
     'AIReviewedAt',
     'ReviewBrief',
+    'AIReviewAttemptCount',
+    'AIReviewState',
+    'AIReviewLastError',
+] as const;
+
+const PROPOSAL_AI_REVIEW_SETTLEMENT_REVEAL_FIELDS = [
+    'AIReviewerDecision',
+    'AIReviewerRationale',
+    'AIReviewerConfidence',
+    'ReviewBrief',
+] as const;
+
+const PROPOSAL_AI_REVIEW_RESET_FIELDS = [
+    'AIReviewAttemptCount',
+    'AIReviewState',
+    'AIReviewLastError',
 ] as const;
 
 /** Settlement/promotion columns writable ONLY inside settlement / score / overrule scopes (Finding 589). */
@@ -105,6 +125,7 @@ export const PROPOSAL_SCORE_RELEVANT_DRAFT_FIELDS = [
 ] as const;
 
 const AI_REVIEWER_FIELD_SET: ReadonlySet<string> = new Set(PROPOSAL_AI_REVIEWER_SERVER_ONLY_FIELDS);
+const AI_REVIEW_RESET_FIELD_SET: ReadonlySet<string> = new Set(PROPOSAL_AI_REVIEW_RESET_FIELDS);
 const OVERRULE_FIELD_SET: ReadonlySet<string> = new Set(['HumanOverruleReason']);
 const VERIFICATION_FIELD_SET: ReadonlySet<string> = new Set(PROPOSAL_VERIFICATION_SERVER_ONLY_FIELDS);
 
@@ -217,6 +238,32 @@ export function IsInProposalWithdrawScope(
     return Boolean(frame && frame.source === 'ServerEngine' && frame.targetRecordId && UUIDsEqual(frame.targetRecordId, proposalId));
 }
 
+/** True only inside {@link GRAPH_PROPOSAL_PROVISIONAL_EXPIRY_OPERATION} (`source === 'ServerEngine'`, Finding 761). */
+export function IsInProposalProvisionalExpiryCreateScope(user?: UserInfo | null): boolean {
+    const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+        [GRAPH_PROPOSAL_PROVISIONAL_EXPIRY_OPERATION],
+        LEARNING_CYCLE_PROPOSALS_ENTITY,
+        user ?? undefined,
+    );
+    return Boolean(frame && frame.source === 'ServerEngine');
+}
+
+/** True only inside {@link GRAPH_PROPOSAL_REVIEW_RESET_OPERATION} (`source === 'ServerEngine'`, exact `targetRecordId`, Finding 756). */
+export function IsInProposalReviewResetScope(
+    proposalId: string | null | undefined,
+    user?: UserInfo | null,
+): boolean {
+    if (!proposalId?.trim()) {
+        return false;
+    }
+    const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+        [GRAPH_PROPOSAL_REVIEW_RESET_OPERATION],
+        LEARNING_CYCLE_PROPOSALS_ENTITY,
+        user ?? undefined,
+    );
+    return Boolean(frame && frame.source === 'ServerEngine' && frame.targetRecordId && UUIDsEqual(frame.targetRecordId, proposalId));
+}
+
 function matchesLastServerScoredSnapshot(
     entity: MJAIAgentLearningCycleProposalEntity,
     snapshot: ServerScoredProposalSnapshot | null,
@@ -279,7 +326,43 @@ export function ValidateCreateServerOnlyProposalFields(
     const inScoreScope = IsInProposalScoreStampScope(null, entity.ContextCurrentUser);
     const alreadyServerScored = matchesLastServerScoredSnapshot(entity, lastScoredSnapshot);
 
-    for (const fieldName of [...PROPOSAL_AI_REVIEWER_SERVER_ONLY_FIELDS, 'ReviewByDate', 'HumanOverruleReason'] as const) {
+    // Finding 761: 'Ratify Provisional Item' and 'Provisional Expiry' are strictly server-only and must be paired together.
+    const isRatifyType = entity.ProposalType === RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE;
+    const isExpiryStrategy = entity.SamplerStrategy === PROVISIONAL_EXPIRY_SAMPLER_STRATEGY;
+    if (isRatifyType || isExpiryStrategy) {
+        if (!IsInProposalProvisionalExpiryCreateScope(entity.ContextCurrentUser)) {
+            errors.push(
+                new ValidationErrorInfo(
+                    isRatifyType ? 'ProposalType' : 'SamplerStrategy',
+                    `ProposalType '${RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE}' and SamplerStrategy '${PROVISIONAL_EXPIRY_SAMPLER_STRATEGY}' are server-only and cannot be created directly by clients (Finding 761).`,
+                    isRatifyType ? entity.ProposalType : entity.SamplerStrategy,
+                    ValidationErrorType.Failure,
+                ),
+            );
+        } else if (isRatifyType !== isExpiryStrategy) {
+            errors.push(
+                new ValidationErrorInfo(
+                    'SamplerStrategy',
+                    `ProposalType '${RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE}' must be paired with SamplerStrategy '${PROVISIONAL_EXPIRY_SAMPLER_STRATEGY}' (Findings 761 & 763).`,
+                    entity.SamplerStrategy,
+                    ValidationErrorType.Failure,
+                ),
+            );
+        }
+    }
+
+    for (const fieldName of [
+        'AIReviewerDecision',
+        'AIReviewerModelID',
+        'AIReviewerRationale',
+        'AIReviewerConfidence',
+        'AIReviewedAt',
+        'ReviewBrief',
+        'AIReviewState',
+        'AIReviewLastError',
+        'ReviewByDate',
+        'HumanOverruleReason',
+    ] as const) {
         const field = entity.GetFieldByName(fieldName);
         if (field && field.Value != null) {
             errors.push(
@@ -291,6 +374,17 @@ export function ValidateCreateServerOnlyProposalFields(
                 ),
             );
         }
+    }
+    const attemptField = entity.GetFieldByName('AIReviewAttemptCount');
+    if (attemptField && attemptField.Dirty && Number(attemptField.Value ?? 0) !== 0) {
+        errors.push(
+            new ValidationErrorInfo(
+                'AIReviewAttemptCount',
+                'Field "AIReviewAttemptCount" on MJ: AI Agent Learning Cycle Proposals is server-computed and cannot be set on create.',
+                attemptField.Value,
+                ValidationErrorType.Failure,
+            ),
+        );
     }
 
     // Verification columns (Finding 638) cannot be explicitly populated by clients on create (allow untouched DB defaults).
@@ -351,16 +445,42 @@ export function ValidateUpdateServerOnlyProposalFields(
 ): {
     readonly Errors: ValidationErrorInfo[];
     readonly IsPureAuthorizedAIReviewUpdate: boolean;
+    readonly IsPureAuthorizedReviewResetUpdate: boolean;
     readonly IsPureAuthorizedOverruleUpdate: boolean;
     readonly IsPureAuthorizedVerificationUpdate: boolean;
 } {
     const errors: ValidationErrorInfo[] = [];
     const inScoreScope = IsInProposalScoreStampScope(entity.ID, entity.ContextCurrentUser);
     const inAIReviewScope = IsInProposalAIReviewStampScope(entity.ID, entity.ContextCurrentUser);
+    const inReviewResetScope = IsInProposalReviewResetScope(entity.ID, entity.ContextCurrentUser);
     const inOverruleScope = IsInProposalOverruleStampScope(entity.ID, entity.ContextCurrentUser);
     const inVerificationScope = IsInProposalVerificationStampScope(entity.ID, entity.ContextCurrentUser);
     const inWithdrawScope = IsInProposalWithdrawScope(entity.ID, entity.ContextCurrentUser);
     const matchesServerScore = matchesLastServerScoredSnapshot(entity, lastScoredSnapshot);
+
+    // Finding 761: never allow mutating ProposalType or SamplerStrategy to server-only ratification values on update.
+    const propTypeField = entity.GetFieldByName('ProposalType');
+    if (propTypeField?.Dirty && entity.ProposalType === RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE) {
+        errors.push(
+            new ValidationErrorInfo(
+                'ProposalType',
+                `ProposalType cannot be changed to '${RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE}' on update (Finding 761).`,
+                entity.ProposalType,
+                ValidationErrorType.Failure,
+            ),
+        );
+    }
+    const strategyField = entity.GetFieldByName('SamplerStrategy');
+    if (strategyField?.Dirty && entity.SamplerStrategy === PROVISIONAL_EXPIRY_SAMPLER_STRATEGY) {
+        errors.push(
+            new ValidationErrorInfo(
+                'SamplerStrategy',
+                `SamplerStrategy cannot be changed to '${PROVISIONAL_EXPIRY_SAMPLER_STRATEGY}' on update (Finding 761).`,
+                entity.SamplerStrategy,
+                ValidationErrorType.Failure,
+            ),
+        );
+    }
 
     const checkGroup = (fields: readonly string[], allowed: boolean): void => {
         for (const fieldName of fields) {
@@ -382,7 +502,10 @@ export function ValidateUpdateServerOnlyProposalFields(
     checkGroup(['SourceTrustCeiling', 'DistinctUserCount'], inScoreScope || matchesServerScore);
     checkGroup(['ProposingModelID'], inScoreScope);
     checkGroup(PROPOSAL_VERIFICATION_SERVER_ONLY_FIELDS, inVerificationScope);
-    checkGroup(PROPOSAL_AI_REVIEWER_SERVER_ONLY_FIELDS, inAIReviewScope);
+    // Decision A50 (Finding 752): allow settlement transaction to copy revealed blind review fields onto the ledger row.
+    checkGroup(PROPOSAL_AI_REVIEW_SETTLEMENT_REVEAL_FIELDS, inAIReviewScope || inSettlement);
+    checkGroup(['AIReviewerModelID', 'AIReviewedAt'], inAIReviewScope);
+    checkGroup(PROPOSAL_AI_REVIEW_RESET_FIELDS, inAIReviewScope || inReviewResetScope);
     checkGroup(['PromotionRoute'], inSettlement || inScoreScope || matchesServerScore);
     checkGroup(['ReviewByDate'], inSettlement || inScoreScope);
     checkGroup(['HumanOverruleReason'], inSettlement || inOverruleScope || inWithdrawScope);
@@ -390,6 +513,8 @@ export function ValidateUpdateServerOnlyProposalFields(
     const dirtyNames = entity.Fields.filter((f) => f.Dirty).map((f) => f.Name);
     const isPureAIReview =
         inAIReviewScope && dirtyNames.length > 0 && dirtyNames.every((n) => AI_REVIEWER_FIELD_SET.has(n));
+    const isPureReviewReset =
+        inReviewResetScope && dirtyNames.length > 0 && dirtyNames.every((n) => AI_REVIEW_RESET_FIELD_SET.has(n));
     const isPureOverrule =
         inOverruleScope && dirtyNames.length > 0 && dirtyNames.every((n) => OVERRULE_FIELD_SET.has(n));
     const isPureVerification =
@@ -398,6 +523,7 @@ export function ValidateUpdateServerOnlyProposalFields(
     return {
         Errors: errors,
         IsPureAuthorizedAIReviewUpdate: isPureAIReview,
+        IsPureAuthorizedReviewResetUpdate: isPureReviewReset,
         IsPureAuthorizedOverruleUpdate: isPureOverrule,
         IsPureAuthorizedVerificationUpdate: isPureVerification,
     };
@@ -444,8 +570,14 @@ export async function ValidateAuthoritativeAIReviewStampInDbAsync(
     entity: MJAIAgentLearningCycleProposalEntity,
     provider: IMetadataProvider | null,
 ): Promise<ValidationErrorInfo | null> {
+    // Finding 754: fail CLOSED when no database provider is available (never silently allow).
     if (!provider || typeof (provider as { RunView?: unknown }).RunView !== 'function') {
-        return null;
+        return new ValidationErrorInfo(
+            'AIReviewedAt',
+            `Cannot verify authoritative stored AIReviewedAt / Status for proposal '${entity.ID}' without a database provider (Finding 754).`,
+            entity.AIReviewedAt,
+            ValidationErrorType.Failure,
+        );
     }
     let readUser = UserCache.Instance.GetSystemUser() ?? entity.ContextCurrentUser ?? null;
     if (!readUser) {

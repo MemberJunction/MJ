@@ -120,6 +120,24 @@ export const GRAPH_PROPOSAL_WITHDRAW_OPERATION = 'Canon.LearningCycleProposal.Wi
 export const GRAPH_PROPOSAL_DETACH_TARGET_OPERATION = 'Canon.LearningCycleProposal.DetachTarget';
 
 /**
+ * Server-only operation key authorizing creation of `'Ratify Provisional Item'` / `'Provisional Expiry'`
+ * ratification proposals (Findings 761 & 763). Client callers cannot forge these values.
+ */
+export const GRAPH_PROPOSAL_PROVISIONAL_EXPIRY_OPERATION = 'Canon.LearningCycleProposal.ProvisionalExpiryCreate';
+
+/**
+ * Server-only operation key authorizing server-engine reads/writes against the D41 blind-sample
+ * holdout entity `MJ: AI Agent Proposal Blind Reviews` (Decision A50 / Finding 752).
+ */
+export const GRAPH_PROPOSAL_BLIND_REVIEW_OPERATION = 'Canon.LearningCycleProposal.BlindReviewAccess';
+
+/**
+ * Server-only operation key authorizing an Owner or per-graph Approve steward to reset a `'Failed'`
+ * AI review state back to `'Pending'` with `AIReviewAttemptCount = 0` (Finding 756).
+ */
+export const GRAPH_PROPOSAL_REVIEW_RESET_OPERATION = 'Canon.LearningCycleProposal.AIReviewReset';
+
+/**
  * Server-only operation key authorizing attaching initial `MJ: AI Agent Learning Cycle Proposal Sources`
  * rows inside `RecordCanonProposal` while the parent proposal is created (Finding 451).
  */
@@ -1464,12 +1482,13 @@ async function lockAndReadRecordStatusInTx<TStatus extends string>(
     return row.Status;
 }
 
-/** Locked snapshot of stored proposal columns read inside a promotion transaction (Finding 590). */
+/** Locked snapshot of stored proposal columns read inside a promotion, settlement, or AI review transaction (Findings 590, 754 & 761). */
 export type LockedCanonProposalRow = Pick<
     MJAIAgentLearningCycleProposalEntity,
     | 'ID'
     | 'Status'
     | 'ProposalType'
+    | 'SamplerStrategy'
     | 'UserID'
     | 'PrimaryScopeEntityID'
     | 'PrimaryScopeRecordID'
@@ -1480,13 +1499,15 @@ export type LockedCanonProposalRow = Pick<
     | 'AIReviewerModelID'
     | 'AIReviewerDecision'
     | 'AIReviewedAt'
+    | 'AIReviewAttemptCount'
+    | 'AIReviewState'
     | 'ReviewBrief'
     | 'AppliedGraphConceptID'
     | 'AppliedGraphEdgeID'
     | 'ApprovalRequestID'
 >;
 
-/** Shared locked row read for `MJ: AI Agent Learning Cycle Proposals` during settlement, AI review, and automatic promotion (Findings 590, 735 & 740). */
+/** Shared locked row read for `MJ: AI Agent Learning Cycle Proposals` during settlement, AI review, and automatic promotion (Findings 590, 735, 740, 754 & 761). */
 export function LockAndReadProposalRowInTx(
     proposalID: string,
     readUser: UserInfo,
@@ -1500,6 +1521,7 @@ export function LockAndReadProposalRowInTx(
             'ID',
             'Status',
             'ProposalType',
+            'SamplerStrategy',
             'UserID',
             'PrimaryScopeEntityID',
             'PrimaryScopeRecordID',
@@ -1510,6 +1532,8 @@ export function LockAndReadProposalRowInTx(
             'AIReviewerModelID',
             'AIReviewerDecision',
             'AIReviewedAt',
+            'AIReviewAttemptCount',
+            'AIReviewState',
             'ReviewBrief',
             'AppliedGraphConceptID',
             'AppliedGraphEdgeID',
@@ -1600,6 +1624,7 @@ const SUPPORTED_GRAPH_PROPOSAL_TYPES: ReadonlySet<string> = new Set([
     'Revise Concept',
     'Update Concept Profile',
     'Deprecate Concept',
+    'Ratify Provisional Item',
 ]);
 
 /** Result of {@link ResolveAuthoritativeProposalTargetGraphIDs}. */

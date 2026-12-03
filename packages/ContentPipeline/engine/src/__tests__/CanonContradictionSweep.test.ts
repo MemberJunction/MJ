@@ -688,6 +688,7 @@ describe('CanonContradictionSweep (Slice 5.6 / D37 / D63)', () => {
                 },
                 CostUSD: 0.004,
                 PromptRunID: 'pr-conflict',
+                ModelID: '99000000-0000-4000-8000-000000000001',
             }),
         };
 
@@ -857,6 +858,7 @@ describe('CanonContradictionSweep (Slice 5.6 / D37 / D63)', () => {
                     RawPayload: '```json\n{"verdict":"contradicts","confidence":0.91,"reason":"365-day retention conflicts with 90-day purge."}\n```',
                     CostUSD: 0.003,
                     PromptRunID: 'pr-retry-2',
+                    ModelID: '99000000-0000-4000-8000-000000000001',
                 };
             },
         };
@@ -876,6 +878,39 @@ describe('CanonContradictionSweep (Slice 5.6 / D37 / D63)', () => {
         expect(attempts).toBe(2);
         expect(result.ContradictionsFound).toBe(1);
         expect(result.TotalCostUSD).toBe(0.004);
+    });
+
+    it('Finding 756: refuses recording a contradiction proposal when judge returns no ModelID', async () => {
+        const c1 = makeConceptRow(11, { Name: 'Policy Alpha' });
+        const c2 = makeConceptRow(12, { Name: 'Policy Beta' });
+        const captures: MockStoreCaptures = {
+            savedEdges: [],
+            savedProposals: [],
+            savedSources: [],
+            savedRequests: [],
+        };
+        const provider = createMockSweepProvider({ concepts: [c1, c2], captures });
+        const finder: ICanonContradictionNeighborFinder = {
+            FindNearestNeighbors: async (query) =>
+                UUIDsEqual(query.Concept.ID, c1.ID) ? [{ ConceptID: c2.ID, Similarity: 0.8 }] : [],
+        };
+        const noModelJudge: ICanonContradictionJudge = {
+            JudgePair: async () => ({
+                RawPayload: { verdict: 'contradicts', confidence: 0.9, reason: 'Direct conflict' },
+                CostUSD: 0.002,
+                PromptRunID: 'pr-no-model',
+            }),
+        };
+
+        await expect(
+            RunCanonContradictionSweep({
+                GraphID: GRAPH_ID,
+                ContextUser: testUser,
+                Provider: provider,
+                NeighborFinder: finder,
+                Judge: noModelJudge,
+            }),
+        ).rejects.toThrow(/without ProposingModelID/i);
     });
 
     it('filters Approved concepts through FilterReadableConcepts when ReadabilityContext is configured', async () => {

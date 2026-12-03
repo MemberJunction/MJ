@@ -13,9 +13,11 @@ import {
     CANON_PROPOSAL_REVIEWER_CONFIG_NAME,
     type ICanonAIReviewerModel,
 } from '../canon/CanonProposalAIReviewer';
-import { RunCanonProposalReviewBatch } from '../canon/CanonProposalReviewBatchRunner';
+import { ResetFailedCanonProposalReview, RunCanonProposalReviewBatch } from '../canon/CanonProposalReviewBatchRunner';
+import { LoadProposalEvidenceLinksForReview } from '../canon/CanonProposalReviewBatchHelpers';
 
-const USER = { ID: '11111111-1111-4111-8111-111111111111', Name: 'Steward', UserRoles: [] } as unknown as UserInfo;
+const USER = { ID: '11111111-1111-4111-8111-111111111111', Name: 'Steward', Type: 'User', UserRoles: [] } as unknown as UserInfo;
+const OWNER = { ID: '11111111-1111-4111-8111-111111111112', Name: 'Admin Owner', Type: 'Owner', UserRoles: [] } as unknown as UserInfo;
 const GRAPH_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const GRAPH_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const GRAPHS_ENTITY_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
@@ -31,6 +33,7 @@ function makeProposal(overrides: Partial<MJAIAgentLearningCycleProposalEntity> =
         Claim: 'NRR excludes expansion above 120%',
         ProposedPayload: '{}',
         Status: 'Awaiting Approval',
+        UserID: USER.ID,
         PrimaryScopeEntityID: GRAPHS_ENTITY_ID,
         PrimaryScopeRecordID: GRAPH_A,
         ProposingModelID: MODEL_PROPOSER,
@@ -43,6 +46,9 @@ function makeProposal(overrides: Partial<MJAIAgentLearningCycleProposalEntity> =
         AIReviewerRationale: null,
         AIReviewerConfidence: null,
         AIReviewedAt: null,
+        AIReviewAttemptCount: 0,
+        AIReviewState: 'Pending' as MJAIAgentLearningCycleProposalEntity['AIReviewState'],
+        AIReviewLastError: null as string | null,
         ReviewBrief: null,
         ContextCurrentUser: USER,
         LatestResult: { CompleteMessage: '' },
@@ -181,32 +187,38 @@ describe('RunCanonProposalReviewBatch (Findings 633, 728–735, 739, 743 & 749)'
         expect(ExpiryModule.ProcessExpiredProvisionalProposals).not.toHaveBeenCalled();
     });
 
-    it('Findings 731 & 732: failed review leaves AIReviewedAt null, increments attempt state to Failed at cap, and evidence read failure fails the item', async () => {
-        // Proposal already had 2 failed attempts (default cap = 3) -> next failure marks ReviewState='Failed'!
+    it('Findings 731, 732, 755 & 758: failed review leaves AIReviewedAt null, increments dedicated AIReviewAttemptCount/AIReviewState columns without fake ReviewBrief envelope, and filters capped/Failed rows in SQL', async () => {
         const failingProposal = makeProposal({
             ID: 'p-fail',
-            ReviewBrief: JSON.stringify({ ReviewState: 'Retrying', ReviewAttemptCount: 2, IsRecommendationHidden: false }),
+            AIReviewAttemptCount: 2,
+            AIReviewState: 'Retrying',
+            ReviewBrief: null,
         });
+        const capturedFilters: string[] = [];
         const provider = {
             EntityByName: (name: string) => (name === 'MJ: Graphs' ? { ID: GRAPHS_ENTITY_ID, Name: name } : undefined),
             Entities: [{ ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs' }],
+            GetEntityObject: vi.fn().mockResolvedValue(failingProposal),
         } as unknown as IMetadataProvider;
 
         vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
-            RunView: vi.fn().mockImplementation(async (p: { EntityName: string }) => {
+            RunView: vi.fn().mockImplementation(async (p: { EntityName: string; ExtraFilter?: string }) => {
                 if (p.EntityName === PROPOSAL_LEDGER_ENTITY) {
+                    capturedFilters.push(p.ExtraFilter ?? '');
                     return { Success: true, Results: [failingProposal], TotalRowCount: 1 };
                 }
                 if (p.EntityName === PROPOSAL_SOURCE_ENTITY) {
-                    // Finding 732: failed evidence read MUST fail the item, NEVER store "no evidence"!
                     return { Success: false, ErrorMessage: 'evidence table offline' };
                 }
                 return { Success: true, Results: [] };
             }),
-            RunViews: vi.fn().mockResolvedValue([
-                { Success: true, Results: [] },
-                { Success: true, Results: [] },
-            ]),
+            RunViews: vi.fn().mockImplementation(async (views: Array<{ ResultType?: string }>) =>
+                views.map((v) =>
+                    v.ResultType === 'count_only'
+                        ? { Success: true, Results: [], TotalRowCount: 2 }
+                        : { Success: true, Results: [] },
+                ),
+            ),
         } as unknown as RunView);
 
         const res = await RunCanonProposalReviewBatch({
@@ -217,19 +229,26 @@ describe('RunCanonProposalReviewBatch (Findings 633, 728–735, 739, 743 & 749)'
             Provider: provider,
         });
 
+        expect(capturedFilters).toHaveLength(1);
+        expect(capturedFilters[0]).toContain("[AIReviewState] IN ('Pending', 'Retrying')");
+        expect(capturedFilters[0]).toContain('[AIReviewAttemptCount] < 3');
         expect(res.ReviewedCount).toBe(0);
         expect(res.FailedCount).toBe(1);
         expect(res.AttemptCapReachedCount).toBe(1);
+        expect(res.NonGraphScopeCount).toBe(2);
+        expect(res.FailedReviewCount).toBe(3);
         expect(res.Items[0].AttemptCount).toBe(3);
         expect(res.Items[0].AttemptCapReached).toBe(true);
         expect(res.Items[0].ErrorMessage).toMatch(/evidence table offline/);
         expect(failingProposal.AIReviewedAt).toBeNull();
-        const storedState = JSON.parse(String(failingProposal.ReviewBrief)) as Record<string, unknown>;
-        expect(storedState['ReviewState']).toBe('Failed');
-        expect(storedState['ReviewAttemptCount']).toBe(3);
+        expect(failingProposal.AIReviewState).toBe('Failed');
+        expect(failingProposal.AIReviewAttemptCount).toBe(3);
+        expect(failingProposal.AIReviewLastError).toContain('evidence table offline');
+        // Finding 758: ReviewBrief MUST remain null (never stuffed with a fake retry envelope!)
+        expect(failingProposal.ReviewBrief).toBeNull();
     });
 
-    it('Finding 739: computes blind-sample autonomy suggestions even when a graph has 0 MJ: Graph Decision Classes rows (default install)', async () => {
+    it('Findings 739, 753 & 765: computes blind-sample autonomy suggestions excluding visible & auto-promoted rows, and emits explicit Not enough data when 0 blind decisions exist', async () => {
         const provider = {
             EntityByName: (name: string) => {
                 if (name === 'MJ: Graphs') return { ID: GRAPHS_ENTITY_ID, Name: name };
@@ -247,6 +266,7 @@ describe('RunCanonProposalReviewBatch (Findings 633, 728–735, 739, 743 & 749)'
             AIReviewerDecision: 'Approve',
             Status: 'Applied',
             ApprovalRequestID: `req-blind-${i}`,
+            PromotionRoute: 'Human',
             ReviewBrief: JSON.stringify({ IsRecommendationHidden: true }),
         }));
         const visibleRows = Array.from({ length: 10 }, (_, i) => ({
@@ -257,22 +277,50 @@ describe('RunCanonProposalReviewBatch (Findings 633, 728–735, 739, 743 & 749)'
             AIReviewerDecision: 'Approve',
             Status: 'Rejected', // Visible disagreements must NOT distort blind-sample agreement!
             ApprovalRequestID: `req-vis-${i}`,
+            PromotionRoute: 'Human',
             ReviewBrief: JSON.stringify({ IsRecommendationHidden: false }),
         }));
+        const autoPromotedRows = Array.from({ length: 5 }, (_, i) => ({
+            ID: `p-auto-${i}`,
+            PrimaryScopeRecordID: GRAPH_A,
+            ProposalType: 'Revise Concept',
+            AppliedGraphConceptID: null,
+            AIReviewerDecision: 'Approve',
+            Status: 'Applied',
+            ApprovalRequestID: null,
+            PromotionRoute: 'Approved by Policy', // Auto-promoted rows are NEVER human-settled!
+            ReviewBrief: JSON.stringify({ IsRecommendationHidden: true }),
+        }));
+        const visibleOnlyClassRow = {
+            ID: 'p-vis-only',
+            PrimaryScopeRecordID: GRAPH_A,
+            ProposalType: 'Deprecate Concept',
+            AppliedGraphConceptID: null,
+            AIReviewerDecision: 'Approve',
+            Status: 'Applied',
+            ApprovalRequestID: 'req-vis-only',
+            PromotionRoute: 'Human',
+            ReviewBrief: JSON.stringify({ IsRecommendationHidden: false }),
+        };
 
         vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
             RunView: vi.fn().mockImplementation(async (p: { EntityName: string }) => {
                 if (p.EntityName === 'MJ: AI Agent Requests') {
+                    // Finding 765: return BOTH visible AND blind human-settled requests so exclusion is genuinely exercised!
                     return {
                         Success: true,
-                        Results: blindRows.map((r) => ({ ID: r.ApprovalRequestID, ResponseByUserID: USER.ID })),
+                        Results: [
+                            ...blindRows.map((r) => ({ ID: r.ApprovalRequestID, ResponseByUserID: USER.ID })),
+                            ...visibleRows.map((r) => ({ ID: r.ApprovalRequestID, ResponseByUserID: USER.ID })),
+                            { ID: visibleOnlyClassRow.ApprovalRequestID, ResponseByUserID: USER.ID },
+                        ],
                     };
                 }
                 return { Success: true, Results: [] };
             }),
             RunViews: vi.fn().mockResolvedValue([
-                { Success: true, Results: [] }, // 0 MJ: Graph Decision Classes rows (default install!)
-                { Success: true, Results: [...blindRows, ...visibleRows] },
+                { Success: true, Results: [] },
+                { Success: true, Results: [...blindRows, ...visibleRows, ...autoPromotedRows, visibleOnlyClassRow] },
             ]),
         } as unknown as RunView);
 
@@ -284,12 +332,154 @@ describe('RunCanonProposalReviewBatch (Findings 633, 728–735, 739, 743 & 749)'
             Provider: provider,
         });
 
-        expect(res.AutonomySuggestions).toHaveLength(1);
-        expect(res.AutonomySuggestions[0].DecisionClass).toBe('Add Synonym');
-        expect(res.AutonomySuggestions[0].CurrentMode).toBe('Review');
-        expect(res.AutonomySuggestions[0].DecisionCount).toBe(50);
-        expect(res.AutonomySuggestions[0].AgreementRate).toBe(1);
-        expect(res.AutonomySuggestions[0].ShouldSuggest).toBe(true);
-        expect(res.AutonomySuggestions[0].SuggestedMode).toBe('Auto With Audit');
+        const addSyn = res.AutonomySuggestions.find((s) => s.DecisionClass === 'Add Synonym');
+        expect(addSyn).toBeDefined();
+        expect(addSyn!.CurrentMode).toBe('Review');
+        expect(addSyn!.DecisionCount).toBe(50);
+        expect(addSyn!.AgreementRate).toBe(1);
+        expect(addSyn!.ShouldSuggest).toBe(true);
+        expect(addSyn!.SuggestedMode).toBe('Auto With Audit');
+
+        // Auto-promoted Revise Concept rows MUST NOT appear as human-settled decisions
+        expect(res.AutonomySuggestions.find((s) => s.DecisionClass === 'Revise Concept')).toBeUndefined();
+
+        // Visible-only Deprecate Concept class explicitly reports "Not enough data" (Finding 753)
+        const dep = res.AutonomySuggestions.find((s) => s.DecisionClass === 'Deprecate Concept');
+        expect(dep).toBeDefined();
+        expect(dep!.DecisionCount).toBe(0);
+        expect(dep!.ShouldSuggest).toBe(false);
+        expect(dep!.Reason).toMatch(/Not enough data/i);
+    });
+
+    it('Finding 756: ResetFailedCanonProposalReview requires Owner or per-graph Approve and resets state cleanly', async () => {
+        const failedProp = makeProposal({
+            ID: 'p-reset',
+            AIReviewAttemptCount: 3,
+            AIReviewState: 'Failed',
+            AIReviewLastError: 'timeout',
+        });
+        const provider = {
+            EntityByName: (name: string) => (name === 'MJ: Graphs' ? { ID: GRAPHS_ENTITY_ID, Name: name } : undefined),
+            GetEntityObject: vi.fn().mockResolvedValue(failedProp),
+        } as unknown as IMetadataProvider;
+
+        vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockResolvedValue(false);
+        await expect(ResetFailedCanonProposalReview('p-reset', USER, provider)).rejects.toThrow(/lacks Owner or Approve permission/i);
+
+        const ownerReset = await ResetFailedCanonProposalReview('p-reset', OWNER, provider);
+        expect(ownerReset).toEqual({ ProposalID: 'p-reset', Reset: true });
+        expect(failedProp.AIReviewAttemptCount).toBe(0);
+        expect(failedProp.AIReviewState).toBe('Pending');
+        expect(failedProp.AIReviewLastError).toBeNull();
+        expect(failedProp.Save).toHaveBeenCalledTimes(1);
+    });
+
+    it('Finding 759: omits source excerpt text when content item belongs to another graph or unreadable note', async () => {
+        const chunkEntityId = 'eeeeeeee-0000-4000-8000-000000000001';
+        const provider = {
+            EntityByName: (name: string) =>
+                name === 'MJ: Content Item Chunks'
+                    ? { ID: chunkEntityId, Name: name }
+                    : { ID: `ent-${name}`, Name: name },
+            Entities: [{ ID: chunkEntityId, Name: 'MJ: Content Item Chunks' }],
+        } as unknown as IMetadataProvider;
+
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn().mockImplementation(async (p: { EntityName: string }) => {
+                if (p.EntityName === PROPOSAL_SOURCE_ENTITY) {
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: 'src-1', SourceEntityID: chunkEntityId, SourceRecordID: 'chunk-other-graph', SourceGraphConceptID: null, SourceGraphEdgeID: null, SourceNoteID: null, SourceExcerpt: null },
+                            { ID: 'src-2', SourceEntityID: null, SourceRecordID: null, SourceGraphConceptID: 'concept-other-graph', SourceGraphEdgeID: null, SourceNoteID: null, SourceExcerpt: null },
+                            { ID: 'src-3', SourceEntityID: null, SourceRecordID: null, SourceGraphConceptID: null, SourceGraphEdgeID: null, SourceNoteID: 'note-other-user', SourceExcerpt: null },
+                        ],
+                        TotalRowCount: 3,
+                    };
+                }
+                if (p.EntityName === 'MJ: Content Item Chunks') {
+                    return { Success: true, Results: [{ ID: 'chunk-other-graph', ContentItemID: 'item-other', Text: 'SECRET_OTHER_GRAPH_CHUNK' }] };
+                }
+                if (p.EntityName === 'MJ: Content Items') {
+                    return { Success: true, Results: [{ ID: 'item-other', ContentSourceID: 'cs-other' }] };
+                }
+                if (p.EntityName === 'MJ: Content Sources') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: 'cs-other', Configuration: JSON.stringify({ GraphOverlay: { GraphID: GRAPH_B } }) }],
+                    };
+                }
+                if (p.EntityName === 'MJ: Graph Concepts') {
+                    return { Success: true, Results: [{ ID: 'concept-other-graph', GraphID: GRAPH_B, Name: 'SECRET_CONCEPT', Description: 'SECRET_DESC' }] };
+                }
+                if (p.EntityName === 'MJ: AI Agent Notes') {
+                    return { Success: true, Results: [{ ID: 'note-other-user', Type: 'User', UserID: '99999999-9999-4999-8999-999999999999', Note: 'SECRET_PRIVATE_NOTE' }] };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as RunView);
+
+        const result = await LoadProposalEvidenceLinksForReview('p-1', 25, USER, provider, {
+            TargetGraphID: GRAPH_A,
+            ProposerUserID: USER.ID,
+        });
+        expect(result.Links).toHaveLength(3);
+        const serialized = JSON.stringify(result.Links);
+        expect(serialized).not.toContain('SECRET_OTHER_GRAPH_CHUNK');
+        expect(serialized).not.toContain('SECRET_CONCEPT');
+        expect(serialized).not.toContain('SECRET_PRIVATE_NOTE');
+    });
+
+    it('Finding 769: isolates post-review auto-promotion error so stamped review still counts as ReviewedCount=1', async () => {
+        const proposal = makeProposal({ ID: 'p-promo-err', AppliedGraphConceptID: 'c-1' });
+        const mockReviewer: ICanonAIReviewerModel = {
+            Review: async (input) => ({
+                Decision: 'Approve',
+                Rationale: 'Solid claim',
+                Confidence: 0.9,
+                CaseFor: ['Evidence'],
+                CaseAgainst: [],
+                ActualModelID: input.ReviewerModelID,
+            }),
+        };
+        const provider = {
+            EntityByName: (name: string) => (name === 'MJ: Graphs' ? { ID: GRAPHS_ENTITY_ID, Name: name } : undefined),
+            Entities: [{ ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs' }],
+            SupportsEntityTransactions: true,
+            BeginEntityTransaction: vi.fn().mockResolvedValue({
+                Commit: vi.fn().mockResolvedValue(undefined),
+                Rollback: vi.fn().mockResolvedValue(undefined),
+            }),
+        } as unknown as IMetadataProvider;
+
+        vi.spyOn(ExpiryModule, 'ApplyAutomaticProposalPromotion').mockRejectedValue(new Error('transient lock timeout on promotion'));
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn().mockImplementation(async (p: { EntityName: string }) => {
+                if (p.EntityName === PROPOSAL_LEDGER_ENTITY) {
+                    return { Success: true, Results: [proposal], TotalRowCount: 1 };
+                }
+                return { Success: true, Results: [], TotalRowCount: 0 };
+            }),
+            RunViews: vi.fn().mockResolvedValue([
+                { Success: true, Results: [], TotalRowCount: 0 },
+                { Success: true, Results: [], TotalRowCount: 0 },
+            ]),
+        } as unknown as RunView);
+
+        const res = await RunCanonProposalReviewBatch({
+            GraphIDs: [GRAPH_A],
+            AutoPromote: true,
+            RunProvisionalExpiry: false,
+            ReviewerModel: mockReviewer,
+            ContextUser: USER,
+            Provider: provider,
+        });
+
+        expect(res.ReviewedCount).toBe(1);
+        expect(res.FailedCount).toBe(0);
+        expect(res.AutoPromotedCount).toBe(0);
+        expect(res.Items[0].Success).toBe(true);
+        expect(res.Items[0].AutoPromotionError).toContain('transient lock timeout on promotion');
+        expect(proposal.AIReviewAttemptCount).toBe(0);
     });
 });

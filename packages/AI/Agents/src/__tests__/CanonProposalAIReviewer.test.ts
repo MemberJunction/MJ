@@ -10,10 +10,10 @@ import {
     CANON_PROPOSAL_AI_REVIEW_PROMPT_NAME,
     CANON_PROPOSAL_REVIEWER_CONFIG_NAME,
     EscapeUntrustedReviewPromptText,
+    GetConfiguredCanonReviewerModelIDs,
     LoadOverruleCalibrationContext,
     ManagedPromptCanonAIReviewerModel,
     ReadBlindRecommendationSampleRate,
-    RecordHumanOverrule,
     ResolveIndependentReviewerModelID,
     ReviewCanonProposalWithAI,
     SummarizeBlindSampleAgreement,
@@ -21,6 +21,10 @@ import {
     type CanonAIReviewModelInput,
     type ICanonAIReviewerModel,
 } from '../canon/CanonProposalAIReviewer';
+import {
+    PROPOSAL_BLIND_REVIEW_ENTITY,
+    type MJAIAgentProposalBlindReviewEntity,
+} from '@memberjunction/core-entities';
 import type { CanonReviewBrief } from '../canon/CanonReviewBriefBuilder';
 
 const PROPOSING_MODEL_ID = '10000000-0000-4000-8000-000000000001';
@@ -138,6 +142,7 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
                                 Claim: 'Claim that human rejected',
                                 AIReviewerDecision: 'Approve',
                                 Status: 'Rejected',
+                                PromotionRoute: 'Human',
                                 HumanOverruleReason: 'Lacks CFO sign-off for financial KPIs',
                             },
                             {
@@ -147,6 +152,7 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
                                 Claim: 'Claim that human approved',
                                 AIReviewerDecision: 'Approve',
                                 Status: 'Applied',
+                                PromotionRoute: 'Human',
                                 HumanOverruleReason: 'Steward approved in Graph Explorer', // Finding 596: agreement MUST NOT enter FewShotExamples!
                                 ReviewBrief: JSON.stringify({ IsRecommendationHidden: true }),
                             },
@@ -157,7 +163,20 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
                                 Claim: 'AI rejected but human approved',
                                 AIReviewerDecision: 'Reject',
                                 Status: 'Approved',
+                                PromotionRoute: 'Human',
                                 HumanOverruleReason: 'Acceptable exception for regional taxonomy',
+                                ReviewBrief: JSON.stringify({ IsRecommendationHidden: true }),
+                            },
+                            {
+                                ID: 'p-local-auto',
+                                ProposalType: 'Create Canon Concept',
+                                Title: 'Auto-Promoted Concept',
+                                Claim: 'Auto-promoted without human decision',
+                                AIReviewerDecision: 'Approve',
+                                Status: 'Applied',
+                                PromotionRoute: 'Approved by Policy',
+                                ApprovalRequestID: null,
+                                HumanOverruleReason: null,
                                 ReviewBrief: JSON.stringify({ IsRecommendationHidden: true }),
                             },
                         ],
@@ -165,10 +184,11 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
                     {
                         Success: true,
                         Results: [
-                            { ID: 'p-other-1', AIReviewerDecision: 'Approve', Status: 'Applied' },
-                            { ID: 'p-other-2', AIReviewerDecision: 'Approve', Status: 'Approved' },
-                            { ID: 'p-other-3', AIReviewerDecision: 'Reject', Status: 'Rejected' },
-                            { ID: 'p-other-4', AIReviewerDecision: 'Approve', Status: 'Rejected' },
+                            { ID: 'p-other-1', AIReviewerDecision: 'Approve', Status: 'Applied', PromotionRoute: 'Human' },
+                            { ID: 'p-other-2', AIReviewerDecision: 'Approve', Status: 'Approved', PromotionRoute: 'Human' },
+                            { ID: 'p-other-3', AIReviewerDecision: 'Reject', Status: 'Rejected', PromotionRoute: 'Human' },
+                            { ID: 'p-other-4', AIReviewerDecision: 'Approve', Status: 'Rejected', PromotionRoute: 'Human' },
+                            { ID: 'p-other-auto', AIReviewerDecision: 'Approve', Status: 'Applied', PromotionRoute: 'Approved by Policy' },
                         ],
                     },
                 ];
@@ -193,7 +213,7 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
             expect(capturedParams).toHaveLength(2);
             // Cross-graph query MUST NOT request any text fields (zero cross-graph text leak!)
             const crossQuery = capturedParams[1];
-            expect(crossQuery.Fields).toEqual(['ID', 'AIReviewerDecision', 'Status']);
+            expect(crossQuery.Fields).toEqual(['ID', 'AIReviewerDecision', 'Status', 'ApprovalRequestID', 'PromotionRoute']);
             expect(crossQuery.ExtraFilter).toContain(`[PrimaryScopeRecordID] <> '${GRAPH_A_ID}'`);
             for (const forbiddenField of ['Title', 'Claim', 'ProposedPayload', 'HumanOverruleReason', 'ReviewBrief', 'AIReviewerRationale']) {
                 expect(crossQuery.Fields).not.toContain(forbiddenField);
@@ -263,9 +283,40 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
         });
     });
 
-    describe('ReviewCanonProposalWithAI & RecordHumanOverrule', () => {
-        it('stamps reviewer columns, calibrated confidence, and blind-sampled brief onto proposal and saves', async () => {
+    describe('ReviewCanonProposalWithAI (Decision A50 & Findings 752–768)', () => {
+        it('Decision A50 (Finding 752): blind sample writes secret verdict to server-only vault, keeps AIReviewerModelID visible, leaves ledger verdict null, and never auto-promotes', async () => {
             const proposal = makeMockProposal();
+            const savedBlindRecords: Array<Partial<MJAIAgentProposalBlindReviewEntity>> = [];
+            const mockProvider = {
+                EntityByName: (name: string) =>
+                    name === PROPOSAL_BLIND_REVIEW_ENTITY ? { ID: 'ent-blind', Name: name } : undefined,
+                GetEntityObject: vi.fn().mockImplementation(async (entityName: string) => {
+                    if (entityName === PROPOSAL_BLIND_REVIEW_ENTITY) {
+                        const blindStub = {
+                            ProposalID: '',
+                            AIReviewerDecision: null as MJAIAgentProposalBlindReviewEntity['AIReviewerDecision'],
+                            AIReviewerRationale: null as string | null,
+                            AIReviewerConfidence: null as number | null,
+                            RecommendationJSON: null as string | null,
+                            LatestResult: { CompleteMessage: '' },
+                            NewRecord: vi.fn(),
+                            Save: vi.fn().mockImplementation(async () => {
+                                savedBlindRecords.push({
+                                    ProposalID: blindStub.ProposalID,
+                                    AIReviewerDecision: blindStub.AIReviewerDecision,
+                                    AIReviewerRationale: blindStub.AIReviewerRationale,
+                                    AIReviewerConfidence: blindStub.AIReviewerConfidence,
+                                    RecommendationJSON: blindStub.RecommendationJSON,
+                                });
+                                return true;
+                            }),
+                        };
+                        return blindStub;
+                    }
+                    throw new Error(`Unexpected GetEntityObject(${entityName})`);
+                }),
+            } as unknown as IMetadataProvider;
+
             const receivedInputs: CanonAIReviewModelInput[] = [];
             const fakeReviewer: ICanonAIReviewerModel = {
                 Review: async (input) => {
@@ -306,25 +357,38 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
                     BlindSampleStats: { TotalDecided: 2, AgreedCount: 1, OverruledCount: 1 },
                     CrossGraphStats: { TotalDecided: 100, AgreedCount: 90, OverruledCount: 10 },
                 },
-                BlindSampleRate: 1, // Force blind sample to verify hiding in ReviewBrief
+                BlindSampleRate: 1, // Force blind sample -> Decision A50 vault isolation!
+                AutoPromoteAfterReview: true, // Finding 753: blind sample MUST NEVER auto-promote!
                 ReviewedAt: reviewedAt,
                 ContextUser: TEST_USER,
+                Provider: mockProvider,
             });
 
             expect(receivedInputs).toHaveLength(1);
             expect(receivedInputs[0].OverruleFewShotExamples).toHaveLength(1);
+            // Decision A50: AIReviewerModelID stays visible on ledger; secret verdict lives strictly in blind vault!
             expect(proposal.AIReviewerModelID).toBe(REVIEWER_MODEL_ID);
-            expect(proposal.AIReviewerDecision).toBe('Approve');
-            expect(proposal.AIReviewerRationale).toBe('Consistent with prior board guidance.');
-            expect(proposal.AIReviewerConfidence).toBe(result.CalibratedConfidence);
+            expect(proposal.AIReviewerDecision).toBeNull();
+            expect(proposal.AIReviewerRationale).toBeNull();
+            expect(proposal.AIReviewerConfidence).toBeNull();
             expect(result.CalibratedConfidence).toBeLessThan(0.9);
             expect(proposal.AIReviewedAt).toEqual(reviewedAt);
             expect(proposal.Save).toHaveBeenCalledTimes(1);
+            expect(result.AutoPromotion).toBeUndefined();
 
+            // Verify secret verdict persisted to server-only MJ: AI Agent Proposal Blind Reviews
+            expect(savedBlindRecords).toHaveLength(1);
+            expect(savedBlindRecords[0].ProposalID).toBe(PROPOSAL_ID);
+            expect(savedBlindRecords[0].AIReviewerDecision).toBe('Approve');
+            expect(savedBlindRecords[0].AIReviewerRationale).toBe('Consistent with prior board guidance.');
+            expect(savedBlindRecords[0].AIReviewerConfidence).toBe(result.CalibratedConfidence);
+            expect(savedBlindRecords[0].RecommendationJSON).toContain('Consistent with prior board guidance.');
+
+            // Ledger ReviewBrief holds IsRecommendationHidden=true and Recommendation=null (zero secret data!)
             const storedBrief = JSON.parse(proposal.ReviewBrief ?? '{}') as CanonReviewBrief;
             expect(storedBrief.IsRecommendationHidden).toBe(true);
             expect(storedBrief.DisplayedRecommendation).toBeNull();
-            expect(storedBrief.Recommendation?.CalibratedConfidence).toBe(result.CalibratedConfidence);
+            expect(storedBrief.Recommendation).toBeNull();
             expect(result.MarkdownBrief).toContain('Blind Review Sample (D41)');
         });
 
@@ -362,31 +426,15 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
             expect(proposal.Save).not.toHaveBeenCalled();
         });
 
-        it('records HumanOverruleReason when human disagrees, skips when human agrees, and rejects empty reason', async () => {
-            const proposal = makeMockProposal({ AIReviewerDecision: 'Approve' });
+        it('Finding 768: GetConfiguredCanonReviewerModelIDs refuses when Canon Proposal Reviewer config is missing (never silently accepts unconfigured models)', async () => {
+            vi.spyOn(AIEngine, 'Instance', 'get').mockReturnValue({
+                Loaded: true,
+                Prompts: [{ ID: 'prompt-1', Name: CANON_PROPOSAL_AI_REVIEW_PROMPT_NAME }],
+                Configurations: [],
+                PromptModels: [{ PromptID: 'prompt-1', ConfigurationID: null, ModelID: REVIEWER_MODEL_ID, Priority: 10, Status: 'Active' }],
+            } as unknown as AIEngine);
 
-            const agreeRes = await RecordHumanOverrule(proposal, 'Approve', 'ignored', TEST_USER);
-            expect(agreeRes).toEqual({ IsOverrule: false, OverruleReason: null, Saved: false });
-            expect(proposal.HumanOverruleReason).toBeNull();
-            expect(proposal.Save).not.toHaveBeenCalled();
-
-            await expect(RecordHumanOverrule(proposal, 'Reject', '   ', TEST_USER)).rejects.toThrow(
-                /non-empty overruleReason is required/,
-            );
-
-            const overruleRes = await RecordHumanOverrule(
-                proposal,
-                'Reject',
-                'Contradicts Q4 revenue recognition guidance.',
-                TEST_USER,
-            );
-            expect(overruleRes).toEqual({
-                IsOverrule: true,
-                OverruleReason: 'Contradicts Q4 revenue recognition guidance.',
-                Saved: true,
-            });
-            expect(proposal.HumanOverruleReason).toBe('Contradicts Q4 revenue recognition guidance.');
-            expect(proposal.Save).toHaveBeenCalledTimes(1);
+            await expect(GetConfiguredCanonReviewerModelIDs(TEST_USER)).rejects.toThrow(/AI Configuration 'Canon Proposal Reviewer' not found/i);
         });
 
         it('Findings 594 & 614: refuses missing ActualModelID, non-Awaiting-Approval status, and non-numeric Confidence; resolves Canon Proposal Reviewer config model', async () => {
@@ -490,9 +538,10 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
             expect(rate).toBe(0.25);
 
             const blindStats = SummarizeBlindSampleAgreement([
-                { AIReviewerDecision: 'Approve', Status: 'Applied', ReviewBrief: JSON.stringify({ IsRecommendationHidden: true }) },
-                { AIReviewerDecision: 'Approve', Status: 'Rejected', ReviewBrief: JSON.stringify({ IsRecommendationHidden: true }) },
-                { AIReviewerDecision: 'Approve', Status: 'Applied', ReviewBrief: JSON.stringify({ IsRecommendationHidden: false }) },
+                { AIReviewerDecision: 'Approve', Status: 'Applied', PromotionRoute: 'Human', ReviewBrief: JSON.stringify({ IsRecommendationHidden: true }) },
+                { AIReviewerDecision: 'Approve', Status: 'Rejected', PromotionRoute: 'Human', ReviewBrief: JSON.stringify({ IsRecommendationHidden: true }) },
+                { AIReviewerDecision: 'Approve', Status: 'Applied', PromotionRoute: 'Human', ReviewBrief: JSON.stringify({ IsRecommendationHidden: false }) },
+                { AIReviewerDecision: 'Approve', Status: 'Applied', PromotionRoute: 'Approved by Policy', ReviewBrief: JSON.stringify({ IsRecommendationHidden: true }) },
             ]);
             expect(blindStats).toEqual({ TotalDecided: 2, AgreedCount: 1, OverruledCount: 1 });
         });

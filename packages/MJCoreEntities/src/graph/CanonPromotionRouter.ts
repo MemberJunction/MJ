@@ -424,6 +424,24 @@ export function EvaluatePromotionRoute(input: EvaluatePromotionRouteInput): Prom
         };
     }
 
+    if (input.ProposalType === 'Ratify Provisional Item') {
+        // Finding 762: provisional expiry ratification proposals ALWAYS require a person (never auto-ratified).
+        reasons.push(
+            'Provisional expiry ratification proposals are hard-floored to Review mode and always require a human steward decision (Finding 762).',
+        );
+        return {
+            CanAutoPromote: false,
+            PromotionRoute: 'Human',
+            TargetStatus: 'Proposed',
+            ApprovalMode: null,
+            RequiresAuditSample: false,
+            EligibleForApprovalOffering: true,
+            ReviewByDate: null,
+            D32Block: d32Block,
+            Reasons: reasons,
+        };
+    }
+
     if (d32Block.Blocked) {
         reasons.push(...d32Block.Reasons);
         return {

@@ -268,6 +268,7 @@ function baseImpactWeightForProposalType(proposalType: CanonScorerProposalType):
         case 'Supersede Notes':
         case 'Revise Concept':
         case 'Update Concept Profile':
+        case 'Ratify Provisional Item':
             return 22;
         case 'Create Canon Concept':
         case 'Draft Skill':

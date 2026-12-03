@@ -743,7 +743,10 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
                 if (params.EntityName === 'MJ: AI Agent Learning Cycle Proposals') {
                     const filterStr = typeof params.ExtraFilter === 'string' ? params.ExtraFilter : '';
                     const match = Array.from(proposalsById.values()).find((p) => filterStr.includes(p.ID));
-                    return { Success: true, Results: match ? [{ ID: match.ID, Status: match.Status }] : [] };
+                    return {
+                        Success: true,
+                        Results: match ? [{ ID: match.ID, Status: match.Status, ProposalType: match.ProposalType }] : [],
+                    };
                 }
                 if (params.EntityName === 'MJ: AI Agent Learning Cycle Proposal Sources') {
                     return { Success: true, Results: [{ ID: 'ps-1', SourceEntityID: 'e-MJ: Content Item Chunks', SourceRecordID: 'chunk-1' }] };

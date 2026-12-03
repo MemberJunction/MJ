@@ -7,7 +7,7 @@ import {
     UserInfo,
     WellKnownUserSource,
 } from '@memberjunction/core';
-import { GraphEngine, PROPOSAL_LEDGER_ENTITY } from '@memberjunction/core-entities';
+import { GraphEngine, PROPOSAL_BLIND_REVIEW_ENTITY, PROPOSAL_LEDGER_ENTITY } from '@memberjunction/core-entities';
 import { EnsureCanonProposalAndContextReadHooksRegistered } from '@memberjunction/core-entities-server';
 import { ResolverBase } from '../generic/ResolverBase';
 
@@ -19,10 +19,10 @@ const GRAPH_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const GRAPHS_ENTITY_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
 const PROPOSAL_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 
-const BLIND_BRIEF = JSON.stringify({
+const BLIND_LEDGER_BRIEF = JSON.stringify({
     WhatIsProposed: { ProposalID: PROPOSAL_ID, ProposalType: 'Create Canon Concept', Title: 'Secret Term', Claim: 'Claim', TargetSummary: 'Target' },
     IsRecommendationHidden: true,
-    Recommendation: { Decision: 'Approve', Rationale: 'Hidden AI rationale', Confidence: 0.91, ReviewerModelID: 'm-rev', CalibratedConfidence: 0.89 },
+    Recommendation: null,
     DisplayedRecommendation: null,
 });
 
@@ -68,6 +68,21 @@ function makeProposalProvider(): IMetadataProvider {
             { ID: 'f10', EntityID: 'e-prop', Sequence: 10, Name: 'ReviewBrief', Type: 'nvarchar' },
         ],
     });
+    const blindEntity = new EntityInfo({
+        ID: 'e-blind',
+        Name: PROPOSAL_BLIND_REVIEW_ENTITY,
+        SchemaName: '__mj',
+        BaseTable: 'AIAgentProposalBlindReview',
+        BaseView: 'vwAIAgentProposalBlindReviews',
+        Fields: [
+            { ID: 'b1', EntityID: 'e-blind', Sequence: 1, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true },
+            { ID: 'b2', EntityID: 'e-blind', Sequence: 2, Name: 'ProposalID', Type: 'uniqueidentifier' },
+            { ID: 'b3', EntityID: 'e-blind', Sequence: 3, Name: 'AIReviewerDecision', Type: 'nvarchar' },
+            { ID: 'b4', EntityID: 'e-blind', Sequence: 4, Name: 'AIReviewerRationale', Type: 'nvarchar' },
+            { ID: 'b5', EntityID: 'e-blind', Sequence: 5, Name: 'AIReviewerConfidence', Type: 'decimal' },
+            { ID: 'b6', EntityID: 'e-blind', Sequence: 6, Name: 'RecommendationJSON', Type: 'nvarchar' },
+        ],
+    });
     const graphsEntity = new EntityInfo({
         ID: GRAPHS_ENTITY_ID,
         Name: 'MJ: Graphs',
@@ -78,16 +93,17 @@ function makeProposalProvider(): IMetadataProvider {
     });
     return {
         ProviderType: 'Database',
-        Entities: [propEntity, graphsEntity],
+        Entities: [propEntity, blindEntity, graphsEntity],
         EntityByName: (name: string) => {
             if (name === PROPOSAL_LEDGER_ENTITY) return propEntity;
+            if (name === PROPOSAL_BLIND_REVIEW_ENTITY) return blindEntity;
             if (name === 'MJ: Graphs') return graphsEntity;
             return undefined;
         },
     } as unknown as IMetadataProvider;
 }
 
-describe('Single-record GraphQL read authorization and D41 blind-sample redaction for proposals (Finding 736)', () => {
+describe('Single-record GraphQL read authorization for Proposals and Decision A50 Blind Reviews (Findings 736 & 752)', () => {
     beforeEach(() => {
         EnsureCanonProposalAndContextReadHooksRegistered();
         vi.spyOn(WellKnownUserSource.Instance, 'IsSystemUser').mockImplementation(
@@ -119,11 +135,11 @@ describe('Single-record GraphQL read authorization and D41 blind-sample redactio
                 PrimaryScopeEntityID: GRAPHS_ENTITY_ID,
                 PrimaryScopeRecordID: GRAPH_ID,
                 Status: 'Awaiting Approval',
-                AIReviewerDecision: 'Approve',
-                AIReviewerRationale: 'Hidden AI rationale',
-                AIReviewerConfidence: 0.91,
+                AIReviewerDecision: null,
+                AIReviewerRationale: null,
+                AIReviewerConfidence: null,
                 AIReviewerModelID: 'm-rev',
-                ReviewBrief: BLIND_BRIEF,
+                ReviewBrief: BLIND_LEDGER_BRIEF,
             },
             unauthUser,
             provider,
@@ -131,7 +147,7 @@ describe('Single-record GraphQL read authorization and D41 blind-sample redactio
         expect(mapped).toBeNull();
     });
 
-    it('redacts blind-sampled AI reviewer fields through ResolverBase.MapFieldNamesToCodeNames for Owners and proposers while unsettled, and reveals once settled', async () => {
+    it('Decision A50 (Finding 752): keeps AIReviewerModelID visible on ledger row while returning null for EVERY non-system single-record read of MJ: AI Agent Proposal Blind Reviews', async () => {
         const provider = makeProposalProvider();
         const ownerUser = makeUser(OWNER_ID, 'Owner', provider);
         const proposerUser = makeUser(PROPOSER_ID, 'User', provider);
@@ -143,45 +159,41 @@ describe('Single-record GraphQL read authorization and D41 blind-sample redactio
         } as unknown as RunView);
 
         const resolver = new TestProposalResolver();
-        const makeOpenRow = () => ({
-            ID: PROPOSAL_ID,
-            UserID: PROPOSER_ID,
-            PrimaryScopeEntityID: GRAPHS_ENTITY_ID,
-            PrimaryScopeRecordID: GRAPH_ID,
-            Status: 'Awaiting Approval',
-            AIReviewerDecision: 'Approve',
-            AIReviewerRationale: 'Hidden AI rationale',
-            AIReviewerConfidence: 0.91,
-            AIReviewerModelID: 'm-rev',
-            ReviewBrief: BLIND_BRIEF,
-        });
-
-        // Owner reading unsettled blind-sampled proposal gets redacted fields
-        const ownerMapped = await resolver.MapSingle(PROPOSAL_LEDGER_ENTITY, makeOpenRow(), ownerUser, provider);
-        expect(ownerMapped).not.toBeNull();
-        expect(ownerMapped!['AIReviewerDecision']).toBeNull();
-        expect(ownerMapped!['AIReviewerRationale']).toBeNull();
-        expect(ownerMapped!['AIReviewerConfidence']).toBeNull();
-        expect(ownerMapped!['AIReviewerModelID']).toBeNull();
-        expect(JSON.parse(String(ownerMapped!['ReviewBrief']))['Recommendation']).toBeNull();
-
-        // Proposer reading unsettled blind-sampled proposal also gets redacted fields
-        const proposerMapped = await resolver.MapSingle(PROPOSAL_LEDGER_ENTITY, makeOpenRow(), proposerUser, provider);
-        expect(proposerMapped).not.toBeNull();
-        expect(proposerMapped!['AIReviewerDecision']).toBeNull();
-
-        // System user sees unredacted fields even while unsettled
-        const systemMapped = await resolver.MapSingle(PROPOSAL_LEDGER_ENTITY, makeOpenRow(), systemUser, provider);
-        expect(systemMapped!['AIReviewerDecision']).toBe('Approve');
-
-        // Once settled, Owner sees full AIReviewerDecision & ReviewBrief for audit
-        const settledMapped = await resolver.MapSingle(
+        // Authorized Owner reading blind-sampled ledger row sees AIReviewerModelID (not secret) while answer is absent on row
+        const ledgerMapped = await resolver.MapSingle(
             PROPOSAL_LEDGER_ENTITY,
-            { ...makeOpenRow(), Status: 'Applied' },
+            {
+                ID: PROPOSAL_ID,
+                UserID: PROPOSER_ID,
+                PrimaryScopeEntityID: GRAPHS_ENTITY_ID,
+                PrimaryScopeRecordID: GRAPH_ID,
+                Status: 'Awaiting Approval',
+                AIReviewerDecision: null,
+                AIReviewerRationale: null,
+                AIReviewerConfidence: null,
+                AIReviewerModelID: 'm-rev',
+                ReviewBrief: BLIND_LEDGER_BRIEF,
+            },
             ownerUser,
             provider,
         );
-        expect(settledMapped!['AIReviewerDecision']).toBe('Approve');
-        expect(settledMapped!['AIReviewerRationale']).toBe('Hidden AI rationale');
+        expect(ledgerMapped).not.toBeNull();
+        expect(ledgerMapped!['AIReviewerModelID']).toBe('m-rev');
+        expect(ledgerMapped!['AIReviewerDecision']).toBeNull();
+
+        // Single-record GraphQL read of MJ: AI Agent Proposal Blind Reviews returns null for Owner AND steward; allowed ONLY for system user
+        const blindRow = {
+            ID: 'br-1',
+            ProposalID: PROPOSAL_ID,
+            AIReviewerDecision: 'Approve',
+            AIReviewerRationale: 'Hidden AI rationale',
+            AIReviewerConfidence: 0.91,
+            RecommendationJSON: '{"Decision":"Approve"}',
+        };
+        expect(await resolver.MapSingle(PROPOSAL_BLIND_REVIEW_ENTITY, { ...blindRow }, ownerUser, provider)).toBeNull();
+        expect(await resolver.MapSingle(PROPOSAL_BLIND_REVIEW_ENTITY, { ...blindRow }, proposerUser, provider)).toBeNull();
+        const sysBlind = await resolver.MapSingle(PROPOSAL_BLIND_REVIEW_ENTITY, { ...blindRow }, systemUser, provider);
+        expect(sysBlind).not.toBeNull();
+        expect(sysBlind!['AIReviewerDecision']).toBe('Approve');
     });
 });

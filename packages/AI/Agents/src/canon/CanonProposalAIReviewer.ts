@@ -20,7 +20,6 @@
 import {
     LogError,
     LogWarning,
-    Metadata,
     RunView,
     ServerOperationScopeManager,
     type IMetadataProvider,
@@ -29,22 +28,18 @@ import {
 import {
     ApplyAutomaticProposalPromotion,
     ClassifyReviewBriefBlindSample,
-    DidAIReviewerAgreeWithDecision,
+    EvaluateHumanAIAgreement,
     GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
-    GRAPH_PROPOSAL_OVERRULE_STAMP_OPERATION,
-    IsHumanDecisionOverrulingAI,
-    LockAndReadProposalRowInTx,
-    MapProposalStatusToHumanDecision,
-    RunWithInMemoryProposalLock,
     type AutomaticProposalPromotionResult,
-    type CanonHumanDecisionOutcome,
     type MJAIAgentLearningCycleProposalEntity,
 } from '@memberjunction/core-entities';
 import { AIPromptParams } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
-import { CleanAndParseJSON, EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { CleanAndParseJSON, EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
+    LoadHumanSettledRequestIds,
+    PersistCanonAIReviewStampAtomically,
     ReadCanonKnowledgeHubNumericSetting,
 } from './CanonProposalReviewBatchHelpers';
 import {
@@ -210,13 +205,6 @@ export interface ReviewCanonProposalWithAIResult {
     readonly AutoPromotionResult: AutomaticProposalPromotionResult | null;
 }
 
-/** Result returned by {@link RecordHumanOverrule}. */
-export interface RecordHumanOverruleResult {
-    readonly IsOverrule: boolean;
-    readonly OverruleReason: string | null;
-    readonly Saved: boolean;
-}
-
 interface LocalProposalHistoryRow {
     ID: string;
     ProposalType: CanonReviewProposalType;
@@ -226,12 +214,16 @@ interface LocalProposalHistoryRow {
     Status: CanonProposalLedgerStatus;
     HumanOverruleReason: string | null;
     ReviewBrief?: string | null;
+    ApprovalRequestID?: string | null;
+    PromotionRoute?: MJAIAgentLearningCycleProposalEntity['PromotionRoute'] | null;
 }
 
 interface CrossGraphProposalCountRow {
     ID: string;
     AIReviewerDecision: MJAIAgentLearningCycleProposalEntity['AIReviewerDecision'];
     Status: CanonProposalLedgerStatus;
+    ApprovalRequestID?: string | null;
+    PromotionRoute?: MJAIAgentLearningCycleProposalEntity['PromotionRoute'] | null;
 }
 
 interface ManagedPromptReviewJsonPayload {
@@ -292,18 +284,20 @@ export function AssertDistinctReviewerModel(
 }
 
 function summarizeAgreementRows(
-    rows: readonly Pick<CrossGraphProposalCountRow, 'AIReviewerDecision' | 'Status'>[],
+    rows: readonly Pick<CrossGraphProposalCountRow, 'AIReviewerDecision' | 'Status' | 'ApprovalRequestID' | 'PromotionRoute'>[],
+    humanSettledRequestIds?: UUIDSet | ReadonlySet<string> | null,
 ): CanonAgreementStats {
     let totalDecided = 0;
     let agreedCount = 0;
     let overruledCount = 0;
     for (const row of rows) {
-        const outcome = MapProposalStatusToHumanDecision(row.Status);
-        if (!outcome || !row.AIReviewerDecision) {
+        // Finding 753: single canonical human-settlement & agreement definition (excludes auto-promotions).
+        const evalResult = EvaluateHumanAIAgreement(row, { HumanSettledRequestIds: humanSettledRequestIds });
+        if (!evalResult.IsHumanSettled || evalResult.AgreedWithAI === null) {
             continue;
         }
         totalDecided++;
-        if (DidAIReviewerAgreeWithDecision(row.AIReviewerDecision, outcome)) {
+        if (evalResult.AgreedWithAI) {
             agreedCount++;
         } else {
             overruledCount++;
@@ -354,12 +348,18 @@ export async function GetConfiguredCanonReviewerModelIDs(
     const config = (AIEngine.Instance.Configurations ?? []).find(
         (c) => (c.Name ?? '').trim().toLowerCase() === configName,
     );
+    // Finding 768: fail CLOSED when the dedicated reviewer configuration is missing (never fall back to unfiltered models).
+    if (!config) {
+        throw new Error(
+            `GetConfiguredCanonReviewerModelIDs: AI Configuration '${options?.ConfigurationName ?? CANON_PROPOSAL_REVIEWER_CONFIG_NAME}' not found in AIEngine (Finding 768).`,
+        );
+    }
     return (AIEngine.Instance.PromptModels ?? [])
         .filter((pm) => {
             if (!UUIDsEqual(pm.PromptID, prompt.ID) || pm.Status !== 'Active' || !pm.ModelID) {
                 return false;
             }
-            if (config && pm.ConfigurationID && !UUIDsEqual(pm.ConfigurationID, config.ID)) {
+            if (pm.ConfigurationID && !UUIDsEqual(pm.ConfigurationID, config.ID)) {
                 return false;
             }
             return true;
@@ -394,21 +394,19 @@ export async function ResolveIndependentReviewerModelID(
     return eligible[0];
 }
 
-/** Summarizes human-AI agreement strictly across settled proposals flagged as D41 blind samples (`IsRecommendationHidden === true`, Finding 595). */
+/** Summarizes human-AI agreement strictly across human-settled D41 blind samples (`IsRecommendationHidden === true`, Findings 595 & 753). */
 export function SummarizeBlindSampleAgreement(
-    rows: readonly Pick<LocalProposalHistoryRow, 'AIReviewerDecision' | 'Status' | 'ReviewBrief'>[],
+    rows: readonly Pick<LocalProposalHistoryRow, 'AIReviewerDecision' | 'Status' | 'ReviewBrief' | 'ApprovalRequestID' | 'PromotionRoute'>[],
+    humanSettledRequestIds?: UUIDSet | ReadonlySet<string> | null,
 ): CanonAgreementStats {
     const blindRows = rows.filter((row) => ClassifyReviewBriefBlindSample(row.ReviewBrief) === 'blind');
-    return summarizeAgreementRows(blindRows);
+    return summarizeAgreementRows(blindRows, humanSettledRequestIds);
 }
 
 /**
- * Loads D41 overrule calibration context for a proposal's target graph:
- * - Queries prior settled proposals on `graphId` with non-empty `HumanOverruleReason` (and genuine
- *   AI-human disagreement, Finding 596) as bounded few-shot examples, plus local `GraphStats` and
- *   `BlindSampleStats` (Finding 595).
- * - Queries cross-graph **counts-only** agreement statistics (`ID`, `AIReviewerDecision`, `Status`
- *   ONLY — NEVER reads or returns proposal text, titles, claims, or overrule reasons from other graphs).
+ * Loads D41 overrule calibration context for a proposal's target graph (Findings 595, 596, 739, 753 & 768):
+ * - Counts ONLY human-settled rows via canonical {@link EvaluateHumanAIAgreement} (excluding Policy / AI Reviewer auto-promotions).
+ * - Cross-graph calibration queries ONLY non-text columns (counts-only) with zero proposal text leak.
  */
 export async function LoadOverruleCalibrationContext(
     graphId: string,
@@ -430,6 +428,11 @@ export async function LoadOverruleCalibrationContext(
         };
     }
 
+    const resolvedProvider = provider ?? contextUser?.OwningProvider;
+    if (!resolvedProvider) {
+        throw new Error('LoadOverruleCalibrationContext: a metadata provider is required (Finding 768).');
+    }
+
     const configuredMaxFewShot =
         options?.MaxFewShotExamples !== undefined
             ? options.MaxFewShotExamples
@@ -440,7 +443,7 @@ export async function LoadOverruleCalibrationContext(
                   MAX_OVERRULE_FEW_SHOT_EXAMPLES_LIMIT,
                   true,
                   contextUser,
-                  provider,
+                  resolvedProvider,
               );
     const configuredMaxHistory =
         options?.MaxHistoryRows !== undefined
@@ -452,13 +455,12 @@ export async function LoadOverruleCalibrationContext(
                   5000, // Hard sanity ceiling on calibration history scan rows
                   true,
                   contextUser,
-                  provider,
+                  resolvedProvider,
               );
     const maxFewShot = Math.max(0, Math.min(MAX_OVERRULE_FEW_SHOT_EXAMPLES_LIMIT, Math.floor(configuredMaxFewShot)));
     const maxHistoryRows = Math.max(1, Math.floor(configuredMaxHistory));
 
-    const resolvedProvider = provider ?? contextUser?.OwningProvider ?? Metadata.Provider;
-    const graphsEntityId = resolvedProvider?.EntityByName?.(GRAPHS_ENTITY)?.ID ?? null;
+    const graphsEntityId = resolvedProvider.EntityByName?.(GRAPHS_ENTITY)?.ID ?? null;
     const scopeEntityClause = graphsEntityId
         ? `[PrimaryScopeEntityID] = '${EscapeSQLString(graphsEntityId)}' AND `
         : '';
@@ -468,7 +470,7 @@ export async function LoadOverruleCalibrationContext(
     const escapedGraphId = EscapeSQLString(trimmedGraphId);
     const settledClause = `[AIReviewerDecision] IS NOT NULL AND [Status] IN ('Approved', 'Applied', 'Rejected')`;
 
-    const rv = resolvedProvider ? RunView.FromMetadataProvider(resolvedProvider) : new RunView();
+    const rv = RunView.FromMetadataProvider(resolvedProvider);
     const [localRes, crossRes] = await ServerOperationScopeManager.Instance.RunWithAuthority(
         {
             operationKey: GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
@@ -490,6 +492,8 @@ export async function LoadOverruleCalibrationContext(
                             'Status',
                             'HumanOverruleReason',
                             'ReviewBrief',
+                            'ApprovalRequestID',
+                            'PromotionRoute',
                         ],
                         ExtraFilter: `${scopeEntityClause}[PrimaryScopeRecordID] = '${escapedGraphId}' AND ${settledClause}${decisionClassClause}`,
                         OrderBy: '__mj_UpdatedAt DESC',
@@ -499,7 +503,7 @@ export async function LoadOverruleCalibrationContext(
                     {
                         // D41 privacy boundary: cross-graph query requests ONLY non-text columns (counts-only).
                         EntityName: PROPOSAL_LEDGER_ENTITY,
-                        Fields: ['ID', 'AIReviewerDecision', 'Status'],
+                        Fields: ['ID', 'AIReviewerDecision', 'Status', 'ApprovalRequestID', 'PromotionRoute'],
                         ExtraFilter: `${scopeEntityClause}[PrimaryScopeRecordID] IS NOT NULL AND [PrimaryScopeRecordID] <> '${escapedGraphId}' AND ${settledClause}${decisionClassClause}`,
                         OrderBy: '__mj_UpdatedAt DESC',
                         MaxRows: maxHistoryRows,
@@ -524,15 +528,26 @@ export async function LoadOverruleCalibrationContext(
     const localRows = localRes.Success ? (localRes.Results as LocalProposalHistoryRow[]) : [];
     const crossRows = crossRes.Success ? (crossRes.Results as CrossGraphProposalCountRow[]) : [];
 
+    // Finding 753: identify human-settled requests (ResponseByUserID IS NOT NULL) so auto-promoted
+    // proposals NEVER count toward human-AI agreement in calibration.
+    const allRequestIds = Array.from(
+        new UUIDSet(
+            [...localRows, ...crossRows]
+                .map((r) => r.ApprovalRequestID)
+                .filter((id): id is string => typeof id === 'string' && id.trim().length > 0),
+        ),
+    );
+    const humanRequestIds = await LoadHumanSettledRequestIds(allRequestIds, contextUser, resolvedProvider);
+
     const fewShotExamples: CanonOverruleFewShotExample[] = [];
     for (const row of localRows) {
         if (fewShotExamples.length >= maxFewShot) {
             break;
         }
         const reason = row.HumanOverruleReason?.trim() ?? '';
-        const outcome = MapProposalStatusToHumanDecision(row.Status);
-        // Findings 596 & 741: only genuine AI-human disagreements (canonical rule) enter few-shot memory.
-        if (!reason || !outcome || !row.AIReviewerDecision || DidAIReviewerAgreeWithDecision(row.AIReviewerDecision, outcome)) {
+        const evalResult = EvaluateHumanAIAgreement(row, { HumanSettledRequestIds: humanRequestIds });
+        // Findings 596, 741 & 753: only genuine human disagreements enter few-shot memory.
+        if (!reason || !evalResult.IsHumanSettled || evalResult.AgreedWithAI !== false || !evalResult.HumanOutcome || !row.AIReviewerDecision) {
             continue;
         }
         fewShotExamples.push({
@@ -541,7 +556,7 @@ export async function LoadOverruleCalibrationContext(
             Title: (row.Title ?? '').trim(),
             Claim: (row.Claim ?? '').trim(),
             AIReviewerDecision: row.AIReviewerDecision,
-            HumanOutcome: outcome,
+            HumanOutcome: evalResult.HumanOutcome,
             HumanOverruleReason: reason,
         });
     }
@@ -550,9 +565,9 @@ export async function LoadOverruleCalibrationContext(
         GraphID: trimmedGraphId,
         DecisionClass: normalizedClass,
         FewShotExamples: fewShotExamples,
-        GraphStats: summarizeAgreementRows(localRows),
-        BlindSampleStats: SummarizeBlindSampleAgreement(localRows),
-        CrossGraphStats: summarizeAgreementRows(crossRows),
+        GraphStats: summarizeAgreementRows(localRows, humanRequestIds),
+        BlindSampleStats: SummarizeBlindSampleAgreement(localRows, humanRequestIds),
+        CrossGraphStats: summarizeAgreementRows(crossRows, humanRequestIds),
     };
 }
 
@@ -724,11 +739,45 @@ export class ManagedPromptCanonAIReviewerModel implements ICanonAIReviewerModel 
  * 7. Stamps `AIReviewer*` & `ReviewBrief` onto the proposal row, and when `AutoPromoteAfterReview` is true,
  *    invokes `ApplyAutomaticProposalPromotion` (Slice 5.3 / Finding 633).
  */
+async function tryAutoPromoteAfterAIReview(
+    params: ReviewCanonProposalWithAIParams,
+    brief: CanonReviewBrief,
+    decision: CanonAIReviewerDecisionValue,
+): Promise<AutomaticProposalPromotionResult | null> {
+    // Finding 753: a D41 blind-sampled proposal MUST ALWAYS go to a person (never auto-promoted!).
+    if (brief.IsRecommendationHidden || params.SaveProposal === false || params.AutoPromoteAfterReview !== true) {
+        return null;
+    }
+    const proposal = params.Proposal;
+    const providerForAuto = params.Provider;
+    const providerSupportsEntityTx =
+        providerForAuto != null &&
+        'SupportsEntityTransactions' in providerForAuto &&
+        (providerForAuto as { SupportsEntityTransactions?: boolean }).SupportsEntityTransactions === true &&
+        'BeginEntityTransaction' in providerForAuto;
+    if (
+        decision !== 'Approve' ||
+        proposal.Status !== 'Awaiting Approval' ||
+        (!proposal.AppliedGraphConceptID && !proposal.AppliedGraphEdgeID) ||
+        !providerSupportsEntityTx ||
+        !providerForAuto
+    ) {
+        return null;
+    }
+    return ApplyAutomaticProposalPromotion(
+        { Proposal: proposal, Now: params.ReviewedAt },
+        params.ContextUser,
+        providerForAuto,
+    );
+}
+
+/**
+ * End-to-end Canon Proposal AI Reviewer (Wave 5 Slice 5.2 / Findings 594–596, 614, 633, 728, 752–757).
+ */
 export async function ReviewCanonProposalWithAI(
     params: ReviewCanonProposalWithAIParams,
 ): Promise<ReviewCanonProposalWithAIResult> {
     const proposal = params.Proposal;
-    // Findings 614 & 728: refuse reviewing proposals that are already settled, Draft, or already AI-reviewed.
     if (proposal.Status !== 'Awaiting Approval') {
         throw new Error(
             `CanonProposalAIReviewer: proposal '${proposal.ID}' has status '${proposal.Status}' and cannot be AI-reviewed (only 'Awaiting Approval' proposals may be reviewed).`,
@@ -739,7 +788,6 @@ export async function ReviewCanonProposalWithAI(
             `CanonProposalAIReviewer: proposal '${proposal.ID}' was already AI-reviewed at ${String(proposal.AIReviewedAt)}; re-reviewing is refused (Finding 728).`,
         );
     }
-    // Finding 594 & 730: read ProposingModelID strictly from the stored proposal row (no caller override).
     const proposingModelId = proposal.ProposingModelID;
     AssertDistinctReviewerModel(proposingModelId, params.ReviewerModelID);
 
@@ -769,7 +817,6 @@ export async function ReviewCanonProposalWithAI(
         ContextUser: params.ContextUser,
     });
 
-    // Finding 594: refuse whenever the runner omits ActualModelID or matches ProposingModelID.
     if (!modelOutput.ActualModelID?.trim()) {
         throw new Error(
             `CanonProposalAIReviewer: reviewer model runner did not report ActualModelID for proposal '${proposal.ID}'; refusing to stamp review without verified model separation (D33/A7).`,
@@ -777,7 +824,6 @@ export async function ReviewCanonProposalWithAI(
     }
     AssertDistinctReviewerModel(proposingModelId, modelOutput.ActualModelID);
 
-    // Finding 750: refuse non-numeric or out-of-range Confidence on ALL reviewer models (never coerce to 0).
     if (
         typeof modelOutput.Confidence !== 'number' ||
         !Number.isFinite(modelOutput.Confidence) ||
@@ -789,7 +835,6 @@ export async function ReviewCanonProposalWithAI(
         );
     }
     const rawConfidence = modelOutput.Confidence;
-    // Finding 739: prefer unbiased D41 blind-sample agreement stats when available for calibration.
     const localStatsForCalibration =
         calibrationContext.BlindSampleStats.TotalDecided > 0
             ? calibrationContext.BlindSampleStats
@@ -837,82 +882,20 @@ export async function ReviewCanonProposalWithAI(
     });
 
     if (params.SaveProposal !== false) {
-        const lockProvider = params.Provider ?? params.ContextUser?.OwningProvider ?? Metadata.Provider;
-        const persistStamp = async (): Promise<void> => {
-            // Findings 728 & 735: re-verify authoritative stored Status & AIReviewedAt under lock before saving.
-            if (lockProvider && typeof (lockProvider as { ExecuteSQL?: unknown }).ExecuteSQL === 'function') {
-                const stored = await LockAndReadProposalRowInTx(proposal.ID, params.ContextUser, lockProvider, 'AI review');
-                if (stored.Status !== 'Awaiting Approval') {
-                    throw new Error(
-                        `CanonProposalAIReviewer: proposal '${proposal.ID}' changed status to '${stored.Status}' concurrently and cannot be stamped (Finding 735).`,
-                    );
-                }
-                if (stored.AIReviewedAt != null) {
-                    throw new Error(
-                        `CanonProposalAIReviewer: proposal '${proposal.ID}' was already AI-reviewed concurrently at ${String(stored.AIReviewedAt)}; refusing duplicate stamp (Finding 728).`,
-                    );
-                }
-            }
-            proposal.AIReviewerModelID = effectiveReviewerModelId;
-            proposal.AIReviewerDecision = modelOutput.Decision;
-            proposal.AIReviewerRationale = modelOutput.Rationale;
-            proposal.AIReviewerConfidence = calibratedConfidence;
-            proposal.AIReviewedAt = params.ReviewedAt ?? new Date();
-            proposal.ReviewBrief = JSON.stringify(brief);
-
-            const saved = await ServerOperationScopeManager.Instance.RunWithAuthority(
-                {
-                    operationKey: GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
-                    source: 'ServerEngine',
-                    allowedEntities: [PROPOSAL_LEDGER_ENTITY],
-                    userId: proposal.ContextCurrentUser?.ID ?? params.ContextUser.ID,
-                    targetRecordId: proposal.ID,
-                },
-                () => proposal.Save(),
-            );
-            if (!saved) {
-                throw new Error(
-                    `ReviewCanonProposalWithAI: failed saving proposal '${proposal.ID}': ${proposal.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-                );
-            }
-        };
-
-        if (lockProvider) {
-            await RunWithInMemoryProposalLock(
-                proposal.ID,
-                lockProvider,
-                `Proposal '${proposal.ID}' is already being reviewed or settled concurrently.`,
-                persistStamp,
-            );
-        } else {
-            await persistStamp();
-        }
+        await PersistCanonAIReviewStampAtomically({
+            Proposal: proposal,
+            Brief: brief,
+            EffectiveReviewerModelID: effectiveReviewerModelId,
+            Decision: modelOutput.Decision,
+            Rationale: modelOutput.Rationale,
+            CalibratedConfidence: calibratedConfidence,
+            ReviewedAt: params.ReviewedAt ?? new Date(),
+            ContextUser: params.ContextUser,
+            Provider: params.Provider,
+        });
     }
 
-    // Slice 5.3 / Finding 586: automatically evaluate governed promotion when an independent
-    // AI Reviewer approves a persisted Awaiting Approval proposal on a transactional provider.
-    let autoPromotionResult: AutomaticProposalPromotionResult | null = null;
-    const providerForAuto = params.Provider;
-    const providerSupportsEntityTx =
-        providerForAuto != null &&
-        'SupportsEntityTransactions' in providerForAuto &&
-        (providerForAuto as { SupportsEntityTransactions?: boolean }).SupportsEntityTransactions === true &&
-        'BeginEntityTransaction' in providerForAuto;
-    if (
-        params.SaveProposal !== false &&
-        params.AutoPromoteAfterReview === true &&
-        modelOutput.Decision === 'Approve' &&
-        proposal.Status === 'Awaiting Approval' &&
-        (proposal.AppliedGraphConceptID || proposal.AppliedGraphEdgeID) &&
-        providerSupportsEntityTx &&
-        providerForAuto
-    ) {
-        autoPromotionResult = await ApplyAutomaticProposalPromotion(
-            { Proposal: proposal, Now: params.ReviewedAt },
-            params.ContextUser,
-            providerForAuto,
-        );
-    }
+    const autoPromotionResult = await tryAutoPromoteAfterAIReview(params, brief, modelOutput.Decision);
 
     return {
         Proposal: proposal,
@@ -922,69 +905,5 @@ export async function ReviewCanonProposalWithAI(
         CalibratedConfidence: calibratedConfidence,
         CalibrationContext: calibrationContext,
         AutoPromotionResult: autoPromotionResult,
-    };
-}
-
-function normalizeOverruleHumanDecision(
-    humanDecision: CanonHumanDecisionOutcome | CanonAIReviewerDecisionValue,
-): CanonHumanDecisionOutcome {
-    if (humanDecision === 'Approved' || humanDecision === 'Provisional' || humanDecision === 'Rejected') {
-        return humanDecision;
-    }
-    if (humanDecision === 'Approve') {
-        return 'Approved';
-    }
-    return 'Rejected';
-}
-
-/**
- * Records a human reviewer's `HumanOverruleReason` on a proposal when `humanDecision` overrules
- * `proposal.AIReviewerDecision` using the single canonical {@link IsHumanDecisionOverrulingAI}
- * rule from `@memberjunction/core-entities` (D41 / Finding 741).
- */
-export async function RecordHumanOverrule(
-    proposal: MJAIAgentLearningCycleProposalEntity,
-    humanDecision: CanonHumanDecisionOutcome | CanonAIReviewerDecisionValue,
-    overruleReason: string | null | undefined,
-    _contextUser: UserInfo,
-    options?: { readonly SaveProposal?: boolean },
-): Promise<RecordHumanOverruleResult> {
-    const aiDecision = proposal.AIReviewerDecision;
-    const normalizedOutcome = normalizeOverruleHumanDecision(humanDecision);
-    if (!aiDecision || !IsHumanDecisionOverrulingAI(aiDecision, normalizedOutcome)) {
-        return { IsOverrule: false, OverruleReason: null, Saved: false };
-    }
-
-    const trimmedReason = (overruleReason ?? '').trim();
-    if (trimmedReason.length === 0) {
-        throw new Error(
-            `RecordHumanOverrule: non-empty overruleReason is required when human decision '${humanDecision}' overrules AI recommendation '${aiDecision}' on proposal '${proposal.ID}'.`,
-        );
-    }
-
-    proposal.HumanOverruleReason = trimmedReason;
-    let saved = false;
-    if (options?.SaveProposal !== false) {
-        saved = await ServerOperationScopeManager.Instance.RunWithAuthority(
-            {
-                operationKey: GRAPH_PROPOSAL_OVERRULE_STAMP_OPERATION,
-                source: 'ServerEngine',
-                allowedEntities: [PROPOSAL_LEDGER_ENTITY],
-                userId: proposal.ContextCurrentUser?.ID ?? _contextUser.ID,
-                targetRecordId: proposal.ID,
-            },
-            () => proposal.Save(),
-        );
-        if (!saved) {
-            throw new Error(
-                `RecordHumanOverrule: failed saving overrule reason for proposal '${proposal.ID}': ${proposal.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-            );
-        }
-    }
-
-    return {
-        IsOverrule: true,
-        OverruleReason: trimmedReason,
-        Saved: saved,
     };
 }

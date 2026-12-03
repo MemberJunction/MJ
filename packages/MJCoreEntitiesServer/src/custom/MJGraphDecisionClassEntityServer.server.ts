@@ -155,6 +155,15 @@ export class MJGraphDecisionClassEntityServer extends MJGraphDecisionClassEntity
                 ValidationErrorType.Failure,
             );
         }
+        // Finding 762: 'Ratify Provisional Item' is hard-floored to 'Review' mode (never Auto / Auto With Audit).
+        if (this.DecisionClass.trim().toLowerCase().startsWith('ratify provisional item') && this.Mode !== 'Review') {
+            return new ValidationErrorInfo(
+                'Mode',
+                `DecisionClass '${this.DecisionClass}' is hard-floored to 'Review' mode and cannot be set to '${this.Mode}' (Finding 762).`,
+                this.Mode,
+                ValidationErrorType.Failure,
+            );
+        }
 
         const denial = await this.evaluateDirectHumanAndApproveAsync(CollectAffectedGraphIds(this));
         if (denial) {

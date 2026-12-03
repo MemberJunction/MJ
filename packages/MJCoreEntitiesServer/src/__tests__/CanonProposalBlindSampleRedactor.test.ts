@@ -4,50 +4,46 @@ import {
     ServerOperationScopeManager,
     WellKnownUserSource,
     type IMetadataProvider,
-    type RunViewParams,
     type RunViewResult,
     type UserInfo,
 } from '@memberjunction/core';
-import { GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION, PROPOSAL_LEDGER_ENTITY } from '@memberjunction/core-entities';
 import {
-    CanonProposalBlindSamplePostRunViewHook,
-    CanonProposalBlindSamplePreRunViewHook,
-    IsEntityBlindSampleRedacted,
-    IsProposalBlindSampled,
-    RedactBlindSampledProposalEntity,
-    RedactBlindSampledProposalRow,
-    ShouldWithholdBlindSampledProposal,
+    GRAPH_PROPOSAL_BLIND_REVIEW_OPERATION,
+    GRAPH_PROPOSAL_PROVISIONAL_EXPIRY_OPERATION,
+    PROPOSAL_BLIND_REVIEW_ENTITY,
+    PROPOSAL_LEDGER_ENTITY,
+    PROVISIONAL_EXPIRY_SAMPLER_STRATEGY,
+    RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE,
+} from '@memberjunction/core-entities';
+import {
+    CanonProposalBlindReviewPostRunViewHook,
+    CanonProposalBlindReviewPreRunViewHook,
+    CheckSingleBlindReviewRecordForUser,
+    FilterBlindReviewRecordChangeRows,
+    IsAuthorizedForBlindReviewStore,
 } from '../custom/CanonProposalBlindSampleRedactor';
 import {
     GraphRecordChangesPostRunViewHook,
     GraphRecordChangesPreRunViewHook,
 } from '../custom/GraphRecordChangesReadSecurityHook';
-import { ValidateAuthoritativeAIReviewStampInDbAsync } from '../custom/canonProposalServerGuards';
+import {
+    ValidateAuthoritativeAIReviewStampInDbAsync,
+    ValidateCreateServerOnlyProposalFields,
+} from '../custom/canonProposalServerGuards';
 
 const OWNER_USER = { ID: '11111111-1111-4111-8111-111111111111', Name: 'Owner Alice', Type: 'Owner', UserRoles: [] } as unknown as UserInfo;
 const STEWARD_USER = { ID: '22222222-2222-4222-8222-222222222222', Name: 'Steward Bob', Type: 'User', UserRoles: [] } as unknown as UserInfo;
 const SYSTEM_USER = { ID: '33333333-3333-4333-8333-333333333333', Name: 'System', Type: 'Owner', UserRoles: [] } as unknown as UserInfo;
+const BLIND_ENTITY_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
 const PROPOSAL_ENTITY_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
 const PROPOSAL_OPEN_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-const PROPOSAL_SETTLED_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
-
-const BLIND_BRIEF = JSON.stringify({
-    WhatIsProposed: { ProposalID: PROPOSAL_OPEN_ID, ProposalType: 'Create Canon Concept', Title: 'Test', Claim: 'Claim', TargetSummary: 'Target' },
-    IsRecommendationHidden: true,
-    Recommendation: { Decision: 'Approve', Rationale: 'Secret AI rationale', Confidence: 0.9, ReviewerModelID: 'm-rev', CalibratedConfidence: 0.88 },
-    DisplayedRecommendation: null,
-});
-
-const VISIBLE_BRIEF = JSON.stringify({
-    WhatIsProposed: { ProposalID: 'p-2', ProposalType: 'Create Canon Concept', Title: 'Test 2', Claim: 'Claim', TargetSummary: 'Target' },
-    IsRecommendationHidden: false,
-    Recommendation: { Decision: 'Approve', Rationale: 'Visible AI rationale', Confidence: 0.9, ReviewerModelID: 'm-rev', CalibratedConfidence: 0.88 },
-    DisplayedRecommendation: { Decision: 'Approve', Rationale: 'Visible AI rationale', Confidence: 0.9, ReviewerModelID: 'm-rev', CalibratedConfidence: 0.88 },
-});
 
 const mockProvider = {
     ProviderType: 'Database',
     EntityByName: (name: string) => {
+        if (name === PROPOSAL_BLIND_REVIEW_ENTITY) {
+            return { ID: BLIND_ENTITY_ID, Name: PROPOSAL_BLIND_REVIEW_ENTITY, PrimaryKeys: [{ Name: 'ID' }] };
+        }
         if (name === PROPOSAL_LEDGER_ENTITY) {
             return { ID: PROPOSAL_ENTITY_ID, Name: PROPOSAL_LEDGER_ENTITY, PrimaryKeys: [{ Name: 'ID' }] };
         }
@@ -57,12 +53,13 @@ const mockProvider = {
         return undefined;
     },
     Entities: [
+        { ID: BLIND_ENTITY_ID, Name: PROPOSAL_BLIND_REVIEW_ENTITY },
         { ID: PROPOSAL_ENTITY_ID, Name: PROPOSAL_LEDGER_ENTITY },
         { ID: 'ent-rc', Name: 'MJ: Record Changes' },
     ],
 } as unknown as IMetadataProvider;
 
-describe('CanonProposalBlindSampleRedactor (Findings 595, 728, 735, 737, 738 & 740)', () => {
+describe('Decision A50 Blind Review Server-Only Isolation & Guards (Findings 728, 752, 754 & 761)', () => {
     beforeEach(() => {
         vi.restoreAllMocks();
         vi.spyOn(WellKnownUserSource.Instance, 'IsSystemUser').mockImplementation(
@@ -71,185 +68,90 @@ describe('CanonProposalBlindSampleRedactor (Findings 595, 728, 735, 737, 738 & 7
         vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(SYSTEM_USER);
     });
 
-    it('withholds AI recommendation fields on unsettled blind-sampled AND unparseable ReviewBrief proposals; fails closed on missing user (Findings 595 & 740)', async () => {
-        expect(IsProposalBlindSampled(BLIND_BRIEF)).toBe(true);
-        expect(IsProposalBlindSampled(VISIBLE_BRIEF)).toBe(false);
-        // Finding 740: unparseable non-empty ReviewBrief fails CLOSED (treated as blind-sampled)!
-        expect(IsProposalBlindSampled('not valid json {')).toBe(true);
-        expect(ShouldWithholdBlindSampledProposal('Awaiting Approval', 'not valid json {', OWNER_USER)).toBe(true);
-        expect(ShouldWithholdBlindSampledProposal('Awaiting Approval', BLIND_BRIEF, undefined)).toBe(true);
+    it('Decision A50 (Finding 752): blocks PreRunView, PostRunView, and SingleRecordRead on MJ: AI Agent Proposal Blind Reviews for Owner, steward, and undefined user', async () => {
+        expect(IsAuthorizedForBlindReviewStore(OWNER_USER)).toBe(false);
+        expect(IsAuthorizedForBlindReviewStore(STEWARD_USER)).toBe(false);
+        expect(IsAuthorizedForBlindReviewStore(undefined)).toBe(false);
+        expect(IsAuthorizedForBlindReviewStore(SYSTEM_USER)).toBe(true);
 
-        expect(ShouldWithholdBlindSampledProposal('Awaiting Approval', BLIND_BRIEF, OWNER_USER)).toBe(true);
-        expect(ShouldWithholdBlindSampledProposal('Awaiting Approval', BLIND_BRIEF, STEWARD_USER)).toBe(true);
-        expect(ShouldWithholdBlindSampledProposal('Draft', BLIND_BRIEF, OWNER_USER)).toBe(true);
-        expect(ShouldWithholdBlindSampledProposal('Awaiting Approval', BLIND_BRIEF, SYSTEM_USER)).toBe(false);
+        // PreRunView throws for Owner, steward, and undefined user (blocking filters, sorts, aggregates, saved views, field-casing tricks)
+        for (const caller of [OWNER_USER, STEWARD_USER, undefined]) {
+            await expect(
+                CanonProposalBlindReviewPreRunViewHook(
+                    { EntityName: PROPOSAL_BLIND_REVIEW_ENTITY, Fields: ['id', 'aireviewerdecision'], ResultType: 'simple' },
+                    caller,
+                    mockProvider,
+                ),
+            ).rejects.toThrow(/server-only D41 blind-sample holdout store/i);
 
-        expect(ShouldWithholdBlindSampledProposal('Applied', BLIND_BRIEF, OWNER_USER)).toBe(false);
-        expect(ShouldWithholdBlindSampledProposal('Rejected', BLIND_BRIEF, STEWARD_USER)).toBe(false);
-        expect(ShouldWithholdBlindSampledProposal('Awaiting Approval', VISIBLE_BRIEF, STEWARD_USER)).toBe(false);
+            expect(
+                await CheckSingleBlindReviewRecordForUser(mockProvider, caller, PROPOSAL_BLIND_REVIEW_ENTITY, {
+                    ID: 'br-1',
+                    ProposalID: PROPOSAL_OPEN_ID,
+                    AIReviewerDecision: 'Approve',
+                }),
+            ).toBe(false);
+        }
 
-        // Finding 740: PostRunView with undefined contextUser MUST fail closed (0 rows returned)!
-        const rawResult: RunViewResult<Record<string, unknown>> = {
+        // PostRunView fails closed to 0 rows for non-system callers
+        const rawRes: RunViewResult<Record<string, unknown>> = {
             Success: true,
-            Results: [{ ID: PROPOSAL_OPEN_ID, Status: 'Awaiting Approval', AIReviewerDecision: 'Approve', ReviewBrief: BLIND_BRIEF }],
+            Results: [{ ID: 'br-1', ProposalID: PROPOSAL_OPEN_ID, AIReviewerDecision: 'Approve' }],
             UserViewObject: null,
             RowCount: 1,
             TotalRowCount: 1,
             ExecutionTime: 1,
             ErrorMessage: '',
         };
-        const noUserRes = await CanonProposalBlindSamplePostRunViewHook(
-            { EntityName: PROPOSAL_LEDGER_ENTITY, ResultType: 'simple' },
-            rawResult,
-            undefined,
+        const ownerPost = await CanonProposalBlindReviewPostRunViewHook(
+            { EntityName: PROPOSAL_BLIND_REVIEW_ENTITY, ResultType: 'simple' },
+            rawRes,
+            OWNER_USER,
             mockProvider,
         );
-        expect(noUserRes.Results).toEqual([]);
-        expect(noUserRes.RowCount).toBe(0);
-    });
+        expect(ownerPost.Results).toEqual([]);
+        expect(ownerPost.RowCount).toBe(0);
 
-    it('Finding 738: refuses ExtraFilter, OrderBy, and Aggregates referencing withheld AI reviewer columns from non-system callers', async () => {
+        // System user and active ServerEngine GRAPH_PROPOSAL_BLIND_REVIEW_OPERATION scope ARE allowed
         await expect(
-            CanonProposalBlindSamplePreRunViewHook(
-                { EntityName: PROPOSAL_LEDGER_ENTITY, ExtraFilter: "[AIReviewerDecision] = 'Approve'", ResultType: 'simple' },
-                OWNER_USER,
-                mockProvider,
-            ),
-        ).rejects.toThrow(/prohibited for non-system callers/i);
-
-        await expect(
-            CanonProposalBlindSamplePreRunViewHook(
-                { EntityName: PROPOSAL_LEDGER_ENTITY, OrderBy: 'AIReviewerConfidence DESC', ResultType: 'simple' },
-                STEWARD_USER,
-                mockProvider,
-            ),
-        ).rejects.toThrow(/prohibited for non-system callers/i);
-
-        await expect(
-            CanonProposalBlindSamplePreRunViewHook(
-                {
-                    EntityName: PROPOSAL_LEDGER_ENTITY,
-                    Aggregates: [{ expression: 'COUNT(AIReviewerDecision)', alias: 'cnt' }],
-                    ResultType: 'simple',
-                },
-                OWNER_USER,
-                mockProvider,
-            ),
-        ).rejects.toThrow(/prohibited for non-system callers/i);
-
-        // System user and internal server-engine scope ARE permitted
-        await expect(
-            CanonProposalBlindSamplePreRunViewHook(
-                { EntityName: PROPOSAL_LEDGER_ENTITY, ExtraFilter: "[AIReviewerDecision] = 'Approve'", ResultType: 'simple' },
+            CanonProposalBlindReviewPreRunViewHook(
+                { EntityName: PROPOSAL_BLIND_REVIEW_ENTITY, ResultType: 'simple' },
                 SYSTEM_USER,
                 mockProvider,
             ),
         ).resolves.toBeDefined();
 
+        const scopedAllowed = await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_BLIND_REVIEW_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [PROPOSAL_BLIND_REVIEW_ENTITY],
+                userId: SYSTEM_USER.ID,
+            },
+            () => CheckSingleBlindReviewRecordForUser(mockProvider, STEWARD_USER, PROPOSAL_BLIND_REVIEW_ENTITY, { ID: 'br-1' }),
+        );
+        expect(scopedAllowed).toBe(true);
+    });
+
+    it('Decision A50 (Finding 752): blocks and strips MJ: Record Changes rows for MJ: AI Agent Proposal Blind Reviews even for Owner', async () => {
+        // Explicit Record Changes filter targeting blind review EntityID is refused in PreRunView
         await expect(
-            ServerOperationScopeManager.Instance.RunWithAuthority(
-                { operationKey: GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION, source: 'ServerEngine', allowedEntities: [PROPOSAL_LEDGER_ENTITY], userId: STEWARD_USER.ID },
-                () =>
-                    CanonProposalBlindSamplePreRunViewHook(
-                        { EntityName: PROPOSAL_LEDGER_ENTITY, ExtraFilter: "[AIReviewerDecision] = 'Approve'", ResultType: 'simple' },
-                        STEWARD_USER,
-                        mockProvider,
-                    ),
+            GraphRecordChangesPreRunViewHook(
+                {
+                    EntityName: 'MJ: Record Changes',
+                    ExtraFilter: `[EntityID] = '${BLIND_ENTITY_ID}'`,
+                    ResultType: 'simple',
+                },
+                OWNER_USER,
+                mockProvider,
             ),
-        ).resolves.toBeDefined();
-    });
-
-    it('redacts full and narrow-Fields RunView results server-side until settled and marks redacted entity instances non-savable (Findings 595 & 740)', async () => {
-        const narrowParams: RunViewParams = {
-            EntityName: PROPOSAL_LEDGER_ENTITY,
-            Fields: ['ID', 'AIReviewerDecision', 'AIReviewerRationale'],
-            ResultType: 'simple',
-        };
-        const preParams = await CanonProposalBlindSamplePreRunViewHook(narrowParams, OWNER_USER, mockProvider);
-        expect(preParams.Fields).toContain('Status');
-        expect(preParams.Fields).toContain('ReviewBrief');
-
-        const rawResult: RunViewResult<Record<string, unknown>> = {
-            Success: true,
-            Results: [
-                { ID: PROPOSAL_OPEN_ID, Status: 'Awaiting Approval', AIReviewerDecision: 'Approve', AIReviewerRationale: 'Secret AI rationale', ReviewBrief: BLIND_BRIEF },
-                { ID: PROPOSAL_SETTLED_ID, Status: 'Applied', AIReviewerDecision: 'Approve', AIReviewerRationale: 'Now visible after settlement', ReviewBrief: BLIND_BRIEF },
-            ],
-            UserViewObject: null,
-            RowCount: 2,
-            TotalRowCount: 2,
-            ExecutionTime: 1,
-            ErrorMessage: '',
-        };
-
-        const postResult = (await CanonProposalBlindSamplePostRunViewHook(
-            preParams,
-            rawResult,
-            OWNER_USER,
-            mockProvider,
-        )) as RunViewResult<Record<string, unknown>>;
-
-        expect(postResult.Results[0]).toEqual({ ID: PROPOSAL_OPEN_ID, AIReviewerDecision: null, AIReviewerRationale: null });
-        expect(postResult.Results[1]).toEqual({ ID: PROPOSAL_SETTLED_ID, AIReviewerDecision: 'Approve', AIReviewerRationale: 'Now visible after settlement' });
-
-        // Malformed ReviewBrief fails closed when redacted
-        const malformedRedacted = RedactBlindSampledProposalRow({
-            ID: PROPOSAL_OPEN_ID,
-            AIReviewerDecision: 'Approve',
-            ReviewBrief: '{broken-json',
-        }) as Record<string, unknown>;
-        expect(malformedRedacted['AIReviewerDecision']).toBeNull();
-        expect(JSON.parse(String(malformedRedacted['ReviewBrief']))).toEqual({
-            IsRecommendationHidden: true,
-            Recommendation: null,
-            DisplayedRecommendation: null,
-        });
-
-        // Finding 740: RedactBlindSampledProposalEntity marks entity redacted so human Save() is refused
-        const fakeEntity = {
-            AIReviewerDecision: 'Approve',
-            AIReviewerRationale: 'Secret',
-            AIReviewerConfidence: 0.9,
-            AIReviewerModelID: 'm-1',
-            ReviewBrief: BLIND_BRIEF,
-            GetFieldByName: () => ({ ResetOldValue: vi.fn() }),
-        } as unknown as Parameters<typeof RedactBlindSampledProposalEntity>[0];
-        expect(IsEntityBlindSampleRedacted(fakeEntity)).toBe(false);
-        RedactBlindSampledProposalEntity(fakeEntity);
-        expect(IsEntityBlindSampleRedacted(fakeEntity)).toBe(true);
-        expect(fakeEntity.AIReviewerDecision).toBeNull();
-    });
-
-    it('Finding 737: withholds blind-sampled proposal fields from MJ: Record Changes for Owner & steward while unsettled, revealing after settlement', async () => {
-        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
-            RunView: vi.fn().mockResolvedValue({
-                Success: true,
-                Results: [
-                    { ID: PROPOSAL_OPEN_ID, Status: 'Awaiting Approval', ReviewBrief: BLIND_BRIEF },
-                    { ID: PROPOSAL_SETTLED_ID, Status: 'Applied', ReviewBrief: BLIND_BRIEF },
-                ],
-            }),
-        } as unknown as RunView);
+        ).rejects.toThrow(/server-only D41 blind-sample holdout store/i);
 
         const rcResult: RunViewResult<Record<string, unknown>> = {
             Success: true,
             Results: [
-                {
-                    ID: 'rc-1',
-                    EntityID: PROPOSAL_ENTITY_ID,
-                    RecordID: `ID|${PROPOSAL_OPEN_ID}`,
-                    FullRecordJSON: JSON.stringify({ ID: PROPOSAL_OPEN_ID, AIReviewerDecision: 'Approve', AIReviewerRationale: 'Secret', AIReviewerConfidence: 0.9, AIReviewerModelID: 'm-rev', ReviewBrief: BLIND_BRIEF }),
-                    ChangesJSON: JSON.stringify({ AIReviewerDecision: { OldValue: null, NewValue: 'Approve' }, Title: { OldValue: 'A', NewValue: 'B' } }),
-                    ChangesDescription: 'AIReviewerDecision changed from null to Approve',
-                },
-                {
-                    ID: 'rc-2',
-                    EntityID: PROPOSAL_ENTITY_ID,
-                    RecordID: `ID|${PROPOSAL_SETTLED_ID}`,
-                    FullRecordJSON: JSON.stringify({ ID: PROPOSAL_SETTLED_ID, AIReviewerDecision: 'Approve', AIReviewerRationale: 'Auditable' }),
-                    ChangesJSON: JSON.stringify({ AIReviewerDecision: { OldValue: null, NewValue: 'Approve' } }),
-                    ChangesDescription: 'AIReviewerDecision changed from null to Approve',
-                },
+                { ID: 'rc-blind', EntityID: BLIND_ENTITY_ID, RecordID: 'ID|br-1', ChangesJSON: '{"AIReviewerDecision":"Approve"}' },
+                { ID: 'rc-prop', EntityID: PROPOSAL_ENTITY_ID, RecordID: `ID|${PROPOSAL_OPEN_ID}`, ChangesJSON: '{"Title":"Visible"}' },
             ],
             UserViewObject: null,
             RowCount: 2,
@@ -257,44 +159,28 @@ describe('CanonProposalBlindSampleRedactor (Findings 595, 728, 735, 737, 738 & 7
             ExecutionTime: 1,
             ErrorMessage: '',
         };
+        const filtered = FilterBlindReviewRecordChangeRows(rcResult.Results, OWNER_USER, mockProvider);
+        expect(filtered.RemovedCount).toBe(1);
+        expect(filtered.Rows).toHaveLength(1);
+        expect((filtered.Rows[0] as Record<string, unknown>)['ID']).toBe('rc-prop');
 
-        const rcParams: RunViewParams = {
-            EntityName: 'MJ: Record Changes',
-            Fields: ['ID', 'FullRecordJSON', 'ChangesJSON', 'ChangesDescription'],
-            ResultType: 'simple',
-        };
-        const preRcParams = await GraphRecordChangesPreRunViewHook(rcParams, OWNER_USER, mockProvider);
-        expect(preRcParams.Fields).toContain('EntityID');
-        expect(preRcParams.Fields).toContain('RecordID');
-
-        const postRc = (await GraphRecordChangesPostRunViewHook(
-            preRcParams,
+        const postRc = await GraphRecordChangesPostRunViewHook(
+            { EntityName: 'MJ: Record Changes', ResultType: 'simple' },
             rcResult,
             OWNER_USER,
             mockProvider,
-        )) as RunViewResult<Record<string, unknown>>;
-
-        const openRow = postRc.Results[0];
-        expect(openRow['EntityID']).toBeUndefined();
-        const openFull = JSON.parse(String(openRow['FullRecordJSON'])) as Record<string, unknown>;
-        const openChanges = JSON.parse(String(openRow['ChangesJSON'])) as Record<string, unknown>;
-        expect(openFull['AIReviewerDecision']).toBeNull();
-        expect(openFull['AIReviewerRationale']).toBeNull();
-        expect(openFull['AIReviewerConfidence']).toBeNull();
-        expect(openFull['AIReviewerModelID']).toBeNull();
-        expect(JSON.parse(String(openFull['ReviewBrief']))['Recommendation']).toBeNull();
-        expect(openChanges['AIReviewerDecision']).toBeUndefined();
-        expect(openChanges['Title']).toEqual({ OldValue: 'A', NewValue: 'B' });
-        expect(openRow['ChangesDescription']).toBeNull();
-
-        // Settled proposal change row stays intact for audit
-        const settledRow = postRc.Results[1];
-        expect(JSON.parse(String(settledRow['FullRecordJSON']))['AIReviewerDecision']).toBe('Approve');
-        expect(settledRow['ChangesDescription']).toBe('AIReviewerDecision changed from null to Approve');
+        );
+        expect(postRc.Results).toHaveLength(1);
+        expect((postRc.Results[0] as Record<string, unknown>)['ID']).toBe('rc-prop');
     });
 
-    it('Findings 728 & 735: ValidateAuthoritativeAIReviewStampInDbAsync refuses re-review when DB AIReviewedAt is set or Status != Awaiting Approval', async () => {
+    it('Findings 728 & 754: ValidateAuthoritativeAIReviewStampInDbAsync fails closed when provider is missing, DB AIReviewedAt is set, or Status != Awaiting Approval', async () => {
         const mockEntity = { ID: PROPOSAL_OPEN_ID, Status: 'Awaiting Approval', AIReviewedAt: new Date(), ContextCurrentUser: STEWARD_USER } as unknown as Parameters<typeof ValidateAuthoritativeAIReviewStampInDbAsync>[0];
+
+        // Finding 754: missing provider MUST fail closed (never return null / allowed)!
+        const noProviderErr = await ValidateAuthoritativeAIReviewStampInDbAsync(mockEntity, null);
+        expect(noProviderErr?.Message).toMatch(/without a database provider/i);
+
         const rvProvider = { ...mockProvider, RunView: vi.fn() } as unknown as IMetadataProvider;
 
         vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
@@ -322,5 +208,38 @@ describe('CanonProposalBlindSampleRedactor (Findings 595, 728, 735, 737, 738 & 7
             }),
         } as unknown as RunView);
         expect(await ValidateAuthoritativeAIReviewStampInDbAsync(mockEntity, rvProvider)).toBeNull();
+    });
+
+    it('Finding 761: ValidateCreateServerOnlyProposalFields refuses client-forged Ratify Provisional Item / Provisional Expiry outside ServerEngine scope', async () => {
+        const makeDraft = (proposalType: string, samplerStrategy: string) =>
+            ({
+                ProposalType: proposalType,
+                SamplerStrategy: samplerStrategy,
+                ContextCurrentUser: STEWARD_USER,
+                GetFieldByName: () => ({ Value: null, Dirty: false }),
+            }) as unknown as Parameters<typeof ValidateCreateServerOnlyProposalFields>[0];
+
+        // Client attempting to forge ratification proposal -> REFUSED
+        const forgedErrors = ValidateCreateServerOnlyProposalFields(
+            makeDraft(RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE, PROVISIONAL_EXPIRY_SAMPLER_STRATEGY),
+            null,
+        );
+        expect(forgedErrors.some((e) => /server-only/i.test(e.Message))).toBe(true);
+
+        // Inside GRAPH_PROPOSAL_PROVISIONAL_EXPIRY_OPERATION ServerEngine scope -> ALLOWED when paired, REFUSED if mismatched
+        const allowedErrors = await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_PROVISIONAL_EXPIRY_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+                userId: STEWARD_USER.ID,
+            },
+            async () =>
+                ValidateCreateServerOnlyProposalFields(
+                    makeDraft(RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE, PROVISIONAL_EXPIRY_SAMPLER_STRATEGY),
+                    null,
+                ),
+        );
+        expect(allowedErrors).toHaveLength(0);
     });
 });

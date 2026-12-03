@@ -1422,7 +1422,7 @@ export const MJAIAgentLearningCycleProposalSchema = z.object({
         * * Display Name: Secondary Scopes
         * * SQL Data Type: nvarchar(MAX)
         * * Description: Optional JSON specification matching ScopedPromptPart/AIAgentNote SecondaryScopes isolation filters.`),
-    ProposalType: z.union([z.literal('Add Synonym'), z.literal('Create Canon Concept'), z.literal('Create Graph Edge'), z.literal('Create Note'), z.literal('Deprecate Concept'), z.literal('Draft Skill'), z.literal('Evolve Workflow'), z.literal('Promote To Canon'), z.literal('Promote Workflow'), z.literal('Prompt Revision'), z.literal('Resolve Graph Contradiction'), z.literal('Revise Concept'), z.literal('Supersede Notes'), z.literal('Update Concept Profile')]).describe(`
+    ProposalType: z.union([z.literal('Add Synonym'), z.literal('Create Canon Concept'), z.literal('Create Graph Edge'), z.literal('Create Note'), z.literal('Deprecate Concept'), z.literal('Draft Skill'), z.literal('Evolve Workflow'), z.literal('Promote To Canon'), z.literal('Promote Workflow'), z.literal('Prompt Revision'), z.literal('Ratify Provisional Item'), z.literal('Resolve Graph Contradiction'), z.literal('Revise Concept'), z.literal('Supersede Notes'), z.literal('Update Concept Profile')]).describe(`
         * * Field Name: ProposalType
         * * Display Name: Proposal Type
         * * SQL Data Type: nvarchar(40)
@@ -1438,12 +1438,13 @@ export const MJAIAgentLearningCycleProposalSchema = z.object({
     *   * Promote To Canon
     *   * Promote Workflow
     *   * Prompt Revision
+    *   * Ratify Provisional Item
     *   * Resolve Graph Contradiction
     *   * Revise Concept
     *   * Supersede Notes
     *   * Update Concept Profile
         * * Description: Kind of change proposed (Create Note, Supersede Notes, Promote To Canon, Draft Skill, Create Graph Edge, Create Canon Concept, Promote Workflow, Evolve Workflow, Resolve Graph Contradiction, Prompt Revision).`),
-    SamplerStrategy: z.union([z.literal('Contradiction Resolution'), z.literal('Contradiction Sweep'), z.literal('Cross User Pattern'), z.literal('DBAutoDoc'), z.literal('Distant Note Pair'), z.literal('Document Extraction'), z.literal('Failed Run Cluster'), z.literal('Graph Bridge Walk'), z.literal('Graph Overlay Conflict'), z.literal('Harness Refiner Probe'), z.literal('Resolution By Meaning'), z.literal('Source Retraction'), z.literal('Successful Trajectory'), z.literal('Taxonomy Import'), z.literal('Usage Retrospective'), z.literal('Workflow Telemetry')]).describe(`
+    SamplerStrategy: z.union([z.literal('Contradiction Resolution'), z.literal('Contradiction Sweep'), z.literal('Cross User Pattern'), z.literal('DBAutoDoc'), z.literal('Distant Note Pair'), z.literal('Document Extraction'), z.literal('Failed Run Cluster'), z.literal('Graph Bridge Walk'), z.literal('Graph Overlay Conflict'), z.literal('Harness Refiner Probe'), z.literal('Provisional Expiry'), z.literal('Resolution By Meaning'), z.literal('Source Retraction'), z.literal('Successful Trajectory'), z.literal('Taxonomy Import'), z.literal('Usage Retrospective'), z.literal('Workflow Telemetry')]).describe(`
         * * Field Name: SamplerStrategy
         * * Display Name: Sampler Strategy
         * * SQL Data Type: nvarchar(40)
@@ -1459,6 +1460,7 @@ export const MJAIAgentLearningCycleProposalSchema = z.object({
     *   * Graph Bridge Walk
     *   * Graph Overlay Conflict
     *   * Harness Refiner Probe
+    *   * Provisional Expiry
     *   * Resolution By Meaning
     *   * Source Retraction
     *   * Successful Trajectory
@@ -1785,6 +1787,28 @@ export const MJAIAgentLearningCycleProposalSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    AIReviewAttemptCount: z.number().describe(`
+        * * Field Name: AIReviewAttemptCount
+        * * Display Name: AI Review Attempt Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Number of AI review batch execution attempts recorded for this proposal (resettable by an Owner or Approve steward).`),
+    AIReviewState: z.union([z.literal('Completed'), z.literal('Failed'), z.literal('Pending'), z.literal('Retrying')]).nullable().describe(`
+        * * Field Name: AIReviewState
+        * * Display Name: AI Review State
+        * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Completed
+    *   * Failed
+    *   * Pending
+    *   * Retrying
+        * * Description: Batch AI review execution state (Pending, Retrying, Completed, Failed) tracked independently of ReviewBrief.`),
+    AIReviewLastError: z.string().nullable().describe(`
+        * * Field Name: AIReviewLastError
+        * * Display Name: AI Review Last Error
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Last failure message recorded when AI review batch execution did not complete.`),
     LearningCycle: z.string().nullable().describe(`
         * * Field Name: LearningCycle
         * * Display Name: Learning Cycle Name
@@ -2687,6 +2711,70 @@ export const MJAIAgentPromptSchema = z.object({
 });
 
 export type MJAIAgentPromptEntityType = z.infer<typeof MJAIAgentPromptSchema>;
+
+/**
+ * zod schema definition for the entity MJ: AI Agent Proposal Blind Reviews
+ */
+export const MJAIAgentProposalBlindReviewSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()
+        * * Description: Primary key of the server-only blind-sample AI review record.`),
+    ProposalID: z.string().describe(`
+        * * Field Name: ProposalID
+        * * Display Name: Proposal
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent Learning Cycle Proposals (vwAIAgentLearningCycleProposals.ID)
+        * * Description: Foreign key (1:1 unique) to the blind-sampled AIAgentLearningCycleProposal row.`),
+    AIReviewerDecision: z.union([z.literal('Approve'), z.literal('Needs Revision'), z.literal('Reject')]).describe(`
+        * * Field Name: AIReviewerDecision
+        * * Display Name: AI Reviewer Decision
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Approve
+    *   * Needs Revision
+    *   * Reject
+        * * Description: Withheld AI reviewer decision (Approve, Reject, Needs Revision) copied onto AIAgentLearningCycleProposal upon settlement.`),
+    AIReviewerRationale: z.string().nullable().describe(`
+        * * Field Name: AIReviewerRationale
+        * * Display Name: AI Reviewer Rationale
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Withheld AI reviewer rationale copied onto AIAgentLearningCycleProposal upon settlement.`),
+    AIReviewerConfidence: z.number().nullable().describe(`
+        * * Field Name: AIReviewerConfidence
+        * * Display Name: AI Reviewer Confidence
+        * * SQL Data Type: decimal(5, 4)
+        * * Description: Withheld AI reviewer calibrated confidence score in [0, 1] copied onto AIAgentLearningCycleProposal upon settlement.`),
+    RecommendationJSON: z.string().describe(`
+        * * Field Name: RecommendationJSON
+        * * Display Name: Recommendation JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Serialized CanonReviewBriefRecommendation JSON spliced back into AIAgentLearningCycleProposal.ReviewBrief upon settlement.`),
+    RevealedAt: z.date().nullable().describe(`
+        * * Field Name: RevealedAt
+        * * Display Name: Revealed At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when this blind review was revealed and copied onto AIAgentLearningCycleProposal inside the settlement transaction.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Proposal: z.string().nullable().describe(`
+        * * Field Name: Proposal
+        * * Display Name: Proposal Content
+        * * SQL Data Type: nvarchar(255)`),
+});
+
+export type MJAIAgentProposalBlindReviewEntityType = z.infer<typeof MJAIAgentProposalBlindReviewSchema>;
 
 /**
  * zod schema definition for the entity MJ: AI Agent Relationships

@@ -4,9 +4,11 @@ import type { RunActionParams } from '@memberjunction/actions-base';
 import { CanonGraphEngine, GraphEngine, type MJGraphEntity } from '@memberjunction/core-entities';
 
 const runBatchMock = vi.hoisted(() => vi.fn());
+const resetReviewMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@memberjunction/ai-agents', () => ({
     RunCanonProposalReviewBatch: runBatchMock,
+    ResetFailedCanonProposalReview: resetReviewMock,
 }));
 
 import {
@@ -39,6 +41,8 @@ describe('ReviewCanonProposalsAction (Findings 633, 594–596, 609, 732, 734, 74
             SkippedCount: 0,
             AttemptCapReachedCount: 0,
             PendingRemainingCount: 3,
+            NonGraphScopeCount: 1,
+            FailedReviewCount: 2,
             CapsApplied: {
                 DefaultBatchSize: 20,
                 MaxBatchSize: 100,
@@ -97,7 +101,44 @@ describe('ReviewCanonProposalsAction (Findings 633, 594–596, 609, 732, 734, 74
         expect(result.ReviewedCount).toBe(2);
         expect(result.AutoPromotedCount).toBe(1);
         expect(result.PendingRemainingCount).toBe(3);
+        expect(result.NonGraphScopeCount).toBe(1);
+        expect(result.FailedReviewCount).toBe(2);
         expect(result.ExpiredProvisionalRaisedCount).toBe(1);
+    });
+
+    it('Finding 756: forwards ResetProposalID to ResetFailedCanonProposalReview before running batch', async () => {
+        vi.spyOn(GraphEngine.Instance, 'GetGraphForUser').mockResolvedValue(canon);
+        resetReviewMock.mockResolvedValue({ ProposalID: 'p-reset-1', Reset: true });
+        runBatchMock.mockResolvedValue({
+            ReviewedCount: 0,
+            AutoPromotedCount: 0,
+            FailedCount: 0,
+            SkippedCount: 0,
+            AttemptCapReachedCount: 0,
+            PendingRemainingCount: 0,
+            NonGraphScopeCount: 0,
+            FailedReviewCount: 0,
+            CapsApplied: { DefaultBatchSize: 20, MaxBatchSize: 100, EffectiveBatchSize: 20, MaxEvidenceLinks: 50, MaxDependents: 25, MaxReviewAttempts: 3, MaxAutonomyHistoryRows: 500 },
+            AutonomyHistoryTruncated: false,
+            Items: [],
+            SkippedItems: [],
+            ExpiredProvisionalResults: [],
+            ExpiryErrors: [],
+            AutonomySuggestions: [],
+        });
+
+        const provider = {} as unknown as IMetadataProvider;
+        const result = await new TestableReviewCanonProposalsAction().RunForTest({
+            ContextUser: caller,
+            Provider: provider,
+            Params: [
+                { Name: 'GraphName', Type: 'Input' as const, Value: 'MJ Canon' },
+                { Name: 'ResetProposalID', Type: 'Input' as const, Value: 'p-reset-1' },
+            ],
+        } as unknown as RunActionParams);
+
+        expect(resetReviewMock).toHaveBeenCalledWith('p-reset-1', caller, provider);
+        expect(result.Success).toBe(true);
     });
 
     it('Finding 732: returns PARTIAL_FAILURE (Success: false) when ExpiryErrors is non-empty', async () => {

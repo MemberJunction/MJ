@@ -134,6 +134,9 @@ function buildProposalEntityInfo(): EntityInfo {
             { ID: 'fp41', EntityID: 'e-prop', Name: 'ReplayWinDelta', Type: 'decimal', IsPrimaryKey: false, Sequence: 41, AllowUpdateAPI: true, AllowsNull: true },
             { ID: 'fp42', EntityID: 'e-prop', Name: 'QueryCheckPassed', Type: 'bit', IsPrimaryKey: false, Sequence: 42, AllowUpdateAPI: true, AllowsNull: true },
             { ID: 'fp43', EntityID: 'e-prop', Name: 'VerificationEvidence', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 43, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'fp44', EntityID: 'e-prop', Name: 'AIReviewAttemptCount', Type: 'int', IsPrimaryKey: false, Sequence: 44, AllowUpdateAPI: true, AllowsNull: false },
+            { ID: 'fp45', EntityID: 'e-prop', Name: 'AIReviewState', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 45, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'fp46', EntityID: 'e-prop', Name: 'AIReviewLastError', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 46, AllowUpdateAPI: true, AllowsNull: true },
         ],
     });
 }
@@ -1400,6 +1403,9 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Finding 421 / Frozen Test 
             AIReviewerRationale: 'Forged rationale',
             AIReviewerConfidence: 0.99,
             AIReviewedAt: new Date(),
+            AIReviewAttemptCount: 5,
+            AIReviewState: 'Failed',
+            AIReviewLastError: 'Forged error',
             ReviewBrief: '{"forged":true}',
             ReviewByDate: new Date(),
             PromotionRoute: 'Approved by Policy',

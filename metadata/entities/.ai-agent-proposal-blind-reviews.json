@@ -1,0 +1,83 @@
+[
+  {
+    "_comments": [
+      "Server-only D41 blind-sample AI reviewer holdout store (Decision A50 / Finding 752): no Record Change history, no caching, no user search, no public API rows/mutations, and zero client role permissions."
+    ],
+    "fields": {
+      "Name": "MJ: AI Agent Proposal Blind Reviews",
+      "IncludeInAPI": true,
+      "AllowAllRowsAPI": false,
+      "AllowCreateAPI": false,
+      "AllowUpdateAPI": false,
+      "AllowDeleteAPI": false,
+      "AllowUserSearchAPI": false,
+      "AllowCaching": false,
+      "TrustServerCacheCompletely": false,
+      "TrackRecordChanges": false
+    },
+    "relatedEntities": {
+      "MJ: Entity Permissions": [
+        {
+          "fields": {
+            "CanRead": false,
+            "CanCreate": false,
+            "CanUpdate": false,
+            "CanDelete": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Proposal Blind Reviews&RoleID=@lookup:MJ: Roles.Name=UI"
+          }
+        },
+        {
+          "fields": {
+            "CanRead": false,
+            "CanCreate": false,
+            "CanUpdate": false,
+            "CanDelete": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Proposal Blind Reviews&RoleID=@lookup:MJ: Roles.Name=Developer"
+          }
+        },
+        {
+          "fields": {
+            "CanRead": false,
+            "CanCreate": false,
+            "CanUpdate": false,
+            "CanDelete": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Proposal Blind Reviews&RoleID=@lookup:MJ: Roles.Name=Integration"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent Proposal Blind Reviews"
+    }
+  },
+  {
+    "_comments": [
+      "Hide incoming AI Agent Proposal Blind Reviews relationship from Proposal forms and API bundles (Decision A50)."
+    ],
+    "fields": {
+      "Name": "MJ: AI Agent Learning Cycle Proposals"
+    },
+    "relatedEntities": {
+      "MJ: Entity Relationships": [
+        {
+          "fields": {
+            "DisplayInForm": false,
+            "BundleInAPI": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Relationships.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Learning Cycle Proposals&RelatedEntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Proposal Blind Reviews&RelatedEntityJoinField=ProposalID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent Learning Cycle Proposals"
+    }
+  }
+]

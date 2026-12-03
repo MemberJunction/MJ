@@ -9,15 +9,15 @@
 
 import {
     ClassifyReviewBriefBlindSample,
-    DidAIReviewerAgreeWithDecision,
+    EvaluateHumanAIAgreement,
+    FormatDecisionClassKey,
     IsHumanDecisionOverrulingAI,
-    MapProposalStatusToHumanDecision,
     type MJAIAgentLearningCycleProposalEntity,
     type MJGraphConceptEntity,
     type MJGraphDecisionClassEntity,
     type MJGraphEdgeEntity,
 } from '@memberjunction/core-entities';
-import { IsValidUUID, NormalizeUUID, SafeJSONParse, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { IsValidUUID, NormalizeUUID, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 
 const SIMILAR_GROUP_COSINE_THRESHOLD = 0.85; // Minimum cosine similarity (1 - distance) to suggest grouping low-impact requests (D67)
 const FEATURE_VECTOR_WIDTH = 16; // Fixed width for deterministic categorical/numeric feature vectors in client-side grouping
@@ -85,7 +85,27 @@ export interface CanonReviewQueueViewItem {
     readonly AIReviewerDecision: MJAIAgentLearningCycleProposalEntity['AIReviewerDecision'];
     readonly AIReviewerRationale: string | null;
     readonly AIReviewerConfidence: number | null;
+    readonly AIReviewState?: MJAIAgentLearningCycleProposalEntity['AIReviewState'];
+    readonly AIReviewAttemptCount?: number;
+    readonly AIReviewLastError?: string | null;
     readonly Brief: ParsedCanonReviewBrief;
+}
+
+/** Formats a clear steward-facing status badge for proposals whose AI review is pending, retrying, or failed (Finding 758). */
+export function FormatAIReviewStatusLabel(
+    state: MJAIAgentLearningCycleProposalEntity['AIReviewState'] | undefined,
+    attemptCount?: number | null,
+): string | null {
+    if (state === 'Failed') {
+        return `AI Review Failed (${attemptCount ?? 0} attempts) — steward reset required`;
+    }
+    if (state === 'Retrying') {
+        return `AI Review Retrying (attempt ${attemptCount ?? 1})`;
+    }
+    if (state === 'Pending') {
+        return 'AI Review Pending';
+    }
+    return null;
 }
 
 /** Suggested group of similar review requests for one-action steward clearance (D67). */
@@ -228,9 +248,12 @@ export function ParseCanonReviewBrief(
 ): ParsedCanonReviewBrief {
     const trimmed = rawBrief?.trim() ?? '';
     const parsed = trimmed.startsWith('{') ? SafeJSONParse<RawReviewBriefShape>(trimmed) : null;
+    // Finding 767: classify blind sample with the exact same server-shared helper so unparseable briefs
+    // behave identically in queue UI and server settlement (not blind -> reason required when overruling).
+    const isBlindSample = ClassifyReviewBriefBlindSample(rawBrief) === 'blind';
 
-    if (parsed && typeof parsed === 'object') {
-        const isHidden = Boolean(parsed.IsRecommendationHidden);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const isHidden = isBlindSample;
         const rawRec = parsed.DisplayedRecommendation ?? parsed.Recommendation ?? null;
         const displayedRec: ParsedReviewBriefRecommendation | null = isHidden
             ? null
@@ -411,18 +434,31 @@ export function CategorizeFleetOverruleReason(rawReason: string | null | undefin
     return 'Other';
 }
 
-/** Computes counts-only D41 Fleet View rows for one readable graph (ZERO proposal text fields). */
+/**
+ * Computes counts-only D41 Fleet View rows for one readable graph (ZERO proposal text fields).
+ * Uses canonical {@link EvaluateHumanAIAgreement} (excluding auto-promoted settlements) and
+ * {@link FormatDecisionClassKey} matching the server batch advisor (Finding 753).
+ */
 export function BuildFleetRowsForReadableGraph(
     graph: { ID: string; Name: string; CanApprove: boolean },
     configuredClasses: ReadonlyArray<Pick<MJGraphDecisionClassEntity, 'ID' | 'DecisionClass' | 'Mode' | 'LastChangedByUser' | 'LastChangedAt'>>,
     settledProposals: ReadonlyArray<
         Pick<MJAIAgentLearningCycleProposalEntity, 'ProposalType' | 'Status' | 'AIReviewerDecision' | 'HumanOverruleReason'> & {
             readonly ReviewBrief?: string | null;
+            readonly ApprovalRequestID?: string | null;
+            readonly PromotionRoute?: MJAIAgentLearningCycleProposalEntity['PromotionRoute'] | null;
+            readonly AppliedGraphConceptID?: string | null;
+            readonly ConceptTypeName?: string | null;
         }
     >,
+    options?: {
+        readonly HumanSettledRequestIds?: ReadonlySet<string> | UUIDSet | null;
+        readonly ConceptTypeById?: UUIDMap<string> | null;
+    },
 ): FleetDecisionClassMatrixRow[] {
     const configByClass = new Map<string, Pick<MJGraphDecisionClassEntity, 'ID' | 'DecisionClass' | 'Mode' | 'LastChangedByUser' | 'LastChangedAt'>>();
     interface ClassBucketStats {
+        DisplayClass: string;
         Total: number;
         BlindAgreed: number;
         BlindOverruled: number;
@@ -430,7 +466,8 @@ export function BuildFleetRowsForReadableGraph(
         OverallOverruled: number;
         Reasons: Map<string, number>;
     }
-    const emptyStat = (): ClassBucketStats => ({
+    const emptyStat = (displayClass: string): ClassBucketStats => ({
+        DisplayClass: displayClass,
         Total: 0,
         BlindAgreed: 0,
         BlindOverruled: 0,
@@ -438,83 +475,97 @@ export function BuildFleetRowsForReadableGraph(
         OverallOverruled: 0,
         Reasons: new Map(),
     });
-    const statsByClass = new Map<string, ClassBucketStats>();
+    const statsByClassLower = new Map<string, ClassBucketStats>();
 
     for (const cfg of configuredClasses) {
-        configByClass.set(cfg.DecisionClass, cfg);
-        statsByClass.set(cfg.DecisionClass, emptyStat());
+        const keyLower = cfg.DecisionClass.trim().toLowerCase();
+        configByClass.set(keyLower, cfg);
+        statsByClassLower.set(keyLower, emptyStat(cfg.DecisionClass));
     }
 
     for (const p of settledProposals) {
-        const cls = p.ProposalType;
-        let stat = statsByClass.get(cls);
+        // Finding 753: key decision classes identically to the server advisor via FormatDecisionClassKey.
+        const conceptType =
+            p.ConceptTypeName ??
+            (p.AppliedGraphConceptID ? (options?.ConceptTypeById?.Get(p.AppliedGraphConceptID) ?? null) : null);
+        const clsDisplay = FormatDecisionClassKey(p.ProposalType, conceptType);
+        const keyLower = clsDisplay.toLowerCase();
+        let stat = statsByClassLower.get(keyLower);
         if (!stat) {
-            stat = emptyStat();
-            statsByClass.set(cls, stat);
+            stat = emptyStat(clsDisplay);
+            statsByClassLower.set(keyLower, stat);
         }
-        stat.Total++;
-        const humanOutcome = MapProposalStatusToHumanDecision(p.Status);
-        if (!humanOutcome || !p.AIReviewerDecision) {
+        // Finding 753: count ONLY human-settled rows using single canonical EvaluateHumanAIAgreement
+        // (auto-promoted rows never count as human decisions or agreements).
+        const evalResult = EvaluateHumanAIAgreement(p, {
+            HumanSettledRequestIds: options?.HumanSettledRequestIds,
+        });
+        if (!evalResult.IsHumanSettled) {
             continue;
         }
-        // Findings 739 & 741: use single canonical agreement rule; compute unbiased blind-sample
-        // agreement separately from visible-recommendation overall agreement.
-        const agreed = DidAIReviewerAgreeWithDecision(p.AIReviewerDecision, humanOutcome);
-        const isBlind = ClassifyReviewBriefBlindSample(p.ReviewBrief) === 'blind';
-        if (agreed) {
+        stat.Total++;
+        if (evalResult.AgreedWithAI === null) {
+            continue;
+        }
+        if (evalResult.AgreedWithAI) {
             stat.OverallAgreed++;
-            if (isBlind) stat.BlindAgreed++;
+            if (evalResult.IsBlindSample) stat.BlindAgreed++;
         } else {
             stat.OverallOverruled++;
-            if (isBlind) stat.BlindOverruled++;
+            if (evalResult.IsBlindSample) stat.BlindOverruled++;
             const category = CategorizeFleetOverruleReason(p.HumanOverruleReason);
             stat.Reasons.set(category, (stat.Reasons.get(category) ?? 0) + 1);
         }
     }
 
-    return [...statsByClass.keys()].sort((a, b) => a.localeCompare(b)).map((cls) => {
-        const cfg = configByClass.get(cls);
-        const stat = statsByClass.get(cls)!;
-        const mode: MJGraphDecisionClassEntity['Mode'] = cfg?.Mode ?? DEFAULT_FLEET_DECISION_CLASS_MODE;
-        const blindCompared = stat.BlindAgreed + stat.BlindOverruled;
-        const blindAgreementRate = blindCompared > 0 ? stat.BlindAgreed / blindCompared : null;
-        const overallCompared = stat.OverallAgreed + stat.OverallOverruled;
-        const overallAgreementRate = overallCompared > 0 ? stat.OverallAgreed / overallCompared : null;
-        // Finding 739 (D41): autonomy suggestion strictly uses unbiased blind-sample decisions!
-        const suggestion =
-            blindCompared >= MIN_FLEET_DECISIONS_FOR_SUGGESTION &&
-            blindAgreementRate !== null &&
-            blindAgreementRate > MIN_FLEET_AGREEMENT_FOR_SUGGESTION &&
-            mode !== 'Auto';
+    return [...statsByClassLower.entries()]
+        .sort((a, b) => a[1].DisplayClass.localeCompare(b[1].DisplayClass))
+        .map(([keyLower, stat]) => {
+            const cfg = configByClass.get(keyLower);
+            const cls = cfg?.DecisionClass ?? stat.DisplayClass;
+            const mode: MJGraphDecisionClassEntity['Mode'] = cfg?.Mode ?? DEFAULT_FLEET_DECISION_CLASS_MODE;
+            const blindCompared = stat.BlindAgreed + stat.BlindOverruled;
+            const blindAgreementRate = blindCompared > 0 ? stat.BlindAgreed / blindCompared : null;
+            const overallCompared = stat.OverallAgreed + stat.OverallOverruled;
+            const overallAgreementRate = overallCompared > 0 ? stat.OverallAgreed / overallCompared : null;
+            const isRatificationClass = cls.trim().toLowerCase().startsWith('ratify provisional item');
+            const suggestion =
+                !isRatificationClass &&
+                blindCompared >= MIN_FLEET_DECISIONS_FOR_SUGGESTION &&
+                blindAgreementRate !== null &&
+                blindAgreementRate > MIN_FLEET_AGREEMENT_FOR_SUGGESTION &&
+                mode !== 'Auto';
 
-        const reasons: FleetOverruleReasonCount[] = [...stat.Reasons.entries()]
-            .map(([Category, Count]) => ({ Category, Count }))
-            .sort((a, b) => b.Count - a.Count || a.Category.localeCompare(b.Category));
+            const reasons: FleetOverruleReasonCount[] = [...stat.Reasons.entries()]
+                .map(([Category, Count]) => ({ Category, Count }))
+                .sort((a, b) => b.Count - a.Count || a.Category.localeCompare(b.Category));
 
-        return {
-            GraphID: graph.ID,
-            GraphName: graph.Name,
-            DecisionClassID: cfg?.ID ?? null,
-            DecisionClass: cls,
-            Mode: mode,
-            LastChangedByUser: cfg?.LastChangedByUser ?? null,
-            LastChangedAt: cfg?.LastChangedAt ?? null,
-            DecisionCount: stat.Total,
-            BlindDecisionCount: blindCompared,
-            AgreedWithAICount: stat.BlindAgreed,
-            OverruledAICount: stat.BlindOverruled,
-            AgreementRate: blindAgreementRate,
-            OverallAgreedWithAICount: stat.OverallAgreed,
-            OverallOverruledAICount: stat.OverallOverruled,
-            OverallAgreementRate: overallAgreementRate,
-            OverruleReasonCounts: reasons,
-            AutonomySuggestion: suggestion,
-            AutonomySuggestionNote: suggestion
-                ? `${Math.round((blindAgreementRate ?? 0) * 1000) / 10}% blind-sample agreement across ${blindCompared} blind decisions — read-only suggestion`
-                : null,
-            CanApprove: graph.CanApprove,
-        };
-    });
+            return {
+                GraphID: graph.ID,
+                GraphName: graph.Name,
+                DecisionClassID: cfg?.ID ?? null,
+                DecisionClass: cls,
+                Mode: mode,
+                LastChangedByUser: cfg?.LastChangedByUser ?? null,
+                LastChangedAt: cfg?.LastChangedAt ?? null,
+                DecisionCount: stat.Total,
+                BlindDecisionCount: blindCompared,
+                AgreedWithAICount: stat.BlindAgreed,
+                OverruledAICount: stat.BlindOverruled,
+                AgreementRate: blindAgreementRate,
+                OverallAgreedWithAICount: stat.OverallAgreed,
+                OverallOverruledAICount: stat.OverallOverruled,
+                OverallAgreementRate: overallAgreementRate,
+                OverruleReasonCounts: reasons,
+                AutonomySuggestion: suggestion,
+                AutonomySuggestionNote: suggestion
+                    ? `${Math.round((blindAgreementRate ?? 0) * 1000) / 10}% blind-sample agreement across ${blindCompared} blind decisions — read-only suggestion`
+                    : blindCompared === 0
+                      ? 'Not enough blind-sample human review data yet'
+                      : null,
+                CanApprove: graph.CanApprove,
+            };
+        });
 }
 
 /** Evaluates which `Approved` concepts have `(documentEntityName, documentRecordId)` as their SOLE remaining `SourcedFrom` source (D43). */

@@ -62,6 +62,9 @@ type LinkedProposalRow = Pick<
     | 'AIReviewerRationale'
     | 'AIReviewerConfidence'
     | 'AIReviewerModelID'
+    | 'AIReviewState'
+    | 'AIReviewAttemptCount'
+    | 'AIReviewLastError'
     | 'Status'
 >;
 
@@ -178,6 +181,9 @@ export class CanonReviewQueueComponent extends BaseAngularComponent implements O
                         'AIReviewerRationale',
                         'AIReviewerConfidence',
                         'AIReviewerModelID',
+                        'AIReviewState',
+                        'AIReviewAttemptCount',
+                        'AIReviewLastError',
                         'Status',
                     ],
                     ExtraFilter: `[ApprovalRequestID] IN (${reqIdsInClause})`,
@@ -244,6 +250,9 @@ export class CanonReviewQueueComponent extends BaseAngularComponent implements O
                     AIReviewerDecision: brief.IsRecommendationHidden ? null : proposal.AIReviewerDecision,
                     AIReviewerRationale: brief.IsRecommendationHidden ? null : proposal.AIReviewerRationale,
                     AIReviewerConfidence: brief.IsRecommendationHidden ? null : proposal.AIReviewerConfidence,
+                    AIReviewState: proposal.AIReviewState ?? null,
+                    AIReviewAttemptCount: proposal.AIReviewAttemptCount ?? 0,
+                    AIReviewLastError: proposal.AIReviewLastError ?? null,
                     Brief: brief,
                 });
             }

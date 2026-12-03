@@ -5,22 +5,43 @@
  * @module @memberjunction/ai-agents
  */
 
-import { LogError, LogWarning, Metadata, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import {
+    LogError,
+    LogWarning,
+    RunInEntityTransaction,
+    RunView,
+    ServerOperationScopeManager,
+    WellKnownUserSource,
+    type IMetadataProvider,
+    type UserInfo,
+} from '@memberjunction/core';
+import {
+    AGENT_REQUESTS_ENTITY,
+    GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
+    GRAPH_PROPOSAL_BLIND_REVIEW_OPERATION,
+    LockAndReadProposalRowInTx,
+    PROPOSAL_BLIND_REVIEW_ENTITY,
+    PROPOSAL_LEDGER_ENTITY,
     PROPOSAL_SOURCE_ENTITY,
+    RunWithInMemoryProposalLock,
     type MJAIAgentLearningCycleProposalEntity,
     type MJAIAgentLearningCycleProposalSourceEntity,
     type MJAIAgentNoteEntity,
+    type MJAIAgentProposalBlindReviewEntity,
+    type MJAIAgentRequestEntity,
     type MJApplicationEntity,
     type MJApplicationSettingEntity,
     type MJContentItemChunkEntity,
     type MJContentItemEntity,
+    type MJContentSourceEntity,
     type MJGraphConceptEntity,
     type MJGraphEdgeEntity,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, IndexByUUID, SafeJSONParse, UUIDMap, UUIDSet } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     DEFAULT_MAX_REVIEW_BRIEF_EXCERPT_CHARS,
+    type CanonAIReviewerDecisionValue,
+    type CanonReviewBrief,
     type CanonReviewBriefDependent,
     type CanonReviewBriefEvidenceLink,
 } from './CanonReviewBriefBuilder';
@@ -32,6 +53,7 @@ const GRAPH_CONCEPTS_ENTITY = 'MJ: Graph Concepts';
 const GRAPH_EDGES_ENTITY = 'MJ: Graph Edges';
 const CONTENT_ITEM_CHUNKS_ENTITY = 'MJ: Content Item Chunks';
 const CONTENT_ITEMS_ENTITY = 'MJ: Content Items';
+const CONTENT_SOURCES_ENTITY = 'MJ: Content Sources';
 const AGENT_NOTES_ENTITY = 'MJ: AI Agent Notes';
 
 /** Named Knowledge Hub setting keys controlling AI Review batch caps (Findings 731 & 733). */
@@ -74,7 +96,7 @@ export async function ReadCanonKnowledgeHubNumericSetting(
     contextUser: UserInfo,
     provider?: IMetadataProvider,
 ): Promise<number> {
-    const resolvedProvider = provider ?? contextUser?.OwningProvider ?? Metadata.Provider;
+    const resolvedProvider = provider ?? contextUser?.OwningProvider;
     if (
         !resolvedProvider ||
         !resolvedProvider.EntityByName?.(APPLICATION_SETTINGS_ENTITY) ||
@@ -242,12 +264,64 @@ function clampExcerpt(raw: string | null | undefined): string | null {
         : `${singleLine.slice(0, DEFAULT_MAX_REVIEW_BRIEF_EXCERPT_CHARS - 1).trimEnd()}…`;
 }
 
+interface ContentSourceOverlayConfigShape {
+    GraphOverlay?: { GraphID?: string; GraphIDs?: string[]; graphId?: string; graphIds?: string[] };
+    graphOverlay?: { GraphID?: string; GraphIDs?: string[]; graphId?: string; graphIds?: string[] };
+}
+
+function contentSourceBelongsToGraph(configJson: string | null | undefined, targetGraphId: string): boolean {
+    if (!configJson || !targetGraphId) return false;
+    const parsed = SafeJSONParse<ContentSourceOverlayConfigShape>(configJson);
+    const overlay = parsed?.GraphOverlay ?? parsed?.graphOverlay;
+    if (!overlay) return false;
+    const single = overlay.GraphID ?? overlay.graphId;
+    if (single && UUIDsEqual(single, targetGraphId)) return true;
+    const multi = overlay.GraphIDs ?? overlay.graphIds;
+    return Array.isArray(multi) && multi.some((gid) => typeof gid === 'string' && UUIDsEqual(gid, targetGraphId));
+}
+
+async function resolveAllowedContentSourceIdsForGraph(
+    sourceIds: UUIDSet,
+    targetGraphId: string,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<UUIDSet> {
+    const allowed = new UUIDSet();
+    if (sourceIds.Size === 0 || !provider.EntityByName?.(CONTENT_SOURCES_ENTITY)) {
+        return allowed;
+    }
+    const list = Array.from(sourceIds);
+    const res = await RunView.FromMetadataProvider(provider).RunView<Pick<MJContentSourceEntity, 'ID' | 'Configuration'>>(
+        {
+            EntityName: CONTENT_SOURCES_ENTITY,
+            Fields: ['ID', 'Configuration'],
+            ExtraFilter: `[ID] IN (${list.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
+            OrderBy: 'ID ASC',
+            MaxRows: list.length,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        contextUser,
+    );
+    if (!res.Success) {
+        throw new Error(`Failed verifying Content Source graph scope for excerpt hydration: ${res.ErrorMessage ?? 'unknown error'}`);
+    }
+    for (const row of res.Results ?? []) {
+        if (row.ID && contentSourceBelongsToGraph(row.Configuration, targetGraphId)) {
+            allowed.Add(row.ID);
+        }
+    }
+    return allowed;
+}
+
 async function hydrateEvidenceExcerpts(
     sources: readonly Pick<
         MJAIAgentLearningCycleProposalSourceEntity,
         'SourceEntityID' | 'SourceRecordID' | 'SourceGraphConceptID' | 'SourceGraphEdgeID' | 'SourceNoteID'
     >[],
     entitiesById: UUIDMap<{ ID: string; Name: string }>,
+    targetGraphId: string,
+    proposerUserId: string | null | undefined,
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<{
@@ -281,54 +355,116 @@ async function hydrateEvidenceExcerpts(
     const EdgeExcerpts = new UUIDMap<string>();
     const NoteExcerpts = new UUIDMap<string>();
 
-    const loadMap = async (
-        entityName: string,
-        ids: UUIDSet,
-        fields: string[],
-        extract: (row: Record<string, unknown>) => string | null,
-        target: UUIDMap<string>,
-    ): Promise<void> => {
-        if (ids.Size === 0 || !provider.EntityByName?.(entityName)) return;
+    const loadRowsOrThrow = async (entityName: string, ids: UUIDSet, fields: string[]): Promise<Record<string, unknown>[]> => {
+        if (ids.Size === 0 || !provider.EntityByName?.(entityName)) return [];
         const list = Array.from(ids);
         const res = await rv.RunView<Record<string, unknown>>(
             {
                 EntityName: entityName,
                 Fields: fields,
                 ExtraFilter: `[ID] IN (${list.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
+                OrderBy: 'ID ASC',
                 MaxRows: list.length,
                 ResultType: 'simple',
                 BypassCache: true,
             },
             contextUser,
         );
+        // Finding 758: fail the item on read error instead of silently substituting null excerpts.
         if (!res.Success) {
-            LogWarning(`RunCanonProposalReviewBatch: failed hydrating excerpts from '${entityName}': ${res.ErrorMessage ?? 'unknown error'}`);
-            return;
+            throw new Error(`Failed hydrating evidence excerpts from '${entityName}': ${res.ErrorMessage ?? 'unknown error'}`);
         }
-        for (const row of res.Results ?? []) {
-            const id = typeof row['ID'] === 'string' ? row['ID'] : null;
-            const excerpt = clampExcerpt(extract(row));
-            if (id && excerpt) target.Set(id, excerpt);
-        }
+        return res.Results ?? [];
     };
 
-    await Promise.all([
-        loadMap(CONTENT_ITEM_CHUNKS_ENTITY, chunkIds, ['ID', 'Text'], (r) => (typeof (r as Partial<MJContentItemChunkEntity>).Text === 'string' ? (r as Partial<MJContentItemChunkEntity>).Text! : null), ChunkExcerpts),
-        loadMap(CONTENT_ITEMS_ENTITY, itemIds, ['ID', 'Name', 'Description', 'Text'], (r) => { const it = r as Partial<MJContentItemEntity>; return it.Text ?? it.Description ?? it.Name ?? null; }, ItemExcerpts),
-        loadMap(GRAPH_CONCEPTS_ENTITY, conceptIds, ['ID', 'Name', 'Description'], (r) => { const c = r as Partial<MJGraphConceptEntity>; return [c.Name, c.Description].filter(Boolean).join(': ') || null; }, ConceptExcerpts),
-        loadMap(GRAPH_EDGES_ENTITY, edgeIds, ['ID', 'EdgeType', 'Description'], (r) => { const e = r as Partial<MJGraphEdgeEntity>; return [e.EdgeType, e.Description].filter(Boolean).join(': ') || null; }, EdgeExcerpts),
-        loadMap(AGENT_NOTES_ENTITY, noteIds, ['ID', 'Note'], (r) => (typeof (r as Partial<MJAIAgentNoteEntity>).Note === 'string' ? (r as Partial<MJAIAgentNoteEntity>).Note! : null), NoteExcerpts),
+    const [chunkRows, directItemRows, conceptRows, edgeRows, noteRows] = await Promise.all([
+        loadRowsOrThrow(CONTENT_ITEM_CHUNKS_ENTITY, chunkIds, ['ID', 'ContentItemID', 'Text']),
+        loadRowsOrThrow(CONTENT_ITEMS_ENTITY, itemIds, ['ID', 'ContentSourceID', 'Name', 'Description', 'Text']),
+        loadRowsOrThrow(GRAPH_CONCEPTS_ENTITY, conceptIds, ['ID', 'GraphID', 'Status', 'Name', 'Description']),
+        loadRowsOrThrow(GRAPH_EDGES_ENTITY, edgeIds, ['ID', 'GraphID', 'Status', 'EdgeType', 'Description']),
+        loadRowsOrThrow(AGENT_NOTES_ENTITY, noteIds, ['ID', 'UserID', 'Status', 'IsCanonical', 'Note']),
     ]);
+
+    // Finding 759: enforce same-graph / scope confidentiality before copying ANY excerpt text into ReviewBrief.
+    for (const r of conceptRows) {
+        const c = r as Partial<MJGraphConceptEntity>;
+        if (!c.ID || !c.GraphID || !UUIDsEqual(c.GraphID, targetGraphId)) continue;
+        if (c.Status === 'Rejected' || c.Status === 'Deprecated') continue;
+        const ex = clampExcerpt([c.Name, c.Description].filter(Boolean).join(': ') || null);
+        if (ex) ConceptExcerpts.Set(c.ID, ex);
+    }
+    for (const r of edgeRows) {
+        const e = r as Partial<MJGraphEdgeEntity>;
+        if (!e.ID || !e.GraphID || !UUIDsEqual(e.GraphID, targetGraphId)) continue;
+        if (e.Status === 'Rejected') continue;
+        const ex = clampExcerpt([e.EdgeType, e.Description].filter(Boolean).join(': ') || null);
+        if (ex) EdgeExcerpts.Set(e.ID, ex);
+    }
+    for (const r of noteRows) {
+        const n = r as Partial<MJAIAgentNoteEntity>;
+        if (!n.ID || n.Status !== 'Active') continue;
+        // Only hydrate canonical/shared notes or notes belonging to the proposal's own proposer.
+        const ownedByProposer = Boolean(proposerUserId && n.UserID && UUIDsEqual(n.UserID, proposerUserId));
+        if (!n.IsCanonical && !ownedByProposer) continue;
+        const ex = clampExcerpt(typeof n.Note === 'string' ? n.Note : null);
+        if (ex) NoteExcerpts.Set(n.ID, ex);
+    }
+
+    // Resolve ContentSourceID for chunks & items so cross-graph content text is never copied into ReviewBrief.
+    const itemSourceById = new UUIDMap<string>();
+    const contentSourceIds = new UUIDSet();
+    for (const r of directItemRows) {
+        const it = r as Partial<MJContentItemEntity>;
+        if (it.ID && it.ContentSourceID) {
+            itemSourceById.Set(it.ID, it.ContentSourceID);
+            contentSourceIds.Add(it.ContentSourceID);
+        }
+    }
+    const chunkItemIdsToLookup = new UUIDSet();
+    for (const r of chunkRows) {
+        const ch = r as Partial<MJContentItemChunkEntity>;
+        if (ch.ContentItemID && !itemSourceById.Has(ch.ContentItemID)) {
+            chunkItemIdsToLookup.Add(ch.ContentItemID);
+        }
+    }
+    if (chunkItemIdsToLookup.Size > 0) {
+        const parentItems = await loadRowsOrThrow(CONTENT_ITEMS_ENTITY, chunkItemIdsToLookup, ['ID', 'ContentSourceID']);
+        for (const r of parentItems) {
+            const it = r as Partial<MJContentItemEntity>;
+            if (it.ID && it.ContentSourceID) {
+                itemSourceById.Set(it.ID, it.ContentSourceID);
+                contentSourceIds.Add(it.ContentSourceID);
+            }
+        }
+    }
+    const allowedSourceIds = await resolveAllowedContentSourceIdsForGraph(contentSourceIds, targetGraphId, contextUser, provider);
+    for (const r of directItemRows) {
+        const it = r as Partial<MJContentItemEntity>;
+        if (!it.ID || !it.ContentSourceID || !allowedSourceIds.Has(it.ContentSourceID)) continue;
+        const ex = clampExcerpt(it.Text ?? it.Description ?? it.Name ?? null);
+        if (ex) ItemExcerpts.Set(it.ID, ex);
+    }
+    for (const r of chunkRows) {
+        const ch = r as Partial<MJContentItemChunkEntity>;
+        const srcId = ch.ContentItemID ? itemSourceById.Get(ch.ContentItemID) : undefined;
+        if (!ch.ID || !srcId || !allowedSourceIds.Has(srcId)) continue;
+        const ex = clampExcerpt(typeof ch.Text === 'string' ? ch.Text : null);
+        if (ex) ChunkExcerpts.Set(ch.ID, ex);
+    }
 
     return { ChunkExcerpts, ItemExcerpts, ConceptExcerpts, EdgeExcerpts, NoteExcerpts };
 }
 
-/** Loads bounded evidence links with real excerpt hydration; throws on read error (Findings 732, 733 & 747). */
+/**
+ * Loads bounded evidence links with deterministic ordering and graph-scoped excerpt hydration;
+ * throws on read error (Findings 732, 733, 747, 758 & 759).
+ */
 export async function LoadProposalEvidenceLinksForReview(
     proposalId: string,
     maxEvidenceLinks: number,
     contextUser: UserInfo,
     provider: IMetadataProvider,
+    options?: { readonly TargetGraphID?: string | null; readonly ProposerUserID?: string | null },
 ): Promise<{ readonly Links: CanonReviewBriefEvidenceLink[]; readonly Truncated: boolean; readonly TotalCount: number }> {
     const rv = RunView.FromMetadataProvider(provider);
     const res = await rv.RunView<
@@ -359,6 +495,7 @@ export async function LoadProposalEvidenceLinksForReview(
                 'Role',
             ],
             ExtraFilter: `[ProposalID] = '${EscapeSQLString(proposalId)}'`,
+            OrderBy: 'ID ASC',
             MaxRows: maxEvidenceLinks + 1,
             ResultType: 'simple',
             BypassCache: true,
@@ -373,7 +510,16 @@ export async function LoadProposalEvidenceLinksForReview(
     const totalCount = typeof res.TotalRowCount === 'number' && res.TotalRowCount >= rawRows.length ? res.TotalRowCount : rawRows.length;
     const rows = rawRows.slice(0, maxEvidenceLinks);
     const entitiesById = IndexByUUID(provider.Entities ?? []);
-    const excerpts = await hydrateEvidenceExcerpts(rows, entitiesById, contextUser, provider);
+    const targetGraphId = options?.TargetGraphID?.trim() ?? '';
+    const excerpts = targetGraphId
+        ? await hydrateEvidenceExcerpts(rows, entitiesById, targetGraphId, options?.ProposerUserID, contextUser, provider)
+        : {
+              ChunkExcerpts: new UUIDMap<string>(),
+              ItemExcerpts: new UUIDMap<string>(),
+              ConceptExcerpts: new UUIDMap<string>(),
+              EdgeExcerpts: new UUIDMap<string>(),
+              NoteExcerpts: new UUIDMap<string>(),
+          };
 
     const links = rows.map((s): CanonReviewBriefEvidenceLink => {
         if (s.SourceEntityID && s.SourceRecordID) {
@@ -420,6 +566,7 @@ export async function LoadProposalDependentsForReview(
                 EntityName: GRAPH_EDGES_ENTITY,
                 Fields: ['ID', 'EdgeType', 'SourceRecordID', 'TargetRecordID'],
                 ExtraFilter: `([SourceRecordID] = '${escaped}' OR [TargetRecordID] = '${escaped}') AND [Status] IN ('Approved', 'Provisional')`,
+                OrderBy: 'ID ASC',
                 MaxRows: maxDependents + 1,
                 ResultType: 'simple',
                 BypassCache: true,
@@ -454,12 +601,16 @@ export async function LoadProposalDependentsForReview(
     if (relatedConceptIds.Size === 0) {
         return { Dependents: [], Truncated: false, TotalCount: 0 };
     }
-    const idList = Array.from(relatedConceptIds).slice(0, maxDependents);
+    // Finding 758: compute total & truncation BEFORE slicing the ID list, and enforce deterministic OrderBy.
+    const allIds = Array.from(relatedConceptIds).sort();
+    const truncatedByIdCap = allIds.length > maxDependents;
+    const idList = allIds.slice(0, maxDependents + 1);
     const res = await rv.RunView<Pick<MJGraphConceptEntity, 'ID' | 'Name' | 'ConceptType'>>(
         {
             EntityName: GRAPH_CONCEPTS_ENTITY,
             Fields: ['ID', 'Name', 'ConceptType'],
             ExtraFilter: `[ID] IN (${idList.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
+            OrderBy: 'ID ASC',
             MaxRows: maxDependents + 1,
             ResultType: 'simple',
             BypassCache: true,
@@ -470,12 +621,199 @@ export async function LoadProposalDependentsForReview(
         throw new Error(`Failed loading referenced concepts for proposal '${proposal.ID}': ${res.ErrorMessage ?? 'unknown error'}`);
     }
     const rawRows = res.Results ?? [];
-    const truncated = rawRows.length > maxDependents;
+    const truncated = truncatedByIdCap || rawRows.length > maxDependents;
+    const totalCount = Math.max(allIds.length, rawRows.length);
     const dependents = rawRows.slice(0, maxDependents).map((c) => ({
         Kind: 'GraphConcept',
         ID: c.ID,
         Name: c.Name ?? c.ID,
         Relationship: c.ConceptType ?? 'ReferencedConcept',
     }));
-    return { Dependents: dependents, Truncated: truncated, TotalCount: rawRows.length };
+    return { Dependents: dependents, Truncated: truncated, TotalCount: totalCount };
+}
+
+type TransactableProvider = Parameters<typeof RunInEntityTransaction>[0];
+
+function toTransactableProvider(provider: IMetadataProvider | undefined): TransactableProvider {
+    return provider &&
+        'SupportsEntityTransactions' in provider &&
+        (provider as { SupportsEntityTransactions?: boolean }).SupportsEntityTransactions === true &&
+        'BeginEntityTransaction' in provider
+        ? (provider as TransactableProvider)
+        : undefined;
+}
+
+/** Loads IDs of `MJ: AI Agent Requests` rows settled by a human (`ResponseByUserID IS NOT NULL`, Finding 753). */
+export async function LoadHumanSettledRequestIds(
+    requestIds: readonly string[],
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<UUIDSet | null> {
+    if (requestIds.length === 0 || !provider.EntityByName?.(AGENT_REQUESTS_ENTITY)) {
+        return null;
+    }
+    const rv = RunView.FromMetadataProvider(provider);
+    const humanIds = new UUIDSet();
+    const res = await rv.RunView<Pick<MJAIAgentRequestEntity, 'ID' | 'ResponseByUserID'>>(
+        {
+            EntityName: AGENT_REQUESTS_ENTITY,
+            Fields: ['ID', 'ResponseByUserID'],
+            ExtraFilter: `[ID] IN (${requestIds.map((id) => `'${EscapeSQLString(id)}'`).join(',')}) AND [ResponseByUserID] IS NOT NULL`,
+            MaxRows: requestIds.length,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        contextUser,
+    );
+    if (!res.Success) {
+        LogWarning(
+            `CanonProposalAIReviewer: failed loading human settlement request flags: ${res.ErrorMessage ?? 'unknown error'}`,
+        );
+        return null;
+    }
+    for (const r of res.Results ?? []) {
+        if (r.ID && r.ResponseByUserID) {
+            humanIds.Add(r.ID);
+        }
+    }
+    return humanIds;
+}
+
+/**
+ * Decision A50 + Finding 754: atomically locks the proposal row inside `RunInEntityTransaction`,
+ * verifies `Status === 'Awaiting Approval'` and `AIReviewedAt == null`, writes the secret blind
+ * answer to `MJ: AI Agent Proposal Blind Reviews` (when blind-sampled) and stamps the ledger row
+ * inside the SAME database transaction. Restores in-memory fields on failure (Finding 755).
+ */
+export async function PersistCanonAIReviewStampAtomically(params: {
+    readonly Proposal: MJAIAgentLearningCycleProposalEntity;
+    readonly Brief: CanonReviewBrief;
+    readonly EffectiveReviewerModelID: string;
+    readonly Decision: CanonAIReviewerDecisionValue;
+    readonly Rationale: string;
+    readonly CalibratedConfidence: number;
+    readonly ReviewedAt: Date;
+    readonly ContextUser: UserInfo;
+    readonly Provider: IMetadataProvider | undefined;
+}): Promise<void> {
+    const { Proposal: proposal, Brief: brief, ContextUser: contextUser } = params;
+    const resolvedProvider = params.Provider ?? contextUser?.OwningProvider;
+    const isBlind = brief.IsRecommendationHidden === true;
+
+    const ledgerBriefJson = isBlind
+        ? JSON.stringify({ ...brief, Recommendation: null, DisplayedRecommendation: null })
+        : JSON.stringify(brief);
+
+    const executeInLock = async (): Promise<void> => {
+        if (resolvedProvider && typeof (resolvedProvider as { ExecuteSQL?: unknown }).ExecuteSQL === 'function') {
+            const stored = await LockAndReadProposalRowInTx(proposal.ID, contextUser, resolvedProvider, 'AI review');
+            if (stored.Status !== 'Awaiting Approval') {
+                throw new Error(
+                    `CanonProposalAIReviewer: proposal '${proposal.ID}' changed status to '${stored.Status}' concurrently and cannot be stamped (Finding 754).`,
+                );
+            }
+            if (stored.AIReviewedAt != null) {
+                throw new Error(
+                    `CanonProposalAIReviewer: proposal '${proposal.ID}' was already AI-reviewed concurrently at ${String(stored.AIReviewedAt)}; refusing duplicate stamp (Finding 728).`,
+                );
+            }
+        }
+
+        const prevSnapshot = {
+            AIReviewerModelID: proposal.AIReviewerModelID,
+            AIReviewerDecision: proposal.AIReviewerDecision,
+            AIReviewerRationale: proposal.AIReviewerRationale,
+            AIReviewerConfidence: proposal.AIReviewerConfidence,
+            AIReviewedAt: proposal.AIReviewedAt,
+            ReviewBrief: proposal.ReviewBrief,
+            AIReviewState: proposal.AIReviewState,
+            AIReviewLastError: proposal.AIReviewLastError,
+        };
+
+        try {
+            if (isBlind && resolvedProvider?.EntityByName?.(PROPOSAL_BLIND_REVIEW_ENTITY)) {
+                const systemUser = (await WellKnownUserSource.Instance.GetSystemUser(resolvedProvider)) ?? contextUser;
+                await ServerOperationScopeManager.Instance.RunWithAuthority(
+                    {
+                        operationKey: GRAPH_PROPOSAL_BLIND_REVIEW_OPERATION,
+                        source: 'ServerEngine',
+                        allowedEntities: [PROPOSAL_BLIND_REVIEW_ENTITY],
+                        userId: systemUser.ID,
+                        targetRecordId: proposal.ID,
+                    },
+                    async () => {
+                        const blindRec = await resolvedProvider.GetEntityObject<MJAIAgentProposalBlindReviewEntity>(
+                            PROPOSAL_BLIND_REVIEW_ENTITY,
+                            systemUser,
+                        );
+                        blindRec.NewRecord();
+                        blindRec.ProposalID = proposal.ID;
+                        blindRec.AIReviewerDecision = params.Decision;
+                        blindRec.AIReviewerRationale = params.Rationale;
+                        blindRec.AIReviewerConfidence = params.CalibratedConfidence;
+                        blindRec.RecommendationJSON = JSON.stringify(brief.Recommendation ?? null);
+                        if (!(await blindRec.Save())) {
+                            throw new Error(
+                                `ReviewCanonProposalWithAI: failed saving server-only blind review record for proposal '${proposal.ID}': ${blindRec.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                            );
+                        }
+                    },
+                );
+            }
+
+            proposal.AIReviewerModelID = params.EffectiveReviewerModelID;
+            proposal.AIReviewerDecision = isBlind ? null : params.Decision;
+            proposal.AIReviewerRationale = isBlind ? null : params.Rationale;
+            proposal.AIReviewerConfidence = isBlind ? null : params.CalibratedConfidence;
+            proposal.AIReviewedAt = params.ReviewedAt;
+            proposal.ReviewBrief = ledgerBriefJson;
+            proposal.AIReviewState = 'Completed';
+            proposal.AIReviewLastError = null;
+
+            const saved = await ServerOperationScopeManager.Instance.RunWithAuthority(
+                {
+                    operationKey: GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
+                    source: 'ServerEngine',
+                    allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+                    userId: proposal.ContextCurrentUser?.ID ?? contextUser.ID,
+                    targetRecordId: proposal.ID,
+                },
+                () => proposal.Save(),
+            );
+            if (!saved) {
+                throw new Error(
+                    `ReviewCanonProposalWithAI: failed saving proposal '${proposal.ID}': ${proposal.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                );
+            }
+        } catch (err: unknown) {
+            proposal.AIReviewerModelID = prevSnapshot.AIReviewerModelID;
+            proposal.AIReviewerDecision = prevSnapshot.AIReviewerDecision;
+            proposal.AIReviewerRationale = prevSnapshot.AIReviewerRationale;
+            proposal.AIReviewerConfidence = prevSnapshot.AIReviewerConfidence;
+            proposal.AIReviewedAt = prevSnapshot.AIReviewedAt;
+            proposal.ReviewBrief = prevSnapshot.ReviewBrief;
+            proposal.AIReviewState = prevSnapshot.AIReviewState;
+            proposal.AIReviewLastError = prevSnapshot.AIReviewLastError;
+            throw err;
+        }
+    };
+
+    const txProvider = toTransactableProvider(resolvedProvider);
+    if (resolvedProvider && txProvider) {
+        await RunWithInMemoryProposalLock(
+            proposal.ID,
+            resolvedProvider,
+            `Proposal '${proposal.ID}' is already being reviewed or settled concurrently.`,
+            () => RunInEntityTransaction(txProvider, executeInLock),
+        );
+    } else if (resolvedProvider) {
+        await RunWithInMemoryProposalLock(
+            proposal.ID,
+            resolvedProvider,
+            `Proposal '${proposal.ID}' is already being reviewed or settled concurrently.`,
+            executeInLock,
+        );
+    } else {
+        await executeInLock();
+    }
 }

@@ -867,6 +867,15 @@ async function persistProposedContradiction(params: {
     const sourceConcept = UUIDsEqual(endpoints.SourceRecordID, params.Pair.ConceptA.ID) ? params.Pair.ConceptA : params.Pair.ConceptB;
     const targetConcept = UUIDsEqual(endpoints.TargetRecordID, params.Pair.ConceptA.ID) ? params.Pair.ConceptA : params.Pair.ConceptB;
 
+    // Finding 756: contradiction-sweep proposals are model-authored and MUST carry a non-empty ProposingModelID
+    // so D33/A7 model separation is always enforced on the review path.
+    const proposingModelId = params.ProposingModelID?.trim() ?? '';
+    if (proposingModelId.length === 0) {
+        throw new Error(
+            `RunCanonContradictionSweep: contradiction judge did not report ModelID for pair ('${sourceConcept.ID}', '${targetConcept.ID}'); refusing to record proposal without ProposingModelID (Finding 756).`,
+        );
+    }
+
     const similarityRounded = Number(params.Pair.Similarity.toFixed(4));
     const edgeStatus: MJGraphEdgeEntity['Status'] = 'Proposed';
     AssertPipelineProposerStatus(edgeStatus, 'RunCanonContradictionSweep');
@@ -911,7 +920,7 @@ async function persistProposedContradiction(params: {
                 Rationale: rationale,
                 ProblemKey: `canon:contradiction-sweep:${NormalizeUUID(params.GraphID)}:${NormalizeUUID(endpoints.SourceRecordID)}:${NormalizeUUID(endpoints.TargetRecordID)}`,
                 SourceTrustCeiling: 'Approved Canon',
-                ProposingModelID: params.ProposingModelID ?? null,
+                ProposingModelID: proposingModelId,
                 AppliedGraphEdgeID: edge.ID,
                 ProposedPayload: {
                     proposalKind: 'ResolveGraphContradiction',

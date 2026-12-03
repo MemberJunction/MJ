@@ -54,6 +54,7 @@ import {
     BuildSimilarRequestBatchGroups,
     CategorizeFleetOverruleReason,
     EvaluateSoleSourceApprovedConcepts,
+    FormatAIReviewStatusLabel,
     IsDecisionOverrulingAI,
     ParseCanonReviewBrief,
     SortReviewQueueByImpact,
@@ -358,6 +359,23 @@ describe('Wave 5 Slice 5.4: Stewards Review Queue, D41 Fleet View & D43 Delete W
             expect(IsDecisionOverrulingAI(needsRevBrief, 'Approved')).toBe(true);
             expect(IsDecisionOverrulingAI(needsRevBrief, 'Provisional')).toBe(true);
             expect(IsDecisionOverrulingAI(needsRevBrief, 'Rejected')).toBe(false);
+
+            // Finding 767: unparseable/corrupt ReviewBrief with visible AIReviewerDecision still exposes
+            // DisplayedRecommendation so the UI prompts for HumanOverruleReason instead of failing at save time.
+            const corruptBrief = ParseCanonReviewBrief('{corrupt json', {
+                Claim: 'Corrupt brief fallback',
+                AIReviewerDecision: 'Approve',
+                AIReviewerRationale: 'Fallback rationale',
+            });
+            expect(corruptBrief.IsRecommendationHidden).toBe(false);
+            expect(corruptBrief.DisplayedRecommendation?.Decision).toBe('Approve');
+            expect(IsDecisionOverrulingAI(corruptBrief, 'Rejected')).toBe(true);
+
+            // Finding 758: FormatAIReviewStatusLabel renders dedicated retry/failed column states cleanly
+            expect(FormatAIReviewStatusLabel('Failed', 3)).toContain('Failed (3 attempts)');
+            expect(FormatAIReviewStatusLabel('Retrying', 2)).toContain('Retrying (attempt 2)');
+            expect(FormatAIReviewStatusLabel('Pending', 0)).toBe('AI Review Pending');
+            expect(FormatAIReviewStatusLabel('Completed', 1)).toBeNull();
         });
 
         it('sorts queue by impact and groups similar low-impact requests as batch-eligible suggestions (D67)', () => {
@@ -401,6 +419,7 @@ describe('Wave 5 Slice 5.4: Stewards Review Queue, D41 Fleet View & D43 Delete W
                 ProposalType: 'Add Synonym' as const,
                 Status: i < 50 ? ('Applied' as const) : ('Rejected' as const),
                 AIReviewerDecision: 'Approve' as const,
+                PromotionRoute: 'Human' as const,
                 HumanOverruleReason: i < 50 ? null : 'Duplicate synonym already exists',
                 ReviewBrief: JSON.stringify({ IsRecommendationHidden: false }),
             }));
@@ -410,14 +429,28 @@ describe('Wave 5 Slice 5.4: Stewards Review Queue, D41 Fleet View & D43 Delete W
             expect(visibleRows[0].OverallAgreementRate).toBeCloseTo(50 / 51, 5);
             expect(visibleRows[0].AutonomySuggestion).toBe(false);
 
-            // Blind-sampled proposals drive unbiased AgreementRate and AutonomySuggestion!
-            const blindSettled = Array.from({ length: 51 }, (_, i) => ({
-                ProposalType: 'Add Synonym' as const,
-                Status: i < 50 ? ('Applied' as const) : ('Rejected' as const),
-                AIReviewerDecision: 'Approve' as const,
-                HumanOverruleReason: i < 50 ? null : 'Duplicate synonym already exists',
-                ReviewBrief: JSON.stringify({ IsRecommendationHidden: true }),
-            }));
+            // Blind-sampled proposals drive unbiased AgreementRate and AutonomySuggestion;
+            // Finding 753: auto-promoted rows (PromotionRoute='Approved by Policy', no human request) MUST be excluded!
+            const blindSettled = [
+                ...Array.from({ length: 51 }, (_, i) => ({
+                    ProposalType: 'Add Synonym' as const,
+                    Status: i < 50 ? ('Applied' as const) : ('Rejected' as const),
+                    AIReviewerDecision: 'Approve' as const,
+                    PromotionRoute: 'Human' as const,
+                    ApprovalRequestID: makeUuid('77000000', i + 1),
+                    HumanOverruleReason: i < 50 ? null : 'Duplicate synonym already exists',
+                    ReviewBrief: JSON.stringify({ IsRecommendationHidden: true }),
+                })),
+                {
+                    ProposalType: 'Add Synonym' as const,
+                    Status: 'Applied' as const,
+                    AIReviewerDecision: 'Approve' as const,
+                    PromotionRoute: 'Approved by Policy' as const,
+                    ApprovalRequestID: null,
+                    HumanOverruleReason: null,
+                    ReviewBrief: JSON.stringify({ IsRecommendationHidden: true }),
+                },
+            ];
             const rows = BuildFleetRowsForReadableGraph({ ID: GRAPH_A, Name: 'Core Canon', CanApprove: true }, [], blindSettled);
             expect(rows).toHaveLength(1);
             expect(rows[0].Mode).toBe('Review');
@@ -427,6 +460,24 @@ describe('Wave 5 Slice 5.4: Stewards Review Queue, D41 Fleet View & D43 Delete W
             expect(rows[0].AutonomySuggestion).toBe(true);
             expect(rows[0].OverruleReasonCounts).toEqual([{ Category: 'Duplicate / Redundant', Count: 1 }]);
             expect(CategorizeFleetOverruleReason('Outdated rule')).toBe('Timing / Superseded');
+
+            // Finding 753: ConceptType produces canonical FormatDecisionClassKey ("Create Canon Concept: Policy")
+            const typedRows = BuildFleetRowsForReadableGraph(
+                { ID: GRAPH_A, Name: 'Core Canon', CanApprove: true },
+                [],
+                [
+                    {
+                        ProposalType: 'Create Canon Concept',
+                        ConceptTypeName: 'Policy',
+                        Status: 'Applied',
+                        AIReviewerDecision: 'Approve',
+                        PromotionRoute: 'Human',
+                        HumanOverruleReason: null,
+                        ReviewBrief: JSON.stringify({ IsRecommendationHidden: true }),
+                    },
+                ],
+            );
+            expect(typedRows[0].DecisionClass).toBe('Create Canon Concept:Policy');
 
             const warnings = EvaluateSoleSourceApprovedConcepts(
                 'MJ: Content Items',
@@ -523,8 +574,13 @@ describe('Wave 5 Slice 5.4: Stewards Review Queue, D41 Fleet View & D43 Delete W
                 }
                 if (params.EntityName === 'MJ: AI Agent Learning Cycle Proposals') {
                     return makeOkResult([
-                        { PrimaryScopeRecordID: GRAPH_A, ProposalType: 'Add Synonym', Status: 'Applied', AIReviewerDecision: 'Approve', HumanOverruleReason: null },
-                        { PrimaryScopeRecordID: GRAPH_SECRET, ProposalType: 'Create Canon Concept', Status: 'Rejected', AIReviewerDecision: 'Approve', HumanOverruleReason: 'SECRET_UNREADABLE_TEXT' },
+                        { PrimaryScopeRecordID: GRAPH_A, ProposalType: 'Add Synonym', Status: 'Applied', AIReviewerDecision: 'Approve', ApprovalRequestID: makeUuid('71000001', 1), PromotionRoute: 'Human', AppliedGraphConceptID: null, HumanOverruleReason: null },
+                        { PrimaryScopeRecordID: GRAPH_SECRET, ProposalType: 'Create Canon Concept', Status: 'Rejected', AIReviewerDecision: 'Approve', ApprovalRequestID: makeUuid('71000001', 2), PromotionRoute: 'Human', AppliedGraphConceptID: null, HumanOverruleReason: 'SECRET_UNREADABLE_TEXT' },
+                    ]);
+                }
+                if (params.EntityName === AGENT_REQUESTS_ENTITY) {
+                    return makeOkResult([
+                        { ID: makeUuid('71000001', 1), ResponseByUserID: USER_STEWARD },
                     ]);
                 }
                 return makeOkResult([]);

@@ -34,6 +34,7 @@ import { EscapeSQLString, IndexByUUID, SafeJSONParse, UUIDsEqual } from '@member
 import type {
     MJAIAgentLearningCycleProposalEntity,
     MJAIAgentNoteEntity,
+    MJAIAgentProposalBlindReviewEntity,
     MJAIAgentRequestEntity,
     MJAISkillEntity,
     MJGraphConceptEntity,
@@ -45,6 +46,7 @@ import {
     type CanonProposalSettlementMetadata,
     FindProposalForApprovalRequest,
     GRAPH_PROPOSAL_AGENT_REQUEST_SAVE_SETTLEMENT_OPERATION,
+    GRAPH_PROPOSAL_BLIND_REVIEW_OPERATION,
     GRAPH_PROPOSAL_HUMAN_TASK_PROVIDER_SETTLEMENT_OPERATION,
     LockAndReadAgentRequestAnswerInTx,
     LockAndReadAgentRequestStatusInTx,
@@ -59,12 +61,14 @@ import {
 import {
     ClassifyReviewBriefBlindSample,
     IsHumanDecisionOverrulingAI,
+    PROPOSAL_BLIND_REVIEW_ENTITY,
+    RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE,
+    SpliceBlindRecommendationIntoReviewBrief,
 } from './CanonProposalOverrule';
 import { EvaluateAuthorizationChecks } from '../custom/operations/EvaluateAuthorizationChecks';
 import { AI_AGENT_NOTE_CANON_PROMOTION_OPERATION } from './canon-members/CoreCanonMemberAdapters';
 import { CanUserActAsDesignatedSourceApprover, ComputeProvisionalReviewByDate } from './CanonPromotionRouter';
 import {
-    PROVISIONAL_EXPIRY_RATIFICATION_PROPOSAL_KIND,
     ReadProvisionalMaxReviewWindowDays,
     ReadProvisionalReviewWindowDays,
     ValidateProvisionalReviewByDate,
@@ -98,6 +102,7 @@ export interface ProposalSettlementResponseData {
     readonly specification?: string;
     readonly synonyms?: string[];
     readonly humanOverruleReason?: string;
+    readonly extensionReason?: string;
     readonly replacementSourceNote?: string;
     readonly reviewByDate?: string | null;
 }
@@ -106,6 +111,7 @@ export interface ProposalSettlementResponseData {
 export interface SettleCanonProposalOptions {
     readonly ResponseData?: ProposalSettlementResponseData | null;
     readonly HumanOverruleReason?: string | null;
+    readonly ExtensionReason?: string | null;
 }
 
 /** Outcome returned by {@link SettleCanonProposal} and {@link SettleProposalFromAgentRequest}. */
@@ -326,6 +332,13 @@ async function authorizeProposalSettlement(
     throw new Error(`Proposal '${proposal.ID}' has no server-resolvable target graph ID; refusing settlement (fail closed).`);
 }
 
+interface RevealedBlindReviewPatch {
+    readonly AIReviewerDecision: MJAIAgentLearningCycleProposalEntity['AIReviewerDecision'];
+    readonly AIReviewerRationale: string | null;
+    readonly AIReviewerConfidence: number | null;
+    readonly ReviewBrief: string;
+}
+
 interface LedgerSettlementPatch {
     readonly Status: MJAIAgentLearningCycleProposalEntity['Status'];
     readonly AppliedAt?: Date | null;
@@ -333,6 +346,67 @@ interface LedgerSettlementPatch {
     readonly AppliedGraphConceptID?: string | null;
     readonly AppliedGraphEdgeID?: string | null;
     readonly ReviewByDate?: Date | null;
+    readonly RevealedBlindReview?: RevealedBlindReviewPatch | null;
+}
+
+/**
+ * Decision A50 (Finding 752): loads the server-only `MJ: AI Agent Proposal Blind Reviews` row
+ * inside the settlement transaction, stamps `RevealedAt`, and returns the withheld AI reviewer
+ * fields + spliced `ReviewBrief` to copy onto `MJ: AI Agent Learning Cycle Proposals` atomically.
+ */
+async function revealBlindReviewInTx(
+    proposalID: string,
+    lockedReviewBrief: string | null,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<RevealedBlindReviewPatch | null> {
+    if (!provider.EntityByName?.(PROPOSAL_BLIND_REVIEW_ENTITY)) {
+        return null;
+    }
+    const systemUser = (await resolveSystemUser(provider)) ?? contextUser;
+    return ServerOperationScopeManager.Instance.RunWithAuthority(
+        {
+            operationKey: GRAPH_PROPOSAL_BLIND_REVIEW_OPERATION,
+            source: 'ServerEngine',
+            allowedEntities: [PROPOSAL_BLIND_REVIEW_ENTITY],
+            userId: systemUser.ID,
+            targetRecordId: proposalID,
+        },
+        async () => {
+            const rv = RunView.FromMetadataProvider(provider);
+            const res = await rv.RunView<MJAIAgentProposalBlindReviewEntity>(
+                {
+                    EntityName: PROPOSAL_BLIND_REVIEW_ENTITY,
+                    ExtraFilter: `[ProposalID] = '${EscapeSQLString(proposalID)}'`,
+                    MaxRows: 1,
+                    ResultType: 'entity_object',
+                    BypassCache: true,
+                },
+                systemUser,
+            );
+            if (!res.Success) {
+                throw new Error(
+                    `Failed loading server-only blind review record for proposal '${proposalID}' during settlement: ${res.ErrorMessage ?? 'unknown error'}`,
+                );
+            }
+            const blindRow = res.Results?.[0];
+            if (!blindRow) {
+                return null;
+            }
+            blindRow.RevealedAt = new Date();
+            if (!(await blindRow.Save())) {
+                throw new Error(
+                    `Failed stamping RevealedAt on blind review '${blindRow.ID}' for proposal '${proposalID}': ${blindRow.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                );
+            }
+            return {
+                AIReviewerDecision: blindRow.AIReviewerDecision,
+                AIReviewerRationale: blindRow.AIReviewerRationale,
+                AIReviewerConfidence: blindRow.AIReviewerConfidence,
+                ReviewBrief: SpliceBlindRecommendationIntoReviewBrief(lockedReviewBrief, blindRow.RecommendationJSON),
+            };
+        },
+    );
 }
 
 /**
@@ -420,11 +494,13 @@ async function resolveAuthoritativeAgentRequestAnswerInTx(
     // Finding 596: NEVER fall back to stored.Response or stored.Comments — only an explicit
     // responseData.humanOverruleReason counts as an overrule reason.
     const storedOverruleReason = storedResponseData?.humanOverruleReason?.trim() || null;
+    const storedExtensionReason = storedResponseData?.extensionReason?.trim() || null;
     return {
         Decision: storedDecision,
         Options: {
             ResponseData: storedResponseData,
             HumanOverruleReason: storedOverruleReason,
+            ExtensionReason: storedExtensionReason,
         },
     };
 }
@@ -561,6 +637,13 @@ async function persistLedgerSettlement(
             if (patch.ReviewByDate !== undefined) {
                 target.ReviewByDate = patch.ReviewByDate;
             }
+            if (patch.RevealedBlindReview) {
+                // Decision A50 (Finding 752): copy withheld blind review fields onto the ledger row inside settlement tx.
+                target.AIReviewerDecision = patch.RevealedBlindReview.AIReviewerDecision;
+                target.AIReviewerRationale = patch.RevealedBlindReview.AIReviewerRationale;
+                target.AIReviewerConfidence = patch.RevealedBlindReview.AIReviewerConfidence;
+                target.ReviewBrief = patch.RevealedBlindReview.ReviewBrief;
+            }
 
             if (!(await target.Save())) {
                 throw new Error(
@@ -574,6 +657,12 @@ async function persistLedgerSettlement(
             proposal.AppliedGraphConceptID = target.AppliedGraphConceptID;
             proposal.AppliedGraphEdgeID = target.AppliedGraphEdgeID;
             proposal.ReviewByDate = target.ReviewByDate;
+            if (patch.RevealedBlindReview) {
+                proposal.AIReviewerDecision = target.AIReviewerDecision;
+                proposal.AIReviewerRationale = target.AIReviewerRationale;
+                proposal.AIReviewerConfidence = target.AIReviewerConfidence;
+                proposal.ReviewBrief = target.ReviewBrief;
+            }
         },
     );
 }
@@ -755,6 +844,20 @@ async function settleCanonProposalInternal(
                     contextUser,
                     provider,
                 );
+                // Decision A50 (Finding 752): reveal server-only blind review inside the settlement transaction.
+                const revealedBlindReview = await revealBlindReviewInTx(
+                    proposal.ID,
+                    lockedStoredProposal.ReviewBrief,
+                    contextUser,
+                    provider,
+                );
+                const effectiveStoredProposal: LockedCanonProposalRow = revealedBlindReview
+                    ? {
+                          ...lockedStoredProposal,
+                          AIReviewerDecision: revealedBlindReview.AIReviewerDecision,
+                          ReviewBrief: revealedBlindReview.ReviewBrief,
+                      }
+                    : lockedStoredProposal;
                 let effectiveDecision = decision;
                 let effectiveOptions = options;
                 if (agentRequestContext) {
@@ -769,10 +872,18 @@ async function settleCanonProposalInternal(
                 }
                 const result =
                     effectiveDecision === 'Rejected'
-                        ? await settleRejected(proposal, lockedStoredProposal, rawPayload, contextUser, provider, effectiveOptions)
+                        ? await settleRejected(
+                              proposal,
+                              effectiveStoredProposal,
+                              revealedBlindReview,
+                              contextUser,
+                              provider,
+                              effectiveOptions,
+                          )
                         : await settleApprovedOrProvisional(
                               proposal,
-                              lockedStoredProposal,
+                              effectiveStoredProposal,
+                              revealedBlindReview,
                               effectiveDecision,
                               rawPayload,
                               contextUser,
@@ -790,7 +901,7 @@ async function settleCanonProposalInternal(
 async function settleRejected(
     proposal: MJAIAgentLearningCycleProposalEntity,
     lockedStoredProposal: LockedCanonProposalRow,
-    rawPayload: ProposalJsonObject,
+    revealedBlindReview: RevealedBlindReviewPatch | null,
     contextUser: UserInfo,
     provider: IMetadataProvider,
     options?: SettleCanonProposalOptions,
@@ -798,7 +909,8 @@ async function settleRejected(
     let targetEntityName: string | null = null;
     let targetRecordID: string | null = null;
     let targetStatus: string | null = null;
-    const isExpiryRatification = rawPayload.proposalKind === PROVISIONAL_EXPIRY_RATIFICATION_PROPOSAL_KIND;
+    // Finding 761: bind ratification strictly to server-locked ProposalType (NEVER client-writable ProposedPayload.proposalKind!).
+    const isExpiryRatification = lockedStoredProposal.ProposalType === RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE;
 
     if (isExpiryRatification && proposal.AppliedGraphConceptID) {
         // Finding 742: rejecting a D28 expired-Provisional ratification retires the Provisional concept
@@ -888,6 +1000,7 @@ async function settleRejected(
         {
             Status: 'Rejected',
             ...(overruleReason ? { HumanOverruleReason: overruleReason } : {}),
+            ...(revealedBlindReview ? { RevealedBlindReview: revealedBlindReview } : {}),
         },
         contextUser,
         provider,
@@ -938,6 +1051,7 @@ async function applyDeprecateConceptProposal(
 async function settleApprovedOrProvisional(
     proposal: MJAIAgentLearningCycleProposalEntity,
     lockedStoredProposal: LockedCanonProposalRow,
+    revealedBlindReview: RevealedBlindReviewPatch | null,
     decision: 'Approved' | 'Provisional',
     rawPayload: ProposalJsonObject,
     contextUser: UserInfo,
@@ -945,6 +1059,25 @@ async function settleApprovedOrProvisional(
     options?: SettleCanonProposalOptions,
 ): Promise<ProposalSettlementResult> {
     const responseData = options?.ResponseData ?? null;
+    const isExpiryRatification = lockedStoredProposal.ProposalType === RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE;
+
+    // Finding 764: extending a Provisional ratification window requires a non-empty written reason that is stored.
+    let ratificationExtensionReason: string | null = null;
+    if (isExpiryRatification && decision === 'Provisional') {
+        const rawReason =
+            options?.ExtensionReason ??
+            responseData?.extensionReason ??
+            options?.HumanOverruleReason ??
+            responseData?.humanOverruleReason ??
+            '';
+        const trimmedReason = rawReason.trim();
+        if (trimmedReason.length === 0) {
+            throw new Error(
+                `Extending Provisional ratification proposal '${proposal.ID}' requires a non-empty written reason ('extensionReason' or 'humanOverruleReason') (Finding 764).`,
+            );
+        }
+        ratificationExtensionReason = trimmedReason;
+    }
 
     let targetEntityName: string | null = null;
     let targetRecordID: string | null = null;
@@ -952,7 +1085,19 @@ async function settleApprovedOrProvisional(
     let appliedConceptID = proposal.AppliedGraphConceptID;
     let appliedEdgeID = proposal.AppliedGraphEdgeID;
 
-    switch (proposal.ProposalType) {
+    switch (lockedStoredProposal.ProposalType) {
+        case 'Ratify Provisional Item': {
+            const target = await applyRatifyProvisionalItemProposal(proposal, decision, contextUser, provider);
+            targetEntityName = target.EntityName;
+            targetRecordID = target.ID;
+            targetStatus = target.Status;
+            if (target.EntityName === CONCEPT_ENTITY) {
+                appliedConceptID = target.ID;
+            } else {
+                appliedEdgeID = target.ID;
+            }
+            break;
+        }
         case 'Create Canon Concept': {
             const target = await applyCreateConceptProposal(proposal, decision, rawPayload as ParsedConceptPayload, responseData, contextUser, provider);
             targetEntityName = CONCEPT_ENTITY;
@@ -982,8 +1127,7 @@ async function settleApprovedOrProvisional(
         case 'Update Concept Profile': {
             const target = await applyReviseConceptProposal(
                 proposal,
-                decision,
-                rawPayload as ParsedConceptPayload & { readonly proposalKind?: string },
+                rawPayload as ParsedConceptPayload,
                 responseData,
                 contextUser,
                 provider,
@@ -1089,6 +1233,7 @@ async function settleApprovedOrProvisional(
                   parsedResponseReviewBy ??
                   ComputeProvisionalReviewByDate(now, await ReadProvisionalReviewWindowDays(contextUser, provider)))
             : undefined;
+    const storedReason = overruleReason ?? ratificationExtensionReason;
     await persistLedgerSettlement(
         proposal,
         {
@@ -1097,7 +1242,8 @@ async function settleApprovedOrProvisional(
             AppliedGraphConceptID: appliedConceptID,
             AppliedGraphEdgeID: appliedEdgeID,
             ...(provisionalReviewByDate !== undefined ? { ReviewByDate: provisionalReviewByDate } : {}),
-            ...(overruleReason ? { HumanOverruleReason: overruleReason } : {}),
+            ...(storedReason ? { HumanOverruleReason: storedReason } : {}),
+            ...(revealedBlindReview ? { RevealedBlindReview: revealedBlindReview } : {}),
         },
         contextUser,
         provider,
@@ -1342,6 +1488,12 @@ async function applyCreateEdgeProposal(
     let edge: MJGraphEdgeEntity;
     if (proposal.AppliedGraphEdgeID) {
         edge = await loadEdgeOrThrow(proposal.AppliedGraphEdgeID, contextUser, provider);
+        // Finding 762: Create Graph Edge / Resolve Graph Contradiction can NEVER resurrect a Rejected/Approved edge.
+        if (edge.Status !== 'Proposed') {
+            throw new Error(
+                `Cannot promote edge '${edge.ID}' for proposal '${proposal.ID}': current status is '${edge.Status}' (expected 'Proposed').`,
+            );
+        }
     } else {
         const targetGraphId = resolveRequiredScopeGraphId(proposal, provider, 'edge');
         if (
@@ -1417,10 +1569,56 @@ async function applyAddSynonymProposal(
     return concept;
 }
 
-async function applyReviseConceptProposal(
+/**
+ * Finding 762: dedicated settlement handler for server-bound `'Ratify Provisional Item'` proposals.
+ * Strictly requires the target concept or edge to still have `Status === 'Provisional'` — refuses
+ * when already `Approved`, `Deprecated`, `Rejected`, or `Proposed` (never resurrects a Rejected edge
+ * and never silently succeeds on a non-Provisional concept).
+ */
+async function applyRatifyProvisionalItemProposal(
     proposal: MJAIAgentLearningCycleProposalEntity,
     decision: 'Approved' | 'Provisional',
-    payload: ParsedConceptPayload & { readonly proposalKind?: string },
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<{ readonly EntityName: typeof CONCEPT_ENTITY | typeof EDGE_ENTITY; readonly ID: string; readonly Status: string }> {
+    if (proposal.AppliedGraphConceptID) {
+        const concept = await loadConceptOrThrow(proposal.AppliedGraphConceptID, contextUser, provider);
+        if (concept.Status !== 'Provisional') {
+            throw new Error(
+                `Cannot ratify concept '${concept.ID}' for proposal '${proposal.ID}': current status is '${concept.Status}' (expected 'Provisional', Finding 762).`,
+            );
+        }
+        concept.Status = decision;
+        if (!(await concept.Save())) {
+            throw new Error(
+                `Failed saving ratified concept '${concept.ID}' as '${decision}' for proposal '${proposal.ID}': ${concept.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+            );
+        }
+        return { EntityName: CONCEPT_ENTITY, ID: concept.ID, Status: concept.Status };
+    }
+    if (proposal.AppliedGraphEdgeID) {
+        const edge = await loadEdgeOrThrow(proposal.AppliedGraphEdgeID, contextUser, provider);
+        if (edge.Status !== 'Provisional') {
+            throw new Error(
+                `Cannot ratify edge '${edge.ID}' for proposal '${proposal.ID}': current status is '${edge.Status}' (expected 'Provisional', Finding 762).`,
+            );
+        }
+        edge.Status = decision;
+        if (!(await edge.Save())) {
+            throw new Error(
+                `Failed saving ratified edge '${edge.ID}' as '${decision}' for proposal '${proposal.ID}': ${edge.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+            );
+        }
+        return { EntityName: EDGE_ENTITY, ID: edge.ID, Status: edge.Status };
+    }
+    throw new Error(
+        `Ratify Provisional Item proposal '${proposal.ID}' lacks both AppliedGraphConceptID and AppliedGraphEdgeID.`,
+    );
+}
+
+async function applyReviseConceptProposal(
+    proposal: MJAIAgentLearningCycleProposalEntity,
+    payload: ParsedConceptPayload,
     responseData: ProposalSettlementResponseData | null,
     contextUser: UserInfo,
     provider: IMetadataProvider,
@@ -1431,11 +1629,6 @@ async function applyReviseConceptProposal(
         throw new Error(`${proposal.ProposalType} proposal '${proposal.ID}' requires relational AppliedGraphConceptID (payload-only conceptId targets are refused).`);
     }
     const concept = await loadConceptOrThrow(conceptID, contextUser, provider);
-    if (payload.proposalKind === PROVISIONAL_EXPIRY_RATIFICATION_PROPOSAL_KIND && concept.Status === 'Provisional') {
-        // Finding 742: approving a Provisional expiry ratification promotes the concept to Approved;
-        // choosing Provisional keeps it Provisional with the newly extended ReviewByDate.
-        concept.Status = decision;
-    }
     if (responseData?.description ?? payload.description) {
         concept.Description = (responseData?.description ?? payload.description)!.trim();
     }
