@@ -618,6 +618,24 @@ describe('RowLevelSecurityFilterInfo — $ in substituted values (#3171)', () =>
                 .toBe('OwnerID = ANY(ARRAY[$1]::uuid[])');
             expect(bound).toEqual([{ token: 'UserID', value: '11111111-1111-4111-8111-111111111111' }]);
         });
+
+        it('N1: pins the documented behavioral change for empty-string checks on {{ScopeResourceID}} (now SQL NULL instead of empty string)', () => {
+            // Previously `'{{ScopeResourceID}}' = ''` rendered `'' = ''` (TRUE when unscoped).
+            // Under the unified fail-closed NULL rule, it renders `NULL = ''` (SQL UNKNOWN, fail-closed);
+            // filters checking for absent scope should use `'{{ScopeResourceID}}' IS NULL`.
+            const legacyIdiomFilter = new RowLevelSecurityFilterInfo({
+                FilterText: "'{{ScopeResourceID}}' = '' OR OwnerID = '{{UserID}}'",
+            });
+            const unscopedUser = new UserInfo(null, { ID: '11111111-1111-4111-8111-111111111111' });
+            expect(legacyIdiomFilter.MarkupFilterText(unscopedUser))
+                .toBe("NULL = '' OR OwnerID = '11111111-1111-4111-8111-111111111111'");
+
+            const recommendedFilter = new RowLevelSecurityFilterInfo({
+                FilterText: "'{{ScopeResourceID}}' IS NULL OR ExternalID = '{{ScopeResourceID}}'",
+            });
+            expect(recommendedFilter.MarkupFilterText(unscopedUser))
+                .toBe('NULL IS NULL OR ExternalID = NULL');
+        });
     });
 
     describe('UserInfo LinkedEntityID and LinkedEntityRecordID typing', () => {

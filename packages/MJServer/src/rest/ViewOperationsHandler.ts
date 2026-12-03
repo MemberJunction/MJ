@@ -306,11 +306,16 @@ export class ViewOperationsHandler {
             params.ResultType = 'simple';
         }
 
+        const protectedBaseTables =
+            provider && 'GetProtectedRLSBaseTables' in provider && typeof provider.GetProtectedRLSBaseTables === 'function'
+                ? (provider as { GetProtectedRLSBaseTables: () => ReadonlySet<string> }).GetProtectedRLSBaseTables()
+                : undefined;
         ClientClauseScreen.ScreenViewClauses(
             { ExtraFilter: params.ExtraFilter, OrderBy: params.OrderBy, OverrideExcludeFilter: params.OverrideExcludeFilter },
             md.Entities,
             ClientClauseScreen.DialectFor(provider),
             user,
+            protectedBaseTables,
         );
     }
 }

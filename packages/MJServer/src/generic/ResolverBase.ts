@@ -1554,7 +1554,14 @@ export class ResolverBase {
       throw new Error(`Invalid ${label}: a backslash inside a quoted string or identifier is not permitted in client-supplied filters`);
     }
 
-    ClientClauseScreen.AssertClauseUsesEntityBaseViews(clause, label, provider?.Entities ?? [], dialect, user, options);
+    const protectedBaseTables =
+      provider && 'GetProtectedRLSBaseTables' in provider && typeof provider.GetProtectedRLSBaseTables === 'function'
+        ? (provider as { GetProtectedRLSBaseTables: () => ReadonlySet<string> }).GetProtectedRLSBaseTables()
+        : undefined;
+    const screenOptions = protectedBaseTables && protectedBaseTables.size > 0
+      ? { ...options, ProtectedBaseTables: protectedBaseTables }
+      : options;
+    ClientClauseScreen.AssertClauseUsesEntityBaseViews(clause, label, provider?.Entities ?? [], dialect, user, screenOptions);
     this.assertClauseSubqueriesAllowedForImpersonation(clause, dialect, provider, user, label);
   }
 

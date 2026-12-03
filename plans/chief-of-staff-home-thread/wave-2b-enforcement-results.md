@@ -37,20 +37,19 @@ Run deterministically via `ClassifyRLSFilterRecord` (`@memberjunction/sql-parser
 
 | Platform | `Native` | `View` | `Application` | `Unverified (Unbound)` | Total |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **SQL Server** | **33** | **17** *(down from 18)* | **0** | **2** | **52** |
-| **PostgreSQL** | **32** | **12** *(down from 13)* | **6** | **2** | **52** |
+| **SQL Server** | **33** | **12** *(down from 18)* | **5** | **2** | **52** |
+| **PostgreSQL** | **31** | **3** *(down from 13)* | **16** | **2** | **52** |
 
-> **Classifier & `View`-Count Notes:**
-> - **Schema-bound helper view promotion (`MJ: Feature Values`: `View -> Native` on both DBs):** `__mj.vwUserHeldAuthorizations` is now created `WITH SCHEMABINDING` on SQL Server and `security_invoker = true, security_barrier = true` on PostgreSQL and registered in `DEFAULT_SCHEMA_BOUND_HELPER_VIEWS`. For **`Model Predictions View Gate`**:
+> **Classifier & `View`-Count Notes (Strict B4.6 Column-Type Pairing + Schema-Bound View):**
+> - **Schema-bound helper view promotion (`MJ: Feature Values`: `View -> Native` on both DBs):** `__mj.vwUserHeldAuthorizations` is now created `WITH SCHEMABINDING` on SQL Server and `security_invoker = true, security_barrier = true` on PostgreSQL and registered in `DEFAULT_SCHEMA_BOUND_HELPER_VIEWS` (with known `ColumnTypes`). For **`Model Predictions View Gate`**:
 >   - On physical entity **`MJ: Feature Values`** (`__mj.FeatureValue`), per-entity enforcement is promoted from `View` to **`Native`** on both SQL Server and PostgreSQL!
 >   - On virtual view-backed entity **`MJ: Latest Feature Values`** (`VirtualEntity = true`, `vwLatestFeatureValues`), per-entity enforcement remains **`View`** (no physical base table; zero invalid `ALTER TABLE` or `CREATE INDEX` emitted on views), so the filter's worst-case multi-entity badge displays `View` while `MJ: Feature Values` compiles **`Native`** during reconciliation.
 > - **Unbound filters counted as `Unverified` (never `Native`):** The 2 unbound demo/sample filters (`Accounts Linked to User's Company` and `Demo - Last Starts w/ A, B, or C`) are classified `Application` with `IsUnverified: true` until bound to a concrete entity.
-> - **Remaining `View` filters (17 SQL Server / 12 PostgreSQL):**
+> - **Strict B4.6 token-column type pairing:** Any filter passing a token to an unverified UDF (`Software Factory: *Task Reach`, 3 filters on SQL Server) or comparing a token against an unverified derived-table/view column (`Tasks: Visible Meetings` & `Tasks: Visible Meeting Series` on SQL Server; 9 `Tasks:*` filters on PostgreSQL) or carrying T-SQL `[bracket]` syntax without PostgreSQL `PlatformVariants` (`UI: Own Identity Claims`, `UI: Own or Shared Projects`, `UI: Own Rubric Evaluations`, `UI: Own Rubric Evaluation Scores`, plus the 3 `Software Factory` filters = 7 filters on PostgreSQL) is honestly classified `Application` rather than assuming a UUID comparison.
+> - **Remaining `View` filters (12 SQL Server / 3 PostgreSQL):**
 >   - **1 mixed-entity core filter (`Model Predictions View Gate`):** **`Native`** on physical `MJ: Feature Values`, **`View`** only because its second binding (`MJ: Latest Feature Values`) is a virtual entity.
->   - **11 `bizapps-tasks` filters** reference `__mj_BizAppsCommon.vwPersonReportingChain` (owned by the `bizapps-common` repo, outside `MJ` core) and 9 of those also read the view-only column `vwTasks.RootParentID` (`bizapps-tasks` repo). Promoting these requires schema-binding `vwPersonReportingChain` in `bizapps-common` and materializing/rewriting `RootParentID` in `bizapps-tasks` (tracked for Wave 6).
->   - **3 `bizapps-software-factory` filters** invoke non-schemabound TVF `__mj_BizAppsSoftwareFactory.fn_UserTaskReach` (`View` on SQL Server, `Application` on PostgreSQL pending PG `PlatformVariants`).
+>   - **9 `bizapps-tasks` filters on SQL Server (2 `Work Report*` on PostgreSQL):** reference `__mj_BizAppsCommon.vwPersonReportingChain` (owned by the `bizapps-common` repo, outside `MJ` core) and `vwTasks.RootParentID` (`bizapps-tasks` repo, tracked for Wave 6).
 >   - **2 MJ core self-referencing filters** (`Graph: Accessible Permissions` on `__mj.GraphPermission`, `UI: Agent Channel Participants - Participants Only` on `__mj.AgentChannelParticipant`) are **`Native`** on PostgreSQL (via `SECURITY DEFINER` helper owned by `mj_rls_bypass`) and **`View`** on SQL Server (SQL Server error 33503 forbids self-referencing security policy TVFs).
-> - **PostgreSQL `Application` (6 filters):** `UI: Own or Shared Projects`, `UI: Own Rubric Evaluations`, `UI: Own Rubric Evaluation Scores`, and 3 `Software Factory: *Task Reach` filters currently have T-SQL `[bracket]` syntax with `PlatformVariants = NULL`. The classifier honestly reports them as `Application` on PostgreSQL (triggering the UI warning badge and startup warning if overridden to `'on'`) until PostgreSQL `PlatformVariants` are authored.
 
 ### Complete Filter-by-Filter Classification Table
 
@@ -130,3 +129,30 @@ When Policy A (on `TableA`) contains a subquery reading `TableB`, and `TableB` i
 1. **Intended MJ Semantics (Self-Contained Filters Required):** Every RLS filter MUST declare its own complete authorization predicate on referenced tables (e.g., `ParentBID IN (SELECT b.ID FROM TableB b WHERE b.OwnerUserID = '{{UserID}}')`) and MUST NEVER rely on implicit cascading from `TableB`'s RLS policy. Neither MJ's application layer nor SQL Server's `SECURITY POLICY` evaluates `TableB`'s policy inside `fn_rls_TableA`.
 2. **Verified Parity (`NRP11` S3a):** With a self-contained filter on `DriverEnforcedA` reading enforced `DriverEnforcedB`, **SQL Server (`1439`) and PostgreSQL (`5441`) both return 100% identical rows** (Alice -> 1 row, Bob -> 1 row, Exempt -> 2 rows).
 3. **Documented Engine Boundary (`NRP11` S3b):** For a bare non-self-contained subquery `ParentBID IN (SELECT b.ID FROM DriverEnforcedB b)`, live dual-DB testing proves SQL Server returns all 2 rows (does not cascade `sp_rls_DriverEnforcedB` inside `fn_rls_A`, matching MJ application layer), whereas PostgreSQL inline `CREATE POLICY` returns 1 row (intersects `DriverEnforcedB`'s policy fail-closed).
+4. **IS-A Parent-Column Inheritance Live Parity (`NRP11` N3):** Verified live on both SQL Server (`1439`) and PostgreSQL (`5441`) with `DriverIsaChild` inheriting `OwnerUserID` from `DriverIsaParent` via shared PK `ID`: `GenerateEntityRLSEnforcementPlan` classifies `Native`, emits the `DriverIsaParent` join in the native policy DDL, and filters Alice (1 row), Bob (1 row), and Exempt (2 rows) with 100% parity.
+
+---
+
+## 6. Caller-SQL Allow-List Gate, Dynamic SQL Refusal & Stored-Query Base-Table Audit (B2 / N4)
+
+### Dynamic SQL & Allow-List Gates
+- **Dynamic SQL refusal (`EXEC`, `sp_executesql`, PostgreSQL `EXECUTE`):** Refused unconditionally by **`IsReadOnlyQuery`** (`@memberjunction/sql-parser`) inside both **`SafetyGate.AssertSafeToExecute`** (every `RenderPipeline` path: stored queries, composed queries, ad-hoc SQL, `TestQuerySQL`) and **`ClientClauseScreen.readOnlyStatementReads`** (client filters, ad-hoc SQL, draft screens). Covered by unit tests in `GenericDatabaseProvider/src/__tests__/rlsEnforcementDriver.test.ts`.
+- **Allow-list relation enforcement when RLS is active:** Whenever RLS enforcement is enabled for any entity (`ProtectedBaseTables.size > 0`), `SafetyGate.AssertSafeToExecute` runs **`ClientClauseScreen.AssertStatementRelationsAllowListed`** using the real SQL parser (`readOnlyStatementReads` + `AssertEverySelectAccountedFor`), refusing any statement that is unparseable, has an unaccounted `SELECT`, or reads any relation that is not a registered entity `BaseView`, an in-scope CTE, a safe built-in argument-only TVF, or an entry on `AllowedRelations`. SQL Server trailing-space delimited names (`[Conversation ]`) were confirmed live on SQL Server 2022 (`1439`) to resolve to `[Conversation]` and are normalized via `.trimEnd()` in both `FindForbiddenRLSObjectReferences` and `ClientClauseScreen.StripIdentifierQuotes`.
+
+### Stored-Query Direct Base-Table Audit (N4 — Prerequisite Before Enabling `mode: 'all'`)
+
+Audited all **51 stored queries** in `__mj.Query` across **MJ Core** + **bizapps-common** + **bizapps-tasks** + **bizapps-tasks-github** + **bizapps-software-factory**:
+- **21 of 51 stored queries** currently read one or more physical entity base tables directly (30 of 51 query entity base views only).
+- **2 of the 21** (`ListConversationDetailFeedback`, `ListConversationDetailFeedbackStats`) directly read `__mj.Conversation` and `__mj.ConversationDetail` (in the §5.2 `sensitive` set) — these must be migrated to `vwConversations` / `vwConversationDetails` (or explicitly allow-listed) before enabling `mode: 'sensitive'`.
+- All **21** direct-base-table stored queries must be migrated to entity `BaseView`s (or explicitly allow-listed) before enabling `mode: 'all'`:
+
+| Stored Query | Status | Direct Base Table(s) Read |
+| --- | --- | --- |
+| `ListConversationDetailFeedback` | Approved | `__mj.ConversationDetail`, `__mj.Conversation`, `__mj.User`, `__mj.AIAgent`, `__mj.UserRole`, `__mj.Role` *(§5.2 sensitive)* |
+| `ListConversationDetailFeedbackStats` | Approved | `__mj.ConversationDetail`, `__mj.Conversation`, `__mj.User`, `__mj.AIAgent`, `__mj.UserRole`, `__mj.Role` *(§5.2 sensitive)* |
+| `AIUsageCacheEfficiency` | Approved | `__mj.AIModelCost`, `__mj.AIModelPriceUnitType`, `__mj.AIUsageType` |
+| `AIUsageDaily` | Approved | `__mj.AIAgent` |
+| `RubricDriftPeriodMeans` | Approved | `__mj.RubricEvaluationScore`, `__mj.RubricEvaluation`, `__mj.RubricVersion`, `__mj.Rubric`, `__mj.RubricCriterion`, `__mj.AIAgentRun`, `__mj.AIAgent` |
+| `Predictive Studio: *` (10 queries) | Approved | `__mj.MLModel`, `__mj.MLTrainingPipeline`, `__mj.MLModelScoringBinding`, `__mj.MLModelPublishRecord`, `__mj.MLTrainingRun`, `__mj.Entity`, `__mj.MLScoringRun` |
+| `Common: Directory Dashboard Summary`, `Party Lookup Organizations`, `Party Lookup People` (3 queries) | Approved | `__mj_BizAppsCommon.Relationship`, `RelationshipType`, `Organization`, `Person` |
+| `Agent Effort and Cost by Task`, `Logged Time by Linked Record`, `Timesheet Approval Status Summary` (3 queries) | Approved | `__mj_BizAppsTasks.TaskAgentRun`, `TaskTimeEntry`, `TimesheetApproval`, `TaskAssignment` |

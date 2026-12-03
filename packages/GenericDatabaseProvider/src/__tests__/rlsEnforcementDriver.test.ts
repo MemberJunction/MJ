@@ -66,8 +66,8 @@ const convEntity = makeEntity({
     Fields: [
         { Name: 'ID', IsPrimaryKey: true },
         { Name: 'UserID' },
-        { Name: 'ExternalID' },
-        { Name: 'User', IsVirtual: true },
+        { Name: 'ExternalID', Type: 'nvarchar' },
+        { Name: 'User', IsVirtual: true, Type: 'nvarchar' },
     ],
 });
 
@@ -310,5 +310,61 @@ describe('Generic RLS Enforcement Orchestrator', () => {
         expect(protectedSet.has('conversation')).toBe(true);
         expect(protectedSet.has('vwlatestfeaturevalues')).toBe(false);
         expect(protectedSet.has('__mj.vwlatestfeaturevalues')).toBe(false);
+    });
+
+    it('B2 allow-list parser screen & dynamic SQL refusal: refuses base tables, unknown/unparsed relations, (NOLOCK), trailing-space names, EXEC/sp_executesql/PG EXECUTE, while allowing registered BaseViews & CTEs', () => {
+        const tsql = GetDialect('sqlserver');
+        const pg = GetDialect('postgresql');
+        const protectedSet = new Set(['__mj.conversation', 'conversation']);
+        const entities = [convEntity, usersEntity];
+        const opts = { ProtectedBaseTables: protectedSet, Entities: entities };
+
+        // Registered BaseView + CTE passes on both dialects:
+        expect(() =>
+            SafetyGate.AssertSafeToExecute(`WITH c AS (SELECT ID FROM __mj.vwConversations) SELECT ID FROM c`, tsql, true, opts)
+        ).not.toThrow();
+        expect(() =>
+            SafetyGate.AssertSafeToExecute(`WITH c AS (SELECT "ID" FROM "__mj"."vwConversations") SELECT "ID" FROM c`, pg, true, opts)
+        ).not.toThrow();
+
+        // Explicit allow-list entry (e.g. verified helper view) passes when listed, refused when omitted:
+        expect(() =>
+            SafetyGate.AssertSafeToExecute(`SELECT UserID FROM __mj.vwUserHeldAuthorizations`, tsql, true, opts)
+        ).toThrow();
+        expect(() =>
+            SafetyGate.AssertSafeToExecute(`SELECT UserID FROM __mj.vwUserHeldAuthorizations`, tsql, true, {
+                ...opts,
+                AllowedRelations: new Set(['__mj.vwuserheldauthorizations']),
+            })
+        ).not.toThrow();
+
+        // Base table bypass attempts (all Fable B2 vectors) MUST throw:
+        const tsqlRefusals = [
+            `SELECT * FROM __mj.Conversation (NOLOCK)`,
+            `SELECT * FROM __mj.vwUsers a JOIN __mj.vwConversations b ON a.ID = b.ID, Conversation c`,
+            `SELECT * FROM __mj.vwUsers WITH (NOLOCK), Conversation`,
+            `SELECT * FROM [__mj].[Conversation ]`,
+            `SELECT * FROM [__mj].[vwConversations_Unfiltered ]`,
+            `SELECT * FROM __mj.vwUsers WHERE Name = 'unterminated`,
+            `SELECT * FROM __mj.vwUsers /* unterminated`,
+            `SELECT * FROM __mj.UnknownTableNotInAllowList`,
+            `MERGE INTO __mj.vwUsers USING Conversation ON 1=0 WHEN MATCHED THEN DELETE`,
+            // Dynamic SQL gates (IsReadOnlyQuery inside SafetyGate):
+            `EXEC ('SELECT * FROM __mj.Conversation')`,
+            `EXEC sp_executesql N'SELECT * FROM __mj.Conversation'`,
+        ];
+        for (const sqlText of tsqlRefusals) {
+            expect(() => SafetyGate.AssertSafeToExecute(sqlText, tsql, true, opts), `Expected T-SQL refusal: ${sqlText}`).toThrow();
+        }
+
+        const pgRefusals = [
+            `SELECT * FROM "__mj"."vwUsers" JOIN "__mj"."vwConversations" USING ("ID"), "Conversation"`,
+            `TABLE "Conversation"`,
+            `SELECT * FROM "__mj"."UnknownTableNotInAllowList"`,
+            `EXECUTE 'SELECT * FROM "__mj"."Conversation"'`,
+        ];
+        for (const sqlText of pgRefusals) {
+            expect(() => SafetyGate.AssertSafeToExecute(sqlText, pg, true, opts), `Expected PG refusal: ${sqlText}`).toThrow();
+        }
     });
 });

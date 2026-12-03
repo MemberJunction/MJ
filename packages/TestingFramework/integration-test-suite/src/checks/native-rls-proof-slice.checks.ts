@@ -1722,6 +1722,105 @@ async function nrp11GeneratedDriverDDLLiveParity(): Promise<void> {
             `NRP11 [SQL Server] S3b SECURITY POLICY predicate TVF does not cascade Table B's policy (must see 2 rows, proving filters must be self-contained; got ${JSON.stringify(aImpAlice)})`
         );
     }
+
+    // 10. N3: IS-A parent-column inheritance live parity on BOTH SQL Server and PostgreSQL!
+    //     Child table `DriverIsaChild` inherits `OwnerUserID` from `DriverIsaParent` via shared PK `ID`.
+    //     Verify `GenerateEntityRLSEnforcementPlan` classifies `Native`, emits the parent-table join
+    //     in the predicate DDL, and filters rows accurately on both engines!
+    const isaParentEntityId = '44444444-8888-4888-8888-000000000001';
+    const isaChildEntityId = '44444444-8888-4888-8888-000000000002';
+    const fIsaChildId = '55555555-8888-4888-8888-000000000001';
+    const isaParentEntity = makeEntityInfo({
+        ID: isaParentEntityId,
+        Name: 'Driver ISA Parent',
+        BaseTable: 'DriverIsaParent',
+        BaseView: 'vwDriverIsaParents',
+        Fields: [
+            { Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier', SQLFullType: 'UNIQUEIDENTIFIER' },
+            { Name: 'OwnerUserID', Type: 'uniqueidentifier', SQLFullType: 'UNIQUEIDENTIFIER' },
+        ],
+    });
+    const isaChildEntity = makeEntityInfo({
+        ID: isaChildEntityId,
+        Name: 'Driver ISA Child',
+        BaseTable: 'DriverIsaChild',
+        BaseView: 'vwDriverIsaChildren',
+        Fields: [
+            { Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier', SQLFullType: 'UNIQUEIDENTIFIER' },
+            { Name: 'ChildTitle', Type: 'nvarchar', SQLFullType: 'NVARCHAR(200)' },
+        ],
+    });
+    Object.defineProperty(isaChildEntity, 'ParentID', { value: isaParentEntityId, configurable: true });
+    const fIsaChild = new RowLevelSecurityFilterInfo({
+        ID: fIsaChildId,
+        Name: 'ISA Child Own via Parent OwnerUserID',
+        FilterText: isPG ? `"OwnerUserID" = '{{UserID}}'` : `[OwnerUserID] = '{{UserID}}'`,
+    });
+    const isaCatalog = BuildRLSFilterCatalogFromMetadata([isaParentEntity, isaChildEntity], s);
+    const isaFilters = new Map<string, RowLevelSecurityFilterInfo>([[fIsaChildId, fIsaChild]]);
+    const planIsaChild = GenerateEntityRLSEnforcementPlan(
+        driver,
+        isaChildEntity,
+        [
+            new EntityPermissionInfo({ EntityID: isaChildEntityId, RoleID: EXEMPT_ROLE_ID, Type: 'Allow', CanRead: true }),
+            new EntityPermissionInfo({ EntityID: isaChildEntityId, RoleID: UI_ROLE_ID, Type: 'Allow', CanRead: true, ReadRLSFilterID: fIsaChildId }),
+        ],
+        isaFilters,
+        isaCatalog,
+        { Mode: 'all' },
+        { BypassRoleName: h.BypassRoleName }
+    );
+    Assert(
+        planIsaChild.EffectiveLayer === 'Native' &&
+            planIsaChild.Rules.RequiredParentJoins.some(j => j.toLowerCase().endsWith('.driverisaparent')),
+        `NRP11 [${h.EngineLabel}] N3 IS-A child entity must classify Native with RequiredParentJoins=[${s}.DriverIsaParent] (got layer=${planIsaChild.EffectiveLayer}, joins=${JSON.stringify(planIsaChild.Rules.RequiredParentJoins)})`
+    );
+    const rowIsaAlice = '88888888-aaaa-4aaa-8aaa-000000000001';
+    const rowIsaBob = '88888888-aaaa-4aaa-8aaa-000000000002';
+    if (isPG) {
+        await h.ExecAdminDDL(`
+            CREATE TABLE "${s}"."DriverIsaParent" ("ID" uuid PRIMARY KEY, "OwnerUserID" uuid NOT NULL);
+            CREATE TABLE "${s}"."DriverIsaChild" ("ID" uuid PRIMARY KEY REFERENCES "${s}"."DriverIsaParent"("ID"), "ChildTitle" varchar(200) NOT NULL);
+            CREATE VIEW "${s}"."vwDriverIsaChildren" AS
+                SELECT c."ID", p."OwnerUserID", c."ChildTitle"
+                FROM "${s}"."DriverIsaChild" c
+                JOIN "${s}"."DriverIsaParent" p ON p."ID" = c."ID";
+            INSERT INTO "${s}"."DriverIsaParent" ("ID","OwnerUserID") VALUES ('${rowIsaAlice}','${USER_A_ID}'), ('${rowIsaBob}','${USER_B_ID}');
+            INSERT INTO "${s}"."DriverIsaChild" ("ID","ChildTitle") VALUES ('${rowIsaAlice}','Alice Child'), ('${rowIsaBob}','Bob Child');
+            GRANT SELECT ON "${s}"."DriverIsaParent", "${s}"."DriverIsaChild", "${s}"."vwDriverIsaChildren" TO "${h.ServiceLoginName}";
+        `);
+    } else {
+        await h.ExecAdminDDL(`
+            CREATE TABLE [${s}].[DriverIsaParent] ([ID] UNIQUEIDENTIFIER NOT NULL PRIMARY KEY, [OwnerUserID] UNIQUEIDENTIFIER NOT NULL);
+            CREATE TABLE [${s}].[DriverIsaChild] ([ID] UNIQUEIDENTIFIER NOT NULL PRIMARY KEY REFERENCES [${s}].[DriverIsaParent]([ID]), [ChildTitle] NVARCHAR(200) NOT NULL);
+            GO
+            CREATE VIEW [${s}].[vwDriverIsaChildren] AS
+                SELECT c.[ID], p.[OwnerUserID], c.[ChildTitle]
+                FROM [${s}].[DriverIsaChild] c
+                INNER JOIN [${s}].[DriverIsaParent] p ON p.[ID] = c.[ID];
+            GO
+            INSERT INTO [${s}].[DriverIsaParent] ([ID],[OwnerUserID]) VALUES ('${rowIsaAlice}','${USER_A_ID}'), ('${rowIsaBob}','${USER_B_ID}');
+            INSERT INTO [${s}].[DriverIsaChild] ([ID],[ChildTitle]) VALUES ('${rowIsaAlice}',N'Alice Child'), ('${rowIsaBob}',N'Bob Child');
+        `);
+    }
+    await h.ExecAdminDDL(planIsaChild.EnforcementDDL);
+
+    const readIsaSQL = isPG ? `SELECT "ID" FROM "${s}"."DriverIsaChild"` : `SELECT [ID] FROM [${s}].[DriverIsaChild]`;
+    const isaAliceRows = await h.ServiceProvider.ExecuteSQL<{ ID: string }>(readIsaSQL, undefined, { description: 'NRP11 N3 ISA Alice', ignoreLogging: true }, p.UserA);
+    const isaBobRows = await h.ServiceProvider.ExecuteSQL<{ ID: string }>(readIsaSQL, undefined, { description: 'NRP11 N3 ISA Bob', ignoreLogging: true }, p.UserB);
+    const isaExemptRows = await h.ServiceProvider.ExecuteSQL<{ ID: string }>(readIsaSQL, undefined, { description: 'NRP11 N3 ISA Exempt', ignoreLogging: true }, p.UserExempt);
+    Assert(
+        isaAliceRows.length === 1 && UUIDsEqual(isaAliceRows[0].ID, rowIsaAlice),
+        `NRP11 [${h.EngineLabel}] N3 IS-A child Native RLS must return only Alice's row via parent join (got ${JSON.stringify(isaAliceRows)})`
+    );
+    Assert(
+        isaBobRows.length === 1 && UUIDsEqual(isaBobRows[0].ID, rowIsaBob),
+        `NRP11 [${h.EngineLabel}] N3 IS-A child Native RLS must return only Bob's row via parent join (got ${JSON.stringify(isaBobRows)})`
+    );
+    Assert(
+        isaExemptRows.length === 2,
+        `NRP11 [${h.EngineLabel}] N3 IS-A child Exempt persona must see both rows (got ${isaExemptRows.length})`
+    );
 }
 
 export const NativeRLSProofSliceChecks: readonly NamedCheck[] = [

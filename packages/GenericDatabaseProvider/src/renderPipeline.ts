@@ -1,4 +1,4 @@
-import { BuildQueryTemplateContext, DatabasePlatform, UserInfo, QueryDependencySpec, LogStatus } from '@memberjunction/core';
+import { BuildQueryTemplateContext, DatabasePlatform, EntityInfo, UserInfo, QueryDependencySpec, LogStatus } from '@memberjunction/core';
 import { MJQueryParameterEntity } from '@memberjunction/core-entities';
 import { GetDialect } from '@memberjunction/sql-dialect';
 import { QueryCompositionEngine, CompositionResult, CompositionCTEInfo } from './queryCompositionEngine.js';
@@ -120,6 +120,10 @@ export interface RenderContext {
     QueryInfo?: QueryTemplateInput;
     /** Optional lowercased base-table names (`table` / `schema.table`) of RLS-enforced entities refused in caller SQL. */
     ProtectedBaseTables?: ReadonlySet<string>;
+    /** Entity metadata used by {@link SafetyGate} for allow-list relation screening when RLS enforcement is active (B2). */
+    Entities?: readonly EntityInfo[];
+    /** Optional explicit allow-list of non-entity relations (e.g. verified schema-bound helper views) permitted under RLS enforcement. */
+    AllowedRLSRelations?: ReadonlySet<string>;
     /** Paging parameters (omit to skip paging). Mutually exclusive with {@link MaxRows}. */
     Paging?: { StartRow: number; MaxRows: number };
     /** MaxRows safety limit. Mutually exclusive with {@link Paging}. */
@@ -203,6 +207,8 @@ export class RenderPipeline {
         const assembled = AssembleComposition(outer.SQL, render.Instances, dialect);
         SafetyGate.AssertSafeToExecute(assembled.SQL, dialect, ctx.RequireReadStatement === true, {
             ProtectedBaseTables: ctx.ProtectedBaseTables,
+            Entities: ctx.Entities,
+            AllowedRelations: ctx.AllowedRLSRelations,
         });
 
         let currentSQL = assembled.SQL;

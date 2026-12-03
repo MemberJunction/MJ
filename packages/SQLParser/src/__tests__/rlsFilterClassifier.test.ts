@@ -18,6 +18,16 @@ const CONVERSATION_ENTITY: RLSFilterEntitySchema = {
     BaseView: 'vwConversations',
     BaseTableColumns: ['ID', 'UserID', 'ExternalID', 'Name', 'Status', 'Type'],
     ViewOnlyColumns: ['User', 'Environment'],
+    ColumnTypes: {
+        id: 'uuid',
+        userid: 'uuid',
+        externalid: 'text',
+        name: 'text',
+        status: 'text',
+        type: 'text',
+        user: 'text',
+        environment: 'text',
+    },
 };
 
 const CONVERSATION_DETAIL_ENTITY: RLSFilterEntitySchema = {
@@ -27,6 +37,13 @@ const CONVERSATION_DETAIL_ENTITY: RLSFilterEntitySchema = {
     BaseView: 'vwConversationDetails',
     BaseTableColumns: ['ID', 'ConversationID', 'UserID', 'Message', 'Role'],
     ViewOnlyColumns: ['Conversation', 'User'],
+    ColumnTypes: {
+        id: 'uuid',
+        conversationid: 'uuid',
+        userid: 'uuid',
+        message: 'text',
+        role: 'text',
+    },
 };
 
 const GRAPH_PERMISSION_ENTITY: RLSFilterEntitySchema = {
@@ -36,6 +53,13 @@ const GRAPH_PERMISSION_ENTITY: RLSFilterEntitySchema = {
     BaseView: 'vwGraphPermissions',
     BaseTableColumns: ['ID', 'GraphID', 'UserID', 'RoleID', 'PermissionLevel'],
     ViewOnlyColumns: ['Graph', 'User', 'Role'],
+    ColumnTypes: {
+        id: 'uuid',
+        graphid: 'uuid',
+        userid: 'uuid',
+        roleid: 'uuid',
+        permissionlevel: 'text',
+    },
 };
 
 const CHILD_ISA_ENTITY: RLSFilterEntitySchema = {
@@ -45,6 +69,11 @@ const CHILD_ISA_ENTITY: RLSFilterEntitySchema = {
     BaseView: 'vwMeetings',
     BaseTableColumns: ['ID', 'TranscriptID', 'Location'],
     ViewOnlyColumns: ['OrganizerName'],
+    ColumnTypes: {
+        id: 'uuid',
+        transcriptid: 'uuid',
+        location: 'text',
+    },
     ParentChain: [
         {
             EntityName: 'Activities',
@@ -52,6 +81,12 @@ const CHILD_ISA_ENTITY: RLSFilterEntitySchema = {
             BaseTable: 'Activity',
             JoinColumn: 'ID',
             BaseTableColumns: ['ID', 'OwnerUserID', 'Visibility', 'Title'],
+            ColumnTypes: {
+                id: 'uuid',
+                owneruserid: 'uuid',
+                visibility: 'text',
+                title: 'text',
+            },
         },
     ],
 };
@@ -146,7 +181,7 @@ describe('RLS Deterministic SQL Filter Classifier', () => {
 
     it('classifies unknown vw* view not in entity catalog as View', () => {
         const analysis = ClassifyRowLevelSecurityFilter({
-            FilterText: "ID IN (SELECT AccountID FROM vwAccountCompanyIntegrations WHERE Email = '{{UserEmail}}')",
+            FilterText: "UserID = '{{UserID}}' AND ID IN (SELECT AccountID FROM vwAccountCompanyIntegrations WHERE IsActive = 1)",
             Entity: CONVERSATION_ENTITY,
             Catalog: TEST_CATALOG,
         });
@@ -476,7 +511,7 @@ describe('RLS Deterministic SQL Filter Classifier', () => {
         const catalogWithBoundView: RLSFilterCatalog = {
             DefaultSchema: '__mj',
             Entities: [CONVERSATION_ENTITY],
-            SchemaBoundViews: [{ SchemaName: '__mj', ViewName: 'vwUserHeldAuthorizations' }],
+            SchemaBoundViews: [{ SchemaName: '__mj', ViewName: 'vwUserHeldAuthorizations', ColumnTypes: { userid: 'uuid', authorizationid: 'uuid' } }],
         };
         const res = ClassifyRowLevelSecurityFilter({
             FilterText: `UserID IN (SELECT a.UserID FROM __mj.vwUserHeldAuthorizations a WHERE a.UserID = '{{UserID}}')`,
@@ -485,6 +520,155 @@ describe('RLS Deterministic SQL Filter Classifier', () => {
         });
         expect(res.Platforms.sqlserver.Layer).toBe('Native');
         expect(res.Platforms.postgresql.Layer).toBe('Native');
+    });
+
+    it('B4.6 strict column-type pairing: handles LOWER(text), multi-element IN, uuid=text ScopeResourceID, RoleID={{RoleIDs}}, and untyped columns', () => {
+        const typedEntity: RLSFilterEntitySchema = {
+            EntityName: 'Typed Entity',
+            SchemaName: '__mj',
+            BaseTable: 'TypedEntity',
+            BaseView: 'vwTypedEntities',
+            BaseTableColumns: ['ID', 'LinkedEntityRecordID', 'ResourceID', 'RoleID', 'UnknownCol'],
+            ViewOnlyColumns: [],
+            ColumnTypes: {
+                id: 'uuid',
+                linkedentityrecordid: 'text',
+                resourceid: 'uuid',
+                roleid: 'uuid',
+                // UnknownCol deliberately has no type entry
+            },
+        };
+        const cat: RLSFilterCatalog = { DefaultSchema: '__mj', Entities: [typedEntity] };
+
+        // LOWER(LinkedEntityRecordID) = '{{UserID}}' -> text expression (no ::uuid cast on PG!)
+        const lowerRes = ClassifyRowLevelSecurityFilter({
+            FilterText: `LOWER(LinkedEntityRecordID) = '{{UserID}}'`,
+            Entity: typedEntity,
+            Catalog: cat,
+        });
+        expect(lowerRes.Platforms.postgresql.Layer).toBe('Native');
+        const lowerPgRewrite = RewriteFilterForNativeEnforcement(`LOWER(LinkedEntityRecordID) = '{{UserID}}'`, 'postgresql', typedEntity, cat);
+        expect(lowerPgRewrite.SQL).not.toContain('::uuid');
+
+        // X IN ('a', '{{UserID}}') on text column -> text expression; on untyped column -> Application
+        const inTextRewrite = RewriteFilterForNativeEnforcement(`LinkedEntityRecordID IN ('a', '{{UserID}}')`, 'postgresql', typedEntity, cat);
+        expect(inTextRewrite.SQL).not.toContain('::uuid');
+        const inUntyped = ClassifyRowLevelSecurityFilter({
+            FilterText: `UnknownCol IN ('a', '{{UserID}}')`,
+            Entity: typedEntity,
+            Catalog: cat,
+        });
+        expect(inUntyped.Platforms.sqlserver.Layer).toBe('Application');
+        expect(inUntyped.Platforms.postgresql.Layer).toBe('Application');
+
+        // ResourceID = '{{ScopeResourceID}}' on uuid column (PG uuid = text mismatch) -> Application
+        const uuidVsTextToken = ClassifyRowLevelSecurityFilter({
+            FilterText: `ResourceID = '{{ScopeResourceID}}'`,
+            Entity: typedEntity,
+            Catalog: cat,
+        });
+        expect(uuidVsTextToken.Platforms.sqlserver.Layer).toBe('Application');
+        expect(uuidVsTextToken.Platforms.postgresql.Layer).toBe('Application');
+
+        // RoleID = '{{RoleIDs}}' (CSV token outside split TVF) -> Application
+        const csvScalar = ClassifyRowLevelSecurityFilter({
+            FilterText: `RoleID = '{{RoleIDs}}'`,
+            Entity: typedEntity,
+            Catalog: cat,
+        });
+        expect(csvScalar.Platforms.sqlserver.Layer).toBe('Application');
+        expect(csvScalar.Platforms.postgresql.Layer).toBe('Application');
+
+        // Untyped column `UnknownCol = '{{UserID}}'` -> NEVER assumed uuid -> Application
+        const untypedEq = ClassifyRowLevelSecurityFilter({
+            FilterText: `UnknownCol = '{{UserID}}'`,
+            Entity: typedEntity,
+            Catalog: cat,
+        });
+        expect(untypedEq.Platforms.sqlserver.Layer).toBe('Application');
+        expect(untypedEq.Platforms.postgresql.Layer).toBe('Application');
+    });
+
+    it('B4.3 unqualified tables: schema-qualifies same-schema tables for SCHEMABINDING and refuses cross-schema unqualified names', () => {
+        const crossSchemaPerson: RLSFilterEntitySchema = {
+            EntityName: 'BizApps Common: People',
+            SchemaName: '__mj_BizAppsCommon',
+            BaseTable: 'Person',
+            BaseView: 'vwPeople',
+            BaseTableColumns: ['ID', 'LinkedUserID'],
+            ViewOnlyColumns: [],
+            ColumnTypes: { id: 'uuid', linkeduserid: 'uuid' },
+        };
+        const cat: RLSFilterCatalog = {
+            DefaultSchema: '__mj',
+            Entities: [CONVERSATION_ENTITY, CONVERSATION_DETAIL_ENTITY, crossSchemaPerson],
+        };
+
+        // Same-schema unqualified table `ConversationDetail` stays Native AND is schema-qualified by the rewriter:
+        const sameSchema = ClassifyRowLevelSecurityFilter({
+            FilterText: `ID IN (SELECT ConversationID FROM ConversationDetail WHERE UserID = '{{UserID}}')`,
+            Entity: CONVERSATION_ENTITY,
+            Catalog: cat,
+        });
+        expect(sameSchema.Platforms.sqlserver.Layer).toBe('Native');
+        const rewrittenTsql = RewriteFilterForNativeEnforcement(
+            `ID IN (SELECT ConversationID FROM ConversationDetail WHERE UserID = '{{UserID}}')`,
+            'sqlserver',
+            CONVERSATION_ENTITY,
+            cat
+        );
+        expect(rewrittenTsql.SQL).toContain('[__mj].[ConversationDetail]');
+        const rewrittenPg = RewriteFilterForNativeEnforcement(
+            `ID IN (SELECT "ConversationID" FROM "ConversationDetail" WHERE "UserID" = '{{UserID}}')`,
+            'postgresql',
+            CONVERSATION_ENTITY,
+            cat
+        );
+        expect(rewrittenPg.SQL).toContain('"__mj"."ConversationDetail"');
+
+        // Cross-schema unqualified `Person` (lives in `__mj_BizAppsCommon`, target entity is in `__mj`) is NOT Native!
+        const crossSchema = ClassifyRowLevelSecurityFilter({
+            FilterText: `UserID IN (SELECT LinkedUserID FROM Person WHERE LinkedUserID = '{{UserID}}')`,
+            Entity: CONVERSATION_ENTITY,
+            Catalog: cat,
+        });
+        expect(crossSchema.Platforms.sqlserver.Layer).not.toBe('Native');
+        expect(crossSchema.Platforms.postgresql.Layer).not.toBe('Native');
+    });
+
+    it("N2: rejects escaped-quote literal suffix ({{UserEmail}}''s) and bare unquoted tokens as Application", () => {
+        const escapedQuoteSuffix = ClassifyRowLevelSecurityFilter({
+            FilterText: `Name = '{{UserEmail}}''s'`,
+            Entity: CONVERSATION_ENTITY,
+            Catalog: TEST_CATALOG,
+        });
+        expect(escapedQuoteSuffix.Platforms.sqlserver.Layer).toBe('Application');
+        expect(escapedQuoteSuffix.Platforms.postgresql.Layer).toBe('Application');
+
+        const bareToken = ClassifyRowLevelSecurityFilter({
+            FilterText: `UserID = {{UserID}}`,
+            Entity: CONVERSATION_ENTITY,
+            Catalog: TEST_CATALOG,
+        });
+        expect(bareToken.Platforms.sqlserver.Layer).toBe('Application');
+        expect(bareToken.Platforms.postgresql.Layer).toBe('Application');
+    });
+
+    it('B2 token edge cases: refuses (NOLOCK), comma after ON/WITH/USING, PG TABLE, MERGE USING, trailing-space delimited names, and unterminated literals/comments', () => {
+        const tsql = new SQLServerDialect();
+        const pg = new PostgreSQLDialect();
+        const protectedTables = new Set(['__mj.conversation', 'conversation']);
+
+        expect(FindForbiddenRLSObjectReferences(`SELECT * FROM __mj.Conversation (NOLOCK)`, tsql, protectedTables)).toEqual(['__mj.Conversation']);
+        expect(FindForbiddenRLSObjectReferences(`SELECT * FROM __mj.vwUsers a JOIN __mj.vwRoles b ON a.ID = b.ID, Conversation c`, tsql, protectedTables)).toEqual(['Conversation']);
+        expect(FindForbiddenRLSObjectReferences(`SELECT * FROM __mj.vwUsers WITH (NOLOCK), Conversation`, tsql, protectedTables)).toEqual(['Conversation']);
+        expect(FindForbiddenRLSObjectReferences(`SELECT * FROM "__mj"."vwUsers" JOIN "__mj"."vwRoles" USING ("ID"), "Conversation"`, pg, protectedTables)).toEqual(['Conversation']);
+        expect(FindForbiddenRLSObjectReferences(`TABLE "Conversation"`, pg, protectedTables)).toEqual(['Conversation']);
+        expect(FindForbiddenRLSObjectReferences(`MERGE INTO __mj.vwUsers USING Conversation ON 1=0 WHEN MATCHED THEN DELETE`, tsql, protectedTables)).toEqual(['Conversation']);
+        expect(FindForbiddenRLSObjectReferences(`SELECT * FROM [__mj].[Conversation ]`, tsql, protectedTables)).toEqual(['__mj.Conversation']);
+        expect(FindForbiddenRLSObjectReferences(`SELECT * FROM [__mj].[vwConversations_Unfiltered ]`, tsql, protectedTables)).toEqual(['__mj.vwConversations_Unfiltered']);
+        expect(FindForbiddenRLSObjectReferences(`SELECT * FROM __mj.vwUsers WHERE Name = 'unterminated`, tsql, protectedTables)).toEqual(['<unterminated SQL literal or comment>']);
+        expect(FindForbiddenRLSObjectReferences(`SELECT * FROM __mj.vwUsers /* unterminated`, tsql, protectedTables)).toEqual(['<unterminated SQL literal or comment>']);
     });
 
     it('VirtualEntity: classifies view-backed virtual entity as View (never Native) and emits no table indexes on the view', () => {
@@ -500,7 +684,7 @@ describe('RLS Deterministic SQL Filter Classifier', () => {
         const catalogWithVirtual: RLSFilterCatalog = {
             DefaultSchema: '__mj',
             Entities: [CONVERSATION_ENTITY, virtualEntity],
-            SchemaBoundViews: [{ SchemaName: '__mj', ViewName: 'vwUserHeldAuthorizations' }],
+            SchemaBoundViews: [{ SchemaName: '__mj', ViewName: 'vwUserHeldAuthorizations', ColumnTypes: { userid: 'uuid', authorizationid: 'uuid' } }],
         };
         const res = ClassifyRowLevelSecurityFilter({
             FilterText: `Source <> 'ML' OR EXISTS (SELECT 1 FROM __mj.vwUserHeldAuthorizations a WHERE a.UserID = '{{UserID}}')`,

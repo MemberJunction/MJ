@@ -545,6 +545,9 @@ export function BuildRLSFilterCatalogFromMetadata(
     const schemaBoundViews: RLSFilterKnownView[] = DEFAULT_SCHEMA_BOUND_HELPER_VIEWS.map(viewName => ({
         SchemaName: defaultSchema,
         ViewName: viewName,
+        ...(viewName.toLowerCase() === 'vwuserheldauthorizations'
+            ? { ColumnTypes: { userid: 'uuid' as const, authorizationid: 'uuid' as const } }
+            : {}),
     }));
     if (extraSchemaBoundViews) {
         for (const extra of extraSchemaBoundViews) {

@@ -235,6 +235,7 @@ const SQL_NON_FUNCTION_KEYWORDS: ReadonlySet<string> = new Set([
  * (no inline platform-string branching in classifier logic).
  */
 export interface RLSPlatformProfile {
+    readonly Platform: RLSFilterPlatform;
     readonly Dialect: SQLServerDialect | PostgreSQLDialect;
     readonly CrossDatabaseLayer: RLSFilterEnforcementLayer;
     readonly SupportsSelfReferenceHelper: boolean;
@@ -253,6 +254,7 @@ export interface RLSPlatformProfile {
 
 export const RLS_PLATFORM_PROFILES: Readonly<Record<RLSFilterPlatform, RLSPlatformProfile>> = Object.freeze({
     sqlserver: {
+        Platform: 'sqlserver',
         Dialect: SQL_SERVER_DIALECT,
         CrossDatabaseLayer: 'View',
         SupportsSelfReferenceHelper: false,
@@ -277,6 +279,7 @@ export const RLS_PLATFORM_PROFILES: Readonly<Record<RLSFilterPlatform, RLSPlatfo
         QuoteIdent: (name) => `[${name.replace(/\]/g, ']]')}]`,
     },
     postgresql: {
+        Platform: 'postgresql',
         Dialect: POSTGRESQL_DIALECT,
         CrossDatabaseLayer: 'Application',
         SupportsSelfReferenceHelper: true,
@@ -416,6 +419,12 @@ export function ClassifyRowLevelSecurityFilterForPlatform(
             elevate(
                 'Application',
                 `Token '{{${span.Token}}}' is embedded inside a larger string literal and cannot be rewritten safely into a database session expression.`
+            );
+        }
+        if (span.IsBareToken) {
+            elevate(
+                'Application',
+                `Token '{{${span.Token}}}' is unquoted (bare) and cannot be compiled safely into a typed native RLS expression; quote it as '{{${span.Token}}}'.`
             );
         }
     }
@@ -870,9 +879,9 @@ export function ClassifyRowLevelSecurityFilterForPlatform(
         }
     }
 
-    // 6b. Token comparison & type compatibility checks:
-    //     - `IN ('{{RoleIDs}}')` compares against a single CSV string (invalid; elevate to Application).
-    //     - Comparing a UUID token to a non-UUID/non-text column (numeric/boolean/datetime) is invalid.
+    // 6b. Token comparison & type compatibility checks (B4.6):
+    //     Every stamped token must pair with a column/expression of known, compatible type to
+    //     qualify as Native; CSV tokens ({{RoleIDs}}) are only valid inside split TVFs.
     const tokenContexts = analyzeTokenComparisonContexts(
         substituted,
         placeholderScan.TokenSpans,
@@ -884,15 +893,20 @@ export function ClassifyRowLevelSecurityFilterForPlatform(
         profile
     );
     for (const ctx of tokenContexts) {
-        if (ctx.InvalidCsvInList) {
+        if (ctx.InvalidCsvUsage) {
             elevate(
                 'Application',
-                `Token '{{${ctx.Span.Token}}}' is a comma-separated list and cannot be used directly inside IN ('{{${ctx.Span.Token}}}'); split it with STRING_SPLIT / string_to_array or use role permissions.`
+                `Token '{{${ctx.Span.Token}}}' is a comma-separated list and cannot be used in scalar/IN comparisons; split it with STRING_SPLIT / string_to_array or use role permissions.`
             );
         } else if (ctx.IncompatibleColumnType) {
             elevate(
                 'Application',
                 `Token '{{${ctx.Span.Token}}}' is compared against column '${ctx.ComparedColumn ?? 'unknown'}' of incompatible type '${ctx.IncompatibleColumnType}'.`
+            );
+        } else if (ctx.UnverifiedTokenType) {
+            elevate(
+                'Application',
+                `Token '{{${ctx.Span.Token}}}' could not be paired with a column of known compatible type; native enforcement requires a verified typed comparison.`
             );
         }
     }
@@ -1003,7 +1017,8 @@ export function RewriteFilterForNativeEnforcement(
             ref => ref.Span.Start >= filterStartOffset && ref.Span.End <= filterEndOffset
         );
 
-        // 1. Rewrite eligible base-view references in subqueries.
+        // 1. Rewrite eligible base-view references to base tables AND schema-qualify unqualified
+        //    tables / schema-bound views (required for SQL Server WITH SCHEMABINDING two-part names).
         if (!options?.PreserveViews) {
             const tableRefs = doc.TableReferences().Value.filter(
                 ref => ref.Span.Start >= filterStartOffset && ref.Span.End <= filterEndOffset && ref.Kind === 'Table'
@@ -1014,24 +1029,48 @@ export function RewriteFilterForNativeEnforcement(
                 const objectName = parts[parts.length - 1] ?? '';
                 const schemaName = ref.Schema ?? (parts.length >= 2 ? parts[parts.length - 2] : null);
                 const viewEntity = lookupEntityByView(catalogIndex, schemaName, defaultSchema, objectName);
-                if (!viewEntity) continue;
-                if (findViewOnlyColumnsForSource(allColRefs, ref, viewEntity, catalogIndex, defaultSchema).length > 0) continue;
+                if (viewEntity) {
+                    if (findViewOnlyColumnsForSource(allColRefs, ref, viewEntity, catalogIndex, defaultSchema).length > 0) continue;
 
-                edits.push({
-                    Start: ref.Name.Span.Start - filterStartOffset,
-                    End: ref.Name.Span.End - filterStartOffset,
-                    Replacement: quoteQualified(viewEntity.SchemaName, viewEntity.BaseTable, platform),
-                });
-                const rewriteKey = `${(schemaName ?? '').toLowerCase()}.${objectName.toLowerCase()}->${viewEntity.SchemaName.toLowerCase()}.${viewEntity.BaseTable.toLowerCase()}`;
-                if (!seenRewrites.has(rewriteKey)) {
-                    seenRewrites.add(rewriteKey);
-                    rewrittenViews.push({
-                        FromSchema: schemaName,
-                        FromName: objectName,
-                        ToSchema: viewEntity.SchemaName,
-                        ToTable: viewEntity.BaseTable,
-                        EntityName: viewEntity.EntityName,
+                    edits.push({
+                        Start: ref.Name.Span.Start - filterStartOffset,
+                        End: ref.Name.Span.End - filterStartOffset,
+                        Replacement: quoteQualified(viewEntity.SchemaName, viewEntity.BaseTable, platform),
                     });
+                    const rewriteKey = `${(schemaName ?? '').toLowerCase()}.${objectName.toLowerCase()}->${viewEntity.SchemaName.toLowerCase()}.${viewEntity.BaseTable.toLowerCase()}`;
+                    if (!seenRewrites.has(rewriteKey)) {
+                        seenRewrites.add(rewriteKey);
+                        rewrittenViews.push({
+                            FromSchema: schemaName,
+                            FromName: objectName,
+                            ToSchema: viewEntity.SchemaName,
+                            ToTable: viewEntity.BaseTable,
+                            EntityName: viewEntity.EntityName,
+                        });
+                    }
+                    continue;
+                }
+
+                // B4.3: Schema-qualify unqualified physical table or schema-bound helper view
+                // references so SQL Server SCHEMABINDING inline TVFs always receive two-part names.
+                if (schemaName === null) {
+                    const tableEntity = lookupEntityByTable(catalogIndex, null, defaultSchema, objectName);
+                    if (tableEntity) {
+                        edits.push({
+                            Start: ref.Name.Span.Start - filterStartOffset,
+                            End: ref.Name.Span.End - filterStartOffset,
+                            Replacement: quoteQualified(tableEntity.SchemaName, tableEntity.BaseTable, platform),
+                        });
+                        continue;
+                    }
+                    const sbView = lookupSchemaBoundView(catalogIndex, null, defaultSchema, objectName, platform);
+                    if (sbView) {
+                        edits.push({
+                            Start: ref.Name.Span.Start - filterStartOffset,
+                            End: ref.Name.Span.End - filterStartOffset,
+                            Replacement: quoteQualified(sbView.SchemaName, sbView.ViewName, platform),
+                        });
+                    }
                 }
             }
         }
@@ -1247,8 +1286,10 @@ function buildCatalogIndex(
 }
 
 /**
- * Strict catalog lookup for views: when `explicitSchema` is written in SQL (e.g. `crm.vwUsers`),
- * ONLY that exact schema is matched — never falls back to another schema's unqualified view name!
+ * Strict catalog lookup for views (B4.3 / B4.4):
+ * - Explicit schema (`crm.vwUsers`) matches ONLY that exact schema.
+ * - Unqualified name (`vwUsers`) matches ONLY the target entity's own schema (`defaultSchema`)
+ *   so an unqualified name never silently resolves across schemas.
  */
 function lookupEntityByView(
     index: CatalogIndex,
@@ -1257,18 +1298,16 @@ function lookupEntityByView(
     viewName: string
 ): RLSFilterEntitySchema | null {
     const lowerName = viewName.toLowerCase();
-    if (explicitSchema !== null) {
-        return index.ByQualifiedView.get(`${explicitSchema.toLowerCase()}.${lowerName}`) ?? null;
-    }
-    return (
-        index.ByQualifiedView.get(`${defaultSchema.toLowerCase()}.${lowerName}`) ??
-        index.ByUnqualifiedView.get(lowerName) ??
-        null
-    );
+    const targetSchema = (explicitSchema ?? defaultSchema).toLowerCase();
+    return index.ByQualifiedView.get(`${targetSchema}.${lowerName}`) ?? null;
 }
 
 /**
- * Strict catalog lookup for base tables: explicit schema must match exactly.
+ * Strict catalog lookup for base tables (B4.3 / B4.4):
+ * - Explicit schema matches ONLY that exact schema.
+ * - Unqualified name matches ONLY the target entity's own schema (`defaultSchema`) — never
+ *   another schema in the catalog (e.g. unqualified `Person` from `__mj` never resolves to
+ *   `__mj_BizAppsCommon.Person`).
  */
 function lookupEntityByTable(
     index: CatalogIndex,
@@ -1277,14 +1316,8 @@ function lookupEntityByTable(
     tableName: string
 ): RLSFilterEntitySchema | null {
     const lowerName = tableName.toLowerCase();
-    if (explicitSchema !== null) {
-        return index.ByQualifiedTable.get(`${explicitSchema.toLowerCase()}.${lowerName}`) ?? null;
-    }
-    return (
-        index.ByQualifiedTable.get(`${defaultSchema.toLowerCase()}.${lowerName}`) ??
-        index.ByUnqualifiedTable.get(lowerName) ??
-        null
-    );
+    const targetSchema = (explicitSchema ?? defaultSchema).toLowerCase();
+    return index.ByQualifiedTable.get(`${targetSchema}.${lowerName}`) ?? null;
 }
 
 function lookupSchemaBoundView(
@@ -1295,11 +1328,8 @@ function lookupSchemaBoundView(
     platform: RLSFilterPlatform
 ): RLSFilterKnownView | null {
     const lowerName = viewName.toLowerCase();
-    const hit = explicitSchema !== null
-        ? index.ByQualifiedSchemaBoundView.get(`${explicitSchema.toLowerCase()}.${lowerName}`) ?? null
-        : index.ByQualifiedSchemaBoundView.get(`${defaultSchema.toLowerCase()}.${lowerName}`) ??
-          index.ByUnqualifiedSchemaBoundView.get(lowerName) ??
-          null;
+    const targetSchema = (explicitSchema ?? defaultSchema).toLowerCase();
+    const hit = index.ByQualifiedSchemaBoundView.get(`${targetSchema}.${lowerName}`) ?? null;
     if (!hit) {
         return null;
     }
@@ -1588,18 +1618,38 @@ function findViewOnlyColumnsForSource(
 interface TokenComparisonContext {
     readonly Span: TrackedTokenSpan;
     readonly EffectiveValueKind: 'uuid' | 'text' | 'csv';
-    readonly InvalidCsvInList: boolean;
+    readonly InvalidCsvUsage: boolean;
     readonly ComparedColumn?: string;
     readonly IncompatibleColumnType?: RLSFilterColumnValueKind;
+    readonly UnverifiedTokenType?: boolean;
+}
+
+const TEXT_RETURNING_SCALAR_FUNCTIONS = new Set([
+    'lower', 'upper', 'trim', 'ltrim', 'rtrim', 'left', 'right', 'substring', 'substr', 'concat', 'replace',
+]);
+const CSV_SPLIT_FUNCTIONS = new Set([
+    'string_split', 'string_to_array', 'regexp_split_to_table', 'string_to_table',
+]);
+
+function mapSqlTypeNameToValueKind(typeName: string): RLSFilterColumnValueKind | null {
+    const t = typeName.toLowerCase();
+    if (t === 'uniqueidentifier' || t === 'uuid') return 'uuid';
+    if (t === 'nvarchar' || t === 'varchar' || t === 'nchar' || t === 'char' || t === 'text' || t === 'character') return 'text';
+    if (t === 'int' || t === 'bigint' || t === 'smallint' || t === 'tinyint' || t === 'numeric' || t === 'decimal' || t === 'float' || t === 'real' || t === 'money' || t === 'integer') return 'numeric';
+    if (t === 'bit' || t === 'boolean' || t === 'bool') return 'boolean';
+    if (t.includes('date') || t.includes('time')) return 'datetime';
+    return null;
 }
 
 /**
- * Inspects each stamped token's surrounding comparison context in `substitutedSQL` to:
- * 1. Reject `IN ('{{RoleIDs}}')` (single CSV literal in an `IN` list).
- * 2. Resolve the physical column type of `<col> = '{{UserID}}'` / `'{{UserID}}' = <col>` so
- *    comparing a UUID token against a text column (`LinkedEntityRecordID`) renders a text
- *    expression instead of casting to `uuid`, and comparing against incompatible numeric/boolean
- *    columns elevates to `'Application'`.
+ * Inspects each stamped token's surrounding comparison context in `substitutedSQL` to enforce
+ * B4.6 strictly:
+ * 1. CSV tokens (`{{RoleIDs}}`) are valid ONLY inside safe split TVFs (`STRING_SPLIT` / `string_to_array`).
+ * 2. Every scalar token MUST pair with a column or typed expression of known, compatible type
+ *    (handling `=`, `<>`, `!=`, multi-element `IN (...)`, `'{{Token}}' IN (SELECT col ...)`,
+ *    `LOWER(col) = '{{Token}}'`, `TRY_CAST('{{Token}}' AS ...)`, and PG `= ANY(ARRAY[...])`).
+ *    Any unpaired token, unknown column type, or incompatible type (including text token vs uuid
+ *    column such as `ResourceID = '{{ScopeResourceID}}'`) elevates to `'Application'`.
  */
 function analyzeTokenComparisonContexts(
     substitutedSQL: string,
@@ -1617,8 +1667,134 @@ function analyzeTokenComparisonContexts(
     const tokens = SignificantTokens(LexSQL(substitutedSQL, profile.Dialect));
     const results: TokenComparisonContext[] = [];
 
+    const findMatchingOpenParen = (closeIdx: number): number => {
+        let depth = 0;
+        for (let k = closeIdx; k >= 0; k--) {
+            if (tokens[k].Kind === 'close') depth++;
+            else if (tokens[k].Kind === 'open') {
+                depth--;
+                if (depth === 0) return k;
+            }
+        }
+        return -1;
+    };
+
+    const findMatchingCloseParen = (openIdx: number): number => {
+        let depth = 0;
+        for (let k = openIdx; k < tokens.length; k++) {
+            if (tokens[k].Kind === 'open') depth++;
+            else if (tokens[k].Kind === 'close') {
+                depth--;
+                if (depth === 0) return k;
+            }
+        }
+        return -1;
+    };
+
+    const findEnclosingOpenParen = (idx: number): number => {
+        let depth = 0;
+        for (let k = idx - 1; k >= 0; k--) {
+            if (tokens[k].Kind === 'close') depth++;
+            else if (tokens[k].Kind === 'open') {
+                if (depth === 0) return k;
+                depth--;
+            }
+        }
+        return -1;
+    };
+
+    const resolveCastTargetType = (openIdx: number, closeIdx: number): RLSFilterColumnValueKind | null => {
+        // CAST(expr AS TypeName[(...)]) / TRY_CAST(expr AS TypeName[(...)])
+        let depth = 0;
+        for (let k = openIdx + 1; k < closeIdx; k++) {
+            if (tokens[k].Kind === 'open') depth++;
+            else if (tokens[k].Kind === 'close') depth--;
+            else if (depth === 0 && tokens[k].Kind === 'word' && tokens[k].Text.toUpperCase() === 'AS') {
+                const typeTok = tokens[k + 1];
+                if (typeTok && typeTok.Kind === 'word') {
+                    return mapSqlTypeNameToValueKind(typeTok.Text);
+                }
+            }
+        }
+        return null;
+    };
+
+    const resolveLhsExpressionType = (endIdx: number): { Kind: RLSFilterColumnValueKind | null; Label?: string } => {
+        if (endIdx < 0) return { Kind: null };
+        const endTok = tokens[endIdx];
+        // Handle PostgreSQL cast suffix `expr::type`
+        if (endTok.Kind === 'word' && endIdx >= 2 && tokens[endIdx - 1]?.Text === '::') {
+            return { Kind: mapSqlTypeNameToValueKind(endTok.Text), Label: `::${endTok.Text}` };
+        }
+        // Handle function-wrapped expression ending with `)`: e.g. `LOWER(col)`, `LTRIM(RTRIM(col))`, `CAST(col AS NVARCHAR)`
+        if (endTok.Kind === 'close') {
+            const openIdx = findMatchingOpenParen(endIdx);
+            if (openIdx >= 1 && tokens[openIdx - 1]?.Kind === 'word') {
+                const fnLower = tokens[openIdx - 1].Text.toLowerCase();
+                if (TEXT_RETURNING_SCALAR_FUNCTIONS.has(fnLower)) {
+                    return { Kind: 'text', Label: `${tokens[openIdx - 1].Text}(...)` };
+                }
+                if (fnLower === 'cast' || fnLower === 'try_cast') {
+                    return { Kind: resolveCastTargetType(openIdx, endIdx), Label: `${tokens[openIdx - 1].Text}(...)` };
+                }
+                if (fnLower === 'convert' || fnLower === 'try_convert') {
+                    const firstArg = tokens[openIdx + 1];
+                    if (firstArg?.Kind === 'word') {
+                        return { Kind: mapSqlTypeNameToValueKind(firstArg.Text), Label: `${tokens[openIdx - 1].Text}(...)` };
+                    }
+                }
+            }
+            // Parenthesized expression `(col)` -> unwrap
+            if (openIdx >= 0 && openIdx < endIdx - 1) {
+                return resolveLhsExpressionType(endIdx - 1);
+            }
+            return { Kind: null };
+        }
+        const colRef = findColumnRefEndingAt(allColRefs, filterStartOffset + endTok.End);
+        if (colRef) {
+            return {
+                Kind: resolveColumnValueKind(colRef, entity, catalogIndex, defaultSchema, profile.Platform),
+                Label: colRef.Column.Value,
+            };
+        }
+        return { Kind: null };
+    };
+
+    const resolveRhsExpressionType = (startIdx: number): { Kind: RLSFilterColumnValueKind | null; Label?: string } => {
+        if (startIdx >= tokens.length) return { Kind: null };
+        const startTok = tokens[startIdx];
+        if (startTok.Kind === 'open') {
+            return resolveRhsExpressionType(startIdx + 1);
+        }
+        if (startTok.Kind === 'word' && tokens[startIdx + 1]?.Kind === 'open') {
+            const fnLower = startTok.Text.toLowerCase();
+            const closeIdx = findMatchingCloseParen(startIdx + 1);
+            if (TEXT_RETURNING_SCALAR_FUNCTIONS.has(fnLower)) {
+                return { Kind: 'text', Label: `${startTok.Text}(...)` };
+            }
+            if ((fnLower === 'cast' || fnLower === 'try_cast') && closeIdx > startIdx) {
+                return { Kind: resolveCastTargetType(startIdx + 1, closeIdx), Label: `${startTok.Text}(...)` };
+            }
+            if ((fnLower === 'convert' || fnLower === 'try_convert') && tokens[startIdx + 2]?.Kind === 'word') {
+                return { Kind: mapSqlTypeNameToValueKind(tokens[startIdx + 2].Text), Label: `${startTok.Text}(...)` };
+            }
+            return { Kind: null };
+        }
+        const colRef = findColumnRefStartingAt(allColRefs, filterStartOffset + startTok.Start);
+        if (colRef) {
+            return {
+                Kind: resolveColumnValueKind(colRef, entity, catalogIndex, defaultSchema, profile.Platform),
+                Label: colRef.Column.Value,
+            };
+        }
+        return { Kind: null };
+    };
+
+    const isEqualityOp = (t: { Kind: string; Text: string } | undefined): boolean =>
+        Boolean(t && (t.Text === '=' || t.Text === '<>' || t.Text === '!='));
+
     for (const span of tokenSpans) {
-        if (span.EmbeddedInLiteral) {
+        if (span.EmbeddedInLiteral || span.IsBareToken) {
             continue;
         }
         const mapping = RLS_STAMPED_TOKEN_MAP[span.Token];
@@ -1627,83 +1803,191 @@ function analyzeTokenComparisonContexts(
         }
         const tokIdx = tokens.findIndex(t => t.Start === span.SubstitutedStart);
         if (tokIdx < 0) {
-            results.push({ Span: span, EffectiveValueKind: mapping.ValueKind, InvalidCsvInList: false });
-            continue;
-        }
-
-        // Check `IN ('{{RoleIDs}}')` — CSV token directly inside an IN list
-        if (mapping.ValueKind === 'csv') {
-            const prev1 = tokens[tokIdx - 1];
-            const prev2 = tokens[tokIdx - 2];
-            const isDirectInList =
-                prev1?.Kind === 'open' &&
-                prev2?.Kind === 'word' &&
-                prev2.Text.toUpperCase() === 'IN';
             results.push({
                 Span: span,
-                EffectiveValueKind: 'csv',
-                InvalidCsvInList: isDirectInList,
+                EffectiveValueKind: mapping.ValueKind,
+                InvalidCsvUsage: mapping.ValueKind === 'csv',
+                UnverifiedTokenType: mapping.ValueKind !== 'csv',
             });
             continue;
         }
 
-        // Check `<col> <op> '{{Token}}'` or `'{{Token}}' <op> <col>` or `<col> IN ('{{Token}}')`
-        let comparedColRef: ColumnReference | null = null;
-        const prev = tokens[tokIdx - 1];
-        const next = tokens[tokIdx + 1];
-
-        const isEqualityOp = (t: { Kind: string; Text: string } | undefined): boolean =>
-            Boolean(t && (t.Text === '=' || t.Text === '<>' || t.Text === '!='));
-
-        if (isEqualityOp(prev) && tokIdx >= 2) {
-            const colTok = tokens[tokIdx - 2];
-            comparedColRef = findColumnRefEndingAt(allColRefs, filterStartOffset + colTok.End);
-        } else if (isEqualityOp(next) && tokIdx + 2 < tokens.length) {
-            const colTok = tokens[tokIdx + 2];
-            comparedColRef = findColumnRefStartingAt(allColRefs, filterStartOffset + colTok.Start);
-        } else if (
-            prev?.Kind === 'open' &&
-            tokens[tokIdx - 2]?.Kind === 'word' &&
-            tokens[tokIdx - 2].Text.toUpperCase() === 'IN' &&
-            tokIdx >= 3
-        ) {
-            const colTok = tokens[tokIdx - 3];
-            comparedColRef = findColumnRefEndingAt(allColRefs, filterStartOffset + colTok.End);
-        }
-
-        if (!comparedColRef) {
-            results.push({ Span: span, EffectiveValueKind: mapping.ValueKind, InvalidCsvInList: false });
+        // 1. CSV token ({{RoleIDs}}): valid ONLY as an argument to a safe split TVF.
+        if (mapping.ValueKind === 'csv') {
+            const encOpen = findEnclosingOpenParen(tokIdx);
+            const fnTok = encOpen >= 1 ? tokens[encOpen - 1] : undefined;
+            const isInsideSplitFn = Boolean(
+                fnTok && fnTok.Kind === 'word' && CSV_SPLIT_FUNCTIONS.has(fnTok.Text.toLowerCase())
+            );
+            results.push({
+                Span: span,
+                EffectiveValueKind: 'csv',
+                InvalidCsvUsage: !isInsideSplitFn,
+            });
             continue;
         }
 
-        const colType = resolveColumnValueKind(comparedColRef, entity, catalogIndex, defaultSchema);
-        if (mapping.ValueKind === 'uuid') {
-            if (colType === 'text') {
-                results.push({
-                    Span: span,
-                    EffectiveValueKind: 'text',
-                    InvalidCsvInList: false,
-                    ComparedColumn: comparedColRef.Column.Value,
-                });
-                continue;
+        // 2. Unwrap any scalar wrappers directly enclosing the token itself:
+        //    e.g. `LOWER(LTRIM(RTRIM('{{UserEmail}}')))`, `TRY_CAST('{{UserID}}' AS UNIQUEIDENTIFIER)`,
+        //    `NULLIF('{{UserID}}', '')::uuid`, or PostgreSQL `'{{UserID}}'::uuid`.
+        let exprStart = tokIdx;
+        let exprEnd = tokIdx;
+        let wrappedInTextArgFn = false;
+        const consumeTrailingPgCast = (): void => {
+            while (tokens[exprEnd + 1]?.Text === '::' && tokens[exprEnd + 2]?.Kind === 'word') {
+                exprEnd += 2;
             }
-            if (colType && colType !== 'uuid') {
-                results.push({
-                    Span: span,
-                    EffectiveValueKind: 'uuid',
-                    InvalidCsvInList: false,
-                    ComparedColumn: comparedColRef.Column.Value,
-                    IncompatibleColumnType: colType,
-                });
-                continue;
+        };
+        consumeTrailingPgCast();
+        while (exprStart >= 2 && tokens[exprStart - 1]?.Kind === 'open') {
+            const openIdx = exprStart - 1;
+            const closeIdx = findMatchingCloseParen(openIdx);
+            if (closeIdx < exprEnd) break;
+            const fnTok = tokens[openIdx - 1];
+            if (fnTok?.Kind === 'word') {
+                const fnLower = fnTok.Text.toLowerCase();
+                if (
+                    TEXT_RETURNING_SCALAR_FUNCTIONS.has(fnLower) ||
+                    fnLower === 'btrim' ||
+                    fnLower === 'nullif' ||
+                    fnLower === 'coalesce' ||
+                    fnLower === 'cast' ||
+                    fnLower === 'try_cast' ||
+                    fnLower === 'convert' ||
+                    fnLower === 'try_convert'
+                ) {
+                    if (fnLower === 'nullif' || TEXT_RETURNING_SCALAR_FUNCTIONS.has(fnLower) || fnLower === 'btrim') {
+                        wrappedInTextArgFn = true;
+                    }
+                    exprStart = openIdx - 1;
+                    exprEnd = closeIdx;
+                    consumeTrailingPgCast();
+                    continue;
+                }
+            }
+            break;
+        }
+
+        // 3. Pair the token expression with its compared column / expression.
+        let paired: { Kind: RLSFilterColumnValueKind | null; Label?: string } = { Kind: null };
+
+        const prev = tokens[exprStart - 1];
+        const next = tokens[exprEnd + 1];
+
+        if (isEqualityOp(prev)) {
+            // `<lhsExpr> = <tokenExpr>`
+            paired = resolveLhsExpressionType(exprStart - 2);
+        } else if (isEqualityOp(next)) {
+            // `<tokenExpr> = <rhsExpr>`
+            paired = resolveRhsExpressionType(exprEnd + 2);
+        } else if (
+            next?.Kind === 'word' &&
+            (next.Text.toUpperCase() === 'IN' ||
+                (next.Text.toUpperCase() === 'NOT' && tokens[exprEnd + 2]?.Kind === 'word' && tokens[exprEnd + 2].Text.toUpperCase() === 'IN'))
+        ) {
+            // `<tokenExpr> [NOT] IN (SELECT <selectCol> FROM ...)`
+            const inIdx = next.Text.toUpperCase() === 'NOT' ? exprEnd + 2 : exprEnd + 1;
+            const openIdx = inIdx + 1;
+            if (tokens[openIdx]?.Kind === 'open' && tokens[openIdx + 1]?.Kind === 'word' && tokens[openIdx + 1].Text.toUpperCase() === 'SELECT') {
+                const selectStart = tokens[openIdx + 1].End;
+                let fromStart = substitutedSQL.length;
+                for (let k = openIdx + 2; k < tokens.length; k++) {
+                    if (tokens[k].Kind === 'word' && tokens[k].Text.toUpperCase() === 'FROM') {
+                        fromStart = tokens[k].Start;
+                        break;
+                    }
+                }
+                const selectCol = allColRefs.find(
+                    c => c.Span.Start >= filterStartOffset + selectStart && c.Span.End <= filterStartOffset + fromStart
+                );
+                if (selectCol) {
+                    paired = {
+                        Kind: resolveColumnValueKind(selectCol, entity, catalogIndex, defaultSchema, profile.Platform),
+                        Label: selectCol.Column.Value,
+                    };
+                }
+            }
+        } else {
+            // Check multi-element `<lhsExpr> [NOT] IN (..., <tokenExpr>, ...)`
+            const encOpen = findEnclosingOpenParen(exprStart);
+            if (encOpen >= 1 && tokens[encOpen - 1]?.Kind === 'word' && tokens[encOpen - 1].Text.toUpperCase() === 'IN') {
+                const lhsEnd =
+                    encOpen >= 2 && tokens[encOpen - 2]?.Kind === 'word' && tokens[encOpen - 2].Text.toUpperCase() === 'NOT'
+                        ? encOpen - 3
+                        : encOpen - 2;
+                paired = resolveLhsExpressionType(lhsEnd);
+            } else if (
+                encOpen >= 2 &&
+                tokens[encOpen - 1]?.Kind === 'word' &&
+                tokens[encOpen - 1].Text.toUpperCase() === 'ANY' &&
+                isEqualityOp(tokens[encOpen - 2])
+            ) {
+                // PostgreSQL `<lhsExpr> = ANY(ARRAY[..., <tokenExpr>, ...]::uuid[])`
+                paired = resolveLhsExpressionType(encOpen - 3);
             }
         }
 
+        // 4. Strict compatibility rule (B4.6):
+        //    A token is Native ONLY when paired with a column/expression of known, compatible type.
+        if (paired.Kind === null) {
+            results.push({
+                Span: span,
+                EffectiveValueKind: mapping.ValueKind,
+                InvalidCsvUsage: false,
+                ComparedColumn: paired.Label,
+                UnverifiedTokenType: true,
+            });
+            continue;
+        }
+
+        if (mapping.ValueKind === 'uuid') {
+            if (paired.Kind === 'uuid') {
+                results.push({
+                    Span: span,
+                    // If the token sits inside `NULLIF('{{UserID}}', '')::uuid` or `LOWER('{{UserID}}')`,
+                    // keep its substituted expression as text so `NULLIF(text, '')` does not clash with `uuid`.
+                    EffectiveValueKind: wrappedInTextArgFn ? 'text' : 'uuid',
+                    InvalidCsvUsage: false,
+                    ComparedColumn: paired.Label,
+                });
+                continue;
+            }
+            if (paired.Kind === 'text') {
+                results.push({
+                    Span: span,
+                    EffectiveValueKind: 'text',
+                    InvalidCsvUsage: false,
+                    ComparedColumn: paired.Label,
+                });
+                continue;
+            }
+            results.push({
+                Span: span,
+                EffectiveValueKind: 'uuid',
+                InvalidCsvUsage: false,
+                ComparedColumn: paired.Label,
+                IncompatibleColumnType: paired.Kind,
+            });
+            continue;
+        }
+
+        // mapping.ValueKind === 'text' (e.g. UserEmail, ScopeResourceID, ScopeResourceType)
+        if (paired.Kind === 'text') {
+            results.push({
+                Span: span,
+                EffectiveValueKind: 'text',
+                InvalidCsvUsage: false,
+                ComparedColumn: paired.Label,
+            });
+            continue;
+        }
+        // Comparing a text token to a uuid/numeric/boolean/datetime column (e.g. PG `uuid = text`) is incompatible.
         results.push({
             Span: span,
-            EffectiveValueKind: mapping.ValueKind,
-            InvalidCsvInList: false,
-            ComparedColumn: comparedColRef.Column.Value,
+            EffectiveValueKind: 'text',
+            InvalidCsvUsage: false,
+            ComparedColumn: paired.Label,
+            IncompatibleColumnType: paired.Kind,
         });
     }
 
@@ -1722,7 +2006,8 @@ function resolveColumnValueKind(
     colRef: ColumnReference,
     entity: RLSFilterEntitySchema | null,
     catalogIndex: CatalogIndex,
-    defaultSchema: string
+    defaultSchema: string,
+    platform: RLSFilterPlatform
 ): RLSFilterColumnValueKind | null {
     const colLower = colRef.Column.Value.toLowerCase();
     if (isColumnBoundToOuterTarget(colRef, entity, catalogIndex, defaultSchema) && entity) {
@@ -1745,6 +2030,10 @@ function resolveColumnValueKind(
             lookupEntityByTable(catalogIndex, expSchema, defaultSchema, obj);
         if (ent?.ColumnTypes?.[colLower]) {
             return ent.ColumnTypes[colLower];
+        }
+        const sbv = lookupSchemaBoundView(catalogIndex, expSchema, defaultSchema, obj, platform);
+        if (sbv?.ColumnTypes?.[colLower]) {
+            return sbv.ColumnTypes[colLower];
         }
     }
     return null;
@@ -1800,8 +2089,10 @@ interface TrackedTokenSpan {
     readonly OriginalText: string;
     readonly SubstitutedStart: number;
     readonly SubstitutedEnd: number;
-    /** True when the `{{Token}}` appeared embedded inside a larger string literal (e.g. `'%{{UserEmail}}%'`). */
+    /** True when the `{{Token}}` appeared embedded inside a larger string literal (e.g. `'%{{UserEmail}}%'` or `'{{UserEmail}}''s'`). */
     readonly EmbeddedInLiteral: boolean;
+    /** True when the `{{Token}}` appeared unquoted/bare (e.g. `UserID = {{UserID}}`). */
+    readonly IsBareToken?: boolean;
 }
 
 /**
@@ -1851,14 +2142,15 @@ function buildSpanTrackedPlaceholderSQL(
             i = end;
             continue;
         }
-        // Optional N'{{Token}}' or '{{Token}}'
+        // Optional N'{{Token}}' or '{{Token}}' — MUST NOT be followed immediately by another `'`
+        // (escaped quote inside a larger literal like `'{{UserEmail}}''s'`).
         if (
             (ch === 'N' || ch === 'n') &&
             sql[i + 1] === "'" &&
             (i === 0 || !/[A-Za-z0-9_@#$]/.test(sql[i - 1]))
         ) {
             const quotedMatch = /^[Nn]'\{\{([A-Za-z0-9_]+)\}\}'/.exec(sql.slice(i));
-            if (quotedMatch) {
+            if (quotedMatch && sql[i + quotedMatch[0].length] !== "'") {
                 const start = out.length;
                 const replacement = `'${PLACEHOLDER_UUID}'`;
                 out += replacement;
@@ -1875,7 +2167,7 @@ function buildSpanTrackedPlaceholderSQL(
         }
         if (ch === "'") {
             const quotedMatch = /^'\{\{([A-Za-z0-9_]+)\}\}'/.exec(sql.slice(i));
-            if (quotedMatch) {
+            if (quotedMatch && sql[i + quotedMatch[0].length] !== "'") {
                 const start = out.length;
                 const replacement = `'${PLACEHOLDER_UUID}'`;
                 out += replacement;
@@ -1931,6 +2223,7 @@ function buildSpanTrackedPlaceholderSQL(
                     SubstitutedStart: start,
                     SubstitutedEnd: out.length,
                     EmbeddedInLiteral: false,
+                    IsBareToken: true,
                 });
                 i += bareMatch[0].length;
                 continue;

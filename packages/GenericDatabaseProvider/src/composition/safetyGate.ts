@@ -1,3 +1,4 @@
+import type { EntityInfo } from '@memberjunction/core';
 import type { SQLDialect } from '@memberjunction/sql-dialect';
 import {
     FindForbiddenFunctionCalls,
@@ -7,6 +8,7 @@ import {
     SignificantTokens,
     UNREADABLE_WITH_CLAUSE_REASON,
 } from '@memberjunction/sql-parser';
+import { ClientClauseScreen } from '../clientClauseScreen.js';
 
 /**
  * The refusal {@link SafetyGate} throws: the SQL is not a single read query, or it calls a
@@ -61,7 +63,11 @@ export class SafetyGate {
         sql: string,
         dialect: SQLDialect,
         refuseEmpty: boolean,
-        options?: { readonly ProtectedBaseTables?: ReadonlySet<string> }
+        options?: {
+            readonly ProtectedBaseTables?: ReadonlySet<string>;
+            readonly Entities?: readonly EntityInfo[];
+            readonly AllowedRelations?: ReadonlySet<string>;
+        }
     ): void {
         if (!refuseEmpty && SafetyGate.IsEmpty(sql, dialect)) return;
         const check = IsReadOnlyQuery(sql, dialect);
@@ -82,6 +88,26 @@ export class SafetyGate {
                 `RenderPipeline: caller SQL may not reference ${forbiddenRLSObjects.join(', ')}. ` +
                 'Unfiltered RLS wrapper views (*_Unfiltered) and RLS-protected base tables cannot be queried directly; query the entity base view instead.',
             );
+        }
+        // B2 allow-list parser screen: whenever RLS enforcement is active for any entity
+        // (`ProtectedBaseTables.size > 0`) and entity metadata is available, parse with the real
+        // SQL parser and require every relation to be an entity BaseView, in-scope CTE, safe
+        // argument-only TVF, or explicit allow-list entry — refusing anything unparsed or unknown.
+        if (
+            options?.ProtectedBaseTables &&
+            options.ProtectedBaseTables.size > 0 &&
+            options.Entities &&
+            options.Entities.length > 0
+        ) {
+            try {
+                ClientClauseScreen.AssertStatementRelationsAllowListed(sql, options.Entities, dialect, {
+                    ProtectedBaseTables: options.ProtectedBaseTables,
+                    AllowedRelations: options.AllowedRelations,
+                    Label: 'RenderPipeline',
+                });
+            } catch (err) {
+                throw new QuerySafetyError(err instanceof Error ? err.message : String(err));
+            }
         }
     }
 

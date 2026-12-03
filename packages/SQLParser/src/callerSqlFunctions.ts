@@ -271,12 +271,64 @@ function matches(name: string, pattern: string): boolean {
  * Works purely from tokens (including PostgreSQL `U&"..."` Unicode-escaped identifiers) so
  * T-SQL/PostgreSQL syntax quirks cannot bypass the check via parser fallback.
  */
+/**
+ * Checks whether any lexed token is an unterminated string literal, block comment,
+ * dollar-quoted string, or quoted identifier so callers fail closed instead of letting
+ * swallowed tail SQL slip past token inspection.
+ */
+function hasUnterminatedLexToken(allTokens: readonly SQLLexToken[]): boolean {
+    for (const tok of allTokens) {
+        if (tok.Kind === 'comment' && tok.Text.startsWith('/*')) {
+            if (tok.Text.length < 4 || !tok.Text.endsWith('*/')) {
+                return true;
+            }
+        } else if (tok.Kind === 'string') {
+            const text = tok.Text;
+            if (text.startsWith('$')) {
+                const tagMatch = /^\$[A-Za-z0-9_]*\$/.exec(text);
+                if (!tagMatch || text.length < tagMatch[0].length * 2 || !text.endsWith(tagMatch[0])) {
+                    return true;
+                }
+            } else {
+                const firstQuote = text.indexOf("'");
+                if (firstQuote < 0 || firstQuote === text.length - 1 || !text.endsWith("'")) {
+                    return true;
+                }
+                // Check for E'...' with trailing escaped quote (odd number of backslashes before final `'`)
+                const prefix = text.slice(0, firstQuote).toUpperCase();
+                if (prefix === 'E') {
+                    let backslashes = 0;
+                    for (let k = text.length - 2; k > firstQuote && text[k] === '\\'; k--) {
+                        backslashes++;
+                    }
+                    if (backslashes % 2 === 1) {
+                        return true;
+                    }
+                }
+            }
+        } else if (tok.Kind === 'identifier') {
+            const text = tok.Text;
+            if (text.startsWith('[') && (text.length < 2 || !text.endsWith(']'))) {
+                return true;
+            }
+            if (text.startsWith('"') && (text.length < 2 || !text.endsWith('"'))) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 export function FindForbiddenRLSObjectReferences(
     sql: string,
     dialect: SQLParserDialect,
     protectedBaseTables?: ReadonlySet<string>
 ): string[] {
-    const tokens = SignificantTokens(LexSQL(sql, dialect));
+    const allTokens = LexSQL(sql, dialect);
+    if (hasUnterminatedLexToken(allTokens)) {
+        return ['<unterminated SQL literal or comment>'];
+    }
+    const tokens = SignificantTokens(allTokens);
     const found = new Set<string>();
 
     const extractIdentifierCandidates = (index: number): { Names: string[]; NextIndex: number } => {
@@ -289,27 +341,33 @@ export function FindForbiddenRLSObjectReferences(
             if (isPostgreSQLUnicodeIdentifierPrefix(tokens, index)) {
                 const raw = unquote(token.Text);
                 const uescape = readOptionalUescapeClause(sql, tokens, index + 1);
-                const names = uescape.EscapeChar !== null
+                const names = (uescape.EscapeChar !== null
                     ? [decodeUnicodeEscapes(raw, uescape.EscapeChar)]
-                    : decodeWithAllCandidateEscapes(raw);
+                    : decodeWithAllCandidateEscapes(raw)
+                ).map(n => n.trimEnd());
                 return { Names: names, NextIndex: uescape.NextIndex };
             }
-            return { Names: [unquote(token.Text)], NextIndex: index + 1 };
+            // Trim trailing spaces on delimited identifiers: SQL Server ignores trailing blanks
+            // in bracket/quoted names (e.g. `[Conversation ]` resolves to `[Conversation]`).
+            return { Names: [unquote(token.Text).trimEnd()], NextIndex: index + 1 };
         }
         return { Names: [], NextIndex: index + 1 };
     };
 
+    // Only genuine FROM-clause exit keywords clear `fromClauseStack`. Do NOT include `ON`, `USING`,
+    // `WITH` (table hints like `WITH (NOLOCK)`), or `FOR` (`FOR SYSTEM_TIME`), because comma-joined
+    // tables after them (`FROM vwA JOIN vwB ON ..., Conversation c`) are still inside `FROM`.
     const FROM_EXIT_KEYWORDS = new Set([
         'WHERE', 'GROUP', 'HAVING', 'ORDER', 'UNION', 'EXCEPT', 'INTERSECT',
-        'LIMIT', 'OFFSET', 'FETCH', 'FOR', 'OPTION', 'SELECT', 'SET', 'VALUES', 'ON', 'USING',
+        'LIMIT', 'OFFSET', 'FETCH', 'SELECT', 'SET', 'VALUES',
     ]);
-    const RELATION_CLAUSE_KEYWORDS = new Set(['FROM', 'JOIN', 'APPLY', 'INTO', 'UPDATE']);
+    const RELATION_CLAUSE_KEYWORDS = new Set(['FROM', 'JOIN', 'APPLY', 'INTO', 'UPDATE', 'TABLE', 'USING']);
     const TRANSPARENT_RELATION_MODIFIERS = new Set(['ONLY', 'LATERAL']);
 
     // Track per-paren-depth whether we are in a FROM/JOIN table-source context.
     // A `(` immediately after FROM/JOIN/APPLY or `,` in a FROM clause opens either a
     // parenthesized join group `FROM ("Conversation" c JOIN ...)` or a subquery `FROM (SELECT ...)`.
-    // Pushing `true` on relation-clause `(` and letting `SELECT`/`WITH`/`VALUES` flip it to `false`
+    // Pushing `true` on relation-clause `(` and letting `SELECT`/`VALUES` flip it to `false`
     // handles both cleanly.
     const fromClauseStack: boolean[] = [false];
     const parenIsRelationGroupStack: boolean[] = [false];
@@ -328,6 +386,9 @@ export function FindForbiddenRLSObjectReferences(
                 continue;
             }
             if (prev.Kind === 'word' && RELATION_CLAUSE_KEYWORDS.has(prev.Text.toUpperCase())) {
+                // Distinguish `JOIN vwB USING (col)` (column list) from `MERGE ... USING Table` (table source):
+                // in `USING (col)`, the token right after `USING` is `(` followed by column names, whereas
+                // `MERGE ... USING Table` has a relation name (or `(` containing a subquery/join).
                 return true;
             }
             if (prev.Kind === 'comma' && fromClauseStack[fromClauseStack.length - 1]) {
@@ -359,7 +420,9 @@ export function FindForbiddenRLSObjectReferences(
     for (let i = 0; i < tokens.length; i++) {
         const tok = tokens[i];
         if (tok.Kind === 'open') {
-            const opensRelationGroup = isRelationClauseStart(i);
+            const prevWord = tokens[i - 1]?.Kind === 'word' ? tokens[i - 1].Text.toUpperCase() : '';
+            // `JOIN vwB USING (ID)` opens a column list, NOT a relation group; `FROM (tbl JOIN ...)` opens a relation group.
+            const opensRelationGroup = prevWord !== 'USING' && isRelationClauseStart(i);
             fromClauseStack.push(opensRelationGroup);
             parenIsRelationGroupStack.push(opensRelationGroup);
             continue;
@@ -377,8 +440,16 @@ export function FindForbiddenRLSObjectReferences(
                 fromClauseStack[fromClauseStack.length - 1] = true;
                 continue;
             }
-            if (FROM_EXIT_KEYWORDS.has(upper) || upper === 'WITH') {
+            if (FROM_EXIT_KEYWORDS.has(upper)) {
                 fromClauseStack[fromClauseStack.length - 1] = false;
+                continue;
+            }
+            if (upper === 'WITH') {
+                // Top-level CTE `WITH cte AS (...)` is outside FROM, while `FROM vwA WITH (NOLOCK), Conversation`
+                // stays inside FROM! Only clear when NOT already inside a FROM clause.
+                if (!fromClauseStack[fromClauseStack.length - 1]) {
+                    fromClauseStack[fromClauseStack.length - 1] = false;
+                }
                 continue;
             }
             if (RELATION_CLAUSE_KEYWORDS.has(upper) || TRANSPARENT_RELATION_MODIFIERS.has(upper)) {
@@ -438,7 +509,13 @@ export function FindForbiddenRLSObjectReferences(
 
         const chainEnd = cursor;
         const isFunctionCall = tokens[chainEnd]?.Kind === 'open';
-        const isTablePosition = isRelationClauseStart(startIdx);
+        // Check whether this identifier sits inside a `USING (col1, col2)` join column list (not a table).
+        const inUsingColumnList =
+            !fromClauseStack[fromClauseStack.length - 1] &&
+            tokens[startIdx - 1]?.Kind === 'open' &&
+            tokens[startIdx - 2]?.Kind === 'word' &&
+            tokens[startIdx - 2].Text.toUpperCase() === 'USING';
+        const isTablePosition = !inUsingColumnList && isRelationClauseStart(startIdx);
 
         // Rule 1: ANY identifier segment ending in `_unfiltered` is unconditionally forbidden
         // anywhere in caller SQL (table ref, qualified ref, subquery, etc.).
@@ -458,7 +535,9 @@ export function FindForbiddenRLSObjectReferences(
         }
 
         // Rule 2: Protected base table check.
-        if (protectedBaseTables && protectedBaseTables.size > 0 && !isFunctionCall) {
+        // Note: at `isTablePosition`, NEVER skip on `isFunctionCall` (`(` after table name), because
+        // SQL Server allows table hints without `WITH` (e.g. `FROM __mj.Conversation (NOLOCK)`).
+        if (protectedBaseTables && protectedBaseTables.size > 0) {
             const lastNames = segments[segments.length - 1] ?? [];
             const prevNames = segments.length >= 2 ? (segments[segments.length - 2] ?? []) : [];
 
@@ -483,7 +562,7 @@ export function FindForbiddenRLSObjectReferences(
                         }
                     }
                 }
-            } else if (segments.length === 2 && prevNames.length > 0 && lastNames.length > 0) {
+            } else if (!isFunctionCall && segments.length === 2 && prevNames.length > 0 && lastNames.length > 0) {
                 // Outside FROM/JOIN (e.g. qualified reference), only flag exact `schema.BaseTable`
                 // pairs — never flag 3-part `schema.view.Column` (e.g. `[__mj].[vwComments].[Comment]`).
                 for (const s of prevNames) {
