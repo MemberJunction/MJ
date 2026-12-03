@@ -7,6 +7,7 @@
 '@memberjunction/cli': minor
 '@memberjunction/ng-messaging-bots': minor
 '@memberjunction/ng-dashboards': minor
+'@memberjunction/ng-explorer-core': minor
 '@memberjunction/ng-core-entity-forms': minor
 '@memberjunction/integration-test-suite': minor
 '@memberjunction/ng-bootstrap': minor
