@@ -296,8 +296,13 @@ import type {
   MJGraphEdgeTypeEndpointEntityType,
   MJGraphEdgeTypeEntityType,
   MJGraphEdgeEntityType,
+  MJGraphExtractionEvaluationItemEntityType,
+  MJGraphExtractionEvaluationRunEntityType,
   MJGraphLinkEntityType,
+  MJGraphMetricTriggerEventEntityType,
+  MJGraphMetricTriggerEntityType,
   MJGraphPermissionEntityType,
+  MJGraphScorecardRunEntityType,
   MJGraphTypeEntityType,
   MJGraphEntityType,
   MJIdentityClaimTypeEntityType,
@@ -86668,6 +86673,890 @@ export class MJGraphEdgeEntity extends BaseEntity<MJGraphEdgeEntityType> {
 
 
 /**
+ * MJ: Graph Extraction Evaluation Items - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: GraphExtractionEvaluationItem
+ * * Base View: vwGraphExtractionEvaluationItems
+ * * @description Per-gold-item outcome rows for a GraphExtractionEvaluationRun (Slice 7.1): records for each expected concept or edge whether it was Found, Missed, or Name Matched Type Differs. Server read rules restrict visibility to users authorized to read MJ: AI Prompt Runs.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Graph Extraction Evaluation Items')
+export class MJGraphExtractionEvaluationItemEntity extends BaseEntity<MJGraphExtractionEvaluationItemEntityType> {
+    /**
+    * Loads the MJ: Graph Extraction Evaluation Items record from the database
+    * @param ID: string - primary key value to load the MJ: Graph Extraction Evaluation Items record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJGraphExtractionEvaluationItemEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    * * Description: Primary key of the per-gold-item evaluation outcome row.
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: EvaluationRunID
+    * * Display Name: Evaluation Run ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Graph Extraction Evaluation Runs (vwGraphExtractionEvaluationRuns.ID)
+    * * Description: Parent GraphExtractionEvaluationRun record.
+    */
+    get EvaluationRunID(): string {
+        return this.Get('EvaluationRunID');
+    }
+    set EvaluationRunID(value: string) {
+        this.Set('EvaluationRunID', value);
+    }
+
+    /**
+    * * Field Name: DocumentID
+    * * Display Name: Document ID
+    * * SQL Data Type: nvarchar(200)
+    * * Description: Identifier of the corpus document containing this gold item.
+    */
+    get DocumentID(): string {
+        return this.Get('DocumentID');
+    }
+    set DocumentID(value: string) {
+        this.Set('DocumentID', value);
+    }
+
+    /**
+    * * Field Name: Domain
+    * * Display Name: Domain
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Business domain label of the corpus document.
+    */
+    get Domain(): string | null {
+        return this.Get('Domain');
+    }
+    set Domain(value: string | null) {
+        this.Set('Domain', value);
+    }
+
+    /**
+    * * Field Name: ItemKind
+    * * Display Name: Item Kind
+    * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Concept
+    *   * Edge
+    * * Description: Kind of gold item evaluated: Concept or Edge.
+    */
+    get ItemKind(): 'Concept' | 'Edge' {
+        return this.Get('ItemKind');
+    }
+    set ItemKind(value: 'Concept' | 'Edge') {
+        this.Set('ItemKind', value);
+    }
+
+    /**
+    * * Field Name: GoldName
+    * * Display Name: Gold Name
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Canonical name of the gold concept or source endpoint of the gold edge.
+    */
+    get GoldName(): string {
+        return this.Get('GoldName');
+    }
+    set GoldName(value: string) {
+        this.Set('GoldName', value);
+    }
+
+    /**
+    * * Field Name: GoldType
+    * * Display Name: Gold Type
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Expected GraphConceptType (for Concept) or EdgeTypeName (for Edge).
+    */
+    get GoldType(): string {
+        return this.Get('GoldType');
+    }
+    set GoldType(value: string) {
+        this.Set('GoldType', value);
+    }
+
+    /**
+    * * Field Name: GoldTargetName
+    * * Display Name: Gold Target Name
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Target endpoint canonical name when ItemKind is Edge; NULL for Concept items.
+    */
+    get GoldTargetName(): string | null {
+        return this.Get('GoldTargetName');
+    }
+    set GoldTargetName(value: string | null) {
+        this.Set('GoldTargetName', value);
+    }
+
+    /**
+    * * Field Name: Outcome
+    * * Display Name: Outcome
+    * * SQL Data Type: nvarchar(40)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Found
+    *   * Missed
+    *   * Name Matched Type Differs
+    * * Description: Scoring outcome for this gold item: Found, Missed, or Name Matched Type Differs.
+    */
+    get Outcome(): 'Found' | 'Missed' | 'Name Matched Type Differs' {
+        return this.Get('Outcome');
+    }
+    set Outcome(value: 'Found' | 'Missed' | 'Name Matched Type Differs') {
+        this.Set('Outcome', value);
+    }
+
+    /**
+    * * Field Name: MatchedName
+    * * Display Name: Matched Name
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Predicted surface name that matched this gold item, when Found or Name Matched Type Differs.
+    */
+    get MatchedName(): string | null {
+        return this.Get('MatchedName');
+    }
+    set MatchedName(value: string | null) {
+        this.Set('MatchedName', value);
+    }
+
+    /**
+    * * Field Name: MatchedType
+    * * Display Name: Matched Type
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Predicted concept type or edge type when Found or Name Matched Type Differs.
+    */
+    get MatchedType(): string | null {
+        return this.Get('MatchedType');
+    }
+    set MatchedType(value: string | null) {
+        this.Set('MatchedType', value);
+    }
+
+    /**
+    * * Field Name: PromptRunID
+    * * Display Name: Prompt Run ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Prompt Runs (vwAIPromptRuns.ID)
+    * * Description: Optional link to the MJ: AI Prompt Runs record that extracted this document section.
+    */
+    get PromptRunID(): string | null {
+        return this.Get('PromptRunID');
+    }
+    set PromptRunID(value: string | null) {
+        this.Set('PromptRunID', value);
+    }
+
+    /**
+    * * Field Name: Details
+    * * Display Name: Details
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional JSON diagnostic payload for equivalence resolution and mismatch details.
+    */
+    get Details(): string | null {
+        return this.Get('Details');
+    }
+    set Details(value: string | null) {
+        this.Set('Details', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: PromptRun
+    * * Display Name: Prompt Run
+    * * SQL Data Type: nvarchar(255)
+    */
+    get PromptRun(): string | null {
+        return this.Get('PromptRun');
+    }
+}
+
+
+/**
+ * MJ: Graph Extraction Evaluation Runs - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: GraphExtractionEvaluationRun
+ * * Base View: vwGraphExtractionEvaluationRuns
+ * * @description Persisted Canon graph extraction evaluation runs (Slice 7.1 / MJ 6997): records the model, AI configuration, prompt hash, cost, strict concept/edge recall and precision, D73 name-matched-type-differs count, and D49/D69 judged precision so the scorecard can compare runs over time.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Graph Extraction Evaluation Runs')
+export class MJGraphExtractionEvaluationRunEntity extends BaseEntity<MJGraphExtractionEvaluationRunEntityType> {
+    /**
+    * Loads the MJ: Graph Extraction Evaluation Runs record from the database
+    * @param ID: string - primary key value to load the MJ: Graph Extraction Evaluation Runs record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJGraphExtractionEvaluationRunEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    * * Description: Primary key of the extraction evaluation run.
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: CorpusName
+    * * Display Name: Corpus Name
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Name of the gold-set evaluation corpus scored in this run.
+    */
+    get CorpusName(): string {
+        return this.Get('CorpusName');
+    }
+    set CorpusName(value: string) {
+        this.Set('CorpusName', value);
+    }
+
+    /**
+    * * Field Name: CorpusVersion
+    * * Display Name: Corpus Version
+    * * SQL Data Type: nvarchar(50)
+    * * Description: Version identifier of the gold-set corpus.
+    */
+    get CorpusVersion(): string {
+        return this.Get('CorpusVersion');
+    }
+    set CorpusVersion(value: string) {
+        this.Set('CorpusVersion', value);
+    }
+
+    /**
+    * * Field Name: ScorerVersion
+    * * Display Name: Scorer Version
+    * * SQL Data Type: nvarchar(50)
+    * * Description: Version of the gold-set scorer (e.g., 1.4.1 under D73) used to compute these scores.
+    */
+    get ScorerVersion(): string {
+        return this.Get('ScorerVersion');
+    }
+    set ScorerVersion(value: string) {
+        this.Set('ScorerVersion', value);
+    }
+
+    /**
+    * * Field Name: ExtractorName
+    * * Display Name: Extractor Name
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Identifier of the extractor pipeline or configuration evaluated.
+    */
+    get ExtractorName(): string {
+        return this.Get('ExtractorName');
+    }
+    set ExtractorName(value: string) {
+        this.Set('ExtractorName', value);
+    }
+
+    /**
+    * * Field Name: Tier
+    * * Display Name: Tier
+    * * SQL Data Type: nvarchar(30)
+    * * Default Value: Strong
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Custom
+    *   * Draft
+    *   * Replay
+    *   * Strong
+    * * Description: Extraction evaluation tier (D57): Strong, Draft, Replay, or Custom.
+    */
+    get Tier(): 'Custom' | 'Draft' | 'Replay' | 'Strong' {
+        return this.Get('Tier');
+    }
+    set Tier(value: 'Custom' | 'Draft' | 'Replay' | 'Strong') {
+        this.Set('Tier', value);
+    }
+
+    /**
+    * * Field Name: GraphID
+    * * Display Name: Graph ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Graphs (vwGraphs.ID)
+    * * Description: Optional semantic graph targeted by this extraction evaluation run.
+    */
+    get GraphID(): string | null {
+        return this.Get('GraphID');
+    }
+    set GraphID(value: string | null) {
+        this.Set('GraphID', value);
+    }
+
+    /**
+    * * Field Name: AIModelID
+    * * Display Name: AI Model ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Models (vwAIModels.ID)
+    * * Description: Primary AI model executed by the extractor during this run.
+    */
+    get AIModelID(): string | null {
+        return this.Get('AIModelID');
+    }
+    set AIModelID(value: string | null) {
+        this.Set('AIModelID', value);
+    }
+
+    /**
+    * * Field Name: AIConfigurationID
+    * * Display Name: AI Configuration ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Configurations (vwAIConfigurations.ID)
+    * * Description: AI Configuration (strong/draft tier) resolved for this extraction run.
+    */
+    get AIConfigurationID(): string | null {
+        return this.Get('AIConfigurationID');
+    }
+    set AIConfigurationID(value: string | null) {
+        this.Set('AIConfigurationID', value);
+    }
+
+    /**
+    * * Field Name: PromptID
+    * * Display Name: Prompt ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Prompts (vwAIPrompts.ID)
+    * * Description: AI Prompt executed for concept and edge extraction.
+    */
+    get PromptID(): string | null {
+        return this.Get('PromptID');
+    }
+    set PromptID(value: string | null) {
+        this.Set('PromptID', value);
+    }
+
+    /**
+    * * Field Name: PromptHash
+    * * Display Name: Prompt Hash
+    * * SQL Data Type: nvarchar(64)
+    * * Description: SHA-256 hex digest of the extraction prompt template text at run time.
+    */
+    get PromptHash(): string {
+        return this.Get('PromptHash');
+    }
+    set PromptHash(value: string) {
+        this.Set('PromptHash', value);
+    }
+
+    /**
+    * * Field Name: EffortLevel
+    * * Display Name: Effort Level
+    * * SQL Data Type: int
+    * * Description: Optional model reasoning effort level configured for this run.
+    */
+    get EffortLevel(): number | null {
+        return this.Get('EffortLevel');
+    }
+    set EffortLevel(value: number | null) {
+        this.Set('EffortLevel', value);
+    }
+
+    /**
+    * * Field Name: ScheduledJobRunID
+    * * Display Name: Scheduled Job Run ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Scheduled Job Runs (vwScheduledJobRuns.ID)
+    * * Description: Optional scheduled job run that triggered this evaluation.
+    */
+    get ScheduledJobRunID(): string | null {
+        return this.Get('ScheduledJobRunID');
+    }
+    set ScheduledJobRunID(value: string | null) {
+        this.Set('ScheduledJobRunID', value);
+    }
+
+    /**
+    * * Field Name: AuditRequestID
+    * * Display Name: Audit Request ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Agent Requests (vwAIAgentRequests.ID)
+    * * Description: Optional D69 MJ: AI Agent Requests record raised for human verification of the judged precision sample.
+    */
+    get AuditRequestID(): string | null {
+        return this.Get('AuditRequestID');
+    }
+    set AuditRequestID(value: string | null) {
+        this.Set('AuditRequestID', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Running
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Completed
+    *   * Failed
+    *   * Running
+    * * Description: Execution status of the evaluation run: Running, Completed, or Failed.
+    */
+    get Status(): 'Completed' | 'Failed' | 'Running' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Completed' | 'Failed' | 'Running') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: StartedAt
+    * * Display Name: Started At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    * * Description: UTC timestamp when the evaluation run started.
+    */
+    get StartedAt(): Date {
+        return this.Get('StartedAt');
+    }
+    set StartedAt(value: Date) {
+        this.Set('StartedAt', value);
+    }
+
+    /**
+    * * Field Name: CompletedAt
+    * * Display Name: Completed At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when the evaluation run completed; NULL while running.
+    */
+    get CompletedAt(): Date | null {
+        return this.Get('CompletedAt');
+    }
+    set CompletedAt(value: Date | null) {
+        this.Set('CompletedAt', value);
+    }
+
+    /**
+    * * Field Name: DocumentCount
+    * * Display Name: Document Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Number of corpus documents evaluated.
+    */
+    get DocumentCount(): number {
+        return this.Get('DocumentCount');
+    }
+    set DocumentCount(value: number) {
+        this.Set('DocumentCount', value);
+    }
+
+    /**
+    * * Field Name: ModelCallCount
+    * * Display Name: Model Call Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Total LLM calls executed across all documents in this run.
+    */
+    get ModelCallCount(): number {
+        return this.Get('ModelCallCount');
+    }
+    set ModelCallCount(value: number) {
+        this.Set('ModelCallCount', value);
+    }
+
+    /**
+    * * Field Name: TotalCostUSD
+    * * Display Name: Total Cost USD
+    * * SQL Data Type: decimal(12, 6)
+    * * Description: Total recorded USD spend across extraction calls in this run.
+    */
+    get TotalCostUSD(): number | null {
+        return this.Get('TotalCostUSD');
+    }
+    set TotalCostUSD(value: number | null) {
+        this.Set('TotalCostUSD', value);
+    }
+
+    /**
+    * * Field Name: CostUnknown
+    * * Display Name: Cost Unknown
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: True when one or more model calls lacked finite USD cost reporting (A2).
+    */
+    get CostUnknown(): boolean {
+        return this.Get('CostUnknown');
+    }
+    set CostUnknown(value: boolean) {
+        this.Set('CostUnknown', value);
+    }
+
+    /**
+    * * Field Name: GoldConceptCount
+    * * Display Name: Gold Concept Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Total gold-labeled concepts across the evaluated corpus.
+    */
+    get GoldConceptCount(): number {
+        return this.Get('GoldConceptCount');
+    }
+    set GoldConceptCount(value: number) {
+        this.Set('GoldConceptCount', value);
+    }
+
+    /**
+    * * Field Name: PredictedConceptCount
+    * * Display Name: Predicted Concept Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Total concepts predicted by the extractor across the corpus.
+    */
+    get PredictedConceptCount(): number {
+        return this.Get('PredictedConceptCount');
+    }
+    set PredictedConceptCount(value: number) {
+        this.Set('PredictedConceptCount', value);
+    }
+
+    /**
+    * * Field Name: MatchedConceptCount
+    * * Display Name: Matched Concept Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Number of gold concepts strictly matched by both canonical name and concept type.
+    */
+    get MatchedConceptCount(): number {
+        return this.Get('MatchedConceptCount');
+    }
+    set MatchedConceptCount(value: number) {
+        this.Set('MatchedConceptCount', value);
+    }
+
+    /**
+    * * Field Name: ConceptPrecision
+    * * Display Name: Concept Precision
+    * * SQL Data Type: decimal(5, 4)
+    * * Default Value: 0
+    * * Description: Micro-averaged strict concept precision in [0, 1].
+    */
+    get ConceptPrecision(): number {
+        return this.Get('ConceptPrecision');
+    }
+    set ConceptPrecision(value: number) {
+        this.Set('ConceptPrecision', value);
+    }
+
+    /**
+    * * Field Name: ConceptRecall
+    * * Display Name: Concept Recall
+    * * SQL Data Type: decimal(5, 4)
+    * * Default Value: 0
+    * * Description: Micro-averaged strict concept recall in [0, 1] (headline D50 recall metric).
+    */
+    get ConceptRecall(): number {
+        return this.Get('ConceptRecall');
+    }
+    set ConceptRecall(value: number) {
+        this.Set('ConceptRecall', value);
+    }
+
+    /**
+    * * Field Name: ConceptF1
+    * * Display Name: Concept F1
+    * * SQL Data Type: decimal(5, 4)
+    * * Default Value: 0
+    * * Description: Micro-averaged strict concept F1 score in [0, 1].
+    */
+    get ConceptF1(): number {
+        return this.Get('ConceptF1');
+    }
+    set ConceptF1(value: number) {
+        this.Set('ConceptF1', value);
+    }
+
+    /**
+    * * Field Name: GoldEdgeCount
+    * * Display Name: Gold Edge Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Total gold-labeled semantic edges across the evaluated corpus.
+    */
+    get GoldEdgeCount(): number {
+        return this.Get('GoldEdgeCount');
+    }
+    set GoldEdgeCount(value: number) {
+        this.Set('GoldEdgeCount', value);
+    }
+
+    /**
+    * * Field Name: PredictedEdgeCount
+    * * Display Name: Predicted Edge Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Total semantic edges predicted by the extractor across the corpus.
+    */
+    get PredictedEdgeCount(): number {
+        return this.Get('PredictedEdgeCount');
+    }
+    set PredictedEdgeCount(value: number) {
+        this.Set('PredictedEdgeCount', value);
+    }
+
+    /**
+    * * Field Name: MatchedEdgeCount
+    * * Display Name: Matched Edge Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Number of gold edges strictly matched in source, edge type, and target.
+    */
+    get MatchedEdgeCount(): number {
+        return this.Get('MatchedEdgeCount');
+    }
+    set MatchedEdgeCount(value: number) {
+        this.Set('MatchedEdgeCount', value);
+    }
+
+    /**
+    * * Field Name: EdgePrecision
+    * * Display Name: Edge Precision
+    * * SQL Data Type: decimal(5, 4)
+    * * Default Value: 0
+    * * Description: Micro-averaged strict edge precision in [0, 1].
+    */
+    get EdgePrecision(): number {
+        return this.Get('EdgePrecision');
+    }
+    set EdgePrecision(value: number) {
+        this.Set('EdgePrecision', value);
+    }
+
+    /**
+    * * Field Name: EdgeRecall
+    * * Display Name: Edge Recall
+    * * SQL Data Type: decimal(5, 4)
+    * * Default Value: 0
+    * * Description: Micro-averaged strict edge recall in [0, 1] (headline D50 edge recall metric).
+    */
+    get EdgeRecall(): number {
+        return this.Get('EdgeRecall');
+    }
+    set EdgeRecall(value: number) {
+        this.Set('EdgeRecall', value);
+    }
+
+    /**
+    * * Field Name: EdgeF1
+    * * Display Name: Edge F1
+    * * SQL Data Type: decimal(5, 4)
+    * * Default Value: 0
+    * * Description: Micro-averaged strict edge F1 score in [0, 1].
+    */
+    get EdgeF1(): number {
+        return this.Get('EdgeF1');
+    }
+    set EdgeF1(value: number) {
+        this.Set('EdgeF1', value);
+    }
+
+    /**
+    * * Field Name: NameMatchedTypeDiffersCount
+    * * Display Name: Name Matched Type Differs Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Non-gating D73 count of unmatched gold concepts whose normalized name matched a predicted concept with a different ConceptType.
+    */
+    get NameMatchedTypeDiffersCount(): number {
+        return this.Get('NameMatchedTypeDiffersCount');
+    }
+    set NameMatchedTypeDiffersCount(value: number) {
+        this.Set('NameMatchedTypeDiffersCount', value);
+    }
+
+    /**
+    * * Field Name: JudgedSampleSize
+    * * Display Name: Judged Sample Size
+    * * SQL Data Type: int
+    * * Description: Number of predicted concepts and edges sampled for cross-vendor judged precision (D49).
+    */
+    get JudgedSampleSize(): number | null {
+        return this.Get('JudgedSampleSize');
+    }
+    set JudgedSampleSize(value: number | null) {
+        this.Set('JudgedSampleSize', value);
+    }
+
+    /**
+    * * Field Name: JudgedPrecision
+    * * Display Name: Judged Precision
+    * * SQL Data Type: decimal(5, 4)
+    * * Description: Judged precision score in [0, 1] computed over the D49 sample.
+    */
+    get JudgedPrecision(): number | null {
+        return this.Get('JudgedPrecision');
+    }
+    set JudgedPrecision(value: number | null) {
+        this.Set('JudgedPrecision', value);
+    }
+
+    /**
+    * * Field Name: JudgedHumanVerified
+    * * Display Name: Judged Human Verified
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: True once a human reviewer has answered the D69 audit request for the judged precision sample.
+    */
+    get JudgedHumanVerified(): boolean {
+        return this.Get('JudgedHumanVerified');
+    }
+    set JudgedHumanVerified(value: boolean) {
+        this.Set('JudgedHumanVerified', value);
+    }
+
+    /**
+    * * Field Name: Details
+    * * Display Name: Details
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Structured JSON details including domain breakdown, macro metrics, scorer options, and run provenance.
+    */
+    get Details(): string | null {
+        return this.Get('Details');
+    }
+    set Details(value: string | null) {
+        this.Set('Details', value);
+    }
+
+    /**
+    * * Field Name: ErrorMessage
+    * * Display Name: Error Message
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Error diagnostic message if Status is Failed.
+    */
+    get ErrorMessage(): string | null {
+        return this.Get('ErrorMessage');
+    }
+    set ErrorMessage(value: string | null) {
+        this.Set('ErrorMessage', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: Graph
+    * * Display Name: Graph
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Graph(): string | null {
+        return this.Get('Graph');
+    }
+
+    /**
+    * * Field Name: AIModel
+    * * Display Name: AI Model
+    * * SQL Data Type: nvarchar(50)
+    */
+    get AIModel(): string | null {
+        return this.Get('AIModel');
+    }
+
+    /**
+    * * Field Name: AIConfiguration
+    * * Display Name: AI Configuration
+    * * SQL Data Type: nvarchar(100)
+    */
+    get AIConfiguration(): string | null {
+        return this.Get('AIConfiguration');
+    }
+
+    /**
+    * * Field Name: Prompt
+    * * Display Name: Prompt
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Prompt(): string | null {
+        return this.Get('Prompt');
+    }
+
+    /**
+    * * Field Name: ScheduledJobRun
+    * * Display Name: Scheduled Job Run
+    * * SQL Data Type: nvarchar(200)
+    */
+    get ScheduledJobRun(): string | null {
+        return this.Get('ScheduledJobRun');
+    }
+}
+
+
+/**
  * MJ: Graph Links - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: GraphLink
@@ -86852,6 +87741,732 @@ export class MJGraphLinkEntity extends BaseEntity<MJGraphLinkEntityType> {
 
 
 /**
+ * MJ: Graph Metric Trigger Events - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: GraphMetricTriggerEvent
+ * * Base View: vwGraphMetricTriggerEvents
+ * * @description Immutable event ledger recording when a Canon GraphMetricTrigger crosses its threshold (Breached), returns to normal (Recovered), or encounters an evaluation Error (Slice 8.2).
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Graph Metric Trigger Events')
+export class MJGraphMetricTriggerEventEntity extends BaseEntity<MJGraphMetricTriggerEventEntityType> {
+    /**
+    * Loads the MJ: Graph Metric Trigger Events record from the database
+    * @param ID: string - primary key value to load the MJ: Graph Metric Trigger Events record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJGraphMetricTriggerEventEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    * * Description: Primary key of the metric trigger event.
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: MetricTriggerID
+    * * Display Name: Metric Trigger ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Graph Metric Triggers (vwGraphMetricTriggers.ID)
+    * * Description: Parent GraphMetricTrigger definition that raised this event.
+    */
+    get MetricTriggerID(): string {
+        return this.Get('MetricTriggerID');
+    }
+    set MetricTriggerID(value: string) {
+        this.Set('MetricTriggerID', value);
+    }
+
+    /**
+    * * Field Name: GraphConceptID
+    * * Display Name: Graph Concept ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Graph Concepts (vwGraphConcepts.ID)
+    * * Description: Monitored Metric GraphConcept whose threshold was evaluated.
+    */
+    get GraphConceptID(): string {
+        return this.Get('GraphConceptID');
+    }
+    set GraphConceptID(value: string) {
+        this.Set('GraphConceptID', value);
+    }
+
+    /**
+    * * Field Name: QueryID
+    * * Display Name: Query ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Queries (vwQueries.ID)
+    * * Description: Approved measuring Query executed for this evaluation.
+    */
+    get QueryID(): string | null {
+        return this.Get('QueryID');
+    }
+    set QueryID(value: string | null) {
+        this.Set('QueryID', value);
+    }
+
+    /**
+    * * Field Name: ScheduledJobRunID
+    * * Display Name: Scheduled Job Run ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Scheduled Job Runs (vwScheduledJobRuns.ID)
+    * * Description: Optional scheduled job run during which this event was raised.
+    */
+    get ScheduledJobRunID(): string | null {
+        return this.Get('ScheduledJobRunID');
+    }
+    set ScheduledJobRunID(value: string | null) {
+        this.Set('ScheduledJobRunID', value);
+    }
+
+    /**
+    * * Field Name: EventType
+    * * Display Name: Event Type
+    * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Breached
+    *   * Error
+    *   * Recovered
+    * * Description: Kind of trigger transition recorded: Breached, Recovered, or Error.
+    */
+    get EventType(): 'Breached' | 'Error' | 'Recovered' {
+        return this.Get('EventType');
+    }
+    set EventType(value: 'Breached' | 'Error' | 'Recovered') {
+        this.Set('EventType', value);
+    }
+
+    /**
+    * * Field Name: MeasuredValue
+    * * Display Name: Measured Value
+    * * SQL Data Type: decimal(18, 6)
+    * * Description: Numeric value returned by the measuring query when this event occurred; NULL on Error.
+    */
+    get MeasuredValue(): number | null {
+        return this.Get('MeasuredValue');
+    }
+    set MeasuredValue(value: number | null) {
+        this.Set('MeasuredValue', value);
+    }
+
+    /**
+    * * Field Name: ThresholdValue
+    * * Display Name: Threshold Value
+    * * SQL Data Type: decimal(18, 6)
+    * * Description: Snapshot of the trigger's primary (or lower) threshold at event time.
+    */
+    get ThresholdValue(): number {
+        return this.Get('ThresholdValue');
+    }
+    set ThresholdValue(value: number) {
+        this.Set('ThresholdValue', value);
+    }
+
+    /**
+    * * Field Name: UpperThresholdValue
+    * * Display Name: Upper Threshold Value
+    * * SQL Data Type: decimal(18, 6)
+    * * Description: Snapshot of the trigger's upper threshold at event time for range operators.
+    */
+    get UpperThresholdValue(): number | null {
+        return this.Get('UpperThresholdValue');
+    }
+    set UpperThresholdValue(value: number | null) {
+        this.Set('UpperThresholdValue', value);
+    }
+
+    /**
+    * * Field Name: ComparisonOperator
+    * * Display Name: Comparison Operator
+    * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Equal
+    *   * Greater Than
+    *   * Greater Than Or Equal
+    *   * Inside Range
+    *   * Less Than
+    *   * Less Than Or Equal
+    *   * Not Equal
+    *   * Outside Range
+    * * Description: Snapshot of the comparison operator evaluated when this event fired.
+    */
+    get ComparisonOperator(): 'Equal' | 'Greater Than' | 'Greater Than Or Equal' | 'Inside Range' | 'Less Than' | 'Less Than Or Equal' | 'Not Equal' | 'Outside Range' {
+        return this.Get('ComparisonOperator');
+    }
+    set ComparisonOperator(value: 'Equal' | 'Greater Than' | 'Greater Than Or Equal' | 'Inside Range' | 'Less Than' | 'Less Than Or Equal' | 'Not Equal' | 'Outside Range') {
+        this.Set('ComparisonOperator', value);
+    }
+
+    /**
+    * * Field Name: Severity
+    * * Display Name: Severity
+    * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Critical
+    *   * Info
+    *   * Warning
+    * * Description: Severity level of this event: Info, Warning, or Critical.
+    */
+    get Severity(): 'Critical' | 'Info' | 'Warning' {
+        return this.Get('Severity');
+    }
+    set Severity(value: 'Critical' | 'Info' | 'Warning') {
+        this.Set('Severity', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Open
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Acknowledged
+    *   * Open
+    *   * Resolved
+    * * Description: Triage lifecycle status of this event: Open, Acknowledged, or Resolved.
+    */
+    get Status(): 'Acknowledged' | 'Open' | 'Resolved' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Acknowledged' | 'Open' | 'Resolved') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: AcknowledgedByUserID
+    * * Display Name: Acknowledged By User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    * * Description: User who acknowledged or resolved this event.
+    */
+    get AcknowledgedByUserID(): string | null {
+        return this.Get('AcknowledgedByUserID');
+    }
+    set AcknowledgedByUserID(value: string | null) {
+        this.Set('AcknowledgedByUserID', value);
+    }
+
+    /**
+    * * Field Name: AcknowledgedAt
+    * * Display Name: Acknowledged At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when this event was acknowledged.
+    */
+    get AcknowledgedAt(): Date | null {
+        return this.Get('AcknowledgedAt');
+    }
+    set AcknowledgedAt(value: Date | null) {
+        this.Set('AcknowledgedAt', value);
+    }
+
+    /**
+    * * Field Name: Details
+    * * Display Name: Details
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Structured JSON details including query execution metadata, action invocation result, or error message.
+    */
+    get Details(): string | null {
+        return this.Get('Details');
+    }
+    set Details(value: string | null) {
+        this.Set('Details', value);
+    }
+
+    /**
+    * * Field Name: TriggeredAt
+    * * Display Name: Triggered At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    * * Description: UTC timestamp when the threshold crossing or error event was raised.
+    */
+    get TriggeredAt(): Date {
+        return this.Get('TriggeredAt');
+    }
+    set TriggeredAt(value: Date) {
+        this.Set('TriggeredAt', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: MetricTrigger
+    * * Display Name: Metric Trigger
+    * * SQL Data Type: nvarchar(255)
+    */
+    get MetricTrigger(): string | null {
+        return this.Get('MetricTrigger');
+    }
+
+    /**
+    * * Field Name: GraphConcept
+    * * Display Name: Graph Concept
+    * * SQL Data Type: nvarchar(255)
+    */
+    get GraphConcept(): string | null {
+        return this.Get('GraphConcept');
+    }
+
+    /**
+    * * Field Name: Query
+    * * Display Name: Query
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Query(): string | null {
+        return this.Get('Query');
+    }
+
+    /**
+    * * Field Name: ScheduledJobRun
+    * * Display Name: Scheduled Job Run
+    * * SQL Data Type: nvarchar(200)
+    */
+    get ScheduledJobRun(): string | null {
+        return this.Get('ScheduledJobRun');
+    }
+
+    /**
+    * * Field Name: AcknowledgedByUser
+    * * Display Name: Acknowledged By User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get AcknowledgedByUser(): string | null {
+        return this.Get('AcknowledgedByUser');
+    }
+}
+
+
+/**
+ * MJ: Graph Metric Triggers - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: GraphMetricTrigger
+ * * Base View: vwGraphMetricTriggers
+ * * @description Threshold trigger definitions attached to Canon Metric concepts (Slice 8.2): evaluates the concept's approved measuring query on a schedule and raises a GraphMetricTriggerEvent (and optional Action/notification) when the measured value crosses the configured threshold.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Graph Metric Triggers')
+export class MJGraphMetricTriggerEntity extends BaseEntity<MJGraphMetricTriggerEntityType> {
+    /**
+    * Loads the MJ: Graph Metric Triggers record from the database
+    * @param ID: string - primary key value to load the MJ: Graph Metric Triggers record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJGraphMetricTriggerEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    * * Description: Primary key of the metric trigger definition.
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: GraphConceptID
+    * * Display Name: Graph Concept ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Graph Concepts (vwGraphConcepts.ID)
+    * * Description: Metric GraphConcept monitored by this trigger.
+    */
+    get GraphConceptID(): string {
+        return this.Get('GraphConceptID');
+    }
+    set GraphConceptID(value: string) {
+        this.Set('GraphConceptID', value);
+    }
+
+    /**
+    * * Field Name: QueryID
+    * * Display Name: Query ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Queries (vwQueries.ID)
+    * * Description: Optional explicit measuring Query; when NULL, resolves the concept's approved Measures edge query.
+    */
+    get QueryID(): string | null {
+        return this.Get('QueryID');
+    }
+    set QueryID(value: string | null) {
+        this.Set('QueryID', value);
+    }
+
+    /**
+    * * Field Name: Name
+    * * Display Name: Name
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Unique display name of this trigger within the monitored metric concept.
+    */
+    get Name(): string {
+        return this.Get('Name');
+    }
+    set Name(value: string) {
+        this.Set('Name', value);
+    }
+
+    /**
+    * * Field Name: Description
+    * * Display Name: Description
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Human-readable description of the business condition this trigger watches.
+    */
+    get Description(): string | null {
+        return this.Get('Description');
+    }
+    set Description(value: string | null) {
+        this.Set('Description', value);
+    }
+
+    /**
+    * * Field Name: ValueFieldName
+    * * Display Name: Value Field Name
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Name of the numeric result column returned by the measuring query to compare against the threshold.
+    */
+    get ValueFieldName(): string {
+        return this.Get('ValueFieldName');
+    }
+    set ValueFieldName(value: string) {
+        this.Set('ValueFieldName', value);
+    }
+
+    /**
+    * * Field Name: ComparisonOperator
+    * * Display Name: Comparison Operator
+    * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Equal
+    *   * Greater Than
+    *   * Greater Than Or Equal
+    *   * Inside Range
+    *   * Less Than
+    *   * Less Than Or Equal
+    *   * Not Equal
+    *   * Outside Range
+    * * Description: Comparison operator applied between the measured value and threshold bounds.
+    */
+    get ComparisonOperator(): 'Equal' | 'Greater Than' | 'Greater Than Or Equal' | 'Inside Range' | 'Less Than' | 'Less Than Or Equal' | 'Not Equal' | 'Outside Range' {
+        return this.Get('ComparisonOperator');
+    }
+    set ComparisonOperator(value: 'Equal' | 'Greater Than' | 'Greater Than Or Equal' | 'Inside Range' | 'Less Than' | 'Less Than Or Equal' | 'Not Equal' | 'Outside Range') {
+        this.Set('ComparisonOperator', value);
+    }
+
+    /**
+    * * Field Name: ThresholdValue
+    * * Display Name: Threshold Value
+    * * SQL Data Type: decimal(18, 6)
+    * * Description: Primary (or lower-bound, for range operators) numeric threshold value.
+    */
+    get ThresholdValue(): number {
+        return this.Get('ThresholdValue');
+    }
+    set ThresholdValue(value: number) {
+        this.Set('ThresholdValue', value);
+    }
+
+    /**
+    * * Field Name: UpperThresholdValue
+    * * Display Name: Upper Threshold Value
+    * * SQL Data Type: decimal(18, 6)
+    * * Description: Upper-bound numeric threshold required for Outside Range and Inside Range operators; NULL otherwise.
+    */
+    get UpperThresholdValue(): number | null {
+        return this.Get('UpperThresholdValue');
+    }
+    set UpperThresholdValue(value: number | null) {
+        this.Set('UpperThresholdValue', value);
+    }
+
+    /**
+    * * Field Name: Severity
+    * * Display Name: Severity
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Warning
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Critical
+    *   * Info
+    *   * Warning
+    * * Description: Severity level stamped on raised events: Info, Warning, or Critical.
+    */
+    get Severity(): 'Critical' | 'Info' | 'Warning' {
+        return this.Get('Severity');
+    }
+    set Severity(value: 'Critical' | 'Info' | 'Warning') {
+        this.Set('Severity', value);
+    }
+
+    /**
+    * * Field Name: CooldownMinutes
+    * * Display Name: Cooldown Minutes
+    * * SQL Data Type: int
+    * * Default Value: 60
+    * * Description: Minimum minutes between consecutive breach events for this trigger (0 disables cooldown throttling).
+    */
+    get CooldownMinutes(): number {
+        return this.Get('CooldownMinutes');
+    }
+    set CooldownMinutes(value: number) {
+        this.Set('CooldownMinutes', value);
+    }
+
+    /**
+    * * Field Name: IsActive
+    * * Display Name: Is Active
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    * * Description: Whether this trigger is evaluated on scheduled sweeps.
+    */
+    get IsActive(): boolean {
+        return this.Get('IsActive');
+    }
+    set IsActive(value: boolean) {
+        this.Set('IsActive', value);
+    }
+
+    /**
+    * * Field Name: ActionID
+    * * Display Name: Action ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Actions (vwActions.ID)
+    * * Description: Optional MJ Action invoked when a breach event fires.
+    */
+    get ActionID(): string | null {
+        return this.Get('ActionID');
+    }
+    set ActionID(value: string | null) {
+        this.Set('ActionID', value);
+    }
+
+    /**
+    * * Field Name: NotifyUserID
+    * * Display Name: Notify User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    * * Description: Optional user notified when a breach event fires.
+    */
+    get NotifyUserID(): string | null {
+        return this.Get('NotifyUserID');
+    }
+    set NotifyUserID(value: string | null) {
+        this.Set('NotifyUserID', value);
+    }
+
+    /**
+    * * Field Name: NotifyRoleID
+    * * Display Name: Notify Role ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Roles (vwRoles.ID)
+    * * Description: Optional role notified when a breach event fires.
+    */
+    get NotifyRoleID(): string | null {
+        return this.Get('NotifyRoleID');
+    }
+    set NotifyRoleID(value: string | null) {
+        this.Set('NotifyRoleID', value);
+    }
+
+    /**
+    * * Field Name: QueryParameters
+    * * Display Name: Query Parameters
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional JSON object of named parameters passed to the measuring query.
+    */
+    get QueryParameters(): string | null {
+        return this.Get('QueryParameters');
+    }
+    set QueryParameters(value: string | null) {
+        this.Set('QueryParameters', value);
+    }
+
+    /**
+    * * Field Name: LastEvaluatedAt
+    * * Display Name: Last Evaluated At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp of the most recent evaluation check.
+    */
+    get LastEvaluatedAt(): Date | null {
+        return this.Get('LastEvaluatedAt');
+    }
+    set LastEvaluatedAt(value: Date | null) {
+        this.Set('LastEvaluatedAt', value);
+    }
+
+    /**
+    * * Field Name: LastMeasuredValue
+    * * Display Name: Last Measured Value
+    * * SQL Data Type: decimal(18, 6)
+    * * Description: Numeric metric value observed during the most recent successful evaluation.
+    */
+    get LastMeasuredValue(): number | null {
+        return this.Get('LastMeasuredValue');
+    }
+    set LastMeasuredValue(value: number | null) {
+        this.Set('LastMeasuredValue', value);
+    }
+
+    /**
+    * * Field Name: LastState
+    * * Display Name: Last State
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Unknown
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Breached
+    *   * Error
+    *   * Normal
+    *   * Unknown
+    * * Description: Current trigger evaluation state: Unknown, Normal, Breached, or Error.
+    */
+    get LastState(): 'Breached' | 'Error' | 'Normal' | 'Unknown' {
+        return this.Get('LastState');
+    }
+    set LastState(value: 'Breached' | 'Error' | 'Normal' | 'Unknown') {
+        this.Set('LastState', value);
+    }
+
+    /**
+    * * Field Name: LastTriggeredAt
+    * * Display Name: Last Triggered At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when the trigger last raised a breach event.
+    */
+    get LastTriggeredAt(): Date | null {
+        return this.Get('LastTriggeredAt');
+    }
+    set LastTriggeredAt(value: Date | null) {
+        this.Set('LastTriggeredAt', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: GraphConcept
+    * * Display Name: Graph Concept
+    * * SQL Data Type: nvarchar(255)
+    */
+    get GraphConcept(): string | null {
+        return this.Get('GraphConcept');
+    }
+
+    /**
+    * * Field Name: Query
+    * * Display Name: Query
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Query(): string | null {
+        return this.Get('Query');
+    }
+
+    /**
+    * * Field Name: Action
+    * * Display Name: Action
+    * * SQL Data Type: nvarchar(425)
+    */
+    get Action(): string | null {
+        return this.Get('Action');
+    }
+
+    /**
+    * * Field Name: NotifyUser
+    * * Display Name: Notify User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get NotifyUser(): string | null {
+        return this.Get('NotifyUser');
+    }
+
+    /**
+    * * Field Name: NotifyRole
+    * * Display Name: Notify Role
+    * * SQL Data Type: nvarchar(50)
+    */
+    get NotifyRole(): string | null {
+        return this.Get('NotifyRole');
+    }
+}
+
+
+/**
  * MJ: Graph Permissions - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: GraphPermission
@@ -87031,6 +88646,451 @@ export class MJGraphPermissionEntity extends BaseEntity<MJGraphPermissionEntityT
     */
     get Role(): string | null {
         return this.Get('Role');
+    }
+}
+
+
+/**
+ * MJ: Graph Scorecard Runs - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: GraphScorecardRun
+ * * Base View: vwGraphScorecardRuns
+ * * @description Persisted Canon Health Scorecard runs (Slice 7.1 / U6): captures deterministic governance findings, workflow health, D47 synonyms-in-prompt accuracy/token comparisons, D50 measure summaries, D67 near-duplicate cluster counts, and AI triage health.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Graph Scorecard Runs')
+export class MJGraphScorecardRunEntity extends BaseEntity<MJGraphScorecardRunEntityType> {
+    /**
+    * Loads the MJ: Graph Scorecard Runs record from the database
+    * @param ID: string - primary key value to load the MJ: Graph Scorecard Runs record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJGraphScorecardRunEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    * * Description: Primary key of the Canon health scorecard run.
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: GraphID
+    * * Display Name: Graph ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Graphs (vwGraphs.ID)
+    * * Description: Target graph evaluated; NULL when the scorecard covers all Canon graphs (fleet-wide report).
+    */
+    get GraphID(): string | null {
+        return this.Get('GraphID');
+    }
+    set GraphID(value: string | null) {
+        this.Set('GraphID', value);
+    }
+
+    /**
+    * * Field Name: ScheduledJobRunID
+    * * Display Name: Scheduled Job Run ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Scheduled Job Runs (vwScheduledJobRuns.ID)
+    * * Description: Optional scheduled job run that executed this scorecard.
+    */
+    get ScheduledJobRunID(): string | null {
+        return this.Get('ScheduledJobRunID');
+    }
+    set ScheduledJobRunID(value: string | null) {
+        this.Set('ScheduledJobRunID', value);
+    }
+
+    /**
+    * * Field Name: ExtractionEvaluationRunID
+    * * Display Name: Extraction Evaluation Run ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Graph Extraction Evaluation Runs (vwGraphExtractionEvaluationRuns.ID)
+    * * Description: Latest extraction evaluation run linked into this scorecard report for run-over-run comparison.
+    */
+    get ExtractionEvaluationRunID(): string | null {
+        return this.Get('ExtractionEvaluationRunID');
+    }
+    set ExtractionEvaluationRunID(value: string | null) {
+        this.Set('ExtractionEvaluationRunID', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Running
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Completed
+    *   * Failed
+    *   * Running
+    * * Description: Run lifecycle status: Running, Completed, or Failed.
+    */
+    get Status(): 'Completed' | 'Failed' | 'Running' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Completed' | 'Failed' | 'Running') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: OverallHealth
+    * * Display Name: Overall Health
+    * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Green
+    *   * Red
+    *   * Yellow
+    * * Description: Overall triage verdict for this scorecard: Green, Yellow, or Red.
+    */
+    get OverallHealth(): 'Green' | 'Red' | 'Yellow' | null {
+        return this.Get('OverallHealth');
+    }
+    set OverallHealth(value: 'Green' | 'Red' | 'Yellow' | null) {
+        this.Set('OverallHealth', value);
+    }
+
+    /**
+    * * Field Name: WindowDays
+    * * Display Name: Window Days
+    * * SQL Data Type: int
+    * * Default Value: 30
+    * * Description: Trailing window in days evaluated for usage, rejections, and gap alerts.
+    */
+    get WindowDays(): number {
+        return this.Get('WindowDays');
+    }
+    set WindowDays(value: number) {
+        this.Set('WindowDays', value);
+    }
+
+    /**
+    * * Field Name: StartedAt
+    * * Display Name: Started At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    * * Description: UTC timestamp when scorecard generation started.
+    */
+    get StartedAt(): Date {
+        return this.Get('StartedAt');
+    }
+    set StartedAt(value: Date) {
+        this.Set('StartedAt', value);
+    }
+
+    /**
+    * * Field Name: CompletedAt
+    * * Display Name: Completed At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when scorecard generation completed.
+    */
+    get CompletedAt(): Date | null {
+        return this.Get('CompletedAt');
+    }
+    set CompletedAt(value: Date | null) {
+        this.Set('CompletedAt', value);
+    }
+
+    /**
+    * * Field Name: StaleApprovalCount
+    * * Display Name: Stale Approval Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Count of Canon members whose approval fingerprint is currently Stale.
+    */
+    get StaleApprovalCount(): number {
+        return this.Get('StaleApprovalCount');
+    }
+    set StaleApprovalCount(value: number) {
+        this.Set('StaleApprovalCount', value);
+    }
+
+    /**
+    * * Field Name: UnusedMemberCount
+    * * Display Name: Unused Member Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Count of approved Canon members with zero recorded usage in the trailing window.
+    */
+    get UnusedMemberCount(): number {
+        return this.Get('UnusedMemberCount');
+    }
+    set UnusedMemberCount(value: number) {
+        this.Set('UnusedMemberCount', value);
+    }
+
+    /**
+    * * Field Name: RejectedProposalCount
+    * * Display Name: Rejected Proposal Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Count of proposals rejected for contract or review failure in the trailing window.
+    */
+    get RejectedProposalCount(): number {
+        return this.Get('RejectedProposalCount');
+    }
+    set RejectedProposalCount(value: number) {
+        this.Set('RejectedProposalCount', value);
+    }
+
+    /**
+    * * Field Name: OpenContradictionCount
+    * * Display Name: Open Contradiction Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Count of open Contradicts edges awaiting human steward resolution.
+    */
+    get OpenContradictionCount(): number {
+        return this.Get('OpenContradictionCount');
+    }
+    set OpenContradictionCount(value: number) {
+        this.Set('OpenContradictionCount', value);
+    }
+
+    /**
+    * * Field Name: GapAlertCount
+    * * Display Name: Gap Alert Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Count of NO_MATCH and AMBIGUOUS_CONCEPT gap alerts recorded in the trailing window.
+    */
+    get GapAlertCount(): number {
+        return this.Get('GapAlertCount');
+    }
+    set GapAlertCount(value: number) {
+        this.Set('GapAlertCount', value);
+    }
+
+    /**
+    * * Field Name: NearDuplicateGroupCount
+    * * Display Name: Near Duplicate Group Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Count of candidate near-duplicate concept clusters surfaced by MJ clustering (D67).
+    */
+    get NearDuplicateGroupCount(): number {
+        return this.Get('NearDuplicateGroupCount');
+    }
+    set NearDuplicateGroupCount(value: number) {
+        this.Set('NearDuplicateGroupCount', value);
+    }
+
+    /**
+    * * Field Name: PolicyReversalCount
+    * * Display Name: Policy Reversal Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Count of policy-approved proposals later reversed by human review (D50 target: 0).
+    */
+    get PolicyReversalCount(): number {
+        return this.Get('PolicyReversalCount');
+    }
+    set PolicyReversalCount(value: number) {
+        this.Set('PolicyReversalCount', value);
+    }
+
+    /**
+    * * Field Name: AnswerAccuracyCanonOn
+    * * Display Name: Answer Accuracy Canon On
+    * * SQL Data Type: decimal(5, 4)
+    * * Description: Answer evaluation accuracy with Canon enabled (D35/D50/D51).
+    */
+    get AnswerAccuracyCanonOn(): number | null {
+        return this.Get('AnswerAccuracyCanonOn');
+    }
+    set AnswerAccuracyCanonOn(value: number | null) {
+        this.Set('AnswerAccuracyCanonOn', value);
+    }
+
+    /**
+    * * Field Name: AnswerAccuracyCanonOff
+    * * Display Name: Answer Accuracy Canon Off
+    * * SQL Data Type: decimal(5, 4)
+    * * Description: Answer evaluation accuracy with Canon disabled (baseline).
+    */
+    get AnswerAccuracyCanonOff(): number | null {
+        return this.Get('AnswerAccuracyCanonOff');
+    }
+    set AnswerAccuracyCanonOff(value: number | null) {
+        this.Set('AnswerAccuracyCanonOff', value);
+    }
+
+    /**
+    * * Field Name: AnswerWinRate
+    * * Display Name: Answer Win Rate
+    * * SQL Data Type: decimal(5, 4)
+    * * Description: Fraction of evaluated questions where Canon-on outperformed Canon-off.
+    */
+    get AnswerWinRate(): number | null {
+        return this.Get('AnswerWinRate');
+    }
+    set AnswerWinRate(value: number | null) {
+        this.Set('AnswerWinRate', value);
+    }
+
+    /**
+    * * Field Name: AnswerLossRate
+    * * Display Name: Answer Loss Rate
+    * * SQL Data Type: decimal(5, 4)
+    * * Description: Fraction of evaluated questions where Canon-on underperformed Canon-off.
+    */
+    get AnswerLossRate(): number | null {
+        return this.Get('AnswerLossRate');
+    }
+    set AnswerLossRate(value: number | null) {
+        this.Set('AnswerLossRate', value);
+    }
+
+    /**
+    * * Field Name: SynonymsOnAccuracy
+    * * Display Name: Synonyms On Accuracy
+    * * SQL Data Type: decimal(5, 4)
+    * * Description: D47 measured answer accuracy when concept synonyms are rendered into the prompt.
+    */
+    get SynonymsOnAccuracy(): number | null {
+        return this.Get('SynonymsOnAccuracy');
+    }
+    set SynonymsOnAccuracy(value: number | null) {
+        this.Set('SynonymsOnAccuracy', value);
+    }
+
+    /**
+    * * Field Name: SynonymsOffAccuracy
+    * * Display Name: Synonyms Off Accuracy
+    * * SQL Data Type: decimal(5, 4)
+    * * Description: D47 measured answer accuracy when concept synonyms are omitted from the prompt.
+    */
+    get SynonymsOffAccuracy(): number | null {
+        return this.Get('SynonymsOffAccuracy');
+    }
+    set SynonymsOffAccuracy(value: number | null) {
+        this.Set('SynonymsOffAccuracy', value);
+    }
+
+    /**
+    * * Field Name: SynonymsOnAvgTokens
+    * * Display Name: Synonyms On Avg Tokens
+    * * SQL Data Type: int
+    * * Description: D47 average prompt context token count with concept synonyms rendered.
+    */
+    get SynonymsOnAvgTokens(): number | null {
+        return this.Get('SynonymsOnAvgTokens');
+    }
+    set SynonymsOnAvgTokens(value: number | null) {
+        this.Set('SynonymsOnAvgTokens', value);
+    }
+
+    /**
+    * * Field Name: SynonymsOffAvgTokens
+    * * Display Name: Synonyms Off Avg Tokens
+    * * SQL Data Type: int
+    * * Description: D47 average prompt context token count with concept synonyms omitted.
+    */
+    get SynonymsOffAvgTokens(): number | null {
+        return this.Get('SynonymsOffAvgTokens');
+    }
+    set SynonymsOffAvgTokens(value: number | null) {
+        this.Set('SynonymsOffAvgTokens', value);
+    }
+
+    /**
+    * * Field Name: ReportJSON
+    * * Display Name: Report JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Complete structured JSON scorecard report (D50 table, per-proposer rejections, near-duplicate clusters, workflow health, extraction diff).
+    */
+    get ReportJSON(): string | null {
+        return this.Get('ReportJSON');
+    }
+    set ReportJSON(value: string | null) {
+        this.Set('ReportJSON', value);
+    }
+
+    /**
+    * * Field Name: SummaryMarkdown
+    * * Display Name: Summary Markdown
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Human-readable markdown summary of the Canon health scorecard report.
+    */
+    get SummaryMarkdown(): string | null {
+        return this.Get('SummaryMarkdown');
+    }
+    set SummaryMarkdown(value: string | null) {
+        this.Set('SummaryMarkdown', value);
+    }
+
+    /**
+    * * Field Name: ErrorMessage
+    * * Display Name: Error Message
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Error diagnostic message if Status is Failed.
+    */
+    get ErrorMessage(): string | null {
+        return this.Get('ErrorMessage');
+    }
+    set ErrorMessage(value: string | null) {
+        this.Set('ErrorMessage', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: Graph
+    * * Display Name: Graph
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Graph(): string | null {
+        return this.Get('Graph');
+    }
+
+    /**
+    * * Field Name: ScheduledJobRun
+    * * Display Name: Scheduled Job Run
+    * * SQL Data Type: nvarchar(200)
+    */
+    get ScheduledJobRun(): string | null {
+        return this.Get('ScheduledJobRun');
     }
 }
 
