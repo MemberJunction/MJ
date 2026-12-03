@@ -101,10 +101,10 @@ describe('#7118 MJCore entity index metadata fixes (Red-first on next)', () => {
         expect(ok).toBe(true);
         expect(capturedParams).toHaveLength(2);
         expect(capturedParams[0].Fields).toBeDefined();
-        expect(capturedParams[0].Fields!.length).toBeGreaterThan(0);
+        expect(capturedParams[0].Fields).toEqual(expect.arrayContaining(['Entity', 'Description']));
         expect(capturedParams[0].ExtraFilter).toContain('Rejected');
         expect(capturedParams[1].Fields).toBeDefined();
-        expect(capturedParams[1].Fields!.length).toBeGreaterThan(0);
+        expect(capturedParams[1].Fields).toEqual(expect.arrayContaining(['EntityField']));
     });
 
     it('Item 11 (R1): IsIndexed and IsLeadingIndexColumn reflect updated indexes after SetIndexes (cached lookup invalidation)', () => {

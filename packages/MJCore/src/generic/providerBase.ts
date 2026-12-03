@@ -1159,9 +1159,9 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                         {
                             EntityName: 'MJ: Entity Indices',
                             Fields: [
-                                'ID', 'EntityID', 'Name', 'IndexType', 'NativeType',
+                                'ID', 'EntityID', 'Entity', 'Name', 'IndexType', 'NativeType',
                                 'IsUnique', 'IsPrimaryKey', 'IsClustered',
-                                'FilterDefinition', 'HasExpressions', 'Source', 'Status',
+                                'FilterDefinition', 'HasExpressions', 'Source', 'Status', 'Description',
                             ],
                             ExtraFilter: "Status <> 'Rejected'",
                             ResultType: 'simple',
@@ -1170,7 +1170,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                         {
                             EntityName: 'MJ: Entity Index Fields',
                             Fields: [
-                                'ID', 'EntityIndexID', 'EntityFieldID', 'Expression',
+                                'ID', 'EntityIndexID', 'EntityFieldID', 'EntityField', 'Expression',
                                 'Sequence', 'Role', 'SortDirection',
                             ],
                             ResultType: 'simple',

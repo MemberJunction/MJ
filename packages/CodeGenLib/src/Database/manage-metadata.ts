@@ -54,8 +54,10 @@ import {
    BuildStoredEntityIndexesSQL,
    DiffEntityIndexes,
    ResolveDesiredEntityIndexes,
+   ResolveProposedEntityIndexes,
    type IndexSyncEntityFieldRef,
    type IndexSyncEntityRef,
+   type ProposedIndexInput,
    type StoredEntityIndex,
    type StoredEntityIndexField,
 } from "./entity-index-sync";
@@ -7343,13 +7345,6 @@ WHERE LOWER(TABLE_SCHEMA) = ${schemaLit}
       return this.syncEntityIndexes(pool, excludeSchemas);
    }
 
-   /**
-    * Makes `EntityIndex` and `EntityIndexField` match the database catalog (#6801) for every
-    * non-virtual entity outside `excludeSchemas`. Preserves `Proposed` and `Rejected` rows,
-    * promotes `Proposed` rows to `Active` when they appear in the database, and tags
-    * CodeGen-generated indexes (`IDX_AUTO_MJ_FKEY_*`, `IDX_AUTO_MJ_SOFTPK_*`, `IDX_FTS_*`)
-    * with `Source = 'CodeGen'`. See entity-index-sync.ts.
-    */
    private parseEntityIndexSource(raw: unknown): StoredEntityIndex['Source'] {
       const s = String(raw ?? '');
       if (s === 'CodeGen' || s === 'DBAutoDoc' || s === 'Database') return s;
@@ -7400,6 +7395,73 @@ WHERE LOWER(TABLE_SCHEMA) = ${schemaLit}
       }));
    }
 
+   /**
+    * Extracts `ProposedIndexes[]` entries from `additionalSchemaInfo.json` (both schema-as-key
+    * and legacy flat `Tables` formats) so CodeGen can upsert `Status = 'Proposed'`,
+    * `Source = 'DBAutoDoc'` rows inside its atomic entity index sync.
+    */
+   protected extractProposedIndexesFromConfig(config: Record<string, unknown> | null): ProposedIndexInput[] {
+      if (!config) return [];
+      const results: ProposedIndexInput[] = [];
+      const collect = (schemaName: string, tableObj: Record<string, unknown>): void => {
+         const tableName = typeof tableObj.TableName === 'string' ? tableObj.TableName.trim() : '';
+         if (!tableName || !Array.isArray(tableObj.ProposedIndexes)) return;
+         for (const raw of tableObj.ProposedIndexes) {
+            if (!raw || typeof raw !== 'object') continue;
+            const entry = raw as Record<string, unknown>;
+            const name = typeof entry.Name === 'string' ? entry.Name.trim() : '';
+            const columns = Array.isArray(entry.Columns)
+               ? entry.Columns.filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+               : [];
+            if (!name || columns.length === 0) continue;
+            const includeColumns = Array.isArray(entry.IncludeColumns)
+               ? entry.IncludeColumns.filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+               : undefined;
+            results.push({
+               SchemaName: schemaName,
+               TableName: tableName,
+               Name: name,
+               Columns: columns,
+               IncludeColumns: includeColumns,
+               IsUnique: typeof entry.IsUnique === 'boolean' ? entry.IsUnique : undefined,
+               Description: typeof entry.Description === 'string' ? entry.Description : undefined,
+               Reason: typeof entry.Reason === 'string' ? entry.Reason : undefined,
+            });
+         }
+      };
+
+      if (Array.isArray(config.Tables)) {
+         for (const table of config.Tables) {
+            if (!table || typeof table !== 'object') continue;
+            const t = table as Record<string, unknown>;
+            if (typeof t.SchemaName === 'string') {
+               collect(t.SchemaName, t);
+            }
+         }
+         return results;
+      }
+
+      const reservedKeys = new Set(['Tables', 'VirtualEntities', 'MaterializedBaseViews', 'ISARelationships', 'Entities', 'Schemas']);
+      for (const [key, value] of Object.entries(config)) {
+         if (reservedKeys.has(key) || !Array.isArray(value)) continue;
+         for (const table of value) {
+            if (table && typeof table === 'object') {
+               collect(key, table as Record<string, unknown>);
+            }
+         }
+      }
+      return results;
+   }
+
+   /**
+    * Makes `EntityIndex` and `EntityIndexField` match the database catalog (#6801) for every
+    * non-virtual entity outside `excludeSchemas`, and upserts `ProposedIndexes` from
+    * `additionalSchemaInfo.json` as `Status = 'Proposed'`, `Source = 'DBAutoDoc'` (skipping
+    * proposals that already exist in any status, including `Rejected`). Preserves `Proposed`
+    * and `Rejected` rows, promotes `Proposed` rows to `Active` when they appear in the database,
+    * and tags CodeGen-generated indexes (`IDX_AUTO_MJ_FKEY_*`, `IDX_AUTO_MJ_SOFTPK_*`, `IDX_FTS_*`)
+    * with `Source = 'CodeGen'`. See entity-index-sync.ts.
+    */
    protected async syncEntityIndexes(pool: CodeGenConnection, excludeSchemas: string[]): Promise<boolean> {
       try {
          const schema = MjCoreSchema();
@@ -7433,10 +7495,18 @@ WHERE LOWER(TABLE_SCHEMA) = ${schemaLit}
             entityFields,
             (msg) => LogWarning(`   > ${msg}`),
          );
+         const proposedInputs = this.extractProposedIndexesFromConfig(ManageMetadataBase.GetSoftPKFKConfig());
+         const proposed = ResolveProposedEntityIndexes(
+            proposedInputs,
+            entities,
+            entityFields,
+            (msg) => LogWarning(`   > ${msg}`),
+         );
          const changes = DiffEntityIndexes(
             desired,
             this.mapStoredEntityIndexes(storedIdxRes.recordset),
             this.mapStoredEntityIndexFields(storedFldRes.recordset),
+            proposed,
          );
          const statements = BuildEntityIndexSyncSQL(this.dialect, schema, changes, () => uuidv4());
          if (statements.length > 0) {

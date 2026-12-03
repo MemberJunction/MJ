@@ -458,11 +458,265 @@ function headerEqual(desired: DesiredEntityIndex, stored: StoredEntityIndex): bo
    );
 }
 
+/** Proposed index entry read from `additionalSchemaInfo.json` (`ProposedIndexes[]`). */
+export interface ProposedIndexInput {
+   SchemaName: string;
+   TableName: string;
+   Name: string;
+   Columns: string[];
+   IncludeColumns?: string[];
+   IsUnique?: boolean;
+   Description?: string;
+   Reason?: string;
+}
+
+/**
+ * Resolves `ProposedIndexes` entries from `additionalSchemaInfo.json` into {@link DesiredEntityIndex}
+ * rows (`Status = 'Proposed'`, `Source = 'DBAutoDoc'`) for every non-virtual entity mapped to the
+ * matching `(SchemaName, TableName)`. Proposals referencing unknown tables or columns are skipped
+ * with an optional warning.
+ */
+export function ResolveProposedEntityIndexes(
+   proposals: readonly ProposedIndexInput[],
+   entities: readonly IndexSyncEntityRef[],
+   entityFields: readonly IndexSyncEntityFieldRef[],
+   onWarn?: (message: string) => void,
+): DesiredEntityIndex[] {
+   if (proposals.length === 0) {
+      return [];
+   }
+   const entitiesByTable = new Map<string, IndexSyncEntityRef[]>();
+   for (const e of entities) {
+      if (e.VirtualEntity) continue;
+      const key = `${e.SchemaName.trim().toLowerCase()}|${e.BaseTable.trim().toLowerCase()}`;
+      const list = entitiesByTable.get(key);
+      if (list) list.push(e);
+      else entitiesByTable.set(key, [e]);
+   }
+   const fieldByEntityAndName = new Map<string, string>();
+   for (const f of entityFields) {
+      fieldByEntityAndName.set(`${NormalizeUUID(f.EntityID)}|${f.Name.trim().toLowerCase()}`, f.ID);
+   }
+
+   const resolved: DesiredEntityIndex[] = [];
+   const seenPerEntity = new Set<string>();
+   for (const p of proposals) {
+      const name = p.Name?.trim();
+      if (!name || !Array.isArray(p.Columns) || p.Columns.length === 0) continue;
+      const tableKey = `${p.SchemaName.trim().toLowerCase()}|${p.TableName.trim().toLowerCase()}`;
+      const matchedEntities = entitiesByTable.get(tableKey);
+      if (!matchedEntities || matchedEntities.length === 0) continue;
+
+      for (const entity of matchedEntities) {
+         const dedupKey = entityIndexKey(entity.ID, name);
+         if (seenPerEntity.has(dedupKey)) continue;
+
+         const entityNorm = NormalizeUUID(entity.ID);
+         const fields: DesiredEntityIndexField[] = [];
+         const usedFieldIds = new Set<string>();
+         let missingCol: string | null = null;
+         let seq = 1;
+
+         for (const col of p.Columns) {
+            const fieldId = fieldByEntityAndName.get(`${entityNorm}|${col.trim().toLowerCase()}`);
+            if (!fieldId) {
+               missingCol = col;
+               break;
+            }
+            const normField = NormalizeUUID(fieldId);
+            if (usedFieldIds.has(normField)) continue;
+            usedFieldIds.add(normField);
+            fields.push({
+               EntityFieldID: fieldId,
+               ColumnName: col,
+               Expression: null,
+               Sequence: seq++,
+               Role: 'Key',
+               SortDirection: 'ASC',
+            });
+         }
+         if (missingCol) {
+            onWarn?.(`Skipping proposed index "${name}" on ${p.SchemaName}.${p.TableName}: key column "${missingCol}" not found on entity ${entity.ID}.`);
+            continue;
+         }
+         for (const inc of p.IncludeColumns ?? []) {
+            const fieldId = fieldByEntityAndName.get(`${entityNorm}|${inc.trim().toLowerCase()}`);
+            if (!fieldId) continue;
+            const normField = NormalizeUUID(fieldId);
+            if (usedFieldIds.has(normField)) continue;
+            usedFieldIds.add(normField);
+            fields.push({
+               EntityFieldID: fieldId,
+               ColumnName: inc,
+               Expression: null,
+               Sequence: seq++,
+               Role: 'Include',
+               SortDirection: 'ASC',
+            });
+         }
+         if (fields.length === 0) continue;
+
+         seenPerEntity.add(dedupKey);
+         resolved.push({
+            EntityID: entity.ID,
+            SchemaName: entity.SchemaName,
+            BaseTable: entity.BaseTable,
+            Name: name,
+            IndexType: 'BTree',
+            NativeType: 'NONCLUSTERED',
+            IsUnique: Boolean(p.IsUnique),
+            IsPrimaryKey: false,
+            IsClustered: false,
+            FilterDefinition: null,
+            HasExpressions: false,
+            Source: 'DBAutoDoc',
+            Status: 'Proposed',
+            Description: p.Description ?? p.Reason ?? null,
+            Fields: fields,
+         });
+      }
+   }
+   return resolved;
+}
+
+function groupStoredFieldsByIndex(
+   storedFields: readonly StoredEntityIndexField[],
+): Map<string, StoredEntityIndexField[]> {
+   const byIndex = new Map<string, StoredEntityIndexField[]>();
+   for (const f of storedFields) {
+      const k = NormalizeUUID(f.EntityIndexID);
+      const list = byIndex.get(k);
+      if (list) list.push(f);
+      else byIndex.set(k, [f]);
+   }
+   return byIndex;
+}
+
+interface StoredIndexLookups {
+   StoredByName: Map<string, StoredEntityIndex>;
+   StoredActiveConstraintByStructure: Map<string, StoredEntityIndex>;
+   ProposedBySignature: Map<string, StoredEntityIndex>;
+   AllStoredSignatures: Set<string>;
+}
+
+function indexStoredRows(
+   storedIndexes: readonly StoredEntityIndex[],
+   fieldsByIndexId: Map<string, StoredEntityIndexField[]>,
+   queueDelete: (s: StoredEntityIndex) => void,
+): StoredIndexLookups {
+   const lookups: StoredIndexLookups = {
+      StoredByName: new Map(),
+      StoredActiveConstraintByStructure: new Map(),
+      ProposedBySignature: new Map(),
+      AllStoredSignatures: new Set(),
+   };
+   for (const s of storedIndexes) {
+      const nameKey = entityIndexKey(s.EntityID, s.Name);
+      if (lookups.StoredByName.has(nameKey)) {
+         if (s.Status === 'Active') {
+            queueDelete(s);
+         }
+         continue;
+      }
+      lookups.StoredByName.set(nameKey, s);
+      const sFields = fieldsByIndexId.get(NormalizeUUID(s.ID)) ?? [];
+      const sig = ComputeIndexSignature(s.EntityID, s.IndexType, s.IsUnique, s.FilterDefinition, sFields);
+      lookups.AllStoredSignatures.add(sig);
+
+      if (s.Status === 'Active' && (s.IsPrimaryKey || s.IsUnique)) {
+         const structSig = ComputeStructuralIndexSignature(
+            s.EntityID, s.IndexType, s.IsPrimaryKey, s.IsUnique, s.FilterDefinition, sFields,
+         );
+         if (!lookups.StoredActiveConstraintByStructure.has(structSig)) {
+            lookups.StoredActiveConstraintByStructure.set(structSig, s);
+         }
+      }
+      if (s.Status === 'Proposed' && !lookups.ProposedBySignature.has(sig)) {
+         lookups.ProposedBySignature.set(sig, s);
+      }
+   }
+   return lookups;
+}
+
+function diffDesiredRow(
+   d: DesiredEntityIndex,
+   match: StoredEntityIndex,
+   fieldsByIndexId: Map<string, StoredEntityIndexField[]>,
+): EntityIndexUpdate | null {
+   const promoted = match.Status === 'Proposed';
+   const effectiveSource: EntityIndexSource =
+      d.Source === 'CodeGen'
+         ? 'CodeGen'
+         : (match.Source === 'DBAutoDoc' ? 'DBAutoDoc' : d.Source);
+   const preserveSystemName = IsSystemGeneratedIndexName(d.Name) && IsSystemGeneratedIndexName(match.Name);
+   const effectiveDesired: DesiredEntityIndex = {
+      ...d,
+      EntityID: match.EntityID,
+      Name: preserveSystemName ? match.Name : d.Name,
+      Source: effectiveSource,
+      Status: 'Active',
+      Description: d.Description ?? match.Description ?? null,
+   };
+   const existingFields = fieldsByIndexId.get(NormalizeUUID(match.ID)) ?? [];
+   const hdrChanged = !headerEqual(effectiveDesired, match);
+   const fldChanged = !fieldsEqual(effectiveDesired.Fields, existingFields);
+   if (!hdrChanged && !fldChanged) {
+      return null;
+   }
+   return {
+      ID: match.ID,
+      PreviousName: match.Name,
+      PreviousFields: existingFields,
+      Desired: effectiveDesired,
+      HeaderChanged: hdrChanged,
+      FieldsChanged: fldChanged,
+      PromotedFromProposed: promoted,
+   };
+}
+
+function appendNewProposals(
+   proposals: readonly DesiredEntityIndex[],
+   desiredActive: readonly DesiredEntityIndex[],
+   lookups: StoredIndexLookups,
+   inserts: DesiredEntityIndex[],
+): void {
+   if (proposals.length === 0) return;
+
+   const activeNames = new Set(desiredActive.map((d) => entityIndexKey(d.EntityID, d.Name)));
+   const activeSignatures = new Set(
+      desiredActive.map((d) => ComputeIndexSignature(d.EntityID, d.IndexType, d.IsUnique, d.FilterDefinition, d.Fields)),
+   );
+   const queuedNames = new Set<string>();
+   const queuedSignatures = new Set<string>();
+
+   for (const p of proposals) {
+      const nameKey = entityIndexKey(p.EntityID, p.Name);
+      const sig = ComputeIndexSignature(p.EntityID, p.IndexType, p.IsUnique, p.FilterDefinition, p.Fields);
+      // Skip if already present in live catalog OR stored in ANY status (Active, Proposed, Rejected)
+      if (
+         activeNames.has(nameKey) ||
+         activeSignatures.has(sig) ||
+         lookups.StoredByName.has(nameKey) ||
+         lookups.AllStoredSignatures.has(sig) ||
+         queuedNames.has(nameKey) ||
+         queuedSignatures.has(sig)
+      ) {
+         continue;
+      }
+      queuedNames.add(nameKey);
+      queuedSignatures.add(sig);
+      inserts.push(p);
+   }
+}
+
 /**
  * Computes inserts, updates (including `Proposed` → `Active` promotions), and deletes needed to
- * bring stored `EntityIndex` + `EntityIndexField` rows into sync with the database catalog.
+ * bring stored `EntityIndex` + `EntityIndexField` rows into sync with the database catalog and
+ * optional `ProposedIndexes` from `additionalSchemaInfo.json`.
  *
  * - `Proposed` and `Rejected` rows are NEVER deleted.
+ * - Incoming proposals matching any existing catalog or stored index (in any status, including
+ *   `Rejected`) by name or normalized column signature are skipped.
  * - System-generated PK/UQ constraints (`PK__...__<hex>`, `UQ__...__<hex>`) are matched by
  *   structure (entity, kind, columns in order, filter) so host-specific random names never trigger
  *   spurious churn across environments (Finding 261).
@@ -471,114 +725,38 @@ export function DiffEntityIndexes(
    desired: readonly DesiredEntityIndex[],
    storedIndexes: readonly StoredEntityIndex[],
    storedFields: readonly StoredEntityIndexField[],
+   proposedIndexes: readonly DesiredEntityIndex[] = [],
 ): EntityIndexSyncChanges {
-   const fieldsByIndexId = new Map<string, StoredEntityIndexField[]>();
-   for (const f of storedFields) {
-      const k = NormalizeUUID(f.EntityIndexID);
-      const list = fieldsByIndexId.get(k);
-      if (list) {
-         list.push(f);
-      } else {
-         fieldsByIndexId.set(k, [f]);
-      }
-   }
-
+   const fieldsByIndexId = groupStoredFieldsByIndex(storedFields);
    const changes: EntityIndexSyncChanges = { Inserts: [], Updates: [], Deletes: [] };
-   const storedByName = new Map<string, StoredEntityIndex>();
-   const storedActiveConstraintByStructure = new Map<string, StoredEntityIndex>();
-   const proposedBySignature = new Map<string, StoredEntityIndex>();
    const matchedStoredIds = new Set<string>();
    const deletedStoredIds = new Set<string>();
 
    const queueDelete = (s: StoredEntityIndex): void => {
       const normId = NormalizeUUID(s.ID);
-      if (deletedStoredIds.has(normId)) {
-         return;
-      }
+      if (deletedStoredIds.has(normId)) return;
       deletedStoredIds.add(normId);
-      const sFields = fieldsByIndexId.get(normId) ?? [];
-      changes.Deletes.push({ ...s, Fields: sFields });
+      changes.Deletes.push({ ...s, Fields: fieldsByIndexId.get(normId) ?? [] });
    };
 
-   for (const s of storedIndexes) {
-      const nameKey = entityIndexKey(s.EntityID, s.Name);
-      if (storedByName.has(nameKey)) {
-         if (s.Status === 'Active') {
-            queueDelete(s);
-         }
-         continue;
-      }
-      storedByName.set(nameKey, s);
-      const sFields = fieldsByIndexId.get(NormalizeUUID(s.ID)) ?? [];
-      if (s.Status === 'Active' && (s.IsPrimaryKey || s.IsUnique)) {
-         const structSig = ComputeStructuralIndexSignature(
-            s.EntityID,
-            s.IndexType,
-            s.IsPrimaryKey,
-            s.IsUnique,
-            s.FilterDefinition,
-            sFields,
-         );
-         if (!storedActiveConstraintByStructure.has(structSig)) {
-            storedActiveConstraintByStructure.set(structSig, s);
-         }
-      }
-      if (s.Status === 'Proposed') {
-         const sig = ComputeIndexSignature(
-            s.EntityID,
-            s.IndexType,
-            s.IsUnique,
-            s.FilterDefinition,
-            sFields,
-         );
-         if (!proposedBySignature.has(sig)) {
-            proposedBySignature.set(sig, s);
-         }
-      }
-   }
+   const lookups = indexStoredRows(storedIndexes, fieldsByIndexId, queueDelete);
 
    for (const d of desired) {
       const match = findStoredMatch(
          d,
-         storedByName,
-         storedActiveConstraintByStructure,
-         proposedBySignature,
+         lookups.StoredByName,
+         lookups.StoredActiveConstraintByStructure,
+         lookups.ProposedBySignature,
          matchedStoredIds,
       );
       if (!match) {
          changes.Inserts.push(d);
          continue;
       }
-
       matchedStoredIds.add(NormalizeUUID(match.ID));
-      const promoted = match.Status === 'Proposed';
-      const effectiveSource: EntityIndexSource =
-         d.Source === 'CodeGen'
-            ? 'CodeGen'
-            : (match.Source === 'DBAutoDoc' ? 'DBAutoDoc' : d.Source);
-      const preserveSystemName = IsSystemGeneratedIndexName(d.Name) && IsSystemGeneratedIndexName(match.Name);
-      const effectiveDesired: DesiredEntityIndex = {
-         ...d,
-         EntityID: match.EntityID,
-         Name: preserveSystemName ? match.Name : d.Name,
-         Source: effectiveSource,
-         Status: 'Active',
-         Description: d.Description ?? match.Description ?? null,
-      };
-      const existingFields = fieldsByIndexId.get(NormalizeUUID(match.ID)) ?? [];
-      const hdrChanged = !headerEqual(effectiveDesired, match);
-      const fldChanged = !fieldsEqual(effectiveDesired.Fields, existingFields);
-
-      if (hdrChanged || fldChanged) {
-         changes.Updates.push({
-            ID: match.ID,
-            PreviousName: match.Name,
-            PreviousFields: existingFields,
-            Desired: effectiveDesired,
-            HeaderChanged: hdrChanged,
-            FieldsChanged: fldChanged,
-            PromotedFromProposed: promoted,
-         });
+      const update = diffDesiredRow(d, match, fieldsByIndexId);
+      if (update) {
+         changes.Updates.push(update);
       }
    }
 
@@ -589,6 +767,7 @@ export function DiffEntityIndexes(
       }
    }
 
+   appendNewProposals(proposedIndexes, desired, lookups, changes.Inserts);
    return changes;
 }
 
@@ -685,22 +864,6 @@ function orderUpdatesForRenames(updates: readonly EntityIndexUpdate[]): EntityIn
    return ordered;
 }
 
-/**
- * Emits dialect-aware SQL statements to apply {@link EntityIndexSyncChanges} in safe order:
- * deletes first (cascading to `EntityIndexField`), then updates, then inserts.
- *
- * Host-portability guarantees (Findings 261, 282, 283, 288, 301, 302, 303, 324-328):
- * - NEVER addresses existing rows by build-machine `EntityIndex.ID`; named rows are addressed by
- *   `(EntityID, Name)` and system-named rows (`PK__...__<hex>`, `UQ__...__<hex>`) by structure /
- *   host-catalog lookup.
- * - System-generated PK/UQ names are NEVER emitted as string literals.
- * - Named `DELETE`, `UPDATE`, and `EntityIndexField` mutations always scope to owned `Status`
- *   (`'Active'`, plus `'Proposed'` only when promoting) so host `Rejected`/`Proposed` rows survive.
- * - Every `UPDATE` is followed by a `NOT EXISTS`-guarded `EntityIndex` insert + guarded
- *   `EntityIndexField` inserts so a host lacking the prior row reaches the exact same end state.
- * - Literal-to-system-named transitions update `Name` from the host catalog (`cat.name` / `cat.relname`)
- *   so subsequent CodeGen runs converge to zero diff.
- */
 function emitDeleteStatements(
    dialect: SQLDialect,
    indexTable: string,
@@ -836,6 +999,22 @@ function emitInsertStatements(
    return statements;
 }
 
+/**
+ * Emits dialect-aware SQL statements to apply {@link EntityIndexSyncChanges} in safe order:
+ * deletes first (cascading to `EntityIndexField`), then updates, then inserts.
+ *
+ * Host-portability guarantees (Findings 261, 282, 283, 288, 301, 302, 303, 324-328):
+ * - NEVER addresses existing rows by build-machine `EntityIndex.ID`; named rows are addressed by
+ *   `(EntityID, Name)` and system-named rows (`PK__...__<hex>`, `UQ__...__<hex>`) by structure /
+ *   host-catalog lookup.
+ * - System-generated PK/UQ names are NEVER emitted as string literals.
+ * - Named `DELETE`, `UPDATE`, and `EntityIndexField` mutations always scope to owned `Status`
+ *   (`'Active'`, plus `'Proposed'` only when promoting) so host `Rejected`/`Proposed` rows survive.
+ * - Every `UPDATE` is followed by a `NOT EXISTS`-guarded `EntityIndex` insert + guarded
+ *   `EntityIndexField` inserts so a host lacking the prior row reaches the exact same end state.
+ * - Literal-to-system-named transitions update `Name` from the host catalog (`cat.name` / `cat.relname`)
+ *   so subsequent CodeGen runs converge to zero diff.
+ */
 export function BuildEntityIndexSyncSQL(
    dialect: SQLDialect,
    mjCoreSchema: string,

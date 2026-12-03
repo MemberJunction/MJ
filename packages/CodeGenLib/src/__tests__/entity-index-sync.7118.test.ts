@@ -4,6 +4,7 @@ import {
     ComputeIndexSignature,
     DiffEntityIndexes,
     ResolveDesiredEntityIndexes,
+    ResolveProposedEntityIndexes,
     type StoredEntityIndex,
     type StoredEntityIndexField,
 } from '../Database/entity-index-sync';
@@ -129,5 +130,109 @@ describe('#7118 Entity index sync fixes (Red-first on next)', () => {
             { EntityFieldID: FIELD_A, Expression: null, Sequence: 2, Role: 'Key', SortDirection: 'ASC' },
         ]);
         expect(keyAB).not.toBe(keyBA);
+    });
+
+    it('additionalSchemaInfo ProposedIndexes: inserts new Proposed DBAutoDoc rows and skips any existing status including Rejected (P1)', () => {
+        const entities = [{ ID: ENTITY_ID, SchemaName: 'dbo', BaseTable: 'Orders', VirtualEntity: false }];
+        const entityFields = [
+            { ID: FIELD_A, EntityID: ENTITY_ID, Name: 'CustomerID' },
+            { ID: FIELD_B, EntityID: ENTITY_ID, Name: 'OrderDate' },
+            { ID: FIELD_C, EntityID: ENTITY_ID, Name: 'TotalAmount' },
+        ];
+
+        const proposals = ResolveProposedEntityIndexes(
+            [
+                {
+                    SchemaName: 'dbo',
+                    TableName: 'Orders',
+                    Name: 'IX_Orders_CustomerID',
+                    Columns: ['CustomerID'],
+                    IncludeColumns: ['OrderDate'],
+                    Reason: 'FK coverage',
+                },
+                {
+                    SchemaName: 'dbo',
+                    TableName: 'Orders',
+                    Name: 'IX_Orders_RejectedByName',
+                    Columns: ['OrderDate'],
+                    Reason: 'Previously rejected',
+                },
+                {
+                    SchemaName: 'dbo',
+                    TableName: 'Orders',
+                    Name: 'IX_Orders_RenamedRejectedSig',
+                    Columns: ['TotalAmount'],
+                    Reason: 'Same signature as rejected row',
+                },
+            ],
+            entities,
+            entityFields,
+        );
+        expect(proposals).toHaveLength(3);
+
+        const storedIndexes: StoredEntityIndex[] = [
+            {
+                ID: '33333333-3333-3333-3333-333333333341',
+                EntityID: ENTITY_ID,
+                Name: 'IX_Orders_RejectedByName',
+                IndexType: 'BTree',
+                NativeType: 'NONCLUSTERED',
+                IsUnique: false,
+                IsPrimaryKey: false,
+                IsClustered: false,
+                FilterDefinition: null,
+                HasExpressions: false,
+                Source: 'DBAutoDoc',
+                Status: 'Rejected',
+                Description: 'DBA rejected',
+            },
+            {
+                ID: '33333333-3333-3333-3333-333333333342',
+                EntityID: ENTITY_ID,
+                Name: 'IX_Orders_OldRejectedName',
+                IndexType: 'BTree',
+                NativeType: 'NONCLUSTERED',
+                IsUnique: false,
+                IsPrimaryKey: false,
+                IsClustered: false,
+                FilterDefinition: null,
+                HasExpressions: false,
+                Source: 'DBAutoDoc',
+                Status: 'Rejected',
+                Description: 'DBA rejected',
+            },
+        ];
+        const storedFields: StoredEntityIndexField[] = [
+            {
+                ID: '44444444-4444-4444-4444-444444444451',
+                EntityIndexID: '33333333-3333-3333-3333-333333333341',
+                EntityFieldID: FIELD_B,
+                Expression: null,
+                Sequence: 1,
+                Role: 'Key',
+                SortDirection: 'ASC',
+            },
+            {
+                ID: '44444444-4444-4444-4444-444444444452',
+                EntityIndexID: '33333333-3333-3333-3333-333333333342',
+                EntityFieldID: FIELD_C,
+                Expression: null,
+                Sequence: 1,
+                Role: 'Key',
+                SortDirection: 'ASC',
+            },
+        ];
+
+        const diff = DiffEntityIndexes([], storedIndexes, storedFields, proposals);
+        expect(diff.Inserts).toHaveLength(1);
+        expect(diff.Inserts[0].Name).toBe('IX_Orders_CustomerID');
+        expect(diff.Inserts[0].Status).toBe('Proposed');
+        expect(diff.Inserts[0].Source).toBe('DBAutoDoc');
+        expect(diff.Inserts[0].Fields.map((f) => `${f.ColumnName}:${f.Role}`)).toEqual([
+            'CustomerID:Key',
+            'OrderDate:Include',
+        ]);
+        expect(diff.Updates).toHaveLength(0);
+        expect(diff.Deletes).toHaveLength(0);
     });
 });
