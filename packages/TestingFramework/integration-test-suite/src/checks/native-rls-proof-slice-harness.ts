@@ -9,6 +9,7 @@
  *
  * ZERO persistent database migrations are required.
  */
+import { randomBytes } from 'node:crypto';
 import net from 'node:net';
 import sql from 'mssql';
 import { MarkInternalRLSSessionStampSkip, UserInfo } from '@memberjunction/core';
@@ -363,10 +364,13 @@ export interface NativeRLSProofHarness {
     Dispose(): Promise<void>;
 }
 
+const TAG_RANDOM_BYTES = 4; // 4 CSPRNG bytes (8 hex chars) for unique run-scoped schema/login tags
+const PASSWORD_RANDOM_BYTES = 12; // 12 CSPRNG bytes (24 hex chars) for ephemeral proof-slice login passwords
+
 export async function CreateNativeRLSProofHarness(
     adminProvider: GenericDatabaseProvider
 ): Promise<NativeRLSProofHarness> {
-    const tag = `${Date.now().toString(36)}_${Math.floor(Math.random() * 100000).toString(36)}`;
+    const tag = `${Date.now().toString(36)}_${randomBytes(TAG_RANDOM_BYTES).toString('hex')}`;
     if (adminProvider instanceof SQLServerDataProvider) {
         return createSQLServerProofHarness(adminProvider, tag);
     }
@@ -395,7 +399,7 @@ async function createSQLServerProofHarness(
     const svcLogin = `mj_rls_svc_${tag}`;
     const bypassLogin = `mj_rls_byp_${tag}`;
     const bypassRole = `mj_rls_bypass_role_${tag}`;
-    const password = `RlsProof#2026!${tag}`;
+    const password = `RlsProof#2026!${randomBytes(PASSWORD_RANDOM_BYTES).toString('hex')}`;
 
     const execAdmin = async (stmt: string): Promise<void> => {
         await adminProvider.ExecuteSQL(
@@ -732,7 +736,7 @@ async function createPostgreSQLProofHarness(
     const schema = `rls_proof_${tag}`.toLowerCase();
     const svcRole = `mj_rls_svc_${tag}`.toLowerCase();
     const bypassRole = `mj_rls_byp_${tag}`.toLowerCase();
-    const password = `RlsProof#2026!${tag}`;
+    const password = `RlsProof#2026!${randomBytes(PASSWORD_RANDOM_BYTES).toString('hex')}`;
 
     // Execute DDL directly on the admin pg.Pool to avoid AutoQuoteIdentifiers quoting DDL keywords
     // like ROLE, POLICY, or SECURITY in CREATE ROLE / CREATE POLICY / FORCE ROW LEVEL SECURITY.
