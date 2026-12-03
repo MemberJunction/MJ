@@ -1,5 +1,34 @@
 # @memberjunction/telephony-adapters
 
+## 6.2.4
+
+### Patch Changes
+
+- Updated dependencies [5e73e7e]
+- Updated dependencies [ceead1a]
+- Updated dependencies [e0c4a28]
+- Updated dependencies [63d5fc5]
+- Updated dependencies [f15abca]
+- Updated dependencies [8ebbe77]
+- Updated dependencies [5feebaf]
+  - @memberjunction/livekit-room-server@6.2.4
+  - @memberjunction/ai-bridge-server@6.2.4
+  - @memberjunction/generic-database-provider@6.2.4
+  - @memberjunction/core-entities-server@6.2.4
+  - @memberjunction/ai-agents@6.2.4
+  - @memberjunction/communication-ms-graph@6.2.4
+  - @memberjunction/ai-engine-base@6.2.4
+  - @memberjunction/ai@6.2.4
+  - @memberjunction/ai-bridge-base@6.2.4
+  - @memberjunction/ai-bridge-ringcentral@6.2.4
+  - @memberjunction/ai-bridge-teams@6.2.4
+  - @memberjunction/ai-bridge-twilio@6.2.4
+  - @memberjunction/ai-bridge-vonage@6.2.4
+  - @memberjunction/core@6.2.4
+  - @memberjunction/core-entities@6.2.4
+  - @memberjunction/global@6.2.4
+  - @memberjunction/server-extensions-core@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

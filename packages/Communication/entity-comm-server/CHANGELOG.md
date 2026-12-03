@@ -1,5 +1,16 @@
 # Change Log - @memberjunction/entity-communications-server
 
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/communication-engine@6.2.4
+- @memberjunction/communication-types@6.2.4
+- @memberjunction/entity-communications-base@6.2.4
+- @memberjunction/core@6.2.4
+- @memberjunction/core-entities@6.2.4
+- @memberjunction/global@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

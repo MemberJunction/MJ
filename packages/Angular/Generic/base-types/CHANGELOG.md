@@ -1,5 +1,13 @@
 # Change Log - @memberjunction/ng-base-types
 
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/core@6.2.4
+- @memberjunction/core-entities@6.2.4
+- @memberjunction/global@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

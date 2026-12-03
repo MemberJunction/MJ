@@ -1,5 +1,17 @@
 # @memberjunction/ng-export-service
 
+## 6.2.4
+
+### Patch Changes
+
+- Updated dependencies [f15abca]
+  - @memberjunction/export-engine@6.2.4
+  - @memberjunction/ng-base-types@6.2.4
+  - @memberjunction/ng-shared-generic@6.2.4
+  - @memberjunction/ng-ui-components@6.2.4
+  - @memberjunction/core@6.2.4
+  - @memberjunction/excel-addin@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

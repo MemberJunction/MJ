@@ -1,5 +1,18 @@
 # @memberjunction/realtime-runtime
 
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/ai-engine-base@6.2.4
+- @memberjunction/ai@6.2.4
+- @memberjunction/ai-core-plus@6.2.4
+- @memberjunction/ai-realtime-client@6.2.4
+- @memberjunction/graphql-dataprovider@6.2.4
+- @memberjunction/core@6.2.4
+- @memberjunction/core-entities@6.2.4
+- @memberjunction/global@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

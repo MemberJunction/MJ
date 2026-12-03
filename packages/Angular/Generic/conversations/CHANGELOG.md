@@ -1,5 +1,44 @@
 # @memberjunction/ng-conversations
 
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/ng-base-forms@6.2.4
+- @memberjunction/ng-artifacts@6.2.4
+- @memberjunction/ai-agent-client@6.2.4
+- @memberjunction/ai-engine-base@6.2.4
+- @memberjunction/ai@6.2.4
+- @memberjunction/ai-core-plus@6.2.4
+- @memberjunction/ai-realtime-client@6.2.4
+- @memberjunction/ng-testing@6.2.4
+- @memberjunction/ng-agent-client@6.2.4
+- @memberjunction/ng-base-types@6.2.4
+- @memberjunction/ng-code-editor@6.2.4
+- @memberjunction/ng-composer@6.2.4
+- @memberjunction/ng-container-directives@6.2.4
+- @memberjunction/ng-forms@6.2.4
+- @memberjunction/ng-markdown@6.2.4
+- @memberjunction/ng-media-player@6.2.4
+- @memberjunction/ng-notifications@6.2.4
+- @memberjunction/ng-react@6.2.4
+- @memberjunction/ng-realtime-channels@6.2.4
+- @memberjunction/ng-realtime-media@6.2.4
+- @memberjunction/ng-resource-permissions@6.2.4
+- @memberjunction/ng-shared-generic@6.2.4
+- @memberjunction/ng-task-graph-editor@6.2.4
+- @memberjunction/ng-tasks@6.2.4
+- @memberjunction/ng-ui-components@6.2.4
+- @memberjunction/ng-user-routines@6.2.4
+- @memberjunction/ng-whiteboard@6.2.4
+- @memberjunction/conversations-runtime@6.2.4
+- @memberjunction/graphql-dataprovider@6.2.4
+- @memberjunction/interactive-component-types@6.2.4
+- @memberjunction/core@6.2.4
+- @memberjunction/core-entities@6.2.4
+- @memberjunction/global@6.2.4
+- @memberjunction/realtime-runtime@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

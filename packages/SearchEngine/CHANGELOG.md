@@ -1,5 +1,20 @@
 # @memberjunction/search-engine
 
+## 6.2.4
+
+### Patch Changes
+
+- Updated dependencies [e0c4a28]
+  - @memberjunction/storage@6.2.4
+  - @memberjunction/aiengine@6.2.4
+  - @memberjunction/ai-prompts@6.2.4
+  - @memberjunction/ai@6.2.4
+  - @memberjunction/tag-engine-base@6.2.4
+  - @memberjunction/ai-vectordb@6.2.4
+  - @memberjunction/core@6.2.4
+  - @memberjunction/core-entities@6.2.4
+  - @memberjunction/global@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

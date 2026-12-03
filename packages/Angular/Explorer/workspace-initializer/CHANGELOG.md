@@ -1,5 +1,19 @@
 # @memberjunction/ng-workspace-initializer
 
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/ng-explorer-core@6.2.4
+- @memberjunction/ng-auth-services@6.2.4
+- @memberjunction/ng-shared@6.2.4
+- @memberjunction/ng-shared-generic@6.2.4
+- @memberjunction/graphql-dataprovider@6.2.4
+- @memberjunction/core@6.2.4
+- @memberjunction/core-entities@6.2.4
+- @memberjunction/global@6.2.4
+- @memberjunction/theme-engine@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

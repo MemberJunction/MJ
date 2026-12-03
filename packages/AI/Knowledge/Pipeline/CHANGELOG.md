@@ -1,5 +1,18 @@
 # @memberjunction/ai-knowledge-pipeline
 
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/aiengine@6.2.4
+- @memberjunction/ai-vectors@6.2.4
+- @memberjunction/ai-vector-sync@6.2.4
+- @memberjunction/ai@6.2.4
+- @memberjunction/ai-vectordb@6.2.4
+- @memberjunction/core@6.2.4
+- @memberjunction/core-entities@6.2.4
+- @memberjunction/global@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

@@ -1,5 +1,13 @@
 # @memberjunction/component-registry-client-sdk
 
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/interactive-component-types@6.2.4
+- @memberjunction/core@6.2.4
+- @memberjunction/global@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

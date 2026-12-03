@@ -1,5 +1,21 @@
 # @memberjunction/notifications
 
+## 6.2.4
+
+### Patch Changes
+
+- Updated dependencies [ceead1a]
+- Updated dependencies [f15abca]
+- Updated dependencies [8ebbe77]
+  - @memberjunction/generic-database-provider@6.2.4
+  - @memberjunction/sqlserver-dataprovider@6.2.4
+  - @memberjunction/templates@6.2.4
+  - @memberjunction/communication-engine@6.2.4
+  - @memberjunction/communication-types@6.2.4
+  - @memberjunction/core@6.2.4
+  - @memberjunction/core-entities@6.2.4
+  - @memberjunction/global@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

@@ -1,5 +1,24 @@
 # @memberjunction/messaging-adapters
 
+## 6.2.4
+
+### Patch Changes
+
+- Updated dependencies [ceead1a]
+- Updated dependencies [e0c4a28]
+- Updated dependencies [f15abca]
+- Updated dependencies [8ebbe77]
+  - @memberjunction/generic-database-provider@6.2.4
+  - @memberjunction/sqlserver-dataprovider@6.2.4
+  - @memberjunction/ai-agents@6.2.4
+  - @memberjunction/task-graph@6.2.4
+  - @memberjunction/ai@6.2.4
+  - @memberjunction/ai-core-plus@6.2.4
+  - @memberjunction/core@6.2.4
+  - @memberjunction/core-entities@6.2.4
+  - @memberjunction/global@6.2.4
+  - @memberjunction/server-extensions-core@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

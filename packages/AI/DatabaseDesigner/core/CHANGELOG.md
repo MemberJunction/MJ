@@ -1,5 +1,18 @@
 # @memberjunction/database-designer-core
 
+## 6.2.4
+
+### Patch Changes
+
+- Updated dependencies [e0c4a28]
+  - @memberjunction/ai-agents@6.2.4
+  - @memberjunction/schema-engine@6.2.4
+  - @memberjunction/ai-engine-base@6.2.4
+  - @memberjunction/ai-core-plus@6.2.4
+  - @memberjunction/core@6.2.4
+  - @memberjunction/core-entities@6.2.4
+  - @memberjunction/global@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

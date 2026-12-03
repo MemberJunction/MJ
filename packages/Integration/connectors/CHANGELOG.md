@@ -1,5 +1,15 @@
 # @memberjunction/integration-connectors
 
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/external-data-sources@6.2.4
+- @memberjunction/integration-engine@6.2.4
+- @memberjunction/integration-engine-base@6.2.4
+- @memberjunction/core@6.2.4
+- @memberjunction/core-entities@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

@@ -1,5 +1,12 @@
 # @memberjunction/ng-graph-view
 
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/ng-ui-components@6.2.4
+- @memberjunction/global@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

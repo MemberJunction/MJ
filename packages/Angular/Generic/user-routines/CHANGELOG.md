@@ -1,5 +1,23 @@
 # @memberjunction/ng-user-routines
 
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/ai-engine-base@6.2.4
+- @memberjunction/actions-base@6.2.4
+- @memberjunction/ng-base-types@6.2.4
+- @memberjunction/ng-code-editor@6.2.4
+- @memberjunction/ng-composer@6.2.4
+- @memberjunction/ng-container-directives@6.2.4
+- @memberjunction/ng-notifications@6.2.4
+- @memberjunction/ng-shared-generic@6.2.4
+- @memberjunction/ng-trees@6.2.4
+- @memberjunction/ng-ui-components@6.2.4
+- @memberjunction/core@6.2.4
+- @memberjunction/core-entities@6.2.4
+- @memberjunction/global@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

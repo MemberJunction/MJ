@@ -1,5 +1,23 @@
 # @memberjunction/mobile-app
 
+## 6.2.4
+
+### Patch Changes
+
+- e0c4a28: Fix escaping order in string handling flagged by CodeQL: Google Drive queries escape backslashes before quotes, and folder lookups, file-type filters and provider-specific values are escaped too (a name with a quote no longer breaks the query), skill frontmatter and `WWW-Authenticate` descriptions escape backslashes, Component Studio emits valid accessors for non-identifier display fields and quotes field names as string literals, HTML entity decoders decode each entity once (`&amp;lt;` stays `&lt;`), the mobile HTML renderer drops out-of-range numeric entities instead of throwing, new-user domain patterns treat regex metacharacters literally, and two no-op replaces in the LinkedIn article action are removed.
+  - @memberjunction/ai@6.2.4
+  - @memberjunction/ai-core-plus@6.2.4
+  - @memberjunction/ai-realtime-client@6.2.4
+  - @memberjunction/conversations-runtime@6.2.4
+  - @memberjunction/graphql-dataprovider@6.2.4
+  - @memberjunction/interactive-component-types@6.2.4
+  - @memberjunction/core@6.2.4
+  - @memberjunction/core-entities@6.2.4
+  - @memberjunction/global@6.2.4
+  - @memberjunction/markdown-core@6.2.4
+  - @memberjunction/react-runtime@6.2.4
+  - @memberjunction/realtime-runtime@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

@@ -1,5 +1,106 @@
 # @memberjunction/server-bootstrap-lite
 
+## 6.2.4
+
+### Patch Changes
+
+- Updated dependencies [ceead1a]
+- Updated dependencies [e0c4a28]
+- Updated dependencies [63d5fc5]
+- Updated dependencies [b96877e]
+- Updated dependencies [f15abca]
+- Updated dependencies [8ebbe77]
+- Updated dependencies [5feebaf]
+  - @memberjunction/generic-database-provider@6.2.4
+  - @memberjunction/core-entities-server@6.2.4
+  - @memberjunction/storage@6.2.4
+  - @memberjunction/ai-agents@6.2.4
+  - @memberjunction/core-actions@6.2.4
+  - @memberjunction/actions-bizapps-social@6.2.4
+  - @memberjunction/ai-agent-harness@6.2.4
+  - @memberjunction/work-queue-engine@6.2.4
+  - @memberjunction/scheduling-engine@6.2.4
+  - @memberjunction/video-studio@6.2.4
+  - @memberjunction/content-autotagging@6.2.4
+  - @memberjunction/search-engine@6.2.4
+  - @memberjunction/ai-agent-manager@6.2.4
+  - @memberjunction/ai-form-builder@6.2.4
+  - @memberjunction/predictive-studio@6.2.4
+  - @memberjunction/record-set-processor@6.2.4
+  - @memberjunction/task-graph@6.2.4
+  - @memberjunction/testing-engine@6.2.4
+  - @memberjunction/react-linter@6.2.4
+  - @memberjunction/scheduling-actions@6.2.4
+  - @memberjunction/feature-pipelines-engine@6.2.4
+  - @memberjunction/ai-prompts@6.2.4
+  - @memberjunction/ai-reranker@6.2.4
+  - @memberjunction/ai-vector-dupe@6.2.4
+  - @memberjunction/ai-vectors-pinecone@6.2.4
+  - @memberjunction/queue@6.2.4
+  - @memberjunction/templates@6.2.4
+  - @memberjunction/rubrics@6.2.4
+  - @memberjunction/ai-provider-bundle@6.2.4
+  - @memberjunction/ai-engine-base@6.2.4
+  - @memberjunction/ai-core-plus@6.2.4
+  - @memberjunction/feature-pipelines@6.2.4
+  - @memberjunction/tag-engine-base@6.2.4
+  - @memberjunction/ai-anthropic@6.2.4
+  - @memberjunction/ai-assemblyai@6.2.4
+  - @memberjunction/ai-azure@6.2.4
+  - @memberjunction/ai-bedrock@6.2.4
+  - @memberjunction/ai-betty@6.2.4
+  - @memberjunction/ai-betty-bot@6.2.4
+  - @memberjunction/ai-blackforestlabs@6.2.4
+  - @memberjunction/ai-cerebras@6.2.4
+  - @memberjunction/ai-cloudflare@6.2.4
+  - @memberjunction/ai-cohere@6.2.4
+  - @memberjunction/ai-deepinfra@6.2.4
+  - @memberjunction/ai-elevenlabs@6.2.4
+  - @memberjunction/ai-fireworks@6.2.4
+  - @memberjunction/ai-gemini@6.2.4
+  - @memberjunction/ai-groq@6.2.4
+  - @memberjunction/ai-heygen@6.2.4
+  - @memberjunction/ai-inception@6.2.4
+  - @memberjunction/ai-inworld@6.2.4
+  - @memberjunction/ai-lmstudio@6.2.4
+  - @memberjunction/ai-llamacpp@6.2.4
+  - @memberjunction/ai-local-embeddings@6.2.4
+  - @memberjunction/ai-minimax@6.2.4
+  - @memberjunction/ai-mistral@6.2.4
+  - @memberjunction/ai-ollama@6.2.4
+  - @memberjunction/ai-openai@6.2.4
+  - @memberjunction/ai-openrouter@6.2.4
+  - @memberjunction/ai-recommendations-rex@6.2.4
+  - @memberjunction/ai-siliconflow@6.2.4
+  - @memberjunction/ai-systemone@6.2.4
+  - @memberjunction/ai-vertex@6.2.4
+  - @memberjunction/ai-zhipu@6.2.4
+  - @memberjunction/ai-xai@6.2.4
+  - @memberjunction/ai-vectors-memory@6.2.4
+  - @memberjunction/ai-vectors-qdrant@6.2.4
+  - @memberjunction/ai-vectors-sqlserver@6.2.4
+  - @memberjunction/ai-vectors-pgvector@6.2.4
+  - @memberjunction/actions-apollo@6.2.4
+  - @memberjunction/actions-base@6.2.4
+  - @memberjunction/actions-bizapps-accounting@6.2.4
+  - @memberjunction/actions-bizapps-crm@6.2.4
+  - @memberjunction/actions-bizapps-formbuilders@6.2.4
+  - @memberjunction/actions-bizapps-lms@6.2.4
+  - @memberjunction/actions@6.2.4
+  - @memberjunction/actions-peopledatalabs@6.2.4
+  - @memberjunction/communication-types@6.2.4
+  - @memberjunction/doc-utils@6.2.4
+  - @memberjunction/encryption@6.2.4
+  - @memberjunction/core@6.2.4
+  - @memberjunction/core-entities@6.2.4
+  - @memberjunction/data-context-server@6.2.4
+  - @memberjunction/record-cloning@6.2.4
+  - @memberjunction/record-comparison@6.2.4
+  - @memberjunction/rubrics-base@6.2.4
+  - @memberjunction/scheduling-engine-base@6.2.4
+  - @memberjunction/work-queue-samples@6.2.4
+  - @memberjunction/geo-core@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

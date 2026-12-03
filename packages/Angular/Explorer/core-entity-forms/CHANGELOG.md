@@ -1,5 +1,58 @@
 # Change Log - @memberjunction/ng-core-entity-forms
 
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/ng-entity-viewer@6.2.4
+- @memberjunction/ng-query-viewer@6.2.4
+- @memberjunction/ng-base-forms@6.2.4
+- @memberjunction/ng-artifacts@6.2.4
+- @memberjunction/ng-hierarchy-tree@6.2.4
+- @memberjunction/ai-engine-base@6.2.4
+- @memberjunction/ai@6.2.4
+- @memberjunction/ai-core-plus@6.2.4
+- @memberjunction/feature-pipelines@6.2.4
+- @memberjunction/predictive-studio-core@6.2.4
+- @memberjunction/actions-base@6.2.4
+- @memberjunction/ng-base-application@6.2.4
+- @memberjunction/ng-link-directives@6.2.4
+- @memberjunction/ng-shared@6.2.4
+- @memberjunction/ng-testing@6.2.4
+- @memberjunction/ng-action-gallery@6.2.4
+- @memberjunction/ng-actions@6.2.4
+- @memberjunction/ng-agents@6.2.4
+- @memberjunction/ng-ai-test-harness@6.2.4
+- @memberjunction/ng-base-types@6.2.4
+- @memberjunction/ng-brand-kits@6.2.4
+- @memberjunction/ng-code-editor@6.2.4
+- @memberjunction/ng-deep-diff@6.2.4
+- @memberjunction/ng-entity-relationship-diagram@6.2.4
+- @memberjunction/ng-flow-editor@6.2.4
+- @memberjunction/ng-join-grid@6.2.4
+- @memberjunction/ng-list-management@6.2.4
+- @memberjunction/ng-markdown@6.2.4
+- @memberjunction/ng-notifications@6.2.4
+- @memberjunction/ng-record-clone@6.2.4
+- @memberjunction/ng-record-process-studio@6.2.4
+- @memberjunction/ng-resource-permissions@6.2.4
+- @memberjunction/ng-rubrics@6.2.4
+- @memberjunction/ng-search@6.2.4
+- @memberjunction/ng-shared-generic@6.2.4
+- @memberjunction/ng-tabstrip@6.2.4
+- @memberjunction/ng-task-graph-editor@6.2.4
+- @memberjunction/ng-timeline@6.2.4
+- @memberjunction/ng-trees@6.2.4
+- @memberjunction/ng-ui-components@6.2.4
+- @memberjunction/ng-versions@6.2.4
+- @memberjunction/graphql-dataprovider@6.2.4
+- @memberjunction/core@6.2.4
+- @memberjunction/core-entities@6.2.4
+- @memberjunction/global@6.2.4
+- @memberjunction/record-cloning-base@6.2.4
+- @memberjunction/rubrics-base@6.2.4
+- @memberjunction/templates-base-types@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

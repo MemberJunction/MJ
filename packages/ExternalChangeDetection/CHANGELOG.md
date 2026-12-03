@@ -1,5 +1,17 @@
 # Change Log - @memberjunction/external-change-detection
 
+## 6.2.4
+
+### Patch Changes
+
+- Updated dependencies [ceead1a]
+  - @memberjunction/sqlserver-dataprovider@6.2.4
+  - @memberjunction/encryption@6.2.4
+  - @memberjunction/core@6.2.4
+  - @memberjunction/core-entities@6.2.4
+  - @memberjunction/global@6.2.4
+  - @memberjunction/sql-dialect@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

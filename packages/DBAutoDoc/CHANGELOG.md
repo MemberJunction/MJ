@@ -1,5 +1,14 @@
 # @memberjunction/db-auto-doc
 
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/server-bootstrap-lite@6.2.4
+- @memberjunction/ai@6.2.4
+- @memberjunction/core@6.2.4
+- @memberjunction/global@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

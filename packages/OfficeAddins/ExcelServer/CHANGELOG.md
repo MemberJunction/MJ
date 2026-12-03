@@ -1,5 +1,17 @@
 # @memberjunction/excel-addin-server
 
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/api-keys-base@6.2.4
+- @memberjunction/api-keys@6.2.4
+- @memberjunction/core@6.2.4
+- @memberjunction/core-entities@6.2.4
+- @memberjunction/global@6.2.4
+- @memberjunction/excel-addin@6.2.4
+- @memberjunction/server-extensions-core@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

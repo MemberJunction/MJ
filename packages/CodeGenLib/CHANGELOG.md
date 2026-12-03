@@ -1,5 +1,44 @@
 # Change Log - @memberjunction/codegen-lib
 
+## 6.2.4
+
+### Patch Changes
+
+- ceead1a: Server principal lookups go through one ladder (active system user, else lowest-ID active Owner, else none) instead of "first Owner, else the first cached user" or an untrimmed `Type === 'Owner'` comparison against the padded column. New `GetServerPrincipal` / `ResolveServerPrincipalFrom` in `@memberjunction/generic-database-provider` and `ResolveServerPrincipal` in `@memberjunction/server`; in-process CodeGen and RSU processing skip with an error when there is no principal. MJAPI logs at startup when a provisioning setting resolves to a non-Owner. The `newUserRoles` templates are tested against the shipped default, and an integration check asserts `User.Email` is unique.
+- Updated dependencies [ceead1a]
+- Updated dependencies [63d5fc5]
+- Updated dependencies [f15abca]
+- Updated dependencies [8ebbe77]
+- Updated dependencies [5feebaf]
+  - @memberjunction/generic-database-provider@6.2.4
+  - @memberjunction/sqlserver-dataprovider@6.2.4
+  - @memberjunction/core-entities-server@6.2.4
+  - @memberjunction/sql-parser@6.2.4
+  - @memberjunction/postgresql-dataprovider@6.2.4
+  - @memberjunction/server-bootstrap-lite@6.2.4
+  - @memberjunction/aiengine@6.2.4
+  - @memberjunction/external-data-sources@6.2.4
+  - @memberjunction/ai-prompts@6.2.4
+  - @memberjunction/external-data-source-databricks@6.2.4
+  - @memberjunction/external-data-source-mongodb@6.2.4
+  - @memberjunction/external-data-source-mysql@6.2.4
+  - @memberjunction/external-data-source-oracle@6.2.4
+  - @memberjunction/external-data-source-postgres@6.2.4
+  - @memberjunction/external-data-source-sqlserver@6.2.4
+  - @memberjunction/external-data-source-snowflake@6.2.4
+  - @memberjunction/ai-provider-bundle@6.2.4
+  - @memberjunction/ai@6.2.4
+  - @memberjunction/ai-core-plus@6.2.4
+  - @memberjunction/actions-base@6.2.4
+  - @memberjunction/actions@6.2.4
+  - @memberjunction/cli-core@6.2.4
+  - @memberjunction/config@6.2.4
+  - @memberjunction/core@6.2.4
+  - @memberjunction/core-entities@6.2.4
+  - @memberjunction/global@6.2.4
+  - @memberjunction/query-processor@6.2.4
+  - @memberjunction/sql-dialect@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

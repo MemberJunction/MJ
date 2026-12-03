@@ -1,5 +1,15 @@
 # @memberjunction/ai-bridge-livekit-native
 
+## 6.2.4
+
+### Patch Changes
+
+- 5e73e7e: Meeting bot tokens no longer carry `canUpdateOwnMetadata`, so a bot cannot rename itself or rewrite its role metadata. When the bot takes its avatar down (or rejoins after one), the bridge reports it through the new `StartBridgeSessionParams.OnAvatarUnavailable`, and the room coordinator sets `mj.agentAvatar` to audio-only through LiveKit's room service (`LiveKitParticipantService.SetAgentAvatarAudioOnly`). `MintTokenParams.CanUpdateOwnMetadata` and the bot-side `SetAttributes` outlet member are removed.
+  - @memberjunction/ai@6.2.4
+  - @memberjunction/ai-bridge-livekit@6.2.4
+  - @memberjunction/core@6.2.4
+  - @memberjunction/global@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

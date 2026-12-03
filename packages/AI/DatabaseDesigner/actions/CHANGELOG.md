@@ -1,5 +1,17 @@
 # @memberjunction/database-designer-actions
 
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/database-designer-core@6.2.4
+- @memberjunction/schema-engine@6.2.4
+- @memberjunction/actions-base@6.2.4
+- @memberjunction/actions@6.2.4
+- @memberjunction/core@6.2.4
+- @memberjunction/core-entities@6.2.4
+- @memberjunction/global@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

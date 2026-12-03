@@ -1,5 +1,15 @@
 # Change Log - @memberjunction/ng-chat
 
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/ng-container-directives@6.2.4
+- @memberjunction/ng-markdown@6.2.4
+- @memberjunction/ng-shared-generic@6.2.4
+- @memberjunction/ng-ui-components@6.2.4
+- @memberjunction/core@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

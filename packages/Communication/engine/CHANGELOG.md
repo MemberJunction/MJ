@@ -1,5 +1,18 @@
 # Change Log - @memberjunction/communication-engine
 
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/templates@6.2.4
+- @memberjunction/communication-types@6.2.4
+- @memberjunction/credentials@6.2.4
+- @memberjunction/lists-base@6.2.4
+- @memberjunction/lists@6.2.4
+- @memberjunction/core@6.2.4
+- @memberjunction/core-entities@6.2.4
+- @memberjunction/global@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

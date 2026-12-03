@@ -1,5 +1,28 @@
 # @memberjunction/ng-explorer-app
 
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/ng-bootstrap@6.2.4
+- @memberjunction/ng-explorer-core@6.2.4
+- @memberjunction/ng-workspace-initializer@6.2.4
+- @memberjunction/ng-conversations@6.2.4
+- @memberjunction/ai-agent-client@6.2.4
+- @memberjunction/ai-core-plus@6.2.4
+- @memberjunction/ng-auth-services@6.2.4
+- @memberjunction/ng-base-application@6.2.4
+- @memberjunction/ng-explorer-service-worker@6.2.4
+- @memberjunction/ng-shared@6.2.4
+- @memberjunction/ng-agent-client@6.2.4
+- @memberjunction/ng-base-types@6.2.4
+- @memberjunction/ng-feedback@6.2.4
+- @memberjunction/ng-notifications@6.2.4
+- @memberjunction/ng-realtime-channels@6.2.4
+- @memberjunction/core@6.2.4
+- @memberjunction/core-entities@6.2.4
+- @memberjunction/theme-engine@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

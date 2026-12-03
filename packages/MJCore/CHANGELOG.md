@@ -1,5 +1,12 @@
 # Change Log - @memberjunction/core
 
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/global@6.2.4
+- @memberjunction/sql-dialect@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

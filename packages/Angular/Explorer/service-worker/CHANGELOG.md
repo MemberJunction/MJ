@@ -1,5 +1,7 @@
 # @memberjunction/ng-explorer-service-worker
 
+## 6.2.4
+
 ## 6.2.3
 
 ## 6.2.2

@@ -1,5 +1,13 @@
 # @memberjunction/record-cloning-base
 
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/core@6.2.4
+- @memberjunction/global@6.2.4
+- @memberjunction/record-graph@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

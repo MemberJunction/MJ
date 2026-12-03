@@ -1,5 +1,15 @@
 # @memberjunction/integration-schema-builder
 
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/schema-engine@6.2.4
+- @memberjunction/integration-engine@6.2.4
+- @memberjunction/core@6.2.4
+- @memberjunction/global@6.2.4
+- @memberjunction/sql-dialect@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

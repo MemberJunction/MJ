@@ -1,5 +1,16 @@
 # Change Log - @memberjunction/entity-communications-client
 
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/communication-types@6.2.4
+- @memberjunction/entity-communications-base@6.2.4
+- @memberjunction/graphql-dataprovider@6.2.4
+- @memberjunction/core@6.2.4
+- @memberjunction/core-entities@6.2.4
+- @memberjunction/global@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

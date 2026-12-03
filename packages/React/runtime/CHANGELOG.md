@@ -1,5 +1,16 @@
 # @memberjunction/react-runtime
 
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/ai-vectors-memory@6.2.4
+- @memberjunction/graphql-dataprovider@6.2.4
+- @memberjunction/interactive-component-types@6.2.4
+- @memberjunction/core@6.2.4
+- @memberjunction/core-entities@6.2.4
+- @memberjunction/global@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

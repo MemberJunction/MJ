@@ -1,5 +1,15 @@
 # @memberjunction/archiving-engine
 
+## 6.2.4
+
+### Patch Changes
+
+- Updated dependencies [e0c4a28]
+  - @memberjunction/storage@6.2.4
+  - @memberjunction/core@6.2.4
+  - @memberjunction/core-entities@6.2.4
+  - @memberjunction/global@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

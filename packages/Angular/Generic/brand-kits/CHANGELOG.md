@@ -1,5 +1,19 @@
 # @memberjunction/ng-brand-kits
 
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/ng-base-types@6.2.4
+- @memberjunction/ng-file-storage@6.2.4
+- @memberjunction/ng-media-player@6.2.4
+- @memberjunction/ng-shared-generic@6.2.4
+- @memberjunction/ng-ui-components@6.2.4
+- @memberjunction/graphql-dataprovider@6.2.4
+- @memberjunction/core@6.2.4
+- @memberjunction/core-entities@6.2.4
+- @memberjunction/global@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

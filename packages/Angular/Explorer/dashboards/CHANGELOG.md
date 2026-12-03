@@ -1,5 +1,85 @@
 # @memberjunction/ng-dashboards
 
+## 6.2.4
+
+### Patch Changes
+
+- e0c4a28: Fix escaping order in string handling flagged by CodeQL: Google Drive queries escape backslashes before quotes, and folder lookups, file-type filters and provider-specific values are escaped too (a name with a quote no longer breaks the query), skill frontmatter and `WWW-Authenticate` descriptions escape backslashes, Component Studio emits valid accessors for non-identifier display fields and quotes field names as string literals, HTML entity decoders decode each entity once (`&amp;lt;` stays `&lt;`), the mobile HTML renderer drops out-of-range numeric entities instead of throwing, new-user domain patterns treat regex metacharacters literally, and two no-op replaces in the LinkedIn article action are removed.
+- ea63782: Testing dashboard: Submit on the Review tab now saves the review. The feedback record did not get the required reviewer, so the save failed in the browser with no message. The current user is now set as the reviewer, and a failed save writes its reason to the console. The Review queue, the feedback numbers and the run history now read saved reviews. Their queries filtered on `CreatedAt`, a field that the feedback record does not have, so a reviewed item stayed in the queue.
+- Updated dependencies [f15abca]
+  - @memberjunction/export-engine@6.2.4
+  - @memberjunction/ng-entity-viewer@6.2.4
+  - @memberjunction/ng-export-service@6.2.4
+  - @memberjunction/ng-query-viewer@6.2.4
+  - @memberjunction/ng-core-entity-forms@6.2.4
+  - @memberjunction/ng-base-forms@6.2.4
+  - @memberjunction/ng-clustering@6.2.4
+  - @memberjunction/ng-dashboard-viewer@6.2.4
+  - @memberjunction/ng-artifacts@6.2.4
+  - @memberjunction/ng-explorer-settings@6.2.4
+  - @memberjunction/ng-conversations@6.2.4
+  - @memberjunction/ai-engine-base@6.2.4
+  - @memberjunction/ai-core-plus@6.2.4
+  - @memberjunction/feature-pipelines@6.2.4
+  - @memberjunction/tag-engine-base@6.2.4
+  - @memberjunction/predictive-studio-core@6.2.4
+  - @memberjunction/video-studio-core@6.2.4
+  - @memberjunction/api-keys-base@6.2.4
+  - @memberjunction/actions-base@6.2.4
+  - @memberjunction/ng-auth-services@6.2.4
+  - @memberjunction/ng-base-application@6.2.4
+  - @memberjunction/ng-shared@6.2.4
+  - @memberjunction/ng-testing@6.2.4
+  - @memberjunction/ng-action-gallery@6.2.4
+  - @memberjunction/ng-actions@6.2.4
+  - @memberjunction/ng-agent-requests@6.2.4
+  - @memberjunction/ng-agents@6.2.4
+  - @memberjunction/ng-ai-test-harness@6.2.4
+  - @memberjunction/ng-archive-manager@6.2.4
+  - @memberjunction/ng-base-types@6.2.4
+  - @memberjunction/ng-brand-kits@6.2.4
+  - @memberjunction/ng-code-editor@6.2.4
+  - @memberjunction/ng-composer@6.2.4
+  - @memberjunction/ng-container-directives@6.2.4
+  - @memberjunction/ng-credentials@6.2.4
+  - @memberjunction/ng-entity-relationship-diagram@6.2.4
+  - @memberjunction/ng-filter-builder@6.2.4
+  - @memberjunction/ng-graph-view@6.2.4
+  - @memberjunction/ng-list-management@6.2.4
+  - @memberjunction/ng-markdown@6.2.4
+  - @memberjunction/ng-media-player@6.2.4
+  - @memberjunction/ng-map-view@6.2.4
+  - @memberjunction/ng-notifications@6.2.4
+  - @memberjunction/ng-react@6.2.4
+  - @memberjunction/ng-record-process-studio@6.2.4
+  - @memberjunction/ng-resource-permissions@6.2.4
+  - @memberjunction/ng-rubrics@6.2.4
+  - @memberjunction/ng-scheduling@6.2.4
+  - @memberjunction/ng-search@6.2.4
+  - @memberjunction/ng-shared-generic@6.2.4
+  - @memberjunction/ng-tabstrip@6.2.4
+  - @memberjunction/ng-task-graph-editor@6.2.4
+  - @memberjunction/ng-trees@6.2.4
+  - @memberjunction/ng-ui-components@6.2.4
+  - @memberjunction/ng-user-routines@6.2.4
+  - @memberjunction/ng-versions@6.2.4
+  - @memberjunction/ng-word-cloud@6.2.4
+  - @memberjunction/credentials@6.2.4
+  - @memberjunction/graphql-dataprovider@6.2.4
+  - @memberjunction/integration-engine-base@6.2.4
+  - @memberjunction/interactive-component-types@6.2.4
+  - @memberjunction/lists-base@6.2.4
+  - @memberjunction/core@6.2.4
+  - @memberjunction/core-entities@6.2.4
+  - @memberjunction/global@6.2.4
+  - @memberjunction/record-set-processor-base@6.2.4
+  - @memberjunction/rubrics-base@6.2.4
+  - @memberjunction/templates-base-types@6.2.4
+  - @memberjunction/testing-engine-base@6.2.4
+  - @memberjunction/theme-engine@6.2.4
+  - @memberjunction/work-queue-base@6.2.4
+  - @memberjunction/work-queue-core@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

@@ -1,5 +1,49 @@
 # @memberjunction/core-entities-server
 
+## 6.2.4
+
+### Patch Changes
+
+- ceead1a: Server principal lookups go through one ladder (active system user, else lowest-ID active Owner, else none) instead of "first Owner, else the first cached user" or an untrimmed `Type === 'Owner'` comparison against the padded column. New `GetServerPrincipal` / `ResolveServerPrincipalFrom` in `@memberjunction/generic-database-provider` and `ResolveServerPrincipal` in `@memberjunction/server`; in-process CodeGen and RSU processing skip with an error when there is no principal. MJAPI logs at startup when a provisioning setting resolves to a non-Owner. The `newUserRoles` templates are tested against the shipped default, and an integration check asserts `User.Email` is unique.
+- 63d5fc5: A parameter a query passes straight to a composed query (`{{query:"Path/Child(X=X)"}}`) is now required only when the composed query's parameter is required. Before, the pass-through alone made it required, so a query that only forwarded an optional filter refused every run without it ("Required parameter 'X' is missing"), and every query composing it had to pass the value too (`MJQ_COMPOSITION_MISSING_ARGUMENT`).
+  - `TemplateParameter.IsRequired` no longer counts a pass-through argument; the new `ForwardedTo` lists the composed parameters such an argument feeds, and `ParameterUse.ForwardedTo` marks the use. A `default(…)` wrapping a whole composition argument (`Child(X=X | default('ARP'))`) now makes it optional, like a `default` in a hole. An argument expression that reads the parameter (`Lo=Floor + 4`) still makes it required.
+  - Query extraction sets a pass-through parameter's stored `IsRequired` from the composed query's stored parameter row (a server-set row never requires it). A chain resolves one level at a time; `mj query refresh` re-extracts queries dependencies first, so rows written before this change are corrected by a refresh. A composed query that cannot be read leaves the parameter optional, with a note in `ExtractionMessage`. `Manual` rows keep their flag as before.
+
+- 5feebaf: Security fix in Widget Guest row filters (backport #6165).
+- Updated dependencies [ceead1a]
+- Updated dependencies [63d5fc5]
+- Updated dependencies [f15abca]
+- Updated dependencies [8ebbe77]
+  - @memberjunction/generic-database-provider@6.2.4
+  - @memberjunction/sqlserver-dataprovider@6.2.4
+  - @memberjunction/sql-parser@6.2.4
+  - @memberjunction/scheduling-engine@6.2.4
+  - @memberjunction/aiengine@6.2.4
+  - @memberjunction/tag-engine@6.2.4
+  - @memberjunction/ai-prompts@6.2.4
+  - @memberjunction/ai-vector-dupe@6.2.4
+  - @memberjunction/templates@6.2.4
+  - @memberjunction/ai-provider-bundle@6.2.4
+  - @memberjunction/communication-engine@6.2.4
+  - @memberjunction/ai-engine-base@6.2.4
+  - @memberjunction/ai@6.2.4
+  - @memberjunction/ai-core-plus@6.2.4
+  - @memberjunction/feature-pipelines@6.2.4
+  - @memberjunction/predictive-studio-core@6.2.4
+  - @memberjunction/ai-vectordb@6.2.4
+  - @memberjunction/ai-vectors-memory@6.2.4
+  - @memberjunction/actions-base@6.2.4
+  - @memberjunction/communication-types@6.2.4
+  - @memberjunction/doc-utils@6.2.4
+  - @memberjunction/integration-engine@6.2.4
+  - @memberjunction/integration-pk-classifier@6.2.4
+  - @memberjunction/core@6.2.4
+  - @memberjunction/core-entities@6.2.4
+  - @memberjunction/global@6.2.4
+  - @memberjunction/rubrics-base@6.2.4
+  - @memberjunction/sql-converter@6.2.4
+  - @memberjunction/sql-dialect@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

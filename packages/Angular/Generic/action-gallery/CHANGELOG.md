@@ -1,5 +1,18 @@
 # @memberjunction/ng-action-gallery
 
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/ng-ai-test-harness@6.2.4
+- @memberjunction/ng-base-types@6.2.4
+- @memberjunction/ng-container-directives@6.2.4
+- @memberjunction/ng-shared-generic@6.2.4
+- @memberjunction/ng-ui-components@6.2.4
+- @memberjunction/core@6.2.4
+- @memberjunction/core-entities@6.2.4
+- @memberjunction/global@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

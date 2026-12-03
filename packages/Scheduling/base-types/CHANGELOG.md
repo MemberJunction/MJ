@@ -1,5 +1,11 @@
 # @memberjunction/scheduling-base-types
 
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/global@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

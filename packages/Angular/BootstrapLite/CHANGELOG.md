@@ -1,5 +1,32 @@
 # @memberjunction/ng-bootstrap-lite
 
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/ng-explorer-core@6.2.4
+- @memberjunction/ng-entity-viewer@6.2.4
+- @memberjunction/ng-core-entity-forms@6.2.4
+- @memberjunction/ng-dashboard-viewer@6.2.4
+- @memberjunction/ng-artifacts@6.2.4
+- @memberjunction/ng-conversations@6.2.4
+- @memberjunction/ai-engine-base@6.2.4
+- @memberjunction/ai-core-plus@6.2.4
+- @memberjunction/feature-pipelines@6.2.4
+- @memberjunction/ai-realtime-client@6.2.4
+- @memberjunction/ai-vectors-memory@6.2.4
+- @memberjunction/actions-base@6.2.4
+- @memberjunction/ng-auth-services@6.2.4
+- @memberjunction/ng-shared@6.2.4
+- @memberjunction/ng-entity-action-ux@6.2.4
+- @memberjunction/ng-file-storage@6.2.4
+- @memberjunction/communication-types@6.2.4
+- @memberjunction/entity-communications-base@6.2.4
+- @memberjunction/graphql-dataprovider@6.2.4
+- @memberjunction/core@6.2.4
+- @memberjunction/core-entities@6.2.4
+- @memberjunction/rubrics-base@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

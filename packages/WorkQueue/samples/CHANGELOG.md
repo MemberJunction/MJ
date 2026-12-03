@@ -1,5 +1,13 @@
 # @memberjunction/work-queue-samples
 
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/work-queue-engine@6.2.4
+- @memberjunction/global@6.2.4
+- @memberjunction/work-queue-core@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

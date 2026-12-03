@@ -1,5 +1,120 @@
 # Change Log - @memberjunction/server
 
+## 6.2.4
+
+### Patch Changes
+
+- 474bc49: API-key scope checks fail closed. `CheckAPIKeyScopeAndLog` now enforces the application-active ceiling (shared decision path with `CheckAPIKeyScope`); `RESTEndpointHandler` normalizes its include/exclude lists to lowercase. (The timed scope-cache refresh in this change already shipped on this line via #6509.)
+- ceead1a: Server principal lookups go through one ladder (active system user, else lowest-ID active Owner, else none) instead of "first Owner, else the first cached user" or an untrimmed `Type === 'Owner'` comparison against the padded column. New `GetServerPrincipal` / `ResolveServerPrincipalFrom` in `@memberjunction/generic-database-provider` and `ResolveServerPrincipal` in `@memberjunction/server`; in-process CodeGen and RSU processing skip with an error when there is no principal. MJAPI logs at startup when a provisioning setting resolves to a non-Owner. The `newUserRoles` templates are tested against the shipped default, and an integration check asserts `User.Email` is unique.
+- e0c4a28: Fix escaping order in string handling flagged by CodeQL: Google Drive queries escape backslashes before quotes, and folder lookups, file-type filters and provider-specific values are escaped too (a name with a quote no longer breaks the query), skill frontmatter and `WWW-Authenticate` descriptions escape backslashes, Component Studio emits valid accessors for non-identifier display fields and quotes field names as string literals, HTML entity decoders decode each entity once (`&amp;lt;` stays `&lt;`), the mobile HTML renderer drops out-of-range numeric entities instead of throwing, new-user domain patterns treat regex metacharacters literally, and two no-op replaces in the LinkedIn article action are removed.
+- 22fb138: Magic-link redemption no longer creates an application's first Application Roles row, so an application open to everyone stays open; an allowlisted application still gets the invited role once. The role lookup filter is escaped. Backport of the #3537 part of #6295.
+- 088fa3b: REST API-key scope checks now run the same check as the GraphQL resolvers: the key is looked up as the system user and a `full_access` key passes. Looking the key up as the key's own user answered 403 "API key not found" on REST writes and views for any user who cannot read `MJ: API Keys`.
+- f15abca: Security hardening sweep: Data Mapper refuses templates that reach JavaScript internals (SSTI defense) and drops nunjucks function globals; HTTP Request action strips credential headers on cross-origin redirects; /media serves only passive content types inline (attachment otherwise) and adds Referrer-Policy: no-referrer; /media/upload-stage verifies the upload token before buffering the request body; REST transport now enforces API-key scopes (entity:create/update/delete, view:run, view:batch) like GraphQL, including on the entity list route; multi-tenancy header mode rejects requests that omit the tenant header instead of degrading to an unscoped session (admin roles and the system user exempt); MCP server stops accepting API keys from query strings and compares the system key in constant time; CSV export neutralizes leading formula characters in text cells (signed numbers stay as they are); user-search terms refuse structural SQL characters when a UserSearchParamFormatAPI format splices the term outside a string literal.
+- 5e85665: Security fix for multi-tenancy header mode: REST requests now run with the request's tenant context, as GraphQL requests do.
+- Updated dependencies [5e73e7e]
+- Updated dependencies [ceead1a]
+- Updated dependencies [e0c4a28]
+- Updated dependencies [63d5fc5]
+- Updated dependencies [f15abca]
+- Updated dependencies [8ebbe77]
+- Updated dependencies [5feebaf]
+  - @memberjunction/livekit-room-server@6.2.4
+  - @memberjunction/ai-bridge-server@6.2.4
+  - @memberjunction/generic-database-provider@6.2.4
+  - @memberjunction/sqlserver-dataprovider@6.2.4
+  - @memberjunction/codegen-lib@6.2.4
+  - @memberjunction/core-entities-server@6.2.4
+  - @memberjunction/storage@6.2.4
+  - @memberjunction/ai-agents@6.2.4
+  - @memberjunction/core-actions@6.2.4
+  - @memberjunction/actions-bizapps-social@6.2.4
+  - @memberjunction/sql-parser@6.2.4
+  - @memberjunction/notifications@6.2.4
+  - @memberjunction/postgresql-dataprovider@6.2.4
+  - @memberjunction/work-queue-engine@6.2.4
+  - @memberjunction/communication-ms-graph@6.2.4
+  - @memberjunction/external-change-detection@6.2.4
+  - @memberjunction/scheduling-engine@6.2.4
+  - @memberjunction/aiengine@6.2.4
+  - @memberjunction/search-engine@6.2.4
+  - @memberjunction/esignature@6.2.4
+  - @memberjunction/ai-agent-manager@6.2.4
+  - @memberjunction/task-graph@6.2.4
+  - @memberjunction/testing-engine@6.2.4
+  - @memberjunction/scheduling-actions@6.2.4
+  - @memberjunction/tag-engine@6.2.4
+  - @memberjunction/computer-use-engine@6.2.4
+  - @memberjunction/ai-prompts@6.2.4
+  - @memberjunction/ai-vector-dupe@6.2.4
+  - @memberjunction/ai-vectors-pinecone@6.2.4
+  - @memberjunction/ai-vector-sync@6.2.4
+  - @memberjunction/queue@6.2.4
+  - @memberjunction/templates@6.2.4
+  - @memberjunction/ai-agent-manager-actions@6.2.4
+  - @memberjunction/clustering-engine@6.2.4
+  - @memberjunction/ai-provider-bundle@6.2.4
+  - @memberjunction/schema-engine@6.2.4
+  - @memberjunction/communication-engine@6.2.4
+  - @memberjunction/integration-schema-builder@6.2.4
+  - @memberjunction/entity-communications-server@6.2.4
+  - @memberjunction/ai-engine-base@6.2.4
+  - @memberjunction/computer-use@6.2.4
+  - @memberjunction/ai@6.2.4
+  - @memberjunction/ai-core-plus@6.2.4
+  - @memberjunction/tag-engine-base@6.2.4
+  - @memberjunction/ai-mcp-client@6.2.4
+  - @memberjunction/ai-bridge-base@6.2.4
+  - @memberjunction/ai-bridge-ringcentral@6.2.4
+  - @memberjunction/ai-bridge-teams@6.2.4
+  - @memberjunction/ai-bridge-twilio@6.2.4
+  - @memberjunction/ai-bridge-vonage@6.2.4
+  - @memberjunction/remote-browser-base@6.2.4
+  - @memberjunction/remote-browser-cdp@6.2.4
+  - @memberjunction/remote-browser-selfhost@6.2.4
+  - @memberjunction/remote-browser-server@6.2.4
+  - @memberjunction/ai-vectordb@6.2.4
+  - @memberjunction/api-keys@6.2.4
+  - @memberjunction/actions-apollo@6.2.4
+  - @memberjunction/actions-base@6.2.4
+  - @memberjunction/actions-bizapps-accounting@6.2.4
+  - @memberjunction/actions-bizapps-crm@6.2.4
+  - @memberjunction/actions-bizapps-formbuilders@6.2.4
+  - @memberjunction/actions-bizapps-lms@6.2.4
+  - @memberjunction/actions@6.2.4
+  - @memberjunction/actions-peopledatalabs@6.2.4
+  - @memberjunction/auth-providers@6.2.4
+  - @memberjunction/communication-types@6.2.4
+  - @memberjunction/entity-communications-base@6.2.4
+  - @memberjunction/communication-sendgrid@6.2.4
+  - @memberjunction/component-registry-client-sdk@6.2.4
+  - @memberjunction/config@6.2.4
+  - @memberjunction/credentials@6.2.4
+  - @memberjunction/doc-utils@6.2.4
+  - @memberjunction/encryption@6.2.4
+  - @memberjunction/graphql-dataprovider@6.2.4
+  - @memberjunction/integration-engine@6.2.4
+  - @memberjunction/integration-engine-base@6.2.4
+  - @memberjunction/integration-progress-artifacts@6.2.4
+  - @memberjunction/interactive-component-types@6.2.4
+  - @memberjunction/lists-base@6.2.4
+  - @memberjunction/lists@6.2.4
+  - @memberjunction/core@6.2.4
+  - @memberjunction/core-entities@6.2.4
+  - @memberjunction/data-context@6.2.4
+  - @memberjunction/data-context-server@6.2.4
+  - @memberjunction/global@6.2.4
+  - @memberjunction/network-utils@6.2.4
+  - @memberjunction/record-cloning@6.2.4
+  - @memberjunction/record-comparison@6.2.4
+  - @memberjunction/redis-provider@6.2.4
+  - @memberjunction/sql-dialect@6.2.4
+  - @memberjunction/scheduling-engine-base@6.2.4
+  - @memberjunction/scheduling-base-types@6.2.4
+  - @memberjunction/server-extensions-core@6.2.4
+  - @memberjunction/testing-engine-base@6.2.4
+  - @memberjunction/theme-engine@6.2.4
+  - @memberjunction/version-history@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

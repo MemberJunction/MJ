@@ -1,5 +1,18 @@
 # Change Log - @memberjunction/actions
 
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/ai@6.2.4
+- @memberjunction/actions-base@6.2.4
+- @memberjunction/code-execution@6.2.4
+- @memberjunction/action-runtime@6.2.4
+- @memberjunction/doc-utils@6.2.4
+- @memberjunction/core@6.2.4
+- @memberjunction/core-entities@6.2.4
+- @memberjunction/global@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes

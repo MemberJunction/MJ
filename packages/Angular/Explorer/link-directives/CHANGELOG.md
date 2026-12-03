@@ -1,5 +1,13 @@
 # Change Log - @memberjunction/ng-link-directives
 
+## 6.2.4
+
+### Patch Changes
+
+- @memberjunction/ng-shared@6.2.4
+- @memberjunction/ng-base-types@6.2.4
+- @memberjunction/core@6.2.4
+
 ## 6.2.3
 
 ### Patch Changes
