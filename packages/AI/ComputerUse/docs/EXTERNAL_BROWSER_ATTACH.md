@@ -243,6 +243,24 @@ cfg.Connect = process.env.BROWSERLESS_WS!; // e.g. 'wss://chrome.browserless.io?
 
 Same code, same flow. If the endpoint hands you raw CDP over a websocket, set `ConnectType = 'cdp'`.
 
+### Recipe D — Attach to a hosted Chrome with a raw CDP WebSocket
+
+Some hosted-browser services return a browser-level `wss://` URL instead of an HTML discovery URL. That URL speaks Chrome DevTools Protocol, so set `ConnectType = 'cdp'` explicitly and keep the complete credential-bearing URL in a private environment value:
+
+```typescript
+const endpoint = process.env.BROWSER_CDP_URL;
+if (!endpoint) throw new Error('Set BROWSER_CDP_URL to a browser-level CDP endpoint');
+
+const cfg = new BrowserConfig();
+cfg.Connect = endpoint;
+cfg.ConnectType = 'cdp';
+cfg.ReuseExistingContext = false;
+```
+
+The default isolated context is appropriate for independent checks. Set `ReuseExistingContext = true` only when the agent should intentionally share the attached browser's existing cookies and session. The provider owns browser lifecycle; `Close()` closes the adapter's page, or the context it created, and leaves the hosted browser running.
+
+For one verified hosted setup, the [Cloudbrowser virtual-browser guide](https://cloudbrowser.tv/virtual-browser) shows how to prepare a Chrome profile and issue a browser-level CDP URL.
+
 ---
 
 ## Ownership and lifecycle — what gets closed?
