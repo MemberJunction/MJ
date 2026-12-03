@@ -113,6 +113,9 @@ import {
     IsPostRunViewProtectedEntity,
     GetRecordChangeQueryRowFilter,
     WellKnownUserSource,
+    RLSSessionContext,
+    RLSSessionStamp,
+    MarkInternalRLSSessionStampSkip,
 } from '@memberjunction/core';
 
 import { BytesToBase64, EscapeSQLString, GroupByUUID, IndexByUUID, IsByteArray, IsValidUUID, MJGlobal, NormalizeUUID, ScanSQLForScreening, SQLExpressionValidator, UnwrapPhraseQuotes, UUIDsEqual, UUIDSet } from '@memberjunction/global';
@@ -178,10 +181,13 @@ import {
     WidenUpdateSnapshots,
 } from './recordChangeSnapshot.js';
 import { NodeAsyncServerOperationScopeTracker } from './NodeAsyncServerOperationScopeTracker.js';
+import { NodeAsyncRLSIdentityTracker } from './NodeAsyncRLSIdentityTracker.js';
 
 // Install Node AsyncLocalStorage-backed authority scope tracker on server startup so concurrent
 // in-flight requests / remote operations maintain isolated ServerOperationScopeFrame stacks.
 ServerOperationScopeManager.Instance.SetTracker(new NodeAsyncServerOperationScopeTracker());
+// Install Node AsyncLocalStorage-backed request identity tracker for per-statement native RLS stamping.
+RLSSessionContext.Instance.SetTracker(new NodeAsyncRLSIdentityTracker());
 import { EncryptionEngine, IsEncryptionKeyUnavailable, ReportEncryptionKeyUnavailable } from '@memberjunction/encryption';
 import { GeoCodeSyncService, GeocodeResult } from '@memberjunction/geo-core';
 
@@ -597,6 +603,63 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * legacy full-row parameter binding across all saves.
      */
     public DeltaUpdates: boolean = true;
+
+    /**
+     * Enables per-statement database session identity stamping (`sp_set_session_context` on SQL Server,
+     * `set_config(..., true)` on PostgreSQL) under MJ's shared service login.
+     *
+     * Defaults to `false` — new native RLS behaviour ships switched off until explicitly opted in.
+     * When `false`, database execution incurs zero extra statements or parameter bindings.
+     */
+    public EnableRLSSessionStamping: boolean = false;
+
+    /**
+     * When `true` alongside {@link EnableRLSSessionStamping}, logs the caller label for any SQL
+     * statement that reaches execution with neither an explicit `contextUser` nor an ambient
+     * AsyncLocalStorage request user (causing an unstamped fail-closed stamp).
+     */
+    public LogUnstampedRLSStatements: boolean = false;
+
+    /**
+     * Optional observer invoked whenever a SQL statement resolves an unstamped fail-closed
+     * {@link RLSSessionStamp} while {@link EnableRLSSessionStamping} is enabled. Useful for
+     * tests and telemetry that assert zero missed caller paths.
+     */
+    public OnUnstampedRLSStatement?: (callerLabel: string) => void;
+
+    /**
+     * Public accessor for platform drivers and transaction groups to resolve the normalized
+     * {@link RLSSessionStamp} for an upcoming database execution.
+     */
+    public ResolveRLSSessionStamp(
+        contextUser: UserInfo | null | undefined,
+        callerLabel?: string
+    ): RLSSessionStamp {
+        return this.resolveRLSSessionStamp(contextUser, callerLabel);
+    }
+
+    /**
+     * Resolves the normalized {@link RLSSessionStamp} for an upcoming database execution,
+     * falling back from explicit `contextUser` to the ambient request-scoped `AsyncLocalStorage`
+     * identity and otherwise returning a fail-closed empty stamp (clearing all 8 `mj.*` keys).
+     */
+    protected resolveRLSSessionStamp(
+        contextUser: UserInfo | null | undefined,
+        callerLabel?: string
+    ): RLSSessionStamp {
+        return RLSSessionContext.Instance.ResolveStampForExecution(contextUser, {
+            callerLabel,
+            onUnstamped: (label: string) => {
+                if (this.LogUnstampedRLSStatements) {
+                    LogStatusEx({
+                        message: `[RLS Session Stamp] Unstamped SQL execution (fail-closed): ${label}`,
+                        verboseOnly: false,
+                    });
+                }
+                this.OnUnstampedRLSStatement?.(label);
+            },
+        });
+    }
 
     /**
      * Installs {@link ProviderConfigDataBase.LocalStorageProvider}, when the configuration carries
@@ -7486,8 +7549,65 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      *
      * @returns why the screen refused the draft, for the operator log; null when it may run
      */
+    /**
+     * Built-in Approved queries that embed their own caller-scoped authorization in SQL
+     * (`Context.UserID`) and are therefore permitted to run without an explicit role list
+     * even though they read `PostRunView`-protected entities.
+     */
+    private static isSelfScopedProtectedQuery(query: MJQueryEntityExtended): boolean {
+        return Boolean(
+            query.ID &&
+            GenericDatabaseProvider.RESTRICTED_MAGIC_LINK_ARTIFACT_QUERY_IDS.has(NormalizeUUID(query.ID))
+        );
+    }
+
     private draftScreenRefusal(query: MJQueryEntityExtended, renderedSQL: string, user: UserInfo): string | null {
-        if (query.Status === 'Approved' || GenericDatabaseProvider.roleListGrants(query)) return null;
+        if (GenericDatabaseProvider.roleListGrants(query)) return null;
+
+        // PostRunView-protected entities (such as Conversations, Conversation Details, Artifacts,
+        // and their children) enforce per-user read authorization in server hooks that raw SQL
+        // cannot invoke. Role-less queries reading these entities — whether Pending drafts (even
+        // for Queries: Approve / Owner holders) or Approved queries outside the built-in
+        // self-scoped set — require an explicit MJ: Query Permissions role list.
+        const isAllowedBuiltIn =
+            query.Status === 'Approved' && GenericDatabaseProvider.isSelfScopedProtectedQuery(query);
+        if (!isAllowedBuiltIn && !WellKnownUserSource.Instance.IsSystemUser(user)) {
+            let protectedEntities: EntityInfo[];
+            try {
+                protectedEntities = ClientClauseScreen.FindPostRunViewProtectedEntities(
+                    renderedSQL,
+                    this.Entities,
+                    this.Dialect,
+                    `query '${query.Name}'`,
+                    query.Status !== 'Approved',
+                );
+            } catch (e) {
+                return e instanceof Error ? e.message : String(e);
+            }
+            const isOwner = GenericDatabaseProvider.isSystemOrOwnerUser(user);
+            const blockedProtected = protectedEntities.filter((e) => {
+                if (query.Status !== 'Approved') {
+                    return true;
+                }
+                const normName = e.Name.trim().toLowerCase();
+                if (
+                    normName === GenericDatabaseProvider.RECORD_CHANGES_ENTITY_LOWER &&
+                    GetRecordChangeQueryRowFilter() !== null
+                ) {
+                    return false;
+                }
+                if (isOwner && GenericDatabaseProvider.RUN_QUERY_RESTRICTED_POST_RUN_VIEW_ENTITIES.has(normName)) {
+                    return false;
+                }
+                return true;
+            });
+            if (blockedProtected.length > 0) {
+                const names = blockedProtected.map((e) => `'${e.Name}'`).join(', ');
+                return `query '${query.Name}' reads PostRunView-protected entity ${names} without an explicit MJ: Query Permissions role list`;
+            }
+        }
+
+        if (query.Status === 'Approved') return null;
         if (GenericDatabaseProvider.exemptFromDraftScreen(user, this)) return null;
         try {
             ClientClauseScreen.AssertStatementReadsUnscopedEntityViews(renderedSQL, this.Entities, this.Dialect, user, `draft query '${query.Name}'`);
@@ -10969,17 +11089,23 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      *   If the task begins a transaction while another is open on this instance, it joins that one as
      *   a savepoint (logged) — a task that needs its own transaction belongs on an independent instance.
      */
+    private bindTaskToCurrentRLSIdentity(task: PostCommitTask): PostCommitTask {
+        const capturedUser = RLSSessionContext.Instance.GetAmbientUser();
+        return () => RLSSessionContext.Instance.RunWithUser(capturedUser, task);
+    }
+
     public override RunAfterCommit(task: PostCommitTask, description: string = 'post-commit task', token?: PostCommitToken): void {
+        const boundTask = this.bindTaskToCurrentRLSIdentity(task);
         if (token) {
-            this.registerPostCommitTaskWithToken(task, description, token);
+            this.registerPostCommitTaskWithToken(boundTask, description, token);
             return;
         }
         if (!this.IsCallerInAmbientTransaction()) {
             // No transaction open, or not the caller's: either way the task is not tied to one.
-            this.runDetachedTask(task, description);
+            this.runDetachedTask(boundTask, description);
             return;
         }
-        this._postCommitTasks.push({ Task: task, Description: description, Depth: this._transactionDepth });
+        this._postCommitTasks.push({ Task: boundTask, Description: description, Depth: this._transactionDepth });
     }
 
     /**
@@ -11000,16 +11126,17 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             this.RunAfterCommit(task, description, token);
             return;
         }
+        const boundTask = this.bindTaskToCurrentRLSIdentity(task);
         if (token) {
-            this.registerPostCommitTaskWithToken(task, description, token, coalesceKey, mode);
+            this.registerPostCommitTaskWithToken(boundTask, description, token, coalesceKey, mode);
             return;
         }
         if (!this.IsCallerInAmbientTransaction()) {
-            this.EnqueueDetachedCoalescedTask(coalesceKey, task, description, mode);
+            this.EnqueueDetachedCoalescedTask(coalesceKey, boundTask, description, mode);
             return;
         }
         this._postCommitTasks.push({
-            Task: task,
+            Task: boundTask,
             Description: description,
             Depth: this._transactionDepth,
             CoalesceKey: coalesceKey,
@@ -11362,7 +11489,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
     /** Savepoint SQL is the provider's own bookkeeping: it must reach the handle whichever scope settles the frame. */
     private async executeTransactionControlSQL(sql: string, description: string): Promise<void> {
-        await this._affinity.RunAsMember(() => this.ExecuteSQL(sql, undefined, { description, ignoreLogging: true }));
+        await this._affinity.RunAsMember(() =>
+            this.ExecuteSQL(sql, undefined, MarkInternalRLSSessionStampSkip({ description, ignoreLogging: true }, 'tx-control'))
+        );
     }
 
     private async createSavepoint(savepointName: string): Promise<void> {

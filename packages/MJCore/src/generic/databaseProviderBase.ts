@@ -20,7 +20,9 @@ import { GetDialect, SQLDialect } from "@memberjunction/sql-dialect";
 import { EntityLifecyclePolicyEngine } from "./entityLifecyclePolicy";
 import { DocumentNumberingEngine } from "./documentNumberingEngine";
 import { CrossEntityPolicyEngine } from "./crossEntityPolicyEngine";
-import { GetDataHooks, PostRunViewHook } from "./dataHooks";
+import { GetDataHooks, IsPostRunViewProtectedEntity, PostRunViewHook } from "./dataHooks";
+import { WellKnownUserSource } from "./wellKnownUserSource";
+import { RLSSessionContext } from "./rlsSessionIdentity";
 
 // Re-export PlatformSQL types from their canonical location for backward compatibility
 export { DatabasePlatform, PlatformSQL, IsPlatformSQL } from "./platformSQL";
@@ -2206,6 +2208,35 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             if (entity && !this.CanUserReadRecordName(entity, contextUser)) {
                 return '';
             }
+            if (entity && IsPostRunViewProtectedEntity(entity.Name)) {
+                if (!contextUser) {
+                    return '';
+                }
+                if (!WellKnownUserSource.Instance.IsSystemUser(contextUser)) {
+                    const keyFields = this.RecordNameKeyFieldsOf(entity, compositeKey);
+                    if (!keyFields) {
+                        return '';
+                    }
+                    const pkFilter = compositeKey.KeyValuePairs.map((kv, idx) => {
+                        const col = this.QuoteIdentifier(keyFields[idx].Name);
+                        return `${col} = '${EscapeSQLString(String(kv.Value ?? ''))}'`;
+                    }).join(' AND ');
+                    const visRes = await this.RunView<Record<string, unknown>>(
+                        {
+                            EntityName: entity.Name,
+                            ExtraFilter: pkFilter,
+                            Fields: keyFields.map(f => f.Name),
+                            MaxRows: 1,
+                            SkipTotalRowCount: true,
+                            ResultType: 'simple',
+                        },
+                        contextUser,
+                    );
+                    if (!visRes.Success || !visRes.Results || visRes.Results.length === 0) {
+                        return '';
+                    }
+                }
+            }
             const query = this.BuildEntityRecordNameSQL(entityName, compositeKey, contextUser);
             if (query) {
                 const data = await this.ExecuteSQL<Record<string, unknown>>(query.SQL, query.Parameters, undefined, contextUser);
@@ -2270,6 +2301,16 @@ export abstract class DatabaseProviderBase extends ProviderBase {
      * 7. Post-save cleanup via OnSaveCompleted hook (ISA propagation, etc.)
      */
     public async Save(entity: BaseEntity, user: UserInfo, options: EntitySaveOptions): Promise<{}> {
+        // Bind explicit save user into ambient RLS context when called outside an HTTP/request
+        // scope (e.g. pre-auth webhooks, background workers) so post-commit RunAfterCommit /
+        // ScheduleAfterCommit callbacks and internal hooks inherit the caller's identity.
+        if (user && !RLSSessionContext.Instance.GetAmbientUser()) {
+            return RLSSessionContext.Instance.RunWithUser(user, () => this.saveWithBoundContext(entity, user, options));
+        }
+        return this.saveWithBoundContext(entity, user, options);
+    }
+
+    private async saveWithBoundContext(entity: BaseEntity, user: UserInfo, options: EntitySaveOptions): Promise<{}> {
         const entityResult = new BaseEntityResult();
         let autoNumberTxScope: EntityTransactionScope | null = null;
         let autoNumberTxCommitted = false;
@@ -2766,6 +2807,13 @@ export abstract class DatabaseProviderBase extends ProviderBase {
      * 6. After-delete actions via OnAfterDeleteExecute hook
      */
     public async Delete(entity: BaseEntity, options: EntityDeleteOptions, user: UserInfo): Promise<boolean> {
+        if (user && !RLSSessionContext.Instance.GetAmbientUser()) {
+            return RLSSessionContext.Instance.RunWithUser(user, () => this.deleteWithBoundContext(entity, options, user));
+        }
+        return this.deleteWithBoundContext(entity, options, user);
+    }
+
+    private async deleteWithBoundContext(entity: BaseEntity, options: EntityDeleteOptions, user: UserInfo): Promise<boolean> {
         const entityResult = new BaseEntityResult();
         let transactionPreprocessingRegistered = false;
         let transactionReadyRaised = false;

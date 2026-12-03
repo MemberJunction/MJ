@@ -159,6 +159,8 @@ import { CanonWave4ScopeGraphsChecks } from '../checks/canon-wave4-scope-graphs.
 import { CanonWave4ProposalLedgerChecks } from '../checks/canon-wave4-proposal-ledger.checks';
 import { CanonWave4ContextResolverChecks } from '../checks/canon-wave4-context-resolver.checks';
 import { CanonWave4InstancePrecedenceChecks } from '../checks/canon-wave4-instance-precedence.checks';
+import { ConversationReadHardeningChecks } from '../checks/conversation-read-hardening.checks';
+import { NativeRLSProofSliceChecks } from '../checks/native-rls-proof-slice.checks';
 
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
 
@@ -382,6 +384,8 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['canon-wave4-proposal-ledger', CanonWave4ProposalLedgerChecks, 3], // W4L1-W4L3 Wave 4 Slice 4.2 proposal ledger, Frozen Test #8, non-waking settlement & D43 source retraction (IT213)
         ['canon-wave4-context-resolver', CanonWave4ContextResolverChecks, 4], // W4C1-W4C4 Wave 4 Slice 4.3 CanonContextResolver, Frozen Test #7, D11/D13/D37/D44/D47/D63/D64 & real BaseAgent route (IT214)
         ['canon-wave4-instance-precedence', CanonWave4InstancePrecedenceChecks, 3], // W4I1-W4I3 Wave 4 Slice 4.5 D62 agent instance instructions, persona precedence & owner-first conflict routing (IT215)
+        ['conversation-read-hardening', ConversationReadHardeningChecks, 9], // CRH1-CRH9 conversation read authorization, child entities, feedback queries, single-record reads, counts, role grants & support audit, mentions, anchored writes, PG caller SQL (IT216)
+        ['native-rls-proof-slice', NativeRLSProofSliceChecks, 10], // NRP1-NRP10 Wave 2a native RLS proof slice: shared non-bypass login, max-2 pool reuse, unstamped/skip fail-closed, CRUD save readback, 6-persona parity, caller-SQL refusal, bypass/FORCE RLS, latency+proxy+saturation benchmarks, shared-cache isolation & real MJAPI unstamped census (IT217)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -514,6 +518,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'conversation-authorship-client': 13,
         'conversation-delete-client': 3,
         'conversation-compaction': 23,
+        'conversation-read-hardening': 9,
         'dataset-cache': 4,
         'diagnostics': 4,
         'docs-slides-sheets-library': 10,
@@ -560,6 +565,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'metadata-sync': 9,
         'metadata-sync-push': 12,
         'metadata-sync-queries': 11,
+        'native-rls-proof-slice': 10,
         'native-tool-calling-live': 4,
         'native-tool-loop': 14,
         'native-tool-loop-live': 3,
@@ -779,7 +785,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(327);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(329);
     });
 });
 
@@ -911,6 +917,14 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'conversation-delete-client.CD1',
         'conversation-delete-client.CD2',
         'conversation-delete-client.CD3',
+        'conversation-read-hardening.CRH1',
+        'conversation-read-hardening.CRH2',
+        'conversation-read-hardening.CRH3',
+        'conversation-read-hardening.CRH4',
+        'conversation-read-hardening.CRH5',
+        'conversation-read-hardening.CRH6',
+        'conversation-read-hardening.CRH7',
+        'conversation-read-hardening.CRH8',
         'docs-semantic-graph.DSG2',
         'docs-semantic-graph.DSG3',
         'docs-semantic-graph.DSG4',
@@ -1044,6 +1058,16 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'metadata-sync-push.MSP7',
         'metadata-sync-push.MSP8',
         'metadata-sync-push.MSP9',
+        'native-rls-proof-slice.NRP1',
+        'native-rls-proof-slice.NRP10',
+        'native-rls-proof-slice.NRP2',
+        'native-rls-proof-slice.NRP3',
+        'native-rls-proof-slice.NRP4',
+        'native-rls-proof-slice.NRP5',
+        'native-rls-proof-slice.NRP6',
+        'native-rls-proof-slice.NRP7',
+        'native-rls-proof-slice.NRP8',
+        'native-rls-proof-slice.NRP9',
         'nested-transactions.NT1',
         'nested-transactions.NT10',
         'nested-transactions.NT2',
