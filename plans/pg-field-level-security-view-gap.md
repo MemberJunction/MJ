@@ -22,7 +22,7 @@ Checked on `next` at `bf2ea8314`.
   - `migrations-pg/v6/V202611091235__v6.3.x__Store_Entity_Programmatic_Names.pg.sql` (line 182, the current definition)
 - The SQL Server twin of the last one, `migrations/v6/V202611091235__v6.3.x__Store_Entity_Programmatic_Names.sql` line 265, is `CREATE OR ALTER VIEW … SELECT e.*, …`.
 - So the PostgreSQL view has never returned the column since it was added in 6.1. The gap is in every release from 6.1 on, including `6.3.0-edge.3`.
-- The current PostgreSQL column list also omits `AutoUpdateDisplayName`, although `V202610291300` exists to add that column. That is the same fault with a smaller effect.
+- `AutoUpdateDisplayName` is present in the current PostgreSQL column list (line 263 of `V202611091235`, added by `V202610291300`). `EnableFieldLevelSecurity` is the only `Entity` column confirmed missing; step 1 below still compares the whole column list.
 - CI evidence: `canon-wave2-authority.W2A3` asserts that a reader denied `AuthorityTierID` on `MJ: Graph Edges` does not get the tier. It passes on SQL Server. On PostgreSQL it passes only because the test fixture sets the flag on the loaded `EntityInfo` by hand (`packages/TestingFramework/integration-test-suite/src/checks/canon-wave2-security.fixtures.ts`, the block marked "Finding 310"). When a background metadata reload ran between two calls, the flag went back to false and the denied reader received the real tier ([job log](https://github.com/MemberJunction/MJ/actions/runs/46947318823/job/143701048147)).
 
 Not verified: a manual check on a live PostgreSQL host with a real role and a denied field. The reading of the code and the CI run agree, but that check should be the first step of the work.
@@ -33,7 +33,7 @@ Any host on PostgreSQL that has turned on field-level security for an entity and
 
 ## Proposed fix
 
-1. **A new PostgreSQL migration that recreates `__mj."vwEntities"` with every column of `__mj."Entity"`**, adding `EnableFieldLevelSecurity` and `AutoUpdateDisplayName`, and refreshes the views that read it (`vwEntityFields` joins it twice). The shipped migrations are not edited. Decide whether a SQL Server migration with the same version is needed as an empty twin, or whether this goes in as a `.pg-only.sql` file like `V202608202230`.
+1. **A new PostgreSQL migration that recreates `__mj."vwEntities"` with every column of `__mj."Entity"`**, adding `EnableFieldLevelSecurity` and any other `Entity` column a full comparison shows missing, and refreshes the views that read it (`vwEntityFields` joins it twice). The shipped migrations are not edited. Decide whether a SQL Server migration with the same version is needed as an empty twin, or whether this goes in as a `.pg-only.sql` file like `V202608202230`.
 2. **Check `vwEntityFields` and the other app-owned views with explicit column lists on PostgreSQL** for the same drift, and fix what is found in the same migration.
 3. **A gate so it cannot recur.** For each app-owned view that is `SELECT base.*` on SQL Server and an explicit list on PostgreSQL, compare the base table's columns with the view's columns after a fresh PostgreSQL apply, and fail when a table column is missing from the view. The "PG migration validation" job is the natural home.
 4. **Fix the cause in the converter**, if `mj migrate convert` is what expands `e.*` into a frozen list: a later `ALTER TABLE … ADD` on the base table should cause the view to be re-emitted.
