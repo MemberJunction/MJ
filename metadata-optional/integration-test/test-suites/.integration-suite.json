@@ -383,7 +383,7 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
-            "TestID": "@lookup:MJ: Tests.Name=IT217 - Canon Wave 5: Proposal Scoring, AI Reviewer, Governed Promotion, Batch Settlement, Replay Verification, and Contradiction Sweep (Slices 5.1-5.6 / Frozen Tests #9-#12)",
+            "TestID": "@lookup:MJ: Tests.Name=IT218 - Canon Wave 5: Proposal Scoring, AI Reviewer, Governed Promotion, Batch Settlement, Replay Verification, and Contradiction Sweep (Slices 5.1-5.6 / Frozen Tests #9-#12)",
             "Sequence": 49,
             "Status": "Active"
           },
@@ -2127,6 +2127,17 @@
           },
           "primaryKey": {
             "ID": "9d84c3e1-4f7a-4b22-a615-2e7b9c4a3d10"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT217 - Native RLS Proof Slice",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "5b91e4a2-7c3f-4d88-9e12-3f6a8b5c2d91"
           }
         }
       ]

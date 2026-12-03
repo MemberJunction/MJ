@@ -1,5 +1,5 @@
 /**
- * @fileoverview Integration check bundle `'canon-wave5-promotion'` (`IT217`) — Real-database
+ * @fileoverview Integration check bundle `'canon-wave5-promotion'` (`IT218`) — Real-database
  * deterministic verification for Canon Factory Run Wave 5 Slices 5.1–5.6 and Frozen Tests
  * #9, #10, #11, #12 on BOTH SQL Server and PostgreSQL:
  *
