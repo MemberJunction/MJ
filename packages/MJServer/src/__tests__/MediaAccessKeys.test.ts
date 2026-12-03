@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { createHmac } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { MediaAccessKeyManager, MEDIA_ACCESS_TOKEN_TYPE } from '../rest/MediaAccessKeys.js';
 
@@ -64,5 +65,43 @@ describe('MediaAccessKeyManager', () => {
       expiresIn: 3600,
     });
     expect(km.Verify(foreign).Valid).toBe(false);
+  });
+
+
+  it('derives a dedicated HS256 signing key from MJ_BASE_ENCRYPTION_KEY instead of using it directly', () => {
+    const savedEnvKey = process.env.MJ_BASE_ENCRYPTION_KEY;
+    const rawMasterKey = 'test-master-encryption-key-do-not-use-directly';
+
+    try {
+      process.env.MJ_BASE_ENCRYPTION_KEY = rawMasterKey;
+
+      // A fresh (non-singleton) instance resolves its secret from the env var on first use.
+      const isolatedKm = new MediaAccessKeyManager();
+      const { Token } = isolatedKm.Sign('FILE-KEY-SEP', 'USER-KEY-SEP');
+
+      // Round-trips through the manager using the derived subkey
+      expect(isolatedKm.Verify(Token).Valid).toBe(true);
+
+      // Matches the documented HMAC-SHA256 key derivation label
+      const expectedDerivedSecret = createHmac('sha256', rawMasterKey)
+        .update('mj-media-access-token-signing-v1')
+        .digest('base64');
+      const decoded = jwt.verify(Token, expectedDerivedSecret, { algorithms: ['HS256'] });
+      expect(typeof decoded).toBe('object');
+
+      // A JWT signed directly with MJ_BASE_ENCRYPTION_KEY is not accepted
+      const rawKeyToken = jwt.sign(
+        { fileId: 'FILE-KEY-SEP', userId: 'USER-KEY-SEP', typ: MEDIA_ACCESS_TOKEN_TYPE },
+        rawMasterKey,
+        { algorithm: 'HS256', expiresIn: 3600 },
+      );
+      expect(isolatedKm.Verify(rawKeyToken).Valid).toBe(false);
+    } finally {
+      if (savedEnvKey === undefined) {
+        delete process.env.MJ_BASE_ENCRYPTION_KEY;
+      } else {
+        process.env.MJ_BASE_ENCRYPTION_KEY = savedEnvKey;
+      }
+    }
   });
 });
