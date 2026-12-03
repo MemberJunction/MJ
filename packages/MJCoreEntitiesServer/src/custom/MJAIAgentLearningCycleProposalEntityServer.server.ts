@@ -44,6 +44,7 @@ import {
     GetActiveLedgerCreatedApprovalRequestID,
     GRAPH_PROPOSAL_BIND_APPROVAL_REQUEST_OPERATION,
     GRAPH_PROPOSAL_DETACH_TARGET_OPERATION,
+    GRAPH_PROPOSAL_SCORE_STAMP_OPERATION,
     GRAPH_PROPOSAL_SETTLEMENT_OPERATION,
     GRAPH_PROPOSAL_WITHDRAW_OPERATION,
     GraphEngine,
@@ -100,6 +101,19 @@ export const PROPOSAL_FROZEN_FIELDS_AWAITING_APPROVAL = [
     'AppliedEntityID',
     'AppliedRecordID',
 ] as const;
+
+/**
+ * Server-computed D29 scoring columns that may ONLY be written inside
+ * {@link GRAPH_PROPOSAL_SCORE_STAMP_OPERATION} and are refused from direct client saves
+ * at any proposal status (Slice 5.1 / Finding 589).
+ */
+export const PROPOSAL_SCORE_SERVER_ONLY_FIELDS = [
+    'ImpactLevel',
+    'ImpactInputs',
+    'ConfidenceScore',
+    'ConfidenceInputs',
+] as const;
+const PROPOSAL_SCORE_SERVER_ONLY_FIELD_SET: ReadonlySet<string> = new Set(PROPOSAL_SCORE_SERVER_ONLY_FIELDS);
 
 function isMetadataProvider(value: unknown): value is IMetadataProvider {
     return Boolean(value && typeof value === 'object' && 'ProviderType' in value && 'EntityByName' in value);
@@ -165,6 +179,24 @@ export function IsInProposalDetachTargetScope(proposalId: string | null | undefi
     return Boolean(frame?.targetRecordId && UUIDsEqual(frame.targetRecordId, proposalId));
 }
 
+/**
+ * True only inside {@link GRAPH_PROPOSAL_SCORE_STAMP_OPERATION} on `MJ: AI Agent Learning Cycle Proposals`
+ * (and matching `targetRecordId === proposalId` on updates, Slice 5.1 / Finding 589).
+ */
+export function IsInProposalScoreStampScope(proposalId?: string | null): boolean {
+    const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+        [GRAPH_PROPOSAL_SCORE_STAMP_OPERATION],
+        LEARNING_CYCLE_PROPOSALS_ENTITY,
+    );
+    if (!frame) {
+        return false;
+    }
+    if (proposalId != null) {
+        return Boolean(frame.targetRecordId && UUIDsEqual(frame.targetRecordId, proposalId));
+    }
+    return true;
+}
+
 @RegisterClass(BaseEntity, LEARNING_CYCLE_PROPOSALS_ENTITY)
 export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearningCycleProposalEntity {
     public override get DefaultSkipAsyncValidation(): boolean {
@@ -218,11 +250,11 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
     private async evaluateProposalGovernanceErrorsAsync(): Promise<ValidationErrorInfo[]> {
         const errors: ValidationErrorInfo[] = [];
 
-        if (IsSetByTransactionVariable(this, ['Status', 'UserID', 'ApprovalRequestID', 'ClaimHash'])) {
+        if (IsSetByTransactionVariable(this, ['Status', 'UserID', 'ApprovalRequestID', 'ClaimHash', ...PROPOSAL_SCORE_SERVER_ONLY_FIELDS])) {
             errors.push(
                 new ValidationErrorInfo(
                     'Status',
-                    'Status, UserID, ApprovalRequestID, and ClaimHash on MJ: AI Agent Learning Cycle Proposals cannot be bound via transaction variables.',
+                    'Status, UserID, ApprovalRequestID, ClaimHash, and server-computed scoring fields on MJ: AI Agent Learning Cycle Proposals cannot be bound via transaction variables.',
                     this.Status,
                     ValidationErrorType.Failure,
                 ),
@@ -262,6 +294,24 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
                     ValidationErrorType.Failure,
                 ),
             );
+        }
+
+        // Finding 589 (Slice 5.1): scoring fields are strictly server-computed and refused on create
+        // outside GRAPH_PROPOSAL_SCORE_STAMP_OPERATION.
+        if (!IsInProposalScoreStampScope()) {
+            for (const fieldName of PROPOSAL_SCORE_SERVER_ONLY_FIELDS) {
+                const field = this.GetFieldByName(fieldName);
+                if (field && field.Value != null) {
+                    errors.push(
+                        new ValidationErrorInfo(
+                            fieldName,
+                            `Field "${fieldName}" on MJ: AI Agent Learning Cycle Proposals is server-computed and cannot be written directly by clients.`,
+                            field.Value,
+                            ValidationErrorType.Failure,
+                        ),
+                    );
+                }
+            }
         }
 
         // Findings 448 & 496: creating with a non-null ApprovalRequestID is allowed ONLY inside the
@@ -321,6 +371,31 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
         const inSettlement = IsInProposalSettlementScope(this.ID);
         const inWithdraw = IsInProposalWithdrawScope(this.ID);
         const inDetachTarget = IsInProposalDetachTargetScope(this.ID);
+        const inScoreStamp = IsInProposalScoreStampScope(this.ID);
+
+        // Finding 589 (Slice 5.1): scoring columns may ONLY be mutated inside GRAPH_PROPOSAL_SCORE_STAMP_OPERATION
+        // scoped to this exact proposal ID; refused from direct client writes at any status.
+        let anyScoreFieldDirty = false;
+        for (const fieldName of PROPOSAL_SCORE_SERVER_ONLY_FIELDS) {
+            const field = this.GetFieldByName(fieldName);
+            if (!field?.Dirty) {
+                continue;
+            }
+            anyScoreFieldDirty = true;
+            if (!inScoreStamp) {
+                errors.push(
+                    new ValidationErrorInfo(
+                        fieldName,
+                        `Field "${fieldName}" on MJ: AI Agent Learning Cycle Proposals is server-computed and cannot be modified directly by clients.`,
+                        field.Value,
+                        ValidationErrorType.Failure,
+                    ),
+                );
+            }
+        }
+        if (anyScoreFieldDirty && !inScoreStamp) {
+            return errors;
+        }
 
         // Finding 449: UserID (proposer) is strictly immutable on update (even inside server scopes).
         const userIdField = this.GetFieldByName('UserID');
@@ -471,6 +546,12 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
                     ValidationErrorType.Failure,
                 ),
             );
+            return errors;
+        }
+
+        // Slice 5.1 / Finding 589: allow pure server re-scoring updates (only scoring fields dirty,
+        // non-terminal status) inside GRAPH_PROPOSAL_SCORE_STAMP_OPERATION without relaxing any frozen fields.
+        if (inScoreStamp && anyScoreFieldDirty && !statusChanged && this.isPureScoreStampUpdate()) {
             return errors;
         }
 
@@ -689,6 +770,20 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
             );
         }
         return null;
+    }
+
+    private isPureScoreStampUpdate(): boolean {
+        let stampedAtLeastOne = false;
+        for (const field of this.Fields) {
+            if (!field.Dirty) {
+                continue;
+            }
+            if (!PROPOSAL_SCORE_SERVER_ONLY_FIELD_SET.has(field.Name)) {
+                return false;
+            }
+            stampedAtLeastOne = true;
+        }
+        return stampedAtLeastOne;
     }
 
     private isPureTargetDetachUpdate(): boolean {

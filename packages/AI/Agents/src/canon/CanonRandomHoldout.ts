@@ -15,7 +15,6 @@
  * @module @memberjunction/ai-agents
  */
 
-import { createHash } from 'node:crypto';
 import type { MJGraphConceptEntity } from '@memberjunction/core-entities';
 import { NormalizeUUID } from '@memberjunction/global';
 
@@ -29,8 +28,19 @@ export const MIN_RANDOM_HOLDOUT_RATE = 0.0; // Lower bound disabling holdout wit
 export const MAX_CONFIG_RANDOM_HOLDOUT_RATE = 0.5; // Caps host-configured holdout rate at 50% to protect production answer quality
 /** Maximum direct holdout rate accepted by {@link ApplyRandomHoldout} (supports 100% rate verification). */
 export const MAX_DIRECT_RANDOM_HOLDOUT_RATE = 1.0; // Upper bound for direct sampling calls (allows 100% rate invariant tests)
-/** Hash bucket modulus providing 0.01% sampling granularity from SHA-256 digest. */
+/** Hash bucket modulus providing 0.01% sampling granularity from deterministic bucketing hash. */
 const HOLDOUT_HASH_MODULO = 10_000;
+/** FNV-1a 32-bit offset basis for non-cryptographic statistical bucketing. */
+const FNV1A_32_OFFSET_BASIS = 0x811c9dc5;
+/** FNV-1a 32-bit prime multiplier for non-cryptographic statistical bucketing. */
+const FNV1A_32_PRIME = 0x01000193;
+/** Murmur3 32-bit avalanche mix constant 1. */
+const AVALANCHE_MIX_1 = 0x85ebca6b;
+/** Murmur3 32-bit avalanche mix constant 2. */
+const AVALANCHE_MIX_2 = 0xc2b2ae35;
+/** Bit-shift constants for 32-bit Murmur3 avalanche finalizer. */
+const AVALANCHE_SHIFT_A = 16;
+const AVALANCHE_SHIFT_B = 13;
 
 const POLICY_CONCEPT_TYPE_LOWER = 'policy';
 
@@ -93,6 +103,24 @@ export function IsD34ProtectedConcept(concept: CanonHoldoutConceptCandidate): bo
 }
 
 /**
+ * Non-cryptographic deterministic 32-bit FNV-1a + Murmur3 avalanche hash used solely
+ * for uniform statistical holdout bucketing across `(RunID, DecisionClass)` pairs.
+ */
+function deterministicBucketHash32(input: string): number {
+    let hash = FNV1A_32_OFFSET_BASIS;
+    for (let i = 0; i < input.length; i++) {
+        hash ^= input.charCodeAt(i);
+        hash = Math.imul(hash, FNV1A_32_PRIME);
+    }
+    hash ^= hash >>> AVALANCHE_SHIFT_A;
+    hash = Math.imul(hash, AVALANCHE_MIX_1);
+    hash ^= hash >>> AVALANCHE_SHIFT_B;
+    hash = Math.imul(hash, AVALANCHE_MIX_2);
+    hash ^= hash >>> AVALANCHE_SHIFT_A;
+    return hash >>> 0;
+}
+
+/**
  * Deterministically decides whether random holdout fires for `(runId, decisionClass)` at `holdoutRate`.
  * Always evaluated at the `(RunID, DecisionClass)` level — NEVER per individual concept.
  */
@@ -110,10 +138,7 @@ export function ShouldApplyRandomHoldoutForClass(
     }
     const normRunId = NormalizeUUID(runId ?? '').trim();
     const normClass = (decisionClass ?? '').trim().toLowerCase() || 'default';
-    const digest = createHash('sha256')
-        .update(`canon:random-holdout:v1:${normRunId}:${normClass}`, 'utf8')
-        .digest();
-    const bucket = digest.readUInt32BE(0) % HOLDOUT_HASH_MODULO;
+    const bucket = deterministicBucketHash32(`canon:random-holdout:v1:${normRunId}:${normClass}`) % HOLDOUT_HASH_MODULO;
     const threshold = Math.round(clampedRate * HOLDOUT_HASH_MODULO);
     return bucket < threshold;
 }

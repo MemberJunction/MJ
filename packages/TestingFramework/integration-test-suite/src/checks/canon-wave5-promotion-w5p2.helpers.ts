@@ -81,7 +81,7 @@ async function createAIReviewedProposal(
         Title: opts.Title,
         Claim: opts.Claim,
         ProblemKey: opts.ProblemKey,
-        ProposingModelID: lookups.ModelA_ID,
+        ProposingModelID: lookups.ModelAID,
         SourceTrustCeiling: opts.SourceTrustCeiling,
         Sources: opts.Sources,
         ProposerUser: opts.ProposerUser,
@@ -94,9 +94,9 @@ async function createAIReviewedProposal(
     await ReviewCanonProposalWithAI({
         Proposal: proposal,
         GraphID: opts.GraphID,
-        ReviewerModelID: lookups.ModelB_ID,
+        ReviewerModelID: lookups.ModelBID,
         TargetSummary: opts.Title,
-        ReviewerModel: CreateDeterministicReviewerModel(lookups.ModelB_ID, 'Independent AI reviewer approves'),
+        ReviewerModel: CreateDeterministicReviewerModel(lookups.ModelBID, 'Independent AI reviewer approves'),
         BlindSampleRate: 0.0,
         ContextUser: ctx.User,
         Provider: ctx.Provider,
@@ -144,8 +144,8 @@ export async function VerifyW5P2FrozenTests9And12(
         ConceptTypeName: 'Term',
         DecisionClassMode: defaultMode,
         SourceTrustCeiling: 'Approved Canon',
-        ProposingModelID: lookups.ModelA_ID,
-        AIReviewerModelID: lookups.ModelB_ID,
+        ProposingModelID: lookups.ModelAID,
+        AIReviewerModelID: lookups.ModelBID,
         AIReviewerDecision: 'Approve',
     });
     AssertEqual(ft9Route.CanAutoPromote, false, 'Frozen Test #9: EvaluatePromotionRoute must refuse auto-promote in Review mode');
@@ -509,8 +509,8 @@ export async function VerifyW5P2D61D28D54(
         DecisionClassMode: 'Auto',
         SourceKind: 'OrganizingPolicy',
         SourceTrustCeiling: 'Approved Canon',
-        ProposingModelID: lookups.ModelA_ID,
-        AIReviewerModelID: lookups.ModelB_ID,
+        ProposingModelID: lookups.ModelAID,
+        AIReviewerModelID: lookups.ModelBID,
         AIReviewerDecision: 'Approve',
     });
     AssertEqual(orgPolicyRoute.CanAutoPromote, false, 'D61: OrganizingPolicy must never auto-promote');
@@ -553,7 +553,7 @@ export async function VerifyW5P2D61D28D54(
         Title: provConcept.Name,
         Claim: 'Provisional term claim.',
         ProblemKey: `w5p2:provisional:${suffix}`,
-        ProposingModelID: lookups.ModelA_ID,
+        ProposingModelID: lookups.ModelAID,
         ProposerUser: proposer,
     });
     const provProp = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, steward);
@@ -590,7 +590,7 @@ export async function VerifyW5P2D61D28D54(
             Rationale: 'Promote verified operational note to Canon (D54).',
             ProblemKey: `w5p2:d54:note:${suffix}`,
             SourceTrustCeiling: 'Verified Active',
-            ProposingModelID: lookups.ModelA_ID,
+            ProposingModelID: lookups.ModelAID,
             AppliedNoteID: candidateNote.ID,
             ProposedPayload: { graphId: graph.ID, noteId: candidateNote.ID, proposedByUserId: proposer.ID },
             ReviewRequest: {

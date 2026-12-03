@@ -114,6 +114,10 @@ export async function RecordPipelineConceptProposal(
                 synonyms: [...concept.Synonyms],
             },
             Sources: sources,
+            ScoringSignals: {
+                ConceptTypeName: concept.ConceptType,
+                ExtractionConfidence: concept.Confidence,
+            },
             ReviewRequest: {
                 RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
                 RequestText: FormatNeutralProposalReviewRequestText({
@@ -184,6 +188,10 @@ export async function RecordPipelineEdgeProposal(
                 attributes: payloadAttributes,
             },
             Sources: sources,
+            ScoringSignals: {
+                ExtractionConfidence: edgeEntity.Confidence ?? undefined,
+                ContradictsApproved: isContradictsEdge,
+            },
             ReviewRequest: {
                 RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
                 RequestText: FormatNeutralProposalReviewRequestText({

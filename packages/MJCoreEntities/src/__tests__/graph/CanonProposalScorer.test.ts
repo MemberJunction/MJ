@@ -1,14 +1,20 @@
 /**
  * Unit tests for CanonProposalScorer (Slice 5.1 / D29) and GraphOverlayConfig D61/D32 extensions.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { ServerOperationScopeManager, UserInfo, type IMetadataProvider } from '@memberjunction/core';
+import type { MJGraphAuthorityTierEntity } from '../../generated/entity_subclasses';
 import {
     ComputeProposalImpactAndConfidence,
+    GRAPH_PROPOSAL_SCORE_STAMP_OPERATION,
     SerializeDeterministicProposalJson,
     StampProposalImpactAndConfidence,
     type ProposalScoringInput,
     type ProposalScoringTarget,
 } from '../../graph/CanonProposalScorer';
+import { ResolveCanonProposalScoringInput } from '../../graph/CanonProposalScoringInputsResolver';
+import { PROPOSAL_LEDGER_ENTITY, RecordCanonProposal } from '../../graph/CanonProposalLedger';
+import { GraphEngine } from '../../graph/GraphEngine';
 import {
     ResolveGraphOverlaySourcePolicy,
     ValidateGraphOverlayConfigShape,
@@ -247,5 +253,114 @@ describe('GraphOverlayConfig D61 & D32 policy fields', () => {
             ExternalAudienceGraph: false,
             AllowAutoApprovalForExternalAudience: false,
         });
+    });
+});
+
+describe('Slice 5.1 end-to-end wiring (RecordCanonProposal auto-stamping)', () => {
+    it('automatically computes and stamps deterministic ImpactLevel, ImpactInputs, ConfidenceScore, and ConfidenceInputs inside GRAPH_PROPOSAL_SCORE_STAMP_OPERATION', async () => {
+        const graphId = '33333333-3333-4333-8333-333333333331';
+        const conceptId = '44444444-4444-4444-8444-444444444441';
+        const policyTypeId = '55555555-5555-4555-8555-555555555551';
+        const tierId = '66666666-6666-4666-8666-666666666661';
+        const userId = '77777777-7777-4777-8777-777777777771';
+        const user = new UserInfo(undefined, { ID: userId, Name: 'Proposer', Email: 'p@example.com', Type: 'User', UserRoles: [] });
+
+        const savedFields: Record<string, unknown> = {};
+        let scoreFrameActiveDuringSave = false;
+
+        const fakeConcept = {
+            ID: conceptId,
+            GraphID: graphId,
+            Status: 'Proposed',
+            ConceptTypeID: policyTypeId,
+            ConceptType: 'Policy',
+            AuthorityTierID: tierId,
+            InnerLoad: async () => true,
+        };
+        const fakeProposal = {
+            ID: '88888888-8888-4888-8888-888888888881',
+            NewRecord: () => undefined,
+            GetFieldByName: () => ({ Name: 'DistinctUserCount' }),
+            Save: async () => {
+                scoreFrameActiveDuringSave = ServerOperationScopeManager.Instance.IsOperationActive(
+                    [GRAPH_PROPOSAL_SCORE_STAMP_OPERATION],
+                    PROPOSAL_LEDGER_ENTITY,
+                );
+                Object.assign(savedFields, fakeProposal);
+                return true;
+            },
+            LatestResult: { CompleteMessage: '' },
+        } as Record<string, unknown>;
+
+        const provider = {
+            Entities: [],
+            EntityByName: (name: string) => {
+                if (name === PROPOSAL_LEDGER_ENTITY) return { ID: 'e-prop', Name: name };
+                if (name === 'MJ: Graphs') return { ID: 'e-graph', Name: name };
+                if (name === 'MJ: Graph Concepts') return { ID: 'e-concept', Name: name };
+                return undefined;
+            },
+            GetEntityObject: async (name: string) => {
+                if (name === 'MJ: Graph Concepts') return fakeConcept;
+                if (name === PROPOSAL_LEDGER_ENTITY) return fakeProposal;
+                throw new Error(`Unexpected entity ${name}`);
+            },
+            RunView: async () => ({ Success: true, Results: [] }),
+        } as unknown as IMetadataProvider;
+
+        const mockTier = { ID: tierId, Name: 'Canonical', Rank: 90 } as MJGraphAuthorityTierEntity;
+        vi.spyOn(GraphEngine.Instance, 'AuthorityTiers', 'get').mockReturnValue([mockTier]);
+
+        const recorded = await RecordCanonProposal(
+            {
+                ProposalType: 'Create Canon Concept',
+                SamplerStrategy: 'Document Extraction',
+                GraphID: graphId,
+                Title: 'Policy Retention Rule',
+                Claim: 'Records must be retained for 365 days.',
+                Rationale: 'Extracted from compliance policy.',
+                ProblemKey: 'canon:test:policy-retention',
+                SourceTrustCeiling: 'Verified Active',
+                AppliedGraphConceptID: conceptId,
+                ProposedPayload: { graphId, conceptId, confidence: 0.92 },
+            },
+            user,
+            provider,
+        );
+
+        expect(scoreFrameActiveDuringSave).toBe(true);
+        expect(recorded.Proposal.ImpactLevel).toBe('High');
+        expect(recorded.Proposal.ConfidenceScore).toBeGreaterThan(0.4);
+        expect(recorded.Proposal.ConfidenceScore).toBeLessThanOrEqual(1);
+        expect(recorded.Proposal.ImpactInputs).toContain('"ConceptTypeName":"Policy"');
+        expect(recorded.Proposal.ConfidenceInputs).toContain('"SourceAuthorityTierRank":90');
+        expect(recorded.Proposal.ConfidenceInputs).toContain('"ExtractionConfidence":0.92');
+
+        // Re-evaluating via ResolveCanonProposalScoringInput yields byte-identical output
+        const resolvedAgain = await ResolveCanonProposalScoringInput(
+            {
+                ProposalType: 'Create Canon Concept',
+                SourceTrustCeiling: recorded.Proposal.SourceTrustCeiling,
+                AppliedGraphConceptID: conceptId,
+                ProposedPayload: recorded.Proposal.ProposedPayload,
+                EvidenceSourceCount: 0,
+                DistinctUserCount: 1,
+            },
+            user,
+            provider,
+        );
+        const target: ProposalScoringTarget = {
+            ImpactLevel: null,
+            ImpactInputs: null,
+            ConfidenceScore: null,
+            ConfidenceInputs: null,
+        };
+        StampProposalImpactAndConfidence(target, resolvedAgain);
+        expect(target.ImpactLevel).toBe(recorded.Proposal.ImpactLevel);
+        expect(target.ImpactInputs).toBe(recorded.Proposal.ImpactInputs);
+        expect(target.ConfidenceScore).toBe(recorded.Proposal.ConfidenceScore);
+        expect(target.ConfidenceInputs).toBe(recorded.Proposal.ConfidenceInputs);
+
+        vi.restoreAllMocks();
     });
 });

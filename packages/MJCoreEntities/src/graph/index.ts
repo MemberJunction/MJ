@@ -12,6 +12,7 @@ export * from './DomainClustering';
 export * from './DomainProposalWriter';
 export * from './CanonProposalLedger';
 export * from './CanonProposalScorer';
+export * from './CanonProposalScoringInputsResolver';
 export * from './CanonPromotionRouter';
 export * from './LearningCycleProposalMaterializer';
 export * from './AgentConstraintConflictDetector';

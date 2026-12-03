@@ -1,11 +1,12 @@
 /**
- * @fileoverview Integration check bundle `'canon-wave5-promotion'` (`IT216`) — Real-database
+ * @fileoverview Integration check bundle `'canon-wave5-promotion'` (`IT217`) — Real-database
  * deterministic verification for Canon Factory Run Wave 5 Slices 5.1–5.6 and Frozen Tests
  * #9, #10, #11, #12 on BOTH SQL Server and PostgreSQL:
  *
- * - `W5P1` (Slices 5.1 & 5.2 — D29, D33, D41): Deterministic `StampProposalImpactAndConfidence`,
- *   strict AI Reviewer model separation (`AIReviewerModelID !== ProposingModelID`) using 2 real
- *   active `MJ: AI Models` rows, structured `ReviewBrief` JSON persistence, D41 blind-recommendation
+ * - `W5P1` (Slices 5.1 & 5.2 — D29, D33, D41): Real-path `RecordCanonProposal` automatic D29
+ *   Impact/Confidence stamping (`Term` vs `Policy` impact ordering, deterministic `RescoreCanonProposal`,
+ *   server-only score tamper refusal), strict AI Reviewer model separation (`AIReviewerModelID !== ProposingModelID`)
+ *   using 2 real active `MJ: AI Models` rows, structured `ReviewBrief` JSON persistence, D41 blind-recommendation
  *   sampling guard, `RecordHumanOverrule`, and `LoadOverruleCalibrationContext` (local few-shot
  *   overrules + counts-only cross-graph stats with zero proposal text leak).
  * - `W5P2` (Slice 5.3 + Frozen Tests #9, #10, #11, #12 — D28, D30, D31, D32, D41, D42, D54, D61):
@@ -34,8 +35,8 @@ import {
     GraphEngine,
     LoadGraphEdgeProviders,
     PROPOSAL_LEDGER_ENTITY,
+    RescoreCanonProposal,
     SettleCanonProposal,
-    StampProposalImpactAndConfidence,
     WithdrawCanonGovernanceRequest,
     type MJAIAgentLearningCycleProposalEntity,
     type MJAIAgentRequestEntity,
@@ -43,7 +44,6 @@ import {
     type MJGraphDecisionClassEntity,
     type MJGraphEdgeEntity,
     type MJGraphEntity,
-    type ProposalScoringInput,
 } from '@memberjunction/core-entities';
 import {
     ApplyRandomHoldout,
@@ -111,62 +111,99 @@ async function verifyW5P1ScoringAndAIReview(
     graphA: MJGraphEntity,
     conceptA: MJGraphConceptEntity,
     proposalID: string,
+    proposer: UserInfo,
     suffix: string,
+    tracker: Wave5TeardownTracker,
 ): Promise<MJAIAgentLearningCycleProposalEntity> {
-    const scoringInput: ProposalScoringInput = {
-        ProposalType: 'Create Canon Concept',
-        ConceptTypeName: 'Term',
-        DependentCount: 2,
-        ContradictsApproved: false,
-        SupersedesApproved: false,
-        ExternalAudienceGraph: false,
-        SourceTrustCeiling: 'Verified Active',
-        SourceAuthorityTierRank: 80,
-        DistinctUserCount: 2,
-        CrossModelAgreementCount: 2,
-        IsSingleModelOutlier: false,
-        ExtractionConfidence: 0.875,
-        EvidenceSourceCount: 2,
-        ReplayWinDelta: 0.25,
-        ClassHistoricalAgreementRate: 0.9,
-    };
-    const propHandle = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, ctx.User);
-    Assert(
-        await propHandle.InnerLoad(CompositeKey.FromID(proposalID)), // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
-        'W5P1: proposal A must load',
-    );
-    StampProposalImpactAndConfidence(propHandle, scoringInput);
-    const firstImpactLevel = propHandle.ImpactLevel;
-    const firstConfidenceScore = propHandle.ConfidenceScore;
-    const firstImpactInputs = propHandle.ImpactInputs;
-    const firstConfidenceInputs = propHandle.ConfidenceInputs;
-
-    StampProposalImpactAndConfidence(propHandle, scoringInput);
-    AssertEqual(propHandle.ImpactLevel, firstImpactLevel, 'D29: ImpactLevel must be identical on repeat scoring');
-    AssertEqual(propHandle.ConfidenceScore, firstConfidenceScore, 'D29: ConfidenceScore must be identical on repeat scoring');
-    AssertEqual(propHandle.ImpactInputs, firstImpactInputs, 'D29: ImpactInputs JSON must be byte-identical on repeat scoring');
-    AssertEqual(propHandle.ConfidenceInputs, firstConfidenceInputs, 'D29: ConfidenceInputs JSON must be byte-identical on repeat scoring');
-    Assert(await propHandle.Save(), `W5P1: failed saving scored proposal: ${propHandle.LatestResult?.CompleteMessage ?? ''}`);
-
+    // Slice 5.1 real path: RecordCanonProposal MUST automatically compute & stamp ImpactLevel,
+    // ImpactInputs, ConfidenceScore, and ConfidenceInputs on creation (never Unscored/null).
     const reloadedScored = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, ctx.User);
     Assert(
         await reloadedScored.InnerLoad(CompositeKey.FromID(proposalID)), // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
-        'W5P1: scored proposal must reload from DB',
+        'W5P1: proposal A must load after RecordCanonProposal',
     );
-    AssertEqual(reloadedScored.ImpactLevel, firstImpactLevel, 'D29: persisted ImpactLevel must match');
-    AssertEqual(Number(reloadedScored.ConfidenceScore), Number(firstConfidenceScore), 'D29: persisted ConfidenceScore must match');
-    AssertEqual(reloadedScored.ImpactInputs, firstImpactInputs, 'D29: persisted ImpactInputs JSON must match');
-    AssertEqual(reloadedScored.ConfidenceInputs, firstConfidenceInputs, 'D29: persisted ConfidenceInputs JSON must match');
+    AssertEqual(reloadedScored.ImpactLevel, 'Low', 'D29 real path: Term concept proposal must auto-score as Low impact');
+    Assert(
+        reloadedScored.ConfidenceScore != null && Number(reloadedScored.ConfidenceScore) >= 0 && Number(reloadedScored.ConfidenceScore) <= 1,
+        'D29 real path: ConfidenceScore must be auto-stamped in [0, 1]',
+    );
+    Assert(Boolean(reloadedScored.ImpactInputs && reloadedScored.ImpactInputs.includes('"ConceptTypeName":"Term"')), 'D29 real path: ImpactInputs JSON must capture DB ConceptTypeName=Term');
+    Assert(Boolean(reloadedScored.ConfidenceInputs && reloadedScored.ConfidenceInputs.includes('"SourceTrustCeiling":"Verified Active"')), 'D29 real path: ConfidenceInputs JSON must capture SourceTrustCeiling');
+
+    const firstImpactLevel = reloadedScored.ImpactLevel;
+    const firstConfidenceScore = Number(reloadedScored.ConfidenceScore);
+    const firstImpactInputs = reloadedScored.ImpactInputs;
+    const firstConfidenceInputs = reloadedScored.ConfidenceInputs;
+
+    // Repeat scoring through RescoreCanonProposal must produce byte-identical JSON & scores
+    await RescoreCanonProposal(reloadedScored, ctx.User, ctx.Provider);
+    const afterRescore = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, ctx.User);
+    Assert(
+        await afterRescore.InnerLoad(CompositeKey.FromID(proposalID)), // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
+        'W5P1: rescored proposal must reload from DB',
+    );
+    AssertEqual(afterRescore.ImpactLevel, firstImpactLevel, 'D29: ImpactLevel must be identical after RescoreCanonProposal');
+    AssertEqual(Number(afterRescore.ConfidenceScore), firstConfidenceScore, 'D29: ConfidenceScore must be identical after RescoreCanonProposal');
+    AssertEqual(afterRescore.ImpactInputs, firstImpactInputs, 'D29: ImpactInputs JSON must be byte-identical after RescoreCanonProposal');
+    AssertEqual(afterRescore.ConfidenceInputs, firstConfidenceInputs, 'D29: ConfidenceInputs JSON must be byte-identical after RescoreCanonProposal');
+
+    // Policy concept proposal through real RecordCanonProposal path must automatically score higher (High) than Term (Low)
+    const policyConcept = await CreateWave5Concept(
+        ctx,
+        lookups,
+        {
+            GraphID: graphA.ID,
+            ConceptTypeID: lookups.PolicyConceptTypeID,
+            Name: `W5P1 Auto-Scored Policy ${suffix}`,
+            Description: 'Policy concept verifying automatic High impact scoring through RecordCanonProposal.',
+            Status: 'Proposed',
+            Origin: 'Declared',
+        },
+        tracker,
+    );
+    const recordedPolicy = await RecordConceptProposalWithRequest(ctx, {
+        GraphID: graphA.ID,
+        ConceptID: policyConcept.ID,
+        Title: policyConcept.Name,
+        Claim: 'All releases require security sign-off.',
+        ProblemKey: `w5p1:policy:${suffix}`,
+        ProposingModelID: lookups.ModelAID,
+        SourceTrustCeiling: 'Verified Active',
+        Sources: [{ Kind: 'GraphConcept', GraphConceptID: policyConcept.ID, Role: 'Bridge Node', TrustTier: 'Verified Active' }],
+        ProposerUser: proposer,
+    });
+    const policyProp = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, ctx.User);
+    Assert(
+        await policyProp.InnerLoad(CompositeKey.FromID(recordedPolicy.ProposalID)), // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
+        'W5P1: policy proposal must load after RecordCanonProposal',
+    );
+    AssertEqual(policyProp.ImpactLevel, 'High', 'D29 real path: Policy concept proposal must auto-score as High impact');
+    Assert(Boolean(policyProp.ImpactInputs && policyProp.ImpactInputs.includes('"ConceptTypeName":"Policy"')), 'D29 real path: Policy ImpactInputs JSON must capture DB ConceptTypeName=Policy');
+
+    // Finding 589: direct client write attempting to tamper with ImpactLevel/ConfidenceScore must be refused
+    const tamperProp = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, proposer);
+    Assert(
+        await tamperProp.InnerLoad(CompositeKey.FromID(recordedPolicy.ProposalID)), // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
+        'W5P1: tamper check proposal must load',
+    );
+    tamperProp.ImpactLevel = 'Low';
+    tamperProp.ConfidenceScore = 0.9999;
+    const tamperSaved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => tamperProp.Save());
+    AssertEqual(tamperSaved, false, 'Finding 589: direct client write to ImpactLevel/ConfidenceScore MUST be refused');
+    Assert(
+        (tamperProp.LatestResult?.CompleteMessage ?? '').includes('server-computed'),
+        `Finding 589: refusal message must explain field is server-computed (got: ${tamperProp.LatestResult?.CompleteMessage ?? ''})`,
+    );
 
     // D33/A7: AIReviewerModelID === ProposingModelID must throw/refuse
     let sameModelRefused = false;
     try {
         await ReviewCanonProposalWithAI({
-            Proposal: reloadedScored,
+            Proposal: afterRescore,
             GraphID: graphA.ID,
-            ReviewerModelID: lookups.ModelA_ID,
+            ReviewerModelID: lookups.ModelAID,
             TargetSummary: `${graphA.Name} -> ${conceptA.Name}`,
-            ReviewerModel: CreateDeterministicReviewerModel(lookups.ModelA_ID, 'Must be refused'),
+            ReviewerModel: CreateDeterministicReviewerModel(lookups.ModelAID, 'Must be refused'),
             ContextUser: ctx.User,
             Provider: ctx.Provider,
         });
@@ -177,11 +214,11 @@ async function verifyW5P1ScoringAndAIReview(
 
     // Distinct active model ID succeeds & persists AIReviewer* + structured ReviewBrief JSON
     const visibleReview = await ReviewCanonProposalWithAI({
-        Proposal: reloadedScored,
+        Proposal: afterRescore,
         GraphID: graphA.ID,
-        ReviewerModelID: lookups.ModelB_ID,
+        ReviewerModelID: lookups.ModelBID,
         TargetSummary: `${graphA.Name} -> ${conceptA.Name}`,
-        ReviewerModel: CreateDeterministicReviewerModel(lookups.ModelB_ID, `Distinct reviewer rationale ${suffix}`),
+        ReviewerModel: CreateDeterministicReviewerModel(lookups.ModelBID, `Distinct reviewer rationale ${suffix}`),
         BlindSampleRate: 0.0,
         ReviewedAt: new Date(),
         ContextUser: ctx.User,
@@ -196,7 +233,7 @@ async function verifyW5P1ScoringAndAIReview(
         await reloadedReviewed.InnerLoad(CompositeKey.FromID(proposalID)), // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
         'W5P1: reviewed proposal must reload from DB',
     );
-    Assert(UUIDsEqual(reloadedReviewed.AIReviewerModelID, lookups.ModelB_ID), 'D33: persisted AIReviewerModelID must match ModelB');
+    Assert(UUIDsEqual(reloadedReviewed.AIReviewerModelID, lookups.ModelBID), 'D33: persisted AIReviewerModelID must match ModelB');
     AssertEqual(reloadedReviewed.AIReviewerDecision, 'Approve', 'D33: persisted AIReviewerDecision must be Approve');
     AssertEqual(reloadedReviewed.AIReviewerRationale, `Distinct reviewer rationale ${suffix}`, 'D33: persisted AIReviewerRationale must match');
     AssertEqual(Number(reloadedReviewed.AIReviewerConfidence), Number(visibleReview.CalibratedConfidence), 'D33: persisted AIReviewerConfidence must match');
@@ -209,9 +246,9 @@ async function verifyW5P1ScoringAndAIReview(
     const blindReview = await ReviewCanonProposalWithAI({
         Proposal: reloadedReviewed,
         GraphID: graphA.ID,
-        ReviewerModelID: lookups.ModelB_ID,
+        ReviewerModelID: lookups.ModelBID,
         TargetSummary: `${graphA.Name} -> ${conceptA.Name}`,
-        ReviewerModel: CreateDeterministicReviewerModel(lookups.ModelB_ID, `Secret blind rationale ${suffix}`),
+        ReviewerModel: CreateDeterministicReviewerModel(lookups.ModelBID, `Secret blind rationale ${suffix}`),
         BlindSampleRate: 1.0,
         SaveProposal: false,
         ContextUser: ctx.User,
@@ -265,7 +302,7 @@ async function verifyW5P1OverruleAndCalibration(
         Title: `Secret Title ${secretGraphBToken}`,
         Claim: `Secret Claim ${secretGraphBToken}`,
         ProblemKey: `w5p1:b:${suffix}`,
-        ProposingModelID: lookups.ModelA_ID,
+        ProposingModelID: lookups.ModelAID,
         SourceTrustCeiling: 'Verified Active',
         ProposerUser: proposer,
     });
@@ -277,9 +314,9 @@ async function verifyW5P1OverruleAndCalibration(
     await ReviewCanonProposalWithAI({
         Proposal: propB,
         GraphID: graphB.ID,
-        ReviewerModelID: lookups.ModelB_ID,
+        ReviewerModelID: lookups.ModelBID,
         TargetSummary: `${graphB.Name} -> ${conceptB.Name}`,
-        ReviewerModel: CreateDeterministicReviewerModel(lookups.ModelB_ID, 'Graph B rationale'),
+        ReviewerModel: CreateDeterministicReviewerModel(lookups.ModelBID, 'Graph B rationale'),
         BlindSampleRate: 0.0,
         ContextUser: ctx.User,
         Provider: ctx.Provider,
@@ -354,13 +391,17 @@ async function verifyW5P1PreA42AuditWithdrawal(
         `UPDATE ${QuoteTable(ctx, 'AIAgentRequest')} SET ${QuoteIdent(ctx, 'ResponseSchema')} = '{"legacyPreA42":true}', ${QuoteIdent(ctx, 'RequestForUserID')} = '${EscapeSQLString(assignee.ID)}' WHERE ${QuoteIdent(ctx, 'ID')} = '${EscapeSQLString(req.ID)}'`,
     );
 
-    let assigneeRefused = false;
+    let assigneeErrorMessage = '';
     try {
         await WithdrawCanonGovernanceRequest(req.ID, assignee, ctx.Provider);
-    } catch {
-        assigneeRefused = true;
+    } catch (err: unknown) {
+        assigneeErrorMessage = err instanceof Error ? err.message : String(err);
     }
-    Assert(assigneeRefused, 'Pre-A42 D69 audit withdrawal MUST refuse assignee-only caller');
+    Assert(
+        assigneeErrorMessage.includes('not authorized to withdraw Canon governance request') &&
+            assigneeErrorMessage.includes('assignee status alone never authorizes withdrawal'),
+        `Pre-A42 D69 audit withdrawal MUST refuse assignee-only caller with authorization error (got: ${assigneeErrorMessage})`,
+    );
 
     const withdrawn = await WithdrawCanonGovernanceRequest(req.ID, raiser, ctx.Provider);
     AssertEqual(withdrawn, true, 'Pre-A42 D69 audit withdrawal MUST succeed for RecordChanges Create raiser on both SQL Server and PostgreSQL');
@@ -408,12 +449,13 @@ async function runW5P1Check(ctx: IntegrationCheckContext): Promise<void> {
             Title: conceptA.Name,
             Claim: 'Qualified Pipeline requires Stage 2+ and verified budget.',
             ProblemKey: `w5p1:a:${suffix}`,
-            ProposingModelID: lookups.ModelA_ID,
+            ProposingModelID: lookups.ModelAID,
             SourceTrustCeiling: 'Verified Active',
+            Sources: [{ Kind: 'GraphConcept', GraphConceptID: conceptA.ID, Role: 'Bridge Node', TrustTier: 'Verified Active' }],
             ProposerUser: proposer,
         });
 
-        const reviewedProposalA = await verifyW5P1ScoringAndAIReview(ctx, lookups, graphA, conceptA, recordedA.ProposalID, suffix);
+        const reviewedProposalA = await verifyW5P1ScoringAndAIReview(ctx, lookups, graphA, conceptA, recordedA.ProposalID, proposer, suffix, tracker);
         await verifyW5P1OverruleAndCalibration(ctx, lookups, graphA, graphB, reviewedProposalA, proposer, steward, suffix, tracker);
         await verifyW5P1PreA42AuditWithdrawal(ctx, lookups, proposer, suffix, tracker);
     } catch (err: unknown) {
@@ -505,8 +547,9 @@ async function verifyW5P3Slice54BatchAndFleet(
             Title: concept.Name,
             Claim: `Low-impact definition ${i + 1}.`,
             ProblemKey: `w5p3:batch:${i}:${suffix}`,
-            ProposingModelID: lookups.ModelA_ID,
+            ProposingModelID: lookups.ModelAID,
             SourceTrustCeiling: 'Verified Active',
+            Sources: [{ Kind: 'GraphConcept', GraphConceptID: concept.ID, Role: 'Bridge Node', TrustTier: 'Verified Active' }],
             ProposerUser: proposer,
         });
         Assert(Boolean(recorded.ApprovalRequestID), `Slice 5.4: batch item ${i + 1} must have ApprovalRequestID`);
@@ -515,14 +558,7 @@ async function verifyW5P3Slice54BatchAndFleet(
             await pHandle.InnerLoad(CompositeKey.FromID(recorded.ProposalID)), // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
             `Slice 5.4: batch proposal ${i + 1} must load`,
         );
-        StampProposalImpactAndConfidence(pHandle, {
-            ProposalType: 'Create Canon Concept',
-            ConceptTypeName: 'Term',
-            DependentCount: 0,
-            SourceTrustCeiling: 'Verified Active',
-        });
-        AssertEqual(pHandle.ImpactLevel, 'Low', `Slice 5.4: batch proposal ${i + 1} must be Low impact`);
-        Assert(await pHandle.Save(), `Slice 5.4: failed saving Low impact on proposal ${i + 1}`);
+        AssertEqual(pHandle.ImpactLevel, 'Low', `Slice 5.4: batch proposal ${i + 1} must auto-score as Low impact`);
         batchRecords.push({ ConceptID: concept.ID, ProposalID: recorded.ProposalID, RequestID: recorded.ApprovalRequestID! });
     }
 
@@ -642,7 +678,7 @@ async function verifyW5P3Slice55ReplayAndHoldout(
         Title: replayConcept.Name,
         Claim: 'NDR excludes one-time services fees.',
         ProblemKey: `w5p3:replay:${suffix}`,
-        ProposingModelID: lookups.ModelA_ID,
+        ProposingModelID: lookups.ModelAID,
         SourceTrustCeiling: 'Verified Active',
         ProposerUser: proposer,
     });
@@ -657,7 +693,7 @@ async function verifyW5P3Slice55ReplayAndHoldout(
             Answer: input.IncludeCandidate
                 ? `WITH_CONCEPT(${input.Trial.TrialID}): ${input.CandidateConceptText}`
                 : `WITHOUT_CONCEPT(${input.Trial.TrialID}): generic baseline`,
-            ModelID: lookups.ModelA_ID,
+            ModelID: lookups.ModelAID,
             Vendor: 'OpenAI',
         }),
     };
@@ -667,7 +703,7 @@ async function verifyW5P3Slice55ReplayAndHoldout(
                 return {
                     Winner: 'A',
                     Rationale: 'Position-biased judge always picks first answer',
-                    JudgeModelID: lookups.ModelB_ID,
+                    JudgeModelID: lookups.ModelBID,
                     JudgeVendor: 'Anthropic',
                 };
             }
@@ -675,7 +711,7 @@ async function verifyW5P3Slice55ReplayAndHoldout(
             return {
                 Winner: winner,
                 Rationale: 'Consistent with-concept victory across AB/BA swap',
-                JudgeModelID: lookups.ModelB_ID,
+                JudgeModelID: lookups.ModelBID,
                 JudgeVendor: 'Anthropic',
             };
         },

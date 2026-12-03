@@ -15,6 +15,12 @@
 
 import type { MJAIAgentLearningCycleProposalEntity } from '../generated/entity_subclasses';
 
+/**
+ * Server-only operation key authorizing writing D29 scoring columns (`ImpactLevel`, `ImpactInputs`,
+ * `ConfidenceScore`, `ConfidenceInputs`) on `MJ: AI Agent Learning Cycle Proposals` (Slice 5.1 / Finding 589).
+ */
+export const GRAPH_PROPOSAL_SCORE_STAMP_OPERATION = 'Canon.LearningCycleProposal.StampScore';
+
 /** Entity-derived proposal impact level union (`'Low' | 'Medium' | 'High' | 'Critical'`). */
 export type CanonProposalImpactLevel = NonNullable<MJAIAgentLearningCycleProposalEntity['ImpactLevel']>;
 

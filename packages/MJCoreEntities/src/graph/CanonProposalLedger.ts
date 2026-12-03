@@ -41,6 +41,11 @@ import {
     UUIDsEqual,
 } from '@memberjunction/global';
 import { GraphEngine } from './GraphEngine';
+import { GRAPH_PROPOSAL_SCORE_STAMP_OPERATION, StampProposalImpactAndConfidence } from './CanonProposalScorer';
+import {
+    ResolveCanonProposalScoringInput,
+    type CanonProposalScoringSignals,
+} from './CanonProposalScoringInputsResolver';
 import type {
     MJAIAgentLearningCycleProposalEntity,
     MJAIAgentLearningCycleProposalSourceEntity,
@@ -334,6 +339,10 @@ export interface RecordCanonProposalInput {
     readonly AppliedRecordID?: string | null;
     readonly Sources?: readonly CanonProposalSourceInput[];
     readonly ReviewRequest?: CreateProposalReviewRequestOptions;
+    /** Optional distinct corroborating user count (defaults to 1 for the authenticated proposer). */
+    readonly DistinctUserCount?: number | null;
+    /** Optional D29 scoring hints used only when authoritative DB lookup is unavailable (Slice 5.1). */
+    readonly ScoringSignals?: CanonProposalScoringSignals | null;
 }
 
 /** Result returned by {@link RecordCanonProposal}. */
@@ -699,22 +708,59 @@ export async function RecordCanonProposal(
         proposal.AppliedEntityID = input.AppliedEntityID ?? null;
         proposal.AppliedRecordID = input.AppliedRecordID ?? null;
 
-        // Findings 448 & 501: stamping ApprovalRequestID on create requires BOTH the server-only bind scope
+        // Slice 5.1 (D29): ALWAYS resolve authoritative DB/metadata inputs and stamp deterministic
+        // ImpactLevel, ImpactInputs, ConfidenceScore, and ConfidenceInputs inside the server score frame.
+        const effectiveDistinctUserCount =
+            typeof input.DistinctUserCount === 'number' && Number.isFinite(input.DistinctUserCount)
+                ? Math.max(0, Math.floor(input.DistinctUserCount))
+                : contextUser.ID
+                  ? 1
+                  : 0;
+        proposal.DistinctUserCount = effectiveDistinctUserCount;
+        const scoringInput = await ResolveCanonProposalScoringInput(
+            {
+                ProposalType: input.ProposalType,
+                SourceTrustCeiling: trustCeiling,
+                AppliedGraphConceptID: input.AppliedGraphConceptID ?? null,
+                AppliedGraphEdgeID: input.AppliedGraphEdgeID ?? null,
+                ProposedPayload: payloadWithProposer,
+                EvidenceSourceCount: sources.length,
+                DistinctUserCount: effectiveDistinctUserCount,
+                ScoringSignals: input.ScoringSignals ?? null,
+            },
+            contextUser,
+            provider,
+        );
+        StampProposalImpactAndConfidence(proposal, scoringInput);
+
+        // Findings 448, 501 & 589: stamping score columns requires GRAPH_PROPOSAL_SCORE_STAMP_OPERATION,
+        // and stamping ApprovalRequestID on create ALSO requires BOTH the server-only bind scope
         // AND the private ledger-created-request scope carrying the exact request ID created in this tx.
-        const saved = approvalRequestID
-            ? await runWithLedgerCreatedApprovalRequestScope(approvalRequestID, contextUser.ID, () =>
-                  ServerOperationScopeManager.Instance.RunWithAuthority(
-                      {
-                          operationKey: GRAPH_PROPOSAL_BIND_APPROVAL_REQUEST_OPERATION,
-                          source: 'ServerEngine',
-                          allowedEntities: [PROPOSAL_LEDGER_ENTITY],
-                          userId: contextUser.ID,
-                          operationToken: approvalRequestID,
-                      },
-                      () => proposal.Save(),
-                  ),
-              )
-            : await proposal.Save();
+        const saveProposalInScope = (): Promise<boolean> =>
+            ServerOperationScopeManager.Instance.RunWithAuthority(
+                {
+                    operationKey: GRAPH_PROPOSAL_SCORE_STAMP_OPERATION,
+                    source: 'ServerEngine',
+                    allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+                    userId: contextUser.ID,
+                },
+                () =>
+                    approvalRequestID
+                        ? runWithLedgerCreatedApprovalRequestScope(approvalRequestID, contextUser.ID, () =>
+                              ServerOperationScopeManager.Instance.RunWithAuthority(
+                                  {
+                                      operationKey: GRAPH_PROPOSAL_BIND_APPROVAL_REQUEST_OPERATION,
+                                      source: 'ServerEngine',
+                                      allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+                                      userId: contextUser.ID,
+                                      operationToken: approvalRequestID,
+                                  },
+                                  () => proposal.Save(),
+                              ),
+                          )
+                        : proposal.Save(),
+            );
+        const saved = await saveProposalInScope();
         if (!saved) {
             const msg = `RecordCanonProposal failed saving '${title}': ${proposal.LatestResult?.CompleteMessage ?? 'unknown error'}`;
             LogError(msg);

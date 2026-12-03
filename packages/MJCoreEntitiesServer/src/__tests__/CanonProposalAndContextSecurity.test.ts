@@ -25,6 +25,7 @@ import {
     ComputeCanonProposalClaimHash,
     GRAPH_PROPOSAL_BIND_APPROVAL_REQUEST_OPERATION,
     GRAPH_PROPOSAL_DETACH_TARGET_OPERATION,
+    GRAPH_PROPOSAL_SCORE_STAMP_OPERATION,
     GRAPH_PROPOSAL_SETTLEMENT_OPERATION,
     GRAPH_PROPOSAL_WITHDRAW_OPERATION,
     GraphEngine,
@@ -105,6 +106,10 @@ function makeProvider(
                 { ID: 'fp12', EntityID: 'e-prop', Name: 'PrimaryScopeEntityID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 12, AllowUpdateAPI: true, AllowsNull: true },
                 { ID: 'fp13', EntityID: 'e-prop', Name: 'PrimaryScopeRecordID', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 13, AllowUpdateAPI: true, AllowsNull: true },
                 { ID: 'fp14', EntityID: 'e-prop', Name: 'AppliedGraphEdgeID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 14, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fp15', EntityID: 'e-prop', Name: 'ImpactLevel', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 15, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fp16', EntityID: 'e-prop', Name: 'ImpactInputs', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 16, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fp17', EntityID: 'e-prop', Name: 'ConfidenceScore', Type: 'decimal', IsPrimaryKey: false, Sequence: 17, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fp18', EntityID: 'e-prop', Name: 'ConfidenceInputs', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 18, AllowUpdateAPI: true, AllowsNull: true },
             ],
         }),
         new EntityInfo({
@@ -1123,5 +1128,79 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Finding 421 / Frozen Test 
                 expect((await src.ValidateAsync()).Success).toBe(true);
             },
         );
+    });
+
+    it('Finding 589 (Slice 5.1): refuses direct client writes to ImpactLevel/ImpactInputs/ConfidenceScore/ConfidenceInputs on create & update, allowing ONLY GRAPH_PROPOSAL_SCORE_STAMP_OPERATION', async () => {
+        const provider = makeProvider();
+        const meta = provider.EntityByName(LEARNING_CYCLE_PROPOSALS_ENTITY)!;
+        const proposer = makeUser(PROPOSER_ID);
+        vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValue(true);
+
+        // 1. Direct client create supplying ImpactLevel or ConfidenceScore outside server frame -> REFUSED
+        const forgedCreate = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
+        forgedCreate.NewRecord();
+        forgedCreate.ContextCurrentUser = proposer;
+        forgedCreate.Status = 'Draft';
+        forgedCreate.ProposalType = 'Create Canon Concept';
+        forgedCreate.PrimaryScopeEntityID = GRAPHS_ENTITY_ID;
+        forgedCreate.PrimaryScopeRecordID = GRAPH_1;
+        forgedCreate.ImpactLevel = 'Low';
+        forgedCreate.ConfidenceScore = 0.99;
+        const forgedCreateRes = await forgedCreate.ValidateAsync();
+        expect(forgedCreateRes.Success).toBe(false);
+        expect(forgedCreateRes.Errors.some((e) => e.Source === 'ImpactLevel' && e.Message.includes('server-computed'))).toBe(true);
+        expect(forgedCreateRes.Errors.some((e) => e.Source === 'ConfidenceScore' && e.Message.includes('server-computed'))).toBe(true);
+
+        // 2. Create inside GRAPH_PROPOSAL_SCORE_STAMP_OPERATION -> ALLOWED
+        await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_SCORE_STAMP_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [LEARNING_CYCLE_PROPOSALS_ENTITY],
+                userId: PROPOSER_ID,
+            },
+            async () => {
+                const scopedCreateRes = await forgedCreate.ValidateAsync();
+                expect(scopedCreateRes.Success).toBe(true);
+            },
+        );
+
+        // 3. Direct client update on Draft OR Awaiting Approval attempting to mutate ImpactLevel/ConfidenceScore -> REFUSED
+        for (const status of ['Draft', 'Awaiting Approval'] as const) {
+            const prop = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
+            prop.ContextCurrentUser = proposer;
+            await prop.LoadFromData({
+                ID: PROPOSAL_A,
+                Status: status,
+                UserID: PROPOSER_ID,
+                ProposalType: 'Create Canon Concept',
+                PrimaryScopeEntityID: GRAPHS_ENTITY_ID,
+                PrimaryScopeRecordID: GRAPH_1,
+                ImpactLevel: 'High',
+                ImpactInputs: '{"ConceptTypeName":"Policy"}',
+                ConfidenceScore: 0.45,
+                ConfidenceInputs: '{"SourceTrustCeiling":"Untrusted External"}',
+            });
+            prop.ImpactLevel = 'Low';
+            prop.ConfidenceScore = 0.98;
+            const tamperRes = await prop.ValidateAsync();
+            expect(tamperRes.Success).toBe(false);
+            expect(tamperRes.Errors.some((e) => e.Message.includes('server-computed'))).toBe(true);
+
+            // Pure score update inside GRAPH_PROPOSAL_SCORE_STAMP_OPERATION scoped to PROPOSAL_A -> ALLOWED
+            await ServerOperationScopeManager.Instance.RunWithAuthority(
+                {
+                    operationKey: GRAPH_PROPOSAL_SCORE_STAMP_OPERATION,
+                    source: 'ServerEngine',
+                    allowedEntities: [LEARNING_CYCLE_PROPOSALS_ENTITY],
+                    userId: PROPOSER_ID,
+                    targetRecordId: PROPOSAL_A,
+                },
+                async () => {
+                    const scopedRes = await prop.ValidateAsync();
+                    expect(scopedRes.Success).toBe(true);
+                },
+            );
+        }
     });
 });

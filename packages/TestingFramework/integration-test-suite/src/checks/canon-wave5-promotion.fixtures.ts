@@ -66,8 +66,8 @@ export interface Wave5Lookups {
     readonly ChunksEntityID: string;
     readonly DeveloperRoleID: string;
     readonly UIRoleID: string;
-    readonly ModelA_ID: string;
-    readonly ModelB_ID: string;
+    readonly ModelAID: string;
+    readonly ModelBID: string;
     readonly AgentTypeID: string;
     readonly AiNoteTypeID: string;
     readonly Wave3Seeds: Wave3SeededIds;
@@ -191,8 +191,8 @@ export async function ResolveWave5Lookups(ctx: IntegrationCheckContext): Promise
         ChunksEntityID: chunksEntityID!,
         DeveloperRoleID: developerRoleID!,
         UIRoleID: uiRoleID!,
-        ModelA_ID: modelA!,
-        ModelB_ID: modelB!,
+        ModelAID: modelA!,
+        ModelBID: modelB!,
         AgentTypeID: agentTypeID!,
         AiNoteTypeID: aiNoteTypeID!,
         Wave3Seeds: {
