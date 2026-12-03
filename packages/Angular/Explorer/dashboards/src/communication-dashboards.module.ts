@@ -5,6 +5,7 @@ import { ContainerDirectivesModule } from '@memberjunction/ng-container-directiv
 import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import { ListManagementModule } from '@memberjunction/ng-list-management';
 import { MJButtonDirective, MJPageHeaderComponent, MJPageLayoutComponent, MJPageBodyComponent, MJPageSearchComponent, MJFilterChipComponent, MJFilterPopoverComponent, MJFilterPanelComponent, MJRefreshButtonComponent, MJEmptyStateComponent, MJLeftNavComponent, MJLeftNavContentComponent } from '@memberjunction/ng-ui-components';
+import { MessagingBotListComponent } from '@memberjunction/ng-messaging-bots';
 import { SharedDashboardWidgetsModule } from './shared/shared-dashboard-widgets.module';
 
 // Communication Components
@@ -12,6 +13,7 @@ import { CommunicationDashboardComponent } from './Communication/communication-d
 import { CommunicationMonitorResourceComponent } from './Communication/communication-monitor-resource.component';
 import { CommunicationLogsResourceComponent } from './Communication/communication-logs-resource.component';
 import { CommunicationProvidersResourceComponent } from './Communication/communication-providers-resource.component';
+import { CommunicationChatAppsResourceComponent } from './Communication/communication-chat-apps-resource.component';
 import { CommunicationRunsResourceComponent } from './Communication/communication-runs-resource.component';
 import { CommunicationTemplatesResourceComponent } from './Communication/communication-templates-resource.component';
 import { CommunicationsNewMessageResource } from './Communication/communication-new-message-resource.component';
@@ -34,6 +36,7 @@ import { CommsSendingDomainsTabComponent } from './Communications/comms-sending-
     CommunicationMonitorResourceComponent,
     CommunicationLogsResourceComponent,
     CommunicationProvidersResourceComponent,
+    CommunicationChatAppsResourceComponent,
     CommunicationRunsResourceComponent,
     CommunicationTemplatesResourceComponent,
     CommunicationsNewMessageResource,
@@ -65,13 +68,15 @@ import { CommsSendingDomainsTabComponent } from './Communications/comms-sending-
     CommsRegimesJurisdictionsTabComponent,
     CommsEndpointsSuppressionsTabComponent,
     CommsPoliciesPrincipalsTabComponent,
-    CommsSendingDomainsTabComponent
+    CommsSendingDomainsTabComponent,
+    MessagingBotListComponent
   ],
   exports: [
     CommunicationDashboardComponent,
     CommunicationMonitorResourceComponent,
     CommunicationLogsResourceComponent,
     CommunicationProvidersResourceComponent,
+    CommunicationChatAppsResourceComponent,
     CommunicationRunsResourceComponent,
     CommunicationTemplatesResourceComponent,
     CommunicationsNewMessageResource,

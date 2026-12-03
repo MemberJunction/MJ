@@ -33,6 +33,12 @@
         "DriverClass": "CommunicationProvidersResource"
       },
       {
+        "Label": "Chat Apps",
+        "Icon": "fa-brands fa-microsoft",
+        "ResourceType": "Custom",
+        "DriverClass": "CommunicationChatAppsResource"
+      },
+      {
         "Label": "Templates",
         "Icon": "fa-solid fa-file-lines",
         "ResourceType": "Custom",

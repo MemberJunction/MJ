@@ -4979,6 +4979,9 @@ importers:
       '@memberjunction/ng-markdown':
         specifier: 6.3.0-edge.2
         version: link:../../Generic/markdown
+      '@memberjunction/ng-messaging-bots':
+        specifier: 6.3.0-edge.2
+        version: link:../../Generic/messaging-bots
       '@memberjunction/ng-notifications':
         specifier: 6.3.0-edge.2
         version: link:../../Generic/notifications
@@ -5262,6 +5265,9 @@ importers:
       '@memberjunction/ng-media-player':
         specifier: 6.3.0-edge.2
         version: link:../../Generic/media-player
+      '@memberjunction/ng-messaging-bots':
+        specifier: 6.3.0-edge.2
+        version: link:../../Generic/messaging-bots
       '@memberjunction/ng-notifications':
         specifier: 6.3.0-edge.2
         version: link:../../Generic/notifications

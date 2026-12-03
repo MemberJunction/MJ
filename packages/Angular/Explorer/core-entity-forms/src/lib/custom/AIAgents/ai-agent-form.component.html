@@ -72,6 +72,7 @@
                   [style.color]="IsOpenToEveryone ? 'var(--mj-status-success)' : null"></i>
                   {{ IsOpenToEveryone ? 'Open' : 'Restricted' }}
                 </button>
+                <mj-publish-to-teams-button [AgentID]="record.ID" [Provider]="ProviderToUse"></mj-publish-to-teams-button>
               }
               <button mjButton variant="outline" size="sm" class="phone-hero-detail" (click)="refreshRelatedData()" title="Refresh all data">
                 <i class="fa-solid fa-refresh"></i>

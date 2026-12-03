@@ -141,6 +141,7 @@ export {
 export {
   CommunicationProvidersResourceComponent
 } from './Communication/communication-providers-resource.component';
+export * from './Communication/communication-chat-apps-resource.component';
 export {
   CommunicationRunsResourceComponent
 } from './Communication/communication-runs-resource.component';
