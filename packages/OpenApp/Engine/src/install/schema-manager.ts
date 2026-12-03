@@ -8,7 +8,7 @@
  * Uses MJ's DatabaseProviderBase for all SQL execution, ensuring
  * consistent logging, connection pooling, and provider abstraction.
  */
-import { DatabaseProviderBase } from '@memberjunction/core';
+import { DatabaseProviderBase, MarkInternalRLSSessionStampSkip } from '@memberjunction/core';
 import { EscapeSQLString } from '@memberjunction/global';
 
 /**
@@ -249,7 +249,10 @@ export async function SchemaExists(
   // and PostgreSQL, so schema existence needs no dialect branch (sys.schemas is
   // SQL-Server-only and errors on PG).
   const results = await provider.ExecuteSQL<Record<string, unknown>>(
-    `SELECT 1 AS Exists_ FROM information_schema.schemata WHERE schema_name = '${EscapeSQLString(schemaName)}'`
+    `SELECT 1 AS Exists_ FROM information_schema.schemata WHERE schema_name = '${EscapeSQLString(schemaName)}'`,
+    undefined,
+    { description: 'OpenApp schema existence check' },
+    provider.CurrentUser
   );
   return results.length > 0;
 }
@@ -302,22 +305,26 @@ export async function CreateAppSchema(
 
   const quotedSchema = provider.Dialect.QuoteIdentifier(canonical);
   try {
+    const createSchemaOpts = MarkInternalRLSSessionStampSkip({ description: `OpenApp CREATE SCHEMA ${canonical}` }, 'ddl-or-non-tx');
     if (provider.Dialect.PlatformKey !== 'sqlserver') {
-      await provider.ExecuteSQL(`CREATE SCHEMA ${quotedSchema}`);
+      await provider.ExecuteSQL(`CREATE SCHEMA ${quotedSchema}`, undefined, createSchemaOpts, provider.CurrentUser);
       return { Success: true };
     }
 
     const coreSchema = options.CoreSchema ?? '__mj';
     const owner = await ResolveCoreSchemaOwner(coreSchema, provider);
     if ('Reason' in owner) {
-      await provider.ExecuteSQL(`CREATE SCHEMA ${quotedSchema}`);
+      await provider.ExecuteSQL(`CREATE SCHEMA ${quotedSchema}`, undefined, createSchemaOpts, provider.CurrentUser);
       return { Success: true, Warning: BuildOwnerFallbackWarning(schemaName, coreSchema, owner) };
     }
 
     // The owner name comes from the catalog, not from us, so it may contain `]` — the SQL Server
     // dialect's QuoteIdentifier doubles an embedded `]`, so pass the raw name.
     await provider.ExecuteSQL(
-      `CREATE SCHEMA ${quotedSchema} AUTHORIZATION ${provider.Dialect.QuoteIdentifier(owner.OwnerName)}`
+      `CREATE SCHEMA ${quotedSchema} AUTHORIZATION ${provider.Dialect.QuoteIdentifier(owner.OwnerName)}`,
+      undefined,
+      createSchemaOpts,
+      provider.CurrentUser
     );
     return { Success: true };
   }
@@ -410,7 +417,10 @@ async function ResolveCoreSchemaOwner(
     // Server 2022, for an owner `john.smith` and a database `mj.review_4760`).
     `HAS_PERMS_BY_NAME(QUOTENAME(USER_NAME(s.principal_id)), 'USER', 'IMPERSONATE') AS CanImpersonateOwner, ` +
     `HAS_PERMS_BY_NAME(QUOTENAME(DB_NAME()), 'DATABASE', 'CONTROL') AS CanControlDatabase ` +
-    `FROM sys.schemas s WHERE s.name = '${EscapeSQLString(coreSchema)}'`
+    `FROM sys.schemas s WHERE s.name = '${EscapeSQLString(coreSchema)}'`,
+    undefined,
+    { description: 'OpenApp resolve core schema owner' },
+    provider.CurrentUser
   );
   const row = rows[0];
   if (!row?.OwnerName) {
@@ -459,7 +469,10 @@ export async function CheckCanMigrateAppSchema(
     const rows = await provider.ExecuteSQL<{ OwnerName: string | null; CurrentUser: string | null; CanControlSchema: number | null }>(
       `SELECT USER_NAME(s.principal_id) AS OwnerName, USER_NAME() AS CurrentUser, ` +
       `HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'CONTROL') AS CanControlSchema ` +
-      `FROM sys.schemas s WHERE s.name = '${EscapeSQLString(schemaName)}'`
+      `FROM sys.schemas s WHERE s.name = '${EscapeSQLString(schemaName)}'`,
+      undefined,
+      { description: 'OpenApp check schema migration permission' },
+      provider.CurrentUser
     );
     const row = rows[0];
     if (!row || row.CanControlSchema === 1) {
@@ -518,10 +531,18 @@ export async function DropAppSchema(
       // schema (the legacy-split fragments). It will NOT touch an unrelated app's schema unless two
       // apps adopted names differing only by case — which canonicalization now prevents at install.
       const matches = await provider.ExecuteSQL<{ schema_name: string }>(
-        `SELECT schema_name FROM information_schema.schemata WHERE lower(schema_name) = lower('${EscapeSQLString(schemaName)}')`
+        `SELECT schema_name FROM information_schema.schemata WHERE lower(schema_name) = lower('${EscapeSQLString(schemaName)}')`,
+        undefined,
+        { description: 'OpenApp find schemas to drop' },
+        provider.CurrentUser
       );
       for (const m of matches) {
-        await provider.ExecuteSQL(`DROP SCHEMA ${provider.Dialect.QuoteIdentifier(m.schema_name)} CASCADE`);
+        await provider.ExecuteSQL(
+          `DROP SCHEMA ${provider.Dialect.QuoteIdentifier(m.schema_name)} CASCADE`,
+          undefined,
+          { description: `OpenApp DROP SCHEMA ${m.schema_name}` },
+          provider.CurrentUser
+        );
       }
     } else {
       // SQL Server is case-insensitive for identifiers (one schema) and has no CASCADE
@@ -530,7 +551,12 @@ export async function DropAppSchema(
         return { Success: true };
       }
       await DropAllSchemaObjects(schemaName, provider);
-      await provider.ExecuteSQL(`DROP SCHEMA ${provider.Dialect.QuoteIdentifier(schemaName)}`);
+      await provider.ExecuteSQL(
+        `DROP SCHEMA ${provider.Dialect.QuoteIdentifier(schemaName)}`,
+        undefined,
+        { description: `OpenApp DROP SCHEMA ${schemaName}` },
+        provider.CurrentUser
+      );
     }
     return { Success: true };
   }
@@ -563,6 +589,7 @@ async function DropAllSchemaObjects(
   provider: DatabaseProviderBase
 ): Promise<void> {
   const escaped = EscapeSQLString(schemaName);
+  const dropOpts = { description: `OpenApp drop schema objects in ${schemaName}` };
 
   // Drop foreign keys first to avoid dependency issues
   await provider.ExecuteSQL(`
@@ -571,7 +598,7 @@ async function DropAllSchemaObjects(
     FROM sys.foreign_keys
     WHERE SCHEMA_NAME(schema_id) = '${escaped}';
     IF @sql <> N'' EXEC sp_executesql @sql;
-  `);
+  `, undefined, dropOpts, provider.CurrentUser);
 
   // Drop views
   await provider.ExecuteSQL(`
@@ -579,7 +606,7 @@ async function DropAllSchemaObjects(
     SELECT @sql = @sql + N'DROP VIEW ' + QUOTENAME('${escaped}') + N'.' + QUOTENAME(name) + N';' + CHAR(10)
     FROM sys.views WHERE SCHEMA_NAME(schema_id) = '${escaped}';
     IF @sql <> N'' EXEC sp_executesql @sql;
-  `);
+  `, undefined, dropOpts, provider.CurrentUser);
 
   // Drop stored procedures
   await provider.ExecuteSQL(`
@@ -587,7 +614,7 @@ async function DropAllSchemaObjects(
     SELECT @sql = @sql + N'DROP PROCEDURE ' + QUOTENAME('${escaped}') + N'.' + QUOTENAME(name) + N';' + CHAR(10)
     FROM sys.procedures WHERE SCHEMA_NAME(schema_id) = '${escaped}';
     IF @sql <> N'' EXEC sp_executesql @sql;
-  `);
+  `, undefined, dropOpts, provider.CurrentUser);
 
   // Drop functions
   await provider.ExecuteSQL(`
@@ -595,7 +622,7 @@ async function DropAllSchemaObjects(
     SELECT @sql = @sql + N'DROP FUNCTION ' + QUOTENAME('${escaped}') + N'.' + QUOTENAME(name) + N';' + CHAR(10)
     FROM sys.objects WHERE type IN ('FN','IF','TF') AND SCHEMA_NAME(schema_id) = '${escaped}';
     IF @sql <> N'' EXEC sp_executesql @sql;
-  `);
+  `, undefined, dropOpts, provider.CurrentUser);
 
   // Drop tables
   await provider.ExecuteSQL(`
@@ -603,7 +630,7 @@ async function DropAllSchemaObjects(
     SELECT @sql = @sql + N'DROP TABLE ' + QUOTENAME('${escaped}') + N'.' + QUOTENAME(name) + N';' + CHAR(10)
     FROM sys.tables WHERE SCHEMA_NAME(schema_id) = '${escaped}';
     IF @sql <> N'' EXEC sp_executesql @sql;
-  `);
+  `, undefined, dropOpts, provider.CurrentUser);
 
   // Drop user-defined types (must come after tables that may reference them)
   await provider.ExecuteSQL(`
@@ -611,7 +638,7 @@ async function DropAllSchemaObjects(
     SELECT @sql = @sql + N'DROP TYPE ' + QUOTENAME('${escaped}') + N'.' + QUOTENAME(name) + N';' + CHAR(10)
     FROM sys.types WHERE SCHEMA_NAME(schema_id) = '${escaped}' AND is_user_defined = 1;
     IF @sql <> N'' EXEC sp_executesql @sql;
-  `);
+  `, undefined, dropOpts, provider.CurrentUser);
 
   // Drop sequences
   await provider.ExecuteSQL(`
@@ -619,7 +646,7 @@ async function DropAllSchemaObjects(
     SELECT @sql = @sql + N'DROP SEQUENCE ' + QUOTENAME('${escaped}') + N'.' + QUOTENAME(name) + N';' + CHAR(10)
     FROM sys.sequences WHERE SCHEMA_NAME(schema_id) = '${escaped}';
     IF @sql <> N'' EXEC sp_executesql @sql;
-  `);
+  `, undefined, dropOpts, provider.CurrentUser);
 }
 
 /**

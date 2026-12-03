@@ -26,3 +26,4 @@ export {
     ApplyPostgreSQLSessionStamp,
     BeginAndApplyPostgreSQLSessionStamp,
 } from './rlsSessionStamping.js';
+export { PostgreSQLRLSEnforcementDriver } from './rlsEnforcementDriver.js';
