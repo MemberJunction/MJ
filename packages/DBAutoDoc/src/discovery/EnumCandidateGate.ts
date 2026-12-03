@@ -331,7 +331,8 @@ export class EnumCandidateGate {
    * `FoldSpellingVariants` is on; then spellings that differ only by case collapse into the first
    * one seen, which is the most frequent because values arrive in frequency order.
    */
-  private normalizeValues(values: string[]): { Values: string[]; Folded: number } {
+  private normalizeValues(values: string[] | undefined): { Values: string[]; Folded: number } {
+    if (!Array.isArray(values)) return { Values: [], Folded: 0 };
     const NULL_SENTINELS = new Set(['', 'NULL', 'null', 'N/A', 'n/a', '-', '--']);
     const seen = new Set<string>();
     const seenFolded = new Set<string>();
@@ -339,6 +340,7 @@ export class EnumCandidateGate {
     let folded = 0;
 
     for (const raw of values) {
+      if (typeof raw !== 'string') continue;
       const trimmed = raw.trim();
       if (NULL_SENTINELS.has(trimmed)) continue;
       if (seen.has(trimmed)) {
