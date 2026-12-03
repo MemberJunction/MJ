@@ -8,6 +8,7 @@ export {
 export type { SqlParameterSummary, SqlObservation, ISqlObserver } from './GenericDatabaseProvider.js';
 export { NodeAsyncServerOperationScopeTracker } from './NodeAsyncServerOperationScopeTracker.js';
 export { NodeAsyncRLSIdentityTracker } from './NodeAsyncRLSIdentityTracker.js';
+export { RunWithServerRequestCache, GetServerRequestCache } from './requestCacheScope.js';
 export {
     PrepareSameBatchRLSStampForProvider,
     ExecuteWithTransactionLocalRLSStampForProvider,

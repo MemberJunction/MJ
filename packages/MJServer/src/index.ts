@@ -5,6 +5,7 @@ dotenv.config({ quiet: true });
 import { expressMiddleware } from '@as-integrations/express5';
 import { mergeSchemas } from '@graphql-tools/schema';
 import { Metadata, DatabasePlatform, SetProvider, StartupManager as StartupManagerImport, BaseEntity, BaseEntityEvent, RunView, DatabaseProviderBase, ProviderBase, ResolveStartupMode, UserInfo, GetDiagnosticContext, IsDiagnosticCaptureSuppressed, LimitsConfigResolver } from '@memberjunction/core';
+import { QueryEngine } from '@memberjunction/core-entities';
 import { UserCache, resolveDbPlatformFromEnv, GenericDatabaseProvider, SummarizeSqlParameters } from '@memberjunction/generic-database-provider';
 import { MJGlobal, MJEventType, IndexByUUID, UUIDsEqual, ShutdownRegistry } from '@memberjunction/global';
 import { setupSQLServerClient, SQLServerDataProvider, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
@@ -673,6 +674,30 @@ function configureRLSEnforcementOnServerProvider(provider: GenericDatabaseProvid
 }
 
 /**
+ * Logs any Approved queries without a role list that read PostRunView-protected entities so
+ * operators see affected queries at startup before a caller hits a runtime refusal.
+ * Must run AFTER `SetProvider(provider)`, `UserCache.Instance.Refresh`, and `StartupManager.Startup`
+ * so `QueryEngine` and `UserCache` are initialized on both SQL Server and PostgreSQL.
+ */
+function auditUnscopedProtectedQueriesAtStartup(provider: GenericDatabaseProvider): void {
+  const runProtectedQueryAudit = (): void => {
+    provider.LogUnscopedProtectedEntityQueriesAtStartup();
+  };
+  if (QueryEngine.Instance?.Queries?.length) {
+    runProtectedQueryAudit();
+  } else {
+    const sysUser = UserCache.Instance.GetSystemUser();
+    if (sysUser) {
+      void QueryEngine.Instance.Config(false, sysUser, provider)
+        .then(runProtectedQueryAudit)
+        .catch(() => {
+          // Non-fatal startup advisory; runtime screening remains authoritative.
+        });
+    }
+  }
+}
+
+/**
  * Arms per-statement RLS session stamping + unstamped-caller telemetry on the server's
  * global provider when `MJ_RLS_STAMPING_CENSUS=1` is set (CI census gate).
  */
@@ -791,6 +816,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     const startupUser = ResolveServerPrincipal('PostgreSQL startup') ?? undefined;
     const pgStartupMode = ResolveStartupMode({ configValue: configInfo.startup?.mode, defaultMode: 'full' });
     await StartupManagerImport.Instance.Startup(false, startupUser, provider, { mode: pgStartupMode.mode, cacheManagerConfig, warmupLeaseMs });
+    auditUnscopedProtectedQueriesAtStartup(provider);
 
     // Both provider sources have now had their turn — config/env at module load, metadata via
     // AuthProviderEngine's startup hook — so "no providers at all" is finally a meaningful check.
@@ -1020,6 +1046,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     if (installedSqlServerProvider instanceof GenericDatabaseProvider) {
       configureRLSEnforcementOnServerProvider(installedSqlServerProvider);
       armRLSStampingCensusOnServerProvider(installedSqlServerProvider);
+      auditUnscopedProtectedQueriesAtStartup(installedSqlServerProvider);
     }
 
     // See the note on the PostgreSQL path above: this is the first point at which both the
