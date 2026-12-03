@@ -2,27 +2,35 @@ import { Command, Flags, type Interfaces } from '@oclif/core';
 import chalk from 'chalk';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { AIEngineBase } from '@memberjunction/ai-engine-base';
+import { MessagingBotEngine } from '@memberjunction/core-entities';
 import {
-  BuildTeamsAppManifest,
-  BuildTeamsAppPackage,
-  DEFAULT_ACCENT_COLOR,
+  BuildMessagingBotAppPackage,
+  BuildMessagingBotPackageContent,
   DEFAULT_TEAMS_SCOPES,
   DefaultTeamsIconPaths,
   MANIFEST_FILE_NAME,
+  RESERVED_COMMANDS,
   SelectManifestAgents,
-  TeamsAppPackageFileName,
+  type MessagingBotPackageContent,
   type TeamsAppManifest,
   type TeamsAppScope,
-  type TeamsManifestAgentRow,
 } from '@memberjunction/teams-app-manifest';
 import { GetRawConfig } from '../../config.js';
-import { BuildContextUser, CloseConnectionPool } from '../../utils/open-app-context.js';
-import { LoadActiveAgents, ReadTeamsBotSettings, ResolveBotAppId } from '../../lib/teams-manifest.js';
+import { BuildContextUser, CloseConnectionPool, EnsureProviderInitialized } from '../../utils/open-app-context.js';
+import {
+  FindRecordBot,
+  LoadActiveAgents,
+  MissingFlagsForFlagsOnlyMode,
+  OverridesFromFlags,
+  ReadTeamsBotSettings,
+  type TeamsBotSettings,
+} from '../../lib/teams-manifest.js';
 
-/** The two icon files, read from disk. */
-interface IconFiles {
-  Color: Buffer;
-  Outline: Buffer;
+/** Icon files given by flags. */
+interface IconFlags {
+  Color?: Uint8Array;
+  Outline?: Uint8Array;
 }
 
 /** The parsed flags of `mj teams manifest`. */
@@ -34,37 +42,40 @@ const SCOPE_OPTIONS: readonly TeamsAppScope[] = ['personal', 'team', 'groupChat'
 /**
  * CLI command: `mj teams manifest`.
  *
- * Makes the Microsoft Teams app package for the MJ Teams bot: manifest.json with one bot command per
- * agent the bot can run, the two icons, and the zip to upload in Teams.
+ * Makes the Microsoft Teams app package of a Teams bot record (the main bot, or one agent's bot):
+ * manifest.json, the two icons, and the zip to upload in Teams. With `--bot-id`, builds the main bot
+ * app from the flags only.
  */
 export default class TeamsManifest extends Command {
   static description =
-    'Make the Microsoft Teams app package (manifest.json, icons and zip) for the MJ Teams bot, with one bot command per agent the bot can run. ' +
-    'Agents are the active, directly discoverable agents, narrowed by AllowedAgentIDs in the TeamsMessagingExtension settings of mj.config.cjs. ' +
-    'Teams allows at most 34 agent commands; leave agents out with --exclude-agent.';
+    'Make the Microsoft Teams app package (manifest.json, icons and zip) of a Teams bot record: the main bot, or with --agent the bot of one agent. ' +
+    'The app version goes up by one patch number each time, or use --app-version. Other flags override the record values for this run. ' +
+    'With --bot-id, builds the main bot app from the flags only.';
 
   static examples = [
-    '<%= config.bin %> teams manifest --app-version 1.0.0 --developer-name "Example Org" --website-url https://example.org --privacy-url https://example.org/privacy --terms-url https://example.org/terms',
-    '<%= config.bin %> teams manifest --app-version 1.0.1 --developer-name "Example Org" --website-url https://example.org --privacy-url https://example.org/privacy --terms-url https://example.org/terms --valid-domain mj.example.org --exclude-agent "Demo Loop Agent"',
+    '<%= config.bin %> teams manifest',
+    '<%= config.bin %> teams manifest --agent "Sage"',
+    '<%= config.bin %> teams manifest --bot-id 11111111-2222-3333-4444-555555555555 --app-version 1.0.0 --developer-name "Example Org" --website-url https://example.org --privacy-url https://example.org/privacy --terms-url https://example.org/terms',
   ];
 
   static flags = {
-    'app-version': Flags.string({ description: 'App version, MAJOR.MINOR.PATCH. Raise it for each update of an installed app.', required: true }),
+    'app-version': Flags.string({ description: 'App version, MAJOR.MINOR.PATCH. Default: the bot record version plus one patch number' }),
     output: Flags.string({ char: 'o', description: 'Folder for manifest.json, the icons and the zip', default: './teams-app' }),
-    'bot-id': Flags.string({ description: 'Microsoft App ID of the Azure Bot. Default: MicrosoftAppId in the TeamsMessagingExtension settings, else MICROSOFT_APP_ID' }),
-    'app-id': Flags.string({ description: 'Teams app ID (a GUID). Default: the bot ID' }),
-    'short-name': Flags.string({ description: 'Short app name (at most 30 characters)', default: 'MemberJunction' }),
-    'full-name': Flags.string({ description: 'Full app name (at most 100 characters)', default: 'MemberJunction Bot' }),
-    'short-description': Flags.string({ description: 'Short description (at most 80 characters)', default: 'Chat with MemberJunction agents and get MJ notifications in Teams.' }),
-    'full-description': Flags.string({
-      description: 'Full description (at most 4000 characters)',
-      default: 'Chat with MemberJunction AI agents and receive MemberJunction notifications in Microsoft Teams. Mention the bot to see the agents you can use.',
+    agent: Flags.string({ description: 'Build the app of this agent\'s Teams bot. Default: the main bot' }),
+    'bot-id': Flags.string({
+      description:
+        'Microsoft App ID of the Azure Bot. Builds the main bot app from the flags only, without bot records. Needs --app-version and the publisher flags',
     }),
-    'developer-name': Flags.string({ description: 'Name of the organization that publishes the app (at most 32 characters)', required: true }),
-    'website-url': Flags.string({ description: 'Developer website URL', required: true }),
-    'privacy-url': Flags.string({ description: 'Privacy statement URL', required: true }),
-    'terms-url': Flags.string({ description: 'Terms of use URL', required: true }),
-    'accent-color': Flags.string({ description: 'Icon background color, #RRGGBB', default: DEFAULT_ACCENT_COLOR }),
+    'app-id': Flags.string({ description: 'Teams app ID (a GUID). Default: the bot ID' }),
+    'short-name': Flags.string({ description: 'Short app name (at most 30 characters)' }),
+    'full-name': Flags.string({ description: 'Full app name (at most 100 characters)' }),
+    'short-description': Flags.string({ description: 'Short description (at most 80 characters)' }),
+    'full-description': Flags.string({ description: 'Full description (at most 4000 characters)' }),
+    'developer-name': Flags.string({ description: 'Name of the organization that publishes the app (at most 32 characters)' }),
+    'website-url': Flags.string({ description: 'Developer website URL' }),
+    'privacy-url': Flags.string({ description: 'Privacy statement URL' }),
+    'terms-url': Flags.string({ description: 'Terms of use URL' }),
+    'accent-color': Flags.string({ description: 'Icon background color, #RRGGBB' }),
     'valid-domain': Flags.string({ description: 'Domain the app may open, for example the MJ Explorer host. Repeat for more than one', multiple: true }),
     scope: Flags.option({
       description: `Where people can use the bot. Repeat for more than one. Default: ${DEFAULT_TEAMS_SCOPES.join(', ')}`,
@@ -75,7 +86,7 @@ export default class TeamsManifest extends Command {
     'file-upload-permission': Flags.boolean({
       description:
         'Ask for File.ReadWriteSelected.User so the bot can read files people attach. Teams refuses this permission before 15 January 2027',
-      default: false,
+      allowNo: false,
     }),
     'color-icon': Flags.string({ description: 'Path of a 192x192 color PNG. Default: the MemberJunction icon' }),
     'outline-icon': Flags.string({ description: 'Path of a 32x32 white-on-transparent PNG. Default: the MemberJunction icon' }),
@@ -85,12 +96,12 @@ export default class TeamsManifest extends Command {
     const { flags } = await this.parse(TeamsManifest);
     try {
       const settings = ReadTeamsBotSettings(GetRawConfig().config);
-      const botAppId = ResolveBotAppId(flags['bot-id'], settings, { MICROSOFT_APP_ID: process.env.MICROSOFT_APP_ID });
-      const agents = SelectManifestAgents(await LoadActiveAgents(await BuildContextUser()), settings.AllowedAgentIDs, flags['exclude-agent'] ?? []);
-      const manifest = this.buildManifest(flags, botAppId, agents);
-      const icons = await this.readIcons(flags);
-      const zipPath = await this.writeOutput(resolve(flags.output), manifest, icons);
-      this.printSummary(manifest, agents.length, zipPath);
+      const icons = await this.readIconFlags(flags);
+      const content = flags['bot-id']
+        ? await this.buildFromFlags(flags, flags['bot-id'], settings, icons)
+        : await this.buildFromRecords(flags, settings, icons);
+      const zipPath = await this.writeOutput(resolve(flags.output), content);
+      this.printSummary(content.Manifest, zipPath);
     } catch (error) {
       this.error(error instanceof Error ? error.message : String(error));
     } finally {
@@ -98,51 +109,72 @@ export default class TeamsManifest extends Command {
     }
   }
 
-  private buildManifest(flags: ManifestFlags, botAppId: string, agents: TeamsManifestAgentRow[]): TeamsAppManifest {
-    return BuildTeamsAppManifest({
-      AppVersion: flags['app-version'],
-      BotAppId: botAppId,
-      AppId: flags['app-id'],
-      ShortName: flags['short-name'],
-      FullName: flags['full-name'],
-      ShortDescription: flags['short-description'],
-      FullDescription: flags['full-description'],
-      DeveloperName: flags['developer-name'],
-      WebsiteUrl: flags['website-url'],
-      PrivacyUrl: flags['privacy-url'],
-      TermsOfUseUrl: flags['terms-url'],
-      AccentColor: flags['accent-color'],
+  /** Records mode: the main bot, or the bot of `--agent`. Saves the new app version on the bot. */
+  private async buildFromRecords(flags: ManifestFlags, settings: TeamsBotSettings, icons: IconFlags): Promise<MessagingBotPackageContent> {
+    const provider = await EnsureProviderInitialized();
+    const contextUser = await BuildContextUser();
+    await MessagingBotEngine.Instance.Config(false, contextUser, provider);
+    await AIEngineBase.Instance.Config(false, contextUser, provider);
+    const botID = FindRecordBot(MessagingBotEngine.Instance.Bots, flags.agent, AIEngineBase.Instance.Agents);
+    return BuildMessagingBotAppPackage(botID, contextUser, provider, {
       ValidDomains: flags['valid-domain'] ?? [],
-      Scopes: flags.scope,
-      Agents: agents.map((agent) => ({ Name: agent.Name ?? '', Description: agent.Description })),
-      RequestFileUploadPermission: flags['file-upload-permission'],
+      AllowedAgentIDs: settings.AllowedAgentIDs,
+      ExcludeAgentNames: flags['exclude-agent'] ?? [],
+      Overrides: OverridesFromFlags(flags, icons),
     });
   }
 
-  private async readIcons(flags: ManifestFlags): Promise<IconFiles> {
+  /** Flags-only mode: the main bot app from the flags, without bot records. */
+  private async buildFromFlags(
+    flags: ManifestFlags,
+    botAppId: string,
+    settings: TeamsBotSettings,
+    icons: IconFlags
+  ): Promise<MessagingBotPackageContent> {
+    if (flags.agent) {
+      throw new Error('--agent works only without --bot-id.');
+    }
+    const missing = MissingFlagsForFlagsOnlyMode(flags);
+    if (missing.length > 0) {
+      throw new Error(`--bot-id needs these flags too: ${missing.join(', ')}.`);
+    }
+    const agents = SelectManifestAgents(await LoadActiveAgents(await BuildContextUser()), settings.AllowedAgentIDs, flags['exclude-agent'] ?? []);
     const defaults = DefaultTeamsIconPaths();
+    return BuildMessagingBotPackageContent({
+      Bot: { AppID: botAppId, AgentID: null, AppVersion: flags['app-version'] ?? '', AppSettings: null },
+      Agent: null,
+      MainBotAgents: agents.map((agent) => ({ Name: agent.Name ?? '', Description: agent.Description })),
+      Publisher: null,
+      ValidDomains: flags['valid-domain'] ?? [],
+      Overrides: OverridesFromFlags(flags, icons),
+      DefaultIcons: { Color: await readFile(defaults.Color), Outline: await readFile(defaults.Outline) },
+    });
+  }
+
+  private async readIconFlags(flags: ManifestFlags): Promise<IconFlags> {
     return {
-      Color: await readFile(flags['color-icon'] ?? defaults.Color),
-      Outline: await readFile(flags['outline-icon'] ?? defaults.Outline),
+      Color: flags['color-icon'] ? await readFile(flags['color-icon']) : undefined,
+      Outline: flags['outline-icon'] ? await readFile(flags['outline-icon']) : undefined,
     };
   }
 
   /** Writes manifest.json, the icons and the zip. Returns the zip path. */
-  private async writeOutput(outputDir: string, manifest: TeamsAppManifest, icons: IconFiles): Promise<string> {
-    const appPackage = BuildTeamsAppPackage({ Manifest: manifest, ColorIcon: icons.Color, OutlineIcon: icons.Outline });
-    const zipPath = join(outputDir, TeamsAppPackageFileName(manifest));
+  private async writeOutput(outputDir: string, content: MessagingBotPackageContent): Promise<string> {
+    const zipPath = join(outputDir, content.FileName);
     await mkdir(outputDir, { recursive: true });
-    await writeFile(join(outputDir, MANIFEST_FILE_NAME), JSON.stringify(manifest, null, 2) + '\n');
-    await writeFile(join(outputDir, manifest.icons.color), icons.Color);
-    await writeFile(join(outputDir, manifest.icons.outline), icons.Outline);
-    await writeFile(zipPath, appPackage);
+    await writeFile(join(outputDir, MANIFEST_FILE_NAME), JSON.stringify(content.Manifest, null, 2) + '\n');
+    await writeFile(join(outputDir, content.Manifest.icons.color), content.ColorIcon);
+    await writeFile(join(outputDir, content.Manifest.icons.outline), content.OutlineIcon);
+    await writeFile(zipPath, content.Zip);
     return zipPath;
   }
 
-  private printSummary(manifest: TeamsAppManifest, agentCount: number, zipPath: string): void {
+  private printSummary(manifest: TeamsAppManifest, zipPath: string): void {
     const lists = manifest.bots[0].commandLists.map((list) => list.commands.length);
+    const agentCommands = manifest.bots[0].commandLists.flatMap((list) => list.commands).length - RESERVED_COMMANDS.length;
     this.log(chalk.green(`\n✓ Teams app package ${manifest.version} is ready.`));
-    this.log(`  Agents:            ${agentCount}`);
+    this.log(`  App:               ${manifest.name.short}`);
+    this.log(`  Agent commands:    ${Math.max(agentCommands, 0)}`);
     this.log(`  Commands per list: ${lists.join(', ')} (${lists.length} list${lists.length === 1 ? '' : 's'})`);
     this.log(`  Scopes:            ${manifest.bots[0].scopes.join(', ')}`);
     this.log(`  File permission:   ${manifest.authorization ? 'requested' : 'not requested'}`);

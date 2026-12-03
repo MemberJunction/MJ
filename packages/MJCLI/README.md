@@ -1254,26 +1254,33 @@ Microsoft Teams bot utilities.
 
 #### mj teams manifest
 
-Make the Teams app package for the MJ Teams bot: `manifest.json`, the two icons, and the zip to upload in Teams. The bot gets one command per agent it can run (active, directly discoverable, and in `AllowedAgentIDs` of the `TeamsMessagingExtension` settings when set), after the `agents` and `new` commands. Teams allows at most 34 agent commands; the command fails when there are more, so leave agents out with `--exclude-agent`. The bot ID comes from `--bot-id`, else `MicrosoftAppId` in the Teams settings, else `MICROSOFT_APP_ID`.
+Make the Teams app package (`manifest.json`, the two icons, and the zip to upload in Teams) of a Teams bot record in `MJ: Messaging Bots`: the main bot, or with `--agent` the bot of one agent. The publisher details and app texts come from the records (Explorer > Communication > Chat Apps). The app version is the bot's `AppVersion` plus one patch number, and the command saves it on the bot. Other flags override the record values for this run only.
+
+The main bot gets one command per agent it can run (active, directly discoverable, and in `AllowedAgentIDs` of the `TeamsMessagingExtension` settings when set), after the `agents` and `new` commands. Teams allows at most 34 agent commands; the command fails when there are more, so leave agents out with `--exclude-agent`.
+
+With `--bot-id`, the command builds the main bot app from the flags only and does not read or change bot records. This mode needs `--app-version` and the four publisher flags.
 
 ```bash
-mj teams manifest --app-version 1.0.0 --developer-name "Example Org" \
-  --website-url https://example.org --privacy-url https://example.org/privacy --terms-url https://example.org/terms \
-  --valid-domain mj.example.org --exclude-agent "Demo Loop Agent"
+mj teams manifest
+mj teams manifest --agent "Sage"
+mj teams manifest --bot-id 11111111-2222-3333-4444-555555555555 --app-version 1.0.0 --developer-name "Example Org" \
+  --website-url https://example.org --privacy-url https://example.org/privacy --terms-url https://example.org/terms
 ```
 
 | Flag | Description |
 |------|-------------|
-| `--app-version <x.y.z>` | App version (required). Raise it for each update of an installed app |
+| `--agent <name>` | Build the app of this agent's Teams bot (default: the main bot) |
+| `--app-version <x.y.z>` | App version (default: the bot's `AppVersion` plus one patch number; required with `--bot-id`) |
 | `-o, --output <dir>` | Output folder (default `./teams-app`) |
-| `--bot-id <guid>` / `--app-id <guid>` | Azure Bot app ID / Teams app ID (default: the bot ID) |
-| `--short-name`, `--full-name`, `--short-description`, `--full-description` | App name and description |
-| `--developer-name`, `--website-url`, `--privacy-url`, `--terms-url` | Publisher details (required) |
-| `--accent-color <#RRGGBB>` | Icon background color (default `#264FAF`) |
+| `--bot-id <guid>` | Azure Bot app ID. Builds the main bot app from the flags only |
+| `--app-id <guid>` | Teams app ID (default: the bot ID) |
+| `--short-name`, `--full-name`, `--short-description`, `--full-description` | App name and description (override the record values) |
+| `--developer-name`, `--website-url`, `--privacy-url`, `--terms-url` | Publisher details (override the record values; required with `--bot-id`) |
+| `--accent-color <#RRGGBB>` | Icon background color (default: the publisher details, else `#264FAF`) |
 | `--valid-domain <domain>` | Domain the app may open (repeatable) |
 | `--scope <personal\|team\|groupChat>` | Bot scopes (repeatable; default `personal`, `team`) |
 | `--exclude-agent <name>` | Agent to leave out (repeatable) |
-| `--file-upload-permission` | Ask for `File.ReadWriteSelected.User` (off by default; Teams refuses it before 15 January 2027) |
+| `--file-upload-permission` | Ask for `File.ReadWriteSelected.User` (default: the bot record setting; Teams refuses it before 15 January 2027) |
 | `--color-icon <png>` / `--outline-icon <png>` | 192x192 color icon / 32x32 outline icon (default: the MemberJunction icons) |
 
 ---
