@@ -40,6 +40,7 @@ export * from './custom/MessagingBots/messaging-bot-rules';
 export * from './custom/MessagingBots/messaging-bot-input';
 export * from './custom/MessagingBots/MJMessagingBotEntityExtended';
 export * from './custom/MessagingBots/teams-publisher-details';
+export * from './custom/MessagingBots/messaging-bot-store';
 
 export * from './engines/component-metadata';
 export * from './engines/interactive-forms';
