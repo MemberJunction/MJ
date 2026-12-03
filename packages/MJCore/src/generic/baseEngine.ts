@@ -37,6 +37,14 @@ export class BaseEnginePropertyConfig extends BaseInfo {
      */
     DatasetName?: string;
     /**
+     * Optional list of constituent entity names for a `Type: 'dataset'` config (for example,
+     * the entities returned by `Template_Metadata` or `ResourceTypes`).
+     *
+     * When supplied, `BaseEngine.CheckPermissionsOrSkipAll` checks `CanRead` on each
+     * constituent entity before the dataset is requested, the same way it checks entity configs.
+     */
+    Entities?: string[];
+    /**
      * Optional, filters to apply to the data load, applies only when type is 'entity'. Use DatasetItemFilters for dataset filters.
      */
     Filter?: string;
@@ -1664,16 +1672,18 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
 
         // now, break up the configs into two chunks, datasets and views of entities so we can load all the views in a single network call via RunViews()
         const entityConfigs = this._metadataConfigs.filter(c => c.Type === 'entity');
-        const datasetConfigs = this._metadataConfigs.filter(c => c.Type === 'dataset');
 
-        // All-or-nothing permission check: if the user lacks read access on ANY
-        // entity config, skip ALL entity configs for this engine. Returns the
-        // original array unchanged when permissions pass, or an empty array when
-        // any entity is denied (marking the engine as permission-constrained).
-        const entityConfigsToLoad = this.CheckPermissionsOrSkipAll(entityConfigs, contextUser);
+        // All-or-nothing permission check across all configs (entity configs and dataset
+        // configs that declare their constituent Entities). If the user lacks read access
+        // on ANY configured entity, skip ALL configs for this engine. Returns the original
+        // array unchanged when permissions pass, or an empty array when any entity is
+        // denied (marking the engine as permission-constrained).
+        const configsToLoad = this.CheckPermissionsOrSkipAll(this._metadataConfigs, contextUser);
+        const entityConfigsToLoad = configsToLoad.filter(c => c.Type === 'entity');
+        const datasetConfigsToLoad = configsToLoad.filter(c => c.Type === 'dataset');
 
         try {
-            await Promise.all([...datasetConfigs.map(c => this.LoadSingleDatasetConfig(c, contextUser, bypassCache)),
+            await Promise.all([...datasetConfigsToLoad.map(c => this.LoadSingleDatasetConfig(c, contextUser, bypassCache)),
                                this.LoadMultipleEntityConfigs(entityConfigsToLoad, contextUser, bypassCache)]);
         } finally {
             // Runs even when a read threw, so a failed load still starts (or stops) the timed refresh.
@@ -1685,8 +1695,8 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
     }
 
     /**
-     * All-or-nothing permission gate: checks `CanRead` on every entity config. If ANY
-     * entity is denied, ALL configs are skipped — the engine is marked permission-constrained
+     * All-or-nothing permission gate: checks `CanRead` on every entity config and on the
+     * declared `Entities` of every dataset config. If ANY entity is denied, ALL configs are skipped — the engine is marked permission-constrained
      * and its data arrays are set to empty `[]`. This prevents noisy permission-denied errors
      * and endless retry loops for users with limited permissions (e.g., org-scoped SaaS roles).
      *
@@ -1707,28 +1717,27 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
         const deniedEntities: string[] = [];
 
         for (const config of configs) {
-            if (!config.EntityName) continue;
-            const entityInfo = md.EntityByName(config.EntityName);
-            if (!entityInfo) continue; // Entity not in metadata — let RunView handle it
-            const perms = entityInfo.GetUserPermisions(user);
-            if (!perms || !perms.CanRead) {
-                deniedEntities.push(config.EntityName);
+            for (const entityName of this.configEntityNames(config)) {
+                const entityInfo = md.EntityByName(entityName);
+                if (!entityInfo) continue; // Entity not in metadata — let RunView/dataset handle it
+                const perms = entityInfo.GetUserPermisions(user);
+                if ((!perms || !perms.CanRead) && !deniedEntities.includes(entityName)) {
+                    deniedEntities.push(entityName);
+                }
             }
         }
 
         if (deniedEntities.length > 0) {
-            LogStatus(`${this.constructor.name}: Skipping ${configs.length} entity config(s) — user ${user.Email} lacks read permission on: ${deniedEntities.join(', ')}`);
+            LogStatus(`${this.constructor.name}: Skipping ${configs.length} config(s) — user ${user.Email} lacks read permission on: ${deniedEntities.join(', ')}`);
 
             // Mark all entity configs as successfully loaded with empty data.
             // This is not a failure — it's expected behavior for limited-permission users.
             // Marking as successful allows the engine to set _loaded = true and avoid
             // endless retry loops from EnsureLoaded().
             for (const config of configs) {
-                if (config.AddToObject !== false) {
-                    (this as Record<string, unknown>)[config.PropertyName] = [];
-                }
+                this.initializeSkippedConfigProperty(config);
                 this._dataMap.set(config.PropertyName, {
-                    entityName: config.EntityName,
+                    ...(config.Type === 'dataset' ? { datasetName: config.DatasetName } : { entityName: config.EntityName }),
                     data: [],
                     loadedSuccessfully: true,
                     permissionDenied: true,
@@ -1738,10 +1747,40 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
             this._isPermissionConstrained = true;
             this._deniedEntityNames = deniedEntities;
 
-            return []; // Return empty — don't attempt any RunView calls
+            return []; // Return empty — don't attempt any RunView or dataset calls
         }
 
         return configs;
+    }
+
+    /**
+     * Initializes the target property on `this` when a config is skipped before loading.
+     * Entity configs receive `[]`; `single_property` dataset configs receive `{}` only when
+     * the subclass has not already initialized the property to a default container.
+     */
+    private initializeSkippedConfigProperty(config: BaseEnginePropertyConfig): void {
+        if (config.AddToObject === false) {
+            return;
+        }
+        if (config.Type !== 'dataset') {
+            (this as Record<string, unknown>)[config.PropertyName] = [];
+            return;
+        }
+        const current = (this as Record<string, unknown>)[config.PropertyName];
+        if (config.DatasetResultHandling === 'single_property' && current == null) {
+            (this as Record<string, unknown>)[config.PropertyName] = {};
+        }
+    }
+
+    /**
+     * Returns the entity names a config reads: `Entities` (or `EntityName`) for dataset
+     * configs, and `EntityName` for entity configs.
+     */
+    private configEntityNames(config: BaseEnginePropertyConfig): string[] {
+        if (config.Type === 'dataset' && config.Entities && config.Entities.length > 0) {
+            return config.Entities;
+        }
+        return config.EntityName ? [config.EntityName] : [];
     }
 
     /**
@@ -1973,7 +2012,9 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
         let result: DatasetResultType;
         if (bypassCache) {
             result = await p.GetDatasetByName(config.DatasetName, config.DatasetItemFilters, undefined, undefined, true);
-            await p.CacheDataset(config.DatasetName, config.DatasetItemFilters, result);
+            if (result?.Success) {
+                await p.CacheDataset(config.DatasetName, config.DatasetItemFilters, result);
+            }
         } else {
             result = await p.GetAndCacheDatasetByName(config.DatasetName, config.DatasetItemFilters);
         }

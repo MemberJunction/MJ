@@ -56,5 +56,39 @@ describe('Templates/base-types exports', () => {
     it('should have a FindTemplate method', () => {
       expect(typeof TemplateEngineBase.prototype.FindTemplate).toBe('function');
     });
+
+    it('returns empty arrays and completes AdditionalLoading when _Metadata is not populated', async () => {
+      const engine = new TemplateEngineBase();
+      const rebuild = () => (engine as unknown as { AdditionalLoading: () => Promise<void> }).AdditionalLoading();
+
+      await expect(rebuild()).resolves.toBeUndefined();
+      expect(engine.Templates).toEqual([]);
+      expect(engine.TemplateContentTypes).toEqual([]);
+      expect(engine.TemplateCategories).toEqual([]);
+      expect(engine.TemplateContents).toEqual([]);
+      expect(engine.TemplateParams).toEqual([]);
+      expect(engine.FindTemplate('any-name')).toBeUndefined();
+    });
+
+    it('declares the template entities on its dataset config so BaseEngine can check read access', async () => {
+      const engine = new TemplateEngineBase();
+      let capturedConfigs: Array<{ Type?: string; DatasetName?: string; Entities?: string[] }> = [];
+      (engine as unknown as { Load: (configs: typeof capturedConfigs) => Promise<void> }).Load = async (configs) => {
+        capturedConfigs = configs;
+      };
+
+      await engine.Config(false);
+
+      expect(capturedConfigs).toHaveLength(1);
+      expect(capturedConfigs[0].Type).toBe('dataset');
+      expect(capturedConfigs[0].DatasetName).toBe('Template_Metadata');
+      expect(capturedConfigs[0].Entities).toEqual([
+        'MJ: Template Content Types',
+        'MJ: Template Categories',
+        'MJ: Templates',
+        'MJ: Template Contents',
+        'MJ: Template Params',
+      ]);
+    });
   });
 });
