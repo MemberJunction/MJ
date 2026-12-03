@@ -21,7 +21,7 @@ import { LibraryInfo } from "./libraryInfo";
 import { CompositeKey } from "./compositeKey";
 import { ExplorerNavigationItem } from "./explorerNavigationItem";
 import { Metadata } from "./metadata";
-import { RunView, RunViewParams, IsMaterializedDataSource, ExtractRunViewParameterNames } from "../views/runView";
+import { RunView, RunViewParams, GetServerSecurityPredicates, IsMaterializedDataSource, ExtractRunViewParameterNames } from "../views/runView";
 import { DatabasePlatform, PlatformSQL, IsPlatformSQL } from "./platformSQL";
 import { Observable, Subscription } from "rxjs";
 import { GetDataHooks, IsPostRunViewProtectedEntity, PreRunViewHook, PostRunViewHook } from "./dataHooks";
@@ -31,6 +31,7 @@ import { ContextToken, GetLocalTimeZone } from "./contextTokens";
 import { FindQueryContextTokens, QueryContextCacheValues } from "./queryTemplateContext";
 import { CompositeFilterSQLCompiler } from "./filters/compositeFilterSQL";
 import { WellKnownUserSource } from "./wellKnownUserSource";
+import { RLSSessionContext } from "./rlsSessionIdentity";
 
 
 
@@ -2761,6 +2762,11 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         // the browser cannot see (token defaults, server-set values), so a browser slot could go stale
         // without any row changing. The server caches it, keyed on the resolved values.
         if (!this.TrustLocalCacheCompletely && ProviderBase.carriesViewProperties(param)) {
+            return false;
+        }
+        // Finding 439: never cache or auto-cache RunViews carrying server-attached security predicates
+        // (a cached slot could otherwise survive a revoked grant on a cacheable entity).
+        if (GetServerSecurityPredicates(param).length > 0) {
             return false;
         }
         return !param.BypassCache &&
@@ -6025,6 +6031,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         // count_only result would poison the entity+filter slot just like the
         // main-path variants of those bugs.
         if (!this.runViewCacheEligible(params)) return false;
+        if (GetServerSecurityPredicates(params).length > 0) return false;
         if (this.hasNarrowFieldsOverride(params)) return false;
         if (!LocalCacheManager.Instance.IsInitialized) return false;
         if (!result.Success) return false;
@@ -7137,7 +7144,10 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 .filter(item => !keep.has(item.Code) || this.isSkippedMetadataItem(item.Code))
                 .map(item => ({ ItemCode: item.Code, Filter: '1=0' }));
             const start = Date.now();
-            const d = await this.GetDatasetByName(ProviderBase._mjMetadataDatasetName, skipOthers, this.CurrentUser, providerToUse, true);
+            const metadataLoadUser = await this.resolveMetadataSystemUser(providerToUse);
+            const d = await RLSSessionContext.Instance.RunWithUser(metadataLoadUser ?? null, () =>
+                this.GetDatasetByName(ProviderBase._mjMetadataDatasetName, skipOthers, metadataLoadUser, providerToUse, true)
+            );
             if (!d?.Success) {
                 LogStatus(`[Metadata] Scoped reload of ${codes.join(', ')} failed (${d?.Status ?? 'no result'})`);
                 return false;
@@ -7513,9 +7523,16 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             const mutationSeqAtStart = this._metadataMemberMutationSeq;
             const itemFilters = this.MetadataDatasetItemFilters;
 
+            // Process-global metadata loads MUST run under the explicit System user on a database
+            // provider — NEVER the ambient request user — so a lazy refresh triggered during a
+            // restricted user's request cannot poison the shared metadata cache.
+            const metadataLoadUser = await this.resolveMetadataSystemUser(providerToUse);
+
             // Get the dataset and cache it for anyone else who wants to use it
             // When forceRefresh is true (from a hard Refresh() call), bypass LocalCacheManager
-            const d = await this.GetDatasetByName(ProviderBase._mjMetadataDatasetName, itemFilters, this.CurrentUser, providerToUse, forceRefresh);
+            const d = await RLSSessionContext.Instance.RunWithUser(metadataLoadUser ?? null, () =>
+                this.GetDatasetByName(ProviderBase._mjMetadataDatasetName, itemFilters, metadataLoadUser, providerToUse, forceRefresh)
+            );
             // A dataset with no entities is a failed read, whatever its Success flag says: there
             // is no deployment in which MJ_Metadata legitimately holds zero entities. Returning
             // undefined here keeps the metadata already loaded (Config() treats undefined as
@@ -8488,7 +8505,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             const localDate = new Date(cachedDateStr);
             let status: DatasetStatusResultType;
             try {
-                status = await this.GetDatasetStatusByName(datasetName, itemFilters);
+                status = await this.GetDatasetStatusByName(datasetName, itemFilters, contextUser, providerToUse);
             }
             catch (e) {
                 // Only the TRANSPORT failing earns the fallback. A server that answered "no"
@@ -8850,13 +8867,25 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * Conflating these is how a broken status endpoint — or a refused identity — would become
      * permanently invisible.
      */
+    private async resolveMetadataSystemUser(providerToUse?: IMetadataProvider): Promise<UserInfo | undefined> {
+        if (this.ProviderType === ProviderType.Database) {
+            return (await WellKnownUserSource.Instance.GetSystemUser(providerToUse ?? this)) ?? this.CurrentUser;
+        }
+        return this.CurrentUser;
+    }
+
     protected async ReadRemoteMetadataTimestamps(
         providerToUse?: IMetadataProvider
     ): Promise<{ Reached: boolean; Timestamps: MetadataInfo[] | undefined }> {
         let d: DatasetStatusResultType;
         try {
-            // No schema filters for metadata — see comment in GetAllMetadata
-            d = await this.GetDatasetStatusByName(ProviderBase._mjMetadataDatasetName, this.MetadataDatasetItemFilters, this.CurrentUser, providerToUse)
+            // No schema filters for metadata — see comment in GetAllMetadata.
+            // Run under the explicit System user on database providers so cold boot and lazy
+            // staleness checks never execute unstamped or inherit a restricted request user's identity.
+            const metadataLoadUser = await this.resolveMetadataSystemUser(providerToUse);
+            d = await RLSSessionContext.Instance.RunWithUser(metadataLoadUser ?? null, () =>
+                this.GetDatasetStatusByName(ProviderBase._mjMetadataDatasetName, this.MetadataDatasetItemFilters, metadataLoadUser, providerToUse)
+            );
         }
         catch (e) {
             if (!IsTransportError(e)) {

@@ -87,6 +87,9 @@ export * from './lib/custom/HierarchyPanels/hierarchy-form-panels';
 export { BrandKitAssetsPanelComponent, LoadBrandKitAssetsPanelComponent } from './lib/panels/brand-kits/brand-kit-assets.panel';
 export { BrandKitGenerationPolicyPanelComponent, LoadBrandKitGenerationPolicyPanelComponent } from './lib/panels/brand-kits/brand-kit-generation-policy.panel';
 
+// Row-Level Security Enforcement Form Panel
+export { RLSEnforcementBadgePanel, LoadRLSEnforcementBadgePanel, type RLSEnforcementLayerValue } from './lib/panels/rls-enforcement/rls-enforcement-badge-panel.component';
+
 // Content Source Form Panels
 export {
     GraphOverlayConfigurationPanel,

@@ -9,12 +9,15 @@
  */
 
 import { createHash } from 'node:crypto';
-import { CompositeKey, IMetadataProvider, RunView, UserInfo } from '@memberjunction/core';
+import { CompositeKey, IMetadataProvider, RunView, ServerOperationScopeManager, UserInfo } from '@memberjunction/core';
 import type { AgentResponseForm, ChoiceQuestionType, FormQuestion } from '@memberjunction/ai-core-plus';
-import type {
-    MJAIAgentEntity,
-    MJAIAgentRequestEntity,
-    MJAIAgentRequestTypeEntity,
+import {
+    AGENT_REQUESTS_ENTITY,
+    GRAPH_GOVERNANCE_REQUEST_CREATE_OPERATION,
+    StampServerCreatedCanonGovernanceSchema,
+    type MJAIAgentEntity,
+    type MJAIAgentRequestEntity,
+    type MJAIAgentRequestTypeEntity,
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import {
@@ -564,9 +567,20 @@ export async function RaiseJudgedPrecisionAuditRequest(
     requestEntity.Priority = input.Priority ?? DEFAULT_AUDIT_REQUEST_PRIORITY;
     requestEntity.RequestForUserID = resolvedRequestForUserID;
     requestEntity.Request = RequestText;
-    requestEntity.ResponseSchema = JSON.stringify(ResponseSchema);
+    requestEntity.ResponseSchema = StampServerCreatedCanonGovernanceSchema(
+        JSON.stringify(ResponseSchema),
+        contextUser.ID,
+    );
 
-    const saved = await requestEntity.Save();
+    const saved = await ServerOperationScopeManager.Instance.RunWithAuthority(
+        {
+            operationKey: GRAPH_GOVERNANCE_REQUEST_CREATE_OPERATION,
+            source: 'ServerEngine',
+            allowedEntities: [AGENT_REQUESTS_ENTITY],
+            userId: contextUser.ID,
+        },
+        () => requestEntity.Save(),
+    );
     if (!saved) {
         throw new Error(
             `Failed to save D69 MJ: AI Agent Requests row: ${requestEntity.LatestResult?.CompleteMessage ?? 'unknown error'}`,

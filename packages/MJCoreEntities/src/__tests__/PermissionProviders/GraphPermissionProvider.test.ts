@@ -20,6 +20,8 @@ const runViewQueue: Array<{ Success: boolean; Results: unknown[]; ErrorMessage?:
 const runViewCalls: Array<{
     EntityName: string;
     ExtraFilter?: string;
+    IgnoreMaxRows?: boolean;
+    MaxRows?: number;
     provider?: unknown;
     contextUser?: unknown;
 }> = [];
@@ -31,10 +33,15 @@ vi.mock('@memberjunction/core', async () => {
         constructor(provider?: unknown) {
             this._provider = provider ?? null;
         }
-        async RunView(args: { EntityName: string; ExtraFilter?: string }, contextUser?: unknown) {
+        async RunView(
+            args: { EntityName: string; ExtraFilter?: string; IgnoreMaxRows?: boolean; MaxRows?: number },
+            contextUser?: unknown,
+        ) {
             runViewCalls.push({
                 EntityName: args.EntityName,
                 ExtraFilter: args.ExtraFilter,
+                IgnoreMaxRows: args.IgnoreMaxRows,
+                MaxRows: args.MaxRows,
                 provider: this._provider,
                 contextUser,
             });
@@ -355,6 +362,31 @@ describe('GraphPermissionProvider', () => {
                 Effect: 'Deny',
                 SourceRecordID: 'GP3',
             });
+        });
+    });
+
+    describe('Finding 526: unbounded permission reads', () => {
+        it('always passes IgnoreMaxRows: true to RunView across all permission lookup methods', async () => {
+            runViewQueue.push(
+                { Success: true, Results: [] },
+                { Success: true, Results: [] },
+                { Success: true, Results: [] },
+                { Success: true, Results: [] },
+                { Success: true, Results: [] },
+            );
+
+            await provider.CheckPermission(USER_A, 'Graphs', 'G-CANON', 'Read');
+            await provider.GetEffectivePermissions(USER_A, 'Graphs', 'G-CANON');
+            await provider.GetUserResources(USER_A, 'Graphs');
+            await provider.GetResourcePermissions('Graphs', 'G-CANON');
+            await provider.GetDirectUserDeniedGraphIds(USER_A, ['G-CANON']);
+
+            expect(runViewCalls).toHaveLength(5);
+            for (const call of runViewCalls) {
+                expect(call.EntityName).toBe('MJ: Graph Permissions');
+                expect(call.IgnoreMaxRows).toBe(true);
+                expect(call.MaxRows).toBeUndefined();
+            }
         });
     });
 });

@@ -30,6 +30,7 @@
     "@memberjunction/react-runtime": "6.3.0-edge.3",
     "@memberjunction/sql-dialect": "6.3.0-edge.3",
     "@memberjunction/sql-parser": "6.3.0-edge.3",
+    "@types/react": "^19.2.13",
     "typescript": "^5.9.3"
   },
   "repository": {
