@@ -13012,6 +13012,9 @@ importers:
       '@memberjunction/ai-cli':
         specifier: 6.3.0-edge.2
         version: link:../AI/AICLI
+      '@memberjunction/ai-engine-base':
+        specifier: 6.3.0-edge.2
+        version: link:../AI/BaseAIEngine
       '@memberjunction/aiengine':
         specifier: 6.3.0-edge.2
         version: link:../AI/Engine
@@ -13093,6 +13096,9 @@ importers:
       '@memberjunction/standards':
         specifier: 6.3.0-edge.2
         version: link:../Standards
+      '@memberjunction/teams-app-manifest':
+        specifier: 6.3.0-edge.2
+        version: link:../TeamsAppManifest
       '@memberjunction/testing-cli':
         specifier: 6.3.0-edge.2
         version: link:../TestingFramework/CLI
@@ -14646,6 +14652,9 @@ importers:
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.2
         version: link:../MJCoreEntities
+      '@memberjunction/document-parsing':
+        specifier: 6.3.0-edge.2
+        version: link:../DocumentParsing
       '@memberjunction/export-engine':
         specifier: 6.3.0-edge.2
         version: link:../MJExportEngine
@@ -14658,6 +14667,9 @@ importers:
       '@memberjunction/interactive-component-types':
         specifier: 6.3.0-edge.2
         version: link:../InteractiveComponents
+      '@memberjunction/notifications':
+        specifier: 6.3.0-edge.2
+        version: link:../Communication/notifications
       '@memberjunction/react-test-harness':
         specifier: 6.3.0-edge.2
         version: link:../React/test-harness
@@ -14670,6 +14682,9 @@ importers:
       '@memberjunction/task-graph':
         specifier: 6.3.0-edge.2
         version: link:../TaskGraph
+      '@memberjunction/teams-app-manifest':
+        specifier: 6.3.0-edge.2
+        version: link:../TeamsAppManifest
       '@slack/socket-mode':
         specifier: ^2.0.3
         version: 2.0.6
@@ -16949,6 +16964,18 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^3.2.4
+        version: 3.2.6(@types/debug@4.1.12)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
+
+  packages/TeamsAppManifest:
+    devDependencies:
+      '@types/node':
+        specifier: 24.10.11
+        version: 24.10.11
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^3.1.1
         version: 3.2.6(@types/debug@4.1.12)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
 
   packages/TelephonyAdapters:
