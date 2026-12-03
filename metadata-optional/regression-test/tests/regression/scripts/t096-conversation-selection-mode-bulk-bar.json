@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "6ba12d69",
-  "RecordedAt": "2026-12-02T12:26:19.886Z",
+  "RecordedAt": "2026-12-03T07:53:23.417Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,8 +14,8 @@
   ],
   "Steps": [
     {
-      "Instruction": "Click the Chat application card in 'My applications' to open the Chat application.",
-      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Instruction": "Click the Chat application card to open the Chat workspace.",
+      "UrlBefore": "http://localhost:4200/",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -35,14 +35,14 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/home/Home"
+        "UrlPattern": "http://localhost:4200/"
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/chat/Conversations"
       }
     },
     {
-      "Instruction": "The Chat application is open, but the left sidebar is collapsed. I need to click 'Show conversations' (index 19) to reveal the conversation list.",
+      "Instruction": "The Chat workspace is loaded, and the left sidebar is collapsed. I need to click 'Show conversations' (index 19) to reveal the conversation list.",
       "UrlBefore": "http://localhost:4200/app/chat/Conversations",
       "Action": {
         "Method": "click",
@@ -67,12 +67,15 @@
       }
     },
     {
-      "Instruction": "The left sidebar is now open, showing 'Event sponsorship ideas' and 'Quarterly report draft'. I will Ctrl-click 'Quarterly report draft' and then Ctrl-click 'Event sponsorship ideas' using ControlOrMe",
+      "Instruction": "The conversations sidebar is open and both 'Quarterly report draft' and 'Event sponsorship ideas' are visible. I will Ctrl-click both rows to select them without opening them.",
       "UrlBefore": "http://localhost:4200/app/chat/Conversations",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
+        "Modifiers": [
+          "ControlOrMeta"
+        ],
         "Target": {
           "Role": "div",
           "Name": "Quarterly report draft\nSeeded regression fixture — T096 multi-select target. Do not pin, move or delete.",
@@ -92,12 +95,15 @@
       }
     },
     {
-      "Instruction": "The left sidebar is now open, showing 'Event sponsorship ideas' and 'Quarterly report draft'. I will Ctrl-click 'Quarterly report draft' and then Ctrl-click 'Event sponsorship ideas' using ControlOrMe",
+      "Instruction": "The conversations sidebar is open and both 'Quarterly report draft' and 'Event sponsorship ideas' are visible. I will Ctrl-click both rows to select them without opening them.",
       "UrlBefore": "http://localhost:4200/app/chat/Conversations",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
+        "Modifiers": [
+          "ControlOrMeta"
+        ],
         "Target": {
           "Role": "div",
           "Name": "Event sponsorship ideas\nSeeded regression fixture — T096 multi-select target. Do not pin, move or delete.",
@@ -116,7 +122,7 @@
       }
     },
     {
-      "Instruction": "Both 'Event sponsorship ideas' and 'Quarterly report draft' are selected, and the selection bar shows '2 selected' with the X, Pin, Move to folder, Share, and Delete icons. Next, I will right-click on",
+      "Instruction": "Both 'Event sponsorship ideas' and 'Quarterly report draft' are selected, and the '2 selected' bar is visible. Now I will right-click one of the selected rows ('Event sponsorship ideas', index 38) to ",
       "UrlBefore": "http://localhost:4200/app/chat/Conversations",
       "Action": {
         "Method": "click",
@@ -124,13 +130,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "div",
-          "Name": "Quarterly report draft\nSeeded regression fixture — T096 multi-select target. Do not pin, move or delete.",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[1]/mj-conversation-list[1]/div[1]/div[2]/div[2]/div[2]/div[2]",
+          "Name": "Event sponsorship ideas\nSeeded regression fixture — T096 multi-select target. Do not pin, move or delete.",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[1]/mj-conversation-list[1]/div[1]/div[2]/div[2]/div[2]/div[1]",
           "BoundingBox": {
             "XMin": 0,
-            "YMin": 374,
+            "YMin": 329,
             "XMax": 299,
-            "YMax": 419
+            "YMax": 374
           }
         }
       },
@@ -141,7 +147,7 @@
       }
     },
     {
-      "Instruction": "The context menu is open showing '2 selected' and the items Pin, Unpin, Move to folder, 'Share 2 conversations', and 'Delete 2'. Now I will press Escape to close the menu, then click the 'Clear select",
+      "Instruction": "The context menu is open with '2 selected', Pin, Unpin, Move to folder, 'Share 2 conversations', and 'Delete 2'. Now I will press Escape to close the menu and click 'Clear selection' (index 10) to cle",
       "UrlBefore": "http://localhost:4200/app/chat/Conversations",
       "Action": {
         "Method": "keypress",
@@ -154,7 +160,7 @@
       }
     },
     {
-      "Instruction": "The context menu is open showing '2 selected' and the items Pin, Unpin, Move to folder, 'Share 2 conversations', and 'Delete 2'. Now I will press Escape to close the menu, then click the 'Clear select",
+      "Instruction": "The context menu is open with '2 selected', Pin, Unpin, Move to folder, 'Share 2 conversations', and 'Delete 2'. Now I will press Escape to close the menu and click 'Clear selection' (index 10) to cle",
       "UrlBefore": "http://localhost:4200/app/chat/Conversations",
       "Action": {
         "Method": "click",

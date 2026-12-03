@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "9644a8b5",
-  "RecordedAt": "2026-12-02T08:25:58.630Z",
+  "RecordedAt": "2026-12-03T07:55:21.768Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "I am on the Home page. I need to open the application switcher dropdown to switch to the Admin app.",
+      "Instruction": "Click the application switcher dropdown next to the logo to open the list of applications and select Admin.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -39,7 +39,7 @@
       }
     },
     {
-      "Instruction": "The application switcher modal is open, and 'Admin' is available as element [26]. I will click it to switch to the Admin application.",
+      "Instruction": "The application switcher modal is open and 'Admin' is available as interactive element [26]. Clicking it will switch to the Admin application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -68,8 +68,8 @@
       }
     },
     {
-      "Instruction": "We are in the Admin app. 'Developer Tools' is likely under the 'More 3' navigation menu [5] in the top bar. Let's click it.",
-      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users",
+      "Instruction": "We are in the Admin application. 'Developer Tools' is likely under the 'More 3' navigation menu ([5]). Clicking it to reveal Developer Tools.",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -89,11 +89,14 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access"
+      },
+      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users"
       }
     },
     {
-      "Instruction": "The More navigation menu is open and 'Developer Tools' is visible as element [7]. I will click it to open the Developer Tools section.",
+      "Instruction": "The 'More' dropdown is open and 'Developer Tools' is visible at index [7]. Clicking it to open the Developer Tools section.",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users",
       "Action": {
         "Method": "click",
@@ -121,8 +124,8 @@
       }
     },
     {
-      "Instruction": "We are in Developer Tools -> GraphQL Console. Following the instructions for graphql-run-query, I will click 'Clear editor' [47] as the only action of this step.",
-      "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools",
+      "Instruction": "We are in Developer Tools -> GraphQL Console. Following the instructions for checkpoint 1, I will click 'Clear editor' ([27]) as the only action of this step, and on the next step type the minimal que",
+      "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=graphql",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -142,14 +145,11 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Developer%20Tools"
-      },
-      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/admin/Developer%20Tools?section=graphql"
       }
     },
     {
-      "Instruction": "The GraphQL editor is now clear. I will type `query { __typename }` into the editor [48] and click the 'Run' button [50].",
+      "Instruction": "The GraphQL query editor is now empty. I will type `query { __typename }` into the editor ([28]) and click 'Run' ([30]) to execute it.",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=graphql",
       "Action": {
         "Method": "type",
@@ -174,7 +174,7 @@
       }
     },
     {
-      "Instruction": "The GraphQL editor is now clear. I will type `query { __typename }` into the editor [48] and click the 'Run' button [50].",
+      "Instruction": "The GraphQL query editor is now empty. I will type `query { __typename }` into the editor ([28]) and click 'Run' ([30]) to execute it.",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=graphql",
       "Action": {
         "Method": "click",
@@ -198,7 +198,35 @@
       }
     },
     {
-      "Instruction": "The query `query { __typename }` ran and returned 200 OK with `{ \"__typename\": \"Query\" }`, completing checkpoint 1 (graphql-run-query). Now for checkpoint 2 (graphql-entity-template), the Entities tab",
+      "Instruction": "The GraphQL query `query { __typename }` executed successfully, showing '200 OK', '15ms', and the JSON response. Checkpoint 'graphql-run-query' is complete. Now clicking the 'Entities' tab ([23]) to s",
+      "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=graphql",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Entities",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-graphql-console[1]/div[1]/div[1]/aside[1]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 333,
+            "YMin": 298,
+            "XMax": 427,
+            "YMax": 334
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Developer%20Tools?section=graphql"
+      },
+      "CheckpointsSeen": [
+        "graphql-run-query"
+      ]
+    },
+    {
+      "Instruction": "The Entities tab is now open. I will type 'Users' into the 'Search entities…' textbox ([25]) to find the Users entity.",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=graphql",
       "Action": {
         "Method": "type",
@@ -220,13 +248,10 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/admin/Developer%20Tools?section=graphql"
-      },
-      "CheckpointsSeen": [
-        "graphql-run-query"
-      ]
+      }
     },
     {
-      "Instruction": "The Entities list is filtered to 26 entities matching 'Users'. I will click on 'MJ: AI Agent Configurations' [28] to expand it and reveal its operation buttons.",
+      "Instruction": "The Entities tab is filtered by 'Users' (26 of 680). I will click one of the matching entities, 'MJ: AI Agent Configurations' ([28]), to expand it and reveal its operation buttons.",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=graphql",
       "Action": {
         "Method": "click",
@@ -251,7 +276,7 @@
       }
     },
     {
-      "Instruction": "The 'MJ: AI Agent Configurations' entity is expanded, revealing the 'Run view' operation button [29]. I will click it to insert a query template into the editor, completing the graphql-entity-template",
+      "Instruction": "The entity 'MJ: AI Agent Configurations' is expanded and its operation buttons are visible. I will click 'Insert a Run View template' ([29]) to insert a query template into the editor, completing the ",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=graphql",
       "Action": {
         "Method": "click",
@@ -276,7 +301,7 @@
       }
     },
     {
-      "Instruction": "The Run view query template is now populated in the editor, completing the graphql-entity-template checkpoint. Next, I will click 'Class Registry' [13] in the left sub-navigation.",
+      "Instruction": "The Run View template was inserted into the GraphQL editor, completing the graphql-entity-template checkpoint. Now I will click 'Class Registry' ([13]) in the left sub-navigation to begin the class-re",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=graphql",
       "Action": {
         "Method": "click",
@@ -307,7 +332,7 @@
       ]
     },
     {
-      "Instruction": "We are on the Class Registry page. I will type 'Entity' into the search box [24] to filter the grouped list.",
+      "Instruction": "We are on the Class Registry page. I will type 'Entity' into the search box ([24]) to filter the grouped list.",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=classes",
       "Action": {
         "Method": "type",
@@ -332,7 +357,7 @@
       }
     },
     {
-      "Instruction": "Typing 'Entity' narrowed the list. Now I will type 'zzzznotaclass' into the search box [24] to confirm the 'No registrations match' empty state.",
+      "Instruction": "The search box now shows 'Entity' and the list has narrowed to matching base class groups; the 'i' group auto-expanded showing a registrations table with Key / Subclass / Priority columns. The grouped",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=classes",
       "Action": {
         "Method": "type",
@@ -357,7 +382,7 @@
       }
     },
     {
-      "Instruction": "The 'No registrations match “zzzznotaclass”' empty state is visible, completing the class-registry-search checkpoint. Now I will click the Clear button [25] to reset the search so I can expand and col",
+      "Instruction": "The Class Registry now shows 'No registrations match \"zzzznotaclass\"', completing the class-registry-search checkpoint. Next, I will click the Clear button ([25]) to restore the grouped list for the c",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=classes",
       "Action": {
         "Method": "click",
@@ -385,7 +410,7 @@
       ]
     },
     {
-      "Instruction": "The search is cleared and the base-class groups are visible. I will click the first base-class group header ('i' with 920 registrations and overrides) [25] to expand it and reveal its registrations ta",
+      "Instruction": "The search box is cleared and all 25 base-class groups are visible and collapsed. I will click the first base-class group header ([25]) to expand it and reveal its registrations table.",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=classes",
       "Action": {
         "Method": "click",
@@ -410,7 +435,7 @@
       }
     },
     {
-      "Instruction": "The base-class group 'i' is expanded, revealing the registrations table with KEY, SUBCLASS, and PRIORITY columns. This satisfies the class-registry-expand checkpoint. I will now click the group header",
+      "Instruction": "The 'i' base-class group is expanded, revealing the registrations table with KEY, SUBCLASS, and PRIORITY columns, completing the class-registry-expand checkpoint. I will collapse it again by clicking ",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=classes",
       "Action": {
         "Method": "click",
@@ -435,7 +460,7 @@
       }
     },
     {
-      "Instruction": "The base-class group 'i' is now collapsed. Next, I will click 'Event Monitor' [12] in the left sub-navigation to proceed to the event-monitor-controls checkpoint.",
+      "Instruction": "The 'i' base-class group is expanded, revealing the registrations table with KEY, SUBCLASS, and PRIORITY columns, completing the class-registry-expand checkpoint. I will collapse it again by clicking ",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=classes",
       "Action": {
         "Method": "click",
@@ -455,15 +480,14 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Developer%20Tools?section=classes"
+        "ReadyBeacon": false
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/admin/Developer%20Tools?section=events"
       }
     },
     {
-      "Instruction": "We are on Event Monitor, which shows 'LIVE' and '27 TOTAL CAPTURED'. I will click 'Pause capture' [20] to verify it switches to PAUSED with a 'Resume' button.",
+      "Instruction": "We are on Event Monitor and it shows 'LIVE CAPTURING EVENTS' with 15 TOTAL CAPTURED. I will click 'Pause' ([20]) to verify the status flips to 'PAUSED' and the control offers 'Resume'.",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=events",
       "Action": {
         "Method": "click",
@@ -486,13 +510,10 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/admin/Developer%20Tools?section=events"
-      },
-      "CheckpointsSeen": [
-        "class-registry-expand"
-      ]
+      }
     },
     {
-      "Instruction": "The Event Monitor status is now PAUSED and the button shows Resume. I will click 'Resume capture' [20] to return to LIVE, and then click 'Clear all captured events' [21] to reset the buffered count, c",
+      "Instruction": "The Event Monitor status is now PAUSED and the control offers Resume. I will click Resume ([20]) to return to LIVE, then click Clear ([21]) to reset the buffered count, completing the event-monitor-co",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=events",
       "Action": {
         "Method": "click",
@@ -518,7 +539,7 @@
       }
     },
     {
-      "Instruction": "The Event Monitor status is now PAUSED and the button shows Resume. I will click 'Resume capture' [20] to return to LIVE, and then click 'Clear all captured events' [21] to reset the buffered count, c",
+      "Instruction": "The Event Monitor status is now PAUSED and the control offers Resume. I will click Resume ([20]) to return to LIVE, then click Clear ([21]) to reset the buffered count, completing the event-monitor-co",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=events",
       "Action": {
         "Method": "click",
@@ -543,7 +564,7 @@
       }
     },
     {
-      "Instruction": "Event Monitor is back to LIVE and the buffer is cleared (0 / 500 IN BUFFER), completing event-monitor-controls. Now I will click 'Lazy Loading' [14] in the left sub-navigation.",
+      "Instruction": "The Event Monitor returned to LIVE and the buffered count is now 0 / 500, completing the event-monitor-controls checkpoint. Now I will click 'Lazy Loading' ([14]) in the left sub-navigation to proceed",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=events",
       "Action": {
         "Method": "click",
@@ -574,7 +595,7 @@
       ]
     },
     {
-      "Instruction": "We are on Lazy Loading showing the progress bar (7%, 2 of 30 chunks loaded) and the chunk grid. I will click the 'Loaded', 'Not loaded', and 'All' filter pills to verify filtering, signal the lazy-loa",
+      "Instruction": "We are on the Lazy Loading page, showing the load-progress bar (7%, 2 of 30 chunks loaded) and the chunk grid. I will click the 'Loaded' filter pill ([22]) to filter the chunk cards.",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=lazy",
       "Action": {
         "Method": "click",
@@ -599,7 +620,7 @@
       }
     },
     {
-      "Instruction": "We are on Lazy Loading showing the progress bar (7%, 2 of 30 chunks loaded) and the chunk grid. I will click the 'Loaded', 'Not loaded', and 'All' filter pills to verify filtering, signal the lazy-loa",
+      "Instruction": "The 'Loaded 2' filter pill is active and only the 2 loaded chunk cards are shown. I will now click 'Not loaded 28' ([23]) to confirm the chunk cards update to unloaded chunks, and signal the lazy-load",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=lazy",
       "Action": {
         "Method": "click",
@@ -619,35 +640,15 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false
-      }
-    },
-    {
-      "Instruction": "We are on Lazy Loading showing the progress bar (7%, 2 of 30 chunks loaded) and the chunk grid. I will click the 'Loaded', 'Not loaded', and 'All' filter pills to verify filtering, signal the lazy-loa",
-      "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=lazy",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "All\n30",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-lazy-module-status[1]/div[1]/div[2]/button[1]",
-          "BoundingBox": {
-            "XMin": 260,
-            "YMin": 375,
-            "XMax": 334,
-            "YMax": 404
-          }
-        }
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Developer%20Tools?section=lazy"
       },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false
-      }
+      "CheckpointsSeen": [
+        "lazy-loading-filter"
+      ]
     },
     {
-      "Instruction": "We are on Lazy Loading showing the progress bar (7%, 2 of 30 chunks loaded) and the chunk grid. I will click the 'Loaded', 'Not loaded', and 'All' filter pills to verify filtering, signal the lazy-loa",
+      "Instruction": "The 'Not loaded 28' filter pill is active and only unloaded chunk cards are shown, confirming the filter works. Now I will click 'Settings Explorer' ([15]) in the left sub-navigation to proceed to the",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=lazy",
       "Action": {
         "Method": "click",
@@ -667,14 +668,18 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Developer%20Tools?section=lazy"
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/admin/Developer%20Tools?section=settings"
-      }
+      },
+      "CheckpointsSeen": [
+        "class-registry-expand"
+      ]
     },
     {
-      "Instruction": "We are on Settings Explorer, which opened on 'User Settings' with a table. Next, I will click the 'Instance Configurations' tab [22] to switch scope.",
+      "Instruction": "Settings Explorer is open on 'User Settings 4' with a table. I will click the 'Instance Configurations' tab ([22]) to switch scope.",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=settings",
       "Action": {
         "Method": "click",
@@ -685,9 +690,9 @@
           "Name": "Instance Configurations\n37",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-settings-explorer[1]/div[1]/div[1]/div[1]/button[2]",
           "BoundingBox": {
-            "XMin": 425,
+            "XMin": 426,
             "YMin": 284,
-            "XMax": 663,
+            "XMax": 664,
             "YMax": 311
           }
         }
@@ -696,13 +701,10 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/admin/Developer%20Tools?section=settings"
-      },
-      "CheckpointsSeen": [
-        "lazy-loading-filter"
-      ]
+      }
     },
     {
-      "Instruction": "We switched to the 'Instance Configurations' tab on Settings Explorer. Next, I will click a setting row ('Diagnostics.Capture.Enabled' [27]) to open its detail panel showing the full key/value, comple",
+      "Instruction": "The Instance Configurations tab is now active with 37 settings. I will click on a setting row ('Diagnostics.Capture.Enabled', [27]) to open its detail panel with the full key/value.",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=settings",
       "Action": {
         "Method": "click",
@@ -727,7 +729,7 @@
       }
     },
     {
-      "Instruction": "The detail panel for Diagnostics.Capture.Enabled is now open on the right showing its full key, type, and value ('true'), completing settings-explorer-scope. Next, I will click 'App State' [16] in the",
+      "Instruction": "The detail panel for 'Diagnostics.Capture.Enabled' is now open on the right showing its type, timestamp, and value ('true'), completing the settings-explorer-scope checkpoint. Next, I will click 'App ",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=settings",
       "Action": {
         "Method": "click",
@@ -758,7 +760,7 @@
       ]
     },
     {
-      "Instruction": "We are on App State Inspector, which shows the section tab-nav and a read-only JSON snapshot for 'Current User'. I will click the 'Provider' tab [24] to switch sections and confirm the section title a",
+      "Instruction": "App State Inspector is open on the 'Current User' tab with a read-only JSON snapshot. I will click the 'Provider' tab ([24]) to confirm the section title and JSON content swap.",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=app-state",
       "Action": {
         "Method": "click",

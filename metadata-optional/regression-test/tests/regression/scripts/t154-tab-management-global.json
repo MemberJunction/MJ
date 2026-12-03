@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "9f51fa93",
-  "RecordedAt": "2026-12-02T09:04:47.334Z",
+  "RecordedAt": "2026-12-03T07:59:12.840Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -39,7 +39,7 @@
       }
     },
     {
-      "Instruction": "The application launcher modal is open, and 'Data Explorer' is visible at index 7. I will click it to open Data Explorer.",
+      "Instruction": "The application switcher is open. I will click 'Data Explorer' (index 7) to open Data Explorer.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -68,12 +68,15 @@
       }
     },
     {
-      "Instruction": "We are in Data Explorer on the 'Data' item. I will Shift+Click the 'Queries' item in the top bar to open it in a new tab.",
+      "Instruction": "I am in Data Explorer on the 'Data' tab. I will Shift+Click the 'Queries' link in the top bar using its bounding box to open it in a new tab.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
+        "Modifiers": [
+          "Shift"
+        ],
         "Target": {
           "Role": "link",
           "Name": "Queries",
@@ -96,21 +99,21 @@
       }
     },
     {
-      "Instruction": "Two tabs ('Data' and 'Queries') are now visible in the tab bar. I will right-click the 'Queries' tab header (index 12) to open its context menu.",
+      "Instruction": "Two tabs ('Data' and 'Queries') are now open in the tab bar. I will right-click the 'Queries' tab header to open its context menu.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
       "Action": {
         "Method": "click",
         "Button": "right",
         "ClickCount": 1,
         "Target": {
-          "Role": "button",
-          "Name": "Tab actions — Queries",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/div[1]/div[1]/div[1]/section[1]/section[1]/div[2]/button[1]",
+          "Role": "div",
+          "Name": "Queries",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/div[1]/div[1]/div[1]/section[1]/section[1]/div[2]",
           "BoundingBox": {
-            "XMin": 122,
-            "YMin": 68,
-            "XMax": 146,
-            "YMax": 92
+            "XMin": 112,
+            "YMin": 62,
+            "XMax": 244,
+            "YMax": 98
           }
         }
       },
@@ -121,7 +124,7 @@
       }
     },
     {
-      "Instruction": "The tab context menu is open. I will click 'Close Tab' (index 26) to close the 'Queries' tab.",
+      "Instruction": "The context menu for the 'Queries' tab is open, showing 'Close Tab' (index 26). I will click 'Close Tab' to close it and mark the 'close-tab-context-menu' checkpoint.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
       "Action": {
         "Method": "click",
@@ -133,10 +136,10 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[3]/button[3]",
           "Scope": "menu:Tab actions",
           "BoundingBox": {
-            "XMin": 135,
-            "YMin": 171,
-            "XMax": 283,
-            "YMax": 207
+            "XMin": 174,
+            "YMin": 170,
+            "XMax": 322,
+            "YMax": 206
           }
         }
       },
@@ -150,12 +153,15 @@
       }
     },
     {
-      "Instruction": "The 'Queries' tab was successfully closed via its context menu, leaving only the 'Data' tab. Checkpoint 'close-tab-context-menu' is reached. Now I will Shift+Click the 'Queries' item in the top bar to",
+      "Instruction": "The 'Queries' tab has been closed and only the 'Data' tab remains. Now I will Shift+Click the top-bar 'Queries' item to open it in a new tab again for the 'reset-layout' section.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
+        "Modifiers": [
+          "Shift"
+        ],
         "Target": {
           "Role": "link",
           "Name": "Queries",
@@ -175,13 +181,10 @@
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/data-explorer/Queries"
-      },
-      "CheckpointsSeen": [
-        "close-tab-context-menu"
-      ]
+      }
     },
     {
-      "Instruction": "Two tabs ('Data' and 'Queries') are now open. I will click the user avatar button in the top-right corner (index 9) to open the user menu and find 'Reset Layout'.",
+      "Instruction": "Both 'Data' and 'Queries' tabs are now open in the tab bar. Next, I will click the user avatar button ('Account: Computer Use', index 9) in the top-right corner to open the user menu.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
       "Action": {
         "Method": "click",
@@ -206,7 +209,7 @@
       }
     },
     {
-      "Instruction": "The user menu is open and 'Reset Layout' (index 30) is visible. I will click it to reset the workspace layout to default.",
+      "Instruction": "The user menu is open on the right, showing 'Reset Layout' (index 30). I will click it to reset the workspace layout to default.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
       "Action": {
         "Method": "click",
@@ -242,6 +245,7 @@
     }
   ],
   "EndCheckpoints": [
-    "reset-layout"
+    "reset-layout",
+    "close-tab-context-menu"
   ]
 }

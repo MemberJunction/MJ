@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "f37414a3",
-  "RecordedAt": "2026-12-02T07:27:17.645Z",
+  "RecordedAt": "2026-12-03T07:38:18.536Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,8 +14,8 @@
   ],
   "Steps": [
     {
-      "Instruction": "We are on the Home page. I will click 'Data Explorer' to access the entity browser and search for an entity with a code/SQL/markdown field like 'MJ: Queries' or 'Templates'.",
-      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Instruction": "We are on the Home page. Let's click Data Explorer (index 16) to navigate to Data Explorer where the 'Search record types...' sidebar is located.",
+      "UrlBefore": "http://localhost:4200/",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -35,15 +35,93 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/home/Home"
+        "UrlPattern": "http://localhost:4200/"
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
       }
     },
     {
-      "Instruction": "Click 'Open Full Record' at the bottom right of the preview panel to open the full record form.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Templates&record=ID|{uuid}",
+      "Instruction": "We are in Data Explorer. Let's type 'MJ: Queries' into the 'Search your data...' box (index 13) to find the MJ: Queries entity.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
+      "Action": {
+        "Method": "type",
+        "Text": "MJ: Queries",
+        "PressEnter": true,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search your data...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[1]/div[3]/div[1]/div[1]/mj-surface[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 504,
+            "YMin": 222,
+            "XMax": 777,
+            "YMax": 273
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+      }
+    },
+    {
+      "Instruction": "The search for 'MJ: Queries' returned the Queries card (index 28). I will click it to open the Queries entity grid.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "mj-card",
+          "Name": "Catalog of stored queries. This is useful for any arbitrary query that is known to be performant and correct and can be reused. Queries can be viewed/run by a user, used programatically via RunQuery, and also used by AI systems for improved reliability instead of dynamically generated SQL. Queries can also improve security since they store the SQL instead of using dynamic SQL.",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[1]/div[3]/div[1]/div[1]/div[1]/mj-card[1]/div[2]/div[1]/mj-card[1]",
+          "BoundingBox": {
+            "XMin": 141,
+            "YMin": 434,
+            "XMax": 393,
+            "YMax": 491
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Queries"
+      }
+    },
+    {
+      "Instruction": "The Queries grid is open with 60 rows. I will click the first row 'Sonar: Band Trend' (index 27) to open its preview.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Queries",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "row",
+          "Name": "Sonar: Band Trend\n—\n—\nPer-recompute band mix for a model: one row per (snapshot day, band) with the member count. Dedupe",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[2]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 50,
+            "YMin": 406,
+            "XMax": 1540,
+            "YMax": 446
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Queries"
+      }
+    },
+    {
+      "Instruction": "The preview panel for 'Sonar: Band Trend' is open. I will click 'Open Full Record' (index 82) to open the full record form.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Queries",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -53,9 +131,9 @@
           "Name": "Open Full Record",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[3]/mj-entity-record-detail-panel[1]/div[1]/div[3]/button[1]",
           "BoundingBox": {
-            "XMin": 901,
+            "XMin": 993,
             "YMin": 664,
-            "XMax": 1260,
+            "XMax": 1352,
             "YMax": 704
           }
         }
@@ -63,15 +141,15 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Templates&record=ID|{uuid}"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Queries"
       },
       "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Templates/ID%7C{uuid}"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Queries/ID%7C{uuid}"
       }
     },
     {
-      "Instruction": "We are on the ActionSmith Agent Prompt record in read mode, where Template Content is shown with line numbers. I will click 'Edit this Record' (index 16) to enter edit mode and verify the multi-line c",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Templates/ID%7C{uuid}",
+      "Instruction": "The SQL field is now clearly rendered in read mode as a syntax-highlighted code block with line numbers. Next, I will click 'Edit this Record' (index 16) to enter edit mode and verify the SQL field be",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Queries/ID%7C{uuid}",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -79,7 +157,7 @@
         "Target": {
           "Role": "button",
           "Name": "Edit this Record",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/mj-templates-form[1]/mj-record-form-container[1]/mj-form-toolbar[1]/div[1]/div[1]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/mj-query-form[1]/mj-record-form-container[1]/mj-form-toolbar[1]/div[1]/div[1]/button[1]",
           "BoundingBox": {
             "XMin": 16,
             "YMin": 193,
@@ -91,44 +169,14 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Templates/ID%7C{uuid}"
-      }
-    },
-    {
-      "Instruction": "We are now in edit mode on ActionSmith Agent Prompt. I will scroll down to view the Template Content field and confirm it renders as a multi-line code editor.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Templates/ID%7C{uuid}",
-      "Action": {
-        "Method": "scroll",
-        "DeltaX": 0,
-        "DeltaY": 288
-      },
-      "Precondition": {
-        "WaitForTarget": false,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Templates/ID%7C{uuid}"
-      }
-    },
-    {
-      "Instruction": "We are in edit mode on ActionSmith Agent Prompt. The previous scroll did not reveal the Template Content field, so I will scroll down over the form area (X: 500, Y: 500) to bring Template Content into",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Templates/ID%7C{uuid}",
-      "Action": {
-        "Method": "scroll",
-        "DeltaX": 0,
-        "DeltaY": 360,
-        "PointX": 640,
-        "PointY": 360
-      },
-      "Precondition": {
-        "WaitForTarget": false,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Templates/ID%7C{uuid}"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Queries/ID%7C{uuid}"
       }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Templates/ID%7C{uuid}",
+      "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Queries/ID%7C{uuid}",
       "Description": "final URL of the passing run"
     }
   ]

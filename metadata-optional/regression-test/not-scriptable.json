@@ -3,6 +3,10 @@
     "reason": "step 2 used a coordinate click that matches no extracted element (nothing to replay or heal from)",
     "since": "2026-12-02"
   },
+  "T059 - Actions Explorer List Controls": {
+    "reason": "step 8 used a coordinate click that matches no extracted element (nothing to replay or heal from)",
+    "since": "2026-12-03"
+  },
   "T062 - Actions Execution Monitor": {
     "reason": "step 18 used a coordinate click that matches no extracted element (nothing to replay or heal from)",
     "since": "2026-12-02"

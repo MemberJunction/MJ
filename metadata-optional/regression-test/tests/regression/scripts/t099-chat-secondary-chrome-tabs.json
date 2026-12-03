@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "5e801f0f",
-  "RecordedAt": "2026-11-22T18:52:25.729Z",
+  "RecordedAt": "2026-12-03T07:54:54.011Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "We need to open the Chat application first (shared setup). In the 'My applications' grid on screen, there is a Chat button (index 14). Let's click it.",
+      "Instruction": "We are on the Home page. I will click the 'Chat' application card [15] to open the Chat application.",
       "UrlBefore": "http://localhost:4200/",
       "Action": {
         "Method": "click",
@@ -26,9 +26,9 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 82,
-            "YMin": 579,
+            "YMin": 581,
             "XMax": 352,
-            "YMax": 665
+            "YMax": 668
           }
         }
       },
@@ -42,7 +42,7 @@
       }
     },
     {
-      "Instruction": "We have loaded the Chat application workspace. Now we need to visit the 'collections-tab' section by clicking the 'Collections' tab in the top bar.",
+      "Instruction": "The top bar shows Conversations, Library, and Agent Activity. I will click 'Library' [4] to see if Collections is located there or if Library itself is the collections view.",
       "UrlBefore": "http://localhost:4200/app/chat/Conversations",
       "Action": {
         "Method": "click",
@@ -50,13 +50,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "link",
-          "Name": "Collections",
+          "Name": "Library",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
           "BoundingBox": {
-            "XMin": 392,
+            "XMin": 402,
             "YMin": 13,
-            "XMax": 525,
-            "YMax": 46
+            "XMax": 509,
+            "YMax": 47
           }
         }
       },
@@ -66,49 +66,47 @@
         "UrlPattern": "http://localhost:4200/app/chat/Conversations"
       },
       "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/chat/Collections"
+        "UrlPattern": "http://localhost:4200/app/chat/Library"
       }
     },
     {
-      "Instruction": "We are now on the Collections full view page, which confirms the 'collections-tab' checkpoint. Next, we click the 'Tasks' tab (index 5) to navigate to the tasks section.",
-      "UrlBefore": "http://localhost:4200/app/chat/Collections",
+      "Instruction": "We are in the Library view (/app/chat/Library), which is the unified workspace for documents and collections, featuring a breadcrumb, Grid/List view-mode toggle buttons, and a valid empty state. Marki",
+      "UrlBefore": "http://localhost:4200/app/chat/Library",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "link",
-          "Name": "Tasks",
+          "Name": "Agent Activity",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
           "BoundingBox": {
-            "XMin": 529,
+            "XMin": 513,
             "YMin": 13,
-            "XMax": 625,
-            "YMax": 46
+            "XMax": 673,
+            "YMax": 47
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/chat/Collections"
+        "UrlPattern": "http://localhost:4200/app/chat/Library"
       },
       "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/chat/Tasks"
-      },
-      "CheckpointsSeen": [
-        "collections-tab"
-      ]
+        "UrlPattern": "http://localhost:4200/app/chat/Agent%20Activity"
+      }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "http://localhost:4200/app/chat/Tasks",
+      "UrlPattern": "http://localhost:4200/app/chat/Agent%20Activity",
       "Description": "final URL of the passing run"
     }
   ],
   "EndCheckpoints": [
-    "tasks-tab"
+    "tasks-tab",
+    "collections-tab"
   ]
 }

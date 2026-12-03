@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "d7fd1d2c",
-  "RecordedAt": "2026-12-02T00:33:55.549Z",
+  "RecordedAt": "2026-12-03T07:35:06.776Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "The Employees entity grid has loaded with 120 records, fulfilling the 'products-grid' checkpoint. Now I will click the 'Configure view settings' button (index 18) to open Configure View.",
+      "Instruction": "The Employees grid has finished loading with 120 records visible. I am signaling the 'products-grid' checkpoint and clicking the Configure view settings button (index 18) to open the Configure View pa",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "click",
@@ -42,7 +42,7 @@
       ]
     },
     {
-      "Instruction": "Configure View is open on the Columns tab showing Visible Columns, fulfilling the 'columns-management' checkpoint. Next, I will click on the 'First Name' column row (index 108) to reveal/open its colu",
+      "Instruction": "Configure View is open on the Columns tab showing Visible Columns (10) and Add Columns (5). I am signaling 'columns-management' and clicking the First Name column row (index 109) to reveal its format/",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "click",
@@ -67,7 +67,7 @@
       }
     },
     {
-      "Instruction": "The Column Inspector / format editor for 'First Name' is now open on the right, fulfilling the 'column-format-editor' checkpoint. Next, I will click the 'Filters' tab (index 87) to proceed to the 'sma",
+      "Instruction": "The Column Inspector (format-editor sub-panel) for First Name is open on the right, showing Format Type, alignment/style controls, and live Preview. I am signaling the 'column-format-editor' checkpoin",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "click",
@@ -89,13 +89,10 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
-      },
-      "CheckpointsSeen": [
-        "column-format-editor"
-      ]
+      }
     },
     {
-      "Instruction": "The Filters tab is open in Smart Filter (AI) mode, showing the natural-language description textarea and example chips, fulfilling the 'smart-filter' checkpoint. Next, I will click the 'Aggregates' ta",
+      "Instruction": "The Filters tab is open in Smart Filter (AI) mode, showing the natural-language description textarea and quick prompt idea chips. I am signaling the 'smart-filter' checkpoint and clicking the Aggregat",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "click",
@@ -123,7 +120,7 @@
       ]
     },
     {
-      "Instruction": "The Aggregates tab is open. I will click '+ Add Calculation' (index 91) to open the aggregate setup dialog for the 'add-aggregate-dialog' checkpoint.",
+      "Instruction": "We are now on the Aggregates tab. I will click '+ Add Calculation' (index 92) to open the aggregate setup drawer/dialog.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "click",
@@ -148,7 +145,7 @@
       }
     },
     {
-      "Instruction": "The 'Add Summary Calculation' dialog is open with Count and All Records — COUNT(*) selected, fulfilling the 'add-aggregate-dialog' checkpoint. Next, I will click the 'Add Summary Calculation' button (",
+      "Instruction": "The Add Summary Calculation drawer is open with function (Count), target field (All Records — COUNT(*)), and presentation/placement options. I am signaling 'add-aggregate-dialog' and clicking 'Add Sum",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "click",
@@ -173,12 +170,11 @@
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
       },
       "CheckpointsSeen": [
-        "columns-management",
         "add-aggregate-dialog"
       ]
     },
     {
-      "Instruction": "The 'Record Count' summary calculation has been added (1 KPI Card). Now I will click 'Save Default Layout' (index 99) to apply it and return to the grid so we can see the aggregate result/summary valu",
+      "Instruction": "The Record Count summary calculation has been added to the Aggregates tab. Now I will click 'Save Default Layout' (index 100) to apply it and return to the Employees grid to see the aggregate summary ",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "click",
@@ -211,6 +207,8 @@
     }
   ],
   "EndCheckpoints": [
-    "aggregate-summary"
+    "aggregate-summary",
+    "columns-management",
+    "column-format-editor"
   ]
 }
