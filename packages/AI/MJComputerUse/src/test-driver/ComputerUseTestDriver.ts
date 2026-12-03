@@ -85,8 +85,8 @@ import {
     GoalPostcondition,
     TraceTarget,
 } from '@memberjunction/computer-use';
-import type { AuthMethod, ComputerUseResult, BrowserDiagnosticEvent, ReplayTier, ReplayInfo } from '@memberjunction/computer-use';
-import { BaseBrowserAdapter } from '@memberjunction/computer-use';
+import type { AuthMethod, BrowserDiagnosticEvent, ReplayTier, ReplayInfo } from '@memberjunction/computer-use';
+import { BaseBrowserAdapter, ComputerUseResult, JudgeVerdict } from '@memberjunction/computer-use';
 
 import { MJComputerUseEngine } from '../engine/MJComputerUseEngine.js';
 import { MJRunComputerUseParams, PromptEntityRef, ActionRef } from '../types/mj-params.js';
@@ -878,7 +878,9 @@ export class ComputerUseTestDriver extends BaseTestDriver {
     /**
      * Tier dispatch: read the script off the test row, pick a tier, replay or run.
      * A diverged replay falls back to `engine.Run` within this attempt unless the
-     * test sets `AllowLLMFallback: false`.
+     * test or the run sets `AllowLLMFallback: false`. With that setting, a script
+     * that cannot be used (for example, the goal changed after it was recorded)
+     * fails the test instead of running the model; a forced tier still runs.
      *
      * Returns the tier that PRODUCED the result — a fallback reports 'llm' — so the
      * caller gates recording correctly. `replayInfo` is returned either way, so the
@@ -928,11 +930,26 @@ export class ComputerUseTestDriver extends BaseTestDriver {
             return { result: llmResult, tier: 'llm', replayInfo: replayResult.Replay, fellBackToLlm: true };
         }
 
+        const forced = !!(runTier || config.forceTier);
+        if (trace && !forced && !(ReadReplayRunOverrides(process.env).AllowLLMFallback ?? AllowsLLMFallback(context.test))) {
+            this.logToTestRun(context, 'warn', `Script not used (${decision.reason}) and the model is off for this test or this run — reporting a failure`);
+            return { result: this.unusableScriptResult(decision.reason), tier: 'llm', fellBackToLlm: false };
+        }
         if (decision.tier !== 'llm') {
             this.logToTestRun(context, 'info', `Tier: llm — '${decision.tier}' requested but this test has no script yet`);
         }
         const result = await engine.Run(params);
         return { result, tier: 'llm', fellBackToLlm: false };
+    }
+
+    /** A failed result for a test whose stored script cannot be used when the model is off. */
+    private unusableScriptResult(reason: string): ComputerUseResult {
+        const verdict = new JudgeVerdict();
+        verdict.Reason = `the replay script cannot be used (${reason}) and the model is off, so the script must be recorded again`;
+        const result = new ComputerUseResult();
+        result.Status = 'Failed';
+        result.FinalJudgeVerdict = verdict;
+        return result;
     }
 
     /**

@@ -174,6 +174,35 @@ describe('dispatchRun tier selection', () => {
         }
     });
 
+    it('CU_REPLAY_ALLOW_LLM_FALLBACK=false fails a test whose goal changed after its script was recorded, without the model', async () => {
+        process.env.CU_REPLAY_ALLOW_LLM_FALLBACK = 'false';
+        try {
+            const engine = new StubEngine(result('Completed'), result('Completed'));
+            const changed = params();
+            changed.Goal = 'log in, then open Settings';
+            const out = await driver.dispatch(engine as unknown as MJComputerUseEngine, changed, {}, ctx(fakeTest(scriptJson())));
+
+            expect(engine.runCalls).toBe(0);
+            expect(engine.replayCalls).toBe(0);
+            expect(out.result.Status).toBe('Failed');
+            expect(out.result.FinalJudgeVerdict?.Reason).toContain('goal text changed');
+            expect(out.fellBackToLlm).toBe(false);
+        } finally {
+            delete process.env.CU_REPLAY_ALLOW_LLM_FALLBACK;
+        }
+    });
+
+    it('AllowLLMFallback:false fails a test whose goal changed after its script was recorded, without the model', async () => {
+        const config = { ...scriptJson(), AllowLLMFallback: false } as MJTestEntity_ITestConfiguration;
+        const engine = new StubEngine(result('Completed'), result('Completed'));
+        const changed = params();
+        changed.Goal = 'log in, then open Settings';
+        const out = await driver.dispatch(engine as unknown as MJComputerUseEngine, changed, {}, ctx(fakeTest(config)));
+
+        expect(engine.runCalls).toBe(0);
+        expect(out.result.Status).toBe('Failed');
+    });
+
     it('leaves the stored script untouched when replay mutates the trace it was given', async () => {
         const test = fakeTest(scriptJson('#old'));
         class MutatingEngine extends StubEngine {
