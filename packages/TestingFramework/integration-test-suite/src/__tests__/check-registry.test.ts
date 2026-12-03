@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { InMemoryLocalStorageProvider, UserInfo } from '@memberjunction/core';
 import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import { IntegrationCheckRegistry, InstrumentedLocalStorageProvider } from '@memberjunction/testing-integration';
@@ -145,6 +145,11 @@ import { WorkBusCoreChecks } from '../checks/work-bus-core.checks';
 import { IntegrationSchemaPipelineChecks } from '../checks/integration-schema-pipeline.checks';
 import { GeminiDecisionsChecks } from '../checks/gemini-decisions.checks';
 import { MessagingAdaptersChecks } from '../checks/messaging-adapters.checks';
+import { MessagingBotsChecks } from '../checks/messaging-bots.checks';
+
+// The MessagingBots server operations module reads the server config when it loads, which needs
+// database settings a unit run does not have. Registration is not under test here.
+vi.mock('@memberjunction/server/messaging-bot-operations', () => ({ LoadMessagingBotOperations: () => undefined }));
 
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
 
@@ -354,6 +359,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['integration-schema-pipeline', IntegrationSchemaPipelineChecks, 5], // ISP1-ISP5 live SQL native typing, key capping, Soft PK/FK/Organic Key auto-indexing, and ADD COLUMN descriptions (IT165)
         ['gemini-decisions', GeminiDecisionsChecks, 8], // GD1-GD8 Gemini Decision 1 catalog, ClassFactory, guarded Google & OpenRouter runner calls, bound credentials, block_reason & 400/403 failover, and Default Decision ordering (IT175)
         ['messaging-adapters', MessagingAdaptersChecks, 6], // MA1-MA6 UserCache singleton integrity, fail-closed sender resolution, IsDirectlyDiscoverable, AllowedAgentIDs, and live RBAC on @mention & thread affinity (IT194)
+        ['messaging-bots', MessagingBotsChecks, 4], // MB1-MB4 MessagingBots Save field checks, Save → BuildAppPackage → Delete with the credential, UI-role refusal, one bot per agent (IT195)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -506,6 +512,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'materialized-entity-read': 2,
         'materialized-read': 3,
         'messaging-adapters': 6,
+        'messaging-bots': 4,
         'metadata-consistency': 8,
         'metadata-payload-client': 3,
         'metadata-sync': 9,
@@ -717,7 +724,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(293);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(294);
     });
 });
 
@@ -972,6 +979,10 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'livekit-room.LKR1',
         'messaging-adapters.MA5',
         'messaging-adapters.MA6',
+        'messaging-bots.MB1',
+        'messaging-bots.MB2',
+        'messaging-bots.MB3',
+        'messaging-bots.MB4',
         'metadata-sync-push.MSP1',
         'metadata-sync-push.MSP10',
         'metadata-sync-push.MSP11',

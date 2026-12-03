@@ -24,6 +24,10 @@
       "types": "./dist/services/TaskGraphActionRunner.d.ts",
       "default": "./dist/services/TaskGraphActionRunner.js"
     },
+    "./messaging-bot-operations": {
+      "types": "./dist/operations/MessagingBotOperations.d.ts",
+      "default": "./dist/operations/MessagingBotOperations.js"
+    },
     "./rest-entity-crud": {
       "types": "./dist/rest/EntityCRUDHandler.d.ts",
       "default": "./dist/rest/EntityCRUDHandler.js"

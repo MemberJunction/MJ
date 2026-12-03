@@ -17,11 +17,15 @@
  *
  * When you add a new bundle: add its IT record and join it to a suite under test-suites/. That's it.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import '../index'; // side effect: evaluate every checks module so the registry is fully populated
+
+// The MessagingBots server operations module reads the server config when it loads, which needs
+// database settings a unit run does not have. Registration is not under test here.
+vi.mock('@memberjunction/server/messaging-bot-operations', () => ({ LoadMessagingBotOperations: () => undefined }));
 
 /** Walk up from the vitest cwd (the package dir) until the repo root (holds the metadata tree). */
 function repoRoot(): string {
