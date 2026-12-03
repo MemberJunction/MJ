@@ -385,6 +385,56 @@ describe('MJContentSourceEntityServer — Finding 657 authority overlay guard', 
                 User: STEWARD,
             });
             expect((await retargetAuthUpdate.ValidateAsync()).Success).toBe(false);
+
+            // Finding 681: DefaultAuthorityTier & DefaultAuthorityTierID aliases (top-level and inside TargetGraphs) are guarded too
+            const defaultTierConfig = JSON.stringify({
+                GraphOverlay: { Enabled: true, GraphID: GRAPH_A, DefaultAuthorityTier: 'Bylaws' },
+            });
+            const defaultTierIdTargetConfig = JSON.stringify({
+                GraphOverlay: { Enabled: true, TargetGraphs: [{ GraphID: GRAPH_A, DefaultAuthorityTierID: '33333333-3333-4333-8333-333333333333' }] },
+            });
+            expect((await makeAuthorityEntity({ IsSaved: false, Configuration: defaultTierConfig, User: ORDINARY }).ValidateAsync()).Success).toBe(false);
+            expect((await makeAuthorityEntity({ IsSaved: false, Configuration: defaultTierConfig, User: STEWARD }).ValidateAsync()).Success).toBe(true);
+            expect((await makeAuthorityEntity({ IsSaved: false, GraphID: null, Configuration: defaultTierIdTargetConfig, User: ORDINARY }).ValidateAsync()).Success).toBe(false);
+            expect((await makeAuthorityEntity({ IsSaved: false, GraphID: null, Configuration: defaultTierIdTargetConfig, User: STEWARD }).ValidateAsync()).Success).toBe(true);
+
+            // Finding 682: Malformed Configuration JSON logs via LogError and fails closed (NEVER treated as "no authority keys")
+            const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+            const badJsonEntity = makeAuthorityEntity({ IsSaved: false, Configuration: '{not-valid-json', User: ORDINARY });
+            const badJsonVal = await badJsonEntity.ValidateAsync();
+            expect(badJsonVal.Success).toBe(false);
+            expect(badJsonVal.Errors[0]?.Message).toContain('invalid JSON');
+            expect(await badJsonEntity.Save({ ReplayOnly: true })).toBe(false);
+            expect(errSpy).toHaveBeenCalled();
+            errSpy.mockRestore();
         });
+
+        // Finding 685: Server/pipeline save (outside RunInClientCrudBoundary) updating a non-authority field (e.g., LastDiscoveredAt)
+        // on an existing ContentSource carrying authority keys MUST be allowed!
+        const pipelineTick = makeAuthorityEntity({
+            IsSaved: true,
+            Configuration: authConfigA,
+            OldConfiguration: authConfigA,
+            DirtyFields: new Set(['LastDiscoveredAt']),
+            User: ORDINARY,
+        });
+        expect((await pipelineTick.ValidateAsync()).Success).toBe(true);
+        // Pipeline save editing a non-authority GraphOverlay key (e.g., MaxCostPerRunUSD) without touching authority keys or TargetGraphs -> ALLOWED
+        const pipelineNonAuthConfig = makeAuthorityEntity({
+            IsSaved: true,
+            Configuration: JSON.stringify({
+                GraphOverlay: {
+                    Enabled: true,
+                    GraphID: GRAPH_A,
+                    SourceTrustTier: 'Verified Active',
+                    SourceKind: 'ProcessDocumentation',
+                    MaxCostPerRunUSD: 2.5,
+                },
+            }),
+            OldConfiguration: authConfigA,
+            DirtyFields: new Set(['Configuration']),
+            User: ORDINARY,
+        });
+        expect((await pipelineNonAuthConfig.ValidateAsync()).Success).toBe(true);
     });
 });

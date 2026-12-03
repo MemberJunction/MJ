@@ -944,9 +944,15 @@ export async function ResolveAuthoritativeProposalFacts(
         conflictFlags.SupersedesApproved ||
         (edgeTypeLower === SUPERSEDES_EDGE_TYPE_LOWER && edgeInfo?.touchesApprovedConcept === true);
 
-    // Finding 658: D61 SourceKind is decided strictly by the SOURCE (never overridden by the target concept's tier),
-    // and proposals with 0 sources fail closed to 'EmployeeStatement' rather than permissive 'GeneralReference'.
-    const hasAnySource = sourceFacts.EvidenceSourceCount > 0 || sourceFacts.HasDocumentSource;
+    // Findings 658 & 677: D61 SourceKind is decided strictly by verified, proposer-readable proposal sources
+    // (never overridden by the target concept's tier or SourcedFrom edges, and never escaped by citing
+    // unverified agent runs, opaque records, self-citations, or unreadable rows).
+    // D43 SourceRetraction alerts ('Deprecate Concept' with proposalKind='SourceRetraction') are explicitly
+    // sourceless alerts requesting human disposition and are not employee-statement claims.
+    const isSourceRetractionReview =
+        params.ProposalType === 'Deprecate Concept' && payload?.proposalKind === 'SourceRetraction';
+    const hasQualifyingNonEmployeeSource =
+        isSourceRetractionReview || sourceFacts.HasDocumentSource || sourceFacts.HasVerifiedNonEmployeeSource;
     const resolvedSourceKind =
         sourceFacts.ExplicitSourceKind ??
         DeriveDefaultSourceKindFromAuthorityTier(
@@ -954,7 +960,7 @@ export async function ResolveAuthoritativeProposalFacts(
             stage2.SourceAuthorityTier.Rank,
             sourceFacts.HasDocumentSource,
             sourceFacts.HasEmployeeStatementSource,
-            hasAnySource,
+            hasQualifyingNonEmployeeSource,
         );
     const impactAuthorityTier = selectHigherAuthorityTier(stage2.ConceptAuthorityTier, stage2.SourceAuthorityTier);
 
@@ -995,11 +1001,20 @@ export async function ResolveCanonProposalScoringInput(
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<{ readonly ScoringInput: ProposalScoringInput; readonly Facts: AuthoritativeProposalFacts }> {
+    // Finding 676: NEVER substitute `contextUser` (saver/steward/system) when `ProposerUser` is
+    // explicitly `null` or when `ProposerUserID` belongs to a different user — resolve readability as the proposer!
+    const effectiveProposerId = params.ProposerUserID?.trim() || contextUser?.ID || null;
+    const effectiveProposerUser =
+        params.ProposerUser !== undefined
+            ? params.ProposerUser
+            : effectiveProposerId && contextUser?.ID && UUIDsEqual(effectiveProposerId, contextUser.ID)
+              ? contextUser
+              : null;
     const facts = await ResolveAuthoritativeProposalFacts(
         {
             ...params,
-            ProposerUser: params.ProposerUser ?? contextUser,
-            ProposerUserID: params.ProposerUserID ?? contextUser?.ID ?? null,
+            ProposerUser: effectiveProposerUser,
+            ProposerUserID: effectiveProposerId,
         },
         provider,
     );

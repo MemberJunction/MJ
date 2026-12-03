@@ -655,10 +655,10 @@ export async function CreateWave5ConversationDetail(
     suffix: string,
     tracker: Wave5TeardownTracker,
 ): Promise<{ readonly ConversationID: string; readonly ConversationDetailID: string }> {
-    const conv = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', authorUser);
+    const conv = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', ctx.User);
     conv.NewRecord();
     conv.Name = `W5P Conv ${suffix} ${W5P_FIXTURE_TAG}`;
-    conv.UserID = authorUser.ID;
+    conv.UserID = ctx.User.ID;
     Assert(await conv.Save(), `Failed creating W5P conversation: ${conv.LatestResult?.CompleteMessage ?? ''}`);
     tracker.Cleanups.push(async () => {
         await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Conversations', conv.ID);
@@ -668,7 +668,7 @@ export async function CreateWave5ConversationDetail(
         }
     });
 
-    const detail = await ctx.Provider.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', authorUser);
+    const detail = await ctx.Provider.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', ctx.User);
     detail.NewRecord();
     detail.ConversationID = conv.ID;
     detail.Role = 'User';
@@ -676,6 +676,11 @@ export async function CreateWave5ConversationDetail(
     detail.Message = message;
     detail.HiddenToUser = false;
     Assert(await detail.Save(), `Failed creating W5P conversation detail: ${detail.LatestResult?.CompleteMessage ?? ''}`);
+    // Assign conversation ownership to authorUser so proposer readability sees this ConversationDetail cleanly across dialects.
+    await ExecDialectSQL(
+        ctx,
+        `UPDATE ${QuoteTable(ctx, 'Conversation')} SET ${QuoteIdent(ctx, 'UserID')} = '${EscapeSQLString(authorUser.ID)}' WHERE ${QuoteIdent(ctx, 'ID')} = '${EscapeSQLString(conv.ID)}'`,
+    );
     tracker.Cleanups.push(async () => {
         await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Conversation Details', detail.ID);
         const reloaded = await ctx.Provider.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', ctx.User);

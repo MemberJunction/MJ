@@ -190,7 +190,7 @@ export async function VerifyW5P2FrozenTest11D32Blocks(
     );
 
     // 2. Real stored Untrusted External Content Source (Findings 634, 640 & 657) -> blocks BOTH concept AND edge!
-    await verifyD32UntrustedStoredSource(ctx, lookups, graph, proposer, suffix, tracker);
+    const untrustedRef = await verifyD32UntrustedStoredSource(ctx, lookups, graph, proposer, suffix, tracker);
 
     // 3. Real DB Contradicts AND Supersedes edges (including mixed-case UUIDs, Findings 635, 640 & 659) -> blocks concepts AND edges!
     await verifyD32ContradictsAndSupersedes(ctx, lookups, graph, trustedSource, proposer, suffix, tracker);
@@ -198,14 +198,19 @@ export async function VerifyW5P2FrozenTest11D32Blocks(
     // 4. External-audience fail-closed (missing row & Review) on BOTH concept AND edge + steward opt-in Auto (Findings 637, 640 & 662)!
     await verifyD32ExternalAudienceFailClosedAndOptIn(ctx, lookups, graph, trustedSource, extOptInRow, proposer, steward, suffix, tracker);
 
-    // 5. Finding 662 matrix: Auto With Audit, Policy approval mode, PublishNonHumanApprovals=true, Resolve Graph Contradiction, & all 4 untrusted source kinds!
+    // 5. Findings 662, 680 & 686 matrix: ALL 5 D32 floors (Policy, Process, Contradicts/Supersedes, Untrusted, ExternalAudience)
+    //    across Policy approval mode, Auto With Audit, and PublishNonHumanApprovals=true (router + raw entity-server save),
+    //    plus all 4 untrusted source kinds and live Use-permission refusal at the entity-server guard!
     await VerifyFinding662D32MatrixAndSourceKinds(
         ctx,
         lookups,
         graph,
         trustedSource,
-        policyConcept.ID,
-        policyProp,
+        {
+            Policy: { ConceptID: policyConcept.ID, Proposal: policyProp },
+            Process: { ConceptID: processConcept.ID, Proposal: processProp },
+            Untrusted: untrustedRef,
+        },
         proposer,
         steward,
         suffix,
@@ -223,7 +228,7 @@ async function verifyD32UntrustedStoredSource(
     proposer: UserInfo,
     suffix: string,
     tracker: Wave5TeardownTracker,
-): Promise<void> {
+): Promise<{ readonly ConceptID: string; readonly Proposal: MJAIAgentLearningCycleProposalEntity }> {
     const untrustedSource = await CreateW5P2SourceChunk(
         ctx,
         lookups,
@@ -311,6 +316,7 @@ async function verifyD32UntrustedStoredSource(
         ProposerUser: proposer,
     });
     await assertEdgeD32Blocked(ctx, untrustedEdge.ID, untrustedEdgeProp, proposer, /Untrusted External/i, 'FT #11(3) Untrusted edge');
+    return { ConceptID: untrustedConcept.ID, Proposal: untrustedProp };
 }
 
 async function verifyD32ContradictsAndSupersedes(

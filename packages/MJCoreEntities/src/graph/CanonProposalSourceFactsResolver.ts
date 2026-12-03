@@ -27,6 +27,7 @@ import {
     RunView,
     UserInfo,
     UserRoleInfo,
+    WellKnownUserSource,
     type IMetadataProvider,
     type RunViewParams,
     type VisibilityNodeRef,
@@ -61,6 +62,7 @@ const AGENT_NOTES_ENTITY = 'MJ: AI Agent Notes';
 const CONVERSATION_DETAILS_ENTITY = 'MJ: Conversation Details';
 const AGENT_RUNS_ENTITY = 'MJ: AI Agent Runs';
 const RECORD_CHANGES_ENTITY = 'MJ: Record Changes';
+const ENTITIES_ENTITY = 'MJ: Entities';
 const USERS_ENTITY = 'MJ: Users';
 const USER_ROLES_ENTITY = 'MJ: User Roles';
 
@@ -103,6 +105,8 @@ export interface ResolveProposalSourceFactsInput {
 /** Complete authoritative source-derived facts for one proposal (Findings 634, 636, 638, 657, 658). */
 export interface ResolvedProposalSourceFacts {
     readonly HasDocumentSource: boolean;
+    /** True only when at least one cited document or Approved upstream concept/edge exists and is readable by the proposer (Finding 677). */
+    readonly HasVerifiedNonEmployeeSource: boolean;
     readonly HasEmployeeStatementSource: boolean;
     readonly ExplicitSourceKind: CanonSourceKind | null;
     readonly SourceApproverUserID: string | null;
@@ -125,6 +129,7 @@ type TrackedSourceCategory =
     | 'agentRun'
     | 'concept'
     | 'edge'
+    | 'entityMetadata'
     | 'opaque'
     | 'self';
 
@@ -142,6 +147,7 @@ interface SourceBuckets {
     readonly agentRunIds: UUIDSet;
     readonly conceptIds: UUIDSet;
     readonly edgeIds: UUIDSet;
+    readonly entityMetadataIds: UUIDSet;
     readonly pendingEntries: TrackedPendingEntry[];
     hasEmployeeStatementSource: boolean;
     hasOpaqueOtherSource: boolean;
@@ -156,6 +162,7 @@ interface KnownSourceEntityIds {
     readonly agentRuns: string | null;
     readonly concepts: string | null;
     readonly edges: string | null;
+    readonly entities: string | null;
 }
 
 interface ProviderWithRunView extends IMetadataProvider {
@@ -199,6 +206,7 @@ function buildKnownSourceEntityIds(provider: IMetadataProvider): KnownSourceEnti
         agentRuns: provider.EntityByName?.(AGENT_RUNS_ENTITY)?.ID ?? null,
         concepts: provider.EntityByName?.(CONCEPTS_ENTITY)?.ID ?? null,
         edges: provider.EntityByName?.(EDGES_ENTITY)?.ID ?? null,
+        entities: provider.EntityByName?.(ENTITIES_ENTITY)?.ID ?? null,
     };
 }
 
@@ -211,6 +219,7 @@ function createEmptySourceBuckets(): SourceBuckets {
         agentRunIds: new UUIDSet(),
         conceptIds: new UUIDSet(),
         edgeIds: new UUIDSet(),
+        entityMetadataIds: new UUIDSet(),
         pendingEntries: [],
         hasEmployeeStatementSource: false,
         hasOpaqueOtherSource: false,
@@ -278,6 +287,10 @@ function classifyEntityRecordSource(
         }
         buckets.edgeIds.Add(trimmedRec);
         return { category: 'edge', recordId: trimmedRec };
+    }
+    if (entityIds.entities && UUIDsEqual(entityId, entityIds.entities)) {
+        buckets.entityMetadataIds.Add(trimmedRec);
+        return { category: 'entityMetadata', recordId: trimmedRec };
     }
     buckets.hasOpaqueOtherSource = true;
     return { category: 'opaque', recordId: trimmedRec };
@@ -416,21 +429,18 @@ async function runBatchedViewsOrThrow(
 
 const MAX_ID_QUERY_CHUNK_SIZE = 500; // Bounds known-ID IN(...) queries so we never set IgnoreMaxRows on MJ: Graph Concepts (Finding 674)
 
-function chunkIdList(ids: UUIDSet): string[][] {
+function chunkIdList(ids: UUIDSet, maxChunkSize = MAX_ID_QUERY_CHUNK_SIZE): string[][] {
     const all = Array.from(ids);
     const chunks: string[][] = [];
-    for (let i = 0; i < all.length; i += MAX_ID_QUERY_CHUNK_SIZE) {
-        chunks.push(all.slice(i, i + MAX_ID_QUERY_CHUNK_SIZE));
+    const step = Math.max(1, maxChunkSize);
+    for (let i = 0; i < all.length; i += step) {
+        chunks.push(all.slice(i, i + step));
     }
     return chunks;
 }
 
 function formatIdChunkInList(chunk: readonly string[]): string {
     return chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
-}
-
-function formatLowerIdChunkInList(chunk: readonly string[]): string {
-    return chunk.map((id) => `'${EscapeSQLString(id.toLowerCase())}'`).join(', ');
 }
 
 function pushChunkedIdSpecs(
@@ -440,8 +450,10 @@ function pushChunkedIdSpecs(
     fields: string[],
     ids: UUIDSet,
     filterBuilder: (chunk: readonly string[]) => string = (chunk) => `[ID] IN (${formatIdChunkInList(chunk)})`,
+    maxRowsPerItem = 1,
 ): void {
-    const chunks = chunkIdList(ids);
+    const effectivePerItem = Math.max(1, maxRowsPerItem);
+    const chunks = chunkIdList(ids, Math.max(1, Math.floor(MAX_ID_QUERY_CHUNK_SIZE / effectivePerItem)));
     for (let i = 0; i < chunks.length; i++) {
         specs.push({
             key: chunks.length === 1 ? keyPrefix : `${keyPrefix}:${i}`,
@@ -449,7 +461,7 @@ function pushChunkedIdSpecs(
                 EntityName: entityName,
                 Fields: fields,
                 ExtraFilter: filterBuilder(chunks[i]),
-                MaxRows: chunks[i].length,
+                MaxRows: chunks[i].length * effectivePerItem,
                 SkipTotalRowCount: true,
                 ResultType: 'simple',
                 BypassCache: true,
@@ -496,10 +508,14 @@ async function resolveProposerUserFromBatch(
     stage1Batch: Map<string, readonly Record<string, unknown>[]>,
     provider: IMetadataProvider,
 ): Promise<UserInfo | null> {
-    if (input.ProposerUser?.ID && input.ProposerUser.IsActive !== false) {
+    const proposerId = input.ProposerUserID?.trim() || null;
+    if (
+        input.ProposerUser?.ID &&
+        input.ProposerUser.IsActive !== false &&
+        (!proposerId || UUIDsEqual(input.ProposerUser.ID, proposerId))
+    ) {
         return input.ProposerUser;
     }
-    const proposerId = input.ProposerUserID?.trim() || null;
     if (!proposerId) {
         return null;
     }
@@ -548,6 +564,8 @@ async function collectStage1RefsAndProposerOrThrow(
     }
 
     const specs: Array<{ readonly key: string; readonly params: RunViewParams }> = [];
+    // Finding 675: Read strictly the proposal's own cited sources — NEVER fold the target concept's
+    // pre-existing SourcedFrom edges into the proposal's claim sources.
     if (!input.PendingSources && input.ProposalID?.trim() && provider.EntityByName?.(PROPOSAL_SOURCES_ENTITY)) {
         specs.push({
             key: 'proposalSources',
@@ -570,29 +588,18 @@ async function collectStage1RefsAndProposerOrThrow(
             },
         });
     }
-    // Findings 657 & 659: Approved SourcedFrom edges ONLY, matched case-insensitively on PostgreSQL.
-    if (appliedConceptId && provider.EntityByName?.(EDGES_ENTITY)) {
-        specs.push({
-            key: 'sourcedFromEdges',
-            params: {
-                EntityName: EDGES_ENTITY,
-                Fields: ['TargetEntityID', 'TargetRecordID'],
-                ExtraFilter:
-                    `LOWER([SourceRecordID]) = '${EscapeSQLString(appliedConceptId.toLowerCase())}' ` +
-                    `AND [EdgeType] = 'SourcedFrom' ` +
-                    `AND [Status] = 'Approved'`,
-                IgnoreMaxRows: true,
-                ResultType: 'simple',
-                BypassCache: true,
-            },
-        });
-    }
+    const proposerId = input.ProposerUserID?.trim() || null;
+    const hasMatchingProposerUser = Boolean(
+        input.ProposerUser?.ID &&
+            input.ProposerUser.IsActive !== false &&
+            (!proposerId || UUIDsEqual(input.ProposerUser.ID, proposerId)),
+    );
     const needsProposerLookup =
-        !input.ProposerUser?.ID &&
-        Boolean(input.ProposerUserID?.trim()) &&
-        !(provider.CurrentUser?.ID && UUIDsEqual(provider.CurrentUser.ID, input.ProposerUserID!.trim()));
+        !hasMatchingProposerUser &&
+        Boolean(proposerId) &&
+        !(provider.CurrentUser?.ID && UUIDsEqual(provider.CurrentUser.ID, proposerId!));
     if (needsProposerLookup && provider.EntityByName?.(USERS_ENTITY)) {
-        const safeUid = EscapeSQLString(input.ProposerUserID!.trim());
+        const safeUid = EscapeSQLString(proposerId!);
         specs.push({
             key: 'proposerUser',
             params: {
@@ -631,10 +638,6 @@ async function collectStage1RefsAndProposerOrThrow(
         for (const row of propSourceRows) {
             classifyPersistedProposalSourceRow(row, entityIds, appliedConceptId, appliedEdgeId, buckets);
         }
-    }
-    const sfRows = (batch.get('sourcedFromEdges') ?? []) as Array<Pick<MJGraphEdgeEntity, 'TargetEntityID' | 'TargetRecordID'>>;
-    for (const row of sfRows) {
-        classifyEntityRecordSource(row.TargetEntityID, row.TargetRecordID, entityIds, appliedConceptId, appliedEdgeId, buckets);
     }
 
     const proposerUser = await resolveProposerUserFromBatch(input, batch, provider);
@@ -716,6 +719,10 @@ async function resolveProposerReadabilityAsync(
         for (let i = 0; i < fallbackSpecs.length; i++) {
             const res = results[i];
             if (!res?.Success) {
+                // Finding 682: log failed readability probe while continuing to fail closed (treat as unreadable).
+                LogError(
+                    `CanonProposalSourceFactsResolver: proposer readability probe failed for '${fallbackSpecs[i].params.EntityName}'; treating rows as unreadable: ${res?.ErrorMessage ?? 'unknown error'}`,
+                );
                 continue;
             }
             for (const row of res.Results ?? []) {
@@ -747,6 +754,7 @@ function buildStage2ReadSpecs(
         // RecordChanges.RecordID stores either bare '<uuid>' or CompositeKey-formatted 'ID|<uuid>'.
         if (entityIds.notes && provider.EntityByName?.(RECORD_CHANGES_ENTITY)) {
             const notesEntityId = EscapeSQLString(entityIds.notes);
+            // Finding 689: allow headroom (>1 row per note) so duplicate Create rows cannot truncate results.
             pushChunkedIdSpecs(
                 specs,
                 'noteCreators',
@@ -762,6 +770,7 @@ function buildStage2ReadSpecs(
                         .join(', ');
                     return `[EntityID] = '${notesEntityId}' AND [Type] = 'Create' AND LOWER([RecordID]) IN (${candidates})`;
                 },
+                4,
             );
         }
     }
@@ -943,21 +952,84 @@ async function resolveContentSourcesFromStage2OrThrow(
 interface DirectSourceAggregationResult {
     readonly TrustTiers: readonly CanonScorerSourceTrustCeiling[];
     readonly DistinctUserIds: UUIDSet;
+    readonly HasReadableApprovedGraphSource: boolean;
     readonly NoteTrustMap: UUIDMap<CanonScorerSourceTrustCeiling>;
     readonly ConceptTrustMap: UUIDMap<CanonScorerSourceTrustCeiling>;
     readonly EdgeTrustMap: UUIDMap<CanonScorerSourceTrustCeiling>;
+    readonly EntityMetadataTrustMap: UUIDMap<CanonScorerSourceTrustCeiling>;
+}
+
+const PERSON_USER_TYPES = new Set(['user', 'owner']);
+
+async function filterHumanAuthorUserIdsOrThrow(
+    candidateIds: UUIDSet,
+    readUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<UUIDSet> {
+    const out = new UUIDSet();
+    if (candidateIds.Size === 0) {
+        return out;
+    }
+    // Finding 679: exclude the system user and any inactive or non-person service/agent accounts.
+    const systemUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
+    const nonSystemCandidates = new UUIDSet();
+    for (const uid of candidateIds) {
+        if (systemUser?.ID && UUIDsEqual(uid, systemUser.ID)) {
+            continue;
+        }
+        const probe = new UserInfo(provider, { ID: uid });
+        if (WellKnownUserSource.Instance.IsSystemUser(probe)) {
+            continue;
+        }
+        nonSystemCandidates.Add(uid);
+    }
+    if (nonSystemCandidates.Size === 0) {
+        return out;
+    }
+    if (!provider.EntityByName?.(USERS_ENTITY)) {
+        for (const uid of nonSystemCandidates) {
+            out.Add(uid);
+        }
+        return out;
+    }
+    const userSpecs: Array<{ readonly key: string; readonly params: RunViewParams }> = [];
+    pushChunkedIdSpecs(userSpecs, 'authorUsers', USERS_ENTITY, ['ID', 'Name', 'Email', 'Type', 'IsActive'], nonSystemCandidates);
+    const userBatch = await runBatchedViewsOrThrow(userSpecs, readUser, provider);
+    const userById = IndexByUUID(
+        collectChunkedBatchRows<Pick<MJUserEntity, 'ID' | 'Name' | 'Email' | 'Type' | 'IsActive'>>(userBatch, 'authorUsers'),
+    );
+    for (const uid of nonSystemCandidates) {
+        const row = userById.Get(uid);
+        if (!row?.ID || row.IsActive === false) {
+            continue;
+        }
+        const typeLower = typeof row.Type === 'string' ? row.Type.trim().toLowerCase() : '';
+        if (!PERSON_USER_TYPES.has(typeLower)) {
+            continue;
+        }
+        const rowUser = new UserInfo(provider, { ID: row.ID, Name: row.Name, Email: row.Email, Type: row.Type, IsActive: row.IsActive });
+        if (WellKnownUserSource.Instance.IsSystemUser(rowUser)) {
+            continue;
+        }
+        out.Add(uid);
+    }
+    return out;
 }
 
 function aggregateDirectSourcesFromStage2(
     buckets: SourceBuckets,
     readable: ReadabilitySets,
     stage2Batch: Map<string, readonly Record<string, unknown>[]>,
+    proposerUser: UserInfo | null,
+    provider: IMetadataProvider,
 ): DirectSourceAggregationResult {
     const trustTiers: CanonScorerSourceTrustCeiling[] = [];
     const distinctUserIds = new UUIDSet();
     const noteTrustMap = new UUIDMap<CanonScorerSourceTrustCeiling>();
     const conceptTrustMap = new UUIDMap<CanonScorerSourceTrustCeiling>();
     const edgeTrustMap = new UUIDMap<CanonScorerSourceTrustCeiling>();
+    const entityMetadataTrustMap = new UUIDMap<CanonScorerSourceTrustCeiling>();
+    let hasReadableApprovedGraphSource = false;
 
     // Map note ID -> Record Changes Create UserID (Finding 658: real stored creator, NEVER client-set Note.UserID)
     const creatorByNoteId = new Map<string, string>();
@@ -1005,7 +1077,11 @@ function aggregateDirectSourcesFromStage2(
     const conceptById = IndexByUUID(collectChunkedBatchRows<Pick<MJGraphConceptEntity, 'ID' | 'Status'>>(stage2Batch, 'concepts'));
     for (const conceptId of buckets.conceptIds) {
         const row = conceptById.Get(conceptId);
-        const tier = row && readable.concepts.Has(conceptId) ? deriveConceptTrustTier(row.Status) : 'Untrusted External';
+        const isReadable = Boolean(row && readable.concepts.Has(conceptId));
+        const tier = isReadable ? deriveConceptTrustTier(row!.Status) : 'Untrusted External';
+        if (isReadable && row!.Status === 'Approved') {
+            hasReadableApprovedGraphSource = true;
+        }
         conceptTrustMap.Set(conceptId, tier);
         trustTiers.push(tier);
     }
@@ -1013,17 +1089,37 @@ function aggregateDirectSourcesFromStage2(
     const edgeById = IndexByUUID(collectChunkedBatchRows<Pick<MJGraphEdgeEntity, 'ID' | 'Status'>>(stage2Batch, 'edges'));
     for (const edgeId of buckets.edgeIds) {
         const row = edgeById.Get(edgeId);
-        const tier = row && readable.edges.Has(edgeId) ? deriveEdgeTrustTier(row.Status) : 'Untrusted External';
+        const isReadable = Boolean(row && readable.edges.Has(edgeId));
+        const tier = isReadable ? deriveEdgeTrustTier(row!.Status) : 'Untrusted External';
+        if (isReadable && row!.Status === 'Approved') {
+            hasReadableApprovedGraphSource = true;
+        }
         edgeTrustMap.Set(edgeId, tier);
+        trustTiers.push(tier);
+    }
+
+    // Verified MJ schema metadata sources (e.g., DomainProposalWriter clustering real MJ: Entities rows).
+    const entitiesById =
+        buckets.entityMetadataIds.Size > 0 && provider.Entities ? IndexByUUID(provider.Entities) : null;
+    for (const schemaEntityId of buckets.entityMetadataIds) {
+        const matchedEntity = provider.EntityByID?.(schemaEntityId) ?? entitiesById?.Get(schemaEntityId);
+        const isVerified = Boolean(matchedEntity && proposerUser && proposerUser.IsActive !== false);
+        const tier: CanonScorerSourceTrustCeiling = isVerified ? 'Verified Active' : 'Untrusted External';
+        if (isVerified) {
+            hasReadableApprovedGraphSource = true;
+        }
+        entityMetadataTrustMap.Set(schemaEntityId, tier);
         trustTiers.push(tier);
     }
 
     return {
         TrustTiers: trustTiers,
         DistinctUserIds: distinctUserIds,
+        HasReadableApprovedGraphSource: hasReadableApprovedGraphSource,
         NoteTrustMap: noteTrustMap,
         ConceptTrustMap: conceptTrustMap,
         EdgeTrustMap: edgeTrustMap,
+        EntityMetadataTrustMap: entityMetadataTrustMap,
     };
 }
 
@@ -1046,6 +1142,8 @@ function buildPendingSourceTrustMap(
                 tier = directResult.ConceptTrustMap.Get(entry.recordId) ?? 'Untrusted External';
             } else if (entry.category === 'edge') {
                 tier = directResult.EdgeTrustMap.Get(entry.recordId) ?? 'Untrusted External';
+            } else if (entry.category === 'entityMetadata') {
+                tier = directResult.EntityMetadataTrustMap.Get(entry.recordId) ?? 'Untrusted External';
             }
         }
         out.set(entry.index, tier);
@@ -1074,6 +1172,7 @@ export async function ResolveProposalSourceFactsOrThrow(
     if (!readFromDb) {
         return {
             HasDocumentSource: false,
+            HasVerifiedNonEmployeeSource: false,
             HasEmployeeStatementSource: buckets.hasEmployeeStatementSource,
             ExplicitSourceKind: null,
             SourceApproverUserID: null,
@@ -1101,7 +1200,8 @@ export async function ResolveProposalSourceFactsOrThrow(
         readUser,
         provider,
     );
-    const directResult = aggregateDirectSourcesFromStage2(buckets, readable, stage2Batch);
+    const directResult = aggregateDirectSourcesFromStage2(buckets, readable, stage2Batch, proposerUser, provider);
+    const humanAuthors = await filterHumanAuthorUserIdsOrThrow(directResult.DistinctUserIds, readUser, provider);
 
     const allTrustTiers: CanonScorerSourceTrustCeiling[] = [
         ...(buckets.hasOpaqueOtherSource ? (['Untrusted External'] as const) : []),
@@ -1111,6 +1211,8 @@ export async function ResolveProposalSourceFactsOrThrow(
 
     return {
         HasDocumentSource: contentResult.HasReadableDocumentSource,
+        HasVerifiedNonEmployeeSource:
+            contentResult.HasReadableDocumentSource || directResult.HasReadableApprovedGraphSource,
         HasEmployeeStatementSource: buckets.hasEmployeeStatementSource,
         ExplicitSourceKind: contentResult.ExplicitSourceKind,
         SourceApproverUserID: contentResult.SourceApproverUserID,
@@ -1118,7 +1220,7 @@ export async function ResolveProposalSourceFactsOrThrow(
         SourceAuthorityTierID: contentResult.SourceAuthorityTierID,
         SourceAuthorityTierName: contentResult.SourceAuthorityTierName,
         DerivedSourceTrustCeiling: monotonicMinTrust(allTrustTiers),
-        DerivedDistinctUserCount: directResult.DistinctUserIds.Size,
+        DerivedDistinctUserCount: humanAuthors.Size,
         EvidenceSourceCount: buckets.evidenceSourceCount,
         SourcesVerifiedFromDb: true,
         DerivedTrustTierByPendingIndex: buildPendingSourceTrustMap(buckets, contentResult, directResult),

@@ -116,10 +116,10 @@ async function resolveActingUserForUseCheck(
 ): Promise<UserInfo | null> {
     const cached = UserCache.Instance.Users.find((u) => UUIDsEqual(u.ID, actingUserId));
     if (cached) {
-        return cached;
+        return cached.IsActive === false ? null : cached;
     }
     if (typeof provider.CurrentUser?.ID === 'string' && UUIDsEqual(provider.CurrentUser.ID, actingUserId)) {
-        return provider.CurrentUser;
+        return provider.CurrentUser.IsActive === false ? null : provider.CurrentUser;
     }
     if (typeof (provider as { RunView?: unknown }).RunView !== 'function' || !provider.EntityByName?.('MJ: Users')) {
         LogError(`canonAutoPromotionServerGuard: cannot resolve user '${actingUserId}' because MJ: Users metadata/RunView is unavailable.`);

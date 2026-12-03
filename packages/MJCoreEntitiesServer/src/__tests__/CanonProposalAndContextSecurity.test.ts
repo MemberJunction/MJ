@@ -79,6 +79,7 @@ function makeUser(id: string, type = 'User'): UserInfo {
         Name: `User ${id}`,
         Email: `${id}@example.com`,
         Type: type,
+        IsActive: true,
         UserRoles: [{ UserID: id, RoleID: 'role-ui', Role: 'UI' }],
     });
 }
@@ -142,8 +143,22 @@ function buildSecurityTestEntities(): EntityInfo[] {
         new EntityInfo({ ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs', BaseTable: 'Graph', BaseView: 'vwGraphs' }),
         new EntityInfo({ ID: CONCEPTS_ENTITY_ID, Name: 'MJ: Graph Concepts', BaseTable: 'GraphConcept', BaseView: 'vwGraphConcepts' }),
         new EntityInfo({ ID: 'e-edges', Name: 'MJ: Graph Edges', BaseTable: 'GraphEdge', BaseView: 'vwGraphEdges' }),
-        new EntityInfo({ ID: 'e-chunks', Name: 'MJ: Content Item Chunks', BaseTable: 'ContentItemChunk', BaseView: 'vwContentItemChunks' }),
-        new EntityInfo({ ID: 'e-citems', Name: 'MJ: Content Items', BaseTable: 'ContentItem', BaseView: 'vwContentItems' }),
+        new EntityInfo({
+            ID: 'e-chunks',
+            Name: 'MJ: Content Item Chunks',
+            BaseTable: 'ContentItemChunk',
+            BaseView: 'vwContentItemChunks',
+            Fields: [{ ID: 'f-cc-id', EntityID: 'e-chunks', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 }],
+            Permissions: [{ ID: 'ep-cc-ui', EntityID: 'e-chunks', RoleID: 'role-ui', CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false }],
+        }),
+        new EntityInfo({
+            ID: 'e-citems',
+            Name: 'MJ: Content Items',
+            BaseTable: 'ContentItem',
+            BaseView: 'vwContentItems',
+            Fields: [{ ID: 'f-ci-id', EntityID: 'e-citems', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 }],
+            Permissions: [{ ID: 'ep-ci-ui', EntityID: 'e-citems', RoleID: 'role-ui', CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false }],
+        }),
         new EntityInfo({ ID: 'e-csrcs', Name: 'MJ: Content Sources', BaseTable: 'ContentSource', BaseView: 'vwContentSources' }),
         new EntityInfo({ ID: 'e-users', Name: 'MJ: Users', BaseTable: 'User', BaseView: 'vwUsers' }),
         buildProposalEntityInfo(),
@@ -254,14 +269,16 @@ function makeProvider(
             }
             if (params.EntityName === LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY) {
                 if (filter.toLowerCase().includes(PROPOSAL_DRAFT.toLowerCase())) {
-                    return ok([{ ID: 'ps-draft-1', ProposalID: PROPOSAL_DRAFT, SourceEntityID: 'e-chunks', SourceRecordID: 'cc-draft-1' }]);
+                    return ok([{ ID: 'ps-draft-1', ProposalID: PROPOSAL_DRAFT, SourceEntityID: 'e-chunks', SourceRecordID: '77777777-7777-4777-8777-777777777771' }]);
                 }
                 return ok([]);
             }
-            if (params.EntityName === 'MJ: Content Item Chunks') return ok([{ ID: 'cc-draft-1', ContentItemID: 'ci-draft-1' }]);
-            if (params.EntityName === 'MJ: Content Items') return ok([{ ID: 'ci-draft-1', ContentSourceID: 'cs-draft-1' }]);
+            if (params.EntityName === 'MJ: Content Item Chunks') return ok([{ ID: '77777777-7777-4777-8777-777777777771', ContentItemID: '77777777-7777-4777-8777-777777777772' }]);
+            if (params.EntityName === 'MJ: Content Items') {
+                return ok([{ ID: '77777777-7777-4777-8777-777777777772', ContentSourceID: '77777777-7777-4777-8777-777777777773', ParentID: null, RootParentID: null, EntityRecordDocumentID: null }]);
+            }
             if (params.EntityName === 'MJ: Content Sources') {
-                return ok([{ ID: 'cs-draft-1', Configuration: JSON.stringify({ GraphOverlay: { Enabled: true, SourceTrustTier: 'Verified Active' } }) }]);
+                return ok([{ ID: '77777777-7777-4777-8777-777777777773', Configuration: JSON.stringify({ GraphOverlay: { Enabled: true, SourceTrustTier: 'Verified Active' } }) }]);
             }
             if (params.EntityName === 'MJ: Users') {
                 return ok([

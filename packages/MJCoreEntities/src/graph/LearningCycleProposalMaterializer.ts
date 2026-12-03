@@ -286,10 +286,14 @@ async function authorizeProposalSettlement(
                     `Proposal '${proposal.ID}' cannot be settled as '${decision}': ${d61.OfferingReason} (D61).`,
                 );
             }
-            const targetNotYetProvisional =
-                (facts.TargetConceptStatus != null && facts.TargetConceptStatus !== 'Provisional') ||
-                (facts.TargetEdgeStatus != null && facts.TargetEdgeStatus !== 'Provisional');
-            if (d61.DefaultPromotionRoute === 'Provisional' && decision === 'Approved' && targetNotYetProvisional) {
+            // Finding 678: Refuse 'Approved' on the D61 Provisional route unless an EXISTING target
+            // is ALREADY 'Provisional' (Create proposals with no applied target must settle Provisional first).
+            const hasExistingTarget = facts.TargetConceptStatus != null || facts.TargetEdgeStatus != null;
+            const targetAlreadyProvisional =
+                hasExistingTarget &&
+                (facts.TargetConceptStatus == null || facts.TargetConceptStatus === 'Provisional') &&
+                (facts.TargetEdgeStatus == null || facts.TargetEdgeStatus === 'Provisional');
+            if (d61.DefaultPromotionRoute === 'Provisional' && decision === 'Approved' && !targetAlreadyProvisional) {
                 throw new Error(
                     `ProcessDocumentation proposal '${proposal.ID}' follows the D61 Provisional route and must be settled as 'Provisional' before ratification to 'Approved'.`,
                 );

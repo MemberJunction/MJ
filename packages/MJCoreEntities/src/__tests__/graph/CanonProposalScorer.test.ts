@@ -456,21 +456,30 @@ describe('Slice 5.1 end-to-end wiring & Findings 625, 626, 627, 630', () => {
         const chunkId = '33333333-3333-4333-8333-333333333333';
         const note1Id = '44444444-4444-4444-8444-444444444441';
         const note2Id = '44444444-4444-4444-8444-444444444442';
+        const note3Id = '44444444-4444-4444-8444-444444444443';
         const sysUser = { ID: '99999999-9999-4999-8999-999999999999', Type: 'Owner', IsActive: true } as unknown as UserInfo;
         const proposerUser = { ID: '88888888-8888-4888-8888-888888888888', Type: 'User', IsActive: true } as unknown as UserInfo;
+        const stewardUser = { ID: '77777777-7777-4777-8777-777777777777', Type: 'Owner', IsActive: true } as unknown as UserInfo;
+        const inactiveUserId = '66666666-6666-4666-8666-666666666666';
+        const serviceUserId = '55555555-5555-4555-8555-555555555555';
         const seenFilters: string[] = [];
 
         const makeMockProvider = (opts: {
             readonly proposerCanReadChunk: boolean;
+            readonly stewardCanReadChunk?: boolean;
             readonly contentSourceConfig: Record<string, unknown>;
             readonly noteCreatorIds: readonly string[];
             readonly conceptAuthorityTierId?: string | null;
+            readonly includeConceptSourcedFromChunk?: boolean;
         }): IMetadataProvider => {
             const runViewFn = async (params: { EntityName?: string; ExtraFilter?: string }, user?: UserInfo) => {
                 const filter = params.ExtraFilter ?? '';
                 seenFilters.push(`${params.EntityName}:${filter}`);
                 if (params.EntityName === 'MJ: Content Item Chunks') {
                     if (user?.ID === proposerUser.ID && !opts.proposerCanReadChunk) {
+                        return { Success: true, Results: [], TotalRowCount: 0, RowCount: 0 };
+                    }
+                    if (user?.ID === stewardUser.ID && opts.stewardCanReadChunk === false) {
                         return { Success: true, Results: [], TotalRowCount: 0, RowCount: 0 };
                     }
                     return { Success: true, Results: [{ ID: chunkId, ContentItemID: 'item-1' }], TotalRowCount: 1, RowCount: 1 };
@@ -481,24 +490,45 @@ describe('Slice 5.1 end-to-end wiring & Findings 625, 626, 627, 630', () => {
                 if (params.EntityName === 'MJ: Content Sources') {
                     return { Success: true, Results: [{ ID: 'cs-1', Configuration: JSON.stringify({ GraphOverlay: opts.contentSourceConfig }) }], TotalRowCount: 1, RowCount: 1 };
                 }
+                if (params.EntityName === 'MJ: Graph Edges' && opts.includeConceptSourcedFromChunk && filter.includes('SourcedFrom')) {
+                    return {
+                        Success: true,
+                        Results: [{ TargetEntityID: 'e-MJ: Content Item Chunks', TargetRecordID: chunkId }],
+                        TotalRowCount: 1,
+                        RowCount: 1,
+                    };
+                }
                 if (params.EntityName === 'MJ: AI Agent Notes') {
                     return {
                         Success: true,
                         Results: [
                             { ID: note1Id, IsCanonical: false, Status: 'Active' },
                             { ID: note2Id, IsCanonical: false, Status: 'Active' },
+                            { ID: note3Id, IsCanonical: false, Status: 'Active' },
                         ],
-                        TotalRowCount: 2,
-                        RowCount: 2,
+                        TotalRowCount: 3,
+                        RowCount: 3,
                     };
                 }
                 if (params.EntityName === 'MJ: Record Changes') {
+                    const noteIds = [note1Id, note2Id, note3Id];
                     return {
                         Success: true,
-                        Results: opts.noteCreatorIds.map((uid, idx) => ({ RecordID: idx === 0 ? note1Id : note2Id, UserID: uid })),
+                        Results: opts.noteCreatorIds.map((uid, idx) => ({ RecordID: noteIds[idx], UserID: uid })),
                         TotalRowCount: opts.noteCreatorIds.length,
                         RowCount: opts.noteCreatorIds.length,
                     };
+                }
+                if (params.EntityName === 'MJ: Users') {
+                    const allUsers = [
+                        { ID: proposerUser.ID, Name: 'Proposer', Email: 'p@test.local', Type: 'User', IsActive: true },
+                        { ID: stewardUser.ID, Name: 'Steward', Email: 'st@test.local', Type: 'Owner', IsActive: true },
+                        { ID: sysUser.ID, Name: 'System', Email: 'sys@test.local', Type: 'Owner', IsActive: true },
+                        { ID: inactiveUserId, Name: 'Inactive', Email: 'in@test.local', Type: 'User', IsActive: false },
+                        { ID: serviceUserId, Name: 'AgentService', Email: 'agent@test.local', Type: 'Agent', IsActive: true },
+                    ];
+                    const matched = allUsers.filter((u) => filter.toLowerCase().includes(u.ID.toLowerCase()));
+                    return { Success: true, Results: matched, TotalRowCount: matched.length, RowCount: matched.length };
                 }
                 if (params.EntityName === 'MJ: Graph Authority Tiers') {
                     return { Success: true, Results: [{ ID: 'tier-ref', Name: 'Reference', Rank: 20 }], TotalRowCount: 1, RowCount: 1 };
@@ -539,8 +569,8 @@ describe('Slice 5.1 end-to-end wiring & Findings 625, 626, 627, 630', () => {
             // Finding 671: absent ReplayWinDelta & SourceAuthorityTierRank have 'Absent' provenance
             expect(absentTier.ScoringInput.SignalProvenance?.ReplayWinDelta).toBe('Absent');
             expect(absentTier.ScoringInput.SignalProvenance?.SourceAuthorityTierRank).toBe('Absent');
-            // Finding 659 & 673: LOWER() used on polymorphic edge filters, Status = 'Approved' on SourcedFrom, PartOf/IsA excluded from outgoing dep count
-            expect(seenFilters.some((f) => f.includes("LOWER([SourceRecordID])") && f.includes("[Status] = 'Approved'"))).toBe(true);
+            // Finding 659 & 673: LOWER() used on polymorphic edge filters, PartOf/IsA excluded from outgoing dep count
+            expect(seenFilters.some((f) => f.includes('LOWER([SourceRecordID])') && f.includes("'Contradicts', 'Supersedes'"))).toBe(true);
             expect(seenFilters.some((f) => f.includes("'DependsOn', 'PartOf', 'IsA'"))).toBe(true);
 
             // 2. Finding 657 & 658: Unreadable chunk fails closed -> HasDocumentSource = false & Untrusted External
@@ -557,9 +587,9 @@ describe('Slice 5.1 end-to-end wiring & Findings 625, 626, 627, 630', () => {
             expect(unreadable.HasDocumentSource).toBe(false);
             expect(unreadable.DerivedSourceTrustCeiling).toBe('Untrusted External');
 
-            // 3. Finding 658: Target concept's Reference tier does NOT override note-sourced EmployeeStatement kind,
-            //    and Record Changes Create creator count counts 1 distinct creator when same user created both notes!
-            const noteOnRef = await ResolveAuthoritativeProposalFacts(
+            // 3. Findings 658 & 675: Target concept's Reference tier AND Approved SourcedFrom document edge
+            //    MUST NOT give a note-only Revise Concept proposal HasDocumentSource or override EmployeeStatement!
+            const noteOnRefWithSourcedFrom = await ResolveAuthoritativeProposalFacts(
                 {
                     ProposalType: 'Revise Concept',
                     GraphID: graphId,
@@ -572,14 +602,80 @@ describe('Slice 5.1 end-to-end wiring & Findings 625, 626, 627, 630', () => {
                 },
                 makeMockProvider({
                     proposerCanReadChunk: true,
-                    contentSourceConfig: { Enabled: true },
+                    contentSourceConfig: { Enabled: true, SourceKind: 'GeneralReference', SourceTrustTier: 'Approved Canon' },
                     noteCreatorIds: [proposerUser.ID, proposerUser.ID],
                     conceptAuthorityTierId: 'tier-ref',
+                    includeConceptSourcedFromChunk: true,
                 }),
             );
-            expect(noteOnRef.SourceKind).toBe('EmployeeStatement');
-            expect(noteOnRef.DerivedDistinctUserCount).toBe(1);
-            expect(noteOnRef.DerivedSourceTrustCeiling).toBe('Untrusted External');
+            expect(noteOnRefWithSourcedFrom.HasDocumentSource).toBe(false);
+            expect(noteOnRefWithSourcedFrom.SourceKind).toBe('EmployeeStatement');
+            expect(noteOnRefWithSourcedFrom.DerivedDistinctUserCount).toBe(1);
+            expect(noteOnRefWithSourcedFrom.DerivedSourceTrustCeiling).toBe('Untrusted External');
+
+            // 4. Finding 676: Caller (steward) saving Draft owned by proposerUser MUST check readability as proposerUser!
+            const callerDiffFromProposer = await ResolveCanonProposalScoringInput(
+                {
+                    ProposalType: 'Create Canon Concept',
+                    GraphID: graphId,
+                    AppliedGraphConceptID: conceptId,
+                    PendingSources: [{ Kind: 'Record', EntityID: 'e-MJ: Content Item Chunks', RecordID: chunkId }],
+                    ProposerUser: null,
+                    ProposerUserID: proposerUser.ID,
+                },
+                stewardUser,
+                makeMockProvider({
+                    proposerCanReadChunk: false,
+                    stewardCanReadChunk: true,
+                    contentSourceConfig: { Enabled: true, SourceTrustTier: 'Approved Canon', SourceKind: 'GeneralReference' },
+                    noteCreatorIds: [],
+                }),
+            );
+            expect(callerDiffFromProposer.Facts.HasDocumentSource).toBe(false);
+            expect(callerDiffFromProposer.Facts.DerivedSourceTrustCeiling).toBe('Untrusted External');
+            expect(callerDiffFromProposer.Facts.SourceKind).toBe('EmployeeStatement');
+
+            // 5. Finding 677: Nonexistent AgentRun, opaque Record, or self-citation MUST NOT reach GeneralReference
+            for (const bogusSources of [
+                [{ Kind: 'AgentRun' as const, AgentRunID: '99999999-9999-4677-8677-000000000001' }],
+                [{ Kind: 'Record' as const, EntityID: 'e-opaque', RecordID: '99999999-9999-4677-8677-000000000002' }],
+                [{ Kind: 'GraphConcept' as const, GraphConceptID: conceptId }],
+            ]) {
+                const bogusFacts = await ResolveAuthoritativeProposalFacts(
+                    {
+                        ProposalType: 'Create Canon Concept',
+                        GraphID: graphId,
+                        AppliedGraphConceptID: conceptId,
+                        PendingSources: bogusSources,
+                        ProposerUser: proposerUser,
+                    },
+                    makeMockProvider({ proposerCanReadChunk: true, contentSourceConfig: { Enabled: true }, noteCreatorIds: [] }),
+                );
+                expect(bogusFacts.HasDocumentSource).toBe(false);
+                expect(bogusFacts.SourceKind).toBe('EmployeeStatement');
+                expect(bogusFacts.DerivedDistinctUserCount).toBe(0);
+            }
+
+            // 6. Finding 679: System user, inactive users, and non-person service/agent accounts MUST NOT count as distinct people
+            const mixedAuthors = await ResolveAuthoritativeProposalFacts(
+                {
+                    ProposalType: 'Create Canon Concept',
+                    GraphID: graphId,
+                    AppliedGraphConceptID: conceptId,
+                    PendingSources: [
+                        { Kind: 'Note', NoteID: note1Id },
+                        { Kind: 'Note', NoteID: note2Id },
+                        { Kind: 'Note', NoteID: note3Id },
+                    ],
+                    ProposerUser: proposerUser,
+                },
+                makeMockProvider({
+                    proposerCanReadChunk: true,
+                    contentSourceConfig: { Enabled: true },
+                    noteCreatorIds: [proposerUser.ID, sysUser.ID, serviceUserId],
+                }),
+            );
+            expect(mixedAuthors.DerivedDistinctUserCount).toBe(1);
         } finally {
             sysSpy.mockRestore();
         }

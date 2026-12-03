@@ -770,6 +770,9 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
                     let loadedRef: MJAIAgentLearningCycleProposalEntity | null = null;
                     return {
                         get ID() { return loadedRef?.ID ?? ''; },
+                        get UserID() { return loadedRef?.UserID ?? null; },
+                        get ProposalType() { return loadedRef?.ProposalType ?? 'Create Canon Concept'; },
+                        get ProposedPayload() { return loadedRef?.ProposedPayload ?? null; },
                         get Status() { return loadedRef?.Status ?? 'Draft'; },
                         set Status(v: MJAIAgentLearningCycleProposalEntity['Status']) { if (loadedRef) loadedRef.Status = v; },
                         get AppliedAt() { return loadedRef?.AppliedAt ?? null; },
@@ -863,7 +866,8 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
         expect(suggestions[1].ShouldSuggest).toBe(false);
         expect(suggestions[2].ShouldSuggest).toBe(false);
 
-        // Finding 664: failed settings read & out-of-range settings log via LogError instead of failing silently
+        // Findings 664, 687 & 691: failed settings read, missing Knowledge Hub app, and out-of-range values log via LogError and fall back cleanly
+        const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
         const badSettingsProvider = {
             EntityByName: (name: string) => (name === 'MJ: Application Settings' ? { ID: 'e-s', Name: name } : undefined),
             RunView: vi.fn().mockResolvedValue({ Success: false, ErrorMessage: 'DB timeout' }),
@@ -872,6 +876,43 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
             MinDecisionCount: 50,
             MinAgreementRate: 0.95,
         });
+        expect(errSpy).toHaveBeenCalled();
+
+        errSpy.mockClear();
+        const outOfRangeProvider = {
+            EntityByName: (name: string) =>
+                name === 'MJ: Application Settings' || name === 'MJ: Applications' ? { ID: `e-${name}`, Name: name } : undefined,
+            RunView: vi.fn().mockImplementation(async (params: RunViewParams) => {
+                if (params.EntityName === 'MJ: Applications') return { Success: true, Results: [{ ID: 'app-kh' }] };
+                return {
+                    Success: true,
+                    Results: [
+                        { Name: 'canon.autonomySuggestion.minDecisionCount', Value: '0' },
+                        { Name: 'canon.autonomySuggestion.minAgreementRate', Value: '1.5' },
+                    ],
+                };
+            }),
+        } as unknown as IMetadataProvider;
+        expect(await ReadAutonomySuggestionThresholds(OWNER_USER, outOfRangeProvider)).toEqual({
+            MinDecisionCount: 50,
+            MinAgreementRate: 0.95,
+        });
+        expect(errSpy).toHaveBeenCalledTimes(2);
+
+        errSpy.mockClear();
+        const missingKhRunView = vi.fn().mockResolvedValue({ Success: true, Results: [] });
+        const missingKhProvider = {
+            EntityByName: (name: string) =>
+                name === 'MJ: Application Settings' || name === 'MJ: Applications' ? { ID: `e-${name}`, Name: name } : undefined,
+            RunView: missingKhRunView,
+        } as unknown as IMetadataProvider;
+        expect(await ReadAutonomySuggestionThresholds(OWNER_USER, missingKhProvider)).toEqual({
+            MinDecisionCount: 50,
+            MinAgreementRate: 0.95,
+        });
+        expect(missingKhRunView).toHaveBeenCalledTimes(1); // Only MJ: Applications queried; never unscoped MJ: Application Settings!
+        expect(errSpy).toHaveBeenCalled();
+        errSpy.mockRestore();
 
         // 2. Finding 668: D32 external-audience reason names 'Graph:ExternalAudience' (not AllowAutoApprovalForExternalAudience)
         const extBlock = EvaluateD32AutoApprovalBlock({
@@ -912,6 +953,8 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
             InnerLoad: vi.fn().mockResolvedValue(true),
             Save: vi.fn().mockResolvedValue(true),
         } as unknown as MJAIAgentLearningCycleProposalEntity;
+        const closedReqConceptSave = vi.fn().mockResolvedValue(true);
+        const closedReqSave = vi.fn().mockResolvedValue(true);
         const closedReqProvider = {
             ProviderType: 'Database',
             SupportsEntityTransactions: true,
@@ -936,9 +979,9 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
                 return { Success: true, Results: [] };
             }),
             GetEntityObject: vi.fn().mockImplementation(async (name: string) => {
-                if (name === 'MJ: Graph Concepts') return { ID: CONCEPT_ID, GraphID: GRAPH_ID, ConceptType: 'Term', Status: 'Proposed', InnerLoad: async () => true, Save: async () => true };
+                if (name === 'MJ: Graph Concepts') return { ID: CONCEPT_ID, GraphID: GRAPH_ID, ConceptType: 'Term', Status: 'Proposed', InnerLoad: async () => true, Save: closedReqConceptSave };
                 if (name === 'MJ: AI Agent Learning Cycle Proposals') return closedReqProposal;
-                if (name === 'MJ: AI Agent Requests') return { ID: closedReqId, Status: 'Rejected', InnerLoad: async () => true, Save: async () => true };
+                if (name === 'MJ: AI Agent Requests') return { ID: closedReqId, Status: 'Rejected', InnerLoad: async () => true, Save: closedReqSave };
                 throw new Error(`Unexpected ${name}`);
             }),
         } as unknown as IMetadataProvider;
@@ -948,9 +991,70 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
             await expect(
                 ApplyAutomaticProposalPromotion({ Proposal: closedReqProposal, Now: FIXED_NOW }, STEWARD_USER, closedReqProvider),
             ).rejects.toThrow(/expected 'Requested'/i);
+            expect(closedReqProposal.Save).not.toHaveBeenCalled();
+            expect(closedReqSave).not.toHaveBeenCalled();
+            expect(closedReqConceptSave).not.toHaveBeenCalled();
         } finally {
             sysSpy.mockRestore();
             useSpy.mockRestore();
+        }
+    });
+
+    it('Finding 678: refuses Approved settlement on ProcessDocumentation Create proposal with no existing applied target', async () => {
+        const createProp = {
+            ID: PROPOSAL_ID,
+            ProposalType: 'Create Canon Concept',
+            Status: 'Awaiting Approval',
+            UserID: PROPOSER_USER.ID,
+            PrimaryScopeEntityID: 'e-MJ: Graphs',
+            PrimaryScopeRecordID: GRAPH_ID,
+            AppliedGraphConceptID: null,
+            AppliedGraphEdgeID: null,
+            ApprovalRequestID: null,
+            ProposedPayload: JSON.stringify({ graphId: GRAPH_ID, name: 'SOP Step', conceptTypeId: 'ct-term' }),
+            InnerLoad: vi.fn().mockResolvedValue(true),
+            Save: vi.fn().mockResolvedValue(true),
+        } as unknown as MJAIAgentLearningCycleProposalEntity;
+        const provider = {
+            ProviderType: 'Database',
+            SupportsEntityTransactions: true,
+            BeginEntityTransaction: vi.fn().mockResolvedValue({
+                Commit: vi.fn().mockResolvedValue(undefined),
+                Rollback: vi.fn().mockResolvedValue(undefined),
+            }),
+            EntityByName: (name: string) => ({ ID: `e-${name}`, Name: name }),
+            RunView: vi.fn().mockImplementation(async (p: RunViewParams) => {
+                if (p.EntityName === 'MJ: AI Agent Learning Cycle Proposal Sources') {
+                    return { Success: true, Results: [{ ID: 'ps-1', SourceEntityID: 'e-MJ: Content Item Chunks', SourceRecordID: 'chunk-sop' }] };
+                }
+                if (p.EntityName === 'MJ: Content Item Chunks') return { Success: true, Results: [{ ID: 'chunk-sop', ContentItemID: 'item-sop' }] };
+                if (p.EntityName === 'MJ: Content Items') return { Success: true, Results: [{ ID: 'item-sop', ContentSourceID: 'cs-sop' }] };
+                if (p.EntityName === 'MJ: Content Sources') {
+                    return { Success: true, Results: [{ ID: 'cs-sop', Configuration: JSON.stringify({ GraphOverlay: { Enabled: true, SourceKind: 'ProcessDocumentation', SourceTrustTier: 'Verified Active' } }) }] };
+                }
+                if (p.EntityName === 'MJ: Users') {
+                    return { Success: true, Results: [{ ID: PROPOSER_USER.ID, Name: PROPOSER_USER.Name, Email: 'p@test.local', Type: 'User', IsActive: true }] };
+                }
+                return { Success: true, Results: [] };
+            }),
+            GetEntityObject: vi.fn().mockImplementation(async (name: string) => {
+                if (name === 'MJ: AI Agent Learning Cycle Proposals') return createProp;
+                if (name === 'MJ: Graphs') return { ID: GRAPH_ID, Status: 'Active', InnerLoad: async () => true };
+                throw new Error(`Unexpected ${name}`);
+            }),
+        } as unknown as IMetadataProvider;
+        const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(OWNER_USER);
+        const approveSpy = vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockResolvedValue(true);
+        try {
+            await expect(
+                ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+                    SettleCanonProposal(createProp, 'Approved', STEWARD_USER, provider),
+                ),
+            ).rejects.toThrow(/must be settled as 'Provisional' before ratification to 'Approved'/i);
+            expect(createProp.Save).not.toHaveBeenCalled();
+        } finally {
+            sysSpy.mockRestore();
+            approveSpy.mockRestore();
         }
     });
 });

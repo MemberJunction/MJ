@@ -458,7 +458,7 @@ async function verifyFrozenTest12DecisionClassGate(
     );
     AssertEqual(nonClient.Saved, false, 'FT #12(a): creating Graph Decision Class outside client boundary must be refused');
     Assert(
-        /direct person request|Approve permission/i.test(nonClient.Entity.LatestResult?.CompleteMessage ?? ''),
+        /Approve permission/i.test(nonClient.Entity.LatestResult?.CompleteMessage ?? ''),
         `FT #12(a) nonClient refusal must explain human Approve gate (got: ${nonClient.Entity.LatestResult?.CompleteMessage ?? ''})`,
     );
 
@@ -469,7 +469,7 @@ async function verifyFrozenTest12DecisionClassGate(
     );
     AssertEqual(serverWork.Saved, false, 'FT #12(a): creating Graph Decision Class inside RunAsServerWork must be refused');
     Assert(
-        /direct person request|Approve permission/i.test(serverWork.Entity.LatestResult?.CompleteMessage ?? ''),
+        /Approve permission/i.test(serverWork.Entity.LatestResult?.CompleteMessage ?? ''),
         `FT #12(a) serverWork refusal must explain human Approve gate (got: ${serverWork.Entity.LatestResult?.CompleteMessage ?? ''})`,
     );
 
@@ -480,7 +480,7 @@ async function verifyFrozenTest12DecisionClassGate(
     );
     AssertEqual(nonApprover.Saved, false, 'FT #12(b): user lacking Approve on graph must be refused');
     Assert(
-        /direct person request|Approve permission/i.test(nonApprover.Entity.LatestResult?.CompleteMessage ?? ''),
+        /Approve permission/i.test(nonApprover.Entity.LatestResult?.CompleteMessage ?? ''),
         `FT #12(b) nonApprover refusal must explain human Approve gate (got: ${nonApprover.Entity.LatestResult?.CompleteMessage ?? ''})`,
     );
 

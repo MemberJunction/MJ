@@ -51,6 +51,14 @@ export class DomainProposalSaveError extends Error {
     }
 }
 
+/** Typed configuration error thrown when server prerequisites (e.g., system user) are missing (Finding 688). */
+export class DomainProposalConfigurationError extends DomainProposalSaveError {
+    public constructor(message: string, saved: SavedDomainProposals) {
+        super(message, saved);
+        this.name = 'DomainProposalConfigurationError';
+    }
+}
+
 /** The provider shape `RunInEntityTransaction` reads. */
 type TransactableProvider = Parameters<typeof RunInEntityTransaction>[0];
 
@@ -84,7 +92,7 @@ export async function SaveDomainProposals(
     };
     try {
         if (proposals.length > 0 && !(await WellKnownUserSource.Instance.GetSystemUser(provider))) {
-            throw new DomainProposalSaveError(
+            throw new DomainProposalConfigurationError(
                 'System user is unavailable — cannot record Canon domain proposals without a server system user.',
                 saved,
             );

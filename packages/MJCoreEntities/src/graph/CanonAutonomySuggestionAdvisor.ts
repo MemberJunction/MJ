@@ -205,7 +205,15 @@ export async function ReadAutonomySuggestionThresholds(
         return defaults;
     }
     try {
+        const hasAppsEntity = Boolean(provider.EntityByName?.(APPLICATIONS_ENTITY));
         const appId = await resolveKnowledgeHubApplicationId(contextUser, provider);
+        if (hasAppsEntity && !appId) {
+            // Finding 687: never silently fall back to an unscoped settings query when Knowledge Hub app is missing.
+            LogError(
+                `CanonAutonomySuggestionAdvisor.ReadAutonomySuggestionThresholds: '${KNOWLEDGE_HUB_APP_NAME}' application not found; using defaults.`,
+            );
+            return defaults;
+        }
         const rv = RunView.FromMetadataProvider(provider);
         const countKey = EscapeSQLString(AUTONOMY_SUGGESTION_SETTING_KEYS.MinDecisionCount);
         const rateKey = EscapeSQLString(AUTONOMY_SUGGESTION_SETTING_KEYS.MinAgreementRate);

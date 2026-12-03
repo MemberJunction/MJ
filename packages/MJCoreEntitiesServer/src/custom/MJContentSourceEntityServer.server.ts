@@ -27,49 +27,64 @@ import {
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { CheckGraphApproveAuthorization, IsGraphOwnerUser } from './graphPermissionGuard';
 
-/** Refusal message when a caller without Owner / per-graph Approve modifies authority-sensitive GraphOverlay keys (Finding 657). */
+/** Refusal message when a caller without Owner / per-graph Approve modifies authority-sensitive GraphOverlay keys (Findings 657 & 681). */
 export const CONTENT_SOURCE_AUTHORITY_CONFIG_DENIED_MESSAGE =
-    'Setting or modifying GraphOverlay authority keys (SourceTrustTier, SourceKind, AuthorityTierID, AuthorityTier, SourceApproverUserID, SourceApproverRoleID) on MJ: Content Sources requires a direct person request from an Owner or a user holding Approve permission on every target graph; agent runs and non-approvers are refused (Finding 657).';
+    'Setting or modifying GraphOverlay authority keys (SourceTrustTier, SourceKind, AuthorityTierID, AuthorityTier, DefaultAuthorityTierID, DefaultAuthorityTier, SourceApproverUserID, SourceApproverRoleID) on MJ: Content Sources requires a direct person request from an Owner or a user holding Approve permission on every target graph; agent runs and non-approvers are refused (Finding 657).';
 
 const AUTHORITY_OVERLAY_KEY_NAMES = [
     'SourceTrustTier',
     'SourceKind',
     'AuthorityTierID',
     'AuthorityTier',
+    'DefaultAuthorityTierID',
+    'DefaultAuthorityTier',
     'SourceApproverUserID',
     'SourceApproverRoleID',
 ] as const;
 
-function parseGraphOverlayTargetEntries(rawConfig: string | null | undefined): Array<Record<string, unknown>> {
+interface ParsedTargetEntriesResult {
+    readonly Entries: Array<Record<string, unknown>>;
+    readonly ParseFailed: boolean;
+    readonly ErrorMessage?: string;
+}
+
+function parseGraphOverlayTargetEntries(rawConfig: string | null | undefined): ParsedTargetEntriesResult {
     if (typeof rawConfig !== 'string' || rawConfig.trim().length === 0) {
-        return [];
+        return { Entries: [], ParseFailed: false };
     }
     try {
         const parsed: unknown = JSON.parse(rawConfig);
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-            return [];
+            return { Entries: [], ParseFailed: true, ErrorMessage: 'Configuration JSON must be a plain object.' };
         }
         const overlay = (parsed as Record<string, unknown>).GraphOverlay;
-        if (!overlay || typeof overlay !== 'object' || Array.isArray(overlay)) {
-            return [];
+        if (overlay === undefined || overlay === null) {
+            return { Entries: [], ParseFailed: false };
+        }
+        if (typeof overlay !== 'object' || Array.isArray(overlay)) {
+            return { Entries: [], ParseFailed: true, ErrorMessage: 'Configuration.GraphOverlay must be a plain object.' };
         }
         const targets = (overlay as Record<string, unknown>).TargetGraphs;
         if (!Array.isArray(targets)) {
-            return [];
+            return { Entries: [], ParseFailed: false };
         }
-        return targets.filter(
-            (entry): entry is Record<string, unknown> =>
-                Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry),
-        );
-    } catch {
-        return [];
+        return {
+            Entries: targets.filter(
+                (entry): entry is Record<string, unknown> =>
+                    Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry),
+            ),
+            ParseFailed: false,
+        };
+    } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return { Entries: [], ParseFailed: true, ErrorMessage: msg };
     }
 }
 
 function targetEntryAuthoritySignature(rawConfig: string | null | undefined): string {
-    const entries = parseGraphOverlayTargetEntries(rawConfig);
+    const parsed = parseGraphOverlayTargetEntries(rawConfig);
     const normalized: string[] = [];
-    for (const entry of entries) {
+    for (const entry of parsed.Entries) {
         const authValues = AUTHORITY_OVERLAY_KEY_NAMES.map((key) => {
             const val = entry[key];
             if (typeof val !== 'string' || val.trim().length === 0) {
@@ -100,8 +115,8 @@ function didTargetGraphListChange(
 }
 
 function hasAnyTargetEntryAuthoritySetting(rawConfig: string | null | undefined): boolean {
-    const entries = parseGraphOverlayTargetEntries(rawConfig);
-    return entries.some((entry) =>
+    const parsed = parseGraphOverlayTargetEntries(rawConfig);
+    return parsed.Entries.some((entry) =>
         AUTHORITY_OVERLAY_KEY_NAMES.some((key) => typeof entry[key] === 'string' && entry[key].trim().length > 0),
     );
 }
@@ -268,6 +283,23 @@ export class MJContentSourceEntityServer extends MJContentSourceEntity {
     private async evaluateAuthorityOverlayGuardAsync(): Promise<ValidationErrorInfo | null> {
         const configField = this.GetFieldByName('Configuration');
         const graphIdField = this.GetFieldByName('GraphID');
+        const shouldInspectConfig = !this.IsSaved || configField?.Dirty === true;
+        if (shouldInspectConfig) {
+            const parsedNext = parseGraphOverlayTargetEntries(this.Configuration);
+            if (parsedNext.ParseFailed) {
+                // Finding 682: NEVER treat unparseable Configuration JSON as "no authority keys" — log & fail closed!
+                const errDetail = parsedNext.ErrorMessage ?? 'Malformed JSON';
+                LogError(
+                    `MJContentSourceEntityServer: refusing save because Configuration JSON cannot be parsed for authority-key inspection: ${errDetail}`,
+                );
+                return new ValidationErrorInfo(
+                    'Configuration',
+                    `ContentSource Configuration contains invalid JSON and cannot be validated for GraphOverlay authority keys: ${errDetail}`,
+                    this.Configuration,
+                    ValidationErrorType.Failure,
+                );
+            }
+        }
         const nextPolicy = ResolveGraphOverlaySourcePolicy(this.Configuration);
         const hasAuthority = hasAnyAuthorityOverlaySetting(nextPolicy, this.Configuration);
         const isCreateWithAuthority = !this.IsSaved && hasAuthority;

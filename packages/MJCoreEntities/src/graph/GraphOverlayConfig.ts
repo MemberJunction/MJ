@@ -326,13 +326,15 @@ export function ResolveGraphOverlaySourcePolicy(
         typeof overlay.SourceTrustTier === 'string' && CANON_SOURCE_TRUST_TIER_SET.has(overlay.SourceTrustTier)
             ? (overlay.SourceTrustTier as CanonOverlaySourceTrustTier)
             : null;
+    const rawAuthorityTierId = overlay.AuthorityTierID ?? overlay.DefaultAuthorityTierID;
     const authorityTierId =
-        typeof overlay.AuthorityTierID === 'string' && IsValidUUID(overlay.AuthorityTierID.trim())
-            ? overlay.AuthorityTierID.trim()
+        typeof rawAuthorityTierId === 'string' && IsValidUUID(rawAuthorityTierId.trim())
+            ? rawAuthorityTierId.trim()
             : null;
+    const rawAuthorityTier = overlay.AuthorityTier ?? overlay.DefaultAuthorityTier;
     const authorityTier =
-        typeof overlay.AuthorityTier === 'string' && overlay.AuthorityTier.trim().length > 0
-            ? overlay.AuthorityTier.trim()
+        typeof rawAuthorityTier === 'string' && rawAuthorityTier.trim().length > 0
+            ? rawAuthorityTier.trim()
             : null;
     const approverUserId =
         typeof overlay.SourceApproverUserID === 'string' && IsValidUUID(overlay.SourceApproverUserID.trim())

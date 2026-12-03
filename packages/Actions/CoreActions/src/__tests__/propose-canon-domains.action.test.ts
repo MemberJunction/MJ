@@ -41,6 +41,7 @@ function fakeProvider(saved: Array<Record<string, unknown>>, failOn?: string): R
     let seq = 0;
     return {
         EntityByName: (name: string) => ({ ID: `entity:${name}` }),
+        EntityByID: (id: string) => ({ ID: id, Name: id }),
         RunView: async () => ({
             Success: true,
             Results: [],

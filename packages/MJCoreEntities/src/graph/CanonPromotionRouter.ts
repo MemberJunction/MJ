@@ -528,25 +528,33 @@ export function ParseAutoPromotionOperationToken(
     return { ProposalID: parts[0], ActingUserID: parts[1] };
 }
 
-async function closeAutoPromotedApprovalRequestInTx(
+async function loadOpenApprovalRequestForAutoPromotionInTx(
     requestID: string,
-    route: PromotionRouteEvaluation,
-    promotionTime: Date,
     writerUser: UserInfo,
     provider: IMetadataProvider,
-): Promise<void> {
+): Promise<MJAIAgentRequestEntity> {
     const req = await provider.GetEntityObject<MJAIAgentRequestEntity>(AGENT_REQUESTS_ENTITY, writerUser);
     const loaded = await req.InnerLoad(CompositeKey.FromID(requestID)); // first-pk-ok: MJ: AI Agent Requests single PK ID
     if (!loaded) {
         const msg = `Automatic promotion refused: linked approval request '${requestID}' could not be loaded (Finding 647).`;
-        LogError(`CanonPromotionRouter.closeAutoPromotedApprovalRequestInTx: ${msg}`);
+        LogError(`CanonPromotionRouter.loadOpenApprovalRequestForAutoPromotionInTx: ${msg}`);
         throw new Error(msg);
     }
     if (req.Status !== 'Requested') {
         const msg = `Automatic promotion refused: linked approval request '${requestID}' has stored status '${req.Status}', expected 'Requested' (Finding 647).`;
-        LogError(`CanonPromotionRouter.closeAutoPromotedApprovalRequestInTx: ${msg}`);
+        LogError(`CanonPromotionRouter.loadOpenApprovalRequestForAutoPromotionInTx: ${msg}`);
         throw new Error(msg);
     }
+    return req;
+}
+
+async function closeAutoPromotedApprovalRequestInTx(
+    req: MJAIAgentRequestEntity,
+    requestID: string,
+    route: PromotionRouteEvaluation,
+    promotionTime: Date,
+    writerUser: UserInfo,
+): Promise<void> {
     req.Status = 'Approved';
     req.RespondedAt = promotionTime;
     req.ResponseByUserID = null;
@@ -810,6 +818,11 @@ export async function ApplyAutomaticProposalPromotion(
             );
         }
 
+        // Finding 647/691: validate linked ApprovalRequestID is still 'Requested' BEFORE writing concept/proposal!
+        const openRequest = stored.ApprovalRequestID
+            ? await loadOpenApprovalRequestForAutoPromotionInTx(stored.ApprovalRequestID, writerUser, provider)
+            : null;
+
         await applyTargetStatusAutoPromotionInTx(
             stored,
             targetEntityName,
@@ -820,8 +833,8 @@ export async function ApplyAutomaticProposalPromotion(
             provider,
         );
         await persistAutoPromotedProposalInTx(params.Proposal, route, promotionTime, writerUser, provider);
-        if (stored.ApprovalRequestID) {
-            await closeAutoPromotedApprovalRequestInTx(stored.ApprovalRequestID, route, promotionTime, writerUser, provider);
+        if (openRequest && stored.ApprovalRequestID) {
+            await closeAutoPromotedApprovalRequestInTx(openRequest, stored.ApprovalRequestID, route, promotionTime, writerUser);
         }
 
         return {

@@ -996,11 +996,13 @@ export class MJAIAgentLearningCycleProposalSourceEntityServer extends MJAIAgentL
     }
 
     /**
-     * Finding 451: freeze proposal sources while the parent proposal has an open review or is in a
-     * terminal status (`Awaiting Approval`, `ApprovalRequestID != null`, `Applied`, `Rejected`, `Rolled Back`),
-     * permitting only authorized server scopes (`GRAPH_PROPOSAL_DETACH_TARGET_OPERATION` on update,
-     * or `GRAPH_PROPOSAL_BIND_APPROVAL_REQUEST_OPERATION` / `GRAPH_PIPELINE_INITIAL_PROVENANCE_OPERATION` /
-     * `GRAPH_PROPOSAL_SETTLEMENT_OPERATION` on create).
+     * Findings 451, 482, 494 & 657: `MJ: AI Agent Learning Cycle Proposal Sources` rows are strictly
+     * server-managed and immutable to direct clients:
+     * - Creates require `GRAPH_PROPOSAL_CREATE_INITIAL_SOURCES_OPERATION` (`ServerEngine`,
+     *   `targetRecordId === ProposalID`) on an unreviewed, non-terminal parent proposal.
+     * - Updates require `GRAPH_PROPOSAL_DETACH_TARGET_OPERATION` (`ServerEngine`,
+     *   `targetRecordId === ProposalID`), and `ProposalID` is immutable after creation.
+     * - `Delete()` is unconditionally refused.
      */
     private async evaluateParentProposalFreezeErrorAsync(): Promise<ValidationErrorInfo | null> {
         const nextProposalId = this.ProposalID?.trim() ?? '';
@@ -1077,7 +1079,16 @@ export class MJAIAgentLearningCycleProposalSourceEntityServer extends MJAIAgentL
 
         const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
         if (!provider || typeof (provider as { RunView?: unknown }).RunView !== 'function') {
-            return null;
+            // Finding 682: fail closed when provider cannot verify parent proposal state!
+            LogError(
+                `MJAIAgentLearningCycleProposalSourceEntityServer: refusing ProposalSource create for proposal '${effectiveProposalId}' because provider lacks RunView to verify parent proposal state.`,
+            );
+            return new ValidationErrorInfo(
+                'ProposalID',
+                'Unable to verify parent proposal state because the metadata provider does not support RunView (fail closed).',
+                this.ProposalID,
+                ValidationErrorType.Failure,
+            );
         }
         const readUser = this.ContextCurrentUser
             ? await resolveSystemReadUser(provider, this.ContextCurrentUser)
