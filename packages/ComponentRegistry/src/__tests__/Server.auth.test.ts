@@ -38,6 +38,11 @@ vi.mock('@memberjunction/sqlserver-dataprovider', () => ({
     SQLServerProviderConfigData: class {},
 }));
 
+vi.mock('@memberjunction/dynamic-packages', () => ({
+    DiscoverMJConfig: vi.fn(),
+    LoadDynamicPackages: vi.fn(),
+}));
+
 import { ComponentRegistryAPIServer } from '../Server.js';
 
 class TestableRegistryServer extends ComponentRegistryAPIServer {
