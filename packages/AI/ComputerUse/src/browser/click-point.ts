@@ -31,7 +31,7 @@ export function PickClickPosition(samples: ClickPointSample[]): { x: number; y: 
  * In-page probe: samples points across the visible part of an element. Self-contained,
  * because it is serialized into the browser.
  */
-export const CLICK_POINT_PROBE = (element: Element): ClickPointSample[] => {
+export const ClickPointProbe = (element: Element): ClickPointSample[] => {
     const CONTROLS = 'a[href], button, input, select, textarea, summary, [role="button"], [role="link"], [role="checkbox"], [role="switch"]';
     const rect = element.getBoundingClientRect();
     const left = Math.max(rect.left, 0);
@@ -63,7 +63,7 @@ export const CLICK_POINT_PROBE = (element: Element): ClickPointSample[] => {
 /** The click position for a located element, or undefined to use the default point. Never throws. */
 export async function ResolveClickPosition(target: Locator): Promise<{ x: number; y: number } | undefined> {
     try {
-        return PickClickPosition(await target.evaluate(CLICK_POINT_PROBE));
+        return PickClickPosition(await target.evaluate(ClickPointProbe));
     } catch {
         return undefined;
     }
@@ -73,7 +73,7 @@ export async function ResolveClickPosition(target: Locator): Promise<{ x: number
  * In-page probe: the absolute XPath of the topmost element at a viewport point, in the format
  * of the extracted elements' selectors. Self-contained, because it is serialized into the browser.
  */
-export const HIT_XPATH_PROBE = (point: { x: number; y: number }): string | null => {
+export const HitXPathProbe = (point: { x: number; y: number }): string | null => {
     let el: Element | null = document.elementFromPoint(point.x, point.y);
     if (!el) {
         return null;
@@ -101,7 +101,7 @@ export function ClickCenter(action: { X: number; Y: number; BoundingBox?: { XMin
 /** The selector of the topmost element at a viewport point, or undefined when it cannot be read. Never throws. */
 export async function ReadHitSelector(page: Page, point: { x: number; y: number }): Promise<string | undefined> {
     try {
-        const xpath = await page.evaluate(HIT_XPATH_PROBE, point);
+        const xpath = await page.evaluate(HitXPathProbe, point);
         return xpath ? `xpath=${xpath}` : undefined;
     } catch {
         return undefined;
