@@ -1,5 +1,5 @@
 /**
- * conversation-read-hardening.checks.ts — 'conversation-read-hardening' bundle (CRH1–CRH9).
+ * conversation-read-hardening.checks.ts — 'conversation-read-hardening' bundle (CRH1–CRH12).
  *
  * End-to-end live-database verification of conversation read authorization, child-entity
  * isolation, feedback-query scoping, single-record reads, count/paging accuracy, role grants
@@ -20,6 +20,10 @@ import {
     BUILT_IN_CONVERSATION_TYPE_IDS,
     CONVERSATIONS_RESOURCE_TYPE_ID,
     DispatchConversationMentionNotifications,
+    ResourcePermissionEngine,
+    type MJAgentChannelEntity,
+    type MJAgentChannelParticipantEntity,
+    type MJAIAgentEntity,
     type MJAIModalityEntity,
     type MJArtifactEntity,
     type MJArtifactTypeEntity,
@@ -32,12 +36,23 @@ import {
     type MJConversationDetailEntity,
     type MJConversationDetailRatingEntity,
     type MJConversationEntity,
+    type MJFieldSuggestionEntity,
+    type MJListEntity,
+    type MJProjectEntity,
     type MJQueryEntity,
     type MJResourcePermissionEntity,
     type MJRoleEntity,
     type MJUserEntity,
     type MJUserRoleEntity,
 } from '@memberjunction/core-entities';
+import {
+    AttachSupportComplianceAccessContext,
+    GetConversationAnchoredPreResolutionStats,
+    ResetAnchoredOverflowLogForTest,
+    ResetConversationAnchoredPreResolutionStats,
+    RunWithConversationReadSecurityCache,
+    SetAnchoredPrecomputeLimit,
+} from '@memberjunction/core-entities-server';
 import {
     UserCache,
     type GenericDatabaseProvider,
@@ -671,7 +686,23 @@ export const ConversationReadHardeningChecks: NamedCheck[] = [
             const f = requireFixtures();
             const rv = RunView.FromMetadataProvider(ctx.Provider);
 
-            const convCount = await rv.RunView(
+            const privateConvCount = await rv.RunView(
+                {
+                    EntityName: 'MJ: Conversations',
+                    ExtraFilter: `UserID='${EscapeSQLString(f.UserA.ID)}' AND AnchorType IS NULL`,
+                    ResultType: 'count_only',
+                },
+                f.UserB,
+            );
+            Assert(privateConvCount.Success, `count_only on private Conversations failed: ${privateConvCount.ErrorMessage}`);
+            Assert(
+                privateConvCount.TotalRowCount === 0,
+                `Expected count_only TotalRowCount=0 for B on A's private conversations, got ${privateConvCount.TotalRowCount}`,
+            );
+
+            // A also owns 1 anchored conversation on MJ: Users (which B can read via UI role).
+            // Exact SQL count_only must count ONLY that 1 readable anchored conversation, hiding all 4 private ones.
+            const allAConvCount = await rv.RunView(
                 {
                     EntityName: 'MJ: Conversations',
                     ExtraFilter: `UserID='${EscapeSQLString(f.UserA.ID)}'`,
@@ -679,10 +710,11 @@ export const ConversationReadHardeningChecks: NamedCheck[] = [
                 },
                 f.UserB,
             );
-            Assert(convCount.Success, `count_only on Conversations failed: ${convCount.ErrorMessage}`);
+            Assert(allAConvCount.Success, `count_only on all A Conversations failed: ${allAConvCount.ErrorMessage}`);
+            const expectedReadableA = f.AnchoredConvAId ? 1 : 0;
             Assert(
-                convCount.TotalRowCount === 0,
-                `Expected count_only TotalRowCount=0 for B on A's conversations, got ${convCount.TotalRowCount}`,
+                allAConvCount.TotalRowCount === expectedReadableA,
+                `Expected count_only TotalRowCount=${expectedReadableA} for B on A's conversations, got ${allAConvCount.TotalRowCount}`,
             );
 
             const detailCount = await rv.RunView(
@@ -702,6 +734,7 @@ export const ConversationReadHardeningChecks: NamedCheck[] = [
             const paged = await rv.RunView(
                 {
                     EntityName: 'MJ: Conversations',
+                    ExtraFilter: `UserID='${EscapeSQLString(f.UserA.ID)}' AND AnchorType IS NULL`,
                     MaxRows: 1,
                     ResultType: 'simple',
                 },
@@ -709,8 +742,8 @@ export const ConversationReadHardeningChecks: NamedCheck[] = [
             );
             Assert(paged.Success, `Paged RunView failed: ${paged.ErrorMessage}`);
             Assert(
-                (paged.TotalRowCount ?? 0) <= paged.Results.length,
-                `Paged TotalRowCount (${paged.TotalRowCount}) must not exceed rows visible to B (${paged.Results.length})`,
+                paged.Results.length === 0 && (paged.TotalRowCount ?? 0) === 0,
+                `Paged TotalRowCount (${paged.TotalRowCount}) and Results (${paged.Results.length}) must be 0 for B on A's private conversations`,
             );
         },
     },
@@ -860,6 +893,734 @@ export const ConversationReadHardeningChecks: NamedCheck[] = [
                     : "EXEC sp_set_session_context @key = N'mj.user_id', @value = N'00000000-0000-0000-0000-000000000001'";
             const res = await rq.ExecuteFromSpec({ SQL: sql, MaxRows: 1 }, ctx.User);
             Assert(!res.Success, `Caller SQL session-mutator must be refused on ${platformKey}`);
+        },
+    },
+    {
+        Id: 'conversation-read-hardening.CRH10',
+        Name: 'CRH10: Positive controls — owner, active View-share, folder inheritance, agent-channel participant, anchored comment reader, and Field Suggestion accept',
+        RequiresMutation: true,
+        Fn: async (ctx: IntegrationCheckContext): Promise<void> => {
+            const f = requireFixtures();
+            const rv = RunView.FromMetadataProvider(ctx.Provider);
+            const PROJECTS_RESOURCE_TYPE_ID = '88D0DF27-AF8F-43AC-9EC4-2AC314F49355';
+            const cleanup: Array<[string, string]> = [];
+
+            const refreshPermEngine = async (): Promise<void> => {
+                const engine = ResourcePermissionEngine.GetProviderInstance<ResourcePermissionEngine>(
+                    ctx.Provider,
+                    ResourcePermissionEngine,
+                ) as ResourcePermissionEngine;
+                await engine.Config(true, ctx.User);
+            };
+
+            try {
+                // 1. Owner positive control: User A reads own conversation via RunView + Load() and own Conversation Details
+                const ownConvView = await rv.RunView<{ ID: string }>(
+                    {
+                        EntityName: 'MJ: Conversations',
+                        ExtraFilter: `ID='${EscapeSQLString(f.ConversationAId)}'`,
+                        ResultType: 'simple',
+                    },
+                    f.UserA,
+                );
+                Assert(ownConvView.Success && ownConvView.Results.length === 1, 'Owner A must read own conversation via RunView');
+                const ownConvLoad = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', f.UserA);
+                Assert(await ownConvLoad.Load(f.ConversationAId), 'Owner A must load own conversation by ID');
+                const ownDetails = await rv.RunView<{ ID: string }>(
+                    {
+                        EntityName: 'MJ: Conversation Details',
+                        ExtraFilter: `ConversationID='${EscapeSQLString(f.ConversationAId)}'`,
+                        ResultType: 'simple',
+                    },
+                    f.UserA,
+                );
+                Assert(ownDetails.Success && ownDetails.Results.length >= 1, 'Owner A must read own Conversation Details');
+
+                // 2. Active View-share recipient inside share window: A shares conv to B, B reads conv + details
+                const sharedConv = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', f.UserA);
+                sharedConv.NewRecord();
+                sharedConv.UserID = f.UserA.ID;
+                sharedConv.Name = `CRH10 Active Share ${RUN_TAG}`;
+                sharedConv.TypeID = BUILT_IN_CONVERSATION_TYPE_IDS.CHAT;
+                Assert(await sharedConv.Save(), `Failed to save sharedConv: ${sharedConv.LatestResult?.CompleteMessage ?? ''}`);
+                cleanup.push(['MJ: Conversations', sharedConv.ID]);
+
+                const sharedDetail = await ctx.Provider.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', f.UserA);
+                sharedDetail.NewRecord();
+                sharedDetail.ConversationID = sharedConv.ID;
+                sharedDetail.UserID = f.UserA.ID;
+                sharedDetail.Role = 'User';
+                sharedDetail.Message = `Shared body ${RUN_TAG}`;
+                Assert(await sharedDetail.Save(), `Failed to save sharedDetail: ${sharedDetail.LatestResult?.CompleteMessage ?? ''}`);
+                cleanup.push(['MJ: Conversation Details', sharedDetail.ID]);
+
+                const sharePerm = await ctx.Provider.GetEntityObject<MJResourcePermissionEntity>('MJ: Resource Permissions', f.UserA);
+                sharePerm.NewRecord();
+                sharePerm.ResourceTypeID = CONVERSATIONS_RESOURCE_TYPE_ID;
+                sharePerm.ResourceRecordID = sharedConv.ID;
+                sharePerm.Type = 'User';
+                sharePerm.UserID = f.UserB.ID;
+                sharePerm.PermissionLevel = 'View';
+                sharePerm.Status = 'Approved';
+                sharePerm.StartSharingAt = new Date(Date.now() - 3_600_000);
+                sharePerm.EndSharingAt = new Date(Date.now() + 3_600_000);
+                Assert(await sharePerm.Save(), `Failed to save sharePerm: ${sharePerm.LatestResult?.CompleteMessage ?? ''}`);
+                cleanup.push(['MJ: Resource Permissions', sharePerm.ID]);
+                await refreshPermEngine();
+
+                const bSharedView = await rv.RunView<{ ID: string }>(
+                    { EntityName: 'MJ: Conversations', ExtraFilter: `ID='${EscapeSQLString(sharedConv.ID)}'`, ResultType: 'simple' },
+                    f.UserB,
+                );
+                Assert(bSharedView.Success && bSharedView.Results.length === 1, 'Active View-share recipient B must read shared conversation via RunView');
+                const bSharedLoad = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', f.UserB);
+                Assert(await bSharedLoad.Load(sharedConv.ID), 'Active View-share recipient B must Load() shared conversation');
+                const bSharedDetails = await rv.RunView<{ ID: string }>(
+                    { EntityName: 'MJ: Conversation Details', ExtraFilter: `ConversationID='${EscapeSQLString(sharedConv.ID)}'`, ResultType: 'simple' },
+                    f.UserB,
+                );
+                Assert(bSharedDetails.Success && bSharedDetails.Results.length === 1, 'Active View-share recipient B must read shared Conversation Details');
+
+                // 3. Folder inheritance: top-level conv with inheritFolderAccess=true in a readable folder
+                //    (Public folder OwnerUserID=null on both DBs; plus private shared folder via MJ: Resource Permissions on SQL Server)
+                const publicFolder = await ctx.Provider.GetEntityObject<MJProjectEntity>('MJ: Projects', ctx.User);
+                publicFolder.NewRecord();
+                publicFolder.Name = `CRH10 Public Folder ${RUN_TAG}`;
+                publicFolder.OwnerUserID = null;
+                Assert(await publicFolder.Save(), `Failed to save publicFolder: ${publicFolder.LatestResult?.CompleteMessage ?? ''}`);
+                cleanup.push(['MJ: Projects', publicFolder.ID]);
+
+                const pubFolderConv = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', f.UserA);
+                pubFolderConv.NewRecord();
+                pubFolderConv.UserID = f.UserA.ID;
+                pubFolderConv.Name = `CRH10 Public Folder Conv ${RUN_TAG}`;
+                pubFolderConv.ProjectID = publicFolder.ID;
+                pubFolderConv.AdditionalData = JSON.stringify({ inheritFolderAccess: true });
+                pubFolderConv.TypeID = BUILT_IN_CONVERSATION_TYPE_IDS.CHAT;
+                Assert(await pubFolderConv.Save(), `Failed to save pubFolderConv: ${pubFolderConv.LatestResult?.CompleteMessage ?? ''}`);
+                cleanup.push(['MJ: Conversations', pubFolderConv.ID]);
+
+                const pubFolderDetail = await ctx.Provider.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', f.UserA);
+                pubFolderDetail.NewRecord();
+                pubFolderDetail.ConversationID = pubFolderConv.ID;
+                pubFolderDetail.UserID = f.UserA.ID;
+                pubFolderDetail.Role = 'User';
+                pubFolderDetail.Message = `Public folder inherited message ${RUN_TAG}`;
+                Assert(await pubFolderDetail.Save(), `Failed to save pubFolderDetail: ${pubFolderDetail.LatestResult?.CompleteMessage ?? ''}`);
+                cleanup.push(['MJ: Conversation Details', pubFolderDetail.ID]);
+
+                const bPubFolderView = await rv.RunView<{ ID: string }>(
+                    { EntityName: 'MJ: Conversations', ExtraFilter: `ID='${EscapeSQLString(pubFolderConv.ID)}'`, ResultType: 'simple' },
+                    f.UserB,
+                );
+                Assert(bPubFolderView.Success && bPubFolderView.Results.length === 1, 'User B must read conversation inheriting public folder access');
+                const bPubFolderDetails = await rv.RunView<{ ID: string }>(
+                    { EntityName: 'MJ: Conversation Details', ExtraFilter: `ConversationID='${EscapeSQLString(pubFolderConv.ID)}'`, ResultType: 'simple' },
+                    f.UserB,
+                );
+                Assert(bPubFolderDetails.Success && bPubFolderDetails.Results.length === 1, 'User B must read details inheriting public folder access');
+
+                if ((ctx.Provider as unknown as GenericDatabaseProvider).PlatformKey !== 'postgresql') {
+                    const folder = await ctx.Provider.GetEntityObject<MJProjectEntity>('MJ: Projects', f.UserA);
+                    folder.NewRecord();
+                    folder.Name = `CRH10 Shared Folder ${RUN_TAG}`;
+                    folder.OwnerUserID = f.UserA.ID;
+                    Assert(await folder.Save(), `Failed to save folder: ${folder.LatestResult?.CompleteMessage ?? ''}`);
+                    cleanup.push(['MJ: Projects', folder.ID]);
+
+                    const folderPerm = await ctx.Provider.GetEntityObject<MJResourcePermissionEntity>('MJ: Resource Permissions', f.UserA);
+                    folderPerm.NewRecord();
+                    folderPerm.ResourceTypeID = PROJECTS_RESOURCE_TYPE_ID;
+                    folderPerm.ResourceRecordID = folder.ID;
+                    folderPerm.Type = 'User';
+                    folderPerm.UserID = f.UserB.ID;
+                    folderPerm.PermissionLevel = 'View';
+                    folderPerm.Status = 'Approved';
+                    Assert(await folderPerm.Save(), `Failed to save folderPerm: ${folderPerm.LatestResult?.CompleteMessage ?? ''}`);
+                    cleanup.push(['MJ: Resource Permissions', folderPerm.ID]);
+                    await refreshPermEngine();
+
+                    const folderConv = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', f.UserA);
+                    folderConv.NewRecord();
+                    folderConv.UserID = f.UserA.ID;
+                    folderConv.Name = `CRH10 Inherited Conv ${RUN_TAG}`;
+                    folderConv.ProjectID = folder.ID;
+                    folderConv.AdditionalData = JSON.stringify({ inheritFolderAccess: true });
+                    folderConv.TypeID = BUILT_IN_CONVERSATION_TYPE_IDS.CHAT;
+                    Assert(await folderConv.Save(), `Failed to save folderConv: ${folderConv.LatestResult?.CompleteMessage ?? ''}`);
+                    cleanup.push(['MJ: Conversations', folderConv.ID]);
+
+                    const folderDetail = await ctx.Provider.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', f.UserA);
+                    folderDetail.NewRecord();
+                    folderDetail.ConversationID = folderConv.ID;
+                    folderDetail.UserID = f.UserA.ID;
+                    folderDetail.Role = 'User';
+                    folderDetail.Message = `Folder inherited message ${RUN_TAG}`;
+                    Assert(await folderDetail.Save(), `Failed to save folderDetail: ${folderDetail.LatestResult?.CompleteMessage ?? ''}`);
+                    cleanup.push(['MJ: Conversation Details', folderDetail.ID]);
+
+                    const bFolderView = await rv.RunView<{ ID: string }>(
+                        { EntityName: 'MJ: Conversations', ExtraFilter: `ID='${EscapeSQLString(folderConv.ID)}'`, ResultType: 'simple' },
+                        f.UserB,
+                    );
+                    Assert(bFolderView.Success && bFolderView.Results.length === 1, 'Folder-share recipient B must read inheriting conversation');
+                    const bFolderDetails = await rv.RunView<{ ID: string }>(
+                        { EntityName: 'MJ: Conversation Details', ExtraFilter: `ConversationID='${EscapeSQLString(folderConv.ID)}'`, ResultType: 'simple' },
+                        f.UserB,
+                    );
+                    Assert(bFolderDetails.Success && bFolderDetails.Results.length === 1, 'Folder-share recipient B must read inheriting Conversation Details');
+                }
+
+                // 4. Agent-channel participant: enroll B in an Agent Channel, B reads channel + details
+                const agentRes = await rv.RunView<MJAIAgentEntity>(
+                    { EntityName: 'MJ: AI Agents', MaxRows: 1, ResultType: 'entity_object' },
+                    ctx.User,
+                );
+                Assert(agentRes.Success && agentRes.Results.length > 0, 'At least one MJ: AI Agents row must exist for channel test');
+                const channel = await ctx.Provider.GetEntityObject<MJAgentChannelEntity>('MJ: Agent Channels', ctx.User);
+                channel.NewRecord();
+                channel.UserID = f.UserA.ID;
+                channel.Name = `CRH10 Agent Channel ${RUN_TAG}`;
+                channel.Topic = `CRH10 Topic ${RUN_TAG}`;
+                channel.ChannelStatus = 'Open';
+                channel.TypeID = BUILT_IN_CONVERSATION_TYPE_IDS.AGENT_CHANNEL;
+                Assert(await channel.Save(), `Failed to save channel: ${channel.LatestResult?.CompleteMessage ?? ''}`);
+                cleanup.push(['MJ: Agent Channels', channel.ID]);
+
+                const participant = await ctx.Provider.GetEntityObject<MJAgentChannelParticipantEntity>('MJ: Agent Channel Participants', ctx.User);
+                participant.NewRecord();
+                participant.AgentChannelID = channel.ID;
+                participant.UserID = f.UserB.ID;
+                participant.AgentID = agentRes.Results[0].ID;
+                participant.Role = 'Participant';
+                Assert(await participant.Save(), `Failed to save channel participant: ${participant.LatestResult?.CompleteMessage ?? ''}`);
+                cleanup.push(['MJ: Agent Channel Participants', participant.ID]);
+
+                const channelDetail = await ctx.Provider.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', f.UserB);
+                channelDetail.NewRecord();
+                channelDetail.ConversationID = channel.ID;
+                channelDetail.UserID = f.UserB.ID;
+                channelDetail.Role = 'User';
+                channelDetail.Message = `Agent channel message ${RUN_TAG}`;
+                Assert(await channelDetail.Save(), `Failed to save channelDetail: ${channelDetail.LatestResult?.CompleteMessage ?? ''}`);
+                cleanup.push(['MJ: Conversation Details', channelDetail.ID]);
+
+                const bChannelView = await rv.RunView<{ ID: string }>(
+                    { EntityName: 'MJ: Conversations', ExtraFilter: `ID='${EscapeSQLString(channel.ID)}'`, ResultType: 'simple' },
+                    f.UserB,
+                );
+                Assert(bChannelView.Success && bChannelView.Results.length === 1, 'Enrolled agent-channel participant B must read channel');
+                const bChannelDetails = await rv.RunView<{ ID: string }>(
+                    { EntityName: 'MJ: Conversation Details', ExtraFilter: `ConversationID='${EscapeSQLString(channel.ID)}'`, ResultType: 'simple' },
+                    f.UserB,
+                );
+                Assert(bChannelDetails.Success && bChannelDetails.Results.length === 1, 'Enrolled agent-channel participant B must read channel details');
+
+                // 5. Reader of an anchored record comment: C reads non-restricted comment anchored to a readable record
+                const usersEntity = ctx.Provider.EntityByName('MJ: Users');
+                Assert(usersEntity !== undefined, 'MJ: Users entity must exist');
+                const pubComment = await ctx.Provider.GetEntityObject<MJCommentEntity>('MJ: Comments', ctx.User);
+                pubComment.NewRecord();
+                pubComment.UserID = f.UserA.ID;
+                pubComment.Name = `CRH10 Anchored Comment ${RUN_TAG}`;
+                pubComment.TypeID = BUILT_IN_CONVERSATION_TYPE_IDS.COMMENT;
+                pubComment.CommentTypeID = BUILT_IN_COMMENT_TYPE_IDS.COMMENT;
+                pubComment.LinkedEntityID = usersEntity!.ID;
+                pubComment.LinkedRecordID = f.UserA.ID;
+                pubComment.AnchorType = 'Record';
+                pubComment.AnchorMetadata = JSON.stringify({ anchorDisplayName: 'User Record' });
+                Assert(await pubComment.Save(), `Failed to save pubComment: ${pubComment.LatestResult?.CompleteMessage ?? ''}`);
+                cleanup.push(['MJ: Comments', pubComment.ID]);
+
+                const pubCommentDetail = await ctx.Provider.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', f.UserA);
+                pubCommentDetail.NewRecord();
+                pubCommentDetail.ConversationID = pubComment.ID;
+                pubCommentDetail.UserID = f.UserA.ID;
+                pubCommentDetail.Role = 'User';
+                pubCommentDetail.Message = `Anchored comment text ${RUN_TAG}`;
+                Assert(await pubCommentDetail.Save(), `Failed to save pubCommentDetail: ${pubCommentDetail.LatestResult?.CompleteMessage ?? ''}`);
+                cleanup.push(['MJ: Conversation Details', pubCommentDetail.ID]);
+
+                const cCommentView = await rv.RunView<{ ID: string }>(
+                    { EntityName: 'MJ: Comments', ExtraFilter: `ID='${EscapeSQLString(pubComment.ID)}'`, ResultType: 'simple' },
+                    f.UserC,
+                );
+                Assert(cCommentView.Success && cCommentView.Results.length === 1, 'Reader C must read anchored record comment');
+                const cCommentDetails = await rv.RunView<{ ID: string }>(
+                    { EntityName: 'MJ: Conversation Details', ExtraFilter: `ConversationID='${EscapeSQLString(pubComment.ID)}'`, ResultType: 'simple' },
+                    f.UserC,
+                );
+                Assert(cCommentDetails.Success && cCommentDetails.Results.length === 1, 'Reader C must read anchored record comment details');
+
+                // 6. Field Suggestion accept: A proposes and accepts a Field Suggestion on a writable record (MJ: Lists.Description)
+                const listsEntity = ctx.Provider.EntityByName('MJ: Lists');
+                Assert(listsEntity !== undefined, 'MJ: Lists entity must exist');
+                const origCommentsConfigDesc = Object.getOwnPropertyDescriptor(listsEntity!, 'CommentsConfig');
+                Object.defineProperty(listsEntity!, 'CommentsConfig', {
+                    value: {
+                        ...(listsEntity!.CommentsConfig ?? {}),
+                        AllowedCommentTypes: ['COMMENT', 'FIELD_SUGGESTION'],
+                    },
+                    configurable: true,
+                });
+                try {
+                    const targetList = await ctx.Provider.GetEntityObject<MJListEntity>('MJ: Lists', f.UserA);
+                    targetList.NewRecord();
+                    targetList.UserID = f.UserA.ID;
+                    targetList.EntityID = usersEntity!.ID;
+                    targetList.Name = `CRH10 Suggestion Target ${RUN_TAG}`;
+                    targetList.Description = 'Initial description';
+                    Assert(await targetList.Save(), `Failed to save targetList: ${targetList.LatestResult?.CompleteMessage ?? ''}`);
+                    cleanup.push(['MJ: Lists', targetList.ID]);
+
+                    const suggestion = await ctx.Provider.GetEntityObject<MJFieldSuggestionEntity>('MJ: Field Suggestions', f.UserA);
+                    suggestion.NewRecord();
+                    suggestion.UserID = f.UserA.ID;
+                    suggestion.Name = `CRH10 Field Suggestion ${RUN_TAG}`;
+                    suggestion.LinkedEntityID = listsEntity!.ID;
+                    suggestion.LinkedRecordID = targetList.ID;
+                    suggestion.AnchorType = 'Field';
+                    suggestion.AnchorKey = 'Description';
+                    suggestion.SuggestedValue = `Accepted description ${RUN_TAG}`;
+                    suggestion.Source = 'Person';
+                    suggestion.Confidence = 0.95;
+                    Assert(await suggestion.Save(), `Failed to save pending Field Suggestion: ${suggestion.LatestResult?.CompleteMessage ?? ''}`);
+                    cleanup.push(['MJ: Field Suggestions', suggestion.ID]);
+
+                    suggestion.Outcome = 'Accepted';
+                    Assert(await suggestion.Save(), `Failed to accept Field Suggestion: ${suggestion.LatestResult?.CompleteMessage ?? ''}`);
+
+                    const reloadedList = await ctx.Provider.GetEntityObject<MJListEntity>('MJ: Lists', f.UserA);
+                    Assert(await reloadedList.Load(targetList.ID), 'Target list must reload after Field Suggestion accept');
+                    Assert(
+                        reloadedList.Description === `Accepted description ${RUN_TAG}`,
+                        `Expected Field Suggestion accept to update Description, got '${reloadedList.Description}'`,
+                    );
+                } finally {
+                    if (origCommentsConfigDesc) {
+                        Object.defineProperty(listsEntity!, 'CommentsConfig', origCommentsConfigDesc);
+                    } else {
+                        delete (listsEntity as unknown as Record<string, unknown>)['CommentsConfig'];
+                    }
+                }
+            } finally {
+                for (let i = cleanup.length - 1; i >= 0; i--) {
+                    await safeDelete(ctx, cleanup[i][0], cleanup[i][1]);
+                }
+                await refreshPermEngine();
+            }
+        },
+    },
+    {
+        Id: 'conversation-read-hardening.CRH11',
+        Name: 'CRH11: Exact count_only above UserViewMaxRows, 3-page TotalRowCount, late-sorting unfiltered pages, and scoped/batched Support & Compliance audit',
+        RequiresMutation: true,
+        Fn: async (ctx: IntegrationCheckContext): Promise<void> => {
+            const f = requireFixtures();
+            const rv = RunView.FromMetadataProvider(ctx.Provider);
+            const batchTag = `CRH11_${RUN_TAG}`;
+            const createdConvIds: string[] = [];
+            const convEntity = ctx.Provider.EntityByName('MJ: Conversations');
+            Assert(convEntity !== undefined, 'MJ: Conversations entity must exist');
+            const originalUserViewMaxRows = convEntity!.UserViewMaxRows;
+
+            try {
+                // Create 12 conversations for A sorting FIRST ('000_...') and 2 for B sorting LAST ('ZZZ_...')
+                for (let i = 0; i < 12; i++) {
+                    const c = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', f.UserA);
+                    c.NewRecord();
+                    c.UserID = f.UserA.ID;
+                    c.Name = `000_${batchTag}_A_${String(i).padStart(2, '0')}`;
+                    c.TypeID = BUILT_IN_CONVERSATION_TYPE_IDS.CHAT;
+                    Assert(await c.Save(), `Failed to save A pagination conv ${i}: ${c.LatestResult?.CompleteMessage ?? ''}`);
+                    createdConvIds.push(c.ID);
+                }
+                const bOwnedIds: string[] = [];
+                for (let i = 0; i < 2; i++) {
+                    const c = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', f.UserB);
+                    c.NewRecord();
+                    c.UserID = f.UserB.ID;
+                    c.Name = `ZZZ_${batchTag}_B_${String(i).padStart(2, '0')}`;
+                    c.TypeID = BUILT_IN_CONVERSATION_TYPE_IDS.CHAT;
+                    Assert(await c.Save(), `Failed to save B pagination conv ${i}: ${c.LatestResult?.CompleteMessage ?? ''}`);
+                    createdConvIds.push(c.ID);
+                    bOwnedIds.push(c.ID);
+                }
+
+                // 1. Item 1: Exact count_only ABOVE UserViewMaxRows (lower UserViewMaxRows temporarily to 5 in memory)
+                Object.defineProperty(convEntity!, 'UserViewMaxRows', { value: 5, configurable: true, writable: true });
+                const countRes = await rv.RunView(
+                    {
+                        EntityName: 'MJ: Conversations',
+                        ExtraFilter: `Name LIKE '000_${EscapeSQLString(batchTag)}_A_%'`,
+                        ResultType: 'count_only',
+                    },
+                    f.UserA,
+                );
+                Assert(countRes.Success, `count_only failed: ${countRes.ErrorMessage}`);
+                Assert(
+                    countRes.TotalRowCount === 12,
+                    `Expected exact count_only TotalRowCount=12 above UserViewMaxRows=5, got ${countRes.TotalRowCount}`,
+                );
+                Object.defineProperty(convEntity!, 'UserViewMaxRows', {
+                    value: originalUserViewMaxRows,
+                    configurable: true,
+                    writable: true,
+                });
+
+                // 2. Item 2: Owner with 3 pages gets true TotalRowCount=12 on every page and all 12 distinct rows
+                const seenA = new Set<string>();
+                for (const startRow of [0, 4, 8]) {
+                    const page = await rv.RunView<{ ID: string; Name: string }>(
+                        {
+                            EntityName: 'MJ: Conversations',
+                            ExtraFilter: `Name LIKE '000_${EscapeSQLString(batchTag)}_A_%'`,
+                            OrderBy: 'Name ASC',
+                            MaxRows: 4,
+                            StartRow: startRow,
+                            ResultType: 'simple',
+                        },
+                        f.UserA,
+                    );
+                    Assert(page.Success, `Page startRow=${startRow} failed: ${page.ErrorMessage}`);
+                    Assert(
+                        page.Results.length === 4,
+                        `Expected 4 rows on page startRow=${startRow}, got ${page.Results.length}`,
+                    );
+                    Assert(
+                        page.TotalRowCount === 12,
+                        `Expected true TotalRowCount=12 on page startRow=${startRow}, got ${page.TotalRowCount}`,
+                    );
+                    for (const row of page.Results) {
+                        seenA.add(row.ID.toLowerCase());
+                    }
+                }
+                Assert(seenA.size === 12, `Expected 12 unique rows across 3 pages, got ${seenA.size}`);
+
+                // 3. Item 3: Paged read by B where 12 of A's rows ('000_...') sort BEFORE B's 2 rows ('ZZZ_...')
+                //    returns BOTH of B's rows on page 1 with exact TotalRowCount=2 (never short/empty pages)
+                const bBatchPage = await rv.RunView<{ ID: string; Name: string }>(
+                    {
+                        EntityName: 'MJ: Conversations',
+                        ExtraFilter: `Name LIKE '%${EscapeSQLString(batchTag)}%'`,
+                        OrderBy: 'Name ASC',
+                        MaxRows: 2,
+                        StartRow: 0,
+                        ResultType: 'simple',
+                    },
+                    f.UserB,
+                );
+                Assert(bBatchPage.Success, `Late-sorting paged read by B failed: ${bBatchPage.ErrorMessage}`);
+                Assert(
+                    bBatchPage.Results.length === 2 && bBatchPage.TotalRowCount === 2,
+                    `Expected 2 rows and TotalRowCount=2 for B on page 1 despite 12 earlier A rows, got len=${bBatchPage.Results.length}, total=${bBatchPage.TotalRowCount}`,
+                );
+                const bReturnedIds = new Set(bBatchPage.Results.map((r) => r.ID.toLowerCase()));
+                for (const bid of bOwnedIds) {
+                    Assert(
+                        bReturnedIds.has(bid.toLowerCase()),
+                        `Expected B's late-sorting conversation ${bid} to appear on page 1`,
+                    );
+                }
+
+                // Also verify a completely unfiltered paged read by B never leaks any of A's 12 '000_...' rows
+                const bUnfilteredPage = await rv.RunView<{ ID: string; Name: string }>(
+                    {
+                        EntityName: 'MJ: Conversations',
+                        OrderBy: 'Name ASC',
+                        MaxRows: 5,
+                        StartRow: 0,
+                        ResultType: 'simple',
+                    },
+                    f.UserB,
+                );
+                Assert(bUnfilteredPage.Success, `Unfiltered paged read by B failed: ${bUnfilteredPage.ErrorMessage}`);
+                Assert(
+                    bUnfilteredPage.Results.length > 0 && (bUnfilteredPage.TotalRowCount ?? 0) >= 2,
+                    `Expected non-empty unfiltered page for B, got len=${bUnfilteredPage.Results.length}, total=${bUnfilteredPage.TotalRowCount}`,
+                );
+                const leakedFromA = bUnfilteredPage.Results.filter((r) => r.Name?.startsWith(`000_${batchTag}_A_`));
+                Assert(
+                    leakedFromA.length === 0,
+                    `Unfiltered paged read by B must never return any of A's '000_...' rows, got ${leakedFromA.length}`,
+                );
+
+                // 4. Item 5: Support & Compliance is NOT ambient, does NOT audit count_only, and writes ONE batched audit row with stated reason when scoped
+                Assert(f.UserSupport !== null, 'Support & Compliance test user must exist');
+                const countSupportAudits = async (): Promise<number> => {
+                    const aRes = await rv.RunView<{ ID: string }>(
+                        {
+                            EntityName: 'MJ: Audit Logs',
+                            ExtraFilter: `UserID='${EscapeSQLString(f.UserSupport!.ID)}'`,
+                            ResultType: 'count_only',
+                        },
+                        ctx.User,
+                    );
+                    return aRes.TotalRowCount ?? 0;
+                };
+
+                const beforeAmbient = await countSupportAudits();
+                const ambientRes = await rv.RunView<{ ID: string }>(
+                    {
+                        EntityName: 'MJ: Conversations',
+                        ExtraFilter: `Name LIKE '000_${EscapeSQLString(batchTag)}_A_%'`,
+                        ResultType: 'simple',
+                    },
+                    f.UserSupport!,
+                );
+                Assert(ambientRes.Success, `Ambient Support read failed: ${ambientRes.ErrorMessage}`);
+                Assert(
+                    ambientRes.Results.length === 0,
+                    `Ambient Support & Compliance read without explicit scope must return 0 other-user conversations, got ${ambientRes.Results.length}`,
+                );
+                Assert(
+                    (await countSupportAudits()) === beforeAmbient,
+                    'Ambient Support & Compliance read must write 0 audit rows',
+                );
+
+                // count_only as Support & Compliance writes 0 audit rows
+                await rv.RunView(
+                    {
+                        EntityName: 'MJ: Conversations',
+                        ExtraFilter: `UserID='${EscapeSQLString(f.UserA.ID)}'`,
+                        ResultType: 'count_only',
+                    },
+                    f.UserSupport!,
+                );
+                Assert(
+                    (await countSupportAudits()) === beforeAmbient,
+                    'count_only by Support & Compliance must write 0 audit rows',
+                );
+
+                // Explicitly scoped read with stated reason returns rows and writes EXACTLY ONE batched audit row
+                const scopedSupportParams = AttachSupportComplianceAccessContext(
+                    {
+                        EntityName: 'MJ: Conversations',
+                        ExtraFilter: `UserID='${EscapeSQLString(f.UserA.ID)}' AND Name LIKE '000_${EscapeSQLString(batchTag)}_A_%'`,
+                        OrderBy: 'Name ASC',
+                        MaxRows: 5,
+                        ResultType: 'simple',
+                    },
+                    {
+                        Reason: `IT216 ticket ${RUN_TAG}`,
+                        OwnerUserID: f.UserA.ID,
+                    },
+                );
+                const scopedSupportRes = await rv.RunView<{ ID: string }>(scopedSupportParams, f.UserSupport!);
+                Assert(scopedSupportRes.Success, `Scoped Support read failed: ${scopedSupportRes.ErrorMessage}`);
+                Assert(
+                    scopedSupportRes.Results.length === 5 && scopedSupportRes.TotalRowCount === 12,
+                    `Expected scoped Support read to return 5 rows with TotalRowCount=12, got ${scopedSupportRes.Results.length}/${scopedSupportRes.TotalRowCount}`,
+                );
+                const afterScoped = await countSupportAudits();
+                Assert(
+                    afterScoped === beforeAmbient + 1,
+                    `Expected scoped Support read of 5 conversations to write EXACTLY 1 batched audit row (before=${beforeAmbient}, after=${afterScoped})`,
+                );
+
+                const latestAudit = await rv.RunView<{ Details: string; Description: string }>(
+                    {
+                        EntityName: 'MJ: Audit Logs',
+                        ExtraFilter: `UserID='${EscapeSQLString(f.UserSupport!.ID)}' AND Description LIKE '%IT216 ticket ${EscapeSQLString(RUN_TAG)}%'`,
+                        MaxRows: 1,
+                        ResultType: 'simple',
+                    },
+                    ctx.User,
+                );
+                Assert(
+                    latestAudit.Success && latestAudit.Results.length === 1,
+                    'Batched Support & Compliance audit log must record the stated reason',
+                );
+                const parsedDetails = JSON.parse(latestAudit.Results[0].Details) as {
+                    reason: string;
+                    conversationCount: number;
+                };
+                Assert(
+                    parsedDetails.reason === `IT216 ticket ${RUN_TAG}` && parsedDetails.conversationCount === 5,
+                    `Expected audit Details with reason and conversationCount=5, got ${latestAudit.Results[0].Details}`,
+                );
+            } finally {
+                Object.defineProperty(convEntity!, 'UserViewMaxRows', {
+                    value: originalUserViewMaxRows,
+                    configurable: true,
+                    writable: true,
+                });
+                for (const id of createdConvIds) {
+                    await safeDelete(ctx, 'MJ: Conversations', id);
+                }
+            }
+        },
+    },
+    {
+        Id: 'conversation-read-hardening.CRH12',
+        Name: 'CRH12: Anchored pre-resolution overflow stays exact (count_only, 3-page TotalRowCount, full pages) and non-anchored / cached list reads avoid redundant queries',
+        RequiresMutation: true,
+        Fn: async (ctx: IntegrationCheckContext): Promise<void> => {
+            const f = requireFixtures();
+            const rv = RunView.FromMetadataProvider(ctx.Provider);
+            const convEntity = ctx.Provider.EntityByName('MJ: Conversations');
+            const usersEntity = ctx.Provider.EntityByName('MJ: Users');
+            Assert(convEntity !== undefined && usersEntity !== undefined, 'MJ: Conversations and MJ: Users entities must exist');
+
+            const overflowTag = `CRH12_${RUN_TAG}`;
+            const createdConvIds: string[] = [];
+            const readableAnchoredIds = new Set<string>();
+            const deniedAnchoredIds = new Set<string>();
+            const ownedNonAnchoredIds = new Set<string>();
+            const originalUserViewMaxRows = convEntity!.UserViewMaxRows;
+
+            // Lower the anchored pre-resolution limit to 3 and UserViewMaxRows to 5 so 8 anchored rows
+            // force overflow while 12 total readable rows exceed UserViewMaxRows.
+            SetAnchoredPrecomputeLimit(3);
+            ResetAnchoredOverflowLogForTest();
+            ResetConversationAnchoredPreResolutionStats();
+
+            try {
+                // 1. Seed 8 anchored conversations on MJ: Users (> limit 3):
+                //    - 5 anchored to a readable record (UserA) -> readable by UserB
+                //    - 3 anchored to a non-existent record UUID -> denied to UserB by FilterAnchoredConversationsForUser
+                for (let i = 0; i < 8; i++) {
+                    const isReadable = i < 5;
+                    const c = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', ctx.User);
+                    c.NewRecord();
+                    c.UserID = f.UserA.ID;
+                    c.Name = `${overflowTag}_${isReadable ? 'A_READ' : 'A_DENY'}_${String(i).padStart(2, '0')}`;
+                    c.TypeID = BUILT_IN_CONVERSATION_TYPE_IDS.COMMENT;
+                    c.LinkedEntityID = usersEntity!.ID;
+                    c.LinkedRecordID = isReadable
+                        ? f.UserA.ID
+                        : `00000000-0000-4000-8000-00000000de0${i}`;
+                    c.AnchorType = 'Record';
+                    c.AnchorMetadata = JSON.stringify({ anchorDisplayName: `Anchored ${i}` });
+                    Assert(await c.Save(), `Failed to save CRH12 anchored conv ${i}: ${c.LatestResult?.CompleteMessage ?? ''}`);
+                    createdConvIds.push(c.ID);
+                    if (isReadable) {
+                        readableAnchoredIds.add(c.ID.toLowerCase());
+                    } else {
+                        deniedAnchoredIds.add(c.ID.toLowerCase());
+                    }
+                }
+
+                // 2. Seed 7 non-anchored conversations owned by UserB -> total readable for UserB = 7 + 5 = 12
+                for (let i = 0; i < 7; i++) {
+                    const c = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', f.UserB);
+                    c.NewRecord();
+                    c.UserID = f.UserB.ID;
+                    c.Name = `${overflowTag}_B_OWN_${String(i).padStart(2, '0')}`;
+                    c.TypeID = BUILT_IN_CONVERSATION_TYPE_IDS.CHAT;
+                    Assert(await c.Save(), `Failed to save CRH12 owned conv ${i}: ${c.LatestResult?.CompleteMessage ?? ''}`);
+                    createdConvIds.push(c.ID);
+                    ownedNonAnchoredIds.add(c.ID.toLowerCase());
+                }
+
+                // Lower UserViewMaxRows to 5 to verify overflow count_only NEVER switches back to capped counts
+                Object.defineProperty(convEntity!, 'UserViewMaxRows', {
+                    value: 5,
+                    configurable: true,
+                    writable: true,
+                });
+
+                // 3. Exact count_only on overflow (12 = 7 non-anchored SQL + 5 keyset-paged anchored; > UserViewMaxRows=5)
+                const countRes = await rv.RunView(
+                    {
+                        EntityName: 'MJ: Conversations',
+                        ExtraFilter: `Name LIKE '${EscapeSQLString(overflowTag)}_%'`,
+                        ResultType: 'count_only',
+                    },
+                    f.UserB,
+                );
+                Assert(countRes.Success, `Overflow count_only failed: ${countRes.ErrorMessage}`);
+                Assert(
+                    countRes.TotalRowCount === 12,
+                    `Expected exact split count_only TotalRowCount=12 under anchored overflow (limit=3, UserViewMaxRows=5), got ${countRes.TotalRowCount}`,
+                );
+                Assert(
+                    GetConversationAnchoredPreResolutionStats().OverflowCount >= 1,
+                    'Expected anchored pre-resolution overflow counter >= 1',
+                );
+
+                Object.defineProperty(convEntity!, 'UserViewMaxRows', {
+                    value: originalUserViewMaxRows,
+                    configurable: true,
+                    writable: true,
+                });
+
+                // 4. Exact 3-page TotalRowCount=12 and FULL pages (4, 4, 4) under overflow + request-scoped cache
+                ResetConversationAnchoredPreResolutionStats();
+                const seenB = new Set<string>();
+                await RunWithConversationReadSecurityCache(async () => {
+                    for (const startRow of [0, 4, 8]) {
+                        const page = await rv.RunView<{ ID: string; Name: string }>(
+                            {
+                                EntityName: 'MJ: Conversations',
+                                ExtraFilter: `Name LIKE '${EscapeSQLString(overflowTag)}_%'`,
+                                OrderBy: 'Name ASC',
+                                MaxRows: 4,
+                                StartRow: startRow,
+                                ResultType: 'simple',
+                            },
+                            f.UserB,
+                        );
+                        Assert(page.Success, `Overflow page startRow=${startRow} failed: ${page.ErrorMessage}`);
+                        Assert(
+                            page.Results.length === 4,
+                            `Expected full page of 4 rows under overflow at startRow=${startRow}, got ${page.Results.length}`,
+                        );
+                        Assert(
+                            page.TotalRowCount === 12,
+                            `Expected exact TotalRowCount=12 under overflow at startRow=${startRow}, got ${page.TotalRowCount}`,
+                        );
+                        for (const row of page.Results) {
+                            const norm = row.ID.toLowerCase();
+                            Assert(!deniedAnchoredIds.has(norm), `Denied anchored conversation ${norm} leaked on overflow page`);
+                            seenB.add(norm);
+                        }
+                    }
+                });
+                Assert(seenB.size === 12, `Expected 12 unique readable rows across 3 overflow pages, got ${seenB.size}`);
+                for (const id of [...readableAnchoredIds, ...ownedNonAnchoredIds]) {
+                    Assert(seenB.has(id), `Expected readable conversation ${id} across 3 overflow pages`);
+                }
+                // Request-scoped cache must have resolved anchored candidates AT MOST ONCE across all 3 pages
+                const cachedStats = GetConversationAnchoredPreResolutionStats();
+                Assert(
+                    cachedStats.CandidateQueryCount === 1 && cachedStats.CacheHitCount >= 2,
+                    `Expected 1 candidate query and >=2 cache hits across 3 pages in one request, got queries=${cachedStats.CandidateQueryCount}, hits=${cachedStats.CacheHitCount}`,
+                );
+
+                // 5. Plain non-anchored list read (`AnchorType IS NULL`) must issue ZERO anchored candidate queries
+                ResetConversationAnchoredPreResolutionStats();
+                const nonAnchoredList = await rv.RunView<{ ID: string }>(
+                    {
+                        EntityName: 'MJ: Conversations',
+                        ExtraFilter: `AnchorType IS NULL AND Name LIKE '${EscapeSQLString(overflowTag)}_%'`,
+                        OrderBy: 'Name ASC',
+                        MaxRows: 10,
+                        ResultType: 'simple',
+                    },
+                    f.UserB,
+                );
+                Assert(nonAnchoredList.Success, `Non-anchored list read failed: ${nonAnchoredList.ErrorMessage}`);
+                Assert(
+                    nonAnchoredList.Results.length === 7 && nonAnchoredList.TotalRowCount === 7,
+                    `Expected 7 non-anchored conversations for B, got len=${nonAnchoredList.Results.length}, total=${nonAnchoredList.TotalRowCount}`,
+                );
+                const nonAnchoredStats = GetConversationAnchoredPreResolutionStats();
+                Assert(
+                    nonAnchoredStats.CandidateQueryCount === 0 && nonAnchoredStats.SkippedByFilterCount === 1,
+                    `Plain non-anchored list read must run 0 anchored candidate queries, got queries=${nonAnchoredStats.CandidateQueryCount}, skipped=${nonAnchoredStats.SkippedByFilterCount}`,
+                );
+            } finally {
+                SetAnchoredPrecomputeLimit(null);
+                Object.defineProperty(convEntity!, 'UserViewMaxRows', {
+                    value: originalUserViewMaxRows,
+                    configurable: true,
+                    writable: true,
+                });
+                for (const id of createdConvIds) {
+                    await safeDelete(ctx, 'MJ: Conversations', id);
+                }
+            }
         },
     },
 ];

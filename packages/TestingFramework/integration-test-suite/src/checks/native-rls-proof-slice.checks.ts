@@ -19,8 +19,11 @@
  */
 import {
     BaseEngine,
+    EntityInfo,
+    EntityPermissionInfo,
     MarkInternalRLSSessionStampSkip,
     RLSSessionContext,
+    RowLevelSecurityFilterInfo,
     RunView,
     UserInfo,
     WellKnownUserSource,
@@ -28,11 +31,29 @@ import {
 } from '@memberjunction/core';
 import { AIEngine } from '@memberjunction/aiengine';
 import { ResourcePermissionEngine, type MJAIAgentRunEntity, type MJAuditLogEntity } from '@memberjunction/core-entities';
-import { ClientClauseScreen, UserCache, type GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
+import {
+    BuildProtectedRLSBaseTableSet,
+    BuildRLSFilterCatalogFromMetadata,
+    ClientClauseScreen,
+    GenerateEntityRLSEnforcementPlan,
+    SafetyGate,
+    UserCache,
+    type GenericDatabaseProvider,
+    type IRowLevelSecurityEnforcementDriver,
+} from '@memberjunction/generic-database-provider';
+import { GetDialect } from '@memberjunction/sql-dialect';
 import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
-import { PostgreSQLDataProvider, PostgreSQLProviderConfigData } from '@memberjunction/postgresql-dataprovider';
+import {
+    PostgreSQLDataProvider,
+    PostgreSQLProviderConfigData,
+    PostgreSQLRLSEnforcementDriver,
+} from '@memberjunction/postgresql-dataprovider';
 import { SchedulingEngine } from '@memberjunction/scheduling-engine';
-import { SQLServerDataProvider, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
+import {
+    SQLServerDataProvider,
+    SQLServerProviderConfigData,
+    SQLServerRLSEnforcementDriver,
+} from '@memberjunction/sqlserver-dataprovider';
 import {
     Assert,
     IntegrationCheckRegistry,
@@ -41,6 +62,7 @@ import {
     type NamedCheck,
 } from '@memberjunction/testing-integration';
 import {
+    ANALYST_ROLE_ID,
     BuildProofPersonas,
     CreateDelayedTCPProxy,
     CreateNativeRLSProofHarness,
@@ -48,6 +70,7 @@ import {
     EXEMPT_ROLE_ID,
     SEED_ROWS,
     SEED_ROW_IDS,
+    UI_ROLE_ID,
     USER_A_ID,
     USER_B_ID,
     type NativeRLSProofHarness,
@@ -905,6 +928,903 @@ async function nrp10RealServerUnstampedCallerCensus(ctx: IntegrationCheckContext
     );
 }
 
+/**
+ * NRP11: Live end-to-end verification of DDL emitted by `SQLServerRLSEnforcementDriver` and
+ * `PostgreSQLRLSEnforcementDriver` via `GenerateEntityRLSEnforcementPlan`:
+ * 1. Native base-table RLS + generated indexes: 6-persona App-vs-DB row-set parity + NULL-owner write block (3VL safety).
+ * 2. View-wrapper RLS (`vwX_Unfiltered` + filtered `vwX`) for view-only columns: multi-persona parity + unstamped 0 rows.
+ * 3. PostgreSQL `SECURITY DEFINER` self-reference helper: executes live with 0 infinite-recursion errors.
+ */
+async function nrp11GeneratedDriverDDLLiveParity(): Promise<void> {
+    const h = requireHarness();
+    const p = requirePersonas();
+    const isPG = h.EngineLabel === 'PostgreSQL';
+    const driver: IRowLevelSecurityEnforcementDriver = isPG
+        ? new PostgreSQLRLSEnforcementDriver()
+        : new SQLServerRLSEnforcementDriver();
+
+    const s = h.SchemaName;
+    const makeEntityInfo = (cfg: {
+        ID: string;
+        Name: string;
+        BaseTable: string;
+        BaseView: string;
+        Fields: Array<{ Name: string; IsPrimaryKey?: boolean; IsVirtual?: boolean; Type: string; SQLFullType: string }>;
+    }): EntityInfo => {
+        const e = new EntityInfo({
+            ID: cfg.ID,
+            Name: cfg.Name,
+            SchemaName: s,
+            BaseTable: cfg.BaseTable,
+            BaseView: cfg.BaseView,
+        });
+        Object.defineProperty(e, 'Fields', { value: cfg.Fields, configurable: true });
+        return e;
+    };
+
+    const nativeEntityId = '77777777-1111-4111-8111-700000000001';
+    const viewEntityId = '77777777-1111-4111-8111-700000000002';
+    const selfEntityId = '77777777-1111-4111-8111-700000000003';
+    const fUiId = '88888888-1111-4111-8111-800000000001';
+    const fAnalystId = '88888888-1111-4111-8111-800000000002';
+    const fViewId = '88888888-1111-4111-8111-800000000003';
+    const fSelfId = '88888888-1111-4111-8111-800000000004';
+
+    const nativeEntity = makeEntityInfo({
+        ID: nativeEntityId,
+        Name: 'Driver Native Proof Items',
+        BaseTable: 'DriverNativeItem',
+        BaseView: 'vwDriverNativeItems',
+        Fields: [
+            { Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier', SQLFullType: 'UNIQUEIDENTIFIER' },
+            { Name: 'OwnerUserID', Type: 'uniqueidentifier', SQLFullType: 'UNIQUEIDENTIFIER' },
+            { Name: 'SharedRoleID', Type: 'uniqueidentifier', SQLFullType: 'UNIQUEIDENTIFIER' },
+            { Name: 'ScopeResourceID', Type: 'nvarchar', SQLFullType: 'NVARCHAR(200)' },
+            { Name: 'Title', Type: 'nvarchar', SQLFullType: 'NVARCHAR(200)' },
+        ],
+    });
+
+    const viewEntity = makeEntityInfo({
+        ID: viewEntityId,
+        Name: 'Driver View Proof Items',
+        BaseTable: 'DriverViewItem',
+        BaseView: 'vwDriverViewItems',
+        Fields: [
+            { Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier', SQLFullType: 'UNIQUEIDENTIFIER' },
+            { Name: 'OwnerUserID', Type: 'uniqueidentifier', SQLFullType: 'UNIQUEIDENTIFIER' },
+            { Name: 'OwnerEmail', IsVirtual: true, Type: 'nvarchar', SQLFullType: 'NVARCHAR(255)' },
+            { Name: 'Title', Type: 'nvarchar', SQLFullType: 'NVARCHAR(200)' },
+        ],
+    });
+
+    const selfEntity = makeEntityInfo({
+        ID: selfEntityId,
+        Name: 'Driver SelfRef Proof Items',
+        BaseTable: 'DriverSelfRefItem',
+        BaseView: 'vwDriverSelfRefItems',
+        Fields: [
+            { Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier', SQLFullType: 'UNIQUEIDENTIFIER' },
+            { Name: 'GroupID', Type: 'uniqueidentifier', SQLFullType: 'UNIQUEIDENTIFIER' },
+            { Name: 'OwnerUserID', Type: 'uniqueidentifier', SQLFullType: 'UNIQUEIDENTIFIER' },
+            { Name: 'IsDenied', Type: 'bit', SQLFullType: 'BIT' },
+        ],
+    });
+
+    const uiFilter = new RowLevelSecurityFilterInfo({
+        ID: fUiId,
+        Name: 'Driver UI Owner Or Scope',
+        FilterText: isPG
+            ? `("ScopeResourceID" = '{{ScopeResourceID}}' OR ("OwnerUserID" = '{{UserID}}' AND NULLIF(current_setting('mj.scope_resource_id', true), '') IS NULL))`
+            : `([ScopeResourceID] = '{{ScopeResourceID}}' OR ([OwnerUserID] = '{{UserID}}' AND NULLIF(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.scope_resource_id')), N'') IS NULL))`,
+    });
+    const analystFilter = new RowLevelSecurityFilterInfo({
+        ID: fAnalystId,
+        Name: 'Driver Analyst Shared Role',
+        FilterText: isPG
+            ? `"SharedRoleID" = '${ANALYST_ROLE_ID}'::uuid`
+            : `[SharedRoleID] = CAST('${ANALYST_ROLE_ID}' AS UNIQUEIDENTIFIER)`,
+    });
+    const viewFilter = new RowLevelSecurityFilterInfo({
+        ID: fViewId,
+        Name: 'Driver View OwnerEmail',
+        FilterText: isPG ? `"OwnerEmail" = '{{UserEmail}}'` : `[OwnerEmail] = '{{UserEmail}}'`,
+    });
+    const selfFilter = new RowLevelSecurityFilterInfo({
+        ID: fSelfId,
+        Name: 'Driver SelfRef Not Denied',
+        FilterText: `"OwnerUserID" = '{{UserID}}' AND "GroupID" NOT IN (SELECT d."GroupID" FROM "${s}"."DriverSelfRefItem" d WHERE d."OwnerUserID" = '{{UserID}}' AND d."IsDenied" = TRUE)`,
+    });
+
+    const catalog = BuildRLSFilterCatalogFromMetadata([nativeEntity, viewEntity, selfEntity], s);
+    const filtersMap = new Map<string, RowLevelSecurityFilterInfo>([
+        [fUiId, uiFilter],
+        [fAnalystId, analystFilter],
+        [fViewId, viewFilter],
+        [fSelfId, selfFilter],
+    ]);
+
+    const DENY_NO_FILTER_ROLE_ID = '99999999-aaaa-4aaa-8aaa-999999999001';
+    const DENY_WITH_FILTER_ROLE_ID = '99999999-aaaa-4aaa-8aaa-999999999002';
+
+    const nativePerms: EntityPermissionInfo[] = [
+        new EntityPermissionInfo({
+            EntityID: nativeEntityId,
+            RoleID: EXEMPT_ROLE_ID,
+            Type: 'Allow',
+            CanRead: true,
+            CanCreate: true,
+            CanUpdate: true,
+            CanDelete: true,
+        }),
+        new EntityPermissionInfo({
+            EntityID: nativeEntityId,
+            RoleID: UI_ROLE_ID,
+            Type: 'Allow',
+            CanRead: true,
+            ReadRLSFilterID: fUiId,
+            CanCreate: true,
+            CreateRLSFilterID: fUiId,
+            CanUpdate: true,
+            UpdateRLSFilterID: fUiId,
+            CanDelete: true,
+            DeleteRLSFilterID: fUiId,
+        }),
+        new EntityPermissionInfo({
+            EntityID: nativeEntityId,
+            RoleID: ANALYST_ROLE_ID,
+            Type: 'Allow',
+            CanRead: true,
+            ReadRLSFilterID: fAnalystId,
+        }),
+        // B1: Deny rows (one without filter, one with filter) must NEVER grant or exempt — they must subtract access!
+        new EntityPermissionInfo({
+            EntityID: nativeEntityId,
+            RoleID: DENY_NO_FILTER_ROLE_ID,
+            Type: 'Deny',
+            CanRead: true,
+            CanCreate: true,
+        }),
+        new EntityPermissionInfo({
+            EntityID: nativeEntityId,
+            RoleID: DENY_WITH_FILTER_ROLE_ID,
+            Type: 'Deny',
+            CanRead: true,
+            ReadRLSFilterID: fUiId,
+        }),
+    ];
+
+    const fViewOwnCreateId = '55555555-3333-4333-8333-000000000099';
+    const viewOwnCreateFilter = new RowLevelSecurityFilterInfo({
+        ID: fViewOwnCreateId,
+        Name: 'Driver View Native Owner Create',
+        FilterText: isPG ? `"OwnerUserID" = '{{UserID}}'` : `[OwnerUserID] = '{{UserID}}'`,
+    });
+    filtersMap.set(fViewOwnCreateId, viewOwnCreateFilter);
+
+    const viewPerms: EntityPermissionInfo[] = [
+        new EntityPermissionInfo({ EntityID: viewEntityId, RoleID: EXEMPT_ROLE_ID, Type: 'Allow', CanRead: true, CanCreate: true }),
+        new EntityPermissionInfo({
+            EntityID: viewEntityId,
+            RoleID: UI_ROLE_ID,
+            Type: 'Allow',
+            CanRead: true,
+            ReadRLSFilterID: fViewId,
+            CanCreate: true,
+            CreateRLSFilterID: fViewOwnCreateId,
+        }),
+    ];
+
+    const nativePlan = GenerateEntityRLSEnforcementPlan(
+        driver,
+        nativeEntity,
+        nativePerms,
+        filtersMap,
+        catalog,
+        { Mode: 'all' },
+        { BypassRoleName: h.BypassRoleName }
+    );
+    Assert(nativePlan.Enabled && nativePlan.EffectiveLayer === 'Native', `NRP11 [${h.EngineLabel}] expected Native plan`);
+
+    const baseViewSelectSQL = isPG
+        ? `SELECT "ID", "OwnerUserID", CASE WHEN "OwnerUserID" = '${USER_A_ID}'::uuid THEN 'proof-a@example.com' WHEN "OwnerUserID" = '${USER_B_ID}'::uuid THEN 'proof-b@example.com' ELSE 'other@example.com' END AS "OwnerEmail", "Title" FROM "${s}"."DriverViewItem"`
+        : `SELECT [ID], [OwnerUserID], CASE WHEN [OwnerUserID] = '${USER_A_ID}' THEN N'proof-a@example.com' WHEN [OwnerUserID] = '${USER_B_ID}' THEN N'proof-b@example.com' ELSE N'other@example.com' END AS [OwnerEmail], [Title] FROM [${s}].[DriverViewItem]`;
+
+    const viewPlan = GenerateEntityRLSEnforcementPlan(
+        driver,
+        viewEntity,
+        viewPerms,
+        filtersMap,
+        catalog,
+        { Mode: 'all' },
+        { BypassRoleName: h.BypassRoleName, BaseViewSelectSQL: baseViewSelectSQL }
+    );
+    Assert(viewPlan.Enabled && viewPlan.EffectiveLayer === 'View', `NRP11 [${h.EngineLabel}] expected View plan`);
+
+    // 1. Provision throwaway tables & seed rows using the exact SEED_ROWS dataset
+    if (isPG) {
+        await h.ExecAdminDDL(`
+            CREATE TABLE "${s}"."DriverNativeItem" (
+                "ID" uuid PRIMARY KEY,
+                "OwnerUserID" uuid NULL,
+                "SharedRoleID" uuid NULL,
+                "ScopeResourceID" varchar(200) NULL,
+                "Title" varchar(200) NOT NULL
+            );
+            CREATE VIEW "${s}"."vwDriverNativeItems" AS SELECT * FROM "${s}"."DriverNativeItem";
+            -- B3: Second entity view joining DriverNativeItem (owned by migration login) to verify pg_depend security_invoker flip!
+            CREATE TABLE "${s}"."DriverChildItem" (
+                "ID" uuid PRIMARY KEY,
+                "NativeItemID" uuid NOT NULL,
+                "Note" varchar(200) NOT NULL
+            );
+            CREATE VIEW "${s}"."vwDriverChildItems" AS
+                SELECT c."ID", c."NativeItemID", n."Title" AS "NativeTitle", c."Note"
+                FROM "${s}"."DriverChildItem" c
+                JOIN "${s}"."DriverNativeItem" n ON n."ID" = c."NativeItemID";
+            CREATE TABLE "${s}"."DriverViewItem" (
+                "ID" uuid PRIMARY KEY,
+                "OwnerUserID" uuid NOT NULL,
+                "Title" varchar(200) NOT NULL
+            );
+            GRANT SELECT, INSERT, UPDATE, DELETE ON "${s}"."DriverNativeItem" TO "${h.ServiceLoginName}";
+            GRANT SELECT ON "${s}"."vwDriverNativeItems" TO "${h.ServiceLoginName}";
+            GRANT SELECT ON "${s}"."DriverChildItem" TO "${h.ServiceLoginName}";
+            GRANT SELECT ON "${s}"."vwDriverChildItems" TO "${h.ServiceLoginName}";
+            GRANT SELECT, INSERT, UPDATE, DELETE ON "${s}"."DriverViewItem" TO "${h.ServiceLoginName}";
+        `);
+        for (const r of SEED_ROWS) {
+            await h.ExecAdminDDL(
+                `INSERT INTO "${s}"."DriverNativeItem" ("ID","OwnerUserID","SharedRoleID","ScopeResourceID","Title") VALUES ('${r.ID}','${r.OwnerUserID}',${r.SharedRoleID ? `'${r.SharedRoleID}'` : 'NULL'},${r.ScopeResourceID ? `'${r.ScopeResourceID}'` : 'NULL'},'${r.Title.replace(/'/g, "''")}');`
+            );
+        }
+        await h.ExecAdminDDL(`
+            INSERT INTO "${s}"."DriverChildItem" ("ID","NativeItemID","Note") VALUES
+                ('77777777-1111-4111-8111-700000000001','${SEED_ROW_IDS.A1}','Child of A1'),
+                ('77777777-1111-4111-8111-700000000002','${SEED_ROW_IDS.B1}','Child of B1');
+        `);
+        await h.ExecAdminDDL(`
+            INSERT INTO "${s}"."DriverViewItem" ("ID","OwnerUserID","Title") VALUES
+                ('${SEED_ROW_IDS.A1}','${USER_A_ID}','View A1'),
+                ('${SEED_ROW_IDS.B1}','${USER_B_ID}','View B1');
+        `);
+    } else {
+        await h.ExecAdminDDL(`
+            CREATE TABLE [${s}].[DriverNativeItem] (
+                [ID] UNIQUEIDENTIFIER NOT NULL PRIMARY KEY,
+                [OwnerUserID] UNIQUEIDENTIFIER NULL,
+                [SharedRoleID] UNIQUEIDENTIFIER NULL,
+                [ScopeResourceID] NVARCHAR(200) NULL,
+                [Title] NVARCHAR(200) NOT NULL
+            );
+            GO
+            CREATE VIEW [${s}].[vwDriverNativeItems] AS SELECT * FROM [${s}].[DriverNativeItem];
+            GO
+            CREATE TABLE [${s}].[DriverViewItem] (
+                [ID] UNIQUEIDENTIFIER NOT NULL PRIMARY KEY,
+                [OwnerUserID] UNIQUEIDENTIFIER NOT NULL,
+                [Title] NVARCHAR(200) NOT NULL
+            );
+        `);
+        for (const r of SEED_ROWS) {
+            await h.ExecAdminDDL(
+                `INSERT INTO [${s}].[DriverNativeItem] ([ID],[OwnerUserID],[SharedRoleID],[ScopeResourceID],[Title]) VALUES ('${r.ID}','${r.OwnerUserID}',${r.SharedRoleID ? `'${r.SharedRoleID}'` : 'NULL'},${r.ScopeResourceID ? `N'${r.ScopeResourceID}'` : 'NULL'},N'${r.Title.replace(/'/g, "''")}');`
+            );
+        }
+        await h.ExecAdminDDL(`
+            INSERT INTO [${s}].[DriverViewItem] ([ID],[OwnerUserID],[Title]) VALUES
+                ('${SEED_ROW_IDS.A1}','${USER_A_ID}',N'View A1'),
+                ('${SEED_ROW_IDS.B1}','${USER_B_ID}',N'View B1');
+        `);
+    }
+
+    // 2. Apply driver-emitted Native DDL + Index DDL + View Wrapper DDL verbatim!
+    await h.ExecAdminDDL(nativePlan.EnforcementDDL);
+    if (nativePlan.IndexDDL.trim().length > 0) {
+        await h.ExecAdminDDL(nativePlan.IndexDDL);
+    }
+    await h.ExecAdminDDL(viewPlan.EnforcementDDL);
+    if (isPG) {
+        await h.ExecAdminDDL(`
+            GRANT SELECT ON "${s}"."vwDriverViewItems_Unfiltered" TO "${h.ServiceLoginName}";
+            GRANT SELECT ON "${s}"."vwDriverViewItems" TO "${h.ServiceLoginName}";
+        `);
+    }
+
+    // 3. Assert 100% App-vs-DB parity across all 6 personas on BOTH base table & base view!
+    const nativePersonas: Array<{ Name: string; User: UserInfo | null }> = [
+        { Name: 'UserA', User: p.UserA },
+        { Name: 'UserB', User: p.UserB },
+        { Name: 'UserCAnalyst', User: p.UserCAnalyst },
+        { Name: 'UserExempt', User: p.UserExempt },
+        { Name: 'ScopedGuestA', User: p.ScopedGuestA },
+        { Name: 'Unstamped', User: null },
+    ];
+    const nativeTableSQL = isPG
+        ? `SELECT "ID" FROM "${s}"."DriverNativeItem"`
+        : `SELECT [ID] FROM [${s}].[DriverNativeItem]`;
+    const nativeViewSQL = isPG
+        ? `SELECT "ID" FROM "${s}"."vwDriverNativeItems"`
+        : `SELECT [ID] FROM [${s}].[vwDriverNativeItems]`;
+
+    for (const persona of nativePersonas) {
+        const expected = EvaluateProofPolicyInApp(SEED_ROWS, persona.User);
+        const execPersona = async (sqlText: string): Promise<string[]> => {
+            const rows = await RLSSessionContext.Instance.RunWithoutUser(() =>
+                h.ServiceProvider.ExecuteSQL<{ ID: string }>(
+                    sqlText,
+                    undefined,
+                    { description: `NRP11 native parity ${persona.Name}`, ignoreLogging: true },
+                    persona.User ?? undefined
+                )
+            );
+            return rows.map(r => NormalizeUUID(r.ID)).sort();
+        };
+        const actualTable = await execPersona(nativeTableSQL);
+        const actualView = await execPersona(nativeViewSQL);
+        Assert(
+            JSON.stringify(actualTable) === JSON.stringify(expected),
+            `NRP11 [${h.EngineLabel}] Native driver base-table parity mismatch for ${persona.Name}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actualTable)}`
+        );
+        Assert(
+            JSON.stringify(actualView) === JSON.stringify(expected),
+            `NRP11 [${h.EngineLabel}] Native driver base-view parity mismatch for ${persona.Name}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actualView)}`
+        );
+    }
+
+    // 3b. B1: Verify Deny-row personas (with and without filter, even when ALSO holding EXEMPT_ROLE_ID) see 0 rows!
+    const makeUserWithRoles = (id: string, email: string, roleIds: string[]): UserInfo =>
+        new UserInfo(undefined, {
+            ID: id,
+            Name: email,
+            Email: email,
+            Type: 'User',
+            UserRoles: roleIds.map((rid, idx) => ({ ID: `00000000-0000-4000-8000-0000000009${idx}${id.slice(-1)}`, UserID: id, RoleID: rid, Role: `Role-${idx}` })),
+        });
+    const denyNoFilterUser = makeUserWithRoles(USER_A_ID, 'deny-nofilter@example.com', [EXEMPT_ROLE_ID, DENY_NO_FILTER_ROLE_ID]);
+    const denyWithFilterUser = makeUserWithRoles(USER_A_ID, 'deny-withfilter@example.com', [UI_ROLE_ID, DENY_WITH_FILTER_ROLE_ID]);
+    for (const dp of [
+        { Name: 'DenyNoFilter+Exempt', User: denyNoFilterUser },
+        { Name: 'DenyWithFilter+UI', User: denyWithFilterUser },
+    ]) {
+        const denyRows = await h.ServiceProvider.ExecuteSQL<{ ID: string }>(
+            nativeTableSQL,
+            undefined,
+            { description: `NRP11 B1 deny parity ${dp.Name}`, ignoreLogging: true },
+            dp.User
+        );
+        Assert(
+            denyRows.length === 0,
+            `NRP11 [${h.EngineLabel}] B1 Deny persona '${dp.Name}' MUST see 0 rows (got ${denyRows.length})`
+        );
+    }
+
+    // 3c. B3 (PostgreSQL): Another entity's view joining DriverNativeItem MUST enforce RLS via security_invoker = true!
+    if (isPG) {
+        const childRowsBob = await h.ServiceProvider.ExecuteSQL<{ ID: string; NativeTitle: string }>(
+            `SELECT "ID", "NativeTitle" FROM "${s}"."vwDriverChildItems"`,
+            undefined,
+            { description: 'NRP11 B3 PG joining view as UserB', ignoreLogging: true },
+            p.UserB
+        );
+        Assert(
+            childRowsBob.length === 1 && UUIDsEqual(childRowsBob[0].ID, '77777777-1111-4111-8111-700000000002'),
+            `NRP11 [PostgreSQL] B3 other entity's joining view must hide UserA's protected row from UserB (got ${JSON.stringify(childRowsBob)})`
+        );
+    }
+
+    // 4. S2: Per-operation write parity (INSERT own vs other vs NULL-owner, UPDATE own vs reparent vs other, DELETE own vs other, no-write-grant Analyst, BypassProvider)!
+    const ownWriteId = '99999999-1111-4111-8111-900000000010';
+    const otherWriteId = '99999999-1111-4111-8111-900000000011';
+    const analystWriteId = '99999999-1111-4111-8111-900000000012';
+    const bypassWriteId = '99999999-1111-4111-8111-900000000013';
+
+    const expectWriteBlocked = async (label: string, sqlText: string, user: UserInfo): Promise<void> => {
+        let blocked = false;
+        try {
+            await h.ServiceProvider.ExecuteSQL(sqlText, undefined, { description: `NRP11 ${label}`, isMutation: true, ignoreLogging: true }, user);
+        } catch {
+            blocked = true;
+        }
+        Assert(blocked, `NRP11 [${h.EngineLabel}] ${label} MUST be blocked by generated native write policy`);
+    };
+
+    // 4a. NULL-owner 3VL write block
+    await expectWriteBlocked(
+        'null-owner 3VL INSERT',
+        isPG
+            ? `INSERT INTO "${s}"."DriverNativeItem" ("ID","OwnerUserID","Title") VALUES ('99999999-1111-4111-8111-900000000001', NULL, 'Null Owner Probe')`
+            : `INSERT INTO [${s}].[DriverNativeItem] ([ID],[OwnerUserID],[Title]) VALUES ('99999999-1111-4111-8111-900000000001', NULL, N'Null Owner Probe')`,
+        p.UserA
+    );
+    // 4b. UserA INSERT other user's row -> blocked
+    await expectWriteBlocked(
+        'cross-user INSERT',
+        isPG
+            ? `INSERT INTO "${s}"."DriverNativeItem" ("ID","OwnerUserID","Title") VALUES ('${otherWriteId}','${USER_B_ID}','For Bob')`
+            : `INSERT INTO [${s}].[DriverNativeItem] ([ID],[OwnerUserID],[Title]) VALUES ('${otherWriteId}','${USER_B_ID}',N'For Bob')`,
+        p.UserA
+    );
+    // 4c. Analyst-only persona (holds ONLY ANALYST_ROLE_ID — Read grant, NO Create grant) INSERT -> blocked (S2)
+    const analystOnlyUser = makeUserWithRoles(p.UserCAnalyst.ID, 'analyst-only@example.com', [ANALYST_ROLE_ID]);
+    await expectWriteBlocked(
+        'no-write-grant Analyst INSERT',
+        isPG
+            ? `INSERT INTO "${s}"."DriverNativeItem" ("ID","OwnerUserID","Title") VALUES ('${analystWriteId}','${analystOnlyUser.ID}','Analyst Probe')`
+            : `INSERT INTO [${s}].[DriverNativeItem] ([ID],[OwnerUserID],[Title]) VALUES ('${analystWriteId}','${analystOnlyUser.ID}',N'Analyst Probe')`,
+        analystOnlyUser
+    );
+    // 4d. UserA INSERT own -> succeeds; UPDATE own title -> succeeds; UPDATE reparent OwnerUserID -> blocked; DELETE own -> succeeds
+    await h.ServiceProvider.ExecuteSQL(
+        isPG
+            ? `INSERT INTO "${s}"."DriverNativeItem" ("ID","OwnerUserID","Title") VALUES ('${ownWriteId}','${USER_A_ID}','Own Row')`
+            : `INSERT INTO [${s}].[DriverNativeItem] ([ID],[OwnerUserID],[Title]) VALUES ('${ownWriteId}','${USER_A_ID}',N'Own Row')`,
+        undefined,
+        { description: 'NRP11 S2 own INSERT', isMutation: true, ignoreLogging: true },
+        p.UserA
+    );
+    await h.ServiceProvider.ExecuteSQL(
+        isPG
+            ? `UPDATE "${s}"."DriverNativeItem" SET "Title" = 'Own Row Updated' WHERE "ID" = '${ownWriteId}'`
+            : `UPDATE [${s}].[DriverNativeItem] SET [Title] = N'Own Row Updated' WHERE [ID] = '${ownWriteId}'`,
+        undefined,
+        { description: 'NRP11 S2 own UPDATE', isMutation: true, ignoreLogging: true },
+        p.UserA
+    );
+    await expectWriteBlocked(
+        'reparent OwnerUserID UPDATE',
+        isPG
+            ? `UPDATE "${s}"."DriverNativeItem" SET "OwnerUserID" = '${USER_B_ID}' WHERE "ID" = '${ownWriteId}'`
+            : `UPDATE [${s}].[DriverNativeItem] SET [OwnerUserID] = '${USER_B_ID}' WHERE [ID] = '${ownWriteId}'`,
+        p.UserA
+    );
+    await h.ServiceProvider.ExecuteSQL(
+        isPG
+            ? `DELETE FROM "${s}"."DriverNativeItem" WHERE "ID" = '${ownWriteId}'`
+            : `DELETE FROM [${s}].[DriverNativeItem] WHERE [ID] = '${ownWriteId}'`,
+        undefined,
+        { description: 'NRP11 S2 own DELETE', isMutation: true, ignoreLogging: true },
+        p.UserA
+    );
+    // 4e. BypassProvider write succeeds unconditionally
+    if (isPG) {
+        await h.ExecAdminDDL(`GRANT SELECT, INSERT, UPDATE, DELETE ON "${s}"."DriverNativeItem" TO "${h.BypassLoginName}";`);
+    }
+    await h.BypassProvider.ExecuteSQL(
+        isPG
+            ? `INSERT INTO "${s}"."DriverNativeItem" ("ID","OwnerUserID","Title") VALUES ('${bypassWriteId}','${USER_B_ID}','Bypass Write')`
+            : `INSERT INTO [${s}].[DriverNativeItem] ([ID],[OwnerUserID],[Title]) VALUES ('${bypassWriteId}','${USER_B_ID}',N'Bypass Write')`,
+        undefined,
+        { description: 'NRP11 S2 bypass INSERT', isMutation: true, ignoreLogging: true }
+    );
+    await h.BypassProvider.ExecuteSQL(
+        isPG
+            ? `DELETE FROM "${s}"."DriverNativeItem" WHERE "ID" = '${bypassWriteId}'`
+            : `DELETE FROM [${s}].[DriverNativeItem] WHERE [ID] = '${bypassWriteId}'`,
+        undefined,
+        { description: 'NRP11 S2 bypass DELETE', isMutation: true, ignoreLogging: true }
+    );
+
+    // 4f. B2/S1: Caller-SQL screens MUST refuse *_Unfiltered, enforced base tables, and fn_rls_* on BOTH dialects!
+    const activeDialect = GetDialect(isPG ? 'postgresql' : 'sqlserver');
+    const protectedTables = BuildProtectedRLSBaseTableSet([nativeEntity, viewEntity], { Mode: 'all' });
+    const driverEntities = [nativeEntity, viewEntity];
+    let unfilteredRefused = false;
+    try {
+        SafetyGate.AssertSafeToExecute(`SELECT * FROM ${s}.vwDriverViewItems_Unfiltered`, activeDialect, true, { ProtectedBaseTables: protectedTables, Entities: driverEntities });
+    } catch {
+        unfilteredRefused = true;
+    }
+    Assert(unfilteredRefused, `NRP11 [${h.EngineLabel}] B2 SafetyGate MUST refuse *_Unfiltered view`);
+
+    let baseTableRefused = false;
+    try {
+        SafetyGate.AssertSafeToExecute(`SELECT * FROM ${s}.DriverViewItem`, activeDialect, true, { ProtectedBaseTables: protectedTables, Entities: driverEntities });
+    } catch {
+        baseTableRefused = true;
+    }
+    Assert(baseTableRefused, `NRP11 [${h.EngineLabel}] B2 SafetyGate MUST refuse enforced base table DriverViewItem`);
+    SafetyGate.AssertSafeToExecute(`SELECT * FROM ${s}.vwDriverViewItems`, activeDialect, true, { ProtectedBaseTables: protectedTables, Entities: driverEntities });
+
+    let fnRlsRefused = false;
+    try {
+        ClientClauseScreen.AssertNoForbiddenFunctionCalls(`SELECT ${s}.fn_rls_drivernativeitem_read(1)`, activeDialect, 'caller SQL');
+    } catch {
+        fnRlsRefused = true;
+    }
+    Assert(fnRlsRefused, `NRP11 [${h.EngineLabel}] S1 ClientClauseScreen MUST refuse fn_rls_* calls`);
+
+    // 4g. B2: Per-operation hybrid enforcement on View entity (Read is View, Create is Native!)
+    Assert(
+        viewPlan.NativeOperations.includes('Create'),
+        `NRP11 [${h.EngineLabel}] B2 View-Read entity must retain Native Create policy`
+    );
+    await expectWriteBlocked(
+        'B2 View-entity cross-user native Create',
+        isPG
+            ? `INSERT INTO "${s}"."DriverViewItem" ("ID","OwnerUserID","Title") VALUES ('99999999-2222-4222-8222-900000000001','${USER_B_ID}','Wrong Owner')`
+            : `INSERT INTO [${s}].[DriverViewItem] ([ID],[OwnerUserID],[Title]) VALUES ('99999999-2222-4222-8222-900000000001','${USER_B_ID}',N'Wrong Owner')`,
+        p.UserA
+    );
+
+    // 5. Verify View-Wrapper enforcement across UserA, UserB, UserExempt, and Unstamped!
+    const viewQuerySQL = isPG
+        ? `SELECT "ID" FROM "${s}"."vwDriverViewItems"`
+        : `SELECT [ID] FROM [${s}].[vwDriverViewItems]`;
+    const viewChecks: Array<{ Name: string; User: UserInfo | null; Expected: string[] }> = [
+        { Name: 'UserA', User: p.UserA, Expected: [NormalizeUUID(SEED_ROW_IDS.A1)] },
+        { Name: 'UserB', User: p.UserB, Expected: [NormalizeUUID(SEED_ROW_IDS.B1)] },
+        { Name: 'UserExempt', User: p.UserExempt, Expected: [NormalizeUUID(SEED_ROW_IDS.A1), NormalizeUUID(SEED_ROW_IDS.B1)].sort() },
+        { Name: 'Unstamped', User: null, Expected: [] },
+    ];
+    for (const vc of viewChecks) {
+        const rows = await RLSSessionContext.Instance.RunWithoutUser(() =>
+            h.ServiceProvider.ExecuteSQL<{ ID: string }>(
+                viewQuerySQL,
+                undefined,
+                { description: `NRP11 view-wrapper parity ${vc.Name}`, ignoreLogging: true },
+                vc.User ?? undefined
+            )
+        );
+        const ids = rows.map(r => NormalizeUUID(r.ID)).sort();
+        Assert(
+            JSON.stringify(ids) === JSON.stringify(vc.Expected),
+            `NRP11 [${h.EngineLabel}] View-wrapper parity mismatch for ${vc.Name}: expected ${JSON.stringify(vc.Expected)}, got ${JSON.stringify(ids)}`
+        );
+    }
+
+    // 5b. Verify unstamped BypassProvider sees ALL rows through the View-Wrapper (proves bypass role works in views on BOTH SQL Server and PG!)
+    if (isPG) {
+        await h.ExecAdminDDL(`
+            GRANT SELECT ON "${s}"."vwDriverViewItems_Unfiltered" TO "${h.BypassLoginName}";
+            GRANT SELECT ON "${s}"."vwDriverViewItems" TO "${h.BypassLoginName}";
+        `);
+    }
+    const bypassViewRows = await h.BypassProvider.ExecuteSQL<{ ID: string }>(
+        viewQuerySQL,
+        undefined,
+        { description: 'NRP11 view-wrapper bypass-role read', ignoreLogging: true }
+    );
+    const bypassViewIds = bypassViewRows.map(r => NormalizeUUID(r.ID)).sort();
+    const expectedAllViewIds = [NormalizeUUID(SEED_ROW_IDS.A1), NormalizeUUID(SEED_ROW_IDS.B1)].sort();
+    Assert(
+        JSON.stringify(bypassViewIds) === JSON.stringify(expectedAllViewIds),
+        `NRP11 [${h.EngineLabel}] BypassProvider must see all rows through View-Wrapper: expected ${JSON.stringify(expectedAllViewIds)}, got ${JSON.stringify(bypassViewIds)}`
+    );
+
+    // 6. On PostgreSQL, also prove the generated SECURITY DEFINER helper handles self-referencing policies without recursion!
+    if (isPG) {
+        const selfPerms: EntityPermissionInfo[] = [
+            new EntityPermissionInfo({ EntityID: selfEntityId, RoleID: UI_ROLE_ID, CanRead: true, ReadRLSFilterID: fSelfId }),
+        ];
+        const selfPlan = GenerateEntityRLSEnforcementPlan(
+            driver,
+            selfEntity,
+            selfPerms,
+            filtersMap,
+            catalog,
+            { Mode: 'all' },
+            { BypassRoleName: h.BypassRoleName }
+        );
+        Assert(
+            selfPlan.Enabled && selfPlan.EffectiveLayer === 'Native' && selfPlan.Rules.RequiresSelfReferenceHelper,
+            'NRP11 [PostgreSQL] self-referencing filter must emit Native + SECURITY DEFINER helper'
+        );
+
+        const groupAllowed = '66666666-1111-4111-8111-600000000001';
+        const groupDenied = '66666666-1111-4111-8111-600000000002';
+        await h.ExecAdminDDL(`
+            CREATE TABLE "${s}"."DriverSelfRefItem" (
+                "ID" uuid PRIMARY KEY,
+                "GroupID" uuid NOT NULL,
+                "OwnerUserID" uuid NOT NULL,
+                "IsDenied" boolean NOT NULL DEFAULT FALSE
+            );
+            CREATE VIEW "${s}"."vwDriverSelfRefItems" AS SELECT * FROM "${s}"."DriverSelfRefItem";
+            INSERT INTO "${s}"."DriverSelfRefItem" ("ID","GroupID","OwnerUserID","IsDenied") VALUES
+                ('66666666-2222-4222-8222-600000000001','${groupAllowed}','${USER_A_ID}',FALSE),
+                ('66666666-2222-4222-8222-600000000002','${groupDenied}','${USER_A_ID}',FALSE),
+                ('66666666-2222-4222-8222-600000000003','${groupDenied}','${USER_A_ID}',TRUE);
+            -- S1: Transfer table ownership to the non-bypass service login (NO BYPASSRLS, NO SUPERUSER)
+            -- while fn_rls_* is owned by bypassRole (mj_rls_bypass, also NO BYPASSRLS/NO SUPERUSER)
+            -- so FORCE ROW LEVEL SECURITY + SECURITY DEFINER short-circuits via pg_has_role without recursion!
+            ALTER TABLE "${s}"."DriverSelfRefItem" OWNER TO "${h.ServiceLoginName}";
+            GRANT SELECT ON "${s}"."DriverSelfRefItem" TO "${h.BypassRoleName}";
+            GRANT SELECT ON "${s}"."vwDriverSelfRefItems" TO "${h.ServiceLoginName}";
+        `);
+        await h.ExecAdminDDL(selfPlan.EnforcementDDL);
+        await h.ExecAdminDDL(`GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA "${s}" TO "${h.ServiceLoginName}";`);
+
+        const selfRows = await h.ServiceProvider.ExecuteSQL<{ ID: string }>(
+            `SELECT "ID" FROM "${s}"."DriverSelfRefItem"`,
+            undefined,
+            { description: 'NRP11 PG self-ref SECURITY DEFINER read (non-bypass table owner)', ignoreLogging: true },
+            p.UserA
+        );
+        Assert(
+            selfRows.length === 1 && UUIDsEqual(selfRows[0].ID, '66666666-2222-4222-8222-600000000001'),
+            `NRP11 [PostgreSQL] self-ref SECURITY DEFINER helper must return only the 1 non-denied row even when table owner is non-bypass service login (got ${JSON.stringify(selfRows)})`
+        );
+    }
+
+    // 7. S3: Cross-table enforced policy composition (Policy A reads Table B, where Table B is ALSO natively RLS-enforced) on BOTH DBs!
+    const tblBEntityId = '55555555-7777-4777-8777-000000000001';
+    const tblAEntityId = '55555555-7777-4777-8777-000000000002';
+    const fTblBId = '55555555-7777-4777-8777-000000000011';
+    const fTblAId = '55555555-7777-4777-8777-000000000012';
+    const tblBEntity = makeEntityInfo({
+        ID: tblBEntityId,
+        Name: 'Driver Enforced Parent B',
+        BaseTable: 'DriverEnforcedB',
+        BaseView: 'vwDriverEnforcedBs',
+        Fields: [
+            { Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier', SQLFullType: 'UNIQUEIDENTIFIER' },
+            { Name: 'OwnerUserID', Type: 'uniqueidentifier', SQLFullType: 'UNIQUEIDENTIFIER' },
+        ],
+    });
+    const tblAEntity = makeEntityInfo({
+        ID: tblAEntityId,
+        Name: 'Driver Enforced Child A',
+        BaseTable: 'DriverEnforcedA',
+        BaseView: 'vwDriverEnforcedAs',
+        Fields: [
+            { Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier', SQLFullType: 'UNIQUEIDENTIFIER' },
+            { Name: 'ParentBID', Type: 'uniqueidentifier', SQLFullType: 'UNIQUEIDENTIFIER' },
+        ],
+    });
+    const fTblB = new RowLevelSecurityFilterInfo({
+        ID: fTblBId,
+        Name: 'Own B',
+        FilterText: isPG ? `"OwnerUserID" = '{{UserID}}'` : `[OwnerUserID] = '{{UserID}}'`,
+    });
+    // S3a: Self-contained Filter A reading enforced Table B (intended MJ semantics:
+    // filters MUST carry their own predicate on B and never rely on implicit cascading).
+    const fTblA = new RowLevelSecurityFilterInfo({
+        ID: fTblAId,
+        Name: 'A via Enforced B (self-contained)',
+        FilterText: isPG
+            ? `"ParentBID" IN (SELECT b."ID" FROM "${s}"."DriverEnforcedB" b WHERE b."OwnerUserID" = '{{UserID}}')`
+            : `[ParentBID] IN (SELECT b.[ID] FROM [${s}].[DriverEnforcedB] b WHERE b.[OwnerUserID] = '{{UserID}}')`,
+    });
+    // S3b: Non-self-contained Filter AImplicit omitting the predicate on B, used to pin
+    // the documented engine boundary live: SQL Server does NOT evaluate Table B's
+    // SECURITY POLICY inside fn_rls_A (matching App layer), whereas PostgreSQL inline
+    // CREATE POLICY DOES intersect Table B's policy (fail-closed).
+    const tblAImplicitEntityId = '44444444-7777-4777-8777-000000000003';
+    const fTblAImplicitId = '55555555-7777-4777-8777-000000000013';
+    const tblAImplicitEntity = makeEntityInfo({
+        ID: tblAImplicitEntityId,
+        Name: 'Driver Enforced Child A Implicit',
+        BaseTable: 'DriverEnforcedAImplicit',
+        BaseView: 'vwDriverEnforcedAImplicits',
+        Fields: [
+            { Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier', SQLFullType: 'UNIQUEIDENTIFIER' },
+            { Name: 'ParentBID', Type: 'uniqueidentifier', SQLFullType: 'UNIQUEIDENTIFIER' },
+        ],
+    });
+    const fTblAImplicit = new RowLevelSecurityFilterInfo({
+        ID: fTblAImplicitId,
+        Name: 'A via Enforced B (bare subquery)',
+        FilterText: isPG
+            ? `"ParentBID" IN (SELECT b."ID" FROM "${s}"."DriverEnforcedB" b)`
+            : `[ParentBID] IN (SELECT b.[ID] FROM [${s}].[DriverEnforcedB] b)`,
+    });
+    const abCatalog = BuildRLSFilterCatalogFromMetadata([tblBEntity, tblAEntity, tblAImplicitEntity], s);
+    const abFilters = new Map<string, RowLevelSecurityFilterInfo>([
+        [fTblBId, fTblB],
+        [fTblAId, fTblA],
+        [fTblAImplicitId, fTblAImplicit],
+    ]);
+    const planB = GenerateEntityRLSEnforcementPlan(
+        driver,
+        tblBEntity,
+        [
+            new EntityPermissionInfo({ EntityID: tblBEntityId, RoleID: EXEMPT_ROLE_ID, Type: 'Allow', CanRead: true }),
+            new EntityPermissionInfo({ EntityID: tblBEntityId, RoleID: UI_ROLE_ID, Type: 'Allow', CanRead: true, ReadRLSFilterID: fTblBId }),
+        ],
+        abFilters,
+        abCatalog,
+        { Mode: 'all' },
+        { BypassRoleName: h.BypassRoleName }
+    );
+    const planA = GenerateEntityRLSEnforcementPlan(
+        driver,
+        tblAEntity,
+        [
+            new EntityPermissionInfo({ EntityID: tblAEntityId, RoleID: EXEMPT_ROLE_ID, Type: 'Allow', CanRead: true }),
+            new EntityPermissionInfo({ EntityID: tblAEntityId, RoleID: UI_ROLE_ID, Type: 'Allow', CanRead: true, ReadRLSFilterID: fTblAId }),
+        ],
+        abFilters,
+        abCatalog,
+        { Mode: 'all' },
+        { BypassRoleName: h.BypassRoleName }
+    );
+    const planAImplicit = GenerateEntityRLSEnforcementPlan(
+        driver,
+        tblAImplicitEntity,
+        [
+            new EntityPermissionInfo({ EntityID: tblAImplicitEntityId, RoleID: EXEMPT_ROLE_ID, Type: 'Allow', CanRead: true }),
+            new EntityPermissionInfo({ EntityID: tblAImplicitEntityId, RoleID: UI_ROLE_ID, Type: 'Allow', CanRead: true, ReadRLSFilterID: fTblAImplicitId }),
+        ],
+        abFilters,
+        abCatalog,
+        { Mode: 'all' },
+        { BypassRoleName: h.BypassRoleName }
+    );
+    const rowBAlice = '77777777-aaaa-4aaa-8aaa-000000000001';
+    const rowBBob = '77777777-aaaa-4aaa-8aaa-000000000002';
+    const rowAAlice = '77777777-bbbb-4bbb-8bbb-000000000001';
+    const rowABob = '77777777-bbbb-4bbb-8bbb-000000000002';
+    if (isPG) {
+        await h.ExecAdminDDL(`
+            CREATE TABLE "${s}"."DriverEnforcedB" ("ID" uuid PRIMARY KEY, "OwnerUserID" uuid NOT NULL);
+            CREATE VIEW "${s}"."vwDriverEnforcedBs" AS SELECT * FROM "${s}"."DriverEnforcedB";
+            CREATE TABLE "${s}"."DriverEnforcedA" ("ID" uuid PRIMARY KEY, "ParentBID" uuid NOT NULL);
+            CREATE VIEW "${s}"."vwDriverEnforcedAs" AS SELECT * FROM "${s}"."DriverEnforcedA";
+            CREATE TABLE "${s}"."DriverEnforcedAImplicit" ("ID" uuid PRIMARY KEY, "ParentBID" uuid NOT NULL);
+            CREATE VIEW "${s}"."vwDriverEnforcedAImplicits" AS SELECT * FROM "${s}"."DriverEnforcedAImplicit";
+            INSERT INTO "${s}"."DriverEnforcedB" ("ID","OwnerUserID") VALUES ('${rowBAlice}','${USER_A_ID}'), ('${rowBBob}','${USER_B_ID}');
+            INSERT INTO "${s}"."DriverEnforcedA" ("ID","ParentBID") VALUES ('${rowAAlice}','${rowBAlice}'), ('${rowABob}','${rowBBob}');
+            INSERT INTO "${s}"."DriverEnforcedAImplicit" ("ID","ParentBID") VALUES ('${rowAAlice}','${rowBAlice}'), ('${rowABob}','${rowBBob}');
+            GRANT SELECT ON "${s}"."DriverEnforcedB", "${s}"."vwDriverEnforcedBs", "${s}"."DriverEnforcedA", "${s}"."vwDriverEnforcedAs", "${s}"."DriverEnforcedAImplicit", "${s}"."vwDriverEnforcedAImplicits" TO "${h.ServiceLoginName}";
+        `);
+    } else {
+        await h.ExecAdminDDL(`
+            CREATE TABLE [${s}].[DriverEnforcedB] ([ID] UNIQUEIDENTIFIER NOT NULL PRIMARY KEY, [OwnerUserID] UNIQUEIDENTIFIER NOT NULL);
+            GO
+            CREATE VIEW [${s}].[vwDriverEnforcedBs] AS SELECT * FROM [${s}].[DriverEnforcedB];
+            GO
+            CREATE TABLE [${s}].[DriverEnforcedA] ([ID] UNIQUEIDENTIFIER NOT NULL PRIMARY KEY, [ParentBID] UNIQUEIDENTIFIER NOT NULL);
+            GO
+            CREATE VIEW [${s}].[vwDriverEnforcedAs] AS SELECT * FROM [${s}].[DriverEnforcedA];
+            GO
+            CREATE TABLE [${s}].[DriverEnforcedAImplicit] ([ID] UNIQUEIDENTIFIER NOT NULL PRIMARY KEY, [ParentBID] UNIQUEIDENTIFIER NOT NULL);
+            GO
+            CREATE VIEW [${s}].[vwDriverEnforcedAImplicits] AS SELECT * FROM [${s}].[DriverEnforcedAImplicit];
+            GO
+            INSERT INTO [${s}].[DriverEnforcedB] ([ID],[OwnerUserID]) VALUES ('${rowBAlice}','${USER_A_ID}'), ('${rowBBob}','${USER_B_ID}');
+            INSERT INTO [${s}].[DriverEnforcedA] ([ID],[ParentBID]) VALUES ('${rowAAlice}','${rowBAlice}'), ('${rowABob}','${rowBBob}');
+            INSERT INTO [${s}].[DriverEnforcedAImplicit] ([ID],[ParentBID]) VALUES ('${rowAAlice}','${rowBAlice}'), ('${rowABob}','${rowBBob}');
+        `);
+    }
+    await h.ExecAdminDDL(planB.EnforcementDDL);
+    await h.ExecAdminDDL(planA.EnforcementDDL);
+    await h.ExecAdminDDL(planAImplicit.EnforcementDDL);
+
+    // S3a: Self-contained Policy A referencing enforced Table B -> 100% parity on BOTH SQL Server and PostgreSQL
+    const readASQL = isPG ? `SELECT "ID" FROM "${s}"."DriverEnforcedA"` : `SELECT [ID] FROM [${s}].[DriverEnforcedA]`;
+    const aRowsAlice = await h.ServiceProvider.ExecuteSQL<{ ID: string }>(readASQL, undefined, { description: 'NRP11 S3a A->B Alice', ignoreLogging: true }, p.UserA);
+    const aRowsBob = await h.ServiceProvider.ExecuteSQL<{ ID: string }>(readASQL, undefined, { description: 'NRP11 S3a A->B Bob', ignoreLogging: true }, p.UserB);
+    const aRowsExempt = await h.ServiceProvider.ExecuteSQL<{ ID: string }>(readASQL, undefined, { description: 'NRP11 S3a A->B Exempt', ignoreLogging: true }, p.UserExempt);
+    Assert(
+        aRowsAlice.length === 1 && UUIDsEqual(aRowsAlice[0].ID, rowAAlice),
+        `NRP11 [${h.EngineLabel}] S3a self-contained Policy A reading enforced Table B must return only Alice's linked row for Alice (got ${JSON.stringify(aRowsAlice)})`
+    );
+    Assert(
+        aRowsBob.length === 1 && UUIDsEqual(aRowsBob[0].ID, rowABob),
+        `NRP11 [${h.EngineLabel}] S3a self-contained Policy A reading enforced Table B must return only Bob's linked row for Bob (got ${JSON.stringify(aRowsBob)})`
+    );
+    Assert(
+        aRowsExempt.length === 2,
+        `NRP11 [${h.EngineLabel}] S3a Exempt persona must see both rows across enforced Table A & B (got ${aRowsExempt.length})`
+    );
+
+    // S3b: Bare subquery against enforced Table B pins the documented cross-engine difference:
+    // SQL Server does NOT cascade Table B's SECURITY POLICY inside fn_rls_A (returns 2 rows, matching app-layer),
+    // while PostgreSQL inline CREATE POLICY DOES intersect Table B's policy (fail-closed, returns 1 row).
+    const readAImplicitSQL = isPG ? `SELECT "ID" FROM "${s}"."DriverEnforcedAImplicit"` : `SELECT [ID] FROM [${s}].[DriverEnforcedAImplicit]`;
+    const aImpAlice = await h.ServiceProvider.ExecuteSQL<{ ID: string }>(readAImplicitSQL, undefined, { description: 'NRP11 S3b AImplicit->B Alice', ignoreLogging: true }, p.UserA);
+    if (isPG) {
+        Assert(
+            aImpAlice.length === 1 && UUIDsEqual(aImpAlice[0].ID, rowAAlice),
+            `NRP11 [PostgreSQL] S3b inline Policy A referencing enforced Table B must intersect Table B's policy fail-closed (got ${JSON.stringify(aImpAlice)})`
+        );
+    } else {
+        Assert(
+            aImpAlice.length === 2,
+            `NRP11 [SQL Server] S3b SECURITY POLICY predicate TVF does not cascade Table B's policy (must see 2 rows, proving filters must be self-contained; got ${JSON.stringify(aImpAlice)})`
+        );
+    }
+
+    // 10. N3: IS-A parent-column inheritance live parity on BOTH SQL Server and PostgreSQL!
+    //     Child table `DriverIsaChild` inherits `OwnerUserID` from `DriverIsaParent` via shared PK `ID`.
+    //     Verify `GenerateEntityRLSEnforcementPlan` classifies `Native`, emits the parent-table join
+    //     in the predicate DDL, and filters rows accurately on both engines!
+    const isaParentEntityId = '44444444-8888-4888-8888-000000000001';
+    const isaChildEntityId = '44444444-8888-4888-8888-000000000002';
+    const fIsaChildId = '55555555-8888-4888-8888-000000000001';
+    const isaParentEntity = makeEntityInfo({
+        ID: isaParentEntityId,
+        Name: 'Driver ISA Parent',
+        BaseTable: 'DriverIsaParent',
+        BaseView: 'vwDriverIsaParents',
+        Fields: [
+            { Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier', SQLFullType: 'UNIQUEIDENTIFIER' },
+            { Name: 'OwnerUserID', Type: 'uniqueidentifier', SQLFullType: 'UNIQUEIDENTIFIER' },
+        ],
+    });
+    const isaChildEntity = makeEntityInfo({
+        ID: isaChildEntityId,
+        Name: 'Driver ISA Child',
+        BaseTable: 'DriverIsaChild',
+        BaseView: 'vwDriverIsaChildren',
+        Fields: [
+            { Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier', SQLFullType: 'UNIQUEIDENTIFIER' },
+            { Name: 'ChildTitle', Type: 'nvarchar', SQLFullType: 'NVARCHAR(200)' },
+        ],
+    });
+    Object.defineProperty(isaChildEntity, 'ParentID', { value: isaParentEntityId, configurable: true });
+    const fIsaChild = new RowLevelSecurityFilterInfo({
+        ID: fIsaChildId,
+        Name: 'ISA Child Own via Parent OwnerUserID',
+        FilterText: isPG ? `"OwnerUserID" = '{{UserID}}'` : `[OwnerUserID] = '{{UserID}}'`,
+    });
+    const isaCatalog = BuildRLSFilterCatalogFromMetadata([isaParentEntity, isaChildEntity], s);
+    const isaFilters = new Map<string, RowLevelSecurityFilterInfo>([[fIsaChildId, fIsaChild]]);
+    const planIsaChild = GenerateEntityRLSEnforcementPlan(
+        driver,
+        isaChildEntity,
+        [
+            new EntityPermissionInfo({ EntityID: isaChildEntityId, RoleID: EXEMPT_ROLE_ID, Type: 'Allow', CanRead: true }),
+            new EntityPermissionInfo({ EntityID: isaChildEntityId, RoleID: UI_ROLE_ID, Type: 'Allow', CanRead: true, ReadRLSFilterID: fIsaChildId }),
+        ],
+        isaFilters,
+        isaCatalog,
+        { Mode: 'all' },
+        { BypassRoleName: h.BypassRoleName }
+    );
+    Assert(
+        planIsaChild.EffectiveLayer === 'Native' &&
+            planIsaChild.Rules.RequiredParentJoins.some(j => j.toLowerCase().endsWith('.driverisaparent')),
+        `NRP11 [${h.EngineLabel}] N3 IS-A child entity must classify Native with RequiredParentJoins=[${s}.DriverIsaParent] (got layer=${planIsaChild.EffectiveLayer}, joins=${JSON.stringify(planIsaChild.Rules.RequiredParentJoins)})`
+    );
+    const rowIsaAlice = '88888888-aaaa-4aaa-8aaa-000000000001';
+    const rowIsaBob = '88888888-aaaa-4aaa-8aaa-000000000002';
+    if (isPG) {
+        await h.ExecAdminDDL(`
+            CREATE TABLE "${s}"."DriverIsaParent" ("ID" uuid PRIMARY KEY, "OwnerUserID" uuid NOT NULL);
+            CREATE TABLE "${s}"."DriverIsaChild" ("ID" uuid PRIMARY KEY REFERENCES "${s}"."DriverIsaParent"("ID"), "ChildTitle" varchar(200) NOT NULL);
+            CREATE VIEW "${s}"."vwDriverIsaChildren" AS
+                SELECT c."ID", p."OwnerUserID", c."ChildTitle"
+                FROM "${s}"."DriverIsaChild" c
+                JOIN "${s}"."DriverIsaParent" p ON p."ID" = c."ID";
+            INSERT INTO "${s}"."DriverIsaParent" ("ID","OwnerUserID") VALUES ('${rowIsaAlice}','${USER_A_ID}'), ('${rowIsaBob}','${USER_B_ID}');
+            INSERT INTO "${s}"."DriverIsaChild" ("ID","ChildTitle") VALUES ('${rowIsaAlice}','Alice Child'), ('${rowIsaBob}','Bob Child');
+            GRANT SELECT ON "${s}"."DriverIsaParent", "${s}"."DriverIsaChild", "${s}"."vwDriverIsaChildren" TO "${h.ServiceLoginName}";
+        `);
+    } else {
+        await h.ExecAdminDDL(`
+            CREATE TABLE [${s}].[DriverIsaParent] ([ID] UNIQUEIDENTIFIER NOT NULL PRIMARY KEY, [OwnerUserID] UNIQUEIDENTIFIER NOT NULL);
+            CREATE TABLE [${s}].[DriverIsaChild] ([ID] UNIQUEIDENTIFIER NOT NULL PRIMARY KEY REFERENCES [${s}].[DriverIsaParent]([ID]), [ChildTitle] NVARCHAR(200) NOT NULL);
+            GO
+            CREATE VIEW [${s}].[vwDriverIsaChildren] AS
+                SELECT c.[ID], p.[OwnerUserID], c.[ChildTitle]
+                FROM [${s}].[DriverIsaChild] c
+                INNER JOIN [${s}].[DriverIsaParent] p ON p.[ID] = c.[ID];
+            GO
+            INSERT INTO [${s}].[DriverIsaParent] ([ID],[OwnerUserID]) VALUES ('${rowIsaAlice}','${USER_A_ID}'), ('${rowIsaBob}','${USER_B_ID}');
+            INSERT INTO [${s}].[DriverIsaChild] ([ID],[ChildTitle]) VALUES ('${rowIsaAlice}',N'Alice Child'), ('${rowIsaBob}',N'Bob Child');
+        `);
+    }
+    await h.ExecAdminDDL(planIsaChild.EnforcementDDL);
+
+    const readIsaSQL = isPG ? `SELECT "ID" FROM "${s}"."DriverIsaChild"` : `SELECT [ID] FROM [${s}].[DriverIsaChild]`;
+    const isaAliceRows = await h.ServiceProvider.ExecuteSQL<{ ID: string }>(readIsaSQL, undefined, { description: 'NRP11 N3 ISA Alice', ignoreLogging: true }, p.UserA);
+    const isaBobRows = await h.ServiceProvider.ExecuteSQL<{ ID: string }>(readIsaSQL, undefined, { description: 'NRP11 N3 ISA Bob', ignoreLogging: true }, p.UserB);
+    const isaExemptRows = await h.ServiceProvider.ExecuteSQL<{ ID: string }>(readIsaSQL, undefined, { description: 'NRP11 N3 ISA Exempt', ignoreLogging: true }, p.UserExempt);
+    Assert(
+        isaAliceRows.length === 1 && UUIDsEqual(isaAliceRows[0].ID, rowIsaAlice),
+        `NRP11 [${h.EngineLabel}] N3 IS-A child Native RLS must return only Alice's row via parent join (got ${JSON.stringify(isaAliceRows)})`
+    );
+    Assert(
+        isaBobRows.length === 1 && UUIDsEqual(isaBobRows[0].ID, rowIsaBob),
+        `NRP11 [${h.EngineLabel}] N3 IS-A child Native RLS must return only Bob's row via parent join (got ${JSON.stringify(isaBobRows)})`
+    );
+    Assert(
+        isaExemptRows.length === 2,
+        `NRP11 [${h.EngineLabel}] N3 IS-A child Exempt persona must see both rows (got ${isaExemptRows.length})`
+    );
+}
+
 export const NativeRLSProofSliceChecks: readonly NamedCheck[] = [
     {
         Id: 'native-rls-proof-slice.NRP1',
@@ -965,6 +1885,12 @@ export const NativeRLSProofSliceChecks: readonly NamedCheck[] = [
         Name: 'NRP10: Real MJ server unstamped-caller census (UserCache, Metadata, BaseEngine, RunView, RunAfterCommit, Scheduler -> 0 unstamped)',
         RequiresMutation: true,
         Fn: nrp10RealServerUnstampedCallerCensus,
+    },
+    {
+        Id: 'native-rls-proof-slice.NRP11',
+        Name: 'NRP11: Live driver DDL dual-DB parity (Native + 3VL write block + View wrapper + PG SECURITY DEFINER self-reference)',
+        RequiresMutation: true,
+        Fn: nrp11GeneratedDriverDDLLiveParity,
     },
 ];
 

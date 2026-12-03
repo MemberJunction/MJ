@@ -1,11 +1,18 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
+    AssertEntityEligibleForRLSEnforcement,
     BuildRLSSessionStamp,
+    DatabaseProviderBase,
     EMPTY_RLS_SESSION_STAMP,
     RLS_SESSION_KEYS,
     RLSSessionContext,
     UserInfo,
+    ValidateRLSSessionStampLengths,
     WellKnownUserSource,
+    type BaseEntity,
+    type EntityDeleteOptions,
+    type EntitySaveOptions,
     type IRLSRequestIdentityTracker,
 } from '../index';
 
@@ -249,5 +256,77 @@ describe('RLSSessionContext', () => {
             })
         ).toThrow('boom');
         expect(RLSSessionContext.Instance.GetAmbientUser()).toBeNull();
+    });
+
+    it('ValidateRLSSessionStampLengths fails closed with userId and email when a key exceeds maxChars', () => {
+        const roles = Array.from({ length: 110 }, (_, idx) => ({
+            RoleID: `aaaaaaaa-bbbb-4ccc-8ddd-${String(idx).padStart(12, '0')}`,
+            Role: `Role${idx}`,
+        }));
+        const user = makeUser({
+            ID: '11111111-2222-3333-4444-555555555555',
+            Email: 'manyroles@example.com',
+            UserRoles: roles,
+        });
+        const stamp = BuildRLSSessionStamp(user);
+        expect(() => ValidateRLSSessionStampLengths(stamp, 4000)).toThrow(
+            /userId=11111111-2222-3333-4444-555555555555, email=manyroles@example\.com.*4000.*~108 UUID roles/
+        );
+    });
+
+    it('AssertEntityEligibleForRLSEnforcement blocks MJ: Users and MJ: User Roles unless AllowBootstrapEntities is true', () => {
+        expect(() => AssertEntityEligibleForRLSEnforcement('MJ: Users')).toThrow(/bootstrap entity 'MJ: Users'/i);
+        expect(() => AssertEntityEligibleForRLSEnforcement('MJ: User Roles')).toThrow(/bootstrap entity 'MJ: User Roles'/i);
+        expect(() => AssertEntityEligibleForRLSEnforcement('MJ: Users', { AllowBootstrapEntities: true })).not.toThrow();
+        expect(() => AssertEntityEligibleForRLSEnforcement('MJ: User Roles', { AllowBootstrapEntities: true })).not.toThrow();
+        expect(() => AssertEntityEligibleForRLSEnforcement('MJ: Conversations')).not.toThrow();
+    });
+
+    it('DatabaseProviderBase.Save and Delete always bind the explicit user over a differing ambient user and restore outer scope', async () => {
+        const storage = new AsyncLocalStorage<UserInfo | null>();
+        const asyncTracker: IRLSRequestIdentityTracker = {
+            IsAsyncSafe: true,
+            RunWithUser: <T>(user: UserInfo | null, fn: () => T): T => storage.run(user, fn),
+            RunWithoutUser: <T>(fn: () => T): T => storage.run(null, fn),
+            GetAmbientUser: (): UserInfo | null => storage.getStore() ?? null,
+        };
+        RLSSessionContext.Instance.SetTracker(asyncTracker);
+
+        const alice = makeUser({ ID: '11111111-1111-4111-8111-111111111111', Email: 'alice@example.com' });
+        const system = makeUser({ ID: 'ecafccec-6a37-ef11-86d4-000d3a4e707e', Email: 'system@example.com' });
+        const observedAmbientDuringOp: Array<string | null> = [];
+
+        const fakeProto = Object.create(DatabaseProviderBase.prototype) as DatabaseProviderBase & {
+            saveWithBoundContext: (e: BaseEntity, u: UserInfo, o: EntitySaveOptions) => Promise<{}>;
+            deleteWithBoundContext: (e: BaseEntity, o: EntityDeleteOptions, u: UserInfo) => Promise<boolean>;
+        };
+        fakeProto.saveWithBoundContext = async () => {
+            await Promise.resolve();
+            observedAmbientDuringOp.push(RLSSessionContext.Instance.GetAmbientUser()?.ID ?? null);
+            return {};
+        };
+        fakeProto.deleteWithBoundContext = async () => {
+            await Promise.resolve();
+            observedAmbientDuringOp.push(RLSSessionContext.Instance.GetAmbientUser()?.ID ?? null);
+            return true;
+        };
+
+        // System-inside-user Save & Delete
+        await RLSSessionContext.Instance.RunWithUser(alice, async () => {
+            await fakeProto.Save({} as BaseEntity, system, {} as EntitySaveOptions);
+            expect(RLSSessionContext.Instance.GetAmbientUser()?.ID).toBe(alice.ID);
+            await fakeProto.Delete({} as BaseEntity, {} as EntityDeleteOptions, system);
+            expect(RLSSessionContext.Instance.GetAmbientUser()?.ID).toBe(alice.ID);
+        });
+
+        // User-inside-System Save & Delete
+        await RLSSessionContext.Instance.RunWithUser(system, async () => {
+            await fakeProto.Save({} as BaseEntity, alice, {} as EntitySaveOptions);
+            expect(RLSSessionContext.Instance.GetAmbientUser()?.ID).toBe(system.ID);
+            await fakeProto.Delete({} as BaseEntity, {} as EntityDeleteOptions, alice);
+            expect(RLSSessionContext.Instance.GetAmbientUser()?.ID).toBe(system.ID);
+        });
+
+        expect(observedAmbientDuringOp).toEqual([system.ID, system.ID, alice.ID, alice.ID]);
     });
 });

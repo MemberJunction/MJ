@@ -30,10 +30,11 @@ import {
     OracleResult,
     SuiteFixtureContext
 } from '@memberjunction/testing-engine';
-import { DatabaseProviderBase, Metadata, ProviderType } from '@memberjunction/core';
+import { DatabaseProviderBase, Metadata, ProviderType, RLSSessionContext } from '@memberjunction/core';
 import type { UserInfo, IMetadataProvider } from '@memberjunction/core';
 import { SQLServerDataProvider, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
-import { UserCache } from '@memberjunction/generic-database-provider';
+import { GenericDatabaseProvider, UserCache } from '@memberjunction/generic-database-provider';
+import { ArmRLSStampingCensus, IsRLSStampingCensusEnabled, type RLSStampingCensusScope } from './rls-census';
 import type sql from 'mssql';
 import {
     getActiveIntegrationStorage,
@@ -320,10 +321,22 @@ export class IntegrationTestDriver extends BaseTestDriver {
         const firstOutcome = outcomes.length;
         const firstOracle = oracleResults.length;
         let setupFailed = false;
+        const censusScope: RLSStampingCensusScope | null =
+            IsRLSStampingCensusEnabled() &&
+            transport === 'server' &&
+            checkCtx.Provider instanceof GenericDatabaseProvider
+                ? ArmRLSStampingCensus(checkCtx.Provider)
+                : null;
+        const runWithEntryUser = async <R>(fn: () => Promise<R>): Promise<R> => {
+            if (censusScope && checkCtx.User && !RLSSessionContext.Instance.GetAmbientUser()) {
+                return RLSSessionContext.Instance.RunWithUser(checkCtx.User, fn);
+            }
+            return fn();
+        };
         try {
             if (lifecycle) {
                 setupFailed = true;
-                await lifecycle.Setup(checkCtx);
+                await runWithEntryUser(() => lifecycle.Setup(checkCtx));
                 setupFailed = false;
             }
             for (const check of bundle) {
@@ -342,7 +355,9 @@ export class IntegrationTestDriver extends BaseTestDriver {
                         LIVE_MODEL_GATE_ALLOWANCE);
                     continue;
                 }
-                await this.runCheck(context, checkCtx, check.Id, check.Name, check.Fn, transport, oracleResults, outcomes, markTimedOut, deadline);
+                await runWithEntryUser(() =>
+                    this.runCheck(context, checkCtx, check.Id, check.Name, check.Fn, transport, oracleResults, outcomes, markTimedOut, deadline)
+                );
             }
 
             // A bundle whose every check was gated out ran NOTHING, and used to report PASS for it.
@@ -379,6 +394,24 @@ export class IntegrationTestDriver extends BaseTestDriver {
                     await lifecycle.Teardown(checkCtx);
                 } catch (tdErr) {
                     this.logToTestRun(context, 'warn', `${bundleType} teardown warning: ${(tdErr as Error).message}`);
+                }
+            }
+            if (censusScope) {
+                const unstamped = censusScope.DrainUniqueLabels();
+                censusScope.Restore();
+                if (unstamped.length > 0) {
+                    const censusId = `${bundleType}.rls-stamping-census`;
+                    const censusMsg =
+                        `RLS Stamping Census FAILED in bundle '${bundleType}': ${unstamped.length} unstamped SQL caller label(s) observed: [${unstamped.join(', ')}]`;
+                    oracleResults.push({
+                        oracleType: censusId,
+                        passed: false,
+                        score: 0,
+                        message: censusMsg,
+                        details: { DurationMs: 0, UnstampedLabels: unstamped },
+                    });
+                    outcomes.push({ Name: censusId, Passed: false, DurationMs: 0, Error: censusMsg });
+                    this.logToTestRun(context, 'error', `✗ ${censusMsg}`);
                 }
             }
         }

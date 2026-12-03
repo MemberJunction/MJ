@@ -8,6 +8,7 @@
  */
 
 import { ProviderConfigDataBase, UserInfo, DiagnosticContext, RLSSessionStamp } from '@memberjunction/core';
+import type { SameBatchRLSStampResult } from '@memberjunction/generic-database-provider';
 import sql from 'mssql';
 
 /**
@@ -71,6 +72,12 @@ export interface SQLExecutionContext {
   EnableRLSSessionStamping?: boolean;
   /** Resolves the normalized RLS session stamp for the current SQL execution. */
   ResolveRLSSessionStamp?: (contextUser?: UserInfo | null, callerLabel?: string) => RLSSessionStamp;
+  /** Generic same-batch RLS stamping template bound from `GenericDatabaseProvider`. */
+  PrepareSameBatchRLSStamp?: (
+    sql: string,
+    contextUser: UserInfo | null | undefined,
+    options?: object & { description?: string }
+  ) => SameBatchRLSStampResult;
 }
 
 /**
