@@ -2339,6 +2339,17 @@
           "lastModified": "2026-09-09T20:02:53.266Z",
           "checksum": "d24aed7008b7b27158d730cb2400b5d420277f60b015da5a4af53c3c0615380d"
         }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T156 - Communication Chat Apps",
+          "Sequence": 156,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "EC67DAF2-CF99-437A-97C1-83EC6C2B42F5"
+        }
       }
     ]
   },
