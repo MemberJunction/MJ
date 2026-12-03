@@ -99548,6 +99548,16 @@ export class MJRowLevelSecurityFilter_ {
     @Field({nullable: true, description: "Optional JSON object mapping SQL field names (FilterText) to database-platform overrides (for example {\"FilterText\":{\"postgresql\":\"...\"}}) resolved by RowLevelSecurityFilterInfo.GetPlatformFilterText."}) 
     PlatformVariants?: string;
         
+    @Field({nullable: true, description: "JSON document (IRowLevelSecurityEnforcementAnalysis) recording per-platform classification results from the deterministic SQL parser: enforcement layer, reasons, referenced objects and columns, tokens, required indexes, and classifier version."}) 
+    EnforcementAnalysis?: string;
+        
+    @Field({nullable: true, description: "Effective enforcement layer for this install platform: Native (database-level RLS predicate/policy), View (CodeGen view wrapper), or Application (application-layer only, shown with a warning in UI)."}) 
+    @MaxLength(20)
+    EnforcementLayer?: string;
+        
+    @Field({nullable: true, description: "UTC timestamp when the deterministic RLS filter classifier last analyzed this filter."}) 
+    EnforcementAnalyzedAt?: Date;
+        
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
         
@@ -99573,6 +99583,15 @@ export class CreateMJRowLevelSecurityFilterInput {
     @Field({ nullable: true })
     PlatformVariants: string | null;
 
+    @Field({ nullable: true })
+    EnforcementAnalysis: string | null;
+
+    @Field({ nullable: true })
+    EnforcementLayer: string | null;
+
+    @Field({ nullable: true })
+    EnforcementAnalyzedAt: Date | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -99597,6 +99616,15 @@ export class UpdateMJRowLevelSecurityFilterInput {
 
     @Field({ nullable: true })
     PlatformVariants?: string | null;
+
+    @Field({ nullable: true })
+    EnforcementAnalysis?: string | null;
+
+    @Field({ nullable: true })
+    EnforcementLayer?: string | null;
+
+    @Field({ nullable: true })
+    EnforcementAnalyzedAt?: Date | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];

@@ -34,6 +34,7 @@ import { SQLLogging } from './Misc/sql_logging';
 import { CodeGenConnection, CodeGenDatabaseProvider, DataSourceResult as ProviderDataSourceResult, ResolveCodeGenDatabaseProvider } from './Database/codeGenDatabaseProvider';
 import { SystemIntegrityBase } from './Misc/system_integrity';
 import { ReconcileFieldLevelSecurity } from './Database/reconcileFieldLevelSecurity';
+import { ReconcileRLSEnforcement } from './Database/reconcileRLSEnforcement';
 import { RunQueryRebindPass } from './Database/queryRebindPass';
 import { ActionEngineBase } from '@memberjunction/actions-base';
 import { AIEngine } from '@memberjunction/aiengine';
@@ -410,8 +411,19 @@ export class RunCodeGenBase {
             pipelineSuccess = false;
           } else {
             SucceedSpinner('SQL scripts and execution completed');
+            // Row-level security deterministic filter classification + rollout-gated DDL emission/execution.
+            // Runs AFTER manageSQLScriptsAndExecution (so generated base views exist and are not overwritten)
+            // and BEFORE SyncEntityIndexes (so newly created RLS indexes are recorded in the same pass).
+            // Ships mode='off' by default so zero RLS DDL is generated or applied until opted in.
+            const rlsResult = await reporter.phase('reconcileRLSEnforcement', () =>
+              ReconcileRLSEnforcement(provider, currentUser, configInfo.rlsEnforcement, sqlOutputDir, conn),
+            );
+            if (!rlsResult.Success) {
+              this.RecordStepFailure('ROW_LEVEL_SECURITY', 'Row-level security classification/enforcement reconciliation failed');
+              pipelineSuccess = false;
+            }
             // Re-sync EntityIndex rows after SQL execution so any newly created
-            // IDX_AUTO_MJ_FKEY_* indexes are recorded in the same CodeGen pass
+            // IDX_AUTO_MJ_FKEY_* and IDX_RLS_* indexes are recorded in the same CodeGen pass
             // (preserving warm-twice idempotency).
             const postSqlIndexSyncOk = await reporter.phase('syncEntityIndexesPostSql', () =>
               manageMD.SyncEntityIndexes(conn),
@@ -423,6 +435,13 @@ export class RunCodeGenBase {
           }
         } else {
           WarnSpinner('SQL output directory NOT found in config file, skipping...');
+          const rlsClassifyOnly = await reporter.phase('reconcileRLSEnforcement', () =>
+            ReconcileRLSEnforcement(provider, currentUser, { ...configInfo.rlsEnforcement, mode: 'off' }, null, null),
+          );
+          if (!rlsClassifyOnly.Success) {
+            this.RecordStepFailure('ROW_LEVEL_SECURITY', 'Row-level security classification failed');
+            pipelineSuccess = false;
+          }
         }
 
         // Saved queries that read an entity whose columns changed shape in this run are re-bound

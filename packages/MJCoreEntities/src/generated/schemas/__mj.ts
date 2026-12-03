@@ -39800,6 +39800,26 @@ export const MJRowLevelSecurityFilterSchema = z.object({
         * * Display Name: Platform Variants
         * * SQL Data Type: nvarchar(MAX)
         * * Description: Optional JSON object mapping SQL field names (FilterText) to database-platform overrides (for example {"FilterText":{"postgresql":"..."}}) resolved by RowLevelSecurityFilterInfo.GetPlatformFilterText.`),
+    EnforcementAnalysis: z.string().nullable().describe(`
+        * * Field Name: EnforcementAnalysis
+        * * Display Name: Enforcement Analysis
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON document (IRowLevelSecurityEnforcementAnalysis) recording per-platform classification results from the deterministic SQL parser: enforcement layer, reasons, referenced objects and columns, tokens, required indexes, and classifier version.`),
+    EnforcementLayer: z.union([z.literal('Application'), z.literal('Native'), z.literal('View')]).nullable().describe(`
+        * * Field Name: EnforcementLayer
+        * * Display Name: Enforcement Layer
+        * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Application
+    *   * Native
+    *   * View
+        * * Description: Effective enforcement layer for this install platform: Native (database-level RLS predicate/policy), View (CodeGen view wrapper), or Application (application-layer only, shown with a warning in UI).`),
+    EnforcementAnalyzedAt: z.date().nullable().describe(`
+        * * Field Name: EnforcementAnalyzedAt
+        * * Display Name: Enforcement Analyzed At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when the deterministic RLS filter classifier last analyzed this filter.`),
 });
 
 export type MJRowLevelSecurityFilterEntityType = z.infer<typeof MJRowLevelSecurityFilterSchema>;

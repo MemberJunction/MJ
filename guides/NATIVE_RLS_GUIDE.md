@@ -2,7 +2,7 @@
 
 MemberJunction supports a defense-in-depth Row-Level Security architecture that pushes row-visibility and row-mutation predicates directly into **SQL Server** (`CREATE SECURITY POLICY` + `SESSION_CONTEXT`) and **PostgreSQL** (`ENABLE / FORCE ROW LEVEL SECURITY` + `CREATE POLICY` + `set_config(..., true)`) while continuing to operate over MemberJunction's single shared database service login and connection pool.
 
-> **Rollout Status (Wave 2a — Proof Slice):** Per-statement database session identity stamping (`GenericDatabaseProvider.EnableRLSSessionStamping`) and `AsyncLocalStorage`-backed request identity propagation (`RLSSessionContext`) ship **switched off by default** (`EnableRLSSessionStamping = false`). When disabled, SQL execution incurs zero extra statements, parameters, or round-trips.
+> **Rollout Status (Wave 2b — Enforcement Layer, Default Off):** The complete database-level RLS enforcement layer — deterministic SQL-parser classification (`Native` / `View` / `Application`), `IRowLevelSecurityEnforcementDriver` for SQL Server and PostgreSQL, CodeGen reconciliation, save-hook re-classification, UI enforcement badges, dual-DB parity harness (`IT217` `NRP1`–`NRP11`), and the `MJ_RLS_STAMPING_CENSUS=1` CI gate — ships **switched off by default** (`rlsEnforcement.mode = 'off'`, `GenericDatabaseProvider.EnableRLSSessionStamping = false`). When disabled, SQL execution incurs zero extra statements, parameters, or round-trips.
 
 ---
 
@@ -221,11 +221,13 @@ MemberJunction enforces layered defenses across `@memberjunction/sql-dialect`, `
 | --- | --- | --- |
 | **SQL Server** | `EXEC` / `EXECUTE sys.sp_set_session_context`, `EXECUTE AS USER/LOGIN` | `IsReadOnlyQuery`, `SqlDocument.HasStackedStatements()`, `SQL_SERVER_GRAMMAR.WriteStatementKeywords` (including unseparated T-SQL) |
 | **SQL Server** | `SET CONTEXT_INFO`, `SETUSER`, `REVERT` (standalone, stacked, or unseparated T-SQL) | `IsReadOnlyQuery`, `SQL_SERVER_GRAMMAR.UnseparatedStatementKeywords` |
-| **SQL Server** | `OPENROWSET`, `OPENQUERY`, `OPENDATASOURCE`, `OPENXML` | `SQL_SERVER_GRAMMAR.CallerSQLForbiddenFunctions` (`FindForbiddenFunctionCalls`) |
-| **PostgreSQL** | `set_config(...)`, `pg_catalog.set_config(...)`, `"set_config"(...)`, `set_session_authorization(...)` | `POSTGRESQL_GRAMMAR.CallerSQLForbiddenFunctions` (`FindForbiddenFunctionCalls`) |
+| **SQL Server** | `OPENROWSET`, `OPENQUERY`, `OPENDATASOURCE`, `OPENXML`, `fn_rls_*` | `SQL_SERVER_GRAMMAR.CallerSQLForbiddenFunctions` (`FindForbiddenFunctionCalls`) |
+| **PostgreSQL** | `set_config(...)`, `pg_catalog.set_config(...)`, `"set_config"(...)`, `set_session_authorization(...)`, `fn_rls_*` | `POSTGRESQL_GRAMMAR.CallerSQLForbiddenFunctions` (`FindForbiddenFunctionCalls`) |
 | **PostgreSQL** | Unicode-escaped identifier smuggling (`U&"\0073et_config"(...)`, `U&"\+000073et_config"(...)`, `U&"!0073et_config" UESCAPE '!' (...)`) | `FindForbiddenFunctionCalls` Unicode escape decoder (`@memberjunction/sql-parser`) |
 | **PostgreSQL** | `SET ROLE`, `SET LOCAL mj.user_id`, `SET SESSION AUTHORIZATION`, `RESET`, CTE smuggling | `IsReadOnlyQuery`, `SqlDocument.HasStackedStatements()`, `ClientClauseScreen` |
 | **PostgreSQL** | `query_to_xml*`, `dblink*`, `ts_stat`, `ts_rewrite`, `pg_read_file`, `lo_*` | `POSTGRESQL_GRAMMAR.CallerSQLForbiddenFunctions` (`FindForbiddenFunctionCalls`) |
+| **Both Engines** | Caller SQL targeting `*_Unfiltered` backing views, base tables of enforced entities, unknown/unparsed relations, or trailing-space delimited names (`[Conversation ]`) | Hardened `FindForbiddenRLSObjectReferences` (`@memberjunction/sql-parser`) + parser allow-list screen `ClientClauseScreen.AssertStatementRelationsAllowListed` (refuses any relation that is not a registered entity `BaseView`, an in-scope CTE, a safe argument-only TVF, or an explicit allow-list entry when RLS enforcement is active) wired into `SafetyGate`, `RenderPipeline`, `ClientClauseScreen`, `ResolverBase`, and `ViewOperationsHandler` |
+| **Both Engines** | Dynamic SQL (`EXEC (...)`, `EXEC sp_executesql ...`, PostgreSQL `EXECUTE ...`) | `IsReadOnlyQuery` (`@memberjunction/sql-parser`) inside `SafetyGate.AssertSafeToExecute` and `ClientClauseScreen.readOnlyStatementReads` (refuses any non-`SELECT`/`WITH` or stacked statement before execution) |
 | **PostgreSQL** | Defense-in-depth containment for caller SQL (`readOnlyTransaction: true`) | `BEGIN READ ONLY; SELECT set_config(...); ... ROLLBACK` + `pg_advisory_unlock_all()` + unconditional next-statement stamp |
 
 ### Known Native RLS Boundary: Non-`LEAKPROOF` / Error Side-Channels
@@ -255,6 +257,7 @@ Wave 2a validates every invariant end-to-end in `IT217 - Native RLS Proof Slice`
 | `NRP8` | Known native boundary / non-`LEAKPROOF` error side-channel probe | **PASS** (`ThrewError=true, Rows=0`) | **PASS** (`ThrewError=false, Rows=3`) |
 | `NRP9` | Shared-cache poisoning prevention (lazy cache load inside Alice's ambient request loads all 7 rows without losing Alice's outer 3-row scope) | **PASS** | **PASS** |
 | `NRP10` | Real MJ server unstamped-caller census (`UserCache`, `ProviderBase.Refresh`, `ResourcePermissionEngine`, `AIEngine`, `RunView`, Save/Delete, `RunAfterCommit`, `SchedulingEngine`) | **PASS** (0 unstamped) | **PASS** (0 unstamped) |
+| `NRP11` | Live driver DDL dual-DB parity (`SQLServerRLSEnforcementDriver` / `PostgreSQLRLSEnforcementDriver`: Native + Deny subtraction + per-op write parity + 3VL NULL-owner write block + View wrapper `vwX_Unfiltered`/`vwX` + per-op native retention + caller-SQL refusal + PG dependent joining view `pg_depend` `security_invoker` + PG `SECURITY DEFINER` non-bypass owner + S3 cross-table enforced policy composition + missing indexes) | **PASS** (100% parity) | **PASS** (100% parity) |
 
 ### Measured Latency Overhead (`NRP7` — Loopback & `~2 ms` LAN RTT TCP Proxy, Warmed Pool)
 
@@ -273,7 +276,64 @@ Wave 2a validates every invariant end-to-end in `IT217 - Native RLS Proof Slice`
 | **PostgreSQL 16** | `~2 ms` RTT proxy | 5-query batch (25 runs) | 6.49 ms | 9.63 ms | **+3.14 ms** (~0.63 ms/query) | 10.38 ms | Batching amortizes the 2 extra RTTs across all 5 queries |
 | **PostgreSQL 16** | `~2 ms` RTT proxy | 20-parallel on pool-10 | 7.58 ms (wall) | 22.67 ms (wall) | **+15.09 ms (0 timeouts)** | — | Warmed pool; honest 3× RTT ratio under full saturation, 20/20 passed |
 
-> **PostgreSQL Latency Guidance:** On single standalone statements over a `~2 ms` LAN RTT, PostgreSQL stamping adds 2 network round-trips (`+6.47 ms` p50, and ~3× wall time under 20-parallel single-statement pool saturation). Multi-query UI page loads should prefer `RunViews` / `ExecuteSQLBatch` (which amortizes the transaction boundary across all queries in the batch to `~0.63 ms`/query at 2 ms RTT).
+> **PostgreSQL Latency & Deployment Guidance:** On PostgreSQL, transaction-local stamping (`BEGIN; set_config(...)` + query + `COMMIT`) adds 2 network round-trips per standalone statement — measured at **+6.47 ms p50** on single queries, **+0.63 ms/query** on 5-query batches, and **~3× wall time** under 20-parallel single-statement saturation across a `~2 ms` LAN RTT. The cost of evaluating database-enforced predicates on every query is accepted, measured, and optimized — never traded away for weaker security:
+> 1. **Co-locate MJAPI and PostgreSQL in the same availability zone / low-RTT network** so per-RTT latency stays sub-millisecond (`<= 1 ms`). Avoid cross-region or high-latency links between MJAPI and PostgreSQL when native RLS is enabled.
+> 2. **Batch multi-entity reads with `RunViews` / `ExecuteSQLBatch`:** `ExecuteSQLBatch` wraps all *N* statements inside a single folded `BEGIN; set_config(...) ... COMMIT`, amortizing the 2 extra RTTs across the entire batch (`~0.63 ms`/query at 2 ms RTT).
+> 3. **Keep predicate columns indexed:** CodeGen extracts `RequiredIndexes` from every parsed RLS filter and emits missing non-clustered / B-tree indexes automatically when enforcement is enabled for an entity.
+
+---
+
+## 7b. Deterministic Classification, Enforcement Layers & Rollout Switch
+
+Turning on RLS means the rule is enforced by the **database** where it can be (`Native`), by a **filtered view wrapper** where native base-table policies cannot hold (`View`), and explicitly flagged as a warning when it can only run in MJ's application server (`Application`):
+
+| Enforcement Layer | Meaning | Database Mechanism | UI Badge |
+| --- | --- | --- | --- |
+| **`Native`** | Every column exists on the base table (or an IS-A parent table); every referenced object is a known entity base table, a verified schema-bound helper view (such as `__mj.vwUserHeldAuthorizations`), a safe built-in function, or a `vw*` base view deterministically rewritable to its base table; all `{{Token}}` placeholders map to the 8 canonical `RLS_SESSION_KEYS` with compatible column types. | **SQL Server:** `WITH SCHEMABINDING` inline TVFs + `CREATE SECURITY POLICY` (`FILTER` + 4 `BLOCK` predicates with 3VL-safe `CASE WHEN`). **PostgreSQL:** `ENABLE` + `FORCE ROW LEVEL SECURITY`, per-command `CREATE POLICY`, optional `SECURITY DEFINER` helper owned by `mj_rls_bypass` for self-references, and `security_invoker = true, security_barrier = true` on the entity's own view and every dependent joining view (`pg_depend`). | Green badge (`Native DB RLS`) |
+| **`View`** | Filter reads view-only / virtual columns, references an unverified view or non-built-in function, or self-references the protected table on SQL Server (error 33503). | CodeGen emits `vwX_Unfiltered` plus filtered public `vwX` (`WITH (security_barrier = true)` on PostgreSQL) reading `vwX_Unfiltered`. **Per-operation native retention:** any operation (`Create`, `Update`, `Delete`) whose own filters classify `Native` still receives native base-table write policies! Operations without native write policies remain **application-layer enforced** (noted plainly in the UI badge panel). Caller-SQL screens (`FindForbiddenRLSObjectReferences`) refuse `*_Unfiltered` and enforced base tables on both dialects. | Blue info badge (`Filtered View Wrapper`) + plain write-scope note |
+| **`Application`** | Filter is unbound (unverified), cannot be parsed cleanly on the active platform (e.g., missing PostgreSQL `PlatformVariants` on T-SQL bracket syntax), uses unmapped tokens (e.g. `{{ActingCompanyIDs}}`), compares a token to an incompatible column type, or invokes forbidden functions. | Enforced by MJ's server only; **never** silently called database RLS. Enabling `entityOverrides: { '<Entity>': 'on' }` for an `Application`-layer entity logs a startup warning via `ValidateRLSRolloutAtStartup` as well as in CodeGen. | Amber warning badge + alert banner (`Application-Only (Warning)`) |
+
+### Key Enforcement Semantics & Engine Rules
+
+1. **Deny Rows Always Subtract (`EntityPermissionInfo.IsDeny`):** `CompileRLSEntityEnforcementRules` partitions `Allow` and `Deny` permission rows strictly. A `Deny` row (with or without an RLS filter) **never** adds a role to `ExemptRoleIDs` or `FilteredRoles`; instead its `RoleID` is added to `DeniedRoleIDs` and compiled into a top-level `NOT hasAnyRole(DeniedRoleIDs)` guard in `BuildRLSAllowedExpression`, mirroring `EntityInfo.GetUserPermisions` and `UserExemptFromRowLevelSecurity`.
+2. **Unified Empty-Identity `NULL` Semantics:** Both MJ's application layer (`RowLevelSecurityFilterInfo.MarkupFilterText` / `MarkupFilterParameterized`) and the native database layer (`NULLIF(..., '')`) evaluate empty or absent `User*`, `ScopeResourceID`, and `ScopeResourceType` identity attributes as SQL **`NULL`** (never empty string `''`) in whole-literal token placements. Consequently, negative predicates like `Email <> '{{UserEmail}}'` evaluate to SQL `UNKNOWN` (fail-closed, 0 rows) on both layers when `UserEmail` is empty. (For API-key `Acting*` tokens, an absent acting context leaves the token unresolved, which `unresolvedBehavior: 'match-nothing'` collapses to `(1=0)` fail-closed in the app layer and `NULLIF(..., '')` evaluates as SQL `NULL` natively.)
+3. **PostgreSQL Self-Reference Helper Ownership & Caller-SQL Refusal:** When a PostgreSQL policy self-references its own protected table, `PostgreSQLRLSEnforcementDriver` generates `fn_rls_<table>_<op>_check(...)` with `SECURITY DEFINER SET search_path = pg_catalog, "<schema>", pg_temp` and runs `ALTER FUNCTION ... OWNER TO "<bypassRole>"` (`mj_rls_bypass`). Because the helper executes as `mj_rls_bypass` (a plain non-superuser role with no `BYPASSRLS` privilege), `pg_has_role(current_user, 'mj_rls_bypass', 'MEMBER')` is true inside the helper, immediately short-circuiting the outer `FORCE ROW LEVEL SECURITY` policy with **zero infinite recursion** — even when the base table is owned by the non-bypass service login (`NRP11`). Both `SQL_SERVER_GRAMMAR` and `POSTGRESQL_GRAMMAR` forbid calling `fn_rls_*` from caller SQL so untrusted queries cannot invoke generated helpers with arbitrary arguments.
+4. **PostgreSQL Dependent Joining Views (`pg_depend`):** Enabling RLS on a PostgreSQL base table sets `security_invoker = true, security_barrier = true` on the entity's own base view, its usable alternate base views, every joining entity view discovered from metadata (`FindDependentViewsForEntity`), **and** dynamically propagates `security_invoker = true, security_barrier = true` to every dependent view in `pg_depend` / `pg_rewrite` (recursive CTE `DO $$` block) so cross-entity views owned by the migration login cannot bypass table RLS (`NRP11`).
+5. **Write-Path Identity Requirements:** When write policies are enabled on an entity, any operation (`Create`, `Update`, `Delete`) with no matching `Allow` grant permits **only** the bypass role. Every server path that writes to an enforced table — CRUD saves, cascade procedures, triggers, record-change/audit loggers, and post-commit jobs — must carry an identity whose roles hold the corresponding operation grant (or run under the dedicated maintenance bypass connection for schema/migration operations).
+6. **Cross-Table Enforced Policy Composition (Policy A Reading Enforced Table B):**
+   - **Rule 1 (Self-contained filters — REQUIRED):** Every RLS filter MUST express its own complete predicate against referenced tables (e.g., `ParentBID IN (SELECT b.ID FROM TableB b WHERE b.OwnerUserID = '{{UserID}}')`) and MUST NEVER rely on another table's RLS policy to implicitly filter a subquery. Neither MJ's application layer (`RunView`) nor SQL Server's `SECURITY POLICY` predicate TVFs evaluate Table B's RLS policy inside Policy A.
+   - **Rule 2 (Consistent parent-child policies — 100% Parity):** When Filter A is self-contained and Table B is also enforced with an equivalent or broader policy for the same principal, **Application layer, SQL Server Native, and PostgreSQL Native return identical rows** (verified live in `NRP11` S3a).
+   - **Rule 3 (Asymmetric stricter Policy B — Known Engine Difference):** If Table B's policy is stricter than Filter A's subquery (or the caller has no read grant on Table B), SQL Server ignores Table B's policy inside `fn_rls_A` (matching App layer), whereas PostgreSQL's inline `CREATE POLICY` evaluates **both** Filter A and Table B's policy (fail-closed intersection, verified live in `NRP11` S3b). Avoid designing filters that require a user to authorize through a table they are forbidden from reading on PostgreSQL, or assign `View`/`Application` enforcement for that entity.
+7. **Generic Orchestration vs. Platform Drivers:**
+   - **Generic layer (`@memberjunction/sql-parser` & `@memberjunction/generic-database-provider`):** Owns deterministic AST classification (`ClassifyRowLevelSecurityFilter`), platform profile capabilities (`RLS_PLATFORM_PROFILES`), view/token rewriting (`RewriteFilterForNativeEnforcement`), caller-SQL object screening (`FindForbiddenRLSObjectReferences`), runtime session stamping orchestration (`PrepareSameBatchRLSStampForProvider` / `ExecuteWithTransactionLocalRLSStampForProvider` with fail-closed empty-SQL guards), rollout mode evaluation + startup warnings (`EvaluateRLSEntityRollout`, `ValidateRLSRolloutAtStartup`), the bootstrap-entity lockout guard (`AssertEntityEligibleForRLSEnforcement` protecting `MJ: Users` and `MJ: User Roles`), multi-role permission compilation with Deny subtraction (`CompileRLSEntityEnforcementRules`), and unified predicate expression assembly (`BuildRLSAllowedExpression`).
+   - **Concrete platform drivers (`SQLServerRLSEnforcementDriver`, `PostgreSQLRLSEnforcementDriver`):** Implement `IRowLevelSecurityEnforcementDriver` solely to supply dialect expression primitives (`RLSDialectPrimitives`), report `Capabilities`, and emit platform-specific DDL (`GenerateNativeEnforcement`, `GenerateViewWrapper`, `GenerateRequiredIndexes`).
+
+### Behavioral Change Note (Release Notes): Empty-Identity Whole-Literal Tokens
+
+> **Applies to all installations (even with `rlsEnforcement.mode = 'off'`):** To guarantee identical fail-closed semantics between MJ's application-layer RLS (`RowLevelSecurityFilterInfo.MarkupFilterText` / `MarkupFilterParameterized`) and database-native RLS (`NULLIF(..., '')`), whole-literal identity tokens whose value is empty or absent (`'{{UserEmail}}'`, `'{{ScopeResourceID}}'`, `'{{ScopeResourceType}}'`) now substitute SQL **`NULL`** instead of empty string `''`.
+>
+> - **Why:** Under the previous `''` substitution, a negation filter such as `Email <> '{{UserEmail}}'` evaluated to `Email <> ''` (matching every non-empty row!) when `UserEmail` was empty, whereas native RLS evaluated `Email <> NULL` (`UNKNOWN` -> 0 rows).
+> - **Migration note for custom filters:** Zero shipped MJ or Open App filters are affected. If a custom filter previously checked for an absent magic-link scope using `'{{ScopeResourceID}}' = '' OR ...`, that expression now evaluates to `NULL = ''` (`UNKNOWN`, returning no rows for that branch) and should be updated to `'{{ScopeResourceID}}' IS NULL OR ...`.
+
+### Sensitive Set Rollout Note (Wave 3 Dependency)
+
+`SENSITIVE_RLS_ENTITY_NAMES` (Master Plan §5.2, 14 entities) defines the target set for `rlsEnforcement.mode = 'sensitive'`. Currently, 6 of the 14 entities have **no** RLS filter rows, 3 have only `Widget Guest` filters, and 5 have partial `UI` Read/Update filters. Because entities without filters are skipped by enforcement reconciliation, `mode: 'sensitive'` provides partial coverage today and **Wave 3 (Phase 1b)** authors the complete sensitive-entity RLS filter set before flipping `sensitive` on.
+
+### Rollout Configuration (`mj.config.cjs` → `rlsEnforcement`)
+
+```javascript
+rlsEnforcement: {
+  mode: 'off',               // 'off' (default) | 'sensitive' | 'all'
+  entityOverrides: {},       // optional per-entity { 'MJ: Conversations': 'on' | 'off' }
+  allowBootstrapEntities: false, // MUST stay false unless cold-boot UserCache reads are explicitly covered
+  bypassRoleName: 'mj_rls_bypass',
+  classifyFilters: true,     // re-classify every MJ: Row Level Security Filters row on CodeGen runs
+}
+```
+
+### CI Unstamped-Caller Census Gate (`MJ_RLS_STAMPING_CENSUS=1`)
+
+Setting `MJ_RLS_STAMPING_CENSUS=1` on server integration runs arms `EnableRLSSessionStamping = true` and fails any bundle where `OnUnstampedRLSStatement` observes a single unstamped SQL caller label. Both the SQL Server and PostgreSQL CI lanes in `.github/workflows/integration.yml` run this census gate on every PR so new unstamped server code paths cannot slip in before rollout.
 
 ---
 
