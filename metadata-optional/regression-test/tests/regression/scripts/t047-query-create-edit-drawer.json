@@ -2,8 +2,8 @@
   "TestId": "B50D12CB-A301-4000-A315-3DF2B8D52D30",
   "AppBuildHash": "",
   "AppVersion": "",
-  "GoalHash": "fd90e6fa",
-  "RecordedAt": "2026-12-03T07:40:16.715Z",
+  "GoalHash": "48df3b9d",
+  "RecordedAt": "2026-12-03T18:17:44.766Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -15,7 +15,7 @@
   "Steps": [
     {
       "Instruction": "Click the application switcher dropdown next to the logo to switch to Data Explorer.",
-      "UrlBefore": "http://localhost:4200/",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -35,14 +35,11 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
-      },
-      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/home/Home"
       }
     },
     {
-      "Instruction": "The application switcher is open and 'Data Explorer' is visible at index 7. Click it to switch to Data Explorer.",
+      "Instruction": "The application switcher is open. Data Explorer is visible at index 7. I will click it to switch to Data Explorer.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -71,7 +68,7 @@
       }
     },
     {
-      "Instruction": "We are in Data Explorer. Click the 'Queries' tab (index 4) to open the Queries section.",
+      "Instruction": "We are in Data Explorer. I will click the 'Queries' tab (index 4) to open the Queries section.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "click",
@@ -99,7 +96,7 @@
       }
     },
     {
-      "Instruction": "We are on Data Explorer -> Queries. Click the '+' (New Query) button [10] in the query panel header to open the New Query drawer for checkpoint (1) create-drawer.",
+      "Instruction": "We are in Data Explorer -> Queries. I will click the '+' (New Query) button at index 10 in the query panel header to open the New Query drawer for checkpoint (1) create-drawer.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
       "Action": {
         "Method": "click",
@@ -124,7 +121,7 @@
       }
     },
     {
-      "Instruction": "The New Query drawer is open and renders Name, Category, Status, Reusable, Description, and SQL editor. Setting checkpointReached to 'create-drawer', then entering Name and a simple SELECT into SQL an",
+      "Instruction": "The New Query drawer is open and renders Name, Category, Status, Reusable, Description, and SQL editor. I am marking checkpoint 'create-drawer', entering a Name and SQL query, and clicking Save.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
       "Action": {
         "Method": "type",
@@ -149,7 +146,7 @@
       }
     },
     {
-      "Instruction": "The New Query drawer is open and renders Name, Category, Status, Reusable, Description, and SQL editor. Setting checkpointReached to 'create-drawer', then entering Name and a simple SELECT into SQL an",
+      "Instruction": "The New Query drawer is open and renders Name, Category, Status, Reusable, Description, and SQL editor. I am marking checkpoint 'create-drawer', entering a Name and SQL query, and clicking Save.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
       "Action": {
         "Method": "type",
@@ -172,7 +169,7 @@
       }
     },
     {
-      "Instruction": "The New Query drawer is open and renders Name, Category, Status, Reusable, Description, and SQL editor. Setting checkpointReached to 'create-drawer', then entering Name and a simple SELECT into SQL an",
+      "Instruction": "The New Query drawer is open and renders Name, Category, Status, Reusable, Description, and SQL editor. I am marking checkpoint 'create-drawer', entering a Name and SQL query, and clicking Save.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
       "Action": {
         "Method": "click",
@@ -196,7 +193,7 @@
       }
     },
     {
-      "Instruction": "The 'CU Regression Test Query' was created and is currently open. Next is checkpoint (2) edit-drawer: click the 'Edit Query' button [20] to open the Edit Query drawer.",
+      "Instruction": "The new query 'CU Regression Test Query' is created and selected. Now I will click the 'Edit Query' button (index 20) to open the Edit Query drawer for checkpoint (2) edit-drawer.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
       "Action": {
         "Method": "click",
@@ -224,7 +221,7 @@
       ]
     },
     {
-      "Instruction": "The Edit Query drawer is open and pre-populated with Name ('CU Regression Test Query'), Status ('Pending'), Category, and SQL ('SELECT 1 AS TestCol'), and the 'Open full record' button [33] is present",
+      "Instruction": "The Edit Query drawer is open and pre-populated with the query's existing Name ('CU Regression Test Query'), Category, Status ('Pending'), and SQL ('SELECT 1 AS TestCol'). Marking checkpoint 'edit-dra",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
       "Action": {
         "Method": "click",
@@ -246,10 +243,13 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
-      }
+      },
+      "CheckpointsSeen": [
+        "edit-drawer"
+      ]
     },
     {
-      "Instruction": "Click the '+' (New Query) button [10] in the query panel header to open the New Query drawer for checkpoint (3) name-required-validation.",
+      "Instruction": "The Edit Query drawer is closed. Now I will click the '+' (New Query) button (index 10) to open the New Query drawer for checkpoint (3) name-required-validation.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
       "Action": {
         "Method": "click",
@@ -271,17 +271,14 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
-      },
-      "CheckpointsSeen": [
-        "edit-drawer"
-      ]
+      }
     },
     {
-      "Instruction": "The New Query drawer is open with Name empty and the Save button [33] disabled. Setting checkpointReached to 'name-required-validation', then typing a Name into [27] to confirm Save becomes enabled an",
+      "Instruction": "The New Query drawer is open with Name blank and the Save button disabled/dimmed. Setting checkpointReached to 'name-required-validation' now before typing a Name. Next, I will type 'Dirty Test' into ",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
       "Action": {
         "Method": "type",
-        "Text": "Dirty Test Query",
+        "Text": "Dirty Test",
         "PressEnter": false,
         "Target": {
           "Role": "textbox",
@@ -299,10 +296,13 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
-      }
+      },
+      "CheckpointsSeen": [
+        "name-required-validation"
+      ]
     },
     {
-      "Instruction": "The Name field now has 'Dirty Test Query' and the Save button is enabled. Now clicking the Close ('X') button [26] on the dirty New Query drawer to trigger the discard-unsaved-changes confirmation pro",
+      "Instruction": "The New Query drawer is open with Name blank and the Save button disabled/dimmed. Setting checkpointReached to 'name-required-validation' now before typing a Name. Next, I will type 'Dirty Test' into ",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
       "Action": {
         "Method": "click",
@@ -322,12 +322,11 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+        "ReadyBeacon": false
       }
     },
     {
-      "Instruction": "The 'Confirm: You have unsaved changes. Discard them?' prompt appeared when attempting to close the dirty New Query drawer. Setting checkpointReached to 'unsaved-discard-confirm', then clicking Confir",
+      "Instruction": "The 'You have unsaved changes. Discard them?' confirmation dialog appeared after attempting to close the dirty New Query drawer. Setting checkpointReached to 'unsaved-discard-confirm' and clicking Con",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
       "Action": {
         "Method": "click",
@@ -356,12 +355,10 @@
       ]
     },
     {
-      "Instruction": "The New Query drawer is closed. Now for checkpoint (5) category-scoped-new, click/hover on the 'Accounting' category folder header [26] in the tree so its per-category '+' button appears.",
+      "Instruction": "The drawer is closed. For checkpoint (5) category-scoped-new, I will hover over the 'Accounting' category folder header (index 26) so its per-category '+' button appears.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
       "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
+        "Method": "hover",
         "Target": {
           "Role": "div",
           "Name": "Accounting\n(3)",
@@ -378,13 +375,10 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
-      },
-      "CheckpointsSeen": [
-        "name-required-validation"
-      ]
+      }
     },
     {
-      "Instruction": "The 'Accounting' folder is expanded and its per-category '+' button ('New query in Accounting' [19]) is now visible. Click [19] to open the New Query drawer with Accounting pre-selected.",
+      "Instruction": "Hovering over the Accounting category folder revealed the 'New query in Accounting' (+) button (index 19). I will click it to open the New Query drawer with Accounting pre-selected.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
       "Action": {
         "Method": "click",
