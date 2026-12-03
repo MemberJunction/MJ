@@ -582,6 +582,113 @@ export interface GraphFindPathOutput {
     Message?: string;
 }
 
+/** A problem with one input field of `MessagingBots.Save`. App settings fields are named `AppSettings.<Field>`. */
+export interface MessagingBotsFieldError {
+  Field: string;
+  Message: string;
+}
+
+/** The Teams publisher details of this MJ instance. */
+export interface MessagingBotsPublisherDetails {
+  PublisherName: string;
+  WebsiteURL: string;
+  PrivacyURL: string;
+  TermsURL: string;
+  DefaultTenantID?: string | null;
+  AccentColor?: string | null;
+}
+
+/** Teams app fields of a bot. Empty fields use the defaults from the agent and the publisher details. */
+export interface MessagingBotsAppSettings {
+  ShortName?: string | null;
+  FullName?: string | null;
+  ShortDescription?: string | null;
+  FullDescription?: string | null;
+  /** A 192×192 PNG as base64, without a data: prefix. */
+  ColorIconPngBase64?: string | null;
+  Scopes?: Array<'personal' | 'team' | 'groupChat'> | null;
+  RequestFileUploadPermission?: boolean | null;
+}
+
+/** Input of `MessagingBots.GetSetupInfo`. The operation takes no values. */
+export interface MessagingBotsGetSetupInfoInput {}
+
+/** Output of `MessagingBots.GetSetupInfo`. */
+export interface MessagingBotsGetSetupInfoOutput {
+  /** True when this server runs the Teams extension. */
+  TeamsEnabled: boolean;
+  /** Public URL of the main bot's messaging endpoint. Agent bots add `/<path>`. Null when Teams is off. */
+  EndpointBaseURL: string | null;
+  PublisherDetails: MessagingBotsPublisherDetails | null;
+  /** The required publisher fields that are empty. */
+  MissingPublisherFields: string[];
+}
+
+/** Input of `MessagingBots.CheckLogin`. With `BotID`, empty values use the bot's stored values. */
+export interface MessagingBotsCheckLoginInput {
+  BotID?: string | null;
+  AppID?: string | null;
+  TenantID?: string | null;
+  ClientSecret?: string | null;
+}
+
+/** Output of `MessagingBots.CheckLogin`. */
+export interface MessagingBotsCheckLoginOutput {
+  Success: boolean;
+  /** Microsoft's error text when the login fails. Never holds the secret. */
+  Message: string;
+}
+
+/** Input of `MessagingBots.Save`. */
+export interface MessagingBotsSaveInput {
+  /** Empty for a new bot. */
+  BotID?: string | null;
+  /** Empty for the main bot. An existing bot cannot change its agent. */
+  AgentID?: string | null;
+  Name: string;
+  AppID: string;
+  /** A tenant GUID, or botframework.com for a multi-tenant bot. Empty on an update keeps the stored tenant. */
+  TenantID?: string | null;
+  /** Empty on an update keeps the stored secret. */
+  ClientSecret?: string | null;
+  AppSettings?: MessagingBotsAppSettings | null;
+}
+
+/** Output of `MessagingBots.Save`. */
+export interface MessagingBotsSaveOutput {
+  /** False when a check failed. Then `Errors` names each field and nothing was saved. */
+  Success: boolean;
+  Errors: MessagingBotsFieldError[];
+  BotID: string | null;
+  Path: string | null;
+  /** The messaging endpoint to paste in the Azure Bot. Null when Teams is off in this server. */
+  EndpointURL: string | null;
+}
+
+/** Input of `MessagingBots.BuildAppPackage`. */
+export interface MessagingBotsBuildAppPackageInput {
+  BotID: string;
+}
+
+/** Output of `MessagingBots.BuildAppPackage`. */
+export interface MessagingBotsBuildAppPackageOutput {
+  FileName: string;
+  ZipBase64: string;
+  /** The version saved on the bot. */
+  AppVersion: string;
+}
+
+/** Input of `MessagingBots.Delete`. */
+export interface MessagingBotsDeleteInput {
+  BotID: string;
+}
+
+/** Output of `MessagingBots.Delete`. */
+export interface MessagingBotsDeleteOutput {
+  /** False when the bot was not found. */
+  Deleted: boolean;
+}
+
 /** Input of `Notifications.ListChatApps`. The operation takes no values. */
 export interface NotificationsListChatAppsInput {}
 
@@ -2819,6 +2926,86 @@ export class GraphFindPathOperation extends BaseRemotableOperation<GraphFindPath
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
     public readonly ContractFingerprint = "ro_fp_75cf012a87110c1f";
+}
+
+// ============================================================
+// MessagingBots.BuildAppPackage — Build Messaging Bot App Package
+// ============================================================
+/**
+ * Build Messaging Bot App Package
+ * Builds the Teams app package zip of a bot, raises the bot's app version and saves it. Needs update permission on MJ: Messaging Bots. Implemented by MessagingBotsBuildAppPackageServerOperation in @memberjunction/server.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'MessagingBots.BuildAppPackage'. This generated base provides the typed contract only (client-safe).
+ */
+export class MessagingBotsBuildAppPackageOperation extends BaseRemotableOperation<MessagingBotsBuildAppPackageInput, MessagingBotsBuildAppPackageOutput> {
+    public readonly OperationKey = "MessagingBots.BuildAppPackage";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_30d4a7a6b6a6dbfa";
+}
+
+// ============================================================
+// MessagingBots.CheckLogin — Check Messaging Bot Login
+// ============================================================
+/**
+ * Check Messaging Bot Login
+ * Asks Microsoft for a Bot Framework token with a bot's App ID, tenant and client secret, and returns Microsoft's answer. With a bot ID, empty values use the bot's stored values. Never returns the secret. Needs create or update permission on MJ: Messaging Bots. Implemented by MessagingBotsCheckLoginServerOperation in @memberjunction/server.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'MessagingBots.CheckLogin'. This generated base provides the typed contract only (client-safe).
+ */
+export class MessagingBotsCheckLoginOperation extends BaseRemotableOperation<MessagingBotsCheckLoginInput, MessagingBotsCheckLoginOutput> {
+    public readonly OperationKey = "MessagingBots.CheckLogin";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_25d5de7ae5455b97";
+}
+
+// ============================================================
+// MessagingBots.Delete — Delete Messaging Bot
+// ============================================================
+/**
+ * Delete Messaging Bot
+ * Deletes a Teams bot and its credential in one transaction, as the caller. Needs delete permission on MJ: Messaging Bots. Implemented by MessagingBotsDeleteServerOperation in @memberjunction/server.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'MessagingBots.Delete'. This generated base provides the typed contract only (client-safe).
+ */
+export class MessagingBotsDeleteOperation extends BaseRemotableOperation<MessagingBotsDeleteInput, MessagingBotsDeleteOutput> {
+    public readonly OperationKey = "MessagingBots.Delete";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_6bc28598c5dc856f";
+}
+
+// ============================================================
+// MessagingBots.GetSetupInfo — Get Messaging Bot Setup Info
+// ============================================================
+/**
+ * Get Messaging Bot Setup Info
+ * Returns whether this server runs the Teams extension, the public URL of the main bot's messaging endpoint, and the Teams publisher details. Needs read permission on MJ: Messaging Bots. Implemented by MessagingBotsGetSetupInfoServerOperation in @memberjunction/server.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'MessagingBots.GetSetupInfo'. This generated base provides the typed contract only (client-safe).
+ */
+export class MessagingBotsGetSetupInfoOperation extends BaseRemotableOperation<MessagingBotsGetSetupInfoInput, MessagingBotsGetSetupInfoOutput> {
+    public readonly OperationKey = "MessagingBots.GetSetupInfo";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_2b45c70612221b2c";
+}
+
+// ============================================================
+// MessagingBots.Save — Save Messaging Bot
+// ============================================================
+/**
+ * Save Messaging Bot
+ * Checks the values of a Teams bot, makes the path of a new agent bot, and saves the bot and its Azure Service Principal credential in one transaction, as the caller. Returns a message for each field that fails a check. Implemented by MessagingBotsSaveServerOperation in @memberjunction/server.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'MessagingBots.Save'. This generated base provides the typed contract only (client-safe).
+ */
+export class MessagingBotsSaveOperation extends BaseRemotableOperation<MessagingBotsSaveInput, MessagingBotsSaveOutput> {
+    public readonly OperationKey = "MessagingBots.Save";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_48b8b58afc9a92ae";
 }
 
 // ============================================================

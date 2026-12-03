@@ -1,0 +1,117 @@
+[
+  {
+    "fields": {
+      "Name": "Get Messaging Bot Setup Info",
+      "OperationKey": "MessagingBots.GetSetupInfo",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Communications",
+      "Description": "Returns whether this server runs the Teams extension, the public URL of the main bot's messaging endpoint, and the Teams publisher details. Needs read permission on MJ: Messaging Bots. Implemented by MessagingBotsGetSetupInfoServerOperation in @memberjunction/server.",
+      "InputTypeName": "MessagingBotsGetSetupInfoInput",
+      "InputTypeDefinition": "@file:types/messaging-bots.types.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "MessagingBotsGetSetupInfoOutput",
+      "OutputTypeDefinition": "@file:types/messaging-bots.types.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": null,
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "F3201A1D-69CD-49D8-9D25-0E5C9251A070"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Check Messaging Bot Login",
+      "OperationKey": "MessagingBots.CheckLogin",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Communications",
+      "Description": "Asks Microsoft for a Bot Framework token with a bot's App ID, tenant and client secret, and returns Microsoft's answer. With a bot ID, empty values use the bot's stored values. Never returns the secret. Needs create or update permission on MJ: Messaging Bots. Implemented by MessagingBotsCheckLoginServerOperation in @memberjunction/server.",
+      "InputTypeName": "MessagingBotsCheckLoginInput",
+      "InputTypeDefinition": "@file:types/messaging-bots.types.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "MessagingBotsCheckLoginOutput",
+      "OutputTypeDefinition": "@file:types/messaging-bots.types.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": null,
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "E81B4779-B177-4C37-AED8-95D4CCC9479B"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Save Messaging Bot",
+      "OperationKey": "MessagingBots.Save",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Communications",
+      "Description": "Checks the values of a Teams bot, makes the path of a new agent bot, and saves the bot and its Azure Service Principal credential in one transaction, as the caller. Returns a message for each field that fails a check. Implemented by MessagingBotsSaveServerOperation in @memberjunction/server.",
+      "InputTypeName": "MessagingBotsSaveInput",
+      "InputTypeDefinition": "@file:types/messaging-bots.types.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "MessagingBotsSaveOutput",
+      "OutputTypeDefinition": "@file:types/messaging-bots.types.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": null,
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "DFEC7FBA-92EB-4433-9A1C-9143F0AD6860"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Build Messaging Bot App Package",
+      "OperationKey": "MessagingBots.BuildAppPackage",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Communications",
+      "Description": "Builds the Teams app package zip of a bot, raises the bot's app version and saves it. Needs update permission on MJ: Messaging Bots. Implemented by MessagingBotsBuildAppPackageServerOperation in @memberjunction/server.",
+      "InputTypeName": "MessagingBotsBuildAppPackageInput",
+      "InputTypeDefinition": "@file:types/messaging-bots.types.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "MessagingBotsBuildAppPackageOutput",
+      "OutputTypeDefinition": "@file:types/messaging-bots.types.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": null,
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "72AE2F6C-B8A0-4C71-95D9-A42907E5B499"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Delete Messaging Bot",
+      "OperationKey": "MessagingBots.Delete",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Communications",
+      "Description": "Deletes a Teams bot and its credential in one transaction, as the caller. Needs delete permission on MJ: Messaging Bots. Implemented by MessagingBotsDeleteServerOperation in @memberjunction/server.",
+      "InputTypeName": "MessagingBotsDeleteInput",
+      "InputTypeDefinition": "@file:types/messaging-bots.types.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "MessagingBotsDeleteOutput",
+      "OutputTypeDefinition": "@file:types/messaging-bots.types.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": null,
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "680ECBE3-6F62-4EFC-86CA-BF19272E6A65"
+    }
+  }
+]
