@@ -348,7 +348,7 @@ export * from './generated/generated.js';
 export * from './multiTenancy/index.js';
 export * from './middleware/index.js';
 
-import { RegisterDataHook } from '@memberjunction/core';
+import { RegisterDataHook, RLSSessionContext } from '@memberjunction/core';
 import { SetRestrictedFieldClassifierDecisionMode } from '@memberjunction/core-entities-server';
 import { SetTagMatchDecisionMode } from '@memberjunction/tag-engine';
 import { RegisterArtifactPostRunViewProtectedEntities } from './generic/RegisterArtifactProtectedEntities.js';
@@ -767,9 +767,18 @@ const setupComplete$ = new ReplaySubject(1);
     ): Promise<unknown[]> {
       const poolAny = pool as unknown as Record<string, unknown>;
       if (poolAny._pgPool) {
-        const thePgPool = poolAny._pgPool as import('pg').Pool;
         // Translate SQL Server bracket syntax to PostgreSQL double-quote syntax
         const pgQuery = TranslateBracketsToPG(query);
+        const globalProvider = Metadata.Provider; // global-provider-ok: static ExecuteSQLWithPool PG bridge delegates to active PG provider when RLS stamping is enabled
+        if (globalProvider instanceof PostgreSQLDataProvider && globalProvider.EnableRLSSessionStamping) {
+          return await globalProvider.ExecuteSQL(
+            pgQuery,
+            parameters,
+            { description: 'ExecuteSQLWithPool(PG)' },
+            contextUser
+          );
+        }
+        const thePgPool = poolAny._pgPool as import('pg').Pool;
         const startTime = performance.now();
         try {
           const result = await thePgPool.query(pgQuery);
@@ -1591,11 +1600,13 @@ const setupComplete$ = new ReplaySubject(1);
         }
       },
       onSubscribe: async (ctx, msg) => {
-        return RunWithImpersonationSession(ctx.extra.userPayload?.impersonationSession, () =>
-          ValidateImpersonationWebSocketSubscribe(
-            ctx.extra.userPayload,
-            msg.payload?.query,
-            msg.payload?.operationName
+        return RLSSessionContext.Instance.RunWithUser(ctx.extra.userPayload?.userRecord ?? null, () =>
+          RunWithImpersonationSession(ctx.extra.userPayload?.impersonationSession, () =>
+            ValidateImpersonationWebSocketSubscribe(
+              ctx.extra.userPayload,
+              msg.payload?.query,
+              msg.payload?.operationName
+            )
           )
         );
       },
