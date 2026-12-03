@@ -326,9 +326,14 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         try {
             const timeoutMs = this.effectiveTimeoutMs(options?.timeoutMs);
             const readOnly = !!options?.readOnlyTransaction && !this._transaction;
-            const timed = timeoutMs !== undefined && !this._transaction;
+            const timed = timeoutMs !== undefined && (!this._transaction || !!options?.ignoreAmbientTransaction);
             if (readOnly || timed) {
                 return await this.executeOnOwnConnection<T>(quotedQuery, processedParams, readOnly, timeoutMs);
+            }
+            if (options?.ignoreAmbientTransaction) {
+                // A read that does not join the ambient transaction: straight to the pool (#4514).
+                const poolResult = await this._connectionManager.Pool.query(quotedQuery, processedParams);
+                return poolResult.rows as T[];
             }
             const source = this._transaction ?? this._connectionManager.Pool;
             const result = await source.query(quotedQuery, processedParams);
