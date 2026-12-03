@@ -264,15 +264,19 @@
   --mj-agent-accent-tertiary: var(--mj-color-tertiary-500);
   --mj-agent-accent-info: var(--mj-color-info-500);
 
-  /* Status Colors (semantic) */
+  /* Status Colors (semantic)
+     Light -text for success/warning uses the 800 step (#166534 / #92400e) so status text
+     clears WCAG AA (>= 6.1:1) on selected surfaces (8%/10% brand tint) as well as white
+     and sunken; 700 (#15803d / #b45309) dropped to 4.37-4.49:1 on selected surfaces.
+     Keep ThemeEngine derive.ts STATUS in lockstep. */
   --mj-status-success: var(--mj-color-success-500);
   --mj-status-success-bg: var(--mj-color-success-50);
-  --mj-status-success-text: var(--mj-color-success-700);
+  --mj-status-success-text: var(--mj-color-success-800);
   --mj-status-success-border: var(--mj-color-success-500);
 
   --mj-status-warning: var(--mj-color-warning-500);
   --mj-status-warning-bg: var(--mj-color-warning-50);
-  --mj-status-warning-text: var(--mj-color-warning-700);
+  --mj-status-warning-text: var(--mj-color-warning-800);
   --mj-status-warning-border: var(--mj-color-warning-500);
   /* Text on a SOLID --mj-status-warning fill. The amber fill is too light for
      white text, so this stays dark in both themes. */
@@ -287,6 +291,29 @@
   --mj-status-info-bg: var(--mj-color-info-50);
   --mj-status-info-text: var(--mj-color-info-700);
   --mj-status-info-border: var(--mj-color-info-500);
+
+  /* Tone Aliases (Tier 2 — semantic tone axis consumed by UI primitives)
+     Point at semantic status/surface tokens so light, dark, and org brand overlays
+     flow through automatically without duplicating definitions in the dark theme block. */
+  --mj-tone-neutral-bg: var(--mj-bg-surface-sunken);
+  --mj-tone-neutral-text: var(--mj-text-secondary);
+  --mj-tone-neutral-border: var(--mj-border-default);
+
+  --mj-tone-success-bg: var(--mj-status-success-bg);
+  --mj-tone-success-text: var(--mj-status-success-text);
+  --mj-tone-success-border: var(--mj-status-success-border);
+
+  --mj-tone-warning-bg: var(--mj-status-warning-bg);
+  --mj-tone-warning-text: var(--mj-status-warning-text);
+  --mj-tone-warning-border: var(--mj-status-warning-border);
+
+  --mj-tone-error-bg: var(--mj-status-error-bg);
+  --mj-tone-error-text: var(--mj-status-error-text);
+  --mj-tone-error-border: var(--mj-status-error-border);
+
+  --mj-tone-info-bg: var(--mj-status-info-bg);
+  --mj-tone-info-text: var(--mj-status-info-text);
+  --mj-tone-info-border: var(--mj-status-info-border);
 
   /* Data-Visualization Categorical Palette
      Distinct series colors for charts/diagrams (Venn, donut, treemap, etc.).
@@ -486,8 +513,18 @@
   --mj-space-20: 5rem;        /* 80px */
   --mj-space-24: 6rem;        /* 96px */
 
+  /* Icon Size Scale (xs..xl) */
+  --mj-icon-size-xs: 12px;
+  --mj-icon-size-sm: 16px;
+  --mj-icon-size-md: 20px;
+  --mj-icon-size-lg: 24px;
+  --mj-icon-size-xl: 32px;
+
   /* Control Height Scale (NAMING.md)
-     32 / 40 / 52px on desktop; sm and md become 44px on coarse pointers (WCAG 2.5.5). */
+     xs (28px) is reserved for compact metrics/stat tiles and Electron desktop titlebars
+     (never general buttons or inputs); sm/md/lg are 32 / 40 / 52px on desktop.
+     xs, sm, and md rise to 44px on coarse pointers (WCAG 2.5.5). */
+  --mj-control-height-xs: 28px;
   --mj-control-height-sm: 32px;
   --mj-control-height-md: 40px;
   --mj-control-height-lg: 52px;
@@ -821,6 +858,7 @@
 
 @media (pointer: coarse) {
   :root {
+    --mj-control-height-xs: 44px;
     --mj-control-height-sm: 44px;
     --mj-control-height-md: 44px;
   }
