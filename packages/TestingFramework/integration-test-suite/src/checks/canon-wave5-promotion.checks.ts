@@ -592,18 +592,24 @@ async function verifyW5P1BlindWithholdingAndBatchRunner(
 
     const rv = RunView.FromMetadataProvider(ctx.Provider);
     // Non-system caller MUST be refused reading server-only MJ: AI Agent Proposal Blind Reviews!
-    const stewardBlindRv = await rv.RunView<Pick<MJAIAgentProposalBlindReviewEntity, 'ID' | 'AIReviewerDecision'>>(
-        {
-            EntityName: PROPOSAL_BLIND_REVIEW_ENTITY,
-            Fields: ['ID', 'AIReviewerDecision'],
-            ExtraFilter: `[ProposalID] = '${EscapeSQLString(blindRecorded.ProposalID)}'`,
-            ResultType: 'simple',
-            BypassCache: true,
-        },
-        steward,
-    );
+    let stewardBlindBlocked = false;
+    try {
+        const stewardBlindRv = await rv.RunView<Pick<MJAIAgentProposalBlindReviewEntity, 'ID' | 'AIReviewerDecision'>>(
+            {
+                EntityName: PROPOSAL_BLIND_REVIEW_ENTITY,
+                Fields: ['ID', 'AIReviewerDecision'],
+                ExtraFilter: `[ProposalID] = '${EscapeSQLString(blindRecorded.ProposalID)}'`,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            steward,
+        );
+        stewardBlindBlocked = !stewardBlindRv.Success || stewardBlindRv.Results.length === 0;
+    } catch (err: unknown) {
+        stewardBlindBlocked = String(err).includes('Decision A50') || String(err).includes('Access denied');
+    }
     Assert(
-        !stewardBlindRv.Success || stewardBlindRv.Results.length === 0,
+        stewardBlindBlocked,
         'Decision A50: non-system caller MUST NOT read server-only MJ: AI Agent Proposal Blind Reviews',
     );
     const sysBlindRv = await rv.RunView<Pick<MJAIAgentProposalBlindReviewEntity, 'ID' | 'AIReviewerDecision' | 'RevealedAt'>>(
