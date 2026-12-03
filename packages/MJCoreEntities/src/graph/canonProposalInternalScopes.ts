@@ -1,0 +1,127 @@
+/**
+ * @fileoverview Package-internal nonce-backed server operation scopes for Canon proposal creation
+ * (Findings 695 & 698).
+ *
+ * Strictly internal to `@memberjunction/core-entities/src/graph/` — NEVER exported from the
+ * package public API (`index.ts`). Uses `ServerOperationScopeManager` + per-invocation nonces
+ * stored in `GetGlobalObjectStore()` so external callers cannot forge these scopes.
+ *
+ * @module @memberjunction/core-entities
+ */
+
+import { ServerOperationScopeManager } from '@memberjunction/core';
+import { GetGlobalObjectStore, UUIDsEqual } from '@memberjunction/global';
+
+const PROPOSAL_LEDGER_ENTITY_NAME = 'MJ: AI Agent Learning Cycle Proposals';
+
+/** Seeded request type name/ID for D43 source-retraction reviews (shared without circular imports). */
+export const INTERNAL_SOURCE_RETRACTION_REQUEST_TYPE_NAME = 'Canon Source Retraction Review';
+export const INTERNAL_SOURCE_RETRACTION_REQUEST_TYPE_ID = '2ECB140B-1350-4F25-9E16-FA58F65AB7F9';
+
+const SOURCE_RETRACTION_SCOPE_KEY = '__MJ_INTERNAL_CANON_SOURCE_RETRACTION_PROPOSAL__';
+const DOMAIN_WRITER_SCOPE_KEY = '__MJ_INTERNAL_CANON_DOMAIN_PROPOSAL_WRITER__';
+const GLOBAL_KEY_INTERNAL_PROPOSAL_NONCES = '___MJ_CANON_INTERNAL_PROPOSAL_SCOPES___';
+
+interface InternalScopeRecord {
+    readonly kind: 'sourceRetraction' | 'domainWriter';
+    readonly targetId: string;
+}
+
+let internalScopeNonceCounter = 0;
+
+function getInternalScopeRegistry(): Map<string, InternalScopeRecord> {
+    const store = GetGlobalObjectStore();
+    if (store) {
+        const existing = store[GLOBAL_KEY_INTERNAL_PROPOSAL_NONCES];
+        if (existing instanceof Map) {
+            return existing as Map<string, InternalScopeRecord>;
+        }
+        const created = new Map<string, InternalScopeRecord>();
+        store[GLOBAL_KEY_INTERNAL_PROPOSAL_NONCES] = created;
+        return created;
+    }
+    return new Map<string, InternalScopeRecord>();
+}
+
+async function runWithInternalScope<T>(
+    scopeKey: string,
+    kind: InternalScopeRecord['kind'],
+    targetId: string,
+    userId: string,
+    fn: () => Promise<T>,
+): Promise<T> {
+    const nonce = `canon-${kind}-${++internalScopeNonceCounter}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const registry = getInternalScopeRegistry();
+    registry.set(nonce, { kind, targetId });
+    try {
+        return await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: scopeKey,
+                source: 'ServerEngine',
+                allowedEntities: [PROPOSAL_LEDGER_ENTITY_NAME],
+                userId,
+                operationToken: nonce,
+                targetRecordId: targetId,
+            },
+            fn,
+        );
+    } finally {
+        registry.delete(nonce);
+    }
+}
+
+function isInternalScopeActive(
+    scopeKey: string,
+    kind: InternalScopeRecord['kind'],
+    targetId: string | null | undefined,
+): boolean {
+    if (!targetId?.trim()) {
+        return false;
+    }
+    const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+        [scopeKey],
+        PROPOSAL_LEDGER_ENTITY_NAME,
+    );
+    if (!frame || frame.source !== 'ServerEngine' || !frame.operationToken) {
+        return false;
+    }
+    const record = getInternalScopeRegistry().get(frame.operationToken);
+    if (!record || record.kind !== kind) {
+        return false;
+    }
+    return UUIDsEqual(record.targetId, targetId.trim());
+}
+
+/**
+ * Opens the server-only D43 source-retraction review creation scope bound to `conceptId`
+ * (called ONLY by `RaiseCanonSourceRetractionReviews`, Finding 695).
+ */
+export function RunInSourceRetractionReviewScope<T>(
+    conceptId: string,
+    userId: string,
+    fn: () => Promise<T>,
+): Promise<T> {
+    return runWithInternalScope(SOURCE_RETRACTION_SCOPE_KEY, 'sourceRetraction', conceptId, userId, fn);
+}
+
+/** True ONLY while inside {@link RunInSourceRetractionReviewScope} for the exact `conceptId` (Finding 695). */
+export function IsInSourceRetractionReviewScope(conceptId: string | null | undefined): boolean {
+    return isInternalScopeActive(SOURCE_RETRACTION_SCOPE_KEY, 'sourceRetraction', conceptId);
+}
+
+/**
+ * Opens the server-only `DomainProposalWriter` creation scope bound to `targetId`
+ * (called ONLY by `SaveDomainProposals`, Finding 698).
+ */
+export function RunInDomainProposalWriterScope<T>(
+    targetId: string,
+    userId: string,
+    fn: () => Promise<T>,
+): Promise<T> {
+    return runWithInternalScope(DOMAIN_WRITER_SCOPE_KEY, 'domainWriter', targetId, userId, fn);
+}
+
+/** True ONLY while inside {@link RunInDomainProposalWriterScope} for the exact `targetId` (Finding 698). */
+export function IsInDomainProposalWriterScope(targetId: string | null | undefined): boolean {
+    return isInternalScopeActive(DOMAIN_WRITER_SCOPE_KEY, 'domainWriter', targetId);
+}

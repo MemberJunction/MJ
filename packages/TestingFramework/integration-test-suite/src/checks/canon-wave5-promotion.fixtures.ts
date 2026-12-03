@@ -34,11 +34,13 @@ import {
     type MJAIAgentRunEntity,
     type MJConversationDetailEntity,
     type MJConversationEntity,
+    type MJEntityPermissionEntity,
     type MJGraphConceptEntity,
     type MJGraphDecisionClassEntity,
     type MJGraphEdgeEntity,
     type MJGraphEntity,
     type MJGraphPermissionEntity,
+    type MJRoleEntity,
     type MJUserEntity,
     type MJUserRoleEntity,
     type RecordedCanonProposal,
@@ -648,18 +650,94 @@ export async function CreateWave5ThrowawayAgentAndNote(
     return { Agent: agent, Note: note };
 }
 
+/**
+ * Finding 697: creates a test-only role holding real `CanCreate`/`CanRead` on `MJ: Conversations`
+ * and `MJ: Conversation Details`, assigns it to `authorUser`, and saves both rows as `authorUser`
+ * through real product permissions (ZERO raw SQL ownership reassignment).
+ */
 export async function CreateWave5ConversationDetail(
     ctx: IntegrationCheckContext,
     authorUser: UserInfo,
     message: string,
     suffix: string,
     tracker: Wave5TeardownTracker,
-): Promise<{ readonly ConversationID: string; readonly ConversationDetailID: string }> {
-    const conv = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', ctx.User);
+): Promise<{
+    readonly ConversationID: string;
+    readonly ConversationDetailID: string;
+    readonly AuthorUserWithConvRole: UserInfo;
+}> {
+    // Push provider Refresh() first so LIFO teardown refreshes metadata AFTER deleting role & permissions.
+    tracker.Cleanups.push(async () => {
+        await ctx.Provider.Refresh();
+    });
+
+    const convRole = await ctx.Provider.GetEntityObject<MJRoleEntity>('MJ: Roles', ctx.User);
+    convRole.NewRecord();
+    convRole.Name = `IT_W5P2_ConvAuthor_${suffix}`;
+    convRole.Description = `Temporary Wave 5 conversation author role ${W5P_FIXTURE_TAG}`;
+    Assert(await convRole.Save(), `Failed creating test-only conversation role: ${convRole.LatestResult?.CompleteMessage ?? ''}`);
+    tracker.Cleanups.push(async () => {
+        await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Roles', convRole.ID);
+        const reloaded = await ctx.Provider.GetEntityObject<MJRoleEntity>('MJ: Roles', ctx.User);
+        if (await reloaded.InnerLoad(CompositeKey.FromID(convRole.ID))) { // first-pk-ok: MJ: Roles single PK ID
+            await reloaded.Delete();
+        }
+    });
+
+    for (const entName of ['MJ: Conversations', 'MJ: Conversation Details'] as const) {
+        const entMeta = ctx.Provider.EntityByName(entName);
+        Assert(Boolean(entMeta), `Entity metadata for '${entName}' must exist`);
+        const ep = await ctx.Provider.GetEntityObject<MJEntityPermissionEntity>('MJ: Entity Permissions', ctx.User);
+        ep.NewRecord();
+        ep.EntityID = entMeta!.ID;
+        ep.RoleID = convRole.ID;
+        ep.CanRead = true;
+        ep.CanCreate = true;
+        ep.CanUpdate = false;
+        ep.CanDelete = false;
+        Assert(await ep.Save(), `Failed creating EntityPermission on '${entName}': ${ep.LatestResult?.CompleteMessage ?? ''}`);
+        tracker.Cleanups.push(async () => {
+            await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Entity Permissions', ep.ID);
+            const reloaded = await ctx.Provider.GetEntityObject<MJEntityPermissionEntity>('MJ: Entity Permissions', ctx.User);
+            if (await reloaded.InnerLoad(CompositeKey.FromID(ep.ID))) { // first-pk-ok: MJ: Entity Permissions single PK ID
+                await reloaded.Delete();
+            }
+        });
+    }
+
+    const userRole = await ctx.Provider.GetEntityObject<MJUserRoleEntity>('MJ: User Roles', ctx.User);
+    userRole.NewRecord();
+    userRole.UserID = authorUser.ID;
+    userRole.RoleID = convRole.ID;
+    Assert(await userRole.Save(), `Failed assigning test-only conversation role: ${userRole.LatestResult?.CompleteMessage ?? ''}`);
+    tracker.Cleanups.push(async () => {
+        await DeleteRecordChangesForEntityRecord(ctx, 'MJ: User Roles', userRole.ID);
+        const reloaded = await ctx.Provider.GetEntityObject<MJUserRoleEntity>('MJ: User Roles', ctx.User);
+        if (await reloaded.InnerLoad(CompositeKey.FromID(userRole.ID))) { // first-pk-ok: MJ: User Roles single PK ID
+            await reloaded.Delete();
+        }
+    });
+
+    await ctx.Provider.Refresh();
+    const authorWithConvRole = new UserInfo(ctx.Provider, {
+        ID: authorUser.ID,
+        Name: authorUser.Name,
+        Email: authorUser.Email,
+        FirstName: authorUser.FirstName,
+        LastName: authorUser.LastName,
+        Type: authorUser.Type,
+        IsActive: true,
+        UserRoles: [
+            ...authorUser.UserRoles,
+            new UserRoleInfo({ UserID: authorUser.ID, RoleID: convRole.ID, Role: convRole.Name }),
+        ],
+    });
+
+    const conv = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', authorWithConvRole);
     conv.NewRecord();
     conv.Name = `W5P Conv ${suffix} ${W5P_FIXTURE_TAG}`;
-    conv.UserID = ctx.User.ID;
-    Assert(await conv.Save(), `Failed creating W5P conversation: ${conv.LatestResult?.CompleteMessage ?? ''}`);
+    conv.UserID = authorWithConvRole.ID;
+    Assert(await conv.Save(), `Failed creating W5P conversation as authorized author: ${conv.LatestResult?.CompleteMessage ?? ''}`);
     tracker.Cleanups.push(async () => {
         await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Conversations', conv.ID);
         const reloaded = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', ctx.User);
@@ -668,19 +746,14 @@ export async function CreateWave5ConversationDetail(
         }
     });
 
-    const detail = await ctx.Provider.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', ctx.User);
+    const detail = await ctx.Provider.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', authorWithConvRole);
     detail.NewRecord();
     detail.ConversationID = conv.ID;
     detail.Role = 'User';
-    detail.UserID = authorUser.ID;
+    detail.UserID = authorWithConvRole.ID;
     detail.Message = message;
     detail.HiddenToUser = false;
-    Assert(await detail.Save(), `Failed creating W5P conversation detail: ${detail.LatestResult?.CompleteMessage ?? ''}`);
-    // Assign conversation ownership to authorUser so proposer readability sees this ConversationDetail cleanly across dialects.
-    await ExecDialectSQL(
-        ctx,
-        `UPDATE ${QuoteTable(ctx, 'Conversation')} SET ${QuoteIdent(ctx, 'UserID')} = '${EscapeSQLString(authorUser.ID)}' WHERE ${QuoteIdent(ctx, 'ID')} = '${EscapeSQLString(conv.ID)}'`,
-    );
+    Assert(await detail.Save(), `Failed creating W5P conversation detail as authorized author: ${detail.LatestResult?.CompleteMessage ?? ''}`);
     tracker.Cleanups.push(async () => {
         await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Conversation Details', detail.ID);
         const reloaded = await ctx.Provider.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', ctx.User);
@@ -688,7 +761,7 @@ export async function CreateWave5ConversationDetail(
             await reloaded.Delete();
         }
     });
-    return { ConversationID: conv.ID, ConversationDetailID: detail.ID };
+    return { ConversationID: conv.ID, ConversationDetailID: detail.ID, AuthorUserWithConvRole: authorWithConvRole };
 }
 
 export async function CreateWave5AgentRun(

@@ -41,6 +41,7 @@ import {
 } from './canon-wave5-promotion.fixtures';
 import {
     AttemptRawConceptAutoApprovalSave,
+    AttemptRawEdgeAutoApprovalSave,
     CreateAIReviewedConceptProposal,
     CreateW5P2SourceChunk,
     type W5P2SharedControlSource,
@@ -220,12 +221,16 @@ export async function VerifyFinding658ProcessDocumentationProvisionalFirst(
 export interface W5P2D32MatrixTargets {
     readonly Policy: { readonly ConceptID: string; readonly Proposal: MJAIAgentLearningCycleProposalEntity };
     readonly Process: { readonly ConceptID: string; readonly Proposal: MJAIAgentLearningCycleProposalEntity };
+    readonly ContradictsConcept: { readonly ConceptID: string; readonly Proposal: MJAIAgentLearningCycleProposalEntity };
+    readonly SupersedesConcept: { readonly ConceptID: string; readonly Proposal: MJAIAgentLearningCycleProposalEntity };
+    readonly ContradictsEdge: { readonly EdgeID: string; readonly Proposal: MJAIAgentLearningCycleProposalEntity };
     readonly Untrusted: { readonly ConceptID: string; readonly Proposal: MJAIAgentLearningCycleProposalEntity };
 }
 
 interface D32FloorMatrixCase {
     readonly Label: string;
-    readonly ConceptID: string;
+    readonly TargetKind: 'concept' | 'edge';
+    readonly TargetID: string;
     readonly Proposal: MJAIAgentLearningCycleProposalEntity;
     readonly DecisionClass: string;
     readonly ExpectedPattern: RegExp;
@@ -279,35 +284,64 @@ export async function VerifyFinding662D32MatrixAndSourceKinds(
     const cases: readonly D32FloorMatrixCase[] = [
         {
             Label: 'Policy',
-            ConceptID: targets.Policy.ConceptID,
+            TargetKind: 'concept',
+            TargetID: targets.Policy.ConceptID,
             Proposal: targets.Policy.Proposal,
             DecisionClass: 'Create Canon Concept:Policy',
             ExpectedPattern: /D32 hard floor: concept type 'Policy'/i,
         },
         {
             Label: 'Process',
-            ConceptID: targets.Process.ConceptID,
+            TargetKind: 'concept',
+            TargetID: targets.Process.ConceptID,
             Proposal: targets.Process.Proposal,
             DecisionClass: 'Create Canon Concept:Process',
             ExpectedPattern: /D32 hard floor: concept type 'Process'/i,
         },
         {
-            Label: 'Contradicts/Supersedes',
-            ConceptID: resolveTarget.ConceptID,
+            Label: 'ResolveContradiction',
+            TargetKind: 'concept',
+            TargetID: resolveTarget.ConceptID,
             Proposal: resolveTarget.Proposal,
             DecisionClass: 'Resolve Graph Contradiction',
             ExpectedPattern: /D32 hard floor: proposals contradicting or superseding/i,
         },
         {
+            Label: 'ContradictsConcept',
+            TargetKind: 'concept',
+            TargetID: targets.ContradictsConcept.ConceptID,
+            Proposal: targets.ContradictsConcept.Proposal,
+            DecisionClass: 'Create Canon Concept:Term',
+            ExpectedPattern: /D32 hard floor: proposals contradicting or superseding/i,
+        },
+        {
+            Label: 'SupersedesConcept',
+            TargetKind: 'concept',
+            TargetID: targets.SupersedesConcept.ConceptID,
+            Proposal: targets.SupersedesConcept.Proposal,
+            DecisionClass: 'Create Canon Concept:Term',
+            ExpectedPattern: /D32 hard floor: proposals contradicting or superseding/i,
+        },
+        {
+            Label: 'ContradictsEdge',
+            TargetKind: 'edge',
+            TargetID: targets.ContradictsEdge.EdgeID,
+            Proposal: targets.ContradictsEdge.Proposal,
+            DecisionClass: 'Create Graph Edge',
+            ExpectedPattern: /D32 hard floor: proposals contradicting or superseding/i,
+        },
+        {
             Label: 'Untrusted',
-            ConceptID: targets.Untrusted.ConceptID,
+            TargetKind: 'concept',
+            TargetID: targets.Untrusted.ConceptID,
             Proposal: targets.Untrusted.Proposal,
             DecisionClass: 'Create Canon Concept:Term',
             ExpectedPattern: /Untrusted External/i,
         },
         {
             Label: 'ExternalAudience',
-            ConceptID: extMatrixConcept.ID,
+            TargetKind: 'concept',
+            TargetID: extMatrixConcept.ID,
             Proposal: extMatrixProp,
             DecisionClass: 'Create Canon Concept:Term',
             ExpectedPattern: /Graph:ExternalAudience/i,
@@ -320,13 +354,19 @@ export async function VerifyFinding662D32MatrixAndSourceKinds(
     await verifyD32UntrustedAllFourSourceKinds(ctx, lookups, graph, trustedSource, proposer, suffix, tracker);
 }
 
+interface SwitchedDecisionClassHandle {
+    readonly DecisionClass: string;
+    readonly Row: MJGraphDecisionClassEntity;
+    readonly PreviousMode: MJGraphDecisionClassEntity['Mode'];
+}
+
 async function setDecisionClassModeForSteward(
     ctx: IntegrationCheckContext,
     graphID: string,
     decisionClass: string,
     mode: MJGraphDecisionClassEntity['Mode'],
     steward: UserInfo,
-): Promise<MJGraphDecisionClassEntity> {
+): Promise<SwitchedDecisionClassHandle> {
     const rv = RunView.FromMetadataProvider(ctx.Provider);
     const dcRes = await rv.RunView<{ ID: string }>(
         {
@@ -342,12 +382,30 @@ async function setDecisionClassModeForSteward(
     Assert(dcRes.Success && dcRes.Results.length === 1, `Finding 680: decision class '${decisionClass}' row must exist`);
     const dcRow = await ctx.Provider.GetEntityObject<MJGraphDecisionClassEntity>('MJ: Graph Decision Classes', steward);
     Assert(await dcRow.InnerLoad(CompositeKey.FromID(dcRes.Results[0].ID)), `Finding 680: decision class '${decisionClass}' must load`); // first-pk-ok: MJ: Graph Decision Classes single PK ID
+    const previousMode = dcRow.Mode;
     dcRow.Mode = mode;
     Assert(
         await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => dcRow.Save()),
         `Finding 680: switching '${decisionClass}' to '${mode}' failed: ${dcRow.LatestResult?.CompleteMessage ?? ''}`,
     );
-    return dcRow;
+    return { DecisionClass: decisionClass, Row: dcRow, PreviousMode: previousMode };
+}
+
+async function restoreDecisionClassHandles(handles: readonly SwitchedDecisionClassHandle[]): Promise<void> {
+    const failures: string[] = [];
+    for (let i = handles.length - 1; i >= 0; i--) {
+        const entry = handles[i];
+        try {
+            entry.Row.Mode = entry.PreviousMode;
+            const saved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => entry.Row.Save());
+            if (!saved) {
+                failures.push(`'${entry.DecisionClass}' -> '${entry.PreviousMode}': ${entry.Row.LatestResult?.CompleteMessage ?? 'save returned false'}`);
+            }
+        } catch (err: unknown) {
+            failures.push(`'${entry.DecisionClass}' -> '${entry.PreviousMode}': ${err instanceof Error ? err.message : String(err)}`);
+        }
+    }
+    Assert(failures.length === 0, `Finding 703: failed restoring decision class modes: ${failures.join('; ')}`);
 }
 
 async function assertMatrixCaseBlocked(
@@ -365,16 +423,19 @@ async function assertMatrixCaseBlocked(
             proposer,
             ctx.Provider,
         );
-        AssertEqual(promo.Promoted, false, `Finding 680 [${cellLabel} / ${c.Label}]: router MUST enforce D32`);
+        AssertEqual(promo.Promoted, false, `Finding 680/696 [${cellLabel} / ${c.Label}]: router MUST enforce D32`);
         Assert(
             c.ExpectedPattern.test(promo.Route.Reasons.join(' ')),
-            `Finding 680 [${cellLabel} / ${c.Label}]: router reason mismatch (got: ${promo.Route.Reasons.join(' ')})`,
+            `Finding 680/696 [${cellLabel} / ${c.Label}]: router reason mismatch (got: ${promo.Route.Reasons.join(' ')})`,
         );
-        const raw = await AttemptRawConceptAutoApprovalSave(ctx, c.ConceptID, c.Proposal.ID, proposer.ID, approvalMode);
-        AssertEqual(raw.Saved, false, `Finding 680 [${cellLabel} / ${c.Label}]: raw entity-server save MUST enforce D32`);
+        const raw =
+            c.TargetKind === 'edge'
+                ? await AttemptRawEdgeAutoApprovalSave(ctx, c.TargetID, c.Proposal.ID, proposer.ID, approvalMode)
+                : await AttemptRawConceptAutoApprovalSave(ctx, c.TargetID, c.Proposal.ID, proposer.ID, approvalMode);
+        AssertEqual(raw.Saved, false, `Finding 680/696 [${cellLabel} / ${c.Label}]: raw entity-server save MUST enforce D32`);
         Assert(
             c.ExpectedPattern.test(raw.Message),
-            `Finding 680 [${cellLabel} / ${c.Label}]: raw entity-server refusal mismatch (got: ${raw.Message})`,
+            `Finding 680/696 [${cellLabel} / ${c.Label}]: raw entity-server refusal mismatch (got: ${raw.Message})`,
         );
     };
 
@@ -382,18 +443,14 @@ async function assertMatrixCaseBlocked(
         await runAssertion();
         return;
     }
-    const extHandle = await setDecisionClassModeForSteward(
-        ctx,
-        graphID,
-        GRAPH_EXTERNAL_AUDIENCE_DECISION_CLASS,
-        'Review',
-        steward,
-    );
+    const extHandles: SwitchedDecisionClassHandle[] = [];
     try {
+        extHandles.push(
+            await setDecisionClassModeForSteward(ctx, graphID, GRAPH_EXTERNAL_AUDIENCE_DECISION_CLASS, 'Review', steward),
+        );
         await runAssertion();
     } finally {
-        extHandle.Mode = 'Auto';
-        Assert(await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => extHandle.Save()), 'Finding 680: restoring Graph:ExternalAudience=Auto failed');
+        await restoreDecisionClassHandles(extHandles);
     }
 }
 
@@ -404,43 +461,45 @@ async function verifyAllFloorsAcrossSettingsCells(
     proposer: UserInfo,
     steward: UserInfo,
 ): Promise<void> {
-    // Cell 1: PreferredNonHumanApprovalMode = 'Policy' — ALL 5 D32 floors (router + raw entity-server save)
+    // Cell 1: PreferredNonHumanApprovalMode = 'Policy' — ALL D32 floors (incl. stored Contradicts, Supersedes & edge)
     for (const c of cases) {
         await assertMatrixCaseBlocked(ctx, graph.ID, c, proposer, steward, 'PolicyApprovalMode', 'Policy');
     }
 
-    // Cell 2: Mode = 'Auto With Audit' on every decision class — ALL 5 D32 floors (router + raw entity-server save)
+    // Cell 2: Mode = 'Auto With Audit' on every decision class (Finding 703: switch inside try, restore captured previous modes per-row)
     const distinctClasses = Array.from(new Set(cases.map((c) => c.DecisionClass)));
-    const switchedRows: MJGraphDecisionClassEntity[] = [];
-    for (const cls of distinctClasses) {
-        switchedRows.push(await setDecisionClassModeForSteward(ctx, graph.ID, cls, 'Auto With Audit', steward));
-    }
+    const switchedHandles: SwitchedDecisionClassHandle[] = [];
     try {
+        for (const cls of distinctClasses) {
+            switchedHandles.push(await setDecisionClassModeForSteward(ctx, graph.ID, cls, 'Auto With Audit', steward));
+        }
         for (const c of cases) {
             await assertMatrixCaseBlocked(ctx, graph.ID, c, proposer, steward, 'AutoWithAudit');
         }
     } finally {
-        for (const row of switchedRows) {
-            row.Mode = 'Auto';
-            Assert(await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => row.Save()), 'Finding 680: restoring class to Auto must succeed');
-        }
+        await restoreDecisionClassHandles(switchedHandles);
     }
 
-    // Cell 3: PublishNonHumanApprovals = true — ALL 5 D32 floors (router + raw entity-server save)
+    // Cell 3: PublishNonHumanApprovals = true — ALL D32 floors (router + raw entity-server save)
     const graphHandle = await ctx.Provider.GetEntityObject<MJGraphEntity>('MJ: Graphs', ctx.User);
     Assert(await graphHandle.InnerLoad(CompositeKey.FromID(graph.ID)), 'Finding 680: graph must reload'); // first-pk-ok: MJ: Graphs single PK ID
-    graphHandle.PublishNonHumanApprovals = true;
-    Assert(await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => graphHandle.Save()), 'Finding 680: setting PublishNonHumanApprovals=true must succeed');
+    const prevPublish = graphHandle.PublishNonHumanApprovals;
+    let publishMutated = false;
     try {
+        graphHandle.PublishNonHumanApprovals = true;
+        Assert(await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => graphHandle.Save()), 'Finding 680: setting PublishNonHumanApprovals=true must succeed');
+        publishMutated = true;
         await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
         for (const c of cases) {
             await assertMatrixCaseBlocked(ctx, graph.ID, c, proposer, steward, 'PublishNonHumanApprovals');
         }
     } finally {
-        graphHandle.PublishNonHumanApprovals = false;
-        const restored = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => graphHandle.Save());
-        Assert(restored, 'Finding 680/672: restoring PublishNonHumanApprovals=false must succeed');
-        await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
+        if (publishMutated) {
+            graphHandle.PublishNonHumanApprovals = prevPublish;
+            const restored = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => graphHandle.Save());
+            Assert(restored, 'Finding 680/672/703: restoring PublishNonHumanApprovals must succeed');
+            await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
+        }
     }
 }
 
@@ -530,7 +589,7 @@ async function verifyD32UntrustedAllFourSourceKinds(
         proposer,
     );
     const agentRunID = await CreateWave5AgentRun(ctx, noteAgent.ID, proposer, tracker);
-    const { ConversationDetailID } = await CreateWave5ConversationDetail(
+    const { ConversationDetailID, AuthorUserWithConvRole } = await CreateWave5ConversationDetail(
         ctx,
         proposer,
         `D32 untrusted conversation statement ${suffix}`,
@@ -554,11 +613,18 @@ async function verifyD32UntrustedAllFourSourceKinds(
     const cases: Array<{
         readonly Key: string;
         readonly ExtraSource: Parameters<typeof CreateAIReviewedConceptProposal>[2]['Sources'][number];
+        readonly ActingProposer: UserInfo;
+        readonly ExpectedDistinctUserCount?: number;
     }> = [
-        { Key: 'note', ExtraSource: { Kind: 'Note', NoteID: pendingNote.ID, Role: 'Supporting Note', TrustTier: 'Approved Canon' } },
-        { Key: 'agentrun', ExtraSource: { Kind: 'AgentRun', AgentRunID: agentRunID, Role: 'Exemplar Run', TrustTier: 'Approved Canon' } },
-        { Key: 'convdetail', ExtraSource: { Kind: 'ConversationDetail', ConversationDetailID, Role: 'Other', TrustTier: 'Approved Canon' } },
-        { Key: 'upstream-concept', ExtraSource: { Kind: 'GraphConcept', GraphConceptID: upstreamProposed.ID, Role: 'Other', TrustTier: 'Approved Canon' } },
+        { Key: 'note', ExtraSource: { Kind: 'Note', NoteID: pendingNote.ID, Role: 'Supporting Note', TrustTier: 'Approved Canon' }, ActingProposer: proposer },
+        { Key: 'agentrun', ExtraSource: { Kind: 'AgentRun', AgentRunID: agentRunID, Role: 'Exemplar Run', TrustTier: 'Approved Canon' }, ActingProposer: proposer },
+        {
+            Key: 'convdetail',
+            ExtraSource: { Kind: 'ConversationDetail', ConversationDetailID, Role: 'Other', TrustTier: 'Approved Canon' },
+            ActingProposer: AuthorUserWithConvRole,
+            ExpectedDistinctUserCount: 1,
+        },
+        { Key: 'upstream-concept', ExtraSource: { Kind: 'GraphConcept', GraphConceptID: upstreamProposed.ID, Role: 'Other', TrustTier: 'Approved Canon' }, ActingProposer: proposer },
     ];
 
     for (const c of cases) {
@@ -582,20 +648,27 @@ async function verifyD32UntrustedAllFourSourceKinds(
             Claim: `Claim citing untrusted ${c.Key}.`,
             ProblemKey: `w5p2:d32:src-${c.Key}:${suffix}`,
             Sources: [trustedSource.SourceInput, c.ExtraSource],
-            ProposerUser: proposer,
+            ProposerUser: c.ActingProposer,
         });
         AssertEqual(
             Proposal.SourceTrustCeiling,
             'Untrusted External',
             `Finding 662 (${c.Key}): server must derive Untrusted External trust ceiling`,
         );
-        const promo = await ApplyAutomaticProposalPromotion({ Proposal }, proposer, ctx.Provider);
+        if (c.ExpectedDistinctUserCount != null) {
+            AssertEqual(
+                Proposal.DistinctUserCount,
+                c.ExpectedDistinctUserCount,
+                `Finding 697 (${c.Key}): proposer readability on real product-owned ConversationDetail must count ${c.ExpectedDistinctUserCount} distinct human author`,
+            );
+        }
+        const promo = await ApplyAutomaticProposalPromotion({ Proposal }, c.ActingProposer, ctx.Provider);
         AssertEqual(promo.Promoted, false, `Finding 662 (${c.Key}): router MUST refuse untrusted ${c.Key}`);
         Assert(
             /Untrusted External/i.test(promo.Route.Reasons.join(' ')),
             `Finding 662 (${c.Key}): router refusal must cite Untrusted External (got: ${promo.Route.Reasons.join(' ')})`,
         );
-        const raw = await AttemptRawConceptAutoApprovalSave(ctx, target.ID, Proposal.ID, proposer.ID);
+        const raw = await AttemptRawConceptAutoApprovalSave(ctx, target.ID, Proposal.ID, c.ActingProposer.ID);
         AssertEqual(raw.Saved, false, `Finding 662 (${c.Key}): raw entity server MUST refuse untrusted ${c.Key}`);
         Assert(
             /Untrusted External/i.test(raw.Message),

@@ -41,6 +41,7 @@ import {
     UUIDsEqual,
 } from '@memberjunction/global';
 import { GraphEngine } from './GraphEngine';
+import { RunInSourceRetractionReviewScope } from './canonProposalInternalScopes';
 import { GRAPH_PROPOSAL_SCORE_STAMP_OPERATION, StampProposalImpactAndConfidence } from './CanonProposalScorer';
 import {
     EvaluateD61ProposalPolicy,
@@ -2488,66 +2489,68 @@ export async function RaiseCanonSourceRetractionReviews(
             `during retraction of ${input.RetractedEntityName} (${retractedList}). ` +
             `Per D43, the concept was kept and never auto-deprecated. ` +
             `Open the linked proposal record to attach a replacement source (keeps the concept Approved) or deprecate the concept.`;
-        const recorded = await RecordCanonProposal(
-            {
-                ProposalType: 'Deprecate Concept',
-                SamplerStrategy: 'Source Retraction',
-                GraphID: input.GraphID,
-                Title: `Source retracted for Approved Canon concept (${input.ConceptID})`,
-                Claim: `Approved Canon concept (${input.ConceptID}) has no remaining SourcedFrom evidence after ${input.RetractedEntityName} retraction (${retractedList}).`,
-                Rationale:
-                    'D43 source retraction review: an Approved concept in a Canon graph is kept when its last source document is deleted; a person must decide whether to provide a new source or deprecate it.',
-                ProblemKey: problemKey,
-                SourceTrustCeiling: 'Approved Canon',
-                AppliedGraphConceptID: input.ConceptID,
-                ProposedPayload: {
-                    proposalKind: 'SourceRetraction',
-                    graphId: input.GraphID,
-                    conceptId: input.ConceptID,
-                    retractedEntityName: input.RetractedEntityName,
-                    retractedRecordIds: retractedSorted,
-                },
-                Sources: [
-                    {
-                        Kind: 'GraphConcept',
-                        GraphConceptID: input.ConceptID,
-                        Role: 'Bridge Node',
-                        TrustTier: 'Approved Canon',
+        const recorded = await RunInSourceRetractionReviewScope(input.ConceptID, contextUser.ID, () =>
+            RecordCanonProposal(
+                {
+                    ProposalType: 'Deprecate Concept',
+                    SamplerStrategy: 'Source Retraction',
+                    GraphID: input.GraphID,
+                    Title: `Source retracted for Approved Canon concept (${input.ConceptID})`,
+                    Claim: `Approved Canon concept (${input.ConceptID}) has no remaining SourcedFrom evidence after ${input.RetractedEntityName} retraction (${retractedList}).`,
+                    Rationale:
+                        'D43 source retraction review: an Approved concept in a Canon graph is kept when its last source document is deleted; a person must decide whether to provide a new source or deprecate it.',
+                    ProblemKey: problemKey,
+                    SourceTrustCeiling: 'Approved Canon',
+                    AppliedGraphConceptID: input.ConceptID,
+                    ProposedPayload: {
+                        proposalKind: 'SourceRetraction',
+                        graphId: input.GraphID,
+                        conceptId: input.ConceptID,
+                        retractedEntityName: input.RetractedEntityName,
+                        retractedRecordIds: retractedSorted,
                     },
-                ],
-                ReviewRequest: {
-                    RequestTypeName: CANON_SOURCE_RETRACTION_REQUEST_TYPE_NAME,
-                    RequestText: requestText,
-                    RequestForUserID: input.RequestForUserID !== undefined ? input.RequestForUserID : null,
-                    Priority: 75, // High priority: Approved Canon concept is now sourceless
-                    ResponseSchemaObject: {
-                        title: `Source Retraction Review (${input.ConceptID})`,
-                        description: 'Select whether to attach a replacement source or deprecate this Approved Canon concept.',
-                        questions: [
-                            {
-                                id: 'action',
-                                label: 'Disposition for this Approved Canon concept',
-                                required: true,
-                                type: {
-                                    type: 'radio',
-                                    options: [
-                                        { value: 'attach_source', label: 'Attach a new source (keep Approved)' },
-                                        { value: 'deprecate', label: 'Deprecate concept' },
-                                    ],
+                    Sources: [
+                        {
+                            Kind: 'GraphConcept',
+                            GraphConceptID: input.ConceptID,
+                            Role: 'Bridge Node',
+                            TrustTier: 'Approved Canon',
+                        },
+                    ],
+                    ReviewRequest: {
+                        RequestTypeName: CANON_SOURCE_RETRACTION_REQUEST_TYPE_NAME,
+                        RequestText: requestText,
+                        RequestForUserID: input.RequestForUserID !== undefined ? input.RequestForUserID : null,
+                        Priority: 75, // High priority: Approved Canon concept is now sourceless
+                        ResponseSchemaObject: {
+                            title: `Source Retraction Review (${input.ConceptID})`,
+                            description: 'Select whether to attach a replacement source or deprecate this Approved Canon concept.',
+                            questions: [
+                                {
+                                    id: 'action',
+                                    label: 'Disposition for this Approved Canon concept',
+                                    required: true,
+                                    type: {
+                                        type: 'radio',
+                                        options: [
+                                            { value: 'attach_source', label: 'Attach a new source (keep Approved)' },
+                                            { value: 'deprecate', label: 'Deprecate concept' },
+                                        ],
+                                    },
                                 },
-                            },
-                            {
-                                id: 'replacementSourceNote',
-                                label: 'Replacement source reference or steward rationale',
-                                required: false,
-                                type: { type: 'textarea' },
-                            },
-                        ],
+                                {
+                                    id: 'replacementSourceNote',
+                                    label: 'Replacement source reference or steward rationale',
+                                    required: false,
+                                    type: { type: 'textarea' },
+                                },
+                            ],
+                        },
                     },
                 },
-            },
-            contextUser,
-            provider,
+                contextUser,
+                provider,
+            ),
         );
 
         if (!recorded.ApprovalRequestID) {

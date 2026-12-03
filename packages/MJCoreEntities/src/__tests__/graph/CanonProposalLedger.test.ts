@@ -202,49 +202,44 @@ interface GraphPermSeed {
     PermissionLevel: 'None' | 'Read' | 'Use' | 'Approve';
 }
 
-function makeInMemoryProvider(opts?: {
-    includeLedgerEntity?: boolean;
-    graphPermissions?: GraphPermSeed[];
-    supportsTransactions?: boolean;
-    authorizations?: Array<{ ID: string; Name: string; IsActive: boolean; Roles: Array<{ RoleID: string; Status: string }> }>;
-}) {
-    const proposals = new Map<string, MockRecord>();
-    const sources = new Map<string, MockRecord>();
-    const requests = new Map<string, MockRecord>();
-    const graphs = new Map<string, MockRecord>();
-    const concepts = new Map<string, MockRecord>();
-    const edges = new Map<string, MockRecord>();
-    const chunks = new Map<string, MockRecord>();
-    const notes = new Map<string, MockRecord>();
-    const skills = new Map<string, MockRecord>();
-    const recordChanges: Array<{
-        ID: string;
-        EntityID: string;
-        RecordID: string;
-        UserID: string;
-        Type: 'Create' | 'Update' | 'Delete' | 'Snapshot';
-        ChangedAt: Date;
-    }> = [];
-    let lastRecordChangesQuery: { filter: string; user: UserInfo | undefined; orderBy: string | undefined; maxRows: number | undefined } | null = null;
-    const graphPermissions: GraphPermSeed[] = opts?.graphPermissions ?? [
-        { ID: 'gp-1', GraphID: GRAPH_ID, UserID: APPROVE_STEWARD.ID, RoleID: null, PermissionLevel: 'Approve' },
-        { ID: 'gp-2', GraphID: GRAPH_ID, UserID: USE_ONLY_USER.ID, RoleID: null, PermissionLevel: 'Use' },
-        { ID: 'gp-3', GraphID: GRAPH_ID, UserID: PROPOSER_USER.ID, RoleID: null, PermissionLevel: 'Use' },
-    ];
-    let seq = 1;
-    let failNextConceptSave = false;
-    let failNextEdgeSave = false;
-    let ledgerRunViewCount = 0;
-    let lastSettlementFrameTargetId: string | undefined;
-    let lastRequestSettlementFrame: { targetRecordId?: string; userId?: string } | undefined;
-    let lastBindFrameToken: string | undefined;
-    const withdrawFrameTargetIds: Array<{ entity: string; targetRecordId?: string }> = [];
-    let txCommits = 0;
-    let txRollbacks = 0;
-    let txDepth = 0;
+interface InMemoryRecordChange {
+    ID: string;
+    EntityID: string;
+    RecordID: string;
+    UserID: string;
+    Type: 'Create' | 'Update' | 'Delete' | 'Snapshot';
+    ChangedAt: Date;
+}
 
+interface InMemoryProviderState {
+    proposals: Map<string, MockRecord>;
+    sources: Map<string, MockRecord>;
+    requests: Map<string, MockRecord>;
+    graphs: Map<string, MockRecord>;
+    concepts: Map<string, MockRecord>;
+    edges: Map<string, MockRecord>;
+    chunks: Map<string, MockRecord>;
+    notes: Map<string, MockRecord>;
+    skills: Map<string, MockRecord>;
+    recordChanges: InMemoryRecordChange[];
+    graphPermissions: GraphPermSeed[];
+    seq: number;
+    failNextConceptSave: boolean;
+    failNextEdgeSave: boolean;
+    ledgerRunViewCount: number;
+    lastRecordChangesQuery: { filter: string; user: UserInfo | undefined; orderBy: string | undefined; maxRows: number | undefined } | null;
+    lastSettlementFrameTargetId: string | undefined;
+    lastRequestSettlementFrame: { targetRecordId?: string; userId?: string } | undefined;
+    lastBindFrameToken: string | undefined;
+    withdrawFrameTargetIds: Array<{ entity: string; targetRecordId?: string }>;
+    txCommits: number;
+    txRollbacks: number;
+    txDepth: number;
+}
+
+function buildInMemoryEntities(includeLedgerEntity: boolean) {
     const pk = [{ Name: 'ID' }];
-    const entitiesList = [
+    return [
         { ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs', PrimaryKeys: pk },
         { ID: CONCEPTS_ENTITY_ID, Name: 'MJ: Graph Concepts', PrimaryKeys: pk },
         { ID: '44444444-4444-4444-8444-444444444448', Name: 'MJ: Graph Edges', PrimaryKeys: pk },
@@ -256,452 +251,368 @@ function makeInMemoryProvider(opts?: {
         { ID: ENTITIES_ENTITY_ID, Name: 'MJ: Entities', PrimaryKeys: pk },
         { ID: PERMISSIONS_ENTITY_ID, Name: 'MJ: Graph Permissions', PrimaryKeys: pk },
         { ID: '44444444-4444-4444-8444-444444444447', Name: 'MJ: AI Agent Requests', PrimaryKeys: pk, SchemaName: 'custom_mj', BaseTable: 'AIAgentRequest' },
-        ...(opts?.includeLedgerEntity === false
-            ? []
-            : [{ ID: PROPOSALS_ENTITY_ID, Name: PROPOSAL_LEDGER_ENTITY, PrimaryKeys: pk, SchemaName: 'custom_mj', BaseTable: 'AIAgentLearningCycleProposal' }]),
+        ...(includeLedgerEntity
+            ? [{ ID: PROPOSALS_ENTITY_ID, Name: PROPOSAL_LEDGER_ENTITY, PrimaryKeys: pk, SchemaName: 'custom_mj', BaseTable: 'AIAgentLearningCycleProposal' }]
+            : []),
     ];
+}
 
-    const copyDataFields = (source: MockRecord): Record<string, string | number | boolean | Date | null> => {
-        const out: Record<string, string | number | boolean | Date | null> = {};
-        for (const [k, v] of Object.entries(source)) {
-            if (typeof v !== 'function' && k !== 'LatestResult') {
-                out[k] = v as string | number | boolean | Date | null;
+function copyMockDataFields(source: MockRecord): Record<string, string | number | boolean | Date | null> {
+    const out: Record<string, string | number | boolean | Date | null> = {};
+    for (const [k, v] of Object.entries(source)) {
+        if (typeof v !== 'function' && k !== 'LatestResult') {
+            out[k] = v as string | number | boolean | Date | null;
+        }
+    }
+    return out;
+}
+
+function createInMemoryRecord(
+    state: InMemoryProviderState,
+    table: Map<string, MockRecord>,
+    prefix: string,
+    initial?: Record<string, string | number | boolean | Date | null>,
+): MockRecord {
+    const rec: MockRecord = {
+        ID: initial?.ID ? String(initial.ID) : '',
+        ...(initial ?? {}),
+        LatestResult: null,
+        NewRecord: () => {
+            rec.ID = '';
+        },
+        InnerLoad: async (key: CompositeKey) => {
+            const targetId = key.KeyValuePairs[0]?.Value;
+            const found = targetId ? table.get(String(targetId)) : undefined;
+            if (!found) {
+                return false;
+            }
+            Object.assign(rec, copyMockDataFields(found));
+            return true;
+        },
+        Save: async () => {
+            if (prefix === 'concept' && state.failNextConceptSave) {
+                state.failNextConceptSave = false;
+                rec.LatestResult = { CompleteMessage: 'Approve permission denied' };
+                return false;
+            }
+            if (prefix === 'edge' && state.failNextEdgeSave) {
+                state.failNextEdgeSave = false;
+                rec.LatestResult = { CompleteMessage: 'Simulated mid-settlement edge save failure' };
+                return false;
+            }
+            recordOperationFramesForSave(state, prefix);
+            if (!rec.ID) {
+                rec.ID = `${prefix}-${state.seq++}`;
+            }
+            table.set(rec.ID, createInMemoryRecord(state, table, prefix, copyMockDataFields(rec)));
+            return true;
+        },
+    };
+    return rec;
+}
+
+function recordOperationFramesForSave(state: InMemoryProviderState, prefix: string): void {
+    if (prefix === 'proposal') {
+        const settleFrame = ServerOperationScopeManager.Instance.GetActiveOperationFrame([GRAPH_PROPOSAL_SETTLEMENT_OPERATION], PROPOSAL_LEDGER_ENTITY);
+        if (settleFrame) state.lastSettlementFrameTargetId = settleFrame.targetRecordId;
+        const bindFrame = ServerOperationScopeManager.Instance.GetActiveOperationFrame([GRAPH_PROPOSAL_BIND_APPROVAL_REQUEST_OPERATION], PROPOSAL_LEDGER_ENTITY);
+        if (bindFrame) state.lastBindFrameToken = bindFrame.operationToken;
+        const withdrawFrame = ServerOperationScopeManager.Instance.GetActiveOperationFrame([GRAPH_PROPOSAL_WITHDRAW_OPERATION], PROPOSAL_LEDGER_ENTITY);
+        if (withdrawFrame) state.withdrawFrameTargetIds.push({ entity: PROPOSAL_LEDGER_ENTITY, targetRecordId: withdrawFrame.targetRecordId });
+    } else if (prefix === 'request') {
+        const withdrawReq = ServerOperationScopeManager.Instance.GetActiveOperationFrame([GRAPH_PROPOSAL_WITHDRAW_OPERATION], 'MJ: AI Agent Requests');
+        if (withdrawReq) state.withdrawFrameTargetIds.push({ entity: 'MJ: AI Agent Requests', targetRecordId: withdrawReq.targetRecordId });
+        const settleReq = ServerOperationScopeManager.Instance.GetActiveOperationFrame([GRAPH_PROPOSAL_SETTLEMENT_OPERATION], 'MJ: AI Agent Requests');
+        if (settleReq) state.lastRequestSettlementFrame = { targetRecordId: settleReq.targetRecordId, userId: settleReq.userId };
+    }
+}
+
+function buildInMemoryTxSupport(state: InMemoryProviderState, enabled: boolean) {
+    if (!enabled) {
+        return {};
+    }
+    const snap = (table: Map<string, MockRecord>) => new Map(Array.from(table.entries()).map(([k, v]) => [k, copyMockDataFields(v)]));
+    const restore = (table: Map<string, MockRecord>, prefix: string, s: Map<string, Record<string, string | number | boolean | Date | null>>) => {
+        table.clear();
+        for (const [k, fields] of s.entries()) {
+            table.set(k, createInMemoryRecord(state, table, prefix, fields));
+        }
+    };
+    return {
+        SupportsEntityTransactions: true,
+        BeginEntityTransaction: async () => {
+            const isNested = state.txDepth > 0;
+            state.txDepth++;
+            const snaps = {
+                proposals: snap(state.proposals),
+                sources: snap(state.sources),
+                requests: snap(state.requests),
+                concepts: snap(state.concepts),
+                edges: snap(state.edges),
+                notes: snap(state.notes),
+                skills: snap(state.skills),
+            };
+            return {
+                IsNested: isNested,
+                Commit: async () => {
+                    state.txDepth = Math.max(0, state.txDepth - 1);
+                    if (!isNested) state.txCommits++;
+                },
+                Rollback: async () => {
+                    state.txDepth = Math.max(0, state.txDepth - 1);
+                    restore(state.proposals, 'proposal', snaps.proposals);
+                    restore(state.sources, 'source', snaps.sources);
+                    restore(state.requests, 'request', snaps.requests);
+                    restore(state.concepts, 'concept', snaps.concepts);
+                    restore(state.edges, 'edge', snaps.edges);
+                    restore(state.notes, 'note', snaps.notes);
+                    restore(state.skills, 'skill', snaps.skills);
+                    if (!isNested) state.txRollbacks++;
+                },
+            };
+        },
+    };
+}
+
+function makeOkRunView(rows: unknown[]) {
+    return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+}
+
+function runInMemoryContentAndUserViews(state: InMemoryProviderState, params: RunViewParams, filter: string, contextUser?: UserInfo) {
+    if (params.EntityName === 'MJ: Record Changes') {
+        const orderByStr = typeof params.OrderBy === 'string' ? params.OrderBy : undefined;
+        state.lastRecordChangesQuery = { filter, user: contextUser, orderBy: orderByStr, maxRows: params.MaxRows };
+        let rows = [...state.recordChanges];
+        const entMatch = /\[EntityID\] = '([^']+)'/.exec(filter);
+        if (entMatch) rows = rows.filter((rc) => rc.EntityID.toLowerCase() === entMatch[1].toLowerCase());
+        const typeMatch = /\[Type\] = '([^']+)'/.exec(filter);
+        if (typeMatch) rows = rows.filter((rc) => rc.Type === typeMatch[1]);
+        const inMatch = /(?:LOWER\(\[RecordID\]\)|\[RecordID\]) IN \(([^)]+)\)/.exec(filter);
+        if (inMatch) {
+            const candidates = Array.from(inMatch[1].matchAll(/'([^']+)'/g)).map((m) => m[1].toLowerCase());
+            rows = rows.filter((rc) => candidates.includes(rc.RecordID.trim().toLowerCase()));
+        }
+        if (orderByStr?.toLowerCase().includes('changedat asc')) rows.sort((a, b) => a.ChangedAt.getTime() - b.ChangedAt.getTime());
+        if (typeof params.MaxRows === 'number' && params.MaxRows > 0) rows = rows.slice(0, params.MaxRows);
+        return makeOkRunView(rows);
+    }
+    if (params.EntityName === 'MJ: Graph Permissions') return makeOkRunView(state.graphPermissions);
+    if (params.EntityName === 'MJ: Content Item Chunks') {
+        const eqMatch = /\[ID\] = '([^']+)'/.exec(filter);
+        const inMatch = /\[ID\] IN \(([^)]+)\)/.exec(filter);
+        let rows = Array.from(state.chunks.values());
+        if (eqMatch) rows = rows.filter((c) => c.ID.toLowerCase() === eqMatch[1].toLowerCase());
+        else if (inMatch) {
+            const ids = Array.from(inMatch[1].matchAll(/'([^']+)'/g)).map((x) => x[1].toLowerCase());
+            rows = rows.filter((c) => ids.includes(c.ID.toLowerCase()));
+        }
+        return makeOkRunView(rows);
+    }
+    if (params.EntityName === 'MJ: Content Items') {
+        const items = [
+            { ID: 'ci-default', ContentSourceID: 'cs-default' },
+            { ID: 'ci-untrusted', ContentSourceID: 'cs-untrusted' },
+            { ID: 'ci-process', ContentSourceID: 'cs-process' },
+        ];
+        const inMatch = /\[ID\] IN \(([^)]+)\)/.exec(filter);
+        const rows = inMatch
+            ? items.filter((it) => Array.from(inMatch[1].matchAll(/'([^']+)'/g)).map((x) => x[1].toLowerCase()).includes(it.ID.toLowerCase()))
+            : items;
+        return makeOkRunView(rows);
+    }
+    if (params.EntityName === 'MJ: Content Sources') {
+        const csrcs = [
+            { ID: 'cs-default', Configuration: JSON.stringify({ GraphOverlay: { Enabled: true, SourceTrustTier: 'Verified Active' } }) },
+            { ID: 'cs-untrusted', Configuration: JSON.stringify({ GraphOverlay: { Enabled: true, SourceTrustTier: 'Untrusted External' } }) },
+            { ID: 'cs-process', Configuration: JSON.stringify({ GraphOverlay: { Enabled: true, SourceTrustTier: 'Verified Active', SourceKind: 'ProcessDocumentation' } }) },
+        ];
+        const inMatch = /\[ID\] IN \(([^)]+)\)/.exec(filter);
+        const rows = inMatch
+            ? csrcs.filter((cs) => Array.from(inMatch[1].matchAll(/'([^']+)'/g)).map((x) => x[1].toLowerCase()).includes(cs.ID.toLowerCase()))
+            : csrcs;
+        return makeOkRunView(rows);
+    }
+    if (params.EntityName === 'MJ: Users') {
+        const allUsers = [PROPOSER_USER, OWNER_STEWARD, APPROVE_STEWARD, USE_ONLY_USER];
+        const rows = allUsers
+            .filter((u) => !filter || filter.toLowerCase().includes(u.ID.toLowerCase()))
+            .map((u) => ({ ID: u.ID, Name: u.Name, Email: `${u.Name}@example.com`, Type: u.Type, IsActive: true }));
+        return makeOkRunView(rows);
+    }
+    return null;
+}
+
+function runInMemoryProposalAndGraphViews(state: InMemoryProviderState, params: RunViewParams, filter: string) {
+    if (params.EntityName === 'MJ: AI Agent Learning Cycle Proposal Sources') {
+        let rows = Array.from(state.sources.values());
+        const propMatch = /\[ProposalID\] = '([^']+)'/.exec(filter);
+        if (propMatch) rows = rows.filter((s) => String(s.ProposalID ?? '').toLowerCase() === propMatch[1].toLowerCase());
+        return makeOkRunView(rows);
+    }
+    if (params.EntityName === 'MJ: Graph Edges') {
+        let rows = Array.from(state.edges.values());
+        if (filter.includes("[EdgeType] = 'SourcedFrom'")) rows = rows.filter((e) => e.EdgeType === 'SourcedFrom');
+        if (filter.includes("[Origin] = 'Inferred'")) rows = rows.filter((e) => e.Origin === 'Inferred');
+        if (filter.includes("[Status] = 'Proposed'")) rows = rows.filter((e) => e.Status === 'Proposed');
+        if (filter.includes("NOT IN ('Rejected', 'Deprecated')")) rows = rows.filter((e) => e.Status !== 'Rejected' && e.Status !== 'Deprecated');
+        const srcMatch = /\[SourceRecordID\] = '([^']+)'/.exec(filter);
+        if (srcMatch) rows = rows.filter((e) => String(e.SourceRecordID).toLowerCase() === srcMatch[1].toLowerCase());
+        return makeOkRunView(rows.map((r) => createInMemoryRecord(state, state.edges, 'edge', copyMockDataFields(r))));
+    }
+    if (params.EntityName === 'MJ: AI Agent Requests') {
+        let rows = Array.from(state.requests.values());
+        if (filter.includes('[ID] =')) {
+            const m = /\[ID\] = '([^']+)'/.exec(filter);
+            rows = rows.filter((r) => r.ID === m?.[1]);
+        }
+        if (typeof params.MaxRows === 'number' && params.MaxRows > 0) rows = rows.slice(0, params.MaxRows);
+        return makeOkRunView(rows.map((r) => createInMemoryRecord(state, state.requests, 'request', copyMockDataFields(r))));
+    }
+    if (params.EntityName === PROPOSAL_LEDGER_ENTITY) {
+        state.ledgerRunViewCount++;
+        let rows = Array.from(state.proposals.values());
+        if (filter.includes('[ID] =')) {
+            const m = /\[ID\] = '([^']+)'/.exec(filter);
+            rows = rows.filter((p) => p.ID === m?.[1]);
+        } else if (filter.includes('[ClaimHash]')) {
+            const m = /\[ClaimHash\] = '([^']+)'/.exec(filter);
+            rows = rows.filter((p) => p.ClaimHash === m?.[1]);
+            if (filter.includes("[Status] = 'Rejected'")) rows = rows.filter((p) => p.Status === 'Rejected');
+        } else if (filter.includes('[ApprovalRequestID]')) {
+            const m = /\[ApprovalRequestID\] = '([^']+)'/.exec(filter);
+            rows = rows.filter((p) => p.ApprovalRequestID === m?.[1]);
+        } else if (filter.includes('[AppliedGraphConceptID] IN')) {
+            const inMatch = /\[AppliedGraphConceptID\] IN \(([^)]+)\)/.exec(filter);
+            const wanted = inMatch ? Array.from(inMatch[1].matchAll(/'([^']+)'/g)).map((x) => x[1].toLowerCase()) : [];
+            rows = rows.filter((p) => wanted.includes(String(p.AppliedGraphConceptID ?? '').toLowerCase()));
+            if (filter.includes('Source Retraction')) {
+                rows = rows.filter((p) => p.SamplerStrategy === 'Source Retraction' && (p.Status === 'Draft' || p.Status === 'Awaiting Approval'));
+            }
+        } else if (filter.includes('[AppliedGraphConceptID]')) {
+            const m = /\[AppliedGraphConceptID\] = '([^']+)'/.exec(filter);
+            rows = rows.filter((p) => p.AppliedGraphConceptID === m?.[1]);
+            if (filter.includes('Source Retraction')) {
+                rows = rows.filter((p) => p.SamplerStrategy === 'Source Retraction' && (p.Status === 'Draft' || p.Status === 'Awaiting Approval'));
             }
         }
-        return out;
+        if (typeof params.MaxRows === 'number' && params.MaxRows > 0) rows = rows.slice(0, params.MaxRows);
+        return makeOkRunView(rows.map((r) => createInMemoryRecord(state, state.proposals, 'proposal', copyMockDataFields(r))));
+    }
+    return makeOkRunView([]);
+}
+
+function makeInMemoryProvider(opts?: {
+    includeLedgerEntity?: boolean;
+    graphPermissions?: GraphPermSeed[];
+    supportsTransactions?: boolean;
+    authorizations?: Array<{ ID: string; Name: string; IsActive: boolean; Roles: Array<{ RoleID: string; Status: string }> }>;
+}) {
+    const state: InMemoryProviderState = {
+        proposals: new Map(),
+        sources: new Map(),
+        requests: new Map(),
+        graphs: new Map(),
+        concepts: new Map(),
+        edges: new Map(),
+        chunks: new Map(),
+        notes: new Map(),
+        skills: new Map(),
+        recordChanges: [],
+        graphPermissions: opts?.graphPermissions ?? [
+            { ID: 'gp-1', GraphID: GRAPH_ID, UserID: APPROVE_STEWARD.ID, RoleID: null, PermissionLevel: 'Approve' },
+            { ID: 'gp-2', GraphID: GRAPH_ID, UserID: USE_ONLY_USER.ID, RoleID: null, PermissionLevel: 'Use' },
+            { ID: 'gp-3', GraphID: GRAPH_ID, UserID: PROPOSER_USER.ID, RoleID: null, PermissionLevel: 'Use' },
+        ],
+        seq: 1,
+        failNextConceptSave: false,
+        failNextEdgeSave: false,
+        ledgerRunViewCount: 0,
+        lastRecordChangesQuery: null,
+        lastSettlementFrameTargetId: undefined,
+        lastRequestSettlementFrame: undefined,
+        lastBindFrameToken: undefined,
+        withdrawFrameTargetIds: [],
+        txCommits: 0,
+        txRollbacks: 0,
+        txDepth: 0,
     };
 
-    const snapshotTable = (table: Map<string, MockRecord>) =>
-        new Map(Array.from(table.entries()).map(([k, v]) => [k, copyDataFields(v)]));
-    const restoreTable = (table: Map<string, MockRecord>, prefix: string, snap: Map<string, Record<string, string | number | boolean | Date | null>>) => {
-        table.clear();
-        for (const [k, fields] of snap.entries()) {
-            table.set(k, createRecord(table, prefix, fields));
-        }
-    };
-
-    const createRecord = (table: Map<string, MockRecord>, prefix: string, initial?: Record<string, string | number | boolean | Date | null>): MockRecord => {
-        const rec: MockRecord = {
-            ID: initial?.ID ? String(initial.ID) : '',
-            ...(initial ?? {}),
-            LatestResult: null,
-            NewRecord: () => {
-                rec.ID = '';
-            },
-            InnerLoad: async (key: CompositeKey) => {
-                const targetId = key.KeyValuePairs[0]?.Value;
-                const found = targetId ? table.get(String(targetId)) : undefined;
-                if (!found) {
-                    return false;
-                }
-                Object.assign(rec, copyDataFields(found));
-                return true;
-            },
-            Save: async () => {
-                if (prefix === 'concept' && failNextConceptSave) {
-                    failNextConceptSave = false;
-                    rec.LatestResult = { CompleteMessage: 'Approve permission denied' };
-                    return false;
-                }
-                if (prefix === 'edge' && failNextEdgeSave) {
-                    failNextEdgeSave = false;
-                    rec.LatestResult = { CompleteMessage: 'Simulated mid-settlement edge save failure' };
-                    return false;
-                }
-                if (prefix === 'proposal') {
-                    const settleFrame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
-                        [GRAPH_PROPOSAL_SETTLEMENT_OPERATION],
-                        PROPOSAL_LEDGER_ENTITY,
-                    );
-                    if (settleFrame) {
-                        lastSettlementFrameTargetId = settleFrame.targetRecordId;
-                    }
-                    const bindFrame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
-                        [GRAPH_PROPOSAL_BIND_APPROVAL_REQUEST_OPERATION],
-                        PROPOSAL_LEDGER_ENTITY,
-                    );
-                    if (bindFrame) {
-                        lastBindFrameToken = bindFrame.operationToken;
-                    }
-                    const withdrawFrame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
-                        [GRAPH_PROPOSAL_WITHDRAW_OPERATION],
-                        PROPOSAL_LEDGER_ENTITY,
-                    );
-                    if (withdrawFrame) {
-                        withdrawFrameTargetIds.push({ entity: PROPOSAL_LEDGER_ENTITY, targetRecordId: withdrawFrame.targetRecordId });
-                    }
-                }
-                if (prefix === 'request') {
-                    const withdrawReqFrame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
-                        [GRAPH_PROPOSAL_WITHDRAW_OPERATION],
-                        'MJ: AI Agent Requests',
-                    );
-                    if (withdrawReqFrame) {
-                        withdrawFrameTargetIds.push({ entity: 'MJ: AI Agent Requests', targetRecordId: withdrawReqFrame.targetRecordId });
-                    }
-                    const settleReqFrame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
-                        [GRAPH_PROPOSAL_SETTLEMENT_OPERATION],
-                        'MJ: AI Agent Requests',
-                    );
-                    if (settleReqFrame) {
-                        lastRequestSettlementFrame = {
-                            targetRecordId: settleReqFrame.targetRecordId,
-                            userId: settleReqFrame.userId,
-                        };
-                    }
-                }
-                if (!rec.ID) {
-                    rec.ID = `${prefix}-${seq++}`;
-                }
-                table.set(rec.ID, createRecord(table, prefix, copyDataFields(rec)));
-                return true;
-            },
-        };
+    const entitiesList = buildInMemoryEntities(opts?.includeLedgerEntity !== false);
+    const seedTable = (table: Map<string, MockRecord>, prefix: string, id: string, fields: Record<string, string | number | boolean | Date | null>) => {
+        const rec = createInMemoryRecord(state, table, prefix, { ID: id, ...fields });
+        table.set(id, rec);
         return rec;
     };
-
-    const seedGraph = (id: string, fields: Record<string, string | number | boolean | Date | null> = {}) => {
-        const rec = createRecord(graphs, 'graph', { ID: id, Name: 'Test Graph', Status: 'Active', ...fields });
-        graphs.set(id, rec);
-        return rec;
-    };
+    const seedGraph = (id: string, fields: Record<string, string | number | boolean | Date | null> = {}) =>
+        seedTable(state.graphs, 'graph', id, { Name: 'Test Graph', Status: 'Active', ...fields });
+    const seedChunk = (id: string, contentItemId = 'ci-default') =>
+        seedTable(state.chunks, 'chunk', id, { ContentItemID: contentItemId });
     seedGraph(GRAPH_ID, { Name: 'Default Test Graph', Status: 'Active' });
-
-    const seedRecordChange = (row: {
-        ID: string;
-        EntityID: string;
-        RecordID: string;
-        UserID: string;
-        Type: 'Create' | 'Update' | 'Delete' | 'Snapshot';
-        ChangedAt: Date;
-    }) => {
-        recordChanges.push(row);
-    };
-
-    const seedConcept = (id: string, fields: Record<string, string | number | boolean | Date | null>) => {
-        const rec = createRecord(concepts, 'concept', { ID: id, ...fields });
-        concepts.set(id, rec);
-        return rec;
-    };
-
-    const seedEdge = (id: string, fields: Record<string, string | number | boolean | Date | null>) => {
-        const rec = createRecord(edges, 'edge', { ID: id, ...fields });
-        edges.set(id, rec);
-        return rec;
-    };
-
-    const seedChunk = (id: string, contentItemId = 'ci-default') => {
-        const rec = createRecord(chunks, 'chunk', { ID: id, ContentItemID: contentItemId });
-        chunks.set(id, rec);
-        return rec;
-    };
     seedChunk(CHUNK_ID, 'ci-default');
     seedChunk('chunk-1', 'ci-untrusted');
     seedChunk('chunk-process', 'ci-process');
 
-    const seedNote = (id: string, fields: Record<string, string | number | boolean | Date | null>) => {
-        const rec = createRecord(notes, 'note', { ID: id, ...fields });
-        notes.set(id, rec);
-        return rec;
+    const runView = async (params: RunViewParams, contextUser?: UserInfo) => {
+        const filter = String(params.ExtraFilter ?? '');
+        return runInMemoryContentAndUserViews(state, params, filter, contextUser) ?? runInMemoryProposalAndGraphViews(state, params, filter);
     };
-
-    const seedSkill = (id: string, fields: Record<string, string | number | boolean | Date | null>) => {
-        const rec = createRecord(skills, 'skill', { ID: id, ...fields });
-        skills.set(id, rec);
-        return rec;
+    const entityTableMap: Record<string, { table: Map<string, MockRecord>; prefix: string }> = {
+        [PROPOSAL_LEDGER_ENTITY]: { table: state.proposals, prefix: 'proposal' },
+        'MJ: AI Agent Learning Cycle Proposal Sources': { table: state.sources, prefix: 'source' },
+        'MJ: AI Agent Requests': { table: state.requests, prefix: 'request' },
+        'MJ: Graphs': { table: state.graphs, prefix: 'graph' },
+        'MJ: Graph Concepts': { table: state.concepts, prefix: 'concept' },
+        'MJ: Graph Edges': { table: state.edges, prefix: 'edge' },
+        'MJ: AI Agent Notes': { table: state.notes, prefix: 'note' },
+        'MJ: AI Skills': { table: state.skills, prefix: 'skill' },
     };
-
-    const seedRequest = (id: string, fields: Record<string, string | number | boolean | Date | null>) => {
-        const rec = createRecord(requests, 'request', { ID: id, ...fields });
-        requests.set(id, rec);
-        return rec;
-    };
-
-    const txSupport =
-        opts?.supportsTransactions === false
-            ? {}
-            : {
-                  SupportsEntityTransactions: true,
-                  BeginEntityTransaction: async () => {
-                      const isNested = txDepth > 0;
-                      txDepth++;
-                      const snaps = {
-                          proposals: snapshotTable(proposals),
-                          sources: snapshotTable(sources),
-                          requests: snapshotTable(requests),
-                          concepts: snapshotTable(concepts),
-                          edges: snapshotTable(edges),
-                          notes: snapshotTable(notes),
-                          skills: snapshotTable(skills),
-                      };
-                      return {
-                          IsNested: isNested,
-                          Commit: async () => {
-                              txDepth = Math.max(0, txDepth - 1);
-                              if (!isNested) txCommits++;
-                          },
-                          Rollback: async () => {
-                              txDepth = Math.max(0, txDepth - 1);
-                              restoreTable(proposals, 'proposal', snaps.proposals);
-                              restoreTable(sources, 'source', snaps.sources);
-                              restoreTable(requests, 'request', snaps.requests);
-                              restoreTable(concepts, 'concept', snaps.concepts);
-                              restoreTable(edges, 'edge', snaps.edges);
-                              restoreTable(notes, 'note', snaps.notes);
-                              restoreTable(skills, 'skill', snaps.skills);
-                              if (!isNested) txRollbacks++;
-                          },
-                      };
-                  },
-              };
 
     const provider = {
-        ...txSupport,
+        ...buildInMemoryTxSupport(state, opts?.supportsTransactions !== false),
         Authorizations: opts?.authorizations ?? [],
         Entities: entitiesList,
         EntityByName: (name: string) => entitiesList.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
         EntityByID: (id: string) => entitiesList.find((e) => e.ID.toLowerCase() === id.trim().toLowerCase()),
-        RunView: async (params: RunViewParams, contextUser?: UserInfo) => {
-            const filter = String(params.ExtraFilter ?? '');
-            if (params.EntityName === 'MJ: Record Changes') {
-                const orderByStr = typeof params.OrderBy === 'string' ? params.OrderBy : undefined;
-                lastRecordChangesQuery = {
-                    filter,
-                    user: contextUser,
-                    orderBy: orderByStr,
-                    maxRows: params.MaxRows,
-                };
-                let rows = [...recordChanges];
-                const entMatch = /\[EntityID\] = '([^']+)'/.exec(filter);
-                if (entMatch) {
-                    rows = rows.filter((rc) => rc.EntityID.toLowerCase() === entMatch[1].toLowerCase());
-                }
-                const typeMatch = /\[Type\] = '([^']+)'/.exec(filter);
-                if (typeMatch) {
-                    rows = rows.filter((rc) => rc.Type === typeMatch[1]);
-                }
-                const inMatch = /(?:LOWER\(\[RecordID\]\)|\[RecordID\]) IN \(([^)]+)\)/.exec(filter);
-                if (inMatch) {
-                    const candidates = Array.from(inMatch[1].matchAll(/'([^']+)'/g)).map((m) => m[1].toLowerCase());
-                    rows = rows.filter((rc) => candidates.includes(rc.RecordID.trim().toLowerCase()));
-                }
-                if (orderByStr?.toLowerCase().includes('changedat asc')) {
-                    rows.sort((a, b) => a.ChangedAt.getTime() - b.ChangedAt.getTime());
-                }
-                if (typeof params.MaxRows === 'number' && params.MaxRows > 0) {
-                    rows = rows.slice(0, params.MaxRows);
-                }
-                return {
-                    Success: true,
-                    Results: rows,
-                    RowCount: rows.length,
-                    TotalRowCount: rows.length,
-                    ExecutionTime: 0,
-                    ErrorMessage: '',
-                    UserViewRunID: '',
-                };
-            }
-            if (params.EntityName === 'MJ: Graph Permissions') {
-                return { Success: true, Results: graphPermissions, RowCount: graphPermissions.length, TotalRowCount: graphPermissions.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
-            }
-            if (params.EntityName === 'MJ: Content Item Chunks') {
-                const eqMatch = /\[ID\] = '([^']+)'/.exec(filter);
-                const inMatch = /\[ID\] IN \(([^)]+)\)/.exec(filter);
-                let rows = Array.from(chunks.values());
-                if (eqMatch) {
-                    rows = rows.filter((c) => c.ID.toLowerCase() === eqMatch[1].toLowerCase());
-                } else if (inMatch) {
-                    const ids = Array.from(inMatch[1].matchAll(/'([^']+)'/g)).map((x) => x[1].toLowerCase());
-                    rows = rows.filter((c) => ids.includes(c.ID.toLowerCase()));
-                }
-                return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
-            }
-            if (params.EntityName === 'MJ: Content Items') {
-                const items = [
-                    { ID: 'ci-default', ContentSourceID: 'cs-default' },
-                    { ID: 'ci-untrusted', ContentSourceID: 'cs-untrusted' },
-                    { ID: 'ci-process', ContentSourceID: 'cs-process' },
-                ];
-                const inMatch = /\[ID\] IN \(([^)]+)\)/.exec(filter);
-                const rows = inMatch
-                    ? items.filter((it) => Array.from(inMatch[1].matchAll(/'([^']+)'/g)).map((x) => x[1].toLowerCase()).includes(it.ID.toLowerCase()))
-                    : items;
-                return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
-            }
-            if (params.EntityName === 'MJ: Content Sources') {
-                const csrcs = [
-                    { ID: 'cs-default', Configuration: JSON.stringify({ GraphOverlay: { Enabled: true, SourceTrustTier: 'Verified Active' } }) },
-                    { ID: 'cs-untrusted', Configuration: JSON.stringify({ GraphOverlay: { Enabled: true, SourceTrustTier: 'Untrusted External' } }) },
-                    { ID: 'cs-process', Configuration: JSON.stringify({ GraphOverlay: { Enabled: true, SourceTrustTier: 'Verified Active', SourceKind: 'ProcessDocumentation' } }) },
-                ];
-                const inMatch = /\[ID\] IN \(([^)]+)\)/.exec(filter);
-                const rows = inMatch
-                    ? csrcs.filter((cs) => Array.from(inMatch[1].matchAll(/'([^']+)'/g)).map((x) => x[1].toLowerCase()).includes(cs.ID.toLowerCase()))
-                    : csrcs;
-                return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
-            }
-            if (params.EntityName === 'MJ: Users') {
-                const allUsers = [PROPOSER_USER, OWNER_STEWARD, APPROVE_STEWARD, USE_ONLY_USER];
-                const rows = allUsers
-                    .filter((u) => !filter || filter.toLowerCase().includes(u.ID.toLowerCase()))
-                    .map((u) => ({ ID: u.ID, Name: u.Name, Email: `${u.Name}@example.com`, Type: u.Type, IsActive: true }));
-                return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
-            }
-            if (params.EntityName === 'MJ: AI Agent Learning Cycle Proposal Sources') {
-                let rows = Array.from(sources.values());
-                const propMatch = /\[ProposalID\] = '([^']+)'/.exec(filter);
-                if (propMatch) {
-                    rows = rows.filter((s) => String(s.ProposalID ?? '').toLowerCase() === propMatch[1].toLowerCase());
-                }
-                return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
-            }
-            if (params.EntityName === 'MJ: Graph Edges') {
-                let rows = Array.from(edges.values());
-                if (filter.includes("[EdgeType] = 'SourcedFrom'")) {
-                    rows = rows.filter((e) => e.EdgeType === 'SourcedFrom');
-                }
-                if (filter.includes("[Origin] = 'Inferred'")) {
-                    rows = rows.filter((e) => e.Origin === 'Inferred');
-                }
-                if (filter.includes("[Status] = 'Proposed'")) {
-                    rows = rows.filter((e) => e.Status === 'Proposed');
-                }
-                if (filter.includes("NOT IN ('Rejected', 'Deprecated')")) {
-                    rows = rows.filter((e) => e.Status !== 'Rejected' && e.Status !== 'Deprecated');
-                }
-                const srcMatch = /\[SourceRecordID\] = '([^']+)'/.exec(filter);
-                if (srcMatch) {
-                    rows = rows.filter((e) => String(e.SourceRecordID).toLowerCase() === srcMatch[1].toLowerCase());
-                }
-                return {
-                    Success: true,
-                    Results: rows.map((r) => createRecord(edges, 'edge', copyDataFields(r))),
-                    RowCount: rows.length,
-                    TotalRowCount: rows.length,
-                    ExecutionTime: 0,
-                    ErrorMessage: '',
-                    UserViewRunID: '',
-                };
-            }
-            if (params.EntityName === 'MJ: AI Agent Requests') {
-                let rows = Array.from(requests.values());
-                if (filter.includes('[ID] =')) {
-                    const m = /\[ID\] = '([^']+)'/.exec(filter);
-                    rows = rows.filter((r) => r.ID === m?.[1]);
-                }
-                if (typeof params.MaxRows === 'number' && params.MaxRows > 0) {
-                    rows = rows.slice(0, params.MaxRows);
-                }
-                return {
-                    Success: true,
-                    Results: rows.map((r) => createRecord(requests, 'request', copyDataFields(r))),
-                    RowCount: rows.length,
-                    TotalRowCount: rows.length,
-                    ExecutionTime: 0,
-                    ErrorMessage: '',
-                    UserViewRunID: '',
-                };
-            }
-            if (params.EntityName === PROPOSAL_LEDGER_ENTITY) {
-                ledgerRunViewCount++;
-                let rows = Array.from(proposals.values());
-                if (filter.includes('[ID] =')) {
-                    const m = /\[ID\] = '([^']+)'/.exec(filter);
-                    rows = rows.filter((p) => p.ID === m?.[1]);
-                } else if (filter.includes('[ClaimHash]')) {
-                    const m = /\[ClaimHash\] = '([^']+)'/.exec(filter);
-                    rows = rows.filter((p) => p.ClaimHash === m?.[1]);
-                    if (filter.includes("[Status] = 'Rejected'")) {
-                        rows = rows.filter((p) => p.Status === 'Rejected');
-                    }
-                } else if (filter.includes('[ApprovalRequestID]')) {
-                    const m = /\[ApprovalRequestID\] = '([^']+)'/.exec(filter);
-                    rows = rows.filter((p) => p.ApprovalRequestID === m?.[1]);
-                } else if (filter.includes('[AppliedGraphConceptID] IN')) {
-                    const inMatch = /\[AppliedGraphConceptID\] IN \(([^)]+)\)/.exec(filter);
-                    const wanted = inMatch
-                        ? Array.from(inMatch[1].matchAll(/'([^']+)'/g)).map((x) => x[1].toLowerCase())
-                        : [];
-                    rows = rows.filter((p) => wanted.includes(String(p.AppliedGraphConceptID ?? '').toLowerCase()));
-                    if (filter.includes('Source Retraction')) {
-                        rows = rows.filter((p) => p.SamplerStrategy === 'Source Retraction' && (p.Status === 'Draft' || p.Status === 'Awaiting Approval'));
-                    }
-                } else if (filter.includes('[AppliedGraphConceptID]')) {
-                    const m = /\[AppliedGraphConceptID\] = '([^']+)'/.exec(filter);
-                    rows = rows.filter((p) => p.AppliedGraphConceptID === m?.[1]);
-                    if (filter.includes('Source Retraction')) {
-                        rows = rows.filter((p) => p.SamplerStrategy === 'Source Retraction' && (p.Status === 'Draft' || p.Status === 'Awaiting Approval'));
-                    }
-                }
-                if (typeof params.MaxRows === 'number' && params.MaxRows > 0) {
-                    rows = rows.slice(0, params.MaxRows);
-                }
-                return {
-                    Success: true,
-                    Results: rows.map((r) => createRecord(proposals, 'proposal', copyDataFields(r))),
-                    RowCount: rows.length,
-                    TotalRowCount: rows.length,
-                    ExecutionTime: 0,
-                    ErrorMessage: '',
-                    UserViewRunID: '',
-                };
-            }
-            return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
-        },
-        RunViews: async (paramsList: RunViewParams[], contextUser?: UserInfo) =>
-            Promise.all(paramsList.map((p) => (provider as unknown as { RunView: (rp: RunViewParams, u?: UserInfo) => Promise<unknown> }).RunView(p, contextUser))),
+        RunView: runView,
+        RunViews: async (paramsList: RunViewParams[], contextUser?: UserInfo) => Promise.all(paramsList.map((p) => runView(p, contextUser))),
         GetEntityObject: async (entityName: string) => {
-            if (entityName === PROPOSAL_LEDGER_ENTITY) return createRecord(proposals, 'proposal');
-            if (entityName === 'MJ: AI Agent Learning Cycle Proposal Sources') return createRecord(sources, 'source');
-            if (entityName === 'MJ: AI Agent Requests') return createRecord(requests, 'request');
-            if (entityName === 'MJ: Graphs') return createRecord(graphs, 'graph');
-            if (entityName === 'MJ: Graph Concepts') return createRecord(concepts, 'concept');
-            if (entityName === 'MJ: Graph Edges') return createRecord(edges, 'edge');
-            if (entityName === 'MJ: AI Agent Notes') return createRecord(notes, 'note');
-            if (entityName === 'MJ: AI Skills') return createRecord(skills, 'skill');
-            throw new Error(`Unexpected entity '${entityName}'`);
+            const entry = entityTableMap[entityName];
+            if (!entry) throw new Error(`Unexpected entity '${entityName}'`);
+            return createInMemoryRecord(state, entry.table, entry.prefix);
         },
     } as unknown as IMetadataProvider;
 
     return {
         provider,
-        proposals,
-        sources,
-        requests,
-        graphs,
-        concepts,
-        edges,
-        chunks,
-        notes,
-        skills,
-        recordChanges,
+        proposals: state.proposals,
+        sources: state.sources,
+        requests: state.requests,
+        graphs: state.graphs,
+        concepts: state.concepts,
+        edges: state.edges,
+        chunks: state.chunks,
+        notes: state.notes,
+        skills: state.skills,
+        recordChanges: state.recordChanges,
         seedGraph,
-        seedRecordChange,
-        getLastRecordChangesQuery: () => lastRecordChangesQuery,
-        seedConcept,
-        seedEdge,
+        seedRecordChange: (row: InMemoryRecordChange) => state.recordChanges.push(row),
+        getLastRecordChangesQuery: () => state.lastRecordChangesQuery,
+        seedConcept: (id: string, fields: Record<string, string | number | boolean | Date | null>) => seedTable(state.concepts, 'concept', id, fields),
+        seedEdge: (id: string, fields: Record<string, string | number | boolean | Date | null>) => seedTable(state.edges, 'edge', id, fields),
         seedChunk,
-        seedNote,
-        seedSkill,
-        seedRequest,
-        getLedgerRunViewCount: () => ledgerRunViewCount,
-        resetLedgerRunViewCount: () => {
-            ledgerRunViewCount = 0;
-        },
-        getLastSettlementFrameTargetId: () => lastSettlementFrameTargetId,
-        getLastRequestSettlementFrame: () => lastRequestSettlementFrame,
-        getLastBindFrameToken: () => lastBindFrameToken,
-        getWithdrawFrameTargetIds: () => [...withdrawFrameTargetIds],
-        clearWithdrawFrameTargetIds: () => {
-            withdrawFrameTargetIds.length = 0;
-        },
-        getTxCounts: () => ({ commits: txCommits, rollbacks: txRollbacks }),
-        setFailNextConceptSave: (v: boolean) => {
-            failNextConceptSave = v;
-        },
-        setFailNextEdgeSave: (v: boolean) => {
-            failNextEdgeSave = v;
-        },
+        seedNote: (id: string, fields: Record<string, string | number | boolean | Date | null>) => seedTable(state.notes, 'note', id, fields),
+        seedSkill: (id: string, fields: Record<string, string | number | boolean | Date | null>) => seedTable(state.skills, 'skill', id, fields),
+        seedRequest: (id: string, fields: Record<string, string | number | boolean | Date | null>) => seedTable(state.requests, 'request', id, fields),
+        getLedgerRunViewCount: () => state.ledgerRunViewCount,
+        resetLedgerRunViewCount: () => { state.ledgerRunViewCount = 0; },
+        getLastSettlementFrameTargetId: () => state.lastSettlementFrameTargetId,
+        getLastRequestSettlementFrame: () => state.lastRequestSettlementFrame,
+        getLastBindFrameToken: () => state.lastBindFrameToken,
+        getWithdrawFrameTargetIds: () => [...state.withdrawFrameTargetIds],
+        clearWithdrawFrameTargetIds: () => { state.withdrawFrameTargetIds.length = 0; },
+        getTxCounts: () => ({ commits: state.txCommits, rollbacks: state.txRollbacks }),
+        setFailNextConceptSave: (v: boolean) => { state.failNextConceptSave = v; },
+        setFailNextEdgeSave: (v: boolean) => { state.failNextEdgeSave = v; },
     };
 }
 

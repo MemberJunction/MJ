@@ -866,11 +866,29 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
         expect(suggestions[1].ShouldSuggest).toBe(false);
         expect(suggestions[2].ShouldSuggest).toBe(false);
 
-        // Findings 664, 687 & 691: failed settings read, missing Knowledge Hub app, and out-of-range values log via LogError and fall back cleanly
+        // Findings 664, 687, 691 & 704: missing MJ: Applications metadata, failed settings read, missing KH app, and out-of-range values log via LogError and never run unscoped settings queries
         const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-        const badSettingsProvider = {
+        const noAppsRunView = vi.fn().mockResolvedValue({ Success: true, Results: [] });
+        const noAppsMetaProvider = {
             EntityByName: (name: string) => (name === 'MJ: Application Settings' ? { ID: 'e-s', Name: name } : undefined),
-            RunView: vi.fn().mockResolvedValue({ Success: false, ErrorMessage: 'DB timeout' }),
+            RunView: noAppsRunView,
+        } as unknown as IMetadataProvider;
+        expect(await ReadAutonomySuggestionThresholds(OWNER_USER, noAppsMetaProvider)).toEqual({
+            MinDecisionCount: 50,
+            MinAgreementRate: 0.95,
+        });
+        expect(noAppsRunView).not.toHaveBeenCalled();
+        expect(errSpy).toHaveBeenCalled();
+
+        errSpy.mockClear();
+        const badSettingsProvider = {
+            EntityByName: (name: string) =>
+                name === 'MJ: Application Settings' || name === 'MJ: Applications' ? { ID: `e-${name}`, Name: name } : undefined,
+            RunView: vi.fn().mockImplementation(async (params: RunViewParams) =>
+                params.EntityName === 'MJ: Applications'
+                    ? { Success: true, Results: [{ ID: 'app-kh' }] }
+                    : { Success: false, ErrorMessage: 'DB timeout' },
+            ),
         } as unknown as IMetadataProvider;
         expect(await ReadAutonomySuggestionThresholds(OWNER_USER, badSettingsProvider)).toEqual({
             MinDecisionCount: 50,

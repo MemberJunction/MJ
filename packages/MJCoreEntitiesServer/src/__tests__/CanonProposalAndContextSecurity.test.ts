@@ -1536,4 +1536,50 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Finding 421 / Frozen Test 
         expect(corruptRes.Errors[0]?.Message).toMatch(/stored ConfidenceInputs JSON is corrupt/i);
         expect(errSpy).toHaveBeenCalled();
     });
+
+    it('Findings 676 & 702: Draft rescore call site checks source readability as proposal UserID, never the saving steward', async () => {
+        const provider = makeProvider([{ ID: PROPOSAL_DRAFT, Status: 'Draft', AIReviewerDecision: null, AIReviewedAt: null }]);
+        const propMeta = provider.EntityByName(LEARNING_CYCLE_PROPOSALS_ENTITY)!;
+        const steward = makeUser(APPROVER_ID, 'Owner');
+        vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValue(true);
+        // Approver CAN read the chunk, but proposer (PROPOSER_ID) is DENIED!
+        const visSpy = vi.spyOn(CoreModule, 'ResolveVisibility').mockImplementation(async (refs, user, opts) => {
+            const prov = opts?.Provider!;
+            const map = new Map<string, CoreModule.VisibilityDecision>();
+            const allowed = user.ID.toLowerCase() === APPROVER_ID.toLowerCase();
+            for (const r of refs) {
+                map.set(CoreModule.FormatVisibilityNodeKey(r, prov), {
+                    Node: r,
+                    Outcome: allowed ? 'Allowed' : 'Denied',
+                    DecidingStep: 'Rule',
+                    Reason: allowed ? 'steward-allowed' : 'proposer-denied',
+                });
+            }
+            return map;
+        });
+        try {
+            const draft = new MJAIAgentLearningCycleProposalEntityServer(propMeta, provider);
+            draft.ContextCurrentUser = steward;
+            await draft.LoadFromData({
+                ID: PROPOSAL_DRAFT,
+                Status: 'Draft',
+                UserID: PROPOSER_ID,
+                ProposalType: 'Create Canon Concept',
+                PrimaryScopeEntityID: GRAPHS_ENTITY_ID,
+                PrimaryScopeRecordID: GRAPH_1,
+                AppliedGraphConceptID: CONCEPT_HIDDEN,
+                ProblemKey: 'canon:rescore-676',
+                Claim: 'Claim owned by proposer',
+            });
+            draft.ProposedPayload = JSON.stringify({ graphId: GRAPH_1, editedBy: 'steward' });
+            const res = await draft.ValidateAsync();
+            expect(res.Success).toBe(true);
+            // Readability MUST have been checked as PROPOSER_ID (denied), NEVER steward (allowed)!
+            expect(visSpy).toHaveBeenCalled();
+            expect(visSpy.mock.calls.every((call) => call[1].ID.toLowerCase() === PROPOSER_ID.toLowerCase())).toBe(true);
+            expect(draft.SourceTrustCeiling).toBe('Untrusted External');
+        } finally {
+            visSpy.mockRestore();
+        }
+    });
 });

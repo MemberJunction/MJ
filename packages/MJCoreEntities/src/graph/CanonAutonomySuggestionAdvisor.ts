@@ -205,19 +205,19 @@ export async function ReadAutonomySuggestionThresholds(
         return defaults;
     }
     try {
-        const hasAppsEntity = Boolean(provider.EntityByName?.(APPLICATIONS_ENTITY));
         const appId = await resolveKnowledgeHubApplicationId(contextUser, provider);
-        if (hasAppsEntity && !appId) {
-            // Finding 687: never silently fall back to an unscoped settings query when Knowledge Hub app is missing.
+        if (!appId) {
+            // Findings 687 & 704: never silently fall back to an unscoped settings query when
+            // MJ: Applications metadata or the Knowledge Hub application row is missing.
             LogError(
-                `CanonAutonomySuggestionAdvisor.ReadAutonomySuggestionThresholds: '${KNOWLEDGE_HUB_APP_NAME}' application not found; using defaults.`,
+                `CanonAutonomySuggestionAdvisor.ReadAutonomySuggestionThresholds: '${KNOWLEDGE_HUB_APP_NAME}' application could not be resolved; using defaults.`,
             );
             return defaults;
         }
         const rv = RunView.FromMetadataProvider(provider);
         const countKey = EscapeSQLString(AUTONOMY_SUGGESTION_SETTING_KEYS.MinDecisionCount);
         const rateKey = EscapeSQLString(AUTONOMY_SUGGESTION_SETTING_KEYS.MinAgreementRate);
-        const appClause = appId ? ` AND [ApplicationID] = '${EscapeSQLString(appId)}'` : '';
+        const appClause = ` AND [ApplicationID] = '${EscapeSQLString(appId)}'`;
         const res = await rv.RunView<Pick<MJApplicationSettingEntity, 'Name' | 'Value'>>(
             {
                 EntityName: APPLICATION_SETTINGS_ENTITY,

@@ -51,6 +51,7 @@ import {
     ResolveProposalSourceFactsOrThrow,
     type PendingProposalSourceRef,
 } from './CanonProposalSourceFactsResolver';
+import { IsInSourceRetractionReviewScope } from './canonProposalInternalScopes';
 import type { CanonSourceKind } from './GraphOverlayConfig';
 
 const CONCEPTS_ENTITY = 'MJ: Graph Concepts';
@@ -944,13 +945,17 @@ export async function ResolveAuthoritativeProposalFacts(
         conflictFlags.SupersedesApproved ||
         (edgeTypeLower === SUPERSEDES_EDGE_TYPE_LOWER && edgeInfo?.touchesApprovedConcept === true);
 
-    // Findings 658 & 677: D61 SourceKind is decided strictly by verified, proposer-readable proposal sources
-    // (never overridden by the target concept's tier or SourcedFrom edges, and never escaped by citing
-    // unverified agent runs, opaque records, self-citations, or unreadable rows).
-    // D43 SourceRetraction alerts ('Deprecate Concept' with proposalKind='SourceRetraction') are explicitly
-    // sourceless alerts requesting human disposition and are not employee-statement claims.
+    // Findings 658, 677 & 695: D61 SourceKind is decided strictly by verified, proposer-readable proposal
+    // sources (never overridden by the target concept's tier or SourcedFrom edges, never escaped by citing
+    // unverified agent runs, opaque records, self-citations, or unreadable rows, and NEVER escaped via
+    // client-writable ProposedPayload.proposalKind). D43 SourceRetraction alerts qualify ONLY when backed
+    // by a server-locked Canon Source Retraction Review request (persisted) or the server-internal
+    // RaiseCanonSourceRetractionReviews scope (at create time).
     const isSourceRetractionReview =
-        params.ProposalType === 'Deprecate Concept' && payload?.proposalKind === 'SourceRetraction';
+        params.ProposalType === 'Deprecate Concept' &&
+        (params.ProposalID?.trim()
+            ? sourceFacts.IsVerifiedSourceRetractionProposal
+            : IsInSourceRetractionReviewScope(appliedConceptId));
     const hasQualifyingNonEmployeeSource =
         isSourceRetractionReview || sourceFacts.HasDocumentSource || sourceFacts.HasVerifiedNonEmployeeSource;
     const resolvedSourceKind =

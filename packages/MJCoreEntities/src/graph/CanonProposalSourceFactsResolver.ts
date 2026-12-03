@@ -14,8 +14,9 @@
  *   `AIAgentNote.UserID` scope or `AIAgentRun.UserID`; Finding 658).
  * - `HasDocumentSource`: `true` ONLY when at least one cited Content Item / Chunk exists AND is
  *   readable by the proposer (Finding 658).
- * - `SourcedFrom` edges: `'Approved'` only, matched case-insensitively (`LOWER([SourceRecordID])`)
- *   for PostgreSQL parity (Findings 657 & 659).
+ * - Proposal claim sources are read strictly from `PendingSources` / `MJ: AI Agent Learning Cycle
+ *   Proposal Sources` — target concepts' pre-existing `SourcedFrom` edges are never folded in
+ *   (Findings 675 & 704).
  *
  * @module @memberjunction/core-entities
  */
@@ -34,8 +35,10 @@ import {
 } from '@memberjunction/core';
 import { EscapeSQLString, IndexByUUID, NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type {
+    MJAIAgentLearningCycleProposalEntity,
     MJAIAgentLearningCycleProposalSourceEntity,
     MJAIAgentNoteEntity,
+    MJAIAgentRequestEntity,
     MJAIAgentRunEntity,
     MJContentItemChunkEntity,
     MJContentItemEntity,
@@ -46,6 +49,11 @@ import type {
     MJUserEntity,
     MJUserRoleEntity,
 } from '../generated/entity_subclasses';
+import {
+    INTERNAL_SOURCE_RETRACTION_REQUEST_TYPE_ID,
+    INTERNAL_SOURCE_RETRACTION_REQUEST_TYPE_NAME,
+    IsInDomainProposalWriterScope,
+} from './canonProposalInternalScopes';
 import type { CanonScorerSourceTrustCeiling } from './CanonProposalScorer';
 import {
     ResolveGraphOverlaySourcePolicy,
@@ -54,7 +62,9 @@ import {
 
 const CONCEPTS_ENTITY = 'MJ: Graph Concepts';
 const EDGES_ENTITY = 'MJ: Graph Edges';
+const PROPOSAL_LEDGER_ENTITY = 'MJ: AI Agent Learning Cycle Proposals';
 const PROPOSAL_SOURCES_ENTITY = 'MJ: AI Agent Learning Cycle Proposal Sources';
+const AGENT_REQUESTS_ENTITY = 'MJ: AI Agent Requests';
 const CONTENT_ITEMS_ENTITY = 'MJ: Content Items';
 const CONTENT_ITEM_CHUNKS_ENTITY = 'MJ: Content Item Chunks';
 const CONTENT_SOURCES_ENTITY = 'MJ: Content Sources';
@@ -117,6 +127,8 @@ export interface ResolvedProposalSourceFacts {
     readonly DerivedDistinctUserCount: number;
     readonly EvidenceSourceCount: number;
     readonly SourcesVerifiedFromDb: boolean;
+    /** True ONLY when a persisted proposal's server-locked ApprovalRequestID links to a Canon Source Retraction Review request (Finding 695). */
+    readonly IsVerifiedSourceRetractionProposal: boolean;
     /** Authoritative derived trust tier per `PendingSources` index for `TrustTierAtSnapshot` stamping (Finding 657). */
     readonly DerivedTrustTierByPendingIndex: ReadonlyMap<number, CanonScorerSourceTrustCeiling>;
 }
@@ -542,12 +554,22 @@ async function resolveProposerUserFromBatch(
     });
 }
 
+type PersistedProposalMeta = Pick<
+    MJAIAgentLearningCycleProposalEntity,
+    'ID' | 'UserID' | 'SamplerStrategy' | 'ProposalType' | 'ApprovalRequestID'
+>;
+
 async function collectStage1RefsAndProposerOrThrow(
     input: ResolveProposalSourceFactsInput,
     entityIds: KnownSourceEntityIds,
     readUser: UserInfo,
     provider: IMetadataProvider,
-): Promise<{ readonly buckets: SourceBuckets; readonly proposerUser: UserInfo | null; readonly readFromDb: boolean }> {
+): Promise<{
+    readonly buckets: SourceBuckets;
+    readonly proposerUser: UserInfo | null;
+    readonly persistedProposal: PersistedProposalMeta | null;
+    readonly readFromDb: boolean;
+}> {
     const buckets = createEmptySourceBuckets();
     const appliedConceptId = input.AppliedGraphConceptID?.trim() || null;
     const appliedEdgeId = input.AppliedGraphEdgeID?.trim() || null;
@@ -560,13 +582,27 @@ async function collectStage1RefsAndProposerOrThrow(
     }
 
     if (!canRunView(provider)) {
-        return { buckets, proposerUser: input.ProposerUser ?? null, readFromDb: false };
+        return { buckets, proposerUser: input.ProposerUser ?? null, persistedProposal: null, readFromDb: false };
     }
 
     const specs: Array<{ readonly key: string; readonly params: RunViewParams }> = [];
     // Finding 675: Read strictly the proposal's own cited sources — NEVER fold the target concept's
     // pre-existing SourcedFrom edges into the proposal's claim sources.
-    if (!input.PendingSources && input.ProposalID?.trim() && provider.EntityByName?.(PROPOSAL_SOURCES_ENTITY)) {
+    const trimmedProposalId = input.ProposalID?.trim() || null;
+    if (trimmedProposalId && provider.EntityByName?.(PROPOSAL_LEDGER_ENTITY)) {
+        specs.push({
+            key: 'persistedProposal',
+            params: {
+                EntityName: PROPOSAL_LEDGER_ENTITY,
+                Fields: ['ID', 'UserID', 'SamplerStrategy', 'ProposalType', 'ApprovalRequestID'],
+                ExtraFilter: `[ID] = '${EscapeSQLString(trimmedProposalId)}'`,
+                MaxRows: 1,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+        });
+    }
+    if (!input.PendingSources && trimmedProposalId && provider.EntityByName?.(PROPOSAL_SOURCES_ENTITY)) {
         specs.push({
             key: 'proposalSources',
             params: {
@@ -581,7 +617,7 @@ async function collectStage1RefsAndProposerOrThrow(
                     'SourceEntityID',
                     'SourceRecordID',
                 ],
-                ExtraFilter: `[ProposalID] = '${EscapeSQLString(input.ProposalID.trim())}'`,
+                ExtraFilter: `[ProposalID] = '${EscapeSQLString(trimmedProposalId)}'`,
                 IgnoreMaxRows: true,
                 ResultType: 'simple',
                 BypassCache: true,
@@ -640,8 +676,9 @@ async function collectStage1RefsAndProposerOrThrow(
         }
     }
 
+    const persistedProposal = ((batch.get('persistedProposal') ?? [])[0] as PersistedProposalMeta | undefined) ?? null;
     const proposerUser = await resolveProposerUserFromBatch(input, batch, provider);
-    return { buckets, proposerUser, readFromDb: true };
+    return { buckets, proposerUser, persistedProposal, readFromDb: true };
 }
 
 async function resolveProposerReadabilityAsync(
@@ -736,12 +773,97 @@ async function resolveProposerReadabilityAsync(
     return out;
 }
 
+const NOTE_CREATOR_CHUNK_SIZE = 125;
+const NOTE_CREATOR_PAGE_SIZE = 500;
+const NOTE_CREATOR_MAX_PAGES = 20;
+
+interface NoteCreatorChangeRow {
+    readonly RecordID?: string;
+    readonly UserID?: string;
+}
+
+/**
+ * Finding 700: pages `MJ: Record Changes` (`Type = 'Create'`) for cited notes so duplicate Create
+ * rows can never silently truncate; throws if a chunk exceeds the safety page cap.
+ */
+async function fetchNoteCreatorChangesOrThrow(
+    noteIds: UUIDSet,
+    notesEntityId: string | null,
+    readUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<readonly NoteCreatorChangeRow[]> {
+    if (noteIds.Size === 0 || !notesEntityId || !provider.EntityByName?.(RECORD_CHANGES_ENTITY)) {
+        return [];
+    }
+    const rv = RunView.FromMetadataProvider(provider);
+    const escapedEntityId = EscapeSQLString(notesEntityId);
+    const allRows: NoteCreatorChangeRow[] = [];
+    for (const chunk of chunkIdList(noteIds, NOTE_CREATOR_CHUNK_SIZE)) {
+        const candidates = chunk
+            .flatMap((id) => {
+                const lower = EscapeSQLString(id.trim().toLowerCase());
+                return [`'${lower}'`, `'id|${lower}'`];
+            })
+            .join(', ');
+        const filter = `[EntityID] = '${escapedEntityId}' AND [Type] = 'Create' AND LOWER([RecordID]) IN (${candidates})`;
+        let startRow = 0;
+        let completed = false;
+        for (let page = 0; page < NOTE_CREATOR_MAX_PAGES; page++) {
+            const res = await rv.RunView<NoteCreatorChangeRow>(
+                {
+                    EntityName: RECORD_CHANGES_ENTITY,
+                    Fields: ['RecordID', 'UserID'],
+                    ExtraFilter: filter,
+                    OrderBy: 'ID ASC',
+                    StartRow: startRow,
+                    MaxRows: NOTE_CREATOR_PAGE_SIZE,
+                    SkipTotalRowCount: true,
+                    ResultType: 'simple',
+                    BypassCache: true,
+                },
+                readUser,
+            );
+            if (!res?.Success) {
+                const msg = `Failed reading '${RECORD_CHANGES_ENTITY}' (noteCreators): ${res?.ErrorMessage ?? 'unknown error'}`;
+                LogError(`CanonProposalSourceFactsResolver: ${msg}`);
+                throw new Error(msg);
+            }
+            const pageRows = res.Results ?? [];
+            allRows.push(...pageRows);
+            if (pageRows.length < NOTE_CREATOR_PAGE_SIZE) {
+                completed = true;
+                break;
+            }
+            startRow += pageRows.length;
+        }
+        if (!completed) {
+            const msg = `Truncated '${RECORD_CHANGES_ENTITY}' (noteCreators) lookup after ${NOTE_CREATOR_MAX_PAGES} pages (${NOTE_CREATOR_MAX_PAGES * NOTE_CREATOR_PAGE_SIZE} rows); refusing to under-count authors.`;
+            LogError(`CanonProposalSourceFactsResolver: ${msg}`);
+            throw new Error(msg);
+        }
+    }
+    return allRows;
+}
+
 function buildStage2ReadSpecs(
     buckets: SourceBuckets,
-    entityIds: KnownSourceEntityIds,
+    persistedProposal: PersistedProposalMeta | null,
     provider: IMetadataProvider,
 ): Array<{ readonly key: string; readonly params: RunViewParams }> {
     const specs: Array<{ readonly key: string; readonly params: RunViewParams }> = [];
+    if (persistedProposal?.ApprovalRequestID?.trim() && provider.EntityByName?.(AGENT_REQUESTS_ENTITY)) {
+        specs.push({
+            key: 'approvalRequest',
+            params: {
+                EntityName: AGENT_REQUESTS_ENTITY,
+                Fields: ['ID', 'RequestTypeID', 'RequestType'],
+                ExtraFilter: `[ID] = '${EscapeSQLString(persistedProposal.ApprovalRequestID.trim())}'`,
+                MaxRows: 1,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+        });
+    }
     if (buckets.contentChunkIds.Size > 0 && provider.EntityByName?.(CONTENT_ITEM_CHUNKS_ENTITY)) {
         pushChunkedIdSpecs(specs, 'chunks', CONTENT_ITEM_CHUNKS_ENTITY, ['ID', 'ContentItemID'], buckets.contentChunkIds);
     }
@@ -750,29 +872,6 @@ function buildStage2ReadSpecs(
     }
     if (buckets.noteIds.Size > 0 && provider.EntityByName?.(AGENT_NOTES_ENTITY)) {
         pushChunkedIdSpecs(specs, 'notes', AGENT_NOTES_ENTITY, ['ID', 'IsCanonical', 'Status'], buckets.noteIds);
-        // Finding 658: count stored creator from MJ: Record Changes (Type = 'Create'), NEVER client-set Note.UserID!
-        // RecordChanges.RecordID stores either bare '<uuid>' or CompositeKey-formatted 'ID|<uuid>'.
-        if (entityIds.notes && provider.EntityByName?.(RECORD_CHANGES_ENTITY)) {
-            const notesEntityId = EscapeSQLString(entityIds.notes);
-            // Finding 689: allow headroom (>1 row per note) so duplicate Create rows cannot truncate results.
-            pushChunkedIdSpecs(
-                specs,
-                'noteCreators',
-                RECORD_CHANGES_ENTITY,
-                ['RecordID', 'UserID'],
-                buckets.noteIds,
-                (chunk) => {
-                    const candidates = chunk
-                        .flatMap((id) => {
-                            const lower = EscapeSQLString(id.trim().toLowerCase());
-                            return [`'${lower}'`, `'id|${lower}'`];
-                        })
-                        .join(', ');
-                    return `[EntityID] = '${notesEntityId}' AND [Type] = 'Create' AND LOWER([RecordID]) IN (${candidates})`;
-                },
-                4,
-            );
-        }
     }
     if (buckets.conversationDetailIds.Size > 0 && provider.EntityByName?.(CONVERSATION_DETAILS_ENTITY)) {
         pushChunkedIdSpecs(specs, 'convDetails', CONVERSATION_DETAILS_ENTITY, ['ID', 'Role', 'UserID'], buckets.conversationDetailIds);
@@ -959,8 +1058,6 @@ interface DirectSourceAggregationResult {
     readonly EntityMetadataTrustMap: UUIDMap<CanonScorerSourceTrustCeiling>;
 }
 
-const PERSON_USER_TYPES = new Set(['user', 'owner']);
-
 async function filterHumanAuthorUserIdsOrThrow(
     candidateIds: UUIDSet,
     readUser: UserInfo,
@@ -970,7 +1067,7 @@ async function filterHumanAuthorUserIdsOrThrow(
     if (candidateIds.Size === 0) {
         return out;
     }
-    // Finding 679: exclude the system user and any inactive or non-person service/agent accounts.
+    // Findings 679 & 699: exclude the system user and inactive users (MJ: Users.Type is only Owner or User).
     const systemUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
     const nonSystemCandidates = new UUIDSet();
     for (const uid of candidateIds) {
@@ -987,9 +1084,8 @@ async function filterHumanAuthorUserIdsOrThrow(
         return out;
     }
     if (!provider.EntityByName?.(USERS_ENTITY)) {
-        for (const uid of nonSystemCandidates) {
-            out.Add(uid);
-        }
+        // Finding 699: fail closed when MJ: Users metadata is unavailable rather than counting unverified IDs.
+        LogError(`CanonProposalSourceFactsResolver: '${USERS_ENTITY}' entity metadata unavailable; failing closed on distinct author count.`);
         return out;
     }
     const userSpecs: Array<{ readonly key: string; readonly params: RunViewParams }> = [];
@@ -1001,10 +1097,6 @@ async function filterHumanAuthorUserIdsOrThrow(
     for (const uid of nonSystemCandidates) {
         const row = userById.Get(uid);
         if (!row?.ID || row.IsActive === false) {
-            continue;
-        }
-        const typeLower = typeof row.Type === 'string' ? row.Type.trim().toLowerCase() : '';
-        if (!PERSON_USER_TYPES.has(typeLower)) {
             continue;
         }
         const rowUser = new UserInfo(provider, { ID: row.ID, Name: row.Name, Email: row.Email, Type: row.Type, IsActive: row.IsActive });
@@ -1020,7 +1112,8 @@ function aggregateDirectSourcesFromStage2(
     buckets: SourceBuckets,
     readable: ReadabilitySets,
     stage2Batch: Map<string, readonly Record<string, unknown>[]>,
-    proposerUser: UserInfo | null,
+    noteCreatorRows: readonly NoteCreatorChangeRow[],
+    isAuthorizedDomainProposal: boolean,
     provider: IMetadataProvider,
 ): DirectSourceAggregationResult {
     const trustTiers: CanonScorerSourceTrustCeiling[] = [];
@@ -1033,7 +1126,7 @@ function aggregateDirectSourcesFromStage2(
 
     // Map note ID -> Record Changes Create UserID (Finding 658: real stored creator, NEVER client-set Note.UserID)
     const creatorByNoteId = new Map<string, string>();
-    for (const rc of collectChunkedBatchRows<{ RecordID?: string; UserID?: string }>(stage2Batch, 'noteCreators')) {
+    for (const rc of noteCreatorRows) {
         if (rc.RecordID?.trim() && rc.UserID?.trim()) {
             const rawRecId = rc.RecordID.trim();
             const bareId = rawRecId.toLowerCase().startsWith('id|') ? rawRecId.slice(3).trim() : rawRecId;
@@ -1098,12 +1191,13 @@ function aggregateDirectSourcesFromStage2(
         trustTiers.push(tier);
     }
 
-    // Verified MJ schema metadata sources (e.g., DomainProposalWriter clustering real MJ: Entities rows).
+    // Finding 698: MJ: Entities metadata citations NEVER earn trust on existence alone — restricted
+    // strictly to schema-derived domain proposals written by the system user through DomainProposalWriter.
     const entitiesById =
         buckets.entityMetadataIds.Size > 0 && provider.Entities ? IndexByUUID(provider.Entities) : null;
     for (const schemaEntityId of buckets.entityMetadataIds) {
         const matchedEntity = provider.EntityByID?.(schemaEntityId) ?? entitiesById?.Get(schemaEntityId);
-        const isVerified = Boolean(matchedEntity && proposerUser && proposerUser.IsActive !== false);
+        const isVerified = isAuthorizedDomainProposal && Boolean(matchedEntity);
         const tier: CanonScorerSourceTrustCeiling = isVerified ? 'Verified Active' : 'Untrusted External';
         if (isVerified) {
             hasReadableApprovedGraphSource = true;
@@ -1162,7 +1256,7 @@ export async function ResolveProposalSourceFactsOrThrow(
     provider: IMetadataProvider,
 ): Promise<ResolvedProposalSourceFacts> {
     const entityIds = buildKnownSourceEntityIds(provider);
-    const { buckets, proposerUser, readFromDb } = await collectStage1RefsAndProposerOrThrow(
+    const { buckets, proposerUser, persistedProposal, readFromDb } = await collectStage1RefsAndProposerOrThrow(
         input,
         entityIds,
         readUser,
@@ -1183,14 +1277,16 @@ export async function ResolveProposalSourceFactsOrThrow(
             DerivedDistinctUserCount: 0,
             EvidenceSourceCount: buckets.evidenceSourceCount,
             SourcesVerifiedFromDb: false,
+            IsVerifiedSourceRetractionProposal: false,
             DerivedTrustTierByPendingIndex: new Map(),
         };
     }
 
-    const stage2Specs = buildStage2ReadSpecs(buckets, entityIds, provider);
-    const [stage2Batch, readable] = await Promise.all([
+    const stage2Specs = buildStage2ReadSpecs(buckets, persistedProposal, provider);
+    const [stage2Batch, readable, noteCreatorRows] = await Promise.all([
         runBatchedViewsOrThrow(stage2Specs, readUser, provider),
         resolveProposerReadabilityAsync(buckets, proposerUser, provider),
+        fetchNoteCreatorChangesOrThrow(buckets.noteIds, entityIds.notes, readUser, provider),
     ]);
 
     const contentResult = await resolveContentSourcesFromStage2OrThrow(
@@ -1200,8 +1296,44 @@ export async function ResolveProposalSourceFactsOrThrow(
         readUser,
         provider,
     );
-    const directResult = aggregateDirectSourcesFromStage2(buckets, readable, stage2Batch, proposerUser, provider);
+    const isProposerSystemUser = Boolean(
+        proposerUser &&
+            (UUIDsEqual(proposerUser.ID, readUser.ID) || WellKnownUserSource.Instance.IsSystemUser(proposerUser)),
+    );
+    const domainTargetId = input.AppliedGraphConceptID?.trim() || input.AppliedGraphEdgeID?.trim() || null;
+    const isAuthorizedDomainProposal =
+        isProposerSystemUser &&
+        (!input.ProposalID?.trim()
+            ? IsInDomainProposalWriterScope(domainTargetId)
+            : Boolean(
+                  persistedProposal &&
+                      persistedProposal.SamplerStrategy === 'DBAutoDoc' &&
+                      (persistedProposal.ProposalType === 'Create Canon Concept' ||
+                          persistedProposal.ProposalType === 'Create Graph Edge') &&
+                      persistedProposal.UserID &&
+                      UUIDsEqual(persistedProposal.UserID, readUser.ID),
+              ));
+    const directResult = aggregateDirectSourcesFromStage2(
+        buckets,
+        readable,
+        stage2Batch,
+        noteCreatorRows,
+        isAuthorizedDomainProposal,
+        provider,
+    );
     const humanAuthors = await filterHumanAuthorUserIdsOrThrow(directResult.DistinctUserIds, readUser, provider);
+
+    const approvalReqRow = (stage2Batch.get('approvalRequest') ?? [])[0] as
+        | Pick<MJAIAgentRequestEntity, 'ID' | 'RequestTypeID' | 'RequestType'>
+        | undefined;
+    const isVerifiedSourceRetractionProposal = Boolean(
+        persistedProposal?.ProposalType === 'Deprecate Concept' &&
+            approvalReqRow &&
+            ((approvalReqRow.RequestTypeID &&
+                UUIDsEqual(approvalReqRow.RequestTypeID, INTERNAL_SOURCE_RETRACTION_REQUEST_TYPE_ID)) ||
+                approvalReqRow.RequestType?.trim().toLowerCase() ===
+                    INTERNAL_SOURCE_RETRACTION_REQUEST_TYPE_NAME.toLowerCase()),
+    );
 
     const allTrustTiers: CanonScorerSourceTrustCeiling[] = [
         ...(buckets.hasOpaqueOtherSource ? (['Untrusted External'] as const) : []),
@@ -1223,6 +1355,7 @@ export async function ResolveProposalSourceFactsOrThrow(
         DerivedDistinctUserCount: humanAuthors.Size,
         EvidenceSourceCount: buckets.evidenceSourceCount,
         SourcesVerifiedFromDb: true,
+        IsVerifiedSourceRetractionProposal: isVerifiedSourceRetractionProposal,
         DerivedTrustTierByPendingIndex: buildPendingSourceTrustMap(buckets, contentResult, directResult),
     };
 }

@@ -193,14 +193,15 @@ export async function VerifyW5P2FrozenTest11D32Blocks(
     const untrustedRef = await verifyD32UntrustedStoredSource(ctx, lookups, graph, proposer, suffix, tracker);
 
     // 3. Real DB Contradicts AND Supersedes edges (including mixed-case UUIDs, Findings 635, 640 & 659) -> blocks concepts AND edges!
-    await verifyD32ContradictsAndSupersedes(ctx, lookups, graph, trustedSource, proposer, suffix, tracker);
+    const conflictRefs = await verifyD32ContradictsAndSupersedes(ctx, lookups, graph, trustedSource, proposer, suffix, tracker);
 
     // 4. External-audience fail-closed (missing row & Review) on BOTH concept AND edge + steward opt-in Auto (Findings 637, 640 & 662)!
     await verifyD32ExternalAudienceFailClosedAndOptIn(ctx, lookups, graph, trustedSource, extOptInRow, proposer, steward, suffix, tracker);
 
-    // 5. Findings 662, 680 & 686 matrix: ALL 5 D32 floors (Policy, Process, Contradicts/Supersedes, Untrusted, ExternalAudience)
-    //    across Policy approval mode, Auto With Audit, and PublishNonHumanApprovals=true (router + raw entity-server save),
-    //    plus all 4 untrusted source kinds and live Use-permission refusal at the entity-server guard!
+    // 5. Findings 662, 680, 686 & 696 matrix: ALL 5 D32 floors (Policy, Process, ResolveContradiction,
+    //    stored Contradicts concept, stored Supersedes concept, stored Contradicts edge, Untrusted,
+    //    ExternalAudience) across Policy approval mode, Auto With Audit, and PublishNonHumanApprovals=true
+    //    (router + raw entity-server save), plus all 4 untrusted source kinds and live Use-permission refusal!
     await VerifyFinding662D32MatrixAndSourceKinds(
         ctx,
         lookups,
@@ -209,6 +210,9 @@ export async function VerifyW5P2FrozenTest11D32Blocks(
         {
             Policy: { ConceptID: policyConcept.ID, Proposal: policyProp },
             Process: { ConceptID: processConcept.ID, Proposal: processProp },
+            ContradictsConcept: conflictRefs.ContradictsConcept,
+            SupersedesConcept: conflictRefs.SupersedesConcept,
+            ContradictsEdge: conflictRefs.ContradictsEdge,
             Untrusted: untrustedRef,
         },
         proposer,
@@ -327,7 +331,11 @@ async function verifyD32ContradictsAndSupersedes(
     proposer: UserInfo,
     suffix: string,
     tracker: Wave5TeardownTracker,
-): Promise<void> {
+): Promise<{
+    readonly ContradictsConcept: { readonly ConceptID: string; readonly Proposal: MJAIAgentLearningCycleProposalEntity };
+    readonly SupersedesConcept: { readonly ConceptID: string; readonly Proposal: MJAIAgentLearningCycleProposalEntity };
+    readonly ContradictsEdge: { readonly EdgeID: string; readonly Proposal: MJAIAgentLearningCycleProposalEntity };
+}> {
     const approvedConcept = await CreateWave5Concept(
         ctx,
         lookups,
@@ -439,6 +447,11 @@ async function verifyD32ContradictsAndSupersedes(
         ProposerUser: proposer,
     });
     await assertEdgeD32Blocked(ctx, supEdge.ID, supEdgeProp, proposer, /contradicting or superseding/i, 'FT #11(4d) Supersedes edge');
+    return {
+        ContradictsConcept: { ConceptID: contraConcept.ID, Proposal: contraProp },
+        SupersedesConcept: { ConceptID: supConcept.ID, Proposal: supProp },
+        ContradictsEdge: { EdgeID: contraEdge.ID, Proposal: contraEdgeProp },
+    };
 }
 
 async function verifyD32ExternalAudienceFailClosedAndOptIn(

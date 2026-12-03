@@ -191,6 +191,7 @@ function makeProvider(
         { ID: ENTITY_IDS.Concepts, Name: 'MJ: Graph Concepts' },
         { ID: '9C1E2F00-0000-4000-8000-0000000000E8', Name: 'MJ: Graph Edges' },
         { ID: ENTITY_IDS.Items, Name: 'MJ: Content Items' },
+        { ID: '9C1E2F00-0000-4000-8000-0000000000E9', Name: 'MJ: Content Sources' },
         { ID: ENTITY_IDS.Chunks, Name: 'MJ: Content Item Chunks' },
         { ID: ENTITY_IDS.Queries, Name: 'MJ: Queries' },
         { ID: ENTITY_IDS.Graphs, Name: 'MJ: Graphs' },
@@ -207,6 +208,12 @@ function makeProvider(
         }
         if (params.EntityName === 'MJ: Graph Edges') {
             return existingEdgeRows;
+        }
+        if (params.EntityName === 'MJ: Content Items') {
+            return [{ ID: CONTENT_ITEM_ID, ContentSourceID: '9C1E2F00-0000-4000-8000-0000000000C1' }];
+        }
+        if (params.EntityName === 'MJ: Content Sources') {
+            return [{ ID: '9C1E2F00-0000-4000-8000-0000000000C1', Configuration: JSON.stringify({ GraphOverlay: { Enabled: true, SourceTrustTier: 'Verified Active' } }) }];
         }
         return params.EntityName === 'MJ: Graph Edge Type Endpoints' ? endpoints : [];
     };
