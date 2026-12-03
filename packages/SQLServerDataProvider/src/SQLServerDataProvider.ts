@@ -428,6 +428,20 @@ export class SQLServerDataProvider
   }
   
   /**
+   * A debounced metadata refresh is timer-driven, so it can fire at any point of a caller's
+   * unit of work. Metadata reads are not part of anyone's unit of work, so wait for the
+   * transaction to end before starting one (#4486): a refresh that ran while the transaction
+   * was open would block on its locks (locking READ COMMITTED) or read the pre-commit snapshot
+   * (MVCC / RCSI) and never be re-run once it committed. True from the outermost begin until the
+   * handle is released, COMMIT and ROLLBACK included. The check is instance-wide, so an unrelated
+   * transaction also defers the refresh; one held past MaxMetadataMemberRefreshWaits windows
+   * drops it until the next member write.
+   */
+  protected override get MetadataMemberRefreshMustWait(): boolean {
+    return this._transactionDepth > 0 || this._transaction != null;
+  }
+
+  /**
    * Checks if we're currently in a transaction (at any depth)
    */
   public get inTransaction(): boolean {

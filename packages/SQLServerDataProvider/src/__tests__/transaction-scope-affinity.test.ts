@@ -130,12 +130,16 @@ describe('SQLServerDataProvider — transaction scope affinity (#4786)', () => {
     expect(via("INSERT INTO T VALUES ('B-joined')")).toBe(true);
   });
 
-  it('a metadata refresh armed inside the transaction scope runs outside it', async () => {
+  it('a metadata refresh armed inside the transaction scope runs outside it, even when it does not wait', async () => {
     const refreshed = gate();
     class RefreshProbe extends SQLServerDataProvider {
       public refreshWasMember: boolean | null = null;
       protected override get MetadataMemberRefreshDelayMs(): number {
         return 1;
+      }
+      // Isolates the detachment: the real refresh first waits for the transaction to end (#4486).
+      protected override get MetadataMemberRefreshMustWait(): boolean {
+        return false;
       }
       public override async Refresh(): Promise<boolean> {
         this.refreshWasMember = this.IsCallerInAmbientTransaction();
@@ -159,5 +163,40 @@ describe('SQLServerDataProvider — transaction scope affinity (#4786)', () => {
     expect(probe.CallerIsMember).toBe(true);
     expect(probe.refreshWasMember).toBe(false);
     await probe.RollbackTransaction();
+  });
+
+  it.each(['commit', 'rollback'] as const)('a metadata refresh armed inside an open transaction waits for its %s, then runs outside it (#4486)', async (end) => {
+    vi.useFakeTimers();
+    try {
+      class WaitProbe extends SQLServerDataProvider {
+        /** Transaction depth and membership seen by each refresh. */
+        public refreshes: Array<{ depth: number; member: boolean }> = [];
+        public override async Refresh(): Promise<boolean> {
+          this.refreshes.push({ depth: this.transactionDepth, member: this.IsCallerInAmbientTransaction() });
+          return true;
+        }
+        public ArmMetadataRefresh(): void {
+          this.scheduleMetadataMemberRefresh(); // as a member-entity save inside the transaction does
+        }
+      }
+      const probe = new WaitProbe();
+      const surface = probe as unknown as ProviderTestSurface;
+      surface._pool = new MockConnectionPool() as unknown as sql.ConnectionPool;
+      surface.initializeQueueProcessor();
+      const windowMs = SQLServerDataProvider.MetadataDatasetRefreshDebounceMs;
+      await probe.BeginTransaction();
+      probe.ArmMetadataRefresh();
+
+      // Several windows pass with the transaction open: a read now would block on its locks or see
+      // the pre-commit snapshot, so the refresh keeps re-arming instead of running.
+      await vi.advanceTimersByTimeAsync(windowMs * 5);
+      expect(probe.refreshes).toEqual([]);
+
+      await (end === 'commit' ? probe.CommitTransaction() : probe.RollbackTransaction());
+      await vi.advanceTimersByTimeAsync(windowMs + 1);
+      expect(probe.refreshes).toEqual([{ depth: 0, member: false }]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

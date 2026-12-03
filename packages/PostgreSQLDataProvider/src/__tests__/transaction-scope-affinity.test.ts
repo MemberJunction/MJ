@@ -129,4 +129,26 @@ describe('PostgreSQLDataProvider — transaction scope affinity (#4786)', () => 
             expect(acquired[0].queries).toEqual(['BEGIN', 'SELECT 9 AS member_sql', 'COMMIT']);
         });
     });
+
+    it.each(['commit', 'rollback'] as const)('a metadata refresh armed inside an open transaction waits for its %s (#4486)', async (end) => {
+        vi.useFakeTimers();
+        try {
+            const refresh = vi.spyOn(provider, 'Refresh').mockResolvedValue(true);
+            const arm = (): void => (provider as unknown as { scheduleMetadataMemberRefresh(): void }).scheduleMetadataMemberRefresh();
+            const windowMs = PostgreSQLDataProvider.MetadataDatasetRefreshDebounceMs;
+            await provider.BeginTransaction();
+            arm(); // as a member-entity save inside the transaction does
+
+            // Several windows pass with the transaction open: under MVCC a read now would see the
+            // pre-commit snapshot and never be repeated, so the refresh keeps re-arming instead.
+            await vi.advanceTimersByTimeAsync(windowMs * 5);
+            expect(refresh).not.toHaveBeenCalled();
+
+            await (end === 'commit' ? provider.CommitTransaction() : provider.RollbackTransaction());
+            await vi.advanceTimersByTimeAsync(windowMs + 1);
+            expect(refresh).toHaveBeenCalledTimes(1);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
 });

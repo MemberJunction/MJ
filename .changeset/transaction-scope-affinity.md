@@ -13,5 +13,5 @@ The transaction now belongs to the async scope that began it (tracked with `Asyn
 - SQL Server savepoint SQL always reaches the handle, whichever scope settles a frame.
 - A caller outside the scope that *begins* a transaction while one is open still joins it as a savepoint; it stays in that transaction until the owner ends it.
 - SQL Server defers an after-save AI action only for a save made inside the caller's own transaction; an unrelated caller's save already committed on the pool, so its action is queued now.
-- The debounced metadata refresh after a member-entity write runs outside every transaction on the instance, so its reads go to the pool even when the write that armed it is still in an open transaction.
+- The debounced metadata refresh after a member-entity write waits for the open transaction to end (MJ#4486, backported alongside), then runs outside every transaction on the instance, so its reads go to the pool even if a transaction begins in between.
 - Identical RunViews are deduplicated only within the same transaction scope.
