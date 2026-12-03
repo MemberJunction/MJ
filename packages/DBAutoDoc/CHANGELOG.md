@@ -1,5 +1,57 @@
 # @memberjunction/db-auto-doc
 
+## 6.3.0-edge.3
+
+### Minor Changes
+
+- ee1eeae: Canon Wave 2 ("reach"):
+  - **U2 Derived Edge Providers & Derived Tags (Slice 2.1):** Added derived edge providers across MJ metadata (`EntityMetadataEdgeProvider`, `UserViewMetadataEdgeProvider`, `QueryMetadataEdgeProvider`, `ActionMetadataEdgeProvider`, `AgentMetadataEdgeProvider`, `SkillMetadataEdgeProvider`, `TagMetadataEdgeProvider`, `ProvenanceAccessPolicies`) and `DerivedTagProvider`.
+  - **Authority per Concept (Slice 2.2):** Added `AuthoritativeFor` source-to-concept authority resolution (`CanonAuthorityResolver`) and per-concept authority ranking (`CanonGraphEngine.RankSourcesForConcepts`, `Rank Sources for Concepts` action).
+  - **Effective Dates in the Engine (Slice 2.3):** Added point-in-time `EffectiveAsOf` filtering across `GraphEngine`, `CanonGraphEngine`, `Find Graph Path`, `Get Concept Context`, and search/content ranking with supersession awareness.
+  - **Database Index Metadata & Weighted Path Ranking (Slice 2.4):** Added `MJ: Entity Indices` and `MJ: Entity Index Fields` schema + apply-time catalog seeds on SQL Server and PostgreSQL, lazy `ProviderBase.EnsureEntityIndexesLoaded()` hydration (zero eager boot overhead), `IndexProposalPersister` for DBAutoDoc, `WeightedPathFinder` exact A\* path ranking, D45 active-only entity guard, and the non-Canon `"MJ Schema"` graph.
+  - **Graph Links (Slice 2.5):** Added `MJ: Graph Links` polymorphic record-to-graph linking (`EntityIDFieldName: "EntityID"`), D70 read-isolation RLS filter (`UI: Accessible Graph Links`), server-side write gate and target-record readability validation (`MJGraphLinkEntityServer`), and `MJGraphPermissionEntityServer` + `MJUserRoleEntityServer` RLS cache invalidation.
+
+  ### Must-Ship Release Metadata Migration Note
+
+  The release's `Metadata_Sync` migration **must** ship the graph RLS filter rows from `metadata/row-level-security-filters/.graph-rls-filters.json` and the `MJ: Graph Links` permission bindings from `metadata/entity-permissions/.canon-graph-permissions.json`:
+  - `UI: Accessible Graph Links` RLS filter AND its three `MJ: Graph Links` `UI` role permission bindings (`ReadRLSFilterID`, `UpdateRLSFilterID`, `DeleteRLSFilterID`) — required for D70 read isolation on fresh installs and upgrades.
+  - `UI: Accessible Graphs` RLS filter — seeded in the metadata migration and intentionally kept unbound until Wave 3 binds graph, concept, and edge reads together.
+
+  ### Upgrade Note for Open App Authors
+
+  Running `mj codegen` against a database migrated to this release now captures `EntityIndex` and `EntityIndexField` metadata in CodeGen run logs (`WHERE NOT EXISTS` guarded and host-catalog-resolved for system-named constraints). Open Apps that include CodeGen-generated `EntityIndex` / `EntityIndexField` statements in their migrations **must** raise their `mjVersionRange` to require this release or newer so those tables exist on target installations.
+
+### Patch Changes
+
+- Updated dependencies [574531f]
+- Updated dependencies [a7b17a7]
+- Updated dependencies [00cb061]
+- Updated dependencies [746f69d]
+- Updated dependencies [1be3deb]
+- Updated dependencies [f1c190c]
+- Updated dependencies [bed80a1]
+- Updated dependencies [e7a45da]
+- Updated dependencies [0dafd1c]
+- Updated dependencies [c1bcf3e]
+- Updated dependencies [c0a0ef2]
+- Updated dependencies [ee1eeae]
+- Updated dependencies [313d7a2]
+- Updated dependencies [0c36252]
+- Updated dependencies [a944b44]
+- Updated dependencies [77de7d0]
+- Updated dependencies [b628e28]
+- Updated dependencies [44fb6a6]
+- Updated dependencies [71817de]
+- Updated dependencies [497b754]
+- Updated dependencies [22ed572]
+- Updated dependencies [619fbbd]
+- Updated dependencies [09041a8]
+  - @memberjunction/server-bootstrap-lite@6.3.0-edge.3
+  - @memberjunction/core@6.3.0-edge.3
+  - @memberjunction/global@6.3.0-edge.3
+  - @memberjunction/ai@6.3.0-edge.3
+  - @memberjunction/sql-dialect@6.3.0-edge.3
+
 ## 6.3.0-edge.2
 
 ### Patch Changes

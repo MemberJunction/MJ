@@ -373,11 +373,12 @@ describe('GraphStage Slice 6.1 Vector Matching & Semantic Resolution', () => {
         const broaderConcept = store.SavedConcepts.find((c) => c.Concept.Name === 'Member Billing Policies');
         expect(broaderConcept).toBeDefined();
         expect(store.SavedEdges.some((e) => e.Edge.EdgeTypeName === 'BroaderThan' && UUIDsEqual(e.Edge.SourceRecordID, broaderConcept!.ID) && UUIDsEqual(e.Edge.TargetRecordID, existingActive.ConceptID))).toBe(true);
-        // 4. narrower -> new concept with ParentID = existingActive + NarrowerThan edge
+        // 4. narrower -> new concept with ParentID = existingActive + canonical BroaderThan edge (existingActive -> new)
         const narrowerConcept = store.SavedConcepts.find((c) => c.Concept.Name === 'Annual Dues Grace Period');
         expect(narrowerConcept).toBeDefined();
         expect(narrowerConcept?.ParentID).toBe(existingActive.ConceptID);
-        expect(store.SavedEdges.some((e) => e.Edge.EdgeTypeName === 'NarrowerThan' && UUIDsEqual(e.Edge.SourceRecordID, narrowerConcept!.ID) && UUIDsEqual(e.Edge.TargetRecordID, existingActive.ConceptID))).toBe(true);
+        expect(store.SavedEdges.some((e) => e.Edge.EdgeTypeName === 'BroaderThan' && UUIDsEqual(e.Edge.SourceRecordID, existingActive.ConceptID) && UUIDsEqual(e.Edge.TargetRecordID, narrowerConcept!.ID))).toBe(true);
+        expect(store.SavedEdges.some((e) => e.Edge.EdgeTypeName === 'NarrowerThan')).toBe(false);
         // 5. conflicts -> Contradicts edge without mutating existingRefund
         expect(store.SavedEdges.some((e) => e.Edge.EdgeTypeName === 'Contradicts' && UUIDsEqual(e.Edge.SourceRecordID, existingRefund.ConceptID) && e.Edge.TargetRecordID === 'sec-v')).toBe(true);
         // 6. distinct -> new Proposed concept written

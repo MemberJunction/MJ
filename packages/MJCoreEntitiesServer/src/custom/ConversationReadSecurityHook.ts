@@ -1,4 +1,5 @@
 import {
+    AttachServerSecurityPredicate,
     BaseEntity,
     GetDataHooks,
     IMetadataProvider,
@@ -12,6 +13,7 @@ import {
     RunViewParams,
     RunViewResult,
     UserInfo,
+    UserRoleInfo,
     WellKnownUserSource
 } from '@memberjunction/core';
 import {
@@ -21,17 +23,62 @@ import {
     IsInheritingFolderAccess,
     MJProjectEntity,
     MJResourcePermissionEntity,
+    RegisterServerConversationMentionReadChecker,
     ResourcePermissionEngine,
     type MJConversationEntity
 } from '@memberjunction/core-entities';
-import { UserCache } from '@memberjunction/generic-database-provider';
-import { EscapeSQLString, GetGlobalObjectStore, IsValidUUID, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { ClientClauseScreen, UserCache } from '@memberjunction/generic-database-provider';
+import { EscapeSQLString, IsValidUUID, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { ResolveTargetEntityNameAsync } from './ArtifactSecurityHookHelpers';
+import {
+    AttachSupportComplianceAccessContext,
+    ConversationMatchesSupportScope,
+    GetResolvedSupportComplianceScope,
+    RecordConversationSupportReadAudit,
+    RecordConversationSupportReadAuditBatch,
+    ResolveSupportComplianceReadScope,
+    SetResolvedSupportComplianceScope,
+    UserHasSupportComplianceRole,
+    type SupportComplianceAccessContext,
+    type SupportComplianceAuditEntry,
+    type SupportComplianceReadScope,
+} from './ConversationSupportAuditHelper';
+import {
+    ClassifyConversationEntity,
+    CONVERSATION_DIRECT_CHILD_ENTITIES,
+    CONVERSATION_DETAIL_CHILD_ENTITIES,
+    CONVERSATION_FAMILY_ENTITIES,
+    CONVERSATION_READ_PROTECTED_ENTITIES,
+    FilterReadableConversationChildren,
+    GetPendingSplitAnchoredCount,
+    IsConversationProtectedEntity,
+    IsConversationSqlScopedExact,
+    IsInternalConversationSecurityQuery,
+    MarkConversationSqlScopedExact,
+    MarkInternalConversationSecurityQuery,
+    SetPendingSplitAnchoredCount,
+    type ConversationEntityKind,
+} from './ConversationChildReadHelpers';
+import {
+    BuildConversationReadableSqlPredicate,
+    CountReadableAnchoredMatchesKeyset,
+} from './ConversationSqlPredicateBuilder';
+
+export {
+    AttachSupportComplianceAccessContext,
+    CONVERSATION_DIRECT_CHILD_ENTITIES,
+    CONVERSATION_DETAIL_CHILD_ENTITIES,
+    CONVERSATION_FAMILY_ENTITIES,
+    CONVERSATION_READ_PROTECTED_ENTITIES,
+    IsConversationProtectedEntity,
+    MarkInternalConversationSecurityQuery,
+    type SupportComplianceAccessContext,
+};
 
 /** `MJ: Resource Types.ID` for `MJ: Projects` (conversation folders). */
 const PROJECTS_RESOURCE_TYPE_ID = '88D0DF27-AF8F-43AC-9EC4-2AC314F49355';
-const GLOBAL_KEY_INTERNAL_PARAMS = '__MJ_INTERNAL_CONVERSATION_SECURITY_PARAMS__';
-const GLOBAL_KEY_ORIGINAL_FIELDS = '__MJ_ORIGINAL_CONVERSATION_FIELDS_BY_PARAMS__';
+const ORIGINAL_FIELDS_SYMBOL = Symbol.for('__MJ_ORIGINAL_CONVERSATION_FIELDS_BY_PARAMS__');
+const COUNT_ONLY_CONVERTED_SYMBOL = Symbol.for('__MJ_COUNT_ONLY_CONVERTED_CONVERSATION_PARAMS__');
 const IN_CLAUSE_CHUNK = 100;
 
 /**
@@ -73,44 +120,20 @@ const REQUIRED_SECURITY_FIELDS: readonly string[] = [
     'ExternalID',
 ];
 
-export const CONVERSATION_READ_PROTECTED_ENTITIES: readonly string[] = [
-    'MJ: Conversations',
-    'MJ: Comments',
-    'MJ: Field Suggestions',
-    'MJ: Agent Channels',
-];
-
-function getInternalParamsSet(): WeakSet<object> {
-    const store = GetGlobalObjectStore();
-    if (store) {
-        const existing = store[GLOBAL_KEY_INTERNAL_PARAMS];
-        if (existing instanceof WeakSet) {
-            return existing;
-        }
-        const created = new WeakSet<object>();
-        store[GLOBAL_KEY_INTERNAL_PARAMS] = created;
-        return created;
-    }
-    return new WeakSet<object>();
+function isCountOnlyConverted(params: RunViewParams): boolean {
+    return Boolean((params as unknown as Record<symbol, boolean | undefined>)[COUNT_ONLY_CONVERTED_SYMBOL]);
 }
 
-function getOriginalFieldsMap(): WeakMap<RunViewParams, string[]> {
-    const store = GetGlobalObjectStore();
-    if (store) {
-        const existing = store[GLOBAL_KEY_ORIGINAL_FIELDS];
-        if (existing instanceof WeakMap) {
-            return existing as WeakMap<RunViewParams, string[]>;
-        }
-        const created = new WeakMap<RunViewParams, string[]>();
-        store[GLOBAL_KEY_ORIGINAL_FIELDS] = created;
-        return created;
-    }
-    return new WeakMap<RunViewParams, string[]>();
+function markCountOnlyConverted(params: RunViewParams): void {
+    (params as unknown as Record<symbol, boolean>)[COUNT_ONLY_CONVERTED_SYMBOL] = true;
 }
 
-/** Marks an internal lookup `RunViewParams` so security hooks do not recurse into themselves. */
-export function MarkInternalConversationSecurityQuery(params: object): void {
-    getInternalParamsSet().add(params);
+function getOriginalFields(params: RunViewParams): string[] | undefined {
+    return (params as unknown as Record<symbol, string[] | undefined>)[ORIGINAL_FIELDS_SYMBOL];
+}
+
+function setOriginalFields(params: RunViewParams, fields: string[]): void {
+    (params as unknown as Record<symbol, string[]>)[ORIGINAL_FIELDS_SYMBOL] = fields;
 }
 
 function resolveProvider(contextUser: UserInfo | undefined, explicitProvider?: IMetadataProvider): IMetadataProvider | null {
@@ -120,27 +143,6 @@ function resolveProvider(contextUser: UserInfo | undefined, explicitProvider?: I
         Metadata.Provider ?? // global-provider-ok: fallback when caller omitted provider
         null
     );
-}
-
-function isConversationFamilyEntity(provider: IMetadataProvider | null, entityName: string): boolean {
-    const normalized = entityName.trim().toLowerCase();
-    if (CONVERSATION_READ_PROTECTED_ENTITIES.some((n) => n.toLowerCase() === normalized)) {
-        return true;
-    }
-    if (!provider) {
-        return false;
-    }
-    const entityInfo =
-        (typeof provider.EntityByName === 'function' ? provider.EntityByName(entityName.trim()) : undefined) ??
-        provider.Entities?.find((e) => e.Name.trim().toLowerCase() === normalized);
-    let cursor = entityInfo?.ParentEntityInfo ?? null;
-    while (cursor) {
-        if (cursor.Name.trim().toLowerCase() === 'mj: conversations') {
-            return true;
-        }
-        cursor = cursor.ParentEntityInfo;
-    }
-    return false;
 }
 
 function resolveTargetEntityNameSync(params: RunViewParams): string {
@@ -185,12 +187,16 @@ interface BatchReadContext {
     SharedFolderIDs: Set<string>;
     AgentChannelIDs: Set<string>;
     PublicFolderIDs: Set<string>;
+    AuditedSupportKeys: Set<string>;
+    SupportScope: SupportComplianceReadScope | null;
+    PendingSupportAudits: SupportComplianceAuditEntry[];
 }
 
 async function buildBatchReadContext(
     provider: IMetadataProvider,
     user: UserInfo,
-    rows: readonly ConversationSecurityRow[]
+    rows: readonly ConversationSecurityRow[],
+    supportScope: SupportComplianceReadScope | null = null
 ): Promise<BatchReadContext> {
     const now = new Date();
     const sharedConversationIDs = new Set<string>();
@@ -241,6 +247,9 @@ async function buildBatchReadContext(
         SharedFolderIDs: sharedFolderIDs,
         AgentChannelIDs: agentChannelIDs,
         PublicFolderIDs: publicFolderIDs,
+        AuditedSupportKeys: new Set<string>(),
+        SupportScope: supportScope,
+        PendingSupportAudits: [],
     };
 }
 
@@ -306,6 +315,42 @@ async function fetchPublicOrOwnedFolderIds(
     return out;
 }
 
+function isAnonymousConversationAccessAllowed(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    row: ConversationSecurityRow
+): boolean {
+    const expectedScope = user.MagicLinkScope?.ResourceID || user.AnonymousVisitorID;
+    if (!expectedScope) {
+        return false;
+    }
+    if (row.ExternalID) {
+        return !row.ParentID && row.ExternalID === expectedScope;
+    }
+    if (user.WidgetGuestContext?.WidgetID) {
+        return false;
+    }
+    // Unstamped (ExternalID = null) conversations owned by the anonymous user are allowed
+    // only when the principal positively resolves at least one non-Widget-Guest role (e.g. UI).
+    // Blank or unresolved role entries fail closed.
+    const roles = user.UserRoles ?? [];
+    const roleNamesById = new Map<string, string>();
+    for (const r of provider.Roles ?? []) {
+        if (r.ID && r.Name) {
+            roleNamesById.set(NormalizeUUID(r.ID), r.Name);
+        }
+    }
+    const hasNonWidgetGuestRole = roles.some((ur) => {
+        const withOptionalRoleName = ur as UserRoleInfo & { RoleName?: string };
+        const lookupName = ur.RoleID ? roleNamesById.get(NormalizeUUID(ur.RoleID)) : undefined;
+        const resolvedName = (ur.Role || withOptionalRoleName.RoleName || lookupName || '')
+            .trim()
+            .toLowerCase();
+        return resolvedName.length > 0 && resolvedName !== 'widget guest';
+    });
+    return hasNonWidgetGuestRole && !row.ParentID && Boolean(row.UserID && UUIDsEqual(row.UserID, user.ID));
+}
+
 /**
  * Evaluates whether `user` may read a single conversation row `row`.
  *
@@ -323,8 +368,8 @@ export async function UserCanReadConversation(
     if (!row.ID) {
         return false;
     }
-    if (row.UserID && UUIDsEqual(row.UserID, user.ID)) {
-        return true;
+    if (user.IsMagicLinkAnonymous) {
+        return isAnonymousConversationAccessAllowed(provider, user, row);
     }
     if (row.AnchorType && row.LinkedEntityID && row.LinkedRecordID) {
         const allowed = await FilterAnchoredConversationsForUser(provider, user, [
@@ -340,9 +385,15 @@ export async function UserCanReadConversation(
         ]);
         return allowed.length > 0;
     }
+    if (row.UserID && UUIDsEqual(row.UserID, user.ID)) {
+        return true;
+    }
     const ctx = batchContext ?? (await buildBatchReadContext(provider, user, [row]));
     if (row.TypeID && UUIDsEqual(row.TypeID, BUILT_IN_CONVERSATION_TYPE_IDS.AGENT_CHANNEL)) {
-        return ctx.AgentChannelIDs.has(NormalizeUUID(row.ID));
+        if (ctx.AgentChannelIDs.has(NormalizeUUID(row.ID))) {
+            return true;
+        }
+        return authorizeSupportComplianceRead(provider, user, row, batchContext);
     }
     if (ctx.SharedConversationIDs.has(NormalizeUUID(row.ID))) {
         return true;
@@ -354,10 +405,123 @@ export async function UserCanReadConversation(
             return true;
         }
     }
-    // Anonymous widget sessions isolate via DB ExternalID RLS on non-ParentID root sessions
-    if (user.IsMagicLinkAnonymous && row.ExternalID && !row.ParentID) {
+    // Support & Compliance role: permitted only when explicitly scoped (never ambient) and audited
+    return authorizeSupportComplianceRead(provider, user, row, batchContext);
+}
+
+async function authorizeSupportComplianceRead(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    row: ConversationSecurityRow,
+    batchContext?: BatchReadContext
+): Promise<boolean> {
+    if (!row.ID || !UserHasSupportComplianceRole(user)) {
+        return false;
+    }
+    if (batchContext) {
+        if (!batchContext.SupportScope || !ConversationMatchesSupportScope(row, batchContext.SupportScope)) {
+            return false;
+        }
+        batchContext.PendingSupportAudits.push({
+            ConversationID: row.ID,
+            OwnerUserID: row.UserID,
+        });
         return true;
     }
+    // Direct single-record call (Load / InnerLoad / UserCanReadConversation): scoped to row.ID
+    return RecordConversationSupportReadAudit(
+        provider,
+        user,
+        row.ID,
+        row.UserID,
+        undefined,
+        'Direct Support & Compliance single-record read'
+    );
+}
+
+/**
+ * Evaluates whether `user` may write child state (such as conversation skills) belonging to `row`.
+ * Enforces strict write authorization — read-only `View` grants, Public folders, disabled-comment
+ * anchored threads, and `Support & Compliance` read-only access are always denied.
+ */
+export async function UserCanWriteConversation(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    row: ConversationSecurityRow
+): Promise<boolean> {
+    if (!row.ID) {
+        return false;
+    }
+    if (WellKnownUserSource.Instance.IsSystemUser(user)) {
+        return true;
+    }
+    if (user.IsMagicLinkAnonymous) {
+        return isAnonymousConversationAccessAllowed(provider, user, row);
+    }
+    if (row.AnchorType && row.LinkedEntityID && row.LinkedRecordID) {
+        const entityInfo =
+            (typeof provider.EntityByID === 'function' ? provider.EntityByID(row.LinkedEntityID) : undefined) ??
+            provider.Entities?.find((e) => UUIDsEqual(e.ID, row.LinkedEntityID)) ??
+            null;
+        if (!entityInfo || entityInfo.AllowRecordComments === false) {
+            return false;
+        }
+        if (typeof entityInfo.CanUserComment === 'function' && !entityInfo.CanUserComment(user)) {
+            return false;
+        }
+        const allowed = await FilterAnchoredConversationsForUser(provider, user, [
+            {
+                ID: row.ID,
+                LinkedEntityID: row.LinkedEntityID,
+                LinkedRecordID: row.LinkedRecordID,
+                AnchorType: row.AnchorType,
+                AnchorKey: row.AnchorKey ?? null,
+                AnchorMetadata: row.AnchorMetadata ?? null,
+                AnchorMetadataObject: row.AnchorMetadataObject ?? null,
+            },
+        ]);
+        return allowed.length > 0;
+    }
+    if (row.UserID && UUIDsEqual(row.UserID, user.ID)) {
+        return true;
+    }
+    if (row.TypeID && UUIDsEqual(row.TypeID, BUILT_IN_CONVERSATION_TYPE_IDS.AGENT_CHANNEL)) {
+        const enrolled = await fetchEnrolledChannelIds(provider, user, [row.ID]);
+        return enrolled.has(NormalizeUUID(row.ID));
+    }
+    const now = new Date();
+    const engine = ResourcePermissionEngine.GetProviderInstance<ResourcePermissionEngine>(
+        provider,
+        ResourcePermissionEngine
+    ) as ResourcePermissionEngine;
+    await engine.Config(false, user);
+
+    const hasConversationWriteGrant = engine.Permissions.some(
+        (p) =>
+            UUIDsEqual(p.ResourceTypeID, CONVERSATIONS_RESOURCE_TYPE_ID) &&
+            Boolean(p.ResourceRecordID && UUIDsEqual(p.ResourceRecordID, row.ID)) &&
+            (p.PermissionLevel === 'Edit' || p.PermissionLevel === 'Owner') &&
+            isPermissionWindowActive(p, now) &&
+            userMatchesGrantTarget(p, user)
+    );
+    if (hasConversationWriteGrant) {
+        return true;
+    }
+
+    if (!row.ParentID && row.ProjectID && IsInheritingFolderAccess(row)) {
+        const hasFolderWriteGrant = engine.Permissions.some(
+            (p) =>
+                UUIDsEqual(p.ResourceTypeID, PROJECTS_RESOURCE_TYPE_ID) &&
+                Boolean(p.ResourceRecordID && UUIDsEqual(p.ResourceRecordID, row.ProjectID)) &&
+                (p.PermissionLevel === 'Edit' || p.PermissionLevel === 'Owner') &&
+                isPermissionWindowActive(p, now) &&
+                userMatchesGrantTarget(p, user)
+        );
+        if (hasFolderWriteGrant) {
+            return true;
+        }
+    }
+
     return false;
 }
 
@@ -416,7 +580,7 @@ function stripSyntheticFields(row: ConversationReadRow, originalFields: string[]
     return copy;
 }
 
-async function hydrateConversationRows(
+export async function HydrateConversationRows(
     provider: IMetadataProvider,
     contextUser: UserInfo,
     ids: readonly string[]
@@ -453,16 +617,29 @@ async function hydrateConversationRows(
     return out;
 }
 
+function requiredFieldsForKind(kind: ConversationEntityKind): readonly string[] {
+    if (kind === 'family') return REQUIRED_SECURITY_FIELDS;
+    if (kind === 'direct-child') return ['ID', 'ConversationID'];
+    if (kind === 'detail-child') return ['ID', 'ConversationDetailID'];
+    return [];
+}
+
 /**
- * `PreRunView` hook that records narrow caller field selections and adds security columns
- * needed to evaluate `ParentID`-strict per-conversation read authorization in `PostRunView`.
+ * `PreRunView` hook that:
+ * 1. Attaches the SQL readable-set predicate via `AttachServerSecurityPredicate` so SQL paging
+ *    and `COUNT(*)` (`count_only` and paged `TotalRowCount`) operate strictly over authorized rows.
+ * 2. Preserves real SQL `ResultType: 'count_only'` whenever the predicate is exact (fixing counts
+ *    above `UserViewMaxRows` without loading rows), falling back to minimal-field post-counting
+ *    only if exact SQL pre-resolution could not complete.
+ * 3. Augments narrow `Fields` selections with the security columns needed by `PostRunView` so
+ *    `ConversationPostRunViewHook` continues to act as a defense-in-depth second check.
  */
 export const ConversationPreRunViewHook: PreRunViewHook = async (
     params: RunViewParams,
     contextUser?: UserInfo,
     provider?: IMetadataProvider
 ): Promise<RunViewParams> => {
-    if (!contextUser || getInternalParamsSet().has(params)) {
+    if (!contextUser || IsInternalConversationSecurityQuery(params)) {
         return params;
     }
     const resolvedProvider = resolveProvider(contextUser, provider);
@@ -475,29 +652,94 @@ export const ConversationPreRunViewHook: PreRunViewHook = async (
     const entityName =
         (await ResolveTargetEntityNameAsync(params, resolvedProvider, contextUser)) ??
         resolveTargetEntityNameSync(params);
-    if (!entityName || !isConversationFamilyEntity(resolvedProvider, entityName)) {
+    const kind = entityName ? ClassifyConversationEntity(resolvedProvider, entityName) : 'none';
+    if (kind === 'none') {
         return params;
     }
+
+    const predicate = await BuildConversationReadableSqlPredicate(
+        resolvedProvider,
+        contextUser,
+        entityName,
+        kind,
+        params
+    );
+    const reqFields = requiredFieldsForKind(kind);
+
+    if (params.ResultType === 'count_only') {
+        // When anchored pre-resolution overflowed, keep non-anchored rows 100% exact in SQL
+        // (`NonAnchoredSQL` COUNT(*)) and add the exact keyset-paged anchored readable count
+        // in `PostRunView` — never switch the whole read back to capped counts.
+        if (predicate.AnchoredOverflowed && predicate.AnchoredCandidateSQL) {
+            const scoped = AttachServerSecurityPredicate(params, predicate.NonAnchoredSQL);
+            MarkConversationSqlScopedExact(scoped);
+            SetResolvedSupportComplianceScope(scoped, predicate.SupportScope);
+            SetPendingSplitAnchoredCount(scoped, {
+                TargetEntityName: entityName,
+                Kind: kind,
+                AnchoredCandidateSql: predicate.AnchoredCandidateSQL,
+                NonAnchoredSql: predicate.NonAnchoredSQL,
+                OriginalParams: { ...params },
+                MainQueryIsNonAnchoredOnly: true,
+            });
+            return scoped;
+        }
+        if (predicate.IsExact) {
+            const scoped = AttachServerSecurityPredicate(params, predicate.SQL);
+            MarkConversationSqlScopedExact(scoped);
+            SetResolvedSupportComplianceScope(scoped, predicate.SupportScope);
+            return scoped;
+        }
+        const fallback: RunViewParams = {
+            ...params,
+            ResultType: 'simple',
+            Fields: [...reqFields],
+            MaxRows: undefined,
+            StartRow: undefined,
+        };
+        const scopedFallback = AttachServerSecurityPredicate(fallback, predicate.SQL);
+        markCountOnlyConverted(scopedFallback);
+        SetResolvedSupportComplianceScope(scopedFallback, predicate.SupportScope);
+        return scopedFallback;
+    }
+
+    let nextParams: RunViewParams = params;
+    let originalFieldsToKeep: string[] | undefined;
     if (Array.isArray(params.Fields) && params.Fields.length > 0) {
         const existingLower = new Set(params.Fields.map((f) => f.trim().toLowerCase()));
-        const missing = REQUIRED_SECURITY_FIELDS.filter((f) => !existingLower.has(f.toLowerCase()));
+        const missing = reqFields.filter((f) => !existingLower.has(f.toLowerCase()));
         if (missing.length > 0) {
-            const originalFields = [...params.Fields];
-            const updated: RunViewParams = {
+            originalFieldsToKeep = [...params.Fields];
+            nextParams = {
                 ...params,
                 Fields: [...params.Fields, ...missing],
             };
-            getOriginalFieldsMap().set(updated, originalFields);
-            return updated;
         }
     }
-    return params;
+
+    const scoped = AttachServerSecurityPredicate(nextParams, predicate.SQL);
+    if (originalFieldsToKeep) {
+        setOriginalFields(scoped, originalFieldsToKeep);
+    }
+    if (predicate.IsExact) {
+        MarkConversationSqlScopedExact(scoped);
+    } else if (predicate.AnchoredOverflowed && predicate.AnchoredCandidateSQL) {
+        SetPendingSplitAnchoredCount(scoped, {
+            TargetEntityName: entityName,
+            Kind: kind,
+            AnchoredCandidateSql: predicate.AnchoredCandidateSQL,
+            NonAnchoredSql: predicate.NonAnchoredSQL,
+            OriginalParams: { ...params },
+            MainQueryIsNonAnchoredOnly: false,
+        });
+    }
+    SetResolvedSupportComplianceScope(scoped, predicate.SupportScope);
+    return scoped;
 };
 
 /**
- * `PostRunView` hook enforcing strict per-conversation authorization on `MJ: Conversations`
- * (and IS-A children). Ensures `ParentID` NEVER implicitly grants access across tree queries
- * or `RunView` reads.
+ * `PostRunView` hook enforcing strict per-conversation read authorization across
+ * `MJ: Conversations`, its IS-A children, and all conversation child/grandchild entities.
  */
 export const ConversationPostRunViewHook: PostRunViewHook = async (
     params: RunViewParams,
@@ -505,7 +747,7 @@ export const ConversationPostRunViewHook: PostRunViewHook = async (
     contextUser: UserInfo | undefined,
     provider?: IMetadataProvider
 ): Promise<RunViewResult> => {
-    if (!results?.Success || !contextUser || getInternalParamsSet().has(params)) {
+    if (!results?.Success || !contextUser || IsInternalConversationSecurityQuery(params)) {
         return results;
     }
     const resolvedProvider = resolveProvider(contextUser, provider);
@@ -518,15 +760,175 @@ export const ConversationPostRunViewHook: PostRunViewHook = async (
     const entityName =
         (await ResolveTargetEntityNameAsync(params, resolvedProvider, contextUser)) ??
         resolveTargetEntityNameSync(params);
-    if (!entityName || !isConversationFamilyEntity(resolvedProvider, entityName)) {
+    const kind = entityName ? ClassifyConversationEntity(resolvedProvider, entityName) : 'none';
+    if (kind === 'none') {
         return results;
     }
+
+    const wasCountOnly = isCountOnlyConverted(params);
+    const sqlScopedExact = IsConversationSqlScopedExact(params);
+    const pendingSplit = GetPendingSplitAnchoredCount(params);
+    const preResolvedSupportScope = GetResolvedSupportComplianceScope(params);
+    const supportScope =
+        preResolvedSupportScope !== undefined
+            ? preResolvedSupportScope
+            : UserHasSupportComplianceRole(contextUser)
+                ? ResolveSupportComplianceReadScope(params, ClientClauseScreen.DialectFor(resolvedProvider), kind)
+                : null;
+
+    // Empty Results:
+    // 1. Split exact `count_only` on anchored overflow: `results.TotalRowCount` is the exact SQL
+    //    non-anchored count; add the exact keyset-paged anchored readable count.
+    // 2. Standard exact SQL `count_only` or empty page (not under Support & Compliance scope):
+    //    preserve exact DB count.
+    // 3. Otherwise (PreRunView bypassed, non-exact fallback, or unaudited empty Support page):
+    //    never return a non-zero TotalRowCount.
     if (!Array.isArray(results.Results) || results.Results.length === 0) {
+        if (pendingSplit && pendingSplit.MainQueryIsNonAnchoredOnly && !supportScope) {
+            try {
+                const anchoredRes = await CountReadableAnchoredMatchesKeyset(
+                    resolvedProvider,
+                    contextUser,
+                    pendingSplit.TargetEntityName,
+                    pendingSplit.Kind,
+                    pendingSplit.OriginalParams,
+                    pendingSplit.AnchoredCandidateSql,
+                    (ids) => HydrateConversationRows(resolvedProvider, contextUser, ids)
+                );
+                return {
+                    ...results,
+                    Results: [],
+                    RowCount: 0,
+                    TotalRowCount: (results.TotalRowCount ?? 0) + anchoredRes.Count,
+                    ...(anchoredRes.IsLowerBound ? { TotalRowCountIsLowerBound: true } : {}),
+                };
+            } catch (error) {
+                LogError(
+                    `ConversationPostRunViewHook split anchored count failed on ${entityName}: ${
+                        error instanceof Error ? error.message : String(error)
+                    }`
+                );
+                return {
+                    ...results,
+                    Results: [],
+                    RowCount: 0,
+                    TotalRowCount: 0,
+                };
+            }
+        }
+        if (sqlScopedExact && !wasCountOnly && !supportScope) {
+            return results;
+        }
+        if ((results.TotalRowCount ?? 0) > 0 || params.ResultType === 'count_only' || wasCountOnly) {
+            return {
+                ...results,
+                Results: [],
+                RowCount: 0,
+                TotalRowCount: 0,
+            };
+        }
         return results;
     }
 
     try {
-        return await filterReadableConversations(params, results, resolvedProvider, contextUser);
+        let childSupportAuditRecorded = false;
+        const filtered =
+            kind === 'family'
+                ? await filterReadableConversations(params, results, resolvedProvider, contextUser, supportScope, sqlScopedExact)
+                : await FilterReadableConversationChildren<ConversationReadRow>(
+                      results,
+                      resolvedProvider,
+                      contextUser,
+                      entityName,
+                      kind,
+                      getOriginalFields(params),
+                      async (conversationIds) => {
+                          const parentRows = await HydrateConversationRows(resolvedProvider, contextUser, conversationIds);
+                          const parentList = [...parentRows.values()];
+                          const batchContext =
+                              parentList.length > 0
+                                  ? await buildBatchReadContext(resolvedProvider, contextUser, parentList, supportScope)
+                                  : undefined;
+                          const readableNormIds = new Set<string>();
+                          for (const parent of parentList) {
+                              if (parent.ID && (await UserCanReadConversation(resolvedProvider, contextUser, parent, batchContext))) {
+                                  readableNormIds.add(NormalizeUUID(parent.ID));
+                              }
+                          }
+                          if (batchContext && batchContext.PendingSupportAudits.length > 0 && batchContext.SupportScope) {
+                              const auditOk = await RecordConversationSupportReadAuditBatch(
+                                  resolvedProvider,
+                                  contextUser,
+                                  batchContext.PendingSupportAudits,
+                                  batchContext.SupportScope
+                              );
+                              if (auditOk) {
+                                  childSupportAuditRecorded = true;
+                              } else {
+                                  for (const audited of batchContext.PendingSupportAudits) {
+                                      readableNormIds.delete(NormalizeUUID(audited.ConversationID));
+                                  }
+                              }
+                          }
+                          return readableNormIds;
+                      },
+                      sqlScopedExact
+                  );
+
+        // Under Support & Compliance scope on child entities, never preserve a paged TotalRowCount
+        // exceeding returned rows unless a Support & Compliance audit row was actually written.
+        const finalFiltered =
+            kind !== 'family' &&
+            supportScope &&
+            !childSupportAuditRecorded &&
+            (filtered.TotalRowCount ?? 0) > (filtered.Results?.length ?? 0)
+                ? { ...filtered, TotalRowCount: filtered.Results?.length ?? 0 }
+                : filtered;
+
+        if (wasCountOnly) {
+            const count = Array.isArray(finalFiltered.Results) ? finalFiltered.Results.length : 0;
+            return {
+                ...finalFiltered,
+                Results: [],
+                RowCount: 0,
+                TotalRowCount: count,
+            };
+        }
+        // Extreme single-user anchored cardinality (>MAX_INLINE_ANCHORED_IDS) on a paged data read:
+        // compute exact TotalRowCount via split (non-anchored SQL COUNT(*) + keyset-paged anchored count).
+        if (pendingSplit && !pendingSplit.MainQueryIsNonAnchoredOnly && !supportScope) {
+            const rv = RunView.FromMetadataProvider(resolvedProvider);
+            const nonAnchoredCountParams: RunViewParams = {
+                EntityName: pendingSplit.OriginalParams.EntityName ?? pendingSplit.TargetEntityName,
+                ViewID: pendingSplit.OriginalParams.ViewID,
+                ViewName: pendingSplit.OriginalParams.ViewName,
+                ViewEntity: pendingSplit.OriginalParams.ViewEntity,
+                ExtraFilter: pendingSplit.OriginalParams.ExtraFilter,
+                Parameters: pendingSplit.OriginalParams.Parameters,
+                UserSearchString: pendingSplit.OriginalParams.UserSearchString,
+                ResultType: 'count_only',
+            };
+            const scopedNonAnchored = AttachServerSecurityPredicate(nonAnchoredCountParams, pendingSplit.NonAnchoredSql);
+            MarkInternalConversationSecurityQuery(scopedNonAnchored);
+            const nonAnchoredRes = await rv.RunView(scopedNonAnchored, contextUser);
+            const anchoredRes = await CountReadableAnchoredMatchesKeyset(
+                resolvedProvider,
+                contextUser,
+                pendingSplit.TargetEntityName,
+                pendingSplit.Kind,
+                pendingSplit.OriginalParams,
+                pendingSplit.AnchoredCandidateSql,
+                (ids) => HydrateConversationRows(resolvedProvider, contextUser, ids)
+            );
+            if (nonAnchoredRes.Success) {
+                return {
+                    ...finalFiltered,
+                    TotalRowCount: (nonAnchoredRes.TotalRowCount ?? 0) + anchoredRes.Count,
+                    ...(anchoredRes.IsLowerBound ? { TotalRowCountIsLowerBound: true } : {}),
+                };
+            }
+        }
+        return finalFiltered;
     } catch (error) {
         LogError(
             `ConversationPostRunViewHook failed on ${entityName}: ${
@@ -546,7 +948,9 @@ async function filterReadableConversations(
     params: RunViewParams,
     results: RunViewResult,
     provider: IMetadataProvider,
-    contextUser: UserInfo
+    contextUser: UserInfo,
+    supportScope: SupportComplianceReadScope | null,
+    sqlScopedExact: boolean
 ): Promise<RunViewResult> {
     const rawRows: ConversationReadRow[] = Array.isArray(results.Results) ? (results.Results as ConversationReadRow[]) : [];
     const missingIds: string[] = [];
@@ -559,7 +963,7 @@ async function filterReadableConversations(
         }
     }
 
-    const hydrated = missingIds.length > 0 ? await hydrateConversationRows(provider, contextUser, missingIds) : new Map<string, ConversationSecurityRow>();
+    const hydrated = missingIds.length > 0 ? await HydrateConversationRows(provider, contextUser, missingIds) : new Map<string, ConversationSecurityRow>();
     const candidates: ConversationSecurityRow[] = [];
     for (const row of rawRows) {
         const parsed = toConversationSecurityRow(row);
@@ -570,8 +974,8 @@ async function filterReadableConversations(
         candidates.push(meta);
     }
 
-    const batchContext = await buildBatchReadContext(provider, contextUser, candidates);
-    const originalFields = getOriginalFieldsMap().get(params);
+    const batchContext = await buildBatchReadContext(provider, contextUser, candidates, supportScope);
+    const originalFields = getOriginalFields(params);
     const candidateById = new Map<string, ConversationSecurityRow>();
     for (const c of candidates) {
         if (c.ID) {
@@ -579,7 +983,7 @@ async function filterReadableConversations(
         }
     }
 
-    const readablePairs: Array<{ row: ConversationReadRow; candidate: ConversationSecurityRow }> = [];
+    let readablePairs: Array<{ row: ConversationReadRow; candidate: ConversationSecurityRow }> = [];
     const readableIds = new Set<string>();
     for (const row of rawRows) {
         const parsed = toConversationSecurityRow(row);
@@ -590,6 +994,26 @@ async function filterReadableConversations(
         if (await UserCanReadConversation(provider, contextUser, candidate, batchContext)) {
             readableIds.add(NormalizeUUID(candidate.ID!));
             readablePairs.push({ row, candidate });
+        }
+    }
+
+    // Flush all Support & Compliance cross-user reads in ONE batched audit log record; fail closed on error.
+    let supportAuditRecorded = false;
+    if (batchContext.PendingSupportAudits.length > 0 && batchContext.SupportScope) {
+        const auditOk = await RecordConversationSupportReadAuditBatch(
+            provider,
+            contextUser,
+            batchContext.PendingSupportAudits,
+            batchContext.SupportScope
+        );
+        if (auditOk) {
+            supportAuditRecorded = true;
+        } else {
+            const revoked = new Set(batchContext.PendingSupportAudits.map((e) => NormalizeUUID(e.ConversationID)));
+            for (const id of revoked) {
+                readableIds.delete(id);
+            }
+            readablePairs = readablePairs.filter((pair) => !pair.candidate.ID || !revoked.has(NormalizeUUID(pair.candidate.ID)));
         }
     }
 
@@ -612,18 +1036,22 @@ async function filterReadableConversations(
         keptRows.push(stripSyntheticFields(redactedRow, originalFields));
     }
 
+    const isPaged = (results.TotalRowCount ?? rawRows.length) > rawRows.length;
     const removedCount = rawRows.length - keptRows.length;
-    if (removedCount === 0 && !originalFields && !anyRedacted) {
+    const preserveExactTotal = sqlScopedExact && removedCount === 0 && (!supportScope || supportAuditRecorded);
+    if (removedCount === 0 && !originalFields && !anyRedacted && (!isPaged || preserveExactTotal)) {
         return results;
     }
+    const nextTotalRowCount = preserveExactTotal
+        ? (results.TotalRowCount ?? keptRows.length)
+        : isPaged
+            ? keptRows.length
+            : Math.max(0, (results.TotalRowCount ?? results.RowCount ?? rawRows.length) - removedCount);
     return {
         ...results,
         Results: keptRows,
         RowCount: keptRows.length,
-        TotalRowCount: Math.max(
-            keptRows.length,
-            (results.TotalRowCount ?? results.RowCount ?? rawRows.length) - removedCount
-        ),
+        TotalRowCount: nextTotalRowCount,
     };
 }
 
@@ -668,7 +1096,7 @@ async function resolveReadableAncestorIds(
     }
     const missingIds = ancestorIds.filter((id) => !candidateById.has(NormalizeUUID(id)));
     const hydratedAncestors =
-        missingIds.length > 0 ? await hydrateConversationRows(provider, contextUser, missingIds) : new Map<string, ConversationSecurityRow>();
+        missingIds.length > 0 ? await HydrateConversationRows(provider, contextUser, missingIds) : new Map<string, ConversationSecurityRow>();
 
     const rowsToEvaluate: ConversationSecurityRow[] = [];
     for (const id of ancestorIds) {
@@ -681,7 +1109,7 @@ async function resolveReadableAncestorIds(
     if (rowsToEvaluate.length === 0) {
         return readable;
     }
-    const ancestorBatchContext = await buildBatchReadContext(provider, contextUser, rowsToEvaluate);
+    const ancestorBatchContext = await buildBatchReadContext(provider, contextUser, rowsToEvaluate, null);
     for (const ancestor of rowsToEvaluate) {
         if (ancestor.ID && (await UserCanReadConversation(provider, contextUser, ancestor, ancestorBatchContext))) {
             readable.add(NormalizeUUID(ancestor.ID));
@@ -761,6 +1189,28 @@ export function EnsureConversationReadSecurityHooksRegistered(): void {
     for (const entityName of CONVERSATION_READ_PROTECTED_ENTITIES) {
         RegisterPostRunViewProtectedEntity(entityName);
     }
+    RegisterServerConversationMentionReadChecker(async (provider, recipientUser, conversation) => {
+        const cached = UserCache.Instance.Users.find((u) => UUIDsEqual(u.ID, recipientUser.ID));
+        const effectiveRecipient = cached ?? recipientUser;
+        if (effectiveRecipient.IsActive === false) {
+            return false;
+        }
+        return UserCanReadConversation(provider, effectiveRecipient, {
+            ID: conversation.ID,
+            UserID: conversation.UserID,
+            ParentID: conversation.ParentID,
+            ProjectID: conversation.ProjectID,
+            AdditionalData: conversation.AdditionalData,
+            AnchorType: conversation.AnchorType,
+            LinkedEntityID: conversation.LinkedEntityID,
+            LinkedRecordID: conversation.LinkedRecordID,
+            AnchorKey: conversation.AnchorKey,
+            AnchorMetadata: conversation.AnchorMetadata,
+            AnchorMetadataObject: conversation.AnchorMetadataObject,
+            TypeID: conversation.TypeID,
+            ExternalID: conversation.ExternalID,
+        });
+    });
 }
 
 EnsureConversationReadSecurityHooksRegistered();

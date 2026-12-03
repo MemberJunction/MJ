@@ -40,15 +40,47 @@
           </td>
           <td (click)="flipPermission($event, permission, 'Read', true)">
             <input type="checkbox" [(ngModel)]="permission.CanRead" (click)="flipPermission($event, permission, 'Read', false)">
+            @if (GetRLSBadge(permission.ReadRLSFilterID); as badge) {
+              <span [class]="badge.CssClass" [title]="badge.Tooltip" (click)="$event.stopPropagation()" data-testid="rls-cell-badge">
+                @if (badge.IsWarning) {
+                  <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                }
+                {{ badge.Label }}
+              </span>
+            }
           </td>
           <td (click)="flipPermission($event, permission, 'Create', true)">
             <input type="checkbox" [(ngModel)]="permission.CanCreate" (click)="flipPermission($event, permission, 'Create', false)">
+            @if (GetRLSBadge(permission.CreateRLSFilterID); as badge) {
+              <span [class]="badge.CssClass" [title]="badge.Tooltip" (click)="$event.stopPropagation()" data-testid="rls-cell-badge">
+                @if (badge.IsWarning) {
+                  <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                }
+                {{ badge.Label }}
+              </span>
+            }
           </td>
           <td (click)="flipPermission($event, permission, 'Update', true)">
             <input type="checkbox" [(ngModel)]="permission.CanUpdate" (click)="flipPermission($event, permission, 'Update', false)">
+            @if (GetRLSBadge(permission.UpdateRLSFilterID); as badge) {
+              <span [class]="badge.CssClass" [title]="badge.Tooltip" (click)="$event.stopPropagation()" data-testid="rls-cell-badge">
+                @if (badge.IsWarning) {
+                  <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                }
+                {{ badge.Label }}
+              </span>
+            }
           </td>
           <td (click)="flipPermission($event, permission, 'Delete', true)">
             <input type="checkbox" [(ngModel)]="permission.CanDelete" (click)="flipPermission($event, permission, 'Delete', false)">
+            @if (GetRLSBadge(permission.DeleteRLSFilterID); as badge) {
+              <span [class]="badge.CssClass" [title]="badge.Tooltip" (click)="$event.stopPropagation()" data-testid="rls-cell-badge">
+                @if (badge.IsWarning) {
+                  <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                }
+                {{ badge.Label }}
+              </span>
+            }
           </td>
         </tr>
       }

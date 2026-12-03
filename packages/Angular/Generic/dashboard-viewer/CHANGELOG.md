@@ -1,5 +1,78 @@
 # @memberjunction/ng-dashboard-viewer
 
+## 6.3.0-edge.3
+
+### Minor Changes
+
+- 89a6921: Add 2D Bento geometry (`grid-auto-flow: dense`, responsive `grid-auto-rows`, bottom height & 2D corner resize handles with `rowSpan` persistence and keyboard arrow support), elevated floating drag ghost with live CSS Grid landing-zone blueprints for both card-to-card reorder and catalog-to-canvas drops (with `Escape`-to-cancel), and `layerOrigin` / `EditingLayerScope` / `CanToggleLock` / `CardGridPlacementLockToggled` hooks for multi-layer dashboard authoring.
+- 8b16556: Add central `MJ: Components` part-registry fields (`ApplicationID`, `DriverClass`, `ExecutionMode`, `Icon`, `Category`, `SupportedSurfaces`), register all 8 core `BaseDashboardPart` widgets under their owning applications in `metadata/applications/`, unify compiled and runtime discovery with user application-access filtering and `ClassFactory.GetRegistrationAsync` lazy-loading plus full `Properties` & `Events` parity for compiled parts, and upgrade Home and Dashboard Editor modals to the app-categorized Part Gallery.
+- 134a790: Unify MemberJunction's dashboard platform into a 1-Platform / 2-Canvas architecture (`Card Grid` + `Golden Layout`) sharing one App-categorized Part Gallery (`All`, `Data & Views`, App pills, `Custom`, with collapsed `Compiled | Runtime` Advanced filter), multi-part-type `DriverClass` + `ClassFactory.GetRegistrationAsync` rendering (`View`, `Query`, `Artifact`, `WebURL`, `Component` compiled + runtime) on both canvases, unified `<mj-dashboard-part-dialog>` (`PartInputsEditor`) with `<mj-component-config-panel>` compiled + runtime support, and unified `<mj-dashboard-properties-dialog>` (`DashboardPropertyResolver`) across both canvases with `MJ: Dashboard User States` persistence.
+
+### Patch Changes
+
+- a982798: Prevent concurrent `ComponentPartComponent.loadContent()` calls from double-mounting compiled widgets in Card Grid cards, and collapse Card Grid placements to a single full-width column on narrow mobile viewports (`<= 768px`).
+- c47b85b: Fix two Golden Layout bugs in `@memberjunction/ng-dashboard-viewer`:
+  1. Resolve dashboard part and config panel classes via `MJGlobal.Instance.ClassFactory.GetRegistrationAsync(...)` (`reg?.SubClass`) instead of `CreateInstanceAsync(...)` in `DashboardViewerComponent`, `EditPartDialogComponent`, and `AddPanelDialogComponent`, preventing Angular `NG0203` errors when mounting components that use `inject()` field initializers (such as `ComponentPartComponent`) on Golden Layout.
+  2. Check `LayoutConfig.isResolved(savedLayout)` in `GoldenLayoutWrapperService.buildLayoutConfig` before calling `LayoutConfig.fromResolved(savedLayout)` so unresolved `LayoutConfig` trees (with string sizes such as `'52%'` and no `resolved: true`) load directly without crashing in Golden Layout's `formatSize()`.
+
+- 47eb980: Upgrade Card Grid layouts to fluid micro-grid sizing (every integer column `3..12` plus `48px` micro-row height steps from `144px` to `1152px` with `Auto` intrinsic height default and double-click reset to `Auto`), add smart beside-drop hit-testing and automatic row rebalancing (`ComputeRowRebalanceColSpans` with live preview and persistence across partial and full rows), add `SelfHeaded` support to eliminate double headers on resized Home cards, polish the mobile customization floating dock to prevent chat FAB overlap, and upgrade `HomePinnedShortcutsWidgetComponent` with `@container`-adaptive Wide/Medium/Narrow layouts, a single accessible gear menu, and an opt-in collapse toggle (off by default).
+- 8078ce4: Polished Home and Card Grid dashboard UX: replaced the Pinned widget's header gear button with a clickable `Pinned` title dropdown trigger, streamlined the upper-right Home Customize button in View Mode to an icon-only `fa-gear` trigger (retaining the active override dot/badge and accessible tooltip/aria-label), and added a `Standard` / `Full Width` horizontal layout width toggle in Customize Mode persisted across Personal (`MJ: Dashboard User States` + saved versions), Org Default, and Role layers on both Home and Card Grid dashboards.
+- fb1cc5c: Add Card Grid layout mode with role-layered resolution, Gate G11 validation, cached MJ: Components loading with P10 transitive approval, unified P13 widget rendering with WidgetHostProps and UserInfoEngine-governed placement state, and TypeScript expression parsing in ComponentTypeToValueType.
+- c9251cb: Adopt standalone `@memberjunction/ui-primitives-core/angular` primitives (`<mj-surface>`, `<mj-card>`, `<mj-stat-tile>`, `<mj-badge>`, `<mj-row>`, `<mj-icon>`) across Core Home KPI strip and default widgets, Dashboard Browser & Dashboard Card, and `UpdateNotificationComponent`, and fix `kbd.search-input-shortcut` Light-mode WCAG 2.1 AA contrast (`--mj-text-secondary` on `--mj-bg-surface-sunken`).
+- 78d5b71: Add immutable user-added widget placement helpers (`AddCardGridUserWidget`, `RemoveCardGridUserWidget`) and unified compiled + runtime widget discovery (`DiscoverPluggableWidgets`) in `@memberjunction/ng-dashboard-viewer`, and wire the Home Customize mode `+ Add Widget` catalog picker with `UserInfoEngine` (`HomeApp.CardGridUserOverlay`) persistence in `@memberjunction/ng-dashboards`.
+- Updated dependencies [574531f]
+- Updated dependencies [a7b17a7]
+- Updated dependencies [00cb061]
+- Updated dependencies [1be3deb]
+- Updated dependencies [f1c190c]
+- Updated dependencies [bed80a1]
+- Updated dependencies [e7a45da]
+- Updated dependencies [0dafd1c]
+- Updated dependencies [3a1d657]
+- Updated dependencies [3d45d8d]
+- Updated dependencies [c1bcf3e]
+- Updated dependencies [27fb947]
+- Updated dependencies [082de8a]
+- Updated dependencies [c0a0ef2]
+- Updated dependencies [ee1eeae]
+- Updated dependencies [313d7a2]
+- Updated dependencies [8b16556]
+- Updated dependencies [0c36252]
+- Updated dependencies [290aa17]
+- Updated dependencies [a944b44]
+- Updated dependencies [77de7d0]
+- Updated dependencies [2e5ff2f]
+- Updated dependencies [be86b49]
+- Updated dependencies [839ee11]
+- Updated dependencies [ac297da]
+- Updated dependencies [ab313db]
+- Updated dependencies [f386d68]
+- Updated dependencies [59ab658]
+- Updated dependencies [b7c0b8d]
+- Updated dependencies [35d99bb]
+- Updated dependencies [70f63ab]
+- Updated dependencies [b628e28]
+- Updated dependencies [44fb6a6]
+- Updated dependencies [71817de]
+- Updated dependencies [7f9fcb8]
+- Updated dependencies [497b754]
+- Updated dependencies [619fbbd]
+- Updated dependencies [09041a8]
+  - @memberjunction/core-entities@6.3.0-edge.3
+  - @memberjunction/core@6.3.0-edge.3
+  - @memberjunction/global@6.3.0-edge.3
+  - @memberjunction/ng-artifacts@6.3.0-edge.3
+  - @memberjunction/ui-primitives-core@6.3.0-edge.3
+  - @memberjunction/interactive-component-types@6.3.0-edge.3
+  - @memberjunction/ng-react@6.3.0-edge.3
+  - @memberjunction/ng-base-types@6.3.0-edge.3
+  - @memberjunction/ng-entity-viewer@6.3.0-edge.3
+  - @memberjunction/ng-map-view@6.3.0-edge.3
+  - @memberjunction/ng-query-viewer@6.3.0-edge.3
+  - @memberjunction/ng-shared-generic@6.3.0-edge.3
+  - @memberjunction/ng-trees@6.3.0-edge.3
+  - @memberjunction/ng-ui-components@6.3.0-edge.3
+
 ## 6.3.0-edge.2
 
 ### Patch Changes

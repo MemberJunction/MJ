@@ -48,6 +48,16 @@ LEFT JOIN [__mj].Conversation   c  ON c.ID  = cd.ConversationID
 LEFT JOIN [__mj].[User]         cu ON cu.ID = c.UserID
 LEFT JOIN [__mj].AIAgent        a  ON a.ID  = cd.AgentID
 WHERE cd.UserRating IS NOT NULL
+    AND (
+        c.UserID = {{ Context.UserID | sqlString }}
+        OR EXISTS (
+            SELECT 1
+            FROM [__mj].[UserRole] ur
+            INNER JOIN [__mj].[Role] r ON r.ID = ur.RoleID
+            WHERE ur.UserID = {{ Context.UserID | sqlString }}
+              AND r.Name = 'Feedback Reviewer'
+        )
+    )
     {% if StartDate %}
     AND cd.__mj_UpdatedAt >= {{ StartDate | sqlString }}
     {% endif %}
