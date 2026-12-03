@@ -21,6 +21,7 @@ import { InteractiveElement, BoundingBox } from '../types/browser.js';
 import { TraceTarget } from '../types/trace.js';
 import { ReresolveTarget, ShouldAcceptHeal } from '../engine/replay.js';
 import { IsBlockedByDismissableOverlay, DismissOverlay } from './overlay-dismiss.js';
+import { ResolveClickPosition } from './click-point.js';
 
 /** Raw per-element record the in-page probe returns (plain JSON, browser context). */
 interface RawInteractiveElement {
@@ -201,21 +202,38 @@ async function actOnElement(
     }
 }
 
-/** Click an extracted element via its locator, honoring click-count/button/modifiers. */
+/**
+ * Click an extracted element via its locator, honoring click-count/button/modifiers. The click
+ * goes to the point that a replay of the step clicks ({@link ResolveClickPosition}), so a click
+ * on a container does not start a link or button inside it.
+ */
 export async function ClickInteractiveElement(
     page: Page,
     element: InteractiveElement,
     opts: { clickCount?: number; button?: 'left' | 'right' | 'middle'; modifiers?: Array<'Shift' | 'Control' | 'Alt' | 'Meta' | 'ControlOrMeta'> },
     actionTimeoutMs: number
 ): Promise<void> {
-    await actOnElement(page, element, actionTimeoutMs, (locator, timeout) =>
-        locator.click({
+    await actOnElement(page, element, actionTimeoutMs, async (locator, timeout) => {
+        const position = await ResolveClickPosition(locator);
+        await locator.click({
             timeout,
             clickCount: opts.clickCount ?? 1,
             button: opts.button ?? 'left',
+            ...(position ? { position } : {}),
             ...(opts.modifiers?.length ? { modifiers: opts.modifiers } : {}),
-        })
-    );
+        });
+    });
+}
+
+/** Move the mouse over an extracted element, at the point a click on it would use. */
+export async function HoverInteractiveElement(page: Page, element: InteractiveElement, actionTimeoutMs: number): Promise<void> {
+    await actOnElement(page, element, actionTimeoutMs, (locator, timeout) => HoverLocator(locator, timeout));
+}
+
+/** Move the mouse over a located element, at the point a click on it would use. */
+export async function HoverLocator(locator: Locator, timeout: number): Promise<void> {
+    const position = await ResolveClickPosition(locator);
+    await locator.hover({ timeout, ...(position ? { position } : {}) });
 }
 
 /** @deprecated Use {@link ClickInteractiveElement}. */

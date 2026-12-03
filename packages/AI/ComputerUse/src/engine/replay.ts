@@ -14,6 +14,7 @@ import {
     TypeAction,
     KeypressAction,
     SelectOptionAction,
+    HoverElementAction,
     NavigateAction,
     ScrollAction,
     WaitAction,
@@ -76,7 +77,7 @@ function substituteDeep(node: unknown, values: Record<string, string>): unknown 
 
 /**
  * Rehydrate a recorded step's action into concrete browser action(s). Returns:
- * - one action for click/keypress/navigate/scroll/wait/goBack/goForward/refresh,
+ * - one action for click/hover/keypress/navigate/scroll/wait/goBack/goForward/refresh,
  * - two for a `type` with PressEnter (`[TypeAction, Keypress Enter]`),
  * - an empty array when the step is NOT deterministically replayable (a click /
  *   type with no recorded selector — heal territory), which the engine
@@ -130,6 +131,15 @@ export function PlanReplayActions(step: TraceStep, values: Record<string, string
             select.Selector = sel;
             select.Option = SubstituteVariables(a.Text, values) ?? '';
             return [select];
+        }
+        case 'hover': {
+            const sel = a.Target?.Selector;
+            if (!sel) {
+                return [];
+            }
+            const hover = new HoverElementAction();
+            hover.Selector = sel;
+            return [hover];
         }
         case 'keypress': {
             const key = new KeypressAction();
@@ -246,6 +256,9 @@ export function DescribeReplayedStep(traceStep: TraceStep): string {
             break;
         case 'type':
             done = `typed into${on || ' the recorded field'}`;
+            break;
+        case 'hover':
+            done = `moved the mouse over${on || ' the recorded element'}`;
             break;
         case 'select':
             done = `chose the option "${action.Text ?? ''}"${on ? ` in${on}` : ''}`;

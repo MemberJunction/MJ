@@ -77,6 +77,15 @@ describe('planReplayActions', () => {
         expect(a).toMatchObject({ Type: 'SelectOption', Selector: '#domain', Option: 'Entity Permissions' });
     });
 
+    it('replays a recorded hover on the recorded element', () => {
+        const [a] = PlanReplayActions(withTarget({ Method: 'hover' }, '#row'));
+        expect(a).toMatchObject({ Type: 'HoverElement', Selector: '#row' });
+    });
+
+    it('returns [] for a hover with no recorded selector (heal territory)', () => {
+        expect(PlanReplayActions(step({ Method: 'hover' }))).toEqual([]);
+    });
+
     it('replays typing into the focused element as keyboard typing with no selector', () => {
         const actions = PlanReplayActions(step({ Method: 'type', Text: 'hello' }));
         expect(actions).toHaveLength(1);

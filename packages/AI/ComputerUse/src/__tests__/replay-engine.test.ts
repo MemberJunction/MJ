@@ -189,6 +189,28 @@ describe('ComputerUseEngine.Replay', () => {
         expect(result.Steps).toHaveLength(2);
     });
 
+    it('hovers over the recorded element so a button that shows only on hover can be clicked', async () => {
+        class HoverRevealAdapter extends FakeAdapter {
+            public override async ExecuteAction(action: BrowserAction): Promise<ActionExecutionResult> {
+                if (action.Type === 'HoverElement' && action.Selector === '#row') {
+                    this.visible.set('#run', true);
+                }
+                return super.ExecuteAction(action);
+            }
+        }
+        const engine = new ComputerUseEngine();
+        const adapter = new HoverRevealAdapter();
+        adapter.visible.set('#row', true);
+        engine.SetBrowserAdapter(adapter);
+        const hover = clickStep('#row');
+        hover.Action.Method = 'hover';
+
+        const result = await engine.Replay(trace([hover, clickStep('#run')]), baseParams());
+
+        expect(result.Replay?.Steps.map(s => s.Outcome)).toEqual(['hit', 'hit']);
+        expect(result.Status).toBe('Completed');
+    });
+
     it('diverges fail-fast when a precondition target never appears', async () => {
         const engine = new ComputerUseEngine();
         const adapter = new FakeAdapter();

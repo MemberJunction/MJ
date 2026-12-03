@@ -16,6 +16,7 @@ export type BrowserAction =
     | ClickElementAction
     | TypeIntoElementAction
     | SelectOptionAction
+    | HoverElementAction
     | KeypressAction
     | KeyDownAction
     | KeyUpAction
@@ -147,6 +148,19 @@ export class SelectOptionAction {
     public Selector?: string;
     /** Visible label of the option to choose. */
     public Option: string = '';
+}
+
+/**
+ * Move the mouse over an element without clicking, so that controls which show only on
+ * hover (row action buttons, fly-out menus) appear. The element is the element at `Index`
+ * in the current step's element list, or the element at `Selector`.
+ */
+export class HoverElementAction {
+    public readonly Type = 'HoverElement' as const;
+    /** Index of the element in the current step's interactive-element list. */
+    public Index: number = -1;
+    /** Selector of the element; used in place of `Index` when set. */
+    public Selector?: string;
 }
 
 export class KeypressAction {

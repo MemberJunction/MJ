@@ -574,6 +574,15 @@ describe('ResponseParser — SelectOption', () => {
     });
 });
 
+describe('ResponseParser — HoverElement', () => {
+    it('parses a HoverElement action with its element index', () => {
+        const input = JSON.stringify({ reasoning: 'r', actions: [{ Type: 'HoverElement', Index: 68 }] });
+        const result = ResponseParser.ParseControllerResponse(input);
+        expect(result.Actions).toHaveLength(1);
+        expect(result.Actions[0]).toMatchObject({ Type: 'HoverElement', Index: 68 });
+    });
+});
+
 describe('ResponseParser JSON extraction without backtracking regexes (#4589)', () => {
     const payload = { reasoning: 'r', actions: [{ Type: 'Click', X: 1, Y: 2 }] };
 

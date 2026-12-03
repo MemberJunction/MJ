@@ -23,6 +23,7 @@ import {
     ClickElementAction,
     TypeIntoElementAction,
     SelectOptionAction,
+    HoverElementAction,
     KeypressAction,
     KeyDownAction,
     KeyUpAction,
@@ -161,6 +162,13 @@ export class ResponseParser {
                 const selector = raw.Selector ?? raw.selector;
                 action.Selector = typeof selector === 'string' && selector ? selector : undefined;
                 action.Option = String(raw.Option ?? raw.option ?? '');
+                return action;
+            }
+
+            case 'HoverElement': {
+                const action = new HoverElementAction();
+                action.Index = ResponseParser.toNumber(raw.Index ?? raw.index, -1);
+                action.Selector = ResponseParser.toSelector(raw.Selector ?? raw.selector);
                 return action;
             }
 

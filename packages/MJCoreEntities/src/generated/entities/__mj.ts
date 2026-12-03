@@ -124908,6 +124908,7 @@ export type MJTestEntity_IReplayScriptActionMethod =
     | 'click'
     | 'type'
     | 'select'
+    | 'hover'
     | 'navigate'
     | 'keypress'
     | 'scroll'
@@ -124919,7 +124920,7 @@ export type MJTestEntity_IReplayScriptActionMethod =
 /** Only the fields relevant to {@link MJTestEntity_IReplayScriptAction.Method} are populated. */
 export interface MJTestEntity_IReplayScriptAction {
     Method: MJTestEntity_IReplayScriptActionMethod;
-    /** Target for click / type / scroll actions. */
+    /** Target for click / type / select / hover / scroll actions. */
     Target?: MJTestEntity_IReplayScriptTarget;
     /** Text to type, or the label of the option to choose (select); can hold `%placeholder%` variable tokens. */
     Text?: string;

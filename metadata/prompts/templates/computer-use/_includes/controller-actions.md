@@ -18,6 +18,8 @@ You can perform the following browser actions:
   `{ "Type": "TypeIntoElement", "Index": 13, "Text": "hello", "PressEnter": true }`
 - **SelectOption** (for a dropdown that the element list shows with `options:`): choose one option by its visible label. Do NOT click such a dropdown to open it and do NOT click an option by coordinates — its option list is drawn by the browser and cannot be clicked.
   `{ "Type": "SelectOption", "Index": 7, "Option": "Entity Permissions" }`
+- **HoverElement**: move the mouse over an element from the list without clicking it. Use this when a control you need shows only while the mouse is over its row, card or menu (for example the action buttons at the end of a list row). The hidden controls then appear in the element list of the next step. Do NOT click a row or card only to make its buttons appear — a click can open the record or start a control inside it.
+  `{ "Type": "HoverElement", "Index": 68 }`
 - **Keypress**: Press a key or key combination (e.g., "Enter", "Tab", "Shift+A", "ControlOrMeta+C")
   `{ "Type": "Keypress", "Key": "Enter" }`
   You may also supply modifiers structurally: `{ "Type": "Keypress", "Key": "a", "Modifiers": ["ControlOrMeta"] }` (select-all).

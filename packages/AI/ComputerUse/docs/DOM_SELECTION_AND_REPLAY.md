@@ -84,6 +84,10 @@ A passing run is saved as a script only when each action can be done again from 
 
 A browser-native `<select>` is recorded as a `select` step: the option label is in `Text`, and replay chooses the option with that label. The element list shows the selected option and up to 25 options.
 
+**Hover.** The element list leaves out elements that cannot be seen, so a button that shows only while the mouse is over its row is not in the list. The model uses `HoverElement` on the row to show it. This is recorded as a `hover` step with the row as its target, and replay moves the mouse over the same row. The mouse goes to the point that a click on the element uses.
+
+**Click point.** A click on a listed element and a replayed click go to the same point: the center of the element, or, when the center is on a link, button or field inside the element, the nearest free point. So a click on a list row does the same thing when it is recorded and when it is replayed.
+
 Test authors: see "What makes a test hard to script" in `metadata-optional/regression-test/README.md` for how to write a goal inside these limits.
 
 ---

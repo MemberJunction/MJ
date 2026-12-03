@@ -47,6 +47,8 @@ import {
     ClickInteractiveElement,
     TypeIntoInteractiveElement,
     SelectOptionOfInteractiveElement,
+    HoverInteractiveElement,
+    HoverLocator,
 } from './element-extraction.js';
 // ambiguous-selector narrowing, shared with SharedContextBrowserAdapter.
 import { ResolveActionLocator } from './selector-resolution.js';
@@ -936,6 +938,14 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
                     action.PressEnter,
                     this.config.ActionTimeoutMs
                 );
+                break;
+
+            case 'HoverElement':
+                if (action.Selector) {
+                    await HoverLocator(await ResolveActionLocator(page, action.Selector), this.config.ActionTimeoutMs);
+                } else {
+                    await HoverInteractiveElement(page, this.resolveElementByIndex(action.Index), this.config.ActionTimeoutMs);
+                }
                 break;
 
             case 'Keypress':

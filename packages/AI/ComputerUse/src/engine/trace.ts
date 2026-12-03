@@ -262,6 +262,7 @@ const RECORDABLE_METHODS: Record<string, TraceActionMethod> = {
     Type: 'type',
     TypeIntoElement: 'type',
     SelectOption: 'select',
+    HoverElement: 'hover',
     Keypress: 'keypress',
     Navigate: 'navigate',
     GoBack: 'goBack',
@@ -494,7 +495,7 @@ function isUngroundedType(action: BrowserAction): boolean {
 const FOCUS_GIVING_TYPES = new Set(['Click', 'ClickElement', 'TypeIntoElement']);
 
 /** Action types that keep the keyboard focus where it is. */
-const FOCUS_KEEPING_TYPES = new Set(['Type', 'Keypress', 'Wait', 'Scroll']);
+const FOCUS_KEEPING_TYPES = new Set(['Type', 'Keypress', 'Wait', 'Scroll', 'HoverElement']);
 
 /** Whether the focused element is known after `action`, given whether it was known before. */
 function focusAfter(action: BrowserAction, focusKnown: boolean): boolean {
@@ -770,6 +771,9 @@ function mapAction(
             break;
         case 'SelectOption':
             ta.Text = tokenize(action.Option, variableValues);
+            ta.Target = action.Selector ? targetFromSelectorOrBox(action.Selector) : targetFromElement(elementsByIndex.get(action.Index));
+            break;
+        case 'HoverElement':
             ta.Target = action.Selector ? targetFromSelectorOrBox(action.Selector) : targetFromElement(elementsByIndex.get(action.Index));
             break;
         case 'Keypress':

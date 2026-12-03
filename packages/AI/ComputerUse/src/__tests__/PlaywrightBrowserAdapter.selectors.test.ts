@@ -18,6 +18,7 @@ import { PlaywrightBrowserAdapter } from '../browser/PlaywrightBrowserAdapter.js
 import {
     BrowserConfig,
     ClickAction,
+    HoverElementAction,
     TypeAction,
     SelectOptionAction,
     ScrollAction,
@@ -177,6 +178,24 @@ describe('PlaywrightBrowserAdapter selector branches — Click', () => {
 
         expect(locator.click).toHaveBeenCalledTimes(1);
         expect(locator.click.mock.calls[0][0]).toMatchObject({ position: { x: 850, y: 20 } });
+    });
+
+    it('hovers over a free point of the matched element when a HoverElement has a Selector', async () => {
+        const adapter = await launchedAdapter();
+        const evaluate = vi.fn().mockResolvedValue([
+            { X: 600, Y: 20, OnTarget: true, OnNestedControl: true },
+            { X: 850, Y: 20, OnTarget: true, OnNestedControl: false },
+        ]);
+        const hover = vi.fn().mockResolvedValue(undefined);
+        Object.assign(locator, { evaluate, hover });
+        const action = Object.assign(new HoverElementAction(), { Selector: '.grid-row' });
+
+        const result = await adapter.ExecuteAction(action);
+
+        expect(result.Success).toBe(true);
+        expect(page.locator).toHaveBeenCalledWith('.grid-row');
+        expect(hover).toHaveBeenCalledWith({ timeout: ACTION_TIMEOUT, position: { x: 850, y: 20 } });
+        expect(locator.click).not.toHaveBeenCalled();
     });
 
     it('clicks the matched element via the resolved locator when Selector is set', async () => {

@@ -28,6 +28,7 @@ export type TraceActionMethod =
     | 'click'
     | 'type'
     | 'select'
+    | 'hover'
     | 'navigate'
     | 'keypress'
     | 'scroll'
@@ -70,7 +71,7 @@ export class TraceTarget {
  */
 export class TraceAction {
     public Method: TraceActionMethod = 'click';
-    /** Target for click / type / scroll actions. */
+    /** Target for click / type / select / hover / scroll actions. */
     public Target?: TraceTarget;
     /** Text to type (type), or the label of the option to choose (select); can hold `%placeholder%` variable tokens. */
     public Text?: string;

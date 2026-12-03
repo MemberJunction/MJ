@@ -25,7 +25,7 @@ import {
     DragAction,
     KeypressAction,
     InteractiveElement,
-    BrowserAction, ScrollAction, SelectOptionAction } from '../types/browser.js';
+    BrowserAction, ScrollAction, SelectOptionAction, HoverElementAction, TypeAction } from '../types/browser.js';
 import { ToolCallRecord } from '../types/tools.js';
 import { ComputerUseTrace, TraceStep, TraceTarget, TraceActionMethod } from '../types/trace.js';
 
@@ -257,6 +257,35 @@ describe('recordTrace (distillation)', () => {
         expect(trace.Steps).toHaveLength(1);
         expect(trace.Steps[0].Action).toMatchObject({ Method: 'select', Text: 'Entity Permissions' });
         expect(trace.Steps[0].Action.Target).toMatchObject({ Role: 'combobox', Name: 'Domain', Selector: 'xpath=/select[1]' });
+    });
+
+    it('records a hover over a listed element with the element as its target', () => {
+        const hover = Object.assign(new HoverElementAction(), { Index: 68 });
+        const look = new StepRecord();
+        look.StepNumber = 1;
+        look.UrlBefore = 'http://localhost:4200/app/actions/Explorer';
+        look.InteractiveElements = [element(68, 'generic', 'Activate Form Contribution Version', 'xpath=/div[1]')];
+        look.ActionResults = [ok(hover)];
+
+        const result = completedResult([look]);
+        expect(IsRecordableRun(result).recordable).toBe(true);
+        const trace = RecordTrace({ result, testId: 'T1', goal: 'g', recordedAt: RECORDED_AT });
+        expect(trace.Steps).toHaveLength(1);
+        expect(trace.Steps[0].Action.Method).toBe('hover');
+        expect(trace.Steps[0].Action.Target).toMatchObject({ Name: 'Activate Form Contribution Version', Selector: 'xpath=/div[1]' });
+        expect(trace.Steps[0].Precondition.WaitForTarget).toBe(true);
+    });
+
+    it('keeps the focused element known across a hover', () => {
+        const click = clickEl(1);
+        const hover = Object.assign(new HoverElementAction(), { Index: 2 });
+        const type = Object.assign(new TypeAction(), { Text: 'abc' });
+        const step = new StepRecord();
+        step.StepNumber = 1;
+        step.InteractiveElements = [element(1, 'textbox', 'Search', 'xpath=/input[1]'), element(2, 'row', 'Row', 'xpath=/div[2]')];
+        step.ActionResults = [ok(click), ok(hover), ok(type)];
+
+        expect(IsRecordableRun(completedResult([step])).recordable).toBe(true);
     });
 
     it('records a scroll with its delta and its point', () => {

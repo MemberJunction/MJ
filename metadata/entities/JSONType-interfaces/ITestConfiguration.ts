@@ -104,6 +104,7 @@ export type IReplayScriptActionMethod =
     | 'click'
     | 'type'
     | 'select'
+    | 'hover'
     | 'navigate'
     | 'keypress'
     | 'scroll'
@@ -115,7 +116,7 @@ export type IReplayScriptActionMethod =
 /** Only the fields relevant to {@link IReplayScriptAction.Method} are populated. */
 export interface IReplayScriptAction {
     Method: IReplayScriptActionMethod;
-    /** Target for click / type / scroll actions. */
+    /** Target for click / type / select / hover / scroll actions. */
     Target?: IReplayScriptTarget;
     /** Text to type, or the label of the option to choose (select); can hold `%placeholder%` variable tokens. */
     Text?: string;
