@@ -162,6 +162,8 @@ import { CanonWave4InstancePrecedenceChecks } from '../checks/canon-wave4-instan
 import { ConversationReadHardeningChecks } from '../checks/conversation-read-hardening.checks';
 import { NativeRLSProofSliceChecks } from '../checks/native-rls-proof-slice.checks';
 import { Phase1bSensitiveRLSChecks } from '../checks/phase1b-sensitive-rls.checks';
+import { RLSPerformanceChecks } from '../checks/rls-performance.checks';
+import { RLSSecurityPenTestChecks } from '../checks/rls-security-pentest.checks';
 
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
 
@@ -388,6 +390,8 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['conversation-read-hardening', ConversationReadHardeningChecks, 12], // CRH1-CRH12 conversation read authorization, child entities, feedback queries, single-record reads, counts, role grants & support audit, mentions, anchored writes, PG caller SQL, positive controls, pagination & batched audit, anchored overflow & request-scoped cache (IT216)
         ['native-rls-proof-slice', NativeRLSProofSliceChecks, 11], // NRP1-NRP11 Wave 2a+2b native RLS proof slice & live dual-DB driver enforcement parity (IT217)
         ['phase1b-sensitive-rls', Phase1bSensitiveRLSChecks, 6], // PS1-PS6 Wave 3 Phase 1b sensitive RLS enforcement, §9 frozen tests & dual-DB parity (IT218)
+        ['rls-performance', RLSPerformanceChecks, 4], // RP1-RP4 Permanent RLS performance regression gate (I/O, plan, latency) on SQL Server & PostgreSQL (IT219)
+        ['rls-security-pentest', RLSSecurityPenTestChecks, 6], // PT1-PT6 Adversarial live dual-DB RLS & entity security pen-test suite (IT220)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -697,6 +701,8 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'remote-operations': 7,
         'rls-isolation': 22,
         'rls-isolation-client': 1,
+        'rls-performance': 4,
+        'rls-security-pentest': 6,
         'role-elevation': 6,
         'rubrics': 15,
         'runquery-cache': 21,
@@ -776,7 +782,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(318);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(320);
     });
 });
 
@@ -1269,6 +1275,16 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'rls-isolation.RF1',
         'rls-isolation.RF2',
         'rls-isolation.RF3',
+        'rls-performance.RP1',
+        'rls-performance.RP2',
+        'rls-performance.RP3',
+        'rls-performance.RP4',
+        'rls-security-pentest.PT1',
+        'rls-security-pentest.PT2',
+        'rls-security-pentest.PT3',
+        'rls-security-pentest.PT4',
+        'rls-security-pentest.PT5',
+        'rls-security-pentest.PT6',
         'role-elevation.RE6',
         'rubrics.R13',
         'rubrics.R14',

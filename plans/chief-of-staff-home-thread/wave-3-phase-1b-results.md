@@ -2,31 +2,42 @@
 
 **Branch:** `cos-home-thread/3-phase-1b-sensitive-rls`  
 **Related Master Plan PR:** `MemberJunction/MJ#7139` (Master Plan §§4.3, 4.4, 5.2, 9)  
-**Rollout Default:** `rlsEnforcement.mode = 'sensitive'` (flipped from `'off'` to `'sensitive'`)
+**Rollout Default (W1 — Sponsor Ruled):** `rlsEnforcement.mode = 'off'` on existing-install upgrades (with documented opt-in step); `rlsEnforcement.mode = 'sensitive'` on new installs scaffolded by `@memberjunction/installer`.
 
 ---
 
-## 1. Summary of Wave 3 Changes
+## 1. Summary of Wave 3 Changes (Push 1 + Push 2)
 
-1. **All 14 Master Plan §5.2 Sensitive Entities Enforced at the Database Layer (SQL Server + PostgreSQL):**
-   - Shipped paired, idempotent dual-DB migrations structured with hand-written role bootstrap above 50 blank lines + the standard CodeGen banner + generated RLS policies and 10 genuinely missing non-duplicate composite RLS indexes (live `sys.indexes` / `pg_indexes` + `IDX_AUTO_MJ_FKEY_*` excluded, prefix-pruned, equality columns ordered before range columns, collision-free hashed PG index names):
-     - `migrations/v6/V202612031300__v6.3.x__Phase1b_Sensitive_RLS_Enforcement.sql`
-     - `migrations-pg/v6/V202612031300__v6.3.x__Phase1b_Sensitive_RLS_Enforcement.pg.sql`
-   - Provisioned `mj_rls_bypass` database role for CodeGen/migrations and built-in `System` role (`D372EE5D-E56D-472C-B2E7-3D26B81548C1`, assigned only to built-in `System` user `ECAFCCEC-6A37-EF11-86D4-000D3A4E707E`) so internal routines and scheduled jobs remain exempt through roles without granting any human role ambient access.
-   - Added complete, self-contained dual-DB RLS filter definitions (`metadata/row-level-security-filters/.sensitive-entity-rls-filters.json`, `.agent-channel-rls-filters.json`) and explicit `EntityPermission` bindings (`metadata/entity-permissions/.sensitive-rls-permissions.json`, `.comment-and-suggestion-permissions.json`, `.conversation-branch-permissions.json`, `.chief-of-staff-permissions.json`, `.entity-permissions.json`) covering `Read`, `Create`, `Update`, and `Delete` across all 14 sensitive entities:
-     - Owner access (non-anchored guard), active direct Conversation `ResourcePermission` shares with `StartSharingAt`/`EndSharingAt` windows, `AgentChannelParticipant` membership (strictly participant-only), top-level (`ParentID IS NULL`) public/owned/shared `Project` folder inheritance, record/field anchor readability, `Feedback Reviewer` rated conversations/details/ratings (aligned across both App `PreRunView`/`PostRunView` hooks and DB RLS), `Widget Guest` scope and prompt-run isolation, write-side child/rating isolation (`View`-only shares blocked from creating child messages/branches, cross-user `UserID` authorship forgery blocked, rating creation requires accessible parent conversation), and `Support & Compliance` audited single-statement session scope (`AttachServerSecuritySessionScope` with zero ambient access).
-     - Bound `Developer` and `Integration` to own/participant RLS filters across `AI Agent Runs`, `AI Agent Run Steps`, `AI Prompt Runs`, `Agent Channels`, and `Agent Channel Participants`; `System` is the sole exempt role across all 14 sensitive entities.
+1. **Migration Hygiene, Rollout Separation & Startup Parity (W1):**
+   - `migrations/v6/V202612031300__v6.3.x__Phase1b_Sensitive_RLS_Enforcement.sql` and `migrations-pg/v6/V202612031300__v6.3.x__Phase1b_Sensitive_RLS_Enforcement.pg.sql` ship **only** the safe database prerequisites:
+     1. Provision the `mj_rls_bypass` database role (with PostgreSQL `EXCEPTION WHEN insufficient_privilege` fallback for managed hosts without `CREATEROLE`).
+     2. Create all 13 composite and filtered/partial RLS indexes **before** any DML (preventing PostgreSQL `SQLSTATE 55006` pending-trigger-event errors).
+     3. Update SQL Server's `trgConversationDetail_AssignSequence` trigger with `WITH (FORCESEEK)` and `__mj_UpdatedAt = GETUTCDATE()` (eliminating a 19-second full-table scan cascade under active DB RLS; see Section 5).
+     4. Ensure the built-in `System` role (`D372EE5D-E56D-472C-B2E7-3D26B81548C1`) exists and is assigned only to the built-in `System` user (`ECAFCCEC-6A37-EF11-86D4-000D3A4E707E`).
+   - Database RLS policies (`sp_rls_*` / `pol_rls_*`) are **not** created unconditionally in the migration. Instead, they are reconciled (created, updated on rule-hash drift, or dropped cleanly via `GenerateDropEnforcement`) by `mj rls reconcile` / `mj codegen` according to `rlsEnforcement.mode`.
+   - New installs scaffolded by `@memberjunction/installer` (`ConfigurePhase.ts`) emit `rlsEnforcement: { mode: 'sensitive' }` in `mj.config.cjs`. Existing installations upgrading keep `mode: 'off'` until the operator opts in (`rlsEnforcement: { mode: 'sensitive' }` + `mj rls reconcile --mode sensitive` using a `mj_rls_bypass` login + non-exempt MJAPI service login).
+   - `GenericDatabaseProvider.VerifyRLSEnforcementRuntimeHealth` runs at MJAPI startup on both SQL Server and PostgreSQL, verifying config-vs-DB policy parity, live `@mj-rls-rule-hash:` parity, non-exempt MJAPI login status, and an unstamped read probe against an enforced table. `/healthcheck` remains `{ status: 'ok' }` when healthy and surfaces `{ status: 'degraded', rlsEnforcement: { status, mode } }` when drifted or misconfigured; `rlsEnforcement.strictStartupCheck: true` fails fast on misconfiguration.
 
-2. **All Five Wave 2b Carry-Overs Completed:**
-   - **Apply-time compile check (`CodeGenLib`):** `ReconcileRLSEnforcement` executes each entity's DDL atomically inside a transaction (`applyEntityRLSDDLAtomically`), rolling back and downgrading bound `Native` or `View` filters to `Application` (recording the DB error in `EnforcementAnalysis`) before writing `_rls_enforcement.<Table>.sql` on disk if the database rejects the DDL.
-   - **Zero core `__mj` `Application`-layer filters on both SQL Server and PostgreSQL:** Added `metadata/row-level-security-filters/.core-pg-rls-variants.json` providing verified PostgreSQL `PlatformVariants` for all 13 pre-existing core filters (`UI: Own Identity Claims`, `UI: Own or Shared Projects`, `UI: Own Rubric Evaluations`, `UI: Own Rubric Evaluation Scores`, `UI: Own AI Agent Runs`, `UI: Own AI Agent Run Steps`, `UI: Own AI Prompt Runs`, and the 6 `Widget Guest: Own *` filters).
-   - **Feedback stored queries moved to registered entity base views:** Updated `list-conversation-detail-feedback*.sql` and `list-conversation-detail-feedback-stats*.sql` (4 files, SQL Server + PostgreSQL) to read `vwConversationDetails`, `vwConversations`, `vwUsers`, `vwAIAgents`, `vwUserRoles`, and `vwRoles` with zero direct base-table references.
-   - **PostgreSQL N-hop mutual policy cycle detection, LOB index guard & cross-schema grants (`GenericDatabaseProvider` + `PostgreSQLDataProvider`):** Generalized `RequiresSelfReferenceHelper` in `CompileRLSEntityEnforcementRules` from 1-hop to N-hop cycles on PostgreSQL (breaking `Conversation <-> ConversationDetail <-> ConversationDetailRating` plan-time recursion with `SECURITY DEFINER` helpers owned by `mj_rls_bypass` while keeping non-cyclic cross-table policies inline), excluded unbounded LOB / `NVARCHAR(MAX)` / `TEXT` columns from `RequiredIndexes`, ensured collision-free hashed PG index names within 63 bytes, and granted `USAGE ON SCHEMA` + `SELECT ON ALL TABLES IN SCHEMA` to `mj_rls_bypass` across all referenced schemas.
-   - **IS-A parent-field projection & parent-dirty tracking in synthetic-row write RLS (`GenericDatabaseProvider`):** Enabled `includeISAParentFields = true` and parent-dirty field collection across `ISAParent` in `CheckCreateRLS`, `CheckUpdateRLSPostImage`, and `EvaluateSyntheticRowWhereClause` so IS-A child entities (`MJ: Comments`, `MJ: Field Suggestions`, `MJ: Agent Channels`) evaluate inherited parent columns accurately.
+2. **Login Separation, CLI Guards & `mj rls reconcile` (W2):**
+   - Added login-exemption preflight checks (`packages/MJCLI/src/lib/rls-login-guard.ts` & `packages/CodeGenLib/src/Database/reconcileRLSEnforcement.ts`) to `mj migrate`, `mj sync push`, `mj codegen`, and the new `mj rls reconcile [--mode off|sensitive|all]` command so DDL/metadata tools refuse to run against active DB RLS policies with a non-bypass login.
+   - **SQL Server `dbo` note:** SQL Server does not permit adding the built-in `dbo` database user to a user-defined role (`ALTER ROLE [mj_rls_bypass] ADD MEMBER [dbo]` fails). Dedicated migration/CodeGen logins must be mapped to a named database user added to `mj_rls_bypass`, while MJAPI must connect using a separate non-exempt service login (not `db_owner`, not `sysadmin`, and not a member of `mj_rls_bypass`).
 
-3. **Default Rollout Switch Flipped to `'sensitive'` + Base-Class Rollout Helper:**
-   - Added `GenericDatabaseProvider.ConfigureRLSEnforcementRollout(config, defaultMode)` and `SQLServerProviderConfigData.RLSEnforcementRolloutConfig` so both SQL Server and PostgreSQL configure rollout mode and session stamping cleanly before `StartupManager.Startup`.
-   - Updated default `rlsEnforcement.mode` from `'off'` to `'sensitive'` in `packages/CodeGenLib/src/Config/config.ts`, `packages/MJServer/src/config.ts`, `packages/MJServer/src/index.ts`, `packages/TestingFramework/testing-integration/src/bootstrap.ts`, `packages/TestingFramework/testing-integration/src/IntegrationTestDriver.ts`, and `packages/TestingFramework/CLI/src/lib/mj-provider.ts`.
+3. **Dedicated Support & Compliance Session Keys (W3):**
+   - Added dedicated stamped session keys `mj.support_scope_user_id` (`{{SupportScopeUserID}}`) and `mj.support_scope_conversation_id` (`{{SupportScopeConversationID}}`) across `MJCore` (`SupportAccessScope`, `RLS_SESSION_KEYS`, `BuildRLSSessionStamp`, RunView cache fingerprint), `SQLParser` (`RLS_STAMPED_TOKEN_MAP`), `SQLServerDataProvider`, `PostgreSQLDataProvider`, `GenericDatabaseProvider`, and `MJCoreEntitiesServer` (`ConversationReadSecurityHook`, `rowFilterValidation`).
+   - Removed the previous reuse of `MagicLinkScope` / `APIKeyActingContext` and the `NIL_UUID` sentinel; verified by regression test that `MagicLinkScope` / `APIKeyActingContext` cannot satisfy Support & Compliance filters.
+
+4. **Readable, Formatted, Commented Generated RLS SQL & Rule-Hash Drift Detection (W5 & Sponsor Readability Ruling):**
+   - `SQLServerRLSEnforcementDriver` and `PostgreSQLRLSEnforcementDriver` emit multi-line indented SQL with inline role/filter comments (`/* Role: ... | Filter: ... */`, `/* Bypass role: ... */`, `/* Denied Role(s): ... */`) and deterministic `-- @mj-rls-rule-hash: <sha256>` headers (in SQL Server TVFs/views and PostgreSQL `COMMENT ON POLICY` / `COMMENT ON VIEW`).
+   - `ReconcileRLSEnforcement` compares each entity's computed rule hash against live DB metadata (`LoadLiveRLSEnforcementState`) and skips unchanged entities on warm runs (ensuring zero warm-run CodeGen drift).
+   - `GenericDatabaseProvider` tracks live runtime mutations to `MJ: Entity Permissions` and `MJ: Row Level Security Filters` (`MarkRLSEntityNeedsReconciliation`), surfacing drifted entities in `VerifyRLSEnforcementRuntimeHealth` and `/healthcheck` until `mj rls reconcile` is run.
+
+5. **Single-Source Filter Generator (W7) & Anchored-Thread Contract (W6):**
+   - Added `metadata/row-level-security-filters/generate-sensitive-rls-filters.mjs` as the single source of truth for all 23 sensitive filter definitions across SQL Server and PostgreSQL, enforced by unit test (`sensitiveRLSFilters.test.ts` running `--check`).
+   - **W6 — Anchored-thread DB-superset / server-exact boundary:** Database-layer RLS enforces entity-level read permission (`EntityPermission.CanRead = 1`, no `Deny`) for anchored conversations (`AnchorType IS NOT NULL AND LinkedEntityID IS NOT NULL AND LinkedRecordID IS NOT NULL`), which is an intentional **superset** of the server's exact per-record check (`ConversationReadSecurityHook` verifying the caller can read the specific target `(LinkedEntityID, LinkedRecordID)` record). This invariant (`DB ⊇ Server`, `Server === exact`) is explicitly verified in `IT218`.
+   - **W8 — Unresolved `{{Acting*}}` fail-closed change:** Unresolved `{{ActingUserID}}` / `{{ActingRoleIDs}}` / `{{SupportScope*}}` tokens fail closed to `(1=0)` by default (`FailClosedOnUnresolvedTokens = true`), documented in `.changeset/phase1b-sensitive-rls.md` and covered by unit tests.
+
+6. **All Five Wave 2b Carry-Overs & Core Alignment:**
+   - Apply-time atomic DDL compile check in `CodeGenLib`; zero bound core `__mj` `Application`-layer filters on both SQL Server and PostgreSQL (restored `UI: Own AI Prompt Runs` to agent-run-step scope to preserve Canon D50 `W1B_V4`); feedback stored queries reading registered base views; N-hop mutual cycle detection on PostgreSQL; IS-A parent-field projection in synthetic-row write RLS; `SkipRelationAllowList` for approved saved queries and System-user SQL while keeping full relation allow-listing and forbidden RLS object refusal on non-system caller SQL.
 
 ---
 
@@ -51,33 +62,43 @@
 
 ---
 
-## 3. Core MJ Classifier Audit (Post-Wave 3)
+## 3. W4 Dual-DB Predicate Cost Benchmark (100k Conversations, 500k Details, 500k Prompt Runs, 1,000 Users)
 
-Running `@memberjunction/sql-parser`'s `ClassifyRLSFilterRecord` across every bound core `__mj` `MJ: Row Level Security Filters` record after Wave 3 metadata sync:
+Measured on isolated Docker containers (**SQL Server 2022** and **PostgreSQL 16**) using a non-exempt service login with stamped session identity for a regular `UI` user owning 100 conversations out of 100,000, after `UPDATE STATISTICS` / `ANALYZE`.
+
+### Optimizations Driven Directly by W4 Benchmarking
+1. **SQL Server `insertDetail` (19,024 ms → 27.04 ms, 704× speedup):** Under live DB RLS, `trgConversationDetail_AssignSequence`'s `UPDATE cd ... FROM ConversationDetail cd JOIN batch` chose a full 500,000-row scan before joining to `inserted`, then cascaded into `trgUpdateConversationDetail` (a second 500,000-row scan). Adding `WITH (FORCESEEK)` and `cd.[__mj_UpdatedAt] = GETUTCDATE()` in `trgConversationDetail_AssignSequence` eliminated both scans with zero security relaxation.
+2. **SQL Server `fn_rls_*` sargability (`listFirstPage` 2,742 ms → 816 ms, `openConversation` 91.66 ms → 16.71 ms):** Removed the `CASE WHEN (...) THEN 1 ELSE 0 END = 1` wrapper around `WHERE` predicates and replaced per-row `EXISTS (SELECT 1 FROM STRING_SPLIT(...))` TVF calls with pure scalar `CHARINDEX(N',<role>,', ...)` checks.
+3. **PostgreSQL `openConversation` (1,885 ms → 15.33 ms, 123× speedup; EXPLAIN actual 4.23 ms / 174 buffers vs 21,788 buffers) & `insertDetail` (362 ms → 4.42 ms, 82× speedup):** Rewrote child-table filters in `generate-sensitive-rls-filters.mjs` from uncorrelated `ConversationID IN (SELECT c.ID FROM Conversation c WHERE ...)` to correlated `EXISTS (SELECT 1 FROM Conversation c WHERE c.ID = ConversationID AND (...))`, letting PostgreSQL seek `PK_Conversation_ID` directly instead of scanning all 100,000 conversations per detail row.
+4. **Targeted Indexes:** Added `IDX_RLS_Conversation_UserID_CreatedAt`, filtered/partial `IDX_RLS_ConversationDetail_Rated_ConversationID` (`WHERE UserRating IS NOT NULL`), and `IDX_RLS_ResourcePermission_Type_Status_RecordID` (expression index on `LOWER("ResourceRecordID")` for PG).
+
+### Final Measured Latencies (Median ms, 10 warm iterations)
+
+| Operation (Scale: 100k Convs / 500k Details / 500k Prompt Runs) | SQL Server 2022 (RLS Off) | SQL Server 2022 (RLS On — Pre-Opt) | SQL Server 2022 (RLS On — Final) | PostgreSQL 16 (RLS Off) | PostgreSQL 16 (RLS On — Pre-Opt) | PostgreSQL 16 (RLS On — Final) |
+|---|---:|---:|---:|---:|---:|---:|
+| **List first page (`WHERE UserID = @uid`, 25 rows — Explorer sidebar)** | 2.10 ms | — | **27.96 ms** | 3.67 ms | 14.48 ms | **14.75 ms** |
+| **List first page (unfiltered across all 100k rows, 25 rows)** | 1.54 ms | 2,742.20 ms | **816.06 ms** | 3.98 ms | 4,938.33 ms | **4,535.16 ms** *(see note)* |
+| **Open conversation (`vwConversationDetails` by `ConversationID`, 5 rows)** | 2.24 ms | 91.66 ms | **16.71 ms** | 2.18 ms | 1,885.18 ms | **15.33 ms** *(EXPLAIN: 4.23 ms, 174 bufs)* |
+| **Insert `ConversationDetail` (rolled back per iter)** | 3.04 ms | 19,024.13 ms | **27.04 ms** | 1.71 ms | 362.24 ms | **4.42 ms** |
+| **Insert `AIPromptRun` (rolled back per iter)** | 2.36 ms | 23.61 ms | **16.80 ms** | 1.84 ms | 1.75 ms | **2.16 ms** |
+
+> **Query plan note (unfiltered `listFirstPage` on PostgreSQL):** Because `Conversation` and `ConversationDetail` form a 2-hop RLS cycle (`Feedback Reviewer` reads `ConversationDetail` from `Conversation`'s policy while `ConversationDetail` reads `Conversation`), PostgreSQL enforces `Conversation`'s `SELECT` policy through `SECURITY DEFINER` function `fn_rls_conversation_select_check`. When a caller omits `WHERE "UserID" = $1` on 100k rows, PostgreSQL cannot push `UserID` into an index scan across the `SECURITY DEFINER` barrier and scans `Conversation` (~4.5s at 100k rows; SQL Server scans in ~816ms). Callers listing a user's conversations should pass an indexed filter (`WHERE UserID = ...`, which runs in **14.75 ms** on PG and **27.96 ms** on SQL Server). Eliminating the cross-tenant scan for unfiltered shared+owned views is tracked for Wave 4 alongside conversation membership indexing.
+
+---
+
+## 4. Core MJ Classifier Audit (Post-Wave 3)
+
+Running `@memberjunction/sql-parser`'s `ClassifyRLSFilterRecord` across every bound core `__mj` `MJ: Row Level Security Filters` record:
 
 | Platform | `Native` | `View` | `Application` (Bound Core) | Unbound (`Unverified`) |
 |----------|----------|--------|----------------------------|------------------------|
 | SQL Server | 54 | 4 | **0** | 3 |
 | PostgreSQL | 57 | 1 | **0** | 3 |
 
-*(Zero bound core `__mj` RLS filters remain at `Application` on either database platform.)*
-
 ---
 
-## 4. Dual-DB Live Verification Results (`IT216` + `IT217` + `IT218`)
+## 5. Dual-DB Live Verification Results (`IT216` + `IT217` + `IT218` + `W1B_V4`)
 
-All three integration bundles were verified live under Wave 3 (`mode: 'sensitive'`) against BOTH isolated migration-built databases (**SQL Server 2022** and **PostgreSQL 16**):
-
-| Suite | Checks | SQL Server 2022 | PostgreSQL 16 | Notes |
-|-------|--------|-----------------|---------------|-------|
-| `IT218` (`phase1b-sensitive-rls`, `PS1`–`PS6`) | 6 | **6 passed, 0 failed** | **6 passed, 0 failed** | All 14 entities × 9 read paths (`PS1`), unstamped=0 & pool interleaving (`PS2`), SP write isolation, rating/View-only-share/authorship/WidgetGuest write regressions & readback (`PS3`), **126/126 real App-vs-DB parity cells** across 14 entities × 9 personas via dedicated `mj_rls_bypass` provider (`PS4`), 0 core `Application` filters & base-view feedback queries (`PS5`), `System` role exemption & forbidden RLS object refusal (`PS6`) |
-| `IT216` (`conversation-read-hardening`, `CRH1`–`CRH12`) | 12 | **12 passed, 0 failed** | **12 passed, 0 failed** | Zero regressions under active DB RLS including audited single-statement Support & Compliance scoping (`CRH11`) (Master Plan §9 Frozen Test 7) |
-| `IT217` (`native-rls-proof-slice`, `NRP1`–`NRP11`) | 11 | **11 passed, 0 failed** | **11 passed, 0 failed** | Zero regressions including `NRP6` (`Mode === 'sensitive'` + stamping enabled) and `NRP11` S3b cross-table non-cyclic inline intersection |
-| **Combined Total** | **29** | **29 passed, 0 failed** | **29 passed, 0 failed** | **100% dual-DB parity** |
-
----
-
-## 5. Open Follow-Up Work (Tracked for Subsequent Waves)
-
-- **Open App PostgreSQL RLS filter variants (Wave 6 — `bizapps-tasks` & `bizapps-software-factory`):** The 9 pre-existing Tasks/Software Factory Open App RLS filters identified in Wave 2b (`wave-2b-enforcement-results.md`) live outside the core `MJ` repository and will receive PostgreSQL `PlatformVariants` in Wave 6 alongside the Tasks workstream.
-- **Wave 4 follow-ups:** `TotalRowCountIsLowerBound` transport survival over GraphQL/REST and `"N+"` UI indicator in conversation list; typed namespace keys for `GetServerRequestCache`.
+Verified live against BOTH isolated migration-built databases (**SQL Server 2022** and **PostgreSQL 16**):
+- `IT218` (`phase1b-sensitive-rls`, `PS1`–`PS6`): Setup reconciles all 14 sensitive policies live and Teardown drops them cleanly via `GenerateDropEnforcement` (W1); covers all 14 entities × 9 read paths (`PS1`), unstamped=0 & pool interleaving (`PS2`), SP write isolation & regressions (`PS3`), 126/126 real App-vs-DB parity cells (`PS4`), W3 SupportScope anti-spoof & W6 anchored-thread DB-superset / server-exact invariant (`PS5`), W2 `VerifyRLSEnforcementRuntimeHealth` on both non-exempt and bypass logins + System exemption (`PS6`).
+- `IT216` (`conversation-read-hardening`), `IT217` (`native-rls-proof-slice`), `W1B_V4` (Canon D50 prompt-run scoping), and `video-data-snapshot` (`VDS1`): all verified green.

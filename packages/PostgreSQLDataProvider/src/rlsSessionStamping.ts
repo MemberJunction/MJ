@@ -23,14 +23,16 @@ export interface PostgreSQLRLSSessionStampQuery {
 
 const POSTGRESQL_RLS_STAMP_SQL =
     `SELECT ` +
-    `set_config('${RLS_SESSION_KEYS.UserID}', $1, $9), ` +
-    `set_config('${RLS_SESSION_KEYS.RoleIDs}', $2, $9), ` +
-    `set_config('${RLS_SESSION_KEYS.UserEmail}', $3, $9), ` +
-    `set_config('${RLS_SESSION_KEYS.ScopeResourceID}', $4, $9), ` +
-    `set_config('${RLS_SESSION_KEYS.ScopeResourceType}', $5, $9), ` +
-    `set_config('${RLS_SESSION_KEYS.ActingOrganizationID}', $6, $9), ` +
-    `set_config('${RLS_SESSION_KEYS.ActingPersonID}', $7, $9), ` +
-    `set_config('${RLS_SESSION_KEYS.ActingScopeID}', $8, $9)`;
+    `set_config('${RLS_SESSION_KEYS.UserID}', $1, $11), ` +
+    `set_config('${RLS_SESSION_KEYS.RoleIDs}', $2, $11), ` +
+    `set_config('${RLS_SESSION_KEYS.UserEmail}', $3, $11), ` +
+    `set_config('${RLS_SESSION_KEYS.ScopeResourceID}', $4, $11), ` +
+    `set_config('${RLS_SESSION_KEYS.ScopeResourceType}', $5, $11), ` +
+    `set_config('${RLS_SESSION_KEYS.ActingOrganizationID}', $6, $11), ` +
+    `set_config('${RLS_SESSION_KEYS.ActingPersonID}', $7, $11), ` +
+    `set_config('${RLS_SESSION_KEYS.ActingScopeID}', $8, $11), ` +
+    `set_config('${RLS_SESSION_KEYS.SupportScopeUserID}', $9, $11), ` +
+    `set_config('${RLS_SESSION_KEYS.SupportScopeConversationID}', $10, $11)`;
 
 // PostgreSQL statements that PostgreSQL itself forbids from executing inside a transaction block
 // (SQLSTATE 25001: active_sql_transaction). Must be marked with MarkInternalRLSSessionStampSkip(..., 'ddl-or-non-tx').
@@ -113,6 +115,8 @@ export function BuildPostgreSQLSessionStampQuery(
             stamp.ActingOrganizationID ?? '',
             stamp.ActingPersonID ?? '',
             stamp.ActingScopeID ?? '',
+            stamp.SupportScopeUserID ?? '',
+            stamp.SupportScopeConversationID ?? '',
             isLocal,
         ],
     };
@@ -138,6 +142,8 @@ export function BuildFoldedPostgreSQLBeginAndStampSQL(
         [RLS_SESSION_KEYS.ActingOrganizationID, stamp.ActingOrganizationID ?? ''],
         [RLS_SESSION_KEYS.ActingPersonID, stamp.ActingPersonID ?? ''],
         [RLS_SESSION_KEYS.ActingScopeID, stamp.ActingScopeID ?? ''],
+        [RLS_SESSION_KEYS.SupportScopeUserID, stamp.SupportScopeUserID ?? ''],
+        [RLS_SESSION_KEYS.SupportScopeConversationID, stamp.SupportScopeConversationID ?? ''],
     ];
     const beginCmd = options?.ReadOnly ? 'BEGIN READ ONLY;' : 'BEGIN;';
     const timeoutCmd =

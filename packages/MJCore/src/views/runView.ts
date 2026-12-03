@@ -1142,15 +1142,14 @@ export function GetServerSecurityPredicates(params: RunViewParams | null | undef
 }
 
 /**
- * Narrow, single-statement DB RLS session scope (`mj.scope_resource_type` / `mj.scope_resource_id`)
- * attached by trusted server `PreRunView` security hooks (e.g. explicitly audited `Support & Compliance`
- * reads) so the role never receives ambient DB RLS exemption while still permitting narrowly scoped,
- * audited reads.
+ * Narrow, single-statement DB RLS session scope (`mj.support_scope_user_id` /
+ * `mj.support_scope_conversation_id`) attached strictly by trusted server `PreRunView` security
+ * hooks for explicitly audited `Support & Compliance` reads (W3), completely separate from
+ * `MagicLinkScope` and `APIKeyActingContext`.
  */
 export interface ServerSecuritySessionScope {
-    readonly ResourceType?: string;
-    readonly ResourceID?: string;
-    readonly ActingPersonID?: string;
+    readonly SupportScopeUserID?: string;
+    readonly SupportScopeConversationID?: string;
 }
 
 const SERVER_SECURITY_SESSION_SCOPE_SYMBOL: symbol = Symbol.for('__MJ_RUNVIEW_SERVER_SECURITY_SESSION_SCOPE__');
@@ -1164,17 +1163,15 @@ export function AttachServerSecuritySessionScope(
     params: RunViewParams,
     scope: ServerSecuritySessionScope
 ): RunViewParams {
-    const resourceType = scope.ResourceType?.trim() || undefined;
-    const resourceId = scope.ResourceID?.trim() || undefined;
-    const actingPersonId = scope.ActingPersonID?.trim() || undefined;
-    if (!resourceId && !actingPersonId) {
+    const supportScopeUserId = scope.SupportScopeUserID?.trim() || undefined;
+    const supportScopeConversationId = scope.SupportScopeConversationID?.trim() || undefined;
+    if (!supportScopeUserId && !supportScopeConversationId) {
         return params;
     }
     const next: RunViewParamsWithSessionScope = { ...params };
     next[SERVER_SECURITY_SESSION_SCOPE_SYMBOL] = {
-        ...(resourceType ? { ResourceType: resourceType } : {}),
-        ...(resourceId ? { ResourceID: resourceId } : {}),
-        ...(actingPersonId ? { ActingPersonID: actingPersonId } : {}),
+        ...(supportScopeUserId ? { SupportScopeUserID: supportScopeUserId } : {}),
+        ...(supportScopeConversationId ? { SupportScopeConversationID: supportScopeConversationId } : {}),
     };
     return next;
 }

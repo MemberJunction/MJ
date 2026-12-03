@@ -670,6 +670,22 @@ function configureRLSEnforcementOnServerProvider(provider: GenericDatabaseProvid
 }
 
 /**
+ * Verifies live database RLS enforcement parity, rule-hash alignment, and non-exempt MJAPI login
+ * status at startup (W1, W2, W5). Logs errors with actionable fix hints and exposes degraded
+ * status on `/healthcheck`; refuses startup when `rlsEnforcement.strictStartupCheck` is true.
+ */
+async function verifyRLSEnforcementRuntimeHealthAtStartup(provider: GenericDatabaseProvider): Promise<void> {
+  const rlsCfg = configInfo.rlsEnforcement;
+  const report = await provider.VerifyRLSEnforcementRuntimeHealth(rlsCfg?.bypassRoleName);
+  if (report.Status === 'misconfigured' && rlsCfg?.strictStartupCheck) {
+    throw new Error(
+      `MJAPI startup refused due to RLS enforcement misconfiguration: ${report.Errors.join(' | ')}` +
+      (report.FixHint ? ` Fix: ${report.FixHint}` : '')
+    );
+  }
+}
+
+/**
  * Logs any Approved queries without a role list that read PostRunView-protected entities so
  * operators see affected queries at startup before a caller hits a runtime refusal.
  * Must run AFTER `SetProvider(provider)`, `UserCache.Instance.Refresh`, and `StartupManager.Startup`
@@ -813,6 +829,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     const pgStartupMode = ResolveStartupMode({ configValue: configInfo.startup?.mode, defaultMode: 'full' });
     await StartupManagerImport.Instance.Startup(false, startupUser, provider, { mode: pgStartupMode.mode, cacheManagerConfig, warmupLeaseMs });
     auditUnscopedProtectedQueriesAtStartup(provider);
+    await verifyRLSEnforcementRuntimeHealthAtStartup(provider);
 
     // Both provider sources have now had their turn — config/env at module load, metadata via
     // AuthProviderEngine's startup hook — so "no providers at all" is finally a meaningful check.
@@ -1050,6 +1067,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
       configureRLSEnforcementOnServerProvider(installedSqlServerProvider);
       armRLSStampingCensusOnServerProvider(installedSqlServerProvider);
       auditUnscopedProtectedQueriesAtStartup(installedSqlServerProvider);
+      await verifyRLSEnforcementRuntimeHealthAtStartup(installedSqlServerProvider);
     }
 
     // See the note on the PostgreSQL path above: this is the first point at which both the

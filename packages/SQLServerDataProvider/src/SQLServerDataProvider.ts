@@ -101,8 +101,9 @@ import {
   RowFilterParameterCollector,
   type RowFilterBoundParameter,
   RecordChangeSnapshotColumnKindOf,
+  ExtractRLSRuleHashFromSQL,
 } from '@memberjunction/generic-database-provider';
-import type { DatabasePoolStats, DescribeStatementResult } from '@memberjunction/generic-database-provider';
+import type { DatabasePoolStats, DescribeStatementResult, RLSLiveEnforcementState } from '@memberjunction/generic-database-provider';
 import { BindTypedParameters } from './typedParameters';
 import { MapSQLServerDescribeRows, SQLSERVER_DESCRIBE_SQL, type SQLServerDescribeRow } from './statementDescription';
 import { MJQueryEntityExtended } from '@memberjunction/core-entities';
@@ -907,6 +908,86 @@ export class SQLServerDataProvider
 
   public override BuildRLSSessionStampSQL(stamp: RLSSessionStamp, _scope: RLSStampScope): RLSStampSQLParts {
     return BuildSQLServerSessionStampPrefix(stamp);
+  }
+
+  protected override async IntrospectLiveRLSEnforcementState(
+    bypassRoleName: string
+  ): Promise<RLSLiveEnforcementState> {
+    const escapedRole = bypassRoleName.replace(/'/g, "''");
+    const policyHashes = new Map<string, string | null>();
+    const viewHashes = new Map<string, string | null>();
+
+    const loginRows = (await this.ExecuteSQL(
+      `SELECT
+          USER_NAME() AS current_user_name,
+          CASE WHEN IS_MEMBER(N'${escapedRole}') = 1 THEN 1 ELSE 0 END AS is_exempt,
+          ISNULL(HAS_PERMS_BY_NAME(N'${this.MJCoreSchemaName.replace(/'/g, "''")}', N'SCHEMA', N'VIEW DEFINITION'), 0) AS can_view_def`,
+      undefined,
+      { description: 'RLS startup login exemption check', ignoreLogging: true },
+      this.CurrentUser
+    )) as Array<{ current_user_name?: string; is_exempt?: number; can_view_def?: number }> | undefined;
+    const loginName = loginRows?.[0]?.current_user_name ?? 'unknown';
+    const loginExempt = Number(loginRows?.[0]?.is_exempt ?? 0) === 1;
+    const canViewDef = Number(loginRows?.[0]?.can_view_def ?? 1) === 1;
+
+    const polRows = (await this.ExecuteSQL(
+      `SELECT DISTINCT
+          s.name AS schema_name,
+          t.name AS table_name,
+          m.definition AS fn_definition
+       FROM sys.security_policies sp
+       INNER JOIN sys.security_predicates pred ON pred.object_id = sp.object_id
+       INNER JOIN sys.tables t ON t.object_id = pred.target_object_id
+       INNER JOIN sys.schemas s ON s.schema_id = t.schema_id
+       LEFT JOIN sys.objects fn ON fn.schema_id = s.schema_id AND fn.name = N'fn_rls_' + t.name + N'_read'
+       LEFT JOIN sys.sql_modules m ON m.object_id = fn.object_id
+       WHERE sp.name LIKE N'sp_rls_%' AND sp.is_enabled = 1`,
+      undefined,
+      { description: 'RLS startup policy catalog check', ignoreLogging: true },
+      this.CurrentUser
+    )) as Array<{ schema_name: string; table_name: string; fn_definition: string | null }> | undefined;
+    for (const row of polRows ?? []) {
+      const key = `${row.schema_name.toLowerCase()}.${row.table_name.toLowerCase()}`;
+      const hash = ExtractRLSRuleHashFromSQL(row.fn_definition);
+      if (!policyHashes.has(key) || (policyHashes.get(key) === null && hash !== null)) {
+        policyHashes.set(key, hash);
+      }
+    }
+
+    const viewRows = (await this.ExecuteSQL(
+      `SELECT
+          s.name AS schema_name,
+          v.name AS view_name,
+          m.definition AS view_definition
+       FROM sys.views v
+       INNER JOIN sys.schemas s ON s.schema_id = v.schema_id
+       LEFT JOIN sys.sql_modules m ON m.object_id = v.object_id
+       WHERE EXISTS (
+           SELECT 1 FROM sys.views u
+           WHERE u.schema_id = v.schema_id
+             AND u.name = v.name + N'_Unfiltered'
+       )`,
+      undefined,
+      { description: 'RLS startup view wrapper catalog check', ignoreLogging: true },
+      this.CurrentUser
+    )) as Array<{ schema_name: string; view_name: string; view_definition: string | null }> | undefined;
+    for (const row of viewRows ?? []) {
+      const key = `${row.schema_name.toLowerCase()}.${row.view_name.toLowerCase()}`;
+      viewHashes.set(key, ExtractRLSRuleHashFromSQL(row.view_definition));
+    }
+
+    const catalogWarning =
+      !canViewDef && policyHashes.size === 0
+        ? `SQL Server login '${loginName}' lacks VIEW DEFINITION on schema [${this.MJCoreSchemaName}]; grant \`GRANT VIEW DEFINITION ON SCHEMA::[${this.MJCoreSchemaName}] TO [${loginName}]\` so startup RLS parity and rule-hash drift checks can inspect sys.security_policies.`
+        : undefined;
+
+    return {
+      LoginName: loginName,
+      LoginExempt: loginExempt,
+      PolicyHashes: policyHashes,
+      ViewHashes: viewHashes,
+      ...(catalogWarning ? { CatalogWarning: catalogWarning } : {}),
+    };
   }
 
   public async Config(configData: SQLServerProviderConfigData, providerToUse?: IMetadataProvider): Promise<boolean> {

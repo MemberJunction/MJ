@@ -141,6 +141,8 @@ export function ValidateRLSSessionStampLengths(
         [RLS_SESSION_KEYS.ActingOrganizationID, stamp.ActingOrganizationID],
         [RLS_SESSION_KEYS.ActingPersonID, stamp.ActingPersonID],
         [RLS_SESSION_KEYS.ActingScopeID, stamp.ActingScopeID],
+        [RLS_SESSION_KEYS.SupportScopeUserID, stamp.SupportScopeUserID],
+        [RLS_SESSION_KEYS.SupportScopeConversationID, stamp.SupportScopeConversationID],
     ];
     for (const [key, value] of entries) {
         if (value !== null && value.length > maxChars) {
@@ -176,6 +178,8 @@ export const RLS_SESSION_KEYS = Object.freeze({
     ActingOrganizationID: 'mj.acting_organization_id',
     ActingPersonID: 'mj.acting_person_id',
     ActingScopeID: 'mj.acting_scope_id',
+    SupportScopeUserID: 'mj.support_scope_user_id',
+    SupportScopeConversationID: 'mj.support_scope_conversation_id',
 } as const);
 
 export type RLSSessionKeyName = (typeof RLS_SESSION_KEYS)[keyof typeof RLS_SESSION_KEYS];
@@ -247,6 +251,10 @@ export interface RLSSessionStamp {
     readonly ActingPersonID: string | null;
     /** API-key acting scope ID (`mj.acting_scope_id`), or `null`. */
     readonly ActingScopeID: string | null;
+    /** Audited Support & Compliance target user UUID (`mj.support_scope_user_id`), or `null` (W3). */
+    readonly SupportScopeUserID: string | null;
+    /** Audited Support & Compliance target conversation UUID (`mj.support_scope_conversation_id`), or `null` (W3). */
+    readonly SupportScopeConversationID: string | null;
     /** True when the stamped user is MJ's built-in system service account. */
     readonly IsSystemUser: boolean;
     /** How this stamp was resolved (for diagnostics and missed-path telemetry). */
@@ -266,6 +274,8 @@ export const EMPTY_RLS_SESSION_STAMP: RLSSessionStamp = Object.freeze({
     ActingOrganizationID: null,
     ActingPersonID: null,
     ActingScopeID: null,
+    SupportScopeUserID: null,
+    SupportScopeConversationID: null,
     IsSystemUser: false,
     Source: 'unstamped',
 });
@@ -328,6 +338,11 @@ export function BuildRLSSessionStamp(
     const actingPersonId = nonEmptyTrimmed(user.APIKeyActingContext?.ActingPersonID);
     const actingScopeId = nonEmptyTrimmed(user.APIKeyActingContext?.ActingScopeID);
 
+    const rawSupportUserId = nonEmptyTrimmed(user.SupportAccessScope?.UserID);
+    const supportScopeUserId = rawSupportUserId && IsValidUUID(rawSupportUserId) ? NormalizeUUID(rawSupportUserId) : null;
+    const rawSupportConvId = nonEmptyTrimmed(user.SupportAccessScope?.ConversationID);
+    const supportScopeConversationId = rawSupportConvId && IsValidUUID(rawSupportConvId) ? NormalizeUUID(rawSupportConvId) : null;
+
     return Object.freeze({
         UserID: userId,
         RoleIDs: Object.freeze(roleIds),
@@ -338,6 +353,8 @@ export function BuildRLSSessionStamp(
         ActingOrganizationID: actingOrgId,
         ActingPersonID: actingPersonId,
         ActingScopeID: actingScopeId,
+        SupportScopeUserID: supportScopeUserId,
+        SupportScopeConversationID: supportScopeConversationId,
         IsSystemUser: WellKnownUserSource.Instance.IsSystemUser(user),
         Source: source,
     });

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
     AssertEntityEligibleForRLSEnforcement,
     EntityInfo,
@@ -158,16 +159,142 @@ export interface BuildRLSAllowedExpressionOptions {
 }
 
 /**
+ * Prefix for the deterministic compiled rule-set hash marker embedded in generated RLS SQL
+ * objects (`-- @mj-rls-rule-hash: <sha256>` on SQL Server; `COMMENT ON POLICY` / view comment
+ * on PostgreSQL) for warm-twice CodeGen idempotency and startup drift detection (W5).
+ */
+export const RLS_RULE_HASH_MARKER_PREFIX = '@mj-rls-rule-hash:';
+
+const RLS_RULE_HASH_FORMAT_VERSION = 'v2-formatted-comments';
+
+/**
+ * Sanitizes arbitrary display text (such as a Role name or RowLevelSecurityFilter name) so it can
+ * be safely placed inside a SQL block comment (`/* ... *\/`) without any possibility of comment
+ * breakout or line-break injection.
+ */
+export function SanitizeSQLBlockComment(text: string): string {
+    let out = text.replace(/[\r\n\t\x00-\x1F\x7F]+/g, ' ');
+    while (out.includes('/*') || out.includes('*/')) {
+        out = out.replace(/\/\*/g, '/ *').replace(/\*\//g, '* /');
+    }
+    return out.trim();
+}
+
+/**
+ * Extracts a compiled RLS rule-set hash embedded via {@link RLS_RULE_HASH_MARKER_PREFIX} from
+ * SQL Server `sys.sql_modules.definition`, PostgreSQL `pg_description.description`, or generated
+ * SQL files.
+ */
+export function ExtractRLSRuleHashFromSQL(sql: string | null | undefined): string | null {
+    if (!sql) {
+        return null;
+    }
+    const match = /@mj-rls-rule-hash:\s*([a-f0-9]{16,64})/i.exec(sql);
+    return match ? match[1].toLowerCase() : null;
+}
+
+/**
+ * Computes a deterministic SHA-256 hash of an entity's compiled RLS enforcement rules, bypass role,
+ * and active platform. Used by CodeGen reconciliation (W5) to skip no-op DDL re-application on
+ * warm runs and by MJAPI startup to detect live DB policy drift when permissions or filters change.
+ */
+export function ComputeRLSEntityRuleHash(
+    rules: RLSEntityEnforcementRules,
+    bypassRoleName: string = DEFAULT_RLS_BYPASS_ROLE
+): string {
+    const canonical = {
+        v: RLS_RULE_HASH_FORMAT_VERSION,
+        platform: rules.Platform,
+        entity: rules.EntityName,
+        schema: rules.SchemaName,
+        table: rules.BaseTable,
+        view: rules.BaseView,
+        bypassRole: bypassRoleName,
+        layer: rules.EffectiveLayer,
+        nativeOps: rules.NativeOperations,
+        viewOps: rules.ViewOperations,
+        appOps: rules.AppLayerOnlyOperations,
+        parentJoins: rules.RequiredParentJoins,
+        dependentViews: rules.DependentViews.map(v => `${v.SchemaName.toLowerCase()}.${v.ViewName.toLowerCase()}`).sort(),
+        ops: ALL_RLS_OPERATIONS.map(op => {
+            const r = rules.Operations[op];
+            return {
+                op,
+                layer: r.EffectiveLayer,
+                selfRef: r.RequiresSelfReferenceHelper,
+                denied: r.DeniedRoleIDs,
+                exempt: r.ExemptRoleIDs,
+                filtered: r.FilteredRoles.map(f => ({
+                    roleId: f.RoleID,
+                    roleName: f.RoleName,
+                    filterId: f.FilterID,
+                    filterName: f.FilterName,
+                    raw: f.RawFilterText,
+                    nativeSql: f.RewrittenFilterSQL,
+                    viewSql: f.ViewWrapperFilterSQL,
+                })),
+            };
+        }),
+    };
+    return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+}
+
+/**
+ * Indents every non-empty line of a multi-line SQL expression by `spaces` spaces.
+ */
+export function IndentSQLBlock(sql: string, spaces: number): string {
+    const pad = ' '.repeat(spaces);
+    return sql
+        .split('\n')
+        .map(line => (line.length > 0 ? `${pad}${line}` : line))
+        .join('\n');
+}
+
+/**
+ * Formats a concise human-readable summary of all roles and filters governing `opRule` for
+ * embedding in PostgreSQL `COMMENT ON POLICY` metadata and SQL header comments.
+ */
+export function FormatRLSOperationRoleSummary(opRule: RLSOperationEnforcementRule): string {
+    const parts: string[] = [];
+    if (opRule.DeniedRoleIDs.length > 0) {
+        const names = (opRule.DeniedRoles ?? opRule.DeniedRoleIDs.map(id => ({ RoleID: id, RoleName: id })))
+            .map(r => SanitizeSQLBlockComment(r.RoleName));
+        parts.push(`Denied=[${names.join(', ')}]`);
+    }
+    if (opRule.ExemptRoleIDs.length > 0) {
+        const names = (opRule.ExemptRoles ?? opRule.ExemptRoleIDs.map(id => ({ RoleID: id, RoleName: id })))
+            .map(r => SanitizeSQLBlockComment(r.RoleName));
+        parts.push(`Exempt=[${names.join(', ')}]`);
+    }
+    if (opRule.FilteredRoles.length > 0) {
+        const items = opRule.FilteredRoles.map(
+            f => `${SanitizeSQLBlockComment(f.RoleName)}: ${SanitizeSQLBlockComment(f.FilterName)}`
+        );
+        parts.push(`Filtered=[${items.join('; ')}]`);
+    }
+    return parts.length > 0 ? parts.join(' | ') : 'NoGrants';
+}
+
+/**
  * Builds the canonical RLS allow/deny/exemption/filter boolean expression ONCE in the generic
- * layer using only dialect primitives from `primitives` (B1 + B5):
+ * layer using only dialect primitives from `primitives` (B1 + B5), cleanly formatted with
+ * multi-line indentation and inline SQL comments naming every referenced role and filter:
  *
  * ```
  * bypassBranch
- *   OR (
+ * OR (
  *     userPresent
  *     AND [NOT hasAnyRole(DeniedRoleIDs)]
- *     AND (hasAnyRole(ExemptRoleIDs) OR (hasRole(r1) AND (filter1)) OR ...)
- *   )
+ *     AND (
+ *         /* Exempt Role(s): ... *\/
+ *         hasAnyRole(ExemptRoleIDs)
+ *         OR (
+ *             /* Role: ... | Filter: ... *\/
+ *             hasRole(r1)
+ *             AND (filter1)
+ *         )
+ *     )
+ * )
  * ```
  *
  * Mirrors `EntityInfo.GetUserPermisions` and `EntityInfo.UserExemptFromRowLevelSecurity` exactly:
@@ -181,7 +308,9 @@ export function BuildRLSAllowedExpression(
     const { Entity, Rules, OperationRule, BypassRoleName } = options;
     const outerColMap = options.OuterColumnMap ?? {};
     const preserveViews = options.PreserveViews ?? false;
-    const bypassBranch = BypassRoleName ? primitives.RenderBypassRoleCheck(BypassRoleName) : null;
+    const bypassBranch = BypassRoleName
+        ? `${primitives.RenderBypassRoleCheck(BypassRoleName)} /* Bypass role: ${SanitizeSQLBlockComment(BypassRoleName)} */`
+        : null;
 
     if (!OperationRule.HasAnyGrant) {
         return bypassBranch ?? 'FALSE';
@@ -189,7 +318,17 @@ export function BuildRLSAllowedExpression(
 
     const roleBranches: string[] = [];
     if (OperationRule.ExemptRoleIDs.length > 0) {
-        roleBranches.push(primitives.RenderAnyRoleMatch(OperationRule.ExemptRoleIDs));
+        const exemptNames = (
+            OperationRule.ExemptRoles && OperationRule.ExemptRoles.length > 0
+                ? OperationRule.ExemptRoles
+                : OperationRule.ExemptRoleIDs.map(id => ({ RoleID: id, RoleName: id }))
+        ).map(r => SanitizeSQLBlockComment(r.RoleName));
+        const exemptComment = exemptNames.length === 1
+            ? `/* Role: ${exemptNames[0]} (exempt — no filter) */`
+            : `/* Roles: ${exemptNames.join(', ')} (exempt — no filter) */`;
+        roleBranches.push(
+            `(\n    ${exemptComment}\n    ${primitives.RenderAnyRoleMatch(OperationRule.ExemptRoleIDs)}\n)`
+        );
     }
 
     const pkCol = Entity.FirstPrimaryKey?.Name ?? 'ID'; // first-pk-ok: IS-A parent-child join uses MJ single-column shared primary key
@@ -246,18 +385,58 @@ export function BuildRLSAllowedExpression(
             filterSQL = preserveViews ? clause.ViewWrapperFilterSQL : clause.RewrittenFilterSQL;
         }
 
-        roleBranches.push(`(${primitives.RenderSingleRoleMatch(clause.RoleID.toLowerCase())} AND (${filterSQL}))`);
+        const roleLabel = SanitizeSQLBlockComment(clause.RoleName || clause.RoleID);
+        const filterLabel = SanitizeSQLBlockComment(clause.FilterName || clause.FilterID);
+        roleBranches.push(
+            [
+                `(`,
+                `    /* Role: ${roleLabel} | Filter: ${filterLabel} */`,
+                `    ${primitives.RenderSingleRoleMatch(clause.RoleID.toLowerCase())}`,
+                `    AND (${filterSQL})`,
+                `)`,
+            ].join('\n')
+        );
     }
 
     if (roleBranches.length === 0) {
         return bypassBranch ?? 'FALSE';
     }
 
-    const denyGuard = OperationRule.DeniedRoleIDs.length > 0
-        ? `NOT (${primitives.RenderAnyRoleMatch(OperationRule.DeniedRoleIDs)}) AND `
-        : '';
-    const userBranch = `${primitives.RenderUserPresentCheck()} AND ${denyGuard}(${roleBranches.join(' OR ')})`;
-    return bypassBranch ? `${bypassBranch} OR (${userBranch})` : userBranch;
+    const userLines: string[] = [primitives.RenderUserPresentCheck()];
+    if (OperationRule.DeniedRoleIDs.length > 0) {
+        const deniedNames = (
+            OperationRule.DeniedRoles && OperationRule.DeniedRoles.length > 0
+                ? OperationRule.DeniedRoles
+                : OperationRule.DeniedRoleIDs.map(id => ({ RoleID: id, RoleName: id }))
+        ).map(r => SanitizeSQLBlockComment(r.RoleName));
+        userLines.push(
+            [
+                `AND NOT (`,
+                `    /* Denied Role(s): ${deniedNames.join(', ')} */`,
+                `    ${primitives.RenderAnyRoleMatch(OperationRule.DeniedRoleIDs)}`,
+                `)`,
+            ].join('\n')
+        );
+    }
+
+    const joinedRoleBranches = roleBranches
+        .map((branch, idx) => (idx === 0 ? IndentSQLBlock(branch, 4) : `    OR ${IndentSQLBlock(branch, 4).trimStart()}`))
+        .join('\n');
+    userLines.push(`AND (\n${joinedRoleBranches}\n)`);
+
+    const userBranch = userLines.join('\n');
+    if (!bypassBranch) {
+        return userBranch;
+    }
+    return `${bypassBranch}\nOR (\n${IndentSQLBlock(userBranch, 4)}\n)`;
+}
+
+/**
+ * Role identifier paired with its human-readable display name for inline SQL comments.
+ */
+export interface RLSRoleRef {
+    readonly RoleID: string;
+    readonly RoleName: string;
 }
 
 /**
@@ -283,8 +462,12 @@ export interface RLSOperationEnforcementRule {
     readonly Operation: RLSOperationType;
     /** Roles that DENY this operation (`EntityPermission.IsDeny === true` with `Can<Op> === true`). */
     readonly DeniedRoleIDs: readonly string[];
+    /** Human-readable role references matching `DeniedRoleIDs` (used for inline SQL comments). */
+    readonly DeniedRoles?: readonly RLSRoleRef[];
     /** Roles that grant this operation (`Allow` row) with NO RLS filter (exempt — see/write all rows). */
     readonly ExemptRoleIDs: readonly string[];
+    /** Human-readable role references matching `ExemptRoleIDs` (used for inline SQL comments). */
+    readonly ExemptRoles?: readonly RLSRoleRef[];
     /** Roles that grant this operation (`Allow` row) gated by an RLS filter (OR-composed across roles). */
     readonly FilteredRoles: readonly RLSRoleFilterClause[];
     /** True when at least one Allow role grants this operation with an RLS filter. */
@@ -358,6 +541,8 @@ export interface RLSEnforcementDDLOptions {
     readonly KeepNativeWritePolicies?: boolean;
     /** Additional dependent views discovered from DB catalogs (`pg_depend`) beyond metadata. */
     readonly ExtraDependentViews?: readonly RLSDependentViewRef[];
+    /** Deterministic compiled rule-set hash embedded in generated policies/TVFs for idempotency & drift checks (W5). */
+    readonly RuleHash?: string;
 }
 
 /**
@@ -388,6 +573,18 @@ export interface IRowLevelSecurityEnforcementDriver {
         options?: RLSEnforcementDDLOptions
     ): string;
 
+    /**
+     * Emits idempotent platform DDL that removes all database-level RLS policies, predicate/helper
+     * functions, and (when `BaseViewSelectSQL` is provided) restores any `*_Unfiltered` view wrapper
+     * back to the plain entity `BaseView` so `mode: 'off'` or an `'off'` entity override cleanly
+     * drops live enforcement (W1).
+     */
+    GenerateDropEnforcement?(
+        entity: EntityInfo,
+        rules?: Pick<RLSEntityEnforcementRules, 'SchemaName' | 'BaseTable' | 'BaseView'>,
+        options?: Pick<RLSEnforcementDDLOptions, 'BaseViewSelectSQL'>
+    ): string;
+
     /** Emits idempotent DDL creating missing indexes needed by the entity's RLS predicates. */
     GenerateRequiredIndexes(
         entity: EntityInfo,
@@ -409,6 +606,8 @@ export interface RLSEntityDDLPlan {
     readonly AppLayerOnlyOperations: readonly RLSOperationType[];
     readonly EnforcementDDL: string;
     readonly IndexDDL: string;
+    /** Deterministic SHA-256 hash of the entity's compiled rules + bypass role for idempotency and drift checks (W5). */
+    readonly RuleHash: string;
     readonly Rules: RLSEntityEnforcementRules;
     readonly Warning?: string;
 }
@@ -1020,6 +1219,7 @@ export function GenerateEntityRLSEnforcementPlan(
         options?.ExtraDependentViews
     );
     const rollout = EvaluateRLSEntityRollout(entity, rolloutConfig, SENSITIVE_RLS_ENTITY_NAMES, rules.EffectiveLayer);
+    const ruleHash = ComputeRLSEntityRuleHash(rules, options?.BypassRoleName ?? DEFAULT_RLS_BYPASS_ROLE);
 
     if (!rollout.Enabled) {
         return {
@@ -1032,6 +1232,7 @@ export function GenerateEntityRLSEnforcementPlan(
             AppLayerOnlyOperations: rules.AppLayerOnlyOperations,
             EnforcementDDL: '',
             IndexDDL: '',
+            RuleHash: ruleHash,
             Rules: rules,
         };
     }
@@ -1047,6 +1248,7 @@ export function GenerateEntityRLSEnforcementPlan(
             AppLayerOnlyOperations: [],
             EnforcementDDL: '',
             IndexDDL: '',
+            RuleHash: ruleHash,
             Rules: rules,
         };
     }
@@ -1080,6 +1282,7 @@ export function GenerateEntityRLSEnforcementPlan(
             AppLayerOnlyOperations: rules.AppLayerOnlyOperations,
             EnforcementDDL: '',
             IndexDDL: '',
+            RuleHash: ruleHash,
             Rules: rules,
             Warning:
                 warnings.join(' ') ||
@@ -1092,6 +1295,7 @@ export function GenerateEntityRLSEnforcementPlan(
         const nativeDDL = driver.GenerateNativeEnforcement(entity, rules, {
             ...options,
             NativeOperations: rules.NativeOperations,
+            RuleHash: ruleHash,
         });
         if (nativeDDL.trim().length > 0) {
             ddlParts.push(nativeDDL);
@@ -1102,6 +1306,7 @@ export function GenerateEntityRLSEnforcementPlan(
         const viewDDL = driver.GenerateViewWrapper(entity, rules, {
             ...options,
             KeepNativeWritePolicies: hasNativeOpsToEnforce,
+            RuleHash: ruleHash,
         });
         if (viewDDL.trim().length > 0) {
             ddlParts.push(viewDDL);
@@ -1128,6 +1333,7 @@ export function GenerateEntityRLSEnforcementPlan(
         AppLayerOnlyOperations: rules.AppLayerOnlyOperations,
         EnforcementDDL: ddlParts.join(separator),
         IndexDDL: indexDDL,
+        RuleHash: ruleHash,
         Rules: rules,
         ...(warnings.length > 0 ? { Warning: warnings.join(' ') } : {}),
     };
@@ -1425,8 +1631,8 @@ function compileOperationRule(
     catalog: RLSFilterCatalog,
     platform: RLSFilterPlatform
 ): RLSOperationEnforcementRule {
-    const deniedRoleSet = new Set<string>();
-    const exemptRoleSet = new Set<string>();
+    const deniedRoleMap = new Map<string, string>();
+    const exemptRoleMap = new Map<string, string>();
     const filteredRoles: RLSRoleFilterClause[] = [];
     let effectiveLayer: RLSFilterEnforcementLayer = 'Native';
     let requiresSelfRefHelper = false;
@@ -1437,17 +1643,22 @@ function compileOperationRule(
             continue;
         }
         const roleId = NormalizeUUID(perm.RoleID);
+        const roleName = perm.Role && perm.Role.trim().length > 0 ? perm.Role.trim() : roleId;
 
         // B1: Mirror EntityInfo.GetUserPermisions & UserExemptFromRowLevelSecurity:
         // On a Deny row, a set Can* flag means DENY, never a grant or exemption.
         if (isDenyPermission(perm)) {
-            deniedRoleSet.add(roleId);
+            if (!deniedRoleMap.has(roleId)) {
+                deniedRoleMap.set(roleId, roleName);
+            }
             continue;
         }
 
         const filterId = getOperationFilterID(perm, operation);
         if (!filterId) {
-            exemptRoleSet.add(roleId);
+            if (!exemptRoleMap.has(roleId)) {
+                exemptRoleMap.set(roleId, roleName);
+            }
             continue;
         }
 
@@ -1474,7 +1685,7 @@ function compileOperationRule(
 
         filteredRoles.push({
             RoleID: roleId,
-            RoleName: perm.Role ?? roleId,
+            RoleName: roleName,
             FilterID: NormalizeUUID(filter.ID),
             FilterName: filter.Name ?? filter.ID,
             RawFilterText: rawSQL,
@@ -1484,14 +1695,18 @@ function compileOperationRule(
         });
     }
 
-    const deniedRoleIDs = [...deniedRoleSet].sort((a, b) => a.localeCompare(b));
-    const exemptRoleIDs = [...exemptRoleSet].sort((a, b) => a.localeCompare(b));
+    const deniedRoleIDs = [...deniedRoleMap.keys()].sort((a, b) => a.localeCompare(b));
+    const deniedRoles: RLSRoleRef[] = deniedRoleIDs.map(id => ({ RoleID: id, RoleName: deniedRoleMap.get(id) ?? id }));
+    const exemptRoleIDs = [...exemptRoleMap.keys()].sort((a, b) => a.localeCompare(b));
+    const exemptRoles: RLSRoleRef[] = exemptRoleIDs.map(id => ({ RoleID: id, RoleName: exemptRoleMap.get(id) ?? id }));
     filteredRoles.sort((a, b) => a.RoleID.localeCompare(b.RoleID));
 
     return {
         Operation: operation,
         DeniedRoleIDs: deniedRoleIDs,
+        DeniedRoles: deniedRoles,
         ExemptRoleIDs: exemptRoleIDs,
+        ExemptRoles: exemptRoles,
         FilteredRoles: filteredRoles,
         HasAnyFilter: filteredRoles.length > 0,
         HasAnyGrant: exemptRoleIDs.length > 0 || filteredRoles.length > 0,

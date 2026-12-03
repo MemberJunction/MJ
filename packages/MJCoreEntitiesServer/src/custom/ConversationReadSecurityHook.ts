@@ -855,7 +855,22 @@ export const ConversationPreRunViewHook: PreRunViewHook = async (
             MaxRows: undefined,
             StartRow: undefined,
         };
-        const scopedFallback = AttachServerSecurityPredicate(fallback, predicate.SQL);
+        let scopedFallback = AttachServerSecurityPredicate(fallback, predicate.SQL);
+        if (predicate.SupportScope) {
+            if (predicate.SupportScope.ScopeType === 'owner-user' && predicate.SupportScope.OwnerUserID) {
+                scopedFallback = AttachServerSecuritySessionScope(scopedFallback, {
+                    SupportScopeUserID: NormalizeUUID(predicate.SupportScope.OwnerUserID),
+                });
+            } else if (
+                predicate.SupportScope.ScopeType === 'conversation-id' &&
+                predicate.SupportScope.ConversationIDs &&
+                predicate.SupportScope.ConversationIDs.length === 1
+            ) {
+                scopedFallback = AttachServerSecuritySessionScope(scopedFallback, {
+                    SupportScopeConversationID: NormalizeUUID(predicate.SupportScope.ConversationIDs[0]),
+                });
+            }
+        }
         markCountOnlyConverted(scopedFallback);
         SetResolvedSupportComplianceScope(scopedFallback, predicate.SupportScope);
         return scopedFallback;
@@ -877,12 +892,9 @@ export const ConversationPreRunViewHook: PreRunViewHook = async (
 
     let scoped = AttachServerSecurityPredicate(nextParams, predicate.SQL);
     if (predicate.SupportScope) {
-        const NIL_UUID = '00000000-0000-0000-0000-000000000000';
         if (predicate.SupportScope.ScopeType === 'owner-user' && predicate.SupportScope.OwnerUserID) {
             scoped = AttachServerSecuritySessionScope(scoped, {
-                ActingPersonID: NormalizeUUID(predicate.SupportScope.OwnerUserID),
-                ResourceType: 'SupportComplianceOwner',
-                ResourceID: NIL_UUID,
+                SupportScopeUserID: NormalizeUUID(predicate.SupportScope.OwnerUserID),
             });
         } else if (
             predicate.SupportScope.ScopeType === 'conversation-id' &&
@@ -890,9 +902,7 @@ export const ConversationPreRunViewHook: PreRunViewHook = async (
             predicate.SupportScope.ConversationIDs.length === 1
         ) {
             scoped = AttachServerSecuritySessionScope(scoped, {
-                ActingPersonID: NIL_UUID,
-                ResourceType: 'SupportComplianceConversation',
-                ResourceID: NormalizeUUID(predicate.SupportScope.ConversationIDs[0]),
+                SupportScopeConversationID: NormalizeUUID(predicate.SupportScope.ConversationIDs[0]),
             });
         }
     }

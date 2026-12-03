@@ -1,7 +1,11 @@
 import { EntityInfo, type DatabasePlatform } from '@memberjunction/core';
 import {
     BuildRLSAllowedExpression,
+    ComputeRLSEntityRuleHash,
     DEFAULT_RLS_BYPASS_ROLE,
+    FormatRLSOperationRoleSummary,
+    IndentSQLBlock,
+    RLS_RULE_HASH_MARKER_PREFIX,
     type IRowLevelSecurityEnforcementDriver,
     type RLSDialectPrimitives,
     type RLSEnforcementDDLOptions,
@@ -18,6 +22,9 @@ const SQLSERVER_RLS_CAPABILITIES: RLSEnforcementDriverCapabilities = Object.free
     SupportsSecurityInvokerViews: false,
 });
 
+const SQLSERVER_NORMALIZED_ROLE_IDS_EXPR =
+    `N',' + REPLACE(LOWER(COALESCE(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N'')), N' ', N'') + N','`;
+
 const SQLSERVER_RLS_PRIMITIVES: RLSDialectPrimitives = Object.freeze({
     Platform: 'sqlserver',
     RenderBypassRoleCheck: (bypassRoleName: string): string =>
@@ -25,13 +32,15 @@ const SQLSERVER_RLS_PRIMITIVES: RLSDialectPrimitives = Object.freeze({
     RenderUserPresentCheck: (): string =>
         `NULLIF(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.user_id')), N'') IS NOT NULL`,
     RenderAnyRoleMatch: (roleIds: readonly string[]): string => {
-        const literals = roleIds.map(id => `N'${escapeTSQLString(id.toLowerCase())}'`).join(', ');
-        return `EXISTS (SELECT 1 FROM STRING_SPLIT(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N',') AS [_r] WHERE LOWER(LTRIM(RTRIM([_r].[value]))) IN (${literals}))`;
+        const checks = roleIds.map(
+            id => `CHARINDEX(N',${escapeTSQLString(id.toLowerCase())},', ${SQLSERVER_NORMALIZED_ROLE_IDS_EXPR}) > 0`
+        );
+        return checks.length === 1 ? checks[0] : `(${checks.join(' OR ')})`;
     },
     RenderSingleRoleMatch: (roleId: string): string =>
-        `EXISTS (SELECT 1 FROM STRING_SPLIT(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N',') AS [_r] WHERE LOWER(LTRIM(RTRIM([_r].[value]))) = N'${escapeTSQLString(roleId.toLowerCase())}')`,
+        `CHARINDEX(N',${escapeTSQLString(roleId.toLowerCase())},', ${SQLSERVER_NORMALIZED_ROLE_IDS_EXPR}) > 0`,
     RenderNullSafeAllow: (expr: string): string =>
-        `(CASE WHEN (${expr}) THEN 1 ELSE 0 END) = 1`,
+        `(\n${IndentSQLBlock(expr, 4)}\n)`,
     QuoteIdent: quoteTSQLIdent,
 });
 
@@ -116,8 +125,12 @@ export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforceme
             });
         }
 
+        const ruleHash = options?.RuleHash ?? ComputeRLSEntityRuleHash(rules, bypassRole);
         const blocks: string[] = [];
-        blocks.push(`-- Native SQL Server RLS enforcement for ${rules.EntityName} (${rules.SchemaName}.${rules.BaseTable}) [ops: ${activeSpecs.map(s => s.Op).join(', ')}]`);
+        blocks.push(
+            `-- Native SQL Server RLS enforcement for ${rules.EntityName} (${rules.SchemaName}.${rules.BaseTable}) [ops: ${activeSpecs.map(s => s.Op).join(', ')}]\n` +
+            `-- ${RLS_RULE_HASH_MARKER_PREFIX} ${ruleHash}`
+        );
         blocks.push(`DROP SECURITY POLICY IF EXISTS ${policyQ};`);
 
         const policyPredicates: string[] = [];
@@ -134,6 +147,7 @@ export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforceme
                 OuterColumnMap: outerColMap,
                 PreserveViews: false,
             });
+            const roleSummary = FormatRLSOperationRoleSummary(opRule);
 
             // SQL Server FILTER and BLOCK predicates are BOTH positive-allow predicates:
             // returning a row ALLOWS the read/write; returning 0 rows HIDES (FILTER) or BLOCKS (BLOCK).
@@ -147,9 +161,12 @@ export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforceme
                     `RETURNS TABLE`,
                     `WITH SCHEMABINDING`,
                     `AS`,
+                    `-- ${RLS_RULE_HASH_MARKER_PREFIX} ${ruleHash}`,
+                    `-- Entity: ${rules.EntityName} | Operation: ${spec.Op} | ${roleSummary}`,
                     `RETURN (`,
                     `    SELECT 1 AS [fn_rls_result]${fromClause}`,
-                    `    WHERE ${SQLSERVER_RLS_PRIMITIVES.RenderNullSafeAllow(allowedExpr)}`,
+                    `    WHERE`,
+                    IndentSQLBlock(SQLSERVER_RLS_PRIMITIVES.RenderNullSafeAllow(allowedExpr), 4),
                     `);`,
                 ].join('\n')
             );
@@ -180,6 +197,7 @@ export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforceme
         options?: RLSEnforcementDDLOptions
     ): string {
         const bypassRole = options?.BypassRoleName ?? DEFAULT_RLS_BYPASS_ROLE;
+        const ruleHash = options?.RuleHash ?? ComputeRLSEntityRuleHash(rules, bypassRole);
         const schemaQ = quoteTSQLIdent(rules.SchemaName);
         const policyQ = `${schemaQ}.${quoteTSQLIdent(`sp_rls_${sanitizeIdent(rules.BaseTable)}`)}`;
         const unfilteredViewQ = `${schemaQ}.${quoteTSQLIdent(`${rules.BaseView}_Unfiltered`)}`;
@@ -195,17 +213,58 @@ export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforceme
             BypassRoleName: bypassRole,
             PreserveViews: true,
         });
+        const roleSummary = FormatRLSOperationRoleSummary(rules.Operations.Read);
 
         const blocks: string[] = [
-            `-- Filtered View Wrapper RLS enforcement for ${rules.EntityName} (${rules.SchemaName}.${rules.BaseView})`,
+            `-- Filtered View Wrapper RLS enforcement for ${rules.EntityName} (${rules.SchemaName}.${rules.BaseView})\n` +
+            `-- ${RLS_RULE_HASH_MARKER_PREFIX} ${ruleHash}`,
         ];
         if (!options?.KeepNativeWritePolicies) {
             blocks.push(`DROP SECURITY POLICY IF EXISTS ${policyQ};`);
         }
         blocks.push(
             `CREATE OR ALTER VIEW ${unfilteredViewQ}\nAS\n${innerSelect};`,
-            `CREATE OR ALTER VIEW ${publicViewQ}\nAS\nSELECT *\nFROM ${unfilteredViewQ}\nWHERE ${SQLSERVER_RLS_PRIMITIVES.RenderNullSafeAllow(readAllowed)};`,
+            [
+                `CREATE OR ALTER VIEW ${publicViewQ}`,
+                `AS`,
+                `-- ${RLS_RULE_HASH_MARKER_PREFIX} ${ruleHash}`,
+                `-- Entity: ${rules.EntityName} | Operation: Read (View Wrapper) | ${roleSummary}`,
+                `SELECT *`,
+                `FROM ${unfilteredViewQ}`,
+                `WHERE`,
+                IndentSQLBlock(SQLSERVER_RLS_PRIMITIVES.RenderNullSafeAllow(readAllowed), 4) + `;`,
+            ].join('\n'),
         );
+        return blocks.join('\nGO\n');
+    }
+
+    public GenerateDropEnforcement(
+        entity: EntityInfo,
+        rules?: Pick<RLSEntityEnforcementRules, 'SchemaName' | 'BaseTable' | 'BaseView'>,
+        options?: Pick<RLSEnforcementDDLOptions, 'BaseViewSelectSQL'>
+    ): string {
+        const schemaName = rules?.SchemaName ?? entity.SchemaName;
+        const baseTable = rules?.BaseTable ?? entity.BaseTable;
+        const baseView = rules?.BaseView ?? entity.BaseView;
+        const schemaQ = quoteTSQLIdent(schemaName);
+        const ident = sanitizeIdent(baseTable);
+        const policyQ = `${schemaQ}.${quoteTSQLIdent(`sp_rls_${ident}`)}`;
+        const blocks: string[] = [
+            `-- Drop SQL Server RLS enforcement for ${entity.Name} (${schemaName}.${baseTable})`,
+            `DROP SECURITY POLICY IF EXISTS ${policyQ};`,
+        ];
+        for (const spec of SQLSERVER_OP_SPECS) {
+            const fnQ = `${schemaQ}.${quoteTSQLIdent(`fn_rls_${ident}_${spec.FnSuffix}`)}`;
+            blocks.push(`DROP FUNCTION IF EXISTS ${fnQ};`);
+        }
+        if (options?.BaseViewSelectSQL?.trim() && baseView) {
+            const publicViewQ = `${schemaQ}.${quoteTSQLIdent(baseView)}`;
+            const unfilteredViewQ = `${schemaQ}.${quoteTSQLIdent(`${baseView}_Unfiltered`)}`;
+            blocks.push(
+                `CREATE OR ALTER VIEW ${publicViewQ}\nAS\n${options.BaseViewSelectSQL.trim()};`,
+                `DROP VIEW IF EXISTS ${unfilteredViewQ};`
+            );
+        }
         return blocks.join('\nGO\n');
     }
 

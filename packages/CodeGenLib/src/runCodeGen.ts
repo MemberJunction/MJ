@@ -34,7 +34,7 @@ import { SQLLogging } from './Misc/sql_logging';
 import { CodeGenConnection, CodeGenDatabaseProvider, DataSourceResult as ProviderDataSourceResult, ResolveCodeGenDatabaseProvider } from './Database/codeGenDatabaseProvider';
 import { SystemIntegrityBase } from './Misc/system_integrity';
 import { ReconcileFieldLevelSecurity } from './Database/reconcileFieldLevelSecurity';
-import { ReconcileRLSEnforcement } from './Database/reconcileRLSEnforcement';
+import { CheckDBLoginRLSExemption, ReconcileRLSEnforcement } from './Database/reconcileRLSEnforcement';
 import { RunQueryRebindPass } from './Database/queryRebindPass';
 import { ActionEngineBase } from '@memberjunction/actions-base';
 import { AIEngine } from '@memberjunction/aiengine';
@@ -329,6 +329,20 @@ export class RunCodeGenBase {
 
       const skipDB = skipDatabaseGeneration || GetSettingValue('skip_database_generation', false);
       if (!skipDB) {
+        // W2: Refuse running CodeGen against a database with active MJ RLS policies unless the
+        // connected database login is exempt (member of mj_rls_bypass or PG BYPASSRLS).
+        const rlsPlatform: 'sqlserver' | 'postgresql' = DbPlatform() === 'postgresql' ? 'postgresql' : 'sqlserver';
+        const rlsBypassCheck = await CheckDBLoginRLSExemption(
+          conn,
+          rlsPlatform,
+          configInfo.rlsEnforcement?.bypassRoleName ?? 'mj_rls_bypass'
+        );
+        if (rlsBypassCheck.HasActivePolicies && !rlsBypassCheck.IsLoginExempt) {
+          const msg = rlsBypassCheck.ErrorMessage ?? 'CodeGen DB login is not exempt from active Row-Level Security policies.';
+          logError(`ERROR: ${msg}`);
+          this.RecordStepFailure('RLS_BYPASS_LOGIN_REQUIRED', msg);
+          return false;
+        }
         StartSpinner('Handling SQL Script Execution, Metadata Maintenance, and SQL Object Generation...');
         SQLLogging.initSQLLogging();
 

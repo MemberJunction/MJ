@@ -57,9 +57,9 @@
   {
     "fields": {
       "Name": "UI: Own AI Prompt Runs",
-      "Description": "Restricts MJ: AI Prompt Runs to prompt runs owned directly by the current user or executed inside a step of the current user's own AI Agent Runs.",
-      "FilterText": "([UserID] = '{{UserID}}' OR [ID] IN (SELECT [ars].[TargetLogID] FROM [__mj].[AIAgentRunStep] [ars] INNER JOIN [__mj].[AIAgentRun] [ar] ON [ar].[ID] = [ars].[AgentRunID] WHERE [ars].[StepType] = N'Prompt' AND [ars].[TargetLogID] IS NOT NULL AND [ar].[UserID] = '{{UserID}}'))",
-      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"UserID\\\" = '{{UserID}}' OR \\\"ID\\\" IN (SELECT ars.\\\"TargetLogID\\\" FROM \\\"__mj\\\".\\\"AIAgentRunStep\\\" ars INNER JOIN \\\"__mj\\\".\\\"AIAgentRun\\\" ar ON ar.\\\"ID\\\" = ars.\\\"AgentRunID\\\" WHERE ars.\\\"StepType\\\" = 'Prompt' AND ars.\\\"TargetLogID\\\" IS NOT NULL AND ar.\\\"UserID\\\" = '{{UserID}}'))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+      "Description": "Restricts MJ: AI Prompt Runs to prompt runs executed inside a step of the current user's own AI Agent Runs (standalone prompt runs remain hidden from UI users per D50).",
+      "FilterText": "[ID] IN (SELECT [ars].[TargetLogID] FROM [__mj].[AIAgentRunStep] [ars] INNER JOIN [__mj].[AIAgentRun] [ar] ON [ar].[ID] = [ars].[AgentRunID] WHERE [ars].[StepType] = N'Prompt' AND [ars].[TargetLogID] IS NOT NULL AND [ar].[UserID] = '{{UserID}}')",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"ID\\\" IN (SELECT ars.\\\"TargetLogID\\\" FROM \\\"__mj\\\".\\\"AIAgentRunStep\\\" ars INNER JOIN \\\"__mj\\\".\\\"AIAgentRun\\\" ar ON ar.\\\"ID\\\" = ars.\\\"AgentRunID\\\" WHERE ars.\\\"StepType\\\" = 'Prompt' AND ars.\\\"TargetLogID\\\" IS NOT NULL AND ar.\\\"UserID\\\" = '{{UserID}}')\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
       "ID": "E1AF0003-0000-4000-B000-000000000003"

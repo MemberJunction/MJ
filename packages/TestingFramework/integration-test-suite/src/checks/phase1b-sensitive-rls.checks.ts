@@ -18,6 +18,7 @@ import {
     CompositeKey,
     MarkInternalRLSSessionStampSkip,
     RLSSessionContext,
+    RowLevelSecurityFilterInfo,
     UserInfo,
     WellKnownUserSource,
 } from '@memberjunction/core';
@@ -50,17 +51,21 @@ import {
     BuildRLSFilterCatalogFromMetadata,
     ClassifyRLSFilterRecord,
     ClientClauseScreen,
+    GenerateEntityRLSEnforcementPlan,
     GenericDatabaseProvider,
     SENSITIVE_RLS_ENTITY_NAMES,
+    type IRowLevelSecurityEnforcementDriver,
 } from '@memberjunction/generic-database-provider';
 import { EscapeSQLString, NormalizeUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     PostgreSQLDataProvider,
     PostgreSQLProviderConfigData,
+    PostgreSQLRLSEnforcementDriver,
 } from '@memberjunction/postgresql-dataprovider';
 import {
     SQLServerDataProvider,
     SQLServerProviderConfigData,
+    SQLServerRLSEnforcementDriver,
 } from '@memberjunction/sqlserver-dataprovider';
 import {
     Assert,
@@ -170,12 +175,12 @@ async function createServiceLoginProvider(
         };
         await execAdmin(`CREATE LOGIN [${svcName}] WITH PASSWORD = N${sqlLit(password)}, CHECK_POLICY = OFF`);
         await execAdmin(`CREATE USER [${svcName}] FOR LOGIN [${svcName}]`);
-        await execAdmin(`GRANT SELECT, INSERT, UPDATE, DELETE, EXECUTE ON SCHEMA::[${coreSchema}] TO [${svcName}]`);
+        await execAdmin(`GRANT SELECT, INSERT, UPDATE, DELETE, EXECUTE, VIEW DEFINITION ON SCHEMA::[${coreSchema}] TO [${svcName}]`);
 
         // Dedicated bypass login (member of mj_rls_bypass) for pure App-layer RunView parity in PS4
         await execAdmin(`CREATE LOGIN [${bypName}] WITH PASSWORD = N${sqlLit(password)}, CHECK_POLICY = OFF`);
         await execAdmin(`CREATE USER [${bypName}] FOR LOGIN [${bypName}]`);
-        await execAdmin(`GRANT SELECT, INSERT, UPDATE, DELETE, EXECUTE ON SCHEMA::[${coreSchema}] TO [${bypName}]`);
+        await execAdmin(`GRANT SELECT, INSERT, UPDATE, DELETE, EXECUTE, VIEW DEFINITION ON SCHEMA::[${coreSchema}] TO [${bypName}]`);
         await execAdmin(`ALTER ROLE [mj_rls_bypass] ADD MEMBER [${bypName}]`);
 
         const poolWithCfg = adminProvider.ConfigData.ConnectionPool as sql.ConnectionPool & { config: sql.config };
@@ -363,6 +368,125 @@ async function lookupFirstId(
     return res.Results[0].ID;
 }
 
+async function execAdminDDL(adminProvider: GenericDatabaseProvider, ddl: string): Promise<void> {
+    if (!ddl.trim()) return;
+    if (isSQLServer(adminProvider)) {
+        const batches = ddl.split(/^\s*GO\s*$/gim).map(b => b.trim()).filter(b => b.length > 0);
+        for (const batch of batches) {
+            await adminProvider.ExecuteSQL(
+                batch,
+                undefined,
+                MarkInternalRLSSessionStampSkip({ description: 'IT218 RLS reconcile DDL', ignoreLogging: true }, 'ddl-or-non-tx'),
+                undefined
+            );
+        }
+    } else if (isPostgreSQL(adminProvider)) {
+        await adminProvider.DatabaseConnection.query(ddl);
+    }
+}
+
+async function readLiveBaseViewSelectBody(
+    adminProvider: GenericDatabaseProvider,
+    schemaName: string,
+    viewName: string
+): Promise<string | undefined> {
+    if (isSQLServer(adminProvider)) {
+        const rows = (await adminProvider.ExecuteSQL(
+            `SELECT m.definition AS def FROM sys.views v JOIN sys.schemas s ON s.schema_id = v.schema_id JOIN sys.sql_modules m ON m.object_id = v.object_id WHERE s.name = N${sqlLit(schemaName)} AND v.name = N${sqlLit(viewName)}`,
+            undefined,
+            MarkInternalRLSSessionStampSkip({ description: 'IT218 read view def', ignoreLogging: true }, 'clear-only'),
+            undefined
+        )) as Array<{ def: string | null }> | undefined;
+        const def = rows?.[0]?.def;
+        if (!def) return undefined;
+        const m = /CREATE\s+(?:OR\s+ALTER\s+)?VIEW\s+[\s\S]*?\bAS\b\s*([\s\S]*)$/i.exec(def);
+        return m?.[1]?.trim().replace(/;\s*$/, '');
+    }
+    if (isPostgreSQL(adminProvider)) {
+        const res = await adminProvider.DatabaseConnection.query<{ def: string | null }>(
+            `SELECT pg_get_viewdef(c.oid, true) AS def FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind = 'v'`,
+            [schemaName, viewName]
+        );
+        return res.rows?.[0]?.def?.trim().replace(/;\s*$/, '') || undefined;
+    }
+    return undefined;
+}
+
+async function applyOrDropSensitivePoliciesForTest(
+    adminProvider: GenericDatabaseProvider,
+    action: 'apply' | 'drop',
+    savedViewBodies: Map<string, string>
+): Promise<void> {
+    const isPG = isPostgreSQL(adminProvider);
+    const driver: IRowLevelSecurityEnforcementDriver = isPG
+        ? new PostgreSQLRLSEnforcementDriver()
+        : new SQLServerRLSEnforcementDriver();
+    const entities = adminProvider.Entities ?? [];
+    const filters = adminProvider.RowLevelSecurityFilters ?? [];
+    const filtersById = new Map<string, RowLevelSecurityFilterInfo>();
+    for (const f of filters) {
+        filtersById.set(NormalizeUUID(f.ID), f);
+    }
+    const catalog = BuildRLSFilterCatalogFromMetadata(entities);
+    const rollout = { Mode: 'sensitive' as const, AllowBootstrapEntities: false };
+
+    for (const entity of entities) {
+        if (!SENSITIVE_RLS_ENTITY_NAMES.has(entity.Name)) continue;
+        const viewKey = `${entity.SchemaName}.${entity.BaseView}`;
+        if (action === 'apply') {
+            const unfilteredBody =
+                (await readLiveBaseViewSelectBody(adminProvider, entity.SchemaName, `${entity.BaseView}_Unfiltered`)) ??
+                (await readLiveBaseViewSelectBody(adminProvider, entity.SchemaName, entity.BaseView));
+            if (unfilteredBody) {
+                savedViewBodies.set(viewKey, unfilteredBody);
+            }
+            const plan = GenerateEntityRLSEnforcementPlan(
+                driver,
+                entity,
+                entity.Permissions ?? [],
+                filtersById,
+                catalog,
+                rollout,
+                {
+                    BypassRoleName: 'mj_rls_bypass',
+                    ...(unfilteredBody ? { BaseViewSelectSQL: unfilteredBody } : {}),
+                },
+                entities
+            );
+            if (plan.Enabled && plan.EnforcementDDL.trim().length > 0) {
+                await execAdminDDL(adminProvider, plan.EnforcementDDL);
+            }
+        } else if (typeof driver.GenerateDropEnforcement === 'function') {
+            const origBody = savedViewBodies.get(viewKey);
+            const dropDDL = driver.GenerateDropEnforcement(
+                entity,
+                { SchemaName: entity.SchemaName, BaseTable: entity.BaseTable, BaseView: entity.BaseView },
+                origBody ? { BaseViewSelectSQL: origBody } : undefined
+            );
+            await execAdminDDL(adminProvider, dropDDL);
+        }
+    }
+}
+
+async function hasLiveSensitivePolicies(adminProvider: GenericDatabaseProvider): Promise<boolean> {
+    if (isSQLServer(adminProvider)) {
+        const rows = (await adminProvider.ExecuteSQL(
+            `SELECT COUNT(*) AS cnt FROM sys.security_policies WHERE name LIKE N'sp_rls_%' AND is_enabled = 1`,
+            undefined,
+            MarkInternalRLSSessionStampSkip({ description: 'IT218 check policies', ignoreLogging: true }, 'clear-only'),
+            undefined
+        )) as Array<{ cnt: number }> | undefined;
+        return Number(rows?.[0]?.cnt ?? 0) > 0;
+    }
+    if (isPostgreSQL(adminProvider)) {
+        const res = await adminProvider.DatabaseConnection.query<{ cnt: string | number }>(
+            `SELECT COUNT(*) AS cnt FROM pg_catalog.pg_policy WHERE polname LIKE 'pol_rls_%'`
+        );
+        return Number(res.rows?.[0]?.cnt ?? 0) > 0;
+    }
+    return false;
+}
+
 async function setupPhase1bFixture(ctx: IntegrationCheckContext): Promise<Phase1bFixture> {
     const adminProvider = ctx.Provider as GenericDatabaseProvider;
     const systemUser =
@@ -385,22 +509,26 @@ async function setupPhase1bFixture(ctx: IntegrationCheckContext): Promise<Phase1
             ],
         });
 
+    const hadLivePoliciesBeforeSetup = await hasLiveSensitivePolicies(adminProvider);
+    const savedViewBodies = new Map<string, string>();
+    let policiesAppliedBySetup = false;
+
     const tag = randomBytes(4).toString('hex');
     const cleanupEntities: Array<{ EntityName: string; ID: string }> = [];
     const { ServiceProvider, BypassProvider, ServiceLoginName, Close } = await createServiceLoginProvider(adminProvider, tag);
 
     const testUserIds: string[] = [];
     const disposeAll = async (): Promise<void> => {
-        // Delete seeded entities in reverse dependency order using admin/system provider.
+        // Delete seeded entities in reverse dependency order using BypassProvider (member of mj_rls_bypass).
         for (let i = cleanupEntities.length - 1; i >= 0; i--) {
             const item = cleanupEntities[i];
             if (item.EntityName === 'MJ: Users') {
                 // Remove any RecordChange / UserNotification rows attributed to the throwaway test user before deleting User.
                 for (const table of ['RecordChange', 'UserNotification']) {
                     try {
-                        const tbl = quoteObj(adminProvider, adminProvider.ConfigData.MJCoreSchemaName || '__mj', table);
-                        await adminProvider.ExecuteSQL(
-                            `DELETE FROM ${tbl} WHERE ${adminProvider.QuoteIdentifier('UserID')} = '${EscapeSQLString(item.ID)}'`,
+                        const tbl = quoteObj(BypassProvider, BypassProvider.ConfigData.MJCoreSchemaName || '__mj', table);
+                        await BypassProvider.ExecuteSQL(
+                            `DELETE FROM ${tbl} WHERE ${BypassProvider.QuoteIdentifier('UserID')} = '${EscapeSQLString(item.ID)}'`,
                             undefined,
                             { description: `IT218 cleanup ${table}`, isMutation: true, ignoreLogging: true },
                             effectiveSystemUser
@@ -411,7 +539,7 @@ async function setupPhase1bFixture(ctx: IntegrationCheckContext): Promise<Phase1
                 }
             }
             try {
-                const obj = await adminProvider.GetEntityObject<BaseEntity>(item.EntityName, effectiveSystemUser);
+                const obj = await BypassProvider.GetEntityObject<BaseEntity>(item.EntityName, effectiveSystemUser);
                 if (await obj.InnerLoad(CompositeKey.FromID(item.ID))) {
                     await obj.Delete();
                 }
@@ -420,6 +548,10 @@ async function setupPhase1bFixture(ctx: IntegrationCheckContext): Promise<Phase1
             }
         }
         await Close();
+        // W1: If DB started with mode='off' (no live policies), drop policies cleanly!
+        if (policiesAppliedBySetup && !hadLivePoliciesBeforeSetup) {
+            await applyOrDropSensitivePoliciesForTest(adminProvider, 'drop', savedViewBodies);
+        }
     };
     void testUserIds;
 
@@ -697,8 +829,8 @@ async function setupPhase1bFixture(ctx: IntegrationCheckContext): Promise<Phase1
             cleanupEntities.push({ EntityName: 'MJ: AI Agent Runs', ID: run.ID });
             ids['MJ: AI Agent Runs'] = run.ID;
 
-            // 13. MJ: AI Agent Run Steps
-            const step = await adminProvider.GetEntityObject<MJAIAgentRunStepEntity>('MJ: AI Agent Run Steps', effectiveSystemUser);
+            // 13. MJ: AI Agent Run Steps (created first, then linked via TargetLogID to the prompt run per D50)
+            const step = await BypassProvider.GetEntityObject<MJAIAgentRunStepEntity>('MJ: AI Agent Run Steps', effectiveSystemUser);
             step.NewRecord();
             step.AgentRunID = run.ID;
             step.StepNumber = 1;
@@ -710,8 +842,8 @@ async function setupPhase1bFixture(ctx: IntegrationCheckContext): Promise<Phase1
             cleanupEntities.push({ EntityName: 'MJ: AI Agent Run Steps', ID: step.ID });
             ids['MJ: AI Agent Run Steps'] = step.ID;
 
-            // 14. MJ: AI Prompt Runs
-            const pr = await adminProvider.GetEntityObject<MJAIPromptRunEntity>('MJ: AI Prompt Runs', effectiveSystemUser);
+            // 14. MJ: AI Prompt Runs (linked via AIAgentRunStep.TargetLogID per D50 so standalone prompt runs stay hidden)
+            const pr = await BypassProvider.GetEntityObject<MJAIPromptRunEntity>('MJ: AI Prompt Runs', effectiveSystemUser);
             pr.NewRecord();
             pr.PromptID = promptId;
             pr.ModelID = modelId;
@@ -723,6 +855,9 @@ async function setupPhase1bFixture(ctx: IntegrationCheckContext): Promise<Phase1
             Assert(await pr.Save(), `Seed AIPromptRun (${label}) failed: ${pr.LatestResult?.CompleteMessage ?? ''}`);
             cleanupEntities.push({ EntityName: 'MJ: AI Prompt Runs', ID: pr.ID });
             ids['MJ: AI Prompt Runs'] = pr.ID;
+
+            step.TargetLogID = pr.ID;
+            Assert(await step.Save(), `Link AIAgentRunStep.TargetLogID (${label}) failed: ${step.LatestResult?.CompleteMessage ?? ''}`);
 
             return ids;
         };
@@ -864,6 +999,20 @@ async function setupPhase1bFixture(ctx: IntegrationCheckContext): Promise<Phase1
 
         // Force-refresh ResourcePermissionEngine so App-layer RunView sees the newly seeded shares
         await ResourcePermissionEngine.Instance.Config(true, effectiveSystemUser, adminProvider);
+
+        // W1: Reconcile the 14 sensitive RLS policies live on the database now that fixture data is seeded
+        // (V202612031300 ships prerequisites only; disposeAll drops them back when the DB started with mode='off').
+        await applyOrDropSensitivePoliciesForTest(adminProvider, 'apply', savedViewBodies);
+        policiesAppliedBySetup = true;
+        if (isPostgreSQL(adminProvider)) {
+            const coreSchema = adminProvider.ConfigData.MJCoreSchemaName || '__mj';
+            await adminProvider.DatabaseConnection.query(
+                `GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA "${coreSchema}" TO "${ServiceLoginName}"`
+            );
+            await adminProvider.DatabaseConnection.query(
+                `GRANT SELECT ON ALL TABLES IN SCHEMA "${coreSchema}" TO "${ServiceLoginName}"`
+            );
+        }
 
         const pairs = new Map<string, SeededEntityPair>();
         for (const entityName of [...SENSITIVE_RLS_ENTITY_NAMES].sort()) {
@@ -1244,17 +1393,28 @@ export async function CheckPS3WriteIsolationAndPermittedReadback(ctx: Integratio
         Assert(await ownRun.Save(), `PS3: UserA permitted AIAgentRun Create failed: ${ownRun.LatestResult?.CompleteMessage ?? ''}`);
         f.CleanupEntities.push({ EntityName: 'MJ: AI Agent Runs', ID: ownRun.ID });
 
-        const ownPromptRun = await svc.GetEntityObject<MJAIPromptRunEntity>('MJ: AI Prompt Runs', f.UserA);
-        ownPromptRun.NewRecord();
-        ownPromptRun.PromptID = f.RefIDs.PromptID;
-        ownPromptRun.ModelID = f.RefIDs.ModelID;
-        ownPromptRun.VendorID = f.RefIDs.VendorID;
-        ownPromptRun.UserID = f.UserA.ID;
-        ownPromptRun.RunAt = new Date();
-        ownPromptRun.Success = true;
-        ownPromptRun.RunName = 'IT218 UserA Permitted PromptRun';
-        Assert(await ownPromptRun.Save(), `PS3: UserA permitted AIPromptRun Create failed: ${ownPromptRun.LatestResult?.CompleteMessage ?? ''}`);
-        f.CleanupEntities.push({ EntityName: 'MJ: AI Prompt Runs', ID: ownPromptRun.ID });
+        const ownDetail = await svc.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', f.UserA);
+        ownDetail.NewRecord();
+        ownDetail.ConversationID = ownConv.ID;
+        ownDetail.UserID = f.UserA.ID;
+        ownDetail.Role = 'User';
+        ownDetail.Message = 'IT218 UserA Permitted Detail';
+        ownDetail.HiddenToUser = false;
+        ownDetail.IsPinned = false;
+        ownDetail.OriginalMessageChanged = false;
+        Assert(await ownDetail.Save(), `PS3: UserA permitted ConversationDetail Create failed: ${ownDetail.LatestResult?.CompleteMessage ?? ''}`);
+        f.CleanupEntities.push({ EntityName: 'MJ: Conversation Details', ID: ownDetail.ID });
+
+        const ownStep = await svc.GetEntityObject<MJAIAgentRunStepEntity>('MJ: AI Agent Run Steps', f.UserA);
+        ownStep.NewRecord();
+        ownStep.AgentRunID = ownRun.ID;
+        ownStep.StepNumber = 1;
+        ownStep.StepType = 'Prompt';
+        ownStep.StepName = 'IT218 UserA Permitted Step';
+        ownStep.Status = 'Completed';
+        ownStep.StartedAt = new Date();
+        Assert(await ownStep.Save(), `PS3: UserA permitted AIAgentRunStep Create failed: ${ownStep.LatestResult?.CompleteMessage ?? ''}`);
+        f.CleanupEntities.push({ EntityName: 'MJ: AI Agent Run Steps', ID: ownStep.ID });
 
         // 2. Cross-user forged INSERT blocked by DB RLS / stored procedures for UserB across key ownership patterns
         const convAId = f.Pairs.get('MJ: Conversations')!.UserARowID;
@@ -1717,6 +1877,103 @@ export async function CheckPS6SystemRoleAndCallerSqlHardening(ctx: IntegrationCh
             }
             Assert(refused, `PS6: caller-SQL allow-list failed to refuse forbidden RLS object statement: ${stmt}`);
         }
+
+        // W2: Verify live runtime health check passes on the non-exempt MJAPI service login
+        // (policies present, rule hashes match, login NOT exempt, unstamped probe returns 0 rows)
+        // AND detects an exempt bypass login as misconfigured.
+        const svcHealth = await svc.VerifyRLSEnforcementRuntimeHealth('mj_rls_bypass');
+        AssertEqual(svcHealth.LoginExempt, false, `PS6 (W2): non-exempt service login '${svcHealth.LoginName}' was flagged as exempt`);
+        AssertEqual(svcHealth.UnstampedProbeRan, true, 'PS6 (W2): unstamped startup probe did not run on service login');
+        AssertEqual(svcHealth.UnstampedProbePassed, true, 'PS6 (W2): unstamped startup probe leaked rows on service login');
+        AssertEqual(svcHealth.MissingEntities.length, 0, `PS6 (W2): unexpected missing entities in health report: ${svcHealth.MissingEntities.join(', ')}`);
+
+        const byp = f.BypassProvider;
+        const prevBypConfig = byp.RLSEnforcementRolloutConfig;
+        const prevBypStamp = byp.EnableRLSSessionStamping;
+        try {
+            byp.ConfigureRLSEnforcementRollout({ Mode: 'sensitive', AllowBootstrapEntities: false });
+            const bypHealth = await byp.VerifyRLSEnforcementRuntimeHealth('mj_rls_bypass');
+            AssertEqual(bypHealth.LoginExempt, true, `PS6 (W2): bypass login '${bypHealth.LoginName}' was NOT detected as exempt`);
+            AssertEqual(bypHealth.Status, 'misconfigured', `PS6 (W2): bypass login must report misconfigured when mode='sensitive', got ${bypHealth.Status}`);
+        } finally {
+            byp.RLSEnforcementRolloutConfig = prevBypConfig;
+            byp.EnableRLSSessionStamping = prevBypStamp;
+        }
+
+        // W3: Ordinary MagicLinkScope and APIKeyActingContext MUST NOT open Support & Compliance filters
+        // (dedicated SupportAccessScope / {{SupportScopeUserID}} / {{SupportScopeConversationID}} only).
+        const spoofedSupportUser = new UserInfo(svc, {
+            ID: f.SupportComplianceUser.ID,
+            Name: f.SupportComplianceUser.Name,
+            Email: f.SupportComplianceUser.Email,
+            Type: f.SupportComplianceUser.Type,
+            IsActive: true,
+            UserRoles: (f.SupportComplianceUser.UserRoles ?? []).map(r => ({ UserID: f.SupportComplianceUser.ID, RoleID: r.RoleID, Role: r.Role })),
+        });
+        spoofedSupportUser.MagicLinkScope = {
+            ResourceType: 'SupportComplianceConversation',
+            ResourceID: convPair.UserARowID,
+        };
+        spoofedSupportUser.APIKeyActingContext = {
+            ActingPersonID: f.UserA.ID,
+        };
+        const spoofedRows = await svc.ExecuteSQL<{ ID: string }>(
+            `SELECT ${idCol} FROM ${quoteObj(svc, '__mj', 'vwConversations')} WHERE ${idCol} = '${EscapeSQLString(convPair.UserARowID)}'`,
+            undefined,
+            { description: 'PS6 W3 spoofed SupportCompliance check', ignoreLogging: true },
+            spoofedSupportUser
+        );
+        AssertEqual(
+            spoofedRows.length,
+            0,
+            'PS6 (W3): MagicLinkScope/APIKeyActingContext spoofed Support & Compliance RLS filter and leaked UserA conversation!'
+        );
+
+        // W6: Anchored-thread DB-superset vs server-exact parity.
+        // Anchor a conversation to UserA's AIAgentRun record: UserB holds CanRead=1 on MJ: AI Agent Runs
+        // (via UI role) so the DB-layer predicate allows the anchored row (entity-level superset),
+        // while the server-layer ConversationReadSecurityHook enforces linked-record RLS and hides it
+        // (database ⊇ server, server === exact).
+        const agentRunEntity = svc.Entities.find(e => e.Name === 'MJ: AI Agent Runs');
+        Assert(Boolean(agentRunEntity?.ID), 'PS6 (W6): MJ: AI Agent Runs entity metadata must exist');
+        const userAAgentRunId = f.Pairs.get('MJ: AI Agent Runs')!.UserARowID;
+        const anchoredConv = await f.BypassProvider.GetEntityObject<MJConversationEntity>('MJ: Conversations', f.SystemUser);
+        anchoredConv.NewRecord();
+        anchoredConv.UserID = f.UserA.ID;
+        anchoredConv.Name = `IT218 W6 Anchored Superset ${randomBytes(3).toString('hex')}`;
+        anchoredConv.EnvironmentID = f.RefIDs.EnvironmentID;
+        anchoredConv.AnchorType = 'Record';
+        anchoredConv.LinkedEntityID = agentRunEntity!.ID;
+        anchoredConv.LinkedRecordID = userAAgentRunId;
+        anchoredConv.IsArchived = false;
+        Assert(await anchoredConv.Save(), `PS6 (W6): seed anchored conversation failed: ${anchoredConv.LatestResult?.CompleteMessage ?? ''}`);
+        f.CleanupEntities.push({ EntityName: 'MJ: Conversations', ID: anchoredConv.ID });
+
+        const dbAnchoredRows = await svc.ExecuteSQL<{ ID: string }>(
+            `SELECT ${idCol} FROM ${quoteObj(svc, '__mj', 'vwConversations')} WHERE ${idCol} = '${EscapeSQLString(anchoredConv.ID)}'`,
+            undefined,
+            { description: 'PS6 W6 DB-layer anchored superset check', ignoreLogging: true },
+            f.UserB
+        );
+        const srvAnchoredRes = await svc.RunView<{ ID: string }>(
+            {
+                EntityName: 'MJ: Conversations',
+                ExtraFilter: `${idCol} = '${EscapeSQLString(anchoredConv.ID)}'`,
+                ResultType: 'simple',
+            },
+            f.UserB
+        );
+        Assert(srvAnchoredRes.Success, `PS6 (W6): server RunView failed: ${srvAnchoredRes.ErrorMessage}`);
+        AssertEqual(
+            dbAnchoredRows.length,
+            1,
+            'PS6 (W6): DB-layer RLS should be entity-level superset (CanRead=1 on MJ: AI Agent Runs) for anchored thread'
+        );
+        AssertEqual(
+            srvAnchoredRes.Results.length,
+            0,
+            'PS6 (W6): server-layer hook must enforce linked-record RLS and hide UserA-anchored thread from UserB (database ⊇ server, server === exact)'
+        );
     });
 }
 

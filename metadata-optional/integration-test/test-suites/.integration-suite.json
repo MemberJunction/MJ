@@ -2139,6 +2139,28 @@
           "primaryKey": {
             "ID": "6c82f5b3-8d4a-4e99-8f23-4a7b9c6d3e02"
           }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT219 - RLS Performance Regression Gate",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "7d93a6c4-9e5b-4f0a-9a34-5b8c0d7e4f13"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT220 - RLS & Entity Security Live Pen-Test",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "8ea4b7d5-af6c-4a1b-ab45-6c9d1e8f5a24"
+          }
         }
       ]
     },

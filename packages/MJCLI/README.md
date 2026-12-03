@@ -1138,6 +1138,27 @@ mj queue validate-bindings --transport AWS-prod
 
 ---
 
+### mj rls
+
+Reconcile database-level Row-Level Security enforcement policies (`sp_rls_*` on SQL Server, `pol_rls_*` on PostgreSQL) against current `MJ: Entity Permissions` and `MJ: Row Level Security Filters` metadata without running a full CodeGen cycle.
+
+```bash
+# Reconcile policies using rlsEnforcement.mode from mj.config.cjs
+mj rls reconcile
+
+# Explicitly apply policies for the sensitive entity set
+mj rls reconcile --mode sensitive
+
+# Drop all MJ-managed database RLS policies cleanly
+mj rls reconcile --mode off
+```
+
+| Subcommand | Key Flags / Args |
+|------------|------------------|
+| `mj rls reconcile` | `--mode <off\|sensitive\|all>`, `--bypass-role <name>` |
+
+---
+
 ### mj rubric
 
 List, inspect, diff, validate, and evaluate versioned scoring rubrics (`mj rubric` displays topic help). See [`guides/RUBRICS_GUIDE.md`](../../guides/RUBRICS_GUIDE.md).

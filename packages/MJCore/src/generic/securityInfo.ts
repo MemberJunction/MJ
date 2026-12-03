@@ -89,6 +89,20 @@ export interface APIKeyActingContext {
 }
 
 /**
+ * Per-statement server-stamped scope for explicitly audited `Support & Compliance` reads
+ * (Master Plan §4.3 / W3). Carried strictly on a cloned {@link UserInfo} populated ONLY by
+ * audited server security hooks (`ConversationReadSecurityHook`) — completely separate from
+ * {@link MagicLinkScope} and {@link APIKeyActingContext} so neither a magic-link share nor an
+ * API key acting context can ever satisfy Support & Compliance RLS predicates.
+ */
+export interface SupportAccessScope {
+    /** Target conversation owner user UUID (`mj.support_scope_user_id` / `{{SupportScopeUserID}}`). */
+    readonly UserID?: string;
+    /** Target single conversation UUID (`mj.support_scope_conversation_id` / `{{SupportScopeConversationID}}`). */
+    readonly ConversationID?: string;
+}
+
+/**
  * Per-request server-stamped user impersonation context, carried on a cloned {@link UserInfo}
  * so record-change tracking (`MJ: Record Changes`) and audit logs can permanently record the
  * impersonating actor alongside the impersonated target user.
@@ -320,6 +334,21 @@ export class UserInfo extends BaseInfo {
     }
     public set APIKeyActingContext(value: APIKeyActingContext | undefined) {
         this._aPIKeyActingContext = value;
+    }
+
+    private _supportAccessScope?: SupportAccessScope = undefined;
+
+    /**
+     * Per-statement audited Support & Compliance read scope. Set ONLY by trusted server
+     * security hooks on a cloned `UserInfo` — never populated from client headers, GraphQL
+     * variables, magic-link claims, or API-key acting contexts (W3). Consumed by Support &
+     * Compliance RLS filters via `{{SupportScopeUserID}}` and `{{SupportScopeConversationID}}`.
+     */
+    public get SupportAccessScope(): SupportAccessScope | undefined {
+        return this._supportAccessScope;
+    }
+    public set SupportAccessScope(value: SupportAccessScope | undefined) {
+        this._supportAccessScope = value;
     }
 
     private _impersonationContext?: ImpersonationSessionContext = undefined;
@@ -728,6 +757,24 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
                 ret = ret.replace(/\{\{ScopeResourceType\}\}/g, () => scopeType);
             }
 
+            // Dedicated audited Support & Compliance scope (W3). Whole-literal empty scopes
+            // already became SQL NULL above; remaining inline occurrences become ''.
+            const supportScope = user.SupportAccessScope;
+            const rawSupportUserID = supportScope?.UserID ?? '';
+            const rawSupportConvID = supportScope?.ConversationID ?? '';
+            if (rawSupportUserID.length === 0) {
+                ret = ret.replace(/\{\{SupportScopeUserID\}\}/g, () => '');
+            } else {
+                const supportUserID = rawSupportUserID.replace(/'/g, "''");
+                ret = ret.replace(/\{\{SupportScopeUserID\}\}/g, () => supportUserID);
+            }
+            if (rawSupportConvID.length === 0) {
+                ret = ret.replace(/\{\{SupportScopeConversationID\}\}/g, () => '');
+            } else {
+                const supportConvID = rawSupportConvID.replace(/'/g, "''");
+                ret = ret.replace(/\{\{SupportScopeConversationID\}\}/g, () => supportConvID);
+            }
+
             ret = this.resolveActingTokens(ret, user);
         }
         return ret;
@@ -798,6 +845,12 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
         }
         if (token === 'ScopeResourceType') {
             return user.MagicLinkScope?.ResourceType ?? '';
+        }
+        if (token === 'SupportScopeUserID') {
+            return user.SupportAccessScope?.UserID ?? '';
+        }
+        if (token === 'SupportScopeConversationID') {
+            return user.SupportAccessScope?.ConversationID ?? '';
         }
         if (token === 'ActingOrganizationID' || token === 'ActingPersonID' || token === 'ActingScopeID') {
             const value = user.APIKeyActingContext?.[token];

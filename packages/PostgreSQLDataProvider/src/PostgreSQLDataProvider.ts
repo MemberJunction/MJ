@@ -54,8 +54,9 @@ import {
     NamedQueryParameter,
     RecordChangeSnapshotColumnKindOf,
     DoomedTransactionError,
+    ExtractRLSRuleHashFromSQL,
 } from '@memberjunction/generic-database-provider';
-import type { DatabasePoolStats, DescribeStatementResult } from '@memberjunction/generic-database-provider';
+import type { DatabasePoolStats, DescribeStatementResult, RLSLiveEnforcementState } from '@memberjunction/generic-database-provider';
 import {
     DescribeCatalogParameters, DescribeWrapperSQL, FieldDescriptionOf, MapPostgreSQLDescribeFields, POSTGRESQL_DESCRIBE_CATALOG_SQL, POSTGRESQL_DESCRIBE_TIMEOUT_MS,
     type PostgreSQLDescribeCatalogRow,
@@ -184,6 +185,93 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
 
     override get PlatformKey(): DatabasePlatform {
         return 'postgresql';
+    }
+
+    protected override async IntrospectLiveRLSEnforcementState(
+        bypassRoleName: string
+    ): Promise<RLSLiveEnforcementState> {
+        const escapedRole = bypassRoleName.replace(/'/g, "''");
+        const policyHashes = new Map<string, string | null>();
+        const viewHashes = new Map<string, string | null>();
+
+        const loginRows = await this.ExecuteSQL<{
+            current_user_name: string;
+            is_exempt: boolean;
+        }>(
+            `SELECT
+                current_user::text AS current_user_name,
+                (
+                    COALESCE((SELECT rolsuper OR rolbypassrls FROM pg_catalog.pg_roles WHERE rolname = current_user), FALSE)
+                    OR (
+                        EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${escapedRole}')
+                        AND pg_has_role(current_user, '${escapedRole}', 'MEMBER')
+                    )
+                ) AS is_exempt`,
+            undefined,
+            { description: 'RLS startup login exemption check', ignoreLogging: true },
+            this.CurrentUser
+        );
+        const loginName = loginRows?.[0]?.current_user_name ?? 'unknown';
+        const loginExempt = Boolean(loginRows?.[0]?.is_exempt);
+
+        const polRows = await this.ExecuteSQL<{
+            schema_name: string;
+            table_name: string;
+            comment: string | null;
+        }>(
+            `SELECT
+                n.nspname AS schema_name,
+                c.relname AS table_name,
+                pg_catalog.obj_description(p.oid, 'pg_policy') AS comment
+             FROM pg_catalog.pg_policy p
+             INNER JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+             INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             WHERE p.polname LIKE 'pol_rls_%'`,
+            undefined,
+            { description: 'RLS startup policy catalog check', ignoreLogging: true },
+            this.CurrentUser
+        );
+        for (const row of polRows ?? []) {
+            const key = `${row.schema_name.toLowerCase()}.${row.table_name.toLowerCase()}`;
+            const hash = ExtractRLSRuleHashFromSQL(row.comment);
+            if (!policyHashes.has(key) || (policyHashes.get(key) === null && hash !== null)) {
+                policyHashes.set(key, hash);
+            }
+        }
+
+        const viewRows = await this.ExecuteSQL<{
+            schema_name: string;
+            view_name: string;
+            comment: string | null;
+        }>(
+            `SELECT
+                n.nspname AS schema_name,
+                c.relname AS view_name,
+                pg_catalog.obj_description(c.oid, 'pg_class') AS comment
+             FROM pg_catalog.pg_class c
+             INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             WHERE c.relkind = 'v'
+               AND EXISTS (
+                   SELECT 1 FROM pg_catalog.pg_class u
+                   WHERE u.relnamespace = c.relnamespace
+                     AND u.relkind = 'v'
+                     AND u.relname = c.relname || '_Unfiltered'
+               )`,
+            undefined,
+            { description: 'RLS startup view wrapper catalog check', ignoreLogging: true },
+            this.CurrentUser
+        );
+        for (const row of viewRows ?? []) {
+            const key = `${row.schema_name.toLowerCase()}.${row.view_name.toLowerCase()}`;
+            viewHashes.set(key, ExtractRLSRuleHashFromSQL(row.comment));
+        }
+
+        return {
+            LoginName: loginName,
+            LoginExempt: loginExempt,
+            PolicyHashes: policyHashes,
+            ViewHashes: viewHashes,
+        };
     }
 
     /**

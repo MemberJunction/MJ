@@ -178,11 +178,12 @@ export type SchemaOutputOverrideConfig = z.infer<typeof schemaOutputOverrideSche
 
 const rlsEnforcementConfigSchema = z.object({
   /**
-   * Rollout mode for database-level RLS enforcement DDL generation.
-   * Phase 1b (Wave 3) defaults to `'sensitive'` (Master Plan §5.2 sensitive entities);
-   * set `'off'` to disable DDL emission or `'all'` once parity checks pass for every entity.
+   * Rollout mode for database-level RLS enforcement DDL generation (W1).
+   * Upgrades / unspecified configs default to `'off'` so existing installs do not unexpectedly
+   * gain policies until opted in (`mj rls reconcile --mode sensitive`); new installs scaffolded
+   * by MJInstaller set `'sensitive'` explicitly.
    */
-  mode: z.enum(['off', 'sensitive', 'all']).default('sensitive'),
+  mode: z.enum(['off', 'sensitive', 'all']).default('off'),
   /** Optional per-entity override (`'on'` or `'off'`) keyed by entity name. */
   entityOverrides: z.record(z.string(), z.enum(['on', 'off'])).optional(),
   /** Must be explicitly true to allow database RLS on cold-boot bootstrap entities (`MJ: Users`, `MJ: User Roles`). */
@@ -192,7 +193,7 @@ const rlsEnforcementConfigSchema = z.object({
   /** Re-classify all RowLevelSecurityFilter records on each CodeGen run. Default true. */
   classifyFilters: z.boolean().default(true),
 }).default({
-  mode: 'sensitive',
+  mode: 'off',
   allowBootstrapEntities: false,
   bypassRoleName: 'mj_rls_bypass',
   classifyFilters: true,

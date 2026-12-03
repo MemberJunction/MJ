@@ -99,18 +99,20 @@ describe('BuildPostgreSQLSessionStampQuery', () => {
             'org-1',
             'person-2',
             'scope-3',
+            '',
+            '',
             true,
         ]);
     });
 
     it('maps absent fields and EMPTY_RLS_SESSION_STAMP to empty strings so PG resets prior GUC values cleanly', () => {
         const built = BuildPostgreSQLSessionStampQuery(EMPTY_RLS_SESSION_STAMP);
-        expect(built.Params).toEqual(['', '', '', '', '', '', '', '', true]);
+        expect(built.Params).toEqual(['', '', '', '', '', '', '', '', '', '', true]);
     });
 
     it('honors explicit isLocal = false when requested', () => {
         const built = BuildPostgreSQLSessionStampQuery(EMPTY_RLS_SESSION_STAMP, false);
-        expect(built.Params[8]).toBe(false);
+        expect(built.Params[10]).toBe(false);
     });
 });
 
@@ -124,11 +126,13 @@ describe('ApplyPostgreSQLSessionStamp & BeginAndApplyPostgreSQLSessionStamp', ()
 
         expect(queryMock).toHaveBeenCalledTimes(1);
         const [sqlText, params] = queryMock.mock.calls[0];
-        expect(sqlText).toContain("set_config('mj.user_id', $1, $9)");
+        expect(sqlText).toContain("set_config('mj.user_id', $1, $11)");
         expect(params).toEqual([
             '11111111-2222-3333-4444-555555555555',
             'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
             'alice@example.com',
+            '',
+            '',
             '',
             '',
             '',
@@ -162,13 +166,13 @@ describe('ApplyPostgreSQLSessionStamp & BeginAndApplyPostgreSQLSessionStamp', ()
         expect(queryMock).toHaveBeenCalledTimes(3);
         expect(queryMock.mock.calls[0][0]).toBe('BEGIN READ ONLY');
         expect(queryMock.mock.calls[1][0]).toBe('SET LOCAL statement_timeout = 1000');
-        expect(queryMock.mock.calls[2][0]).toContain("set_config('mj.user_id', $1, $9)");
+        expect(queryMock.mock.calls[2][0]).toContain("set_config('mj.user_id', $1, $11)");
 
         queryMock.mockClear();
         await BeginAndApplyPostgreSQLSessionStamp(client, EMPTY_RLS_SESSION_STAMP, { ReadOnly: false, TimeoutMs: Number.NaN });
         expect(queryMock).toHaveBeenCalledTimes(2);
         expect(queryMock.mock.calls[0][0]).toBe('BEGIN');
-        expect(queryMock.mock.calls[1][0]).toContain("set_config('mj.user_id', $1, $9)");
+        expect(queryMock.mock.calls[1][0]).toContain("set_config('mj.user_id', $1, $11)");
     });
 
     it('rejects NUL bytes in folded BEGIN + set_config values', () => {
