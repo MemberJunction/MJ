@@ -243,8 +243,10 @@ function extractAPIKeyFromRequest(request: Request | http.IncomingMessage): stri
  * same-cost self-comparison: only the length (not secret for a fixed-format key) is observable.
  */
 function constantTimeEquals(provided: string, expected: string): boolean {
-    const providedBytes = Buffer.from(provided, 'utf8');
-    const expectedBytes = Buffer.from(expected, 'utf8');
+    // Uint8Array, not Buffer: this line's pinned @types/node types timingSafeEqual's arguments as
+    // ArrayBufferView, which its Buffer does not satisfy under TypeScript 5.9.
+    const providedBytes = new TextEncoder().encode(provided);
+    const expectedBytes = new TextEncoder().encode(expected);
     if (providedBytes.length !== expectedBytes.length) {
         timingSafeEqual(providedBytes, providedBytes);
         return false;
