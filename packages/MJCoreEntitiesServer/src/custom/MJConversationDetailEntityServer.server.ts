@@ -1,6 +1,7 @@
 import {
     BaseEntity,
     BaseEntityResult,
+    CompositeKey,
     EntityDeleteOptions,
     EntityFieldInfo,
     EntitySaveOptions,
@@ -22,6 +23,7 @@ import {
 } from "@memberjunction/core-entities";
 import { InspectAndStampRestrictedFieldsForComment } from "./RestrictedFieldCommentClassifier";
 import { AgentChannelConversationDriver } from "./AgentChannelConversationDriver.server";
+import { EnforceConversationEntityRecordReadAccess } from "./ConversationSingleRecordReadHelper";
 import {
     ConversationDetailWritePermissionRegistry,
     ResolveConversationSummaryForWritePermission,
@@ -91,6 +93,17 @@ function asMetadataProvider(
 export class MJConversationDetailEntityServer extends MJConversationDetailEntityExtended {
     private preloadedConversationSummary: ConversationSummaryForWritePermission | null = null;
     private insideSaveValidation = false;
+
+    public override async Load(ID: string, EntityRelationshipsToLoad?: string[]): Promise<boolean> {
+        return this.InnerLoad(CompositeKey.FromID(ID), EntityRelationshipsToLoad);
+    }
+
+    public override async InnerLoad(compositeKey: CompositeKey, EntityRelationshipsToLoad?: string[]): Promise<boolean> {
+        if (!(await super.InnerLoad(compositeKey, EntityRelationshipsToLoad))) {
+            return false;
+        }
+        return EnforceConversationEntityRecordReadAccess(this, 'MJ: Conversation Details');
+    }
 
     /**
      * Attaches preloaded conversation metadata so pluggable write permission providers
@@ -513,7 +526,7 @@ export class MJConversationDetailEntityServer extends MJConversationDetailEntity
                     error instanceof Error ? error.message : String(error)
                 }`
             );
-            return null;
+            return 'Unable to verify restricted field permissions for this comment.';
         }
     }
 

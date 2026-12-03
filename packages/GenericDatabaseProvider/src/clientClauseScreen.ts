@@ -474,6 +474,103 @@ export class ClientClauseScreen {
     }
 
     /**
+     * Inspects all non-CTE relations read by `sql` (matching entity base views, alternate base views,
+     * and base tables) and returns the distinct entities registered as `PostRunView`-protected.
+     * Relations that are not registered entities (e.g. system catalogs) are ignored rather than thrown,
+     * so callers that permit non-entity reads for authorized approvers can still enforce protected-entity
+     * isolation uniformly.
+     */
+    public static FindPostRunViewProtectedEntities(
+        sql: string,
+        entities: readonly EntityInfo[],
+        dialect: SQLParserDialect,
+        label = 'SQL',
+        strictOnUnparseable = true,
+    ): EntityInfo[] {
+        const protectedList = entities.filter((e) => IsPostRunViewProtectedEntity(e.Name));
+        if (protectedList.length === 0) {
+            return [];
+        }
+        ClientClauseScreen.AssertNoForbiddenFunctionCalls(sql, dialect, label);
+
+        const matchProtectedByToken = (): EntityInfo[] => {
+            const tokensLower = new Set(
+                ClientClauseScreen.ExtractStatementIdentifierTokens(sql, dialect).map((t) => t.toLowerCase()),
+            );
+            const matched: EntityInfo[] = [];
+            for (const candidate of protectedList) {
+                const candidateNames = [
+                    candidate.BaseView?.toLowerCase(),
+                    candidate.BaseTable?.toLowerCase(),
+                    ...(candidate.AlternateBaseViews ?? [])
+                        .filter((v) => v.IsUsable)
+                        .map((v) => ClientClauseScreen.StripIdentifierQuotes(v.ViewName).toLowerCase()),
+                ].filter((n): n is string => Boolean(n));
+                if (candidateNames.some((n) => tokensLower.has(n))) {
+                    matched.push(candidate);
+                }
+            }
+            return matched;
+        };
+
+        let reads: StatementReads;
+        try {
+            reads = ClientClauseScreen.readOnlyStatementReads(sql, dialect, label);
+            ClientClauseScreen.AssertEverySelectAccountedFor(sql, dialect, reads, label);
+        } catch (err) {
+            const tokenMatches = matchProtectedByToken();
+            if (tokenMatches.length > 0) {
+                return tokenMatches;
+            }
+            if (strictOnUnparseable) {
+                throw err;
+            }
+            return [];
+        }
+
+        const viewAllowList = ClientClauseScreen.BuildEntityBaseViewAllowList(entities);
+        const tableAllowList = ClientClauseScreen.buildBaseTableAllowList(entities);
+        const found = new Map<string, EntityInfo>();
+        for (const relation of reads.Relations) {
+            if (relation.IsCTEReference || !relation.TableName) continue;
+            const table = relation.TableName.toLowerCase();
+            const schema = relation.SchemaName?.toLowerCase();
+            const lookup = (allowList: EntityBaseViewAllowList): EntityInfo | null | undefined => {
+                if (schema) {
+                    return allowList.Qualified.get(`${schema}.${table}`);
+                }
+                return allowList.Bare.get(table);
+            };
+            const viewMatch = lookup(viewAllowList);
+            const tableMatch = lookup(tableAllowList);
+            if (viewMatch === null || tableMatch === null) {
+                // Ambiguous collision across entities: fail closed if any matching entity is protected.
+                for (const candidate of protectedList) {
+                    const namesToCheck: Array<{ schema: string; name: string }> = [
+                        { schema: (candidate.SchemaName ?? '').toLowerCase(), name: (candidate.BaseView ?? '').toLowerCase() },
+                        { schema: (candidate.SchemaName ?? '').toLowerCase(), name: (candidate.BaseTable ?? '').toLowerCase() },
+                        ...(candidate.AlternateBaseViews ?? [])
+                            .filter((v) => v.IsUsable)
+                            .map((v) => ({
+                                schema: (v.EffectiveSchemaName || candidate.SchemaName || '').toLowerCase(),
+                                name: ClientClauseScreen.StripIdentifierQuotes(v.ViewName).toLowerCase(),
+                            })),
+                    ];
+                    if (namesToCheck.some((entry) => entry.name === table && (!schema || entry.schema === schema))) {
+                        found.set(candidate.ID || candidate.Name, candidate);
+                    }
+                }
+                continue;
+            }
+            const matched = viewMatch ?? tableMatch;
+            if (matched && IsPostRunViewProtectedEntity(matched.Name)) {
+                found.set(matched.ID || matched.Name, matched);
+            }
+        }
+        return Array.from(found.values());
+    }
+
+    /**
      * Returns all bare/unquoted word and quoted-identifier tokens appearing in `sql` (quotes stripped),
      * excluding string literals and comments. Used by agent data-policy guards to refuse ad-hoc SQL
      * that references denied field names via column aliases or WHERE predicates.
