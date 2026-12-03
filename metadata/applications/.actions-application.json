@@ -58,12 +58,20 @@
             "type": "widget",
             "driverClass": "ActionsSummaryWidget",
             "defaultColSpan": 6,
-            "supportedSurfaces": ["home", "dashboard", "desktop-widget"],
+            "supportedSurfaces": [
+              "home",
+              "dashboard",
+              "desktop-widget"
+            ],
             "selfHeaded": false
           }
         },
         "primaryKey": {
           "ID": "3A1F249F-D47A-49F5-978C-ED71E3367D6D"
+        },
+        "sync": {
+          "lastModified": "2026-12-02T00:03:07.147Z",
+          "checksum": "b2a91d0dac70e57065868ec6ed8ae861b7d39d772df24d243ae061b169aee77f"
         }
       }
     ]

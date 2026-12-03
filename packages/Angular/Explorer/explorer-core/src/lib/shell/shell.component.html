@@ -21,7 +21,7 @@
     </button>
 
     <!-- Nav Bar Apps: Left of App Switcher -->
-    @if (leftOfSwitcherApps.length > 0 && !appSwitchingLocked && ShowAppSwitcher) {
+    @if (leftOfSwitcherApps.length > 0 && !appSwitchingLocked && ShowNavBarApps) {
       <div class="nav-bar-apps left-of-switcher">
         @for (app of leftOfSwitcherApps; track app) {
           <button
@@ -186,7 +186,7 @@
         </div>
       }
       <!-- Nav Bar Apps: Left of User Menu -->
-      @if (leftOfUserMenuApps.length > 0 && !appSwitchingLocked && ShowAppSwitcher) {
+      @if (leftOfUserMenuApps.length > 0 && !appSwitchingLocked && ShowNavBarApps) {
         <div class="nav-bar-apps left-of-user-menu">
           @for (app of leftOfUserMenuApps; track app) {
             <button

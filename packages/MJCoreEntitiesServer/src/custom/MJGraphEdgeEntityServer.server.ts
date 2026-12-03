@@ -5,6 +5,8 @@ import {
     EntityDeleteOptions,
     EntitySaveOptions,
     IMetadataProvider,
+    LogError,
+    RunInEntityTransaction,
     RunView,
     RunViewParams,
     ServerOperationScopeManager,
@@ -15,6 +17,7 @@ import {
 } from '@memberjunction/core';
 import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
+    DetachProposalReferencesForGraphTarget,
     EvaluateAuthorizationChecks,
     FormatGraphNodeKey,
     GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION,
@@ -26,6 +29,7 @@ import {
     type GraphDataProvider,
 } from '@memberjunction/core-entities';
 import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
+import { CheckInitialPipelineProvenanceSource, IsInitialPipelineProvenanceEdge } from './graphInitialProvenanceCheck';
 import {
     CheckGraphApproveAuthorization,
     CheckGraphUseAuthorization,
@@ -663,18 +667,10 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
         }
 
         if (errors.length === 0 && this.endpointsDirty()) {
-            errors.push(
-                ...(await CheckGraphEdgeEndpointsExist(
-                    {
-                        SourceEntityID: this.SourceEntityID,
-                        SourceRecordID: this.SourceRecordID,
-                        TargetEntityID: this.TargetEntityID,
-                        TargetRecordID: this.TargetRecordID,
-                    },
-                    provider,
-                    this.ContextCurrentUser,
-                )),
-            );
+            const initialProv = { IsSaved: this.IsSaved, GraphID: this.GraphID, EdgeTypeName: edgeType?.Name, Origin: this.Origin, Status: this.Status, SourceEntityID: this.SourceEntityID, SourceRecordID: this.SourceRecordID };
+            const useInitialProv = IsInitialPipelineProvenanceEdge(initialProv, provider, this.ContextCurrentUser);
+            if (useInitialProv) { errors.push(...(await CheckInitialPipelineProvenanceSource(initialProv, provider, this.ContextCurrentUser))); }
+            errors.push(...(await CheckGraphEdgeEndpointsExist({ SourceEntityID: useInitialProv ? null : this.SourceEntityID, SourceRecordID: useInitialProv ? null : this.SourceRecordID, TargetEntityID: this.TargetEntityID, TargetRecordID: this.TargetRecordID }, provider, this.ContextCurrentUser)));
         }
 
         if (errors.length > 0) {
@@ -796,7 +792,37 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
         if (refusal) {
             return this.refuseOperation('delete', refusal);
         }
-        return super.Delete(options);
+        if (options?.ReplayOnly) {
+            return super.Delete(options);
+        }
+        const edgeID = this.ID;
+        const txProvider =
+            provider && 'SupportsEntityTransactions' in provider && 'BeginEntityTransaction' in provider
+                ? (provider as Parameters<typeof RunInEntityTransaction>[0])
+                : undefined;
+        const deleteAbort = Symbol('edge-delete-aborted');
+        try {
+            let deleted = false;
+            await RunInEntityTransaction(txProvider, async () => {
+                // Findings 455 & 457: detach AppliedGraphEdgeID / SourceGraphEdgeID on linked
+                // proposal rows in the same tx (keeping proposals as history) before deleting.
+                if (edgeID && graphProvider) {
+                    await DetachProposalReferencesForGraphTarget('Edge', edgeID, this.ContextCurrentUser, graphProvider);
+                }
+                deleted = await super.Delete(options);
+                if (!deleted) {
+                    throw deleteAbort;
+                }
+            });
+            return deleted;
+        } catch (err: unknown) {
+            if (err === deleteAbort) {
+                return false;
+            }
+            const message = err instanceof Error ? err.message : String(err);
+            LogError(`MJGraphEdgeEntityServer.Delete failed for edge '${edgeID}': ${message}`);
+            return this.refuseOperation('delete', message);
+        }
     }
 
     private async evaluateApprovalAsync(

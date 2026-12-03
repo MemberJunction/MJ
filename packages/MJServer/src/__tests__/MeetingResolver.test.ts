@@ -13,6 +13,7 @@ import type {
 import type { StartAgentRoomSessionParams } from '@memberjunction/livekit-room-server';
 
 const mocks = vi.hoisted(() => ({
+  assertConfigured: vi.fn((): void => undefined),
   mintClientToken: vi.fn(async (roomName: string, identity: string, name?: string) => ({
     Token: `token-for-${roomName}-${identity}`,
     Identity: identity,
@@ -40,6 +41,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@memberjunction/livekit-room-server', () => ({
   LiveKitTokenService: class {
+    AssertConfigured = mocks.assertConfigured;
     MintClientToken = mocks.mintClientToken;
   },
   LiveKitAgentRoomCoordinator: {
@@ -53,6 +55,11 @@ vi.mock('@memberjunction/livekit-room-server', () => ({
     StopRecording = mocks.stopRecording;
   },
   LiveKitUserIdentity: (id: string) => `user_${id.toLowerCase()}`,
+}));
+
+// The recording start resolves storage through MJStorage; its own behavior is covered by meetingRecordingStorage.test.ts.
+vi.mock('../resolvers/meetingRecordingStorage.js', () => ({
+  StartMeetingRoomRecording: (roomName: string) => mocks.startRoomRecording({ RoomName: roomName }),
 }));
 
 vi.mock('@memberjunction/notifications', () => ({
@@ -196,6 +203,7 @@ describe('MeetingResolver', () => {
     ctx = {
       providers: [{ type: 'Read-Write', provider: mockProvider }],
     } as unknown as AppContext;
+    mocks.assertConfigured.mockReset();
     mocks.mintClientToken.mockClear();
     mocks.startAgentRoomSession.mockClear();
     mocks.stopAllAgentsInRoom.mockClear();
@@ -345,6 +353,71 @@ describe('MeetingResolver', () => {
 
       // Check client token minted
       expect(mocks.mintClientToken).toHaveBeenCalled();
+    });
+
+    it('fails without writing anything when LiveKit is not configured (#7091)', async () => {
+      const m = new MockMeetingEntity();
+      m.ID = 'mtg-unconfigured-1';
+      m.HostUserID = 'user-host-1';
+      m.RoomName = 'mj-mtg-unconfigured-1';
+      m.Status = 'Scheduled';
+      const save = vi.spyOn(m, 'Save');
+      // An unconfigured token service throws from both AssertConfigured and MintClientToken, as the real one does.
+      const notConfigured = new Error('LiveKitTokenService is not configured: set LIVEKIT_URL.');
+      mocks.assertConfigured.mockImplementation(() => {
+        throw notConfigured;
+      });
+      mocks.mintClientToken.mockRejectedValueOnce(notConfigured);
+
+      vi.spyOn(resolver as unknown as { loadMeetingEntity: Function }, 'loadMeetingEntity').mockResolvedValue(m);
+      vi.spyOn(resolver as unknown as { isUserHostOrCoHost: Function }, 'isUserHostOrCoHost').mockResolvedValue(true);
+      const loadParticipants = vi.spyOn(resolver as unknown as { loadParticipants: Function }, 'loadParticipants').mockResolvedValue([
+        { ID: 'p-1', MeetingID: m.ID, Role: 'Agent', AgentID: 'agent-co-1', InviteStatus: 'Accepted' },
+      ]);
+      const createSession = vi.spyOn((resolver as unknown as { sessionManager: { CreateSession: Function } }).sessionManager, 'CreateSession');
+
+      const result = await resolver.StartMeeting(m.ID, ctx);
+
+      expect(result.Success).toBe(false);
+      expect(result.ErrorMessage).toContain('LiveKitTokenService is not configured');
+      expect(save).not.toHaveBeenCalled();
+      expect(m.Status).toBe('Scheduled');
+      expect(m.StartedAt).toBeNull();
+      expect(resolver.mockInteractions).toHaveLength(0);
+      expect(loadParticipants).not.toHaveBeenCalled();
+      expect(createSession).not.toHaveBeenCalled();
+      expect(mocks.startAgentRoomSession).not.toHaveBeenCalled();
+    });
+
+    it('only rejoins a meeting that is already Live: no second agents, no second recording (#7091)', async () => {
+      const m = new MockMeetingEntity();
+      m.ID = 'mtg-already-live';
+      m.HostUserID = 'user-host-1';
+      m.RoomName = 'mj-mtg-already-live';
+      m.Status = 'Live';
+      m.RecordingPolicy = 'Automatic';
+      const startedAt = new Date('2026-12-01T10:00:00Z');
+      m.StartedAt = startedAt;
+      const save = vi.spyOn(m, 'Save');
+
+      vi.spyOn(resolver as unknown as { loadMeetingEntity: Function }, 'loadMeetingEntity').mockResolvedValue(m);
+      vi.spyOn(resolver as unknown as { isUserHostOrCoHost: Function }, 'isUserHostOrCoHost').mockResolvedValue(true);
+      vi.spyOn(resolver as unknown as { loadParticipants: Function }, 'loadParticipants').mockResolvedValue([
+        { ID: 'p-1', MeetingID: m.ID, Role: 'Agent', AgentID: 'agent-co-1', InviteStatus: 'Accepted' },
+      ]);
+      const createSession = vi.spyOn((resolver as unknown as { sessionManager: { CreateSession: Function } }).sessionManager, 'CreateSession');
+
+      const result = await resolver.StartMeeting(m.ID, ctx);
+
+      expect(result.Success).toBe(true);
+      expect(result.RoomName).toBe('mj-mtg-already-live');
+      expect(result.ClientToken).toBeDefined();
+      expect(save).not.toHaveBeenCalled();
+      expect(m.StartedAt).toBe(startedAt);
+      expect(createSession).not.toHaveBeenCalled();
+      expect(mocks.startAgentRoomSession).not.toHaveBeenCalled();
+      expect(mocks.startRoomRecording).not.toHaveBeenCalled();
+      expect(resolver.mockInteractions).toHaveLength(0);
     });
 
     it('ends meeting, stops agents in room, and marks status Ended', async () => {

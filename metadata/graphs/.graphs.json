@@ -94,6 +94,10 @@
           },
           "primaryKey": {
             "ID": "D2100001-0000-4000-B000-000000000001"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:39.709Z",
+            "checksum": "4f5a19d5061aa43c3ee9deb5b094c4bc7e9f1450d33fcc57bc060837007696f7"
           }
         },
         {
@@ -113,6 +117,10 @@
           },
           "primaryKey": {
             "ID": "D2100002-0000-4000-B000-000000000002"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:39.724Z",
+            "checksum": "feaffa066e3203f4bd86dce8fb20a796fddec3532a2232d8c0f3592fca29fec9"
           }
         },
         {
@@ -133,6 +141,10 @@
           },
           "primaryKey": {
             "ID": "D2100003-0000-4000-B000-000000000003"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:39.743Z",
+            "checksum": "991b2ade48823499aff1857d0d2a482f7aa86712aa25ce2d1175b36de83ad07a"
           }
         },
         {
@@ -152,6 +164,10 @@
           },
           "primaryKey": {
             "ID": "D2100004-0000-4000-B000-000000000004"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:39.761Z",
+            "checksum": "b443ee8ce8137bd30a55efe26a61904ed53f30e765a95475d0df05075763dd55"
           }
         },
         {
@@ -166,6 +182,10 @@
           },
           "primaryKey": {
             "ID": "D2100005-0000-4000-B000-000000000005"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:39.785Z",
+            "checksum": "6a18b6febfc17a70d6f00ca4418abe1222c370f2b63aa06da63aaa8ad4fd375b"
           }
         }
       ]
@@ -272,6 +292,10 @@
           },
           "primaryKey": {
             "ID": "D2400002-0000-4000-B000-000000000002"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:39.803Z",
+            "checksum": "911339b06ac9241f3390391468ab284b0aa05ad863d24f0c11f1c3991293ad85"
           }
         },
         {
@@ -286,9 +310,17 @@
           },
           "primaryKey": {
             "ID": "D2400003-0000-4000-B000-000000000003"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:39.818Z",
+            "checksum": "970499d3d80ca3d5e30bee08ca93d63b4ec3ad433adbbdb645bf44a6fa927942"
           }
         }
       ]
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:02:39.646Z",
+      "checksum": "691d4369cbc9b1fe936a6803912d0801d09fa86681f1f95ed0cd76aff32b02f1"
     }
   }
 ]

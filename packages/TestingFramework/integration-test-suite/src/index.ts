@@ -321,5 +321,11 @@ export * from './checks/canon-wave2-effective-dates.checks';
 export * from './checks/canon-wave2-path-ranking.checks';
 export * from './checks/canon-wave2-graph-links.checks';
 export * from './checks/canon-wave3-access-control.checks';
+export * from './checks/canon-wave4-scope-graphs.checks';
+export * from './checks/canon-wave4-proposal-ledger.checks';
+export * from './checks/canon-wave4-context-resolver.checks';
+export * from './checks/canon-wave4-instance-precedence.checks';
+export * from './checks/conversation-read-hardening.checks';
+export * from './checks/native-rls-proof-slice.checks';
 // The skip allowlist registers on the same registry; a skip of any check not listed fails the run.
 export * from './skip-allowlist';

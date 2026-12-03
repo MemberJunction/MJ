@@ -4,6 +4,7 @@ import {
     BaseEntityResult,
     EntityDeleteOptions,
     EntitySaveOptions,
+    type IMetadataProvider,
     LogError,
     ServerOperationScopeManager,
     SimpleEmbeddingResult,
@@ -20,6 +21,11 @@ import {
 import { EmbedTextLocalHelper, IsLocalEmbeddingStaleHelper } from "./util";
 import { AIEngine } from "@memberjunction/aiengine";
 import { IsSetByTransactionVariable } from "./anonymousOwnershipKeyGuard";
+import {
+    AttachD62ConstraintScanWarning,
+    ScanAndNotifyConflictingInstancesForConstraint,
+} from "./AgentConstraintConflictService";
+import { IsMetadataProvider } from "./MJAIAgentEntityServer.server";
 
 const AI_AGENT_NOTES_ENTITY_NAME = 'MJ: AI Agent Notes';
 
@@ -163,11 +169,55 @@ export class MJAIAgentNoteEntityServer extends MJAIAgentNoteEntity {
                 this.EmbeddingModelID = null;
             }
 
+            // Capture D62 Constraint approval/change trigger before super.Save clears Dirty flags.
+            const wasNewRecord = !this.IsSaved;
+            const wasCanonicalActiveConstraint =
+                this.IsSaved &&
+                this.previousIsCanonical() === true &&
+                this.previousStatus() === 'Active' &&
+                this.GetFieldByName('Type')?.OldValue === 'Constraint';
+            const isNowCanonicalActiveConstraint =
+                this.IsCanonical === true &&
+                this.Status === 'Active' &&
+                this.Type === 'Constraint';
+            const shouldScanD62Constraint =
+                !options?.ReplayOnly &&
+                isNowCanonicalActiveConstraint &&
+                (!wasCanonicalActiveConstraint ||
+                    this.GetFieldByName('Note')?.Dirty === true ||
+                    this.GetFieldByName('AgentID')?.Dirty === true ||
+                    this.GetFieldByName('Type')?.Dirty === true);
+
             // 2. Persist first — only touch the in-memory vector service on a successful save
             //    so a failed DB write doesn't leave the vector store out of sync.
             const saved = await super.Save(options);
             if (!saved) return false;
             this._serverStampedCanon = null;
+
+            // 2b. D62 detection point #2: when a canonical Constraint note is approved or changed,
+            //     scan active personal agent instances and notify contradicting owners first (0 stewards).
+            if (shouldScanD62Constraint && this.Note?.trim()) {
+                const mdProvider = IsMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
+                try {
+                    await ScanAndNotifyConflictingInstancesForConstraint(
+                        {
+                            Kind: 'AgentNote',
+                            ID: this.ID,
+                            Title: null,
+                            Text: this.Note.trim(),
+                            AgentID: this.AgentID ?? null,
+                            UserID: this.UserID ?? null,
+                        },
+                        this.ContextCurrentUser,
+                        mdProvider,
+                    );
+                } catch (scanErr: unknown) {
+                    LogError(
+                        `MJAIAgentNoteEntityServer: D62 constraint conflict scan failed after saving note '${this.ID}': ${scanErr instanceof Error ? scanErr.message : String(scanErr)}`,
+                    );
+                    AttachD62ConstraintScanWarning(this, 'Note', this.Note, wasNewRecord);
+                }
+            }
 
             // 3. Sync the in-memory vector service with the just-persisted Status.
             //    - Injectable (Active/Provisional) + has embedding → (re)insert so retrieval can find it.
@@ -177,16 +227,37 @@ export class MJAIAgentNoteEntityServer extends MJAIAgentNoteEntity {
             //
             //    AIEngine is registered as deferred — if we're saving before its initial
             //    background load completes, the underlying vector service is null and the
-            //    update would silently no-op. EnsureLoaded blocks until the engine is ready.
-            await AIEngine.Instance.EnsureLoaded();
+            //    update would silently no-op. Configure with the saving user/provider if not yet loaded.
+            if (AIEngine.Instance.Loaded === false && typeof AIEngine.Instance.Config === 'function' && this.ContextCurrentUser) {
+                const mdProvider = IsMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : undefined;
+                await AIEngine.Instance.Config(false, this.ContextCurrentUser, mdProvider);
+                if (typeof AIEngine.Instance.RefreshNoteEmbeddings === 'function') {
+                    await AIEngine.Instance.RefreshNoteEmbeddings(this.ContextCurrentUser);
+                }
+            } else {
+                await AIEngine.Instance.EnsureLoaded();
+            }
             if (IsInjectableNoteStatus(this.Status) && (this.EmbeddingVectorBinary || this.EmbeddingVector)) {
-                AIEngine.Instance.AddOrUpdateSingleNoteEmbedding(this);
+                try {
+                    AIEngine.Instance.AddOrUpdateSingleNoteEmbedding(this);
+                } catch (vecErr: unknown) {
+                    const msg = vecErr instanceof Error ? vecErr.message : String(vecErr);
+                    if (
+                        msg.includes('note vector service not initialized') &&
+                        typeof AIEngine.Instance.RefreshNoteEmbeddings === 'function'
+                    ) {
+                        await AIEngine.Instance.RefreshNoteEmbeddings(this.ContextCurrentUser);
+                        AIEngine.Instance.AddOrUpdateSingleNoteEmbedding(this);
+                    } else {
+                        throw vecErr;
+                    }
+                }
             } else {
                 AIEngine.Instance.RemoveSingleNoteEmbedding(this.ID);
             }
             return true;
         } catch (e) {
-            LogError('Failed to save AI Agent Note:', e);
+            LogError(`Failed to save AI Agent Note: ${e instanceof Error ? e.message : String(e)}`, undefined, e);
             // Let the parent class handle LatestResult error propagation
             return false;
         }

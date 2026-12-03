@@ -39,6 +39,7 @@ import { BuildPipelineToolDocs, type PipelineStage } from '../../pipeline';
 import { ApplyScopedPromptConfig, ScopedPromptConfigResolver } from '../../scoped-prompt-config-resolver';
 import type { AgentRunContext } from '../AgentRunContext';
 import { AgentPayloadHelper } from '../payload/AgentPayloadHelper';
+import { AgentNativeToolsAndPrefixCacheHelper } from './AgentNativeToolsAndPrefixCacheHelper';
 import type { BaseAgentPromptHelper } from './BaseAgentPromptHelper';
 
 /**
@@ -278,10 +279,18 @@ export class AgentPromptExecutionHelper {
         payload: P,
         params: ExecuteAgentParams
     ): Promise<AIPromptParams> {
+        // Subclasses that override preparePromptParams (e.g. to redact prompt-only fields before
+        // calling super.preparePromptParams) inject the transformed payload into
+        // promptParams.data[_CURRENT_PAYLOAD]. Prefer that payload here so trailing <mj-runtime-state>
+        // (and any relocated specialization refresh) sees the exact same redacted view as the template.
+        const effectivePayload = AgentNativeToolsAndPrefixCacheHelper.ResolveCurrentPayloadFromTemplateData(
+            promptParams.data,
+            payload
+        );
         const volatileStateMessage = await ctx.Hooks.BuildVolatileStateMessage(
             params,
             promptParams,
-            payload,
+            effectivePayload,
             config.childPrompt,
             config.agentType,
             config.systemPrompt
@@ -300,7 +309,7 @@ export class AgentPromptExecutionHelper {
             ctx.LastVolatileStateMessage = volatileStateMessage;
             if (promptParams.data?._SPECIALIZATION_RELOCATED === true) {
                 promptParams.OnTemplateDataFinalized = (finalParams) =>
-                    promptHelper.RefreshRelocatedSpecialization(ctx, finalParams, config, payload, params, volatileStateMessage);
+                    promptHelper.RefreshRelocatedSpecialization(ctx, finalParams, config, effectivePayload, params, volatileStateMessage);
             }
         }
         if (promptParams.conversationMessages) {
