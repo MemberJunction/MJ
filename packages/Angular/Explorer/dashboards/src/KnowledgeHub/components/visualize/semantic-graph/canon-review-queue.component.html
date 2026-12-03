@@ -253,27 +253,38 @@
             </div>
           }
 
-          @if (active.Brief.EvidenceLinks.length > 0) {
+          @if (active.Brief.EvidenceLinks.length > 0 || active.Brief.ExcerptsWithheld) {
             <div class="brief-section">
               <div class="brief-section-label">Evidence Links ({{ active.Brief.EvidenceLinks.length }})</div>
-              <div class="evidence-list">
-                @for (ev of active.Brief.EvidenceLinks; track ev.SourceRecordID + ev.Label) {
-                  <button
-                    type="button"
-                    class="evidence-link-card"
-                    (click)="OpenEvidenceRecord(ev.SourceEntityName, ev.SourceRecordID)">
-                    <div class="evidence-link-top">
-                      <strong>{{ ev.Label }}</strong>
-                      @if (ev.AuthorityTier) {
-                        <span class="tier-chip">{{ ev.AuthorityTier }}</span>
+              @if (active.Brief.ExcerptsWithheld) {
+                <div class="evidence-withheld-callout" role="note">
+                  <i class="fa-solid fa-shield-halved"></i>
+                  <div>
+                    <strong>Evidence Excerpts Withheld:</strong>
+                    {{ active.Brief.ExcerptsWithheldReason || 'One or more evidence excerpts were withheld during hydration due to source permissions or graph scope.' }}
+                  </div>
+                </div>
+              }
+              @if (active.Brief.EvidenceLinks.length > 0) {
+                <div class="evidence-list">
+                  @for (ev of active.Brief.EvidenceLinks; track ev.SourceRecordID + ev.Label) {
+                    <button
+                      type="button"
+                      class="evidence-link-card"
+                      (click)="OpenEvidenceRecord(ev.SourceEntityName, ev.SourceRecordID)">
+                      <div class="evidence-link-top">
+                        <strong>{{ ev.Label }}</strong>
+                        @if (ev.AuthorityTier) {
+                          <span class="tier-chip">{{ ev.AuthorityTier }}</span>
+                        }
+                      </div>
+                      @if (ev.Excerpt) {
+                        <div class="evidence-excerpt">{{ ev.Excerpt }}</div>
                       }
-                    </div>
-                    @if (ev.Excerpt) {
-                      <div class="evidence-excerpt">{{ ev.Excerpt }}</div>
-                    }
-                  </button>
-                }
-              </div>
+                    </button>
+                  }
+                </div>
+              }
             </div>
           }
 

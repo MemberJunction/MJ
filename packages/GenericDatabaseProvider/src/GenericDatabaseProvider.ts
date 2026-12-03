@@ -7521,18 +7521,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             if (!blindEntity) {
                 return rows;
             }
-            const blindIdLower = blindEntity.ID.trim().toLowerCase();
-            if (rows.length > 0 && !('EntityID' in rows[0]) && !('entityid' in rows[0])) {
-                const sqlLower = renderedSQL.toLowerCase();
-                const excludesBlind =
-                    sqlLower.includes(blindIdLower) &&
-                    (sqlLower.includes('<>') || sqlLower.includes('!=') || sqlLower.includes('not in'));
-                if (!excludesBlind) {
-                    this.logQueryRunRefusal(query, user, { deniedEntities: ['MJ: AI Agent Proposal Blind Reviews'] });
-                    throw new Error(this.queryRunRefusalMessage(requestedLabel));
-                }
-                return rows;
-            }
+            // Finding 877: strip any projected blind-review rows without refusing unprojected Owner
+            // aggregate queries (e.g., user-activity-summary / detect-deletions / COUNT(*)), since
+            // MJ: AI Agent Proposal Blind Reviews has TrackRecordChanges=false and never writes change rows.
             return rows.filter((row) => {
                 const eid = row['EntityID'] ?? row['entityid'];
                 return typeof eid !== 'string' || !UUIDsEqual(eid, blindEntity.ID);

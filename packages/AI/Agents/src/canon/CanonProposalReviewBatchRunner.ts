@@ -460,11 +460,13 @@ async function processSingleProposalInBatch(input: {
     } catch (err: unknown) {
         const isBlindFailure = err instanceof BlindCalibrationReviewError;
         const rawMsg = err instanceof Error ? err.message : String(err);
-        // Finding 836: never persist raw prompt-runner error text or confidence values on blind items.
+        // Findings 836, 879, 907: never persist raw prompt-runner error text or confidence values on blind items,
+        // while still logging CauseDetail on the server for operator diagnostics.
         const clientSafeMsg = isBlindFailure ? BLIND_SAMPLE_REVIEW_FAILURE_MESSAGE : rawMsg;
-        LogError(
-            `RunCanonProposalReviewBatch: failed reviewing proposal '${proposal.ID}': ${isBlindFailure ? BLIND_SAMPLE_REVIEW_FAILURE_MESSAGE : rawMsg}`,
-        );
+        const serverDiagnostic = isBlindFailure
+            ? `${BLIND_SAMPLE_REVIEW_FAILURE_MESSAGE} [server diagnostic: ${err.CauseDetail}]`
+            : rawMsg;
+        LogError(`RunCanonProposalReviewBatch: failed reviewing proposal '${proposal.ID}': ${serverDiagnostic}`);
         const recorded = await recordFailedReviewAttemptOnProposal(
             proposal.ID,
             input.PriorAttempts,

@@ -296,6 +296,10 @@ export class AIPromptRunner extends BaseModelRunner {
   /** Tracks prompt runs whose input messages and output results must be redacted in `MJ: AI Prompt Runs` (Finding 772). */
   private static readonly _redactedRunLogs = new WeakSet<MJAIPromptRunEntityExtended>();
   protected static readonly REDACTED_BLIND_LOG_MARKER = '[redacted: blind calibration sample]';
+
+  protected override isPromptRunRedacted(promptRun: MJAIPromptRunEntityExtended): boolean {
+    return AIPromptRunner._redactedRunLogs.has(promptRun);
+  }
   /** Per result: the prompt run's `Messages`, when the attempt sent a prompt rendered again for its own path. */
   private static readonly _rerenderedMessages = new WeakMap<ChatResult, string>();
   /** Per result: media attachments stripped because the executed driver did not support their MIME type. */

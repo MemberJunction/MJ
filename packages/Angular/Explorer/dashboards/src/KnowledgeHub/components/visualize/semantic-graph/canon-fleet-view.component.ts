@@ -222,7 +222,13 @@ export class CanonFleetViewComponent extends BaseAngularComponent implements OnI
             },
             user,
         );
-        const appId = appRes.Success ? appRes.Results?.[0]?.ID?.trim() : null;
+        if (!appRes.Success) {
+            console.warn(
+                `CanonFleetViewComponent: failed resolving '${KNOWLEDGE_HUB_APP_NAME}' application for '${FLEET_HISTORY_CAP_SETTING_KEY}': ${appRes.ErrorMessage ?? 'unknown error'}; using default ${DEFAULT_MAX_FLEET_PROPOSAL_HISTORY_ROWS_PER_GRAPH}.`,
+            );
+            return DEFAULT_MAX_FLEET_PROPOSAL_HISTORY_ROWS_PER_GRAPH;
+        }
+        const appId = appRes.Results?.[0]?.ID?.trim() || null;
         if (!appId) {
             return DEFAULT_MAX_FLEET_PROPOSAL_HISTORY_ROWS_PER_GRAPH;
         }
@@ -236,10 +242,23 @@ export class CanonFleetViewComponent extends BaseAngularComponent implements OnI
             },
             user,
         );
-        const parsed = settingRes.Success ? Number(settingRes.Results?.[0]?.Value) : NaN;
+        if (!settingRes.Success) {
+            console.warn(
+                `CanonFleetViewComponent: failed reading '${FLEET_HISTORY_CAP_SETTING_KEY}': ${settingRes.ErrorMessage ?? 'unknown error'}; using default ${DEFAULT_MAX_FLEET_PROPOSAL_HISTORY_ROWS_PER_GRAPH}.`,
+            );
+            return DEFAULT_MAX_FLEET_PROPOSAL_HISTORY_ROWS_PER_GRAPH;
+        }
+        const rawValue = settingRes.Results?.[0]?.Value;
+        if (rawValue === undefined || rawValue === null || String(rawValue).trim().length === 0) {
+            return DEFAULT_MAX_FLEET_PROPOSAL_HISTORY_ROWS_PER_GRAPH;
+        }
+        const parsed = Number(rawValue);
         if (Number.isFinite(parsed) && parsed >= MIN_FLEET_HISTORY_ROWS_PER_GRAPH && parsed <= MAX_FLEET_HISTORY_ROWS_PER_GRAPH) {
             return Math.floor(parsed);
         }
+        console.warn(
+            `CanonFleetViewComponent: setting '${FLEET_HISTORY_CAP_SETTING_KEY}' value '${String(rawValue)}' is outside [${MIN_FLEET_HISTORY_ROWS_PER_GRAPH}, ${MAX_FLEET_HISTORY_ROWS_PER_GRAPH}]; using default ${DEFAULT_MAX_FLEET_PROPOSAL_HISTORY_ROWS_PER_GRAPH}.`,
+        );
         return DEFAULT_MAX_FLEET_PROPOSAL_HISTORY_ROWS_PER_GRAPH;
     }
 

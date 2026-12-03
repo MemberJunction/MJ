@@ -15,14 +15,24 @@ function makeSqlProvider(opts: {
     platform: 'sqlserver' | 'postgresql';
     executeSql?: ReturnType<typeof vi.fn>;
     supportsTx?: boolean;
-    inTx?: boolean;
+    transactionDepth?: number;
+    isInTransaction?: boolean;
+    omitTxState?: boolean;
     hasBlindEntity?: boolean;
 }): IMetadataProvider {
     const isPg = opts.platform === 'postgresql';
+    const txFields = opts.omitTxState
+        ? {}
+        : {
+              // Matches real DatabaseProviderBase shapes: SQL Server uses TransactionDepth (> 0) with IsInTransaction=false;
+              // PostgreSQL sets both TransactionDepth and IsInTransaction.
+              ...(opts.transactionDepth !== undefined ? { TransactionDepth: opts.transactionDepth } : { TransactionDepth: 1 }),
+              ...(opts.isInTransaction !== undefined ? { IsInTransaction: opts.isInTransaction } : { IsInTransaction: isPg }),
+          };
     return {
         PlatformKey: opts.platform,
         SupportsEntityTransactions: opts.supportsTx ?? true,
-        IsInEntityTransaction: () => opts.inTx ?? true,
+        ...txFields,
         QuoteIdentifier: (c: string) => (isPg ? `"${c}"` : `[${c}]`),
         QuoteSchemaAndView: (s: string, t: string) => (isPg ? `"${s}"."${t}"` : `[${s}].[${t}]`),
         BuildParameterPlaceholder: (idx: number) => (isPg ? `$${idx + 1}` : `@p${idx}`),
@@ -139,11 +149,51 @@ describe('Findings 806, 808 & 868: InsertBlindReviewInTx & RevealBlindReviewInTx
             }),
         ).rejects.toThrow(/lacks ExecuteSQL/i);
 
-        // 4. Provider outside active transaction
-        const noTxProvider = makeSqlProvider({ platform: 'postgresql', inTx: false });
+        // 4. Finding 931: provider outside active transaction (TransactionDepth=0, IsInTransaction=false)
+        //    AND provider omitting both real transaction-state properties MUST fail closed!
+        const noTxProvider = makeSqlProvider({ platform: 'postgresql', transactionDepth: 0, isInTransaction: false });
         await expect(
             RevealBlindReviewInTx(PROPOSAL_ID, JSON.stringify({ IsRecommendationHidden: true }), TEST_USER, noTxProvider, new Date()),
         ).rejects.toThrow(/active entity transaction/i);
+
+        const missingTxStateProvider = makeSqlProvider({ platform: 'sqlserver', omitTxState: true });
+        await expect(
+            InsertBlindReviewInTx({
+                ProposalID: PROPOSAL_ID,
+                AIReviewerDecision: 'Approve',
+                AIReviewerRationale: 'R',
+                AIReviewerConfidence: 0.8,
+                RecommendationJSON: '{}',
+                ContextUser: TEST_USER,
+                Provider: missingTxStateProvider,
+            }),
+        ).rejects.toThrow(/active entity transaction/i);
+
+        // Provider exposing only IsInTransaction=true (without TransactionDepth) succeeds
+        const pgBoolOnlySql = vi.fn().mockResolvedValue([]);
+        const pgBoolOnlyProvider = {
+            PlatformKey: 'postgresql',
+            SupportsEntityTransactions: true,
+            IsInTransaction: true,
+            QuoteIdentifier: (c: string) => `"${c}"`,
+            QuoteSchemaAndView: (s: string, t: string) => `"${s}"."${t}"`,
+            BuildParameterPlaceholder: (idx: number) => `$${idx + 1}`,
+            EntityByName: (name: string) =>
+                name === PROPOSAL_BLIND_REVIEW_ENTITY
+                    ? { ID: 'ent-blind', Name: name, SchemaName: '__mj', BaseTable: 'AIAgentProposalBlindReview' }
+                    : undefined,
+            ExecuteSQL: pgBoolOnlySql,
+        } as unknown as IMetadataProvider;
+        await InsertBlindReviewInTx({
+            ProposalID: PROPOSAL_ID,
+            AIReviewerDecision: 'Approve',
+            AIReviewerRationale: 'R',
+            AIReviewerConfidence: 0.8,
+            RecommendationJSON: '{}',
+            ContextUser: TEST_USER,
+            Provider: pgBoolOnlyProvider,
+        });
+        expect(pgBoolOnlySql).toHaveBeenCalledTimes(1);
 
         // 5. Finding 806: unparseable ReviewBrief while AIReviewedAt is set MUST refuse (never treat as non-blind)
         await expect(

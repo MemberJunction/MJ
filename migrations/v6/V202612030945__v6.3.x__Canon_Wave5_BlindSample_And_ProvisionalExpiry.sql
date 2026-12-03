@@ -15,6 +15,13 @@
 --      and CK_AIAgentProposal_SamplerStrategy with 'Provisional Expiry'
 --      (Findings 761, 762, 763) so D28 expiry ratification is server-bound
 --      and isolated into its own always-Review decision class.
+--   4. Update spDeleteEntityWithCoreDependencies to remove dependent
+--      AIAgentProposalBlindReview rows before deleting AIAgentLearningCycleProposal
+--      when an entity is deleted (Finding 805).
+--   5. Seed the two CodeGen: Validators GeneratedCode rows for
+--      CK_AIAgentProposal_AIReviewAttemptCount and
+--      CK_AIAgentProposal_AIReviewerConfidence (Findings 874, 882) so a clean-DB
+--      MJ_CODEGEN_NO_AI=1 run reproduces the committed entity validators exactly.
 -- =============================================================================
 
 
@@ -653,6 +660,87 @@ BEGIN CATCH
     IF @OwnsTransaction = 1 AND @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
     THROW;
 END CATCH
+END
+GO
+
+-- =============================================================================
+-- 5. CodeGen validator metadata (Findings 874 & 882) — ship as DATA
+--
+-- WHY THIS EXISTS:
+--   Columns AIReviewAttemptCount and AIReviewerConfidence carry CHECK
+--   constraints that CodeGen translates into entity validation methods. CodeGen
+--   only skips the LLM when a stored GeneratedCode row's Source matches the
+--   live constraint definition exactly (manage-metadata.ts). Without these two
+--   rows, a clean-database MJ_CODEGEN_NO_AI=1 run (CodeGen drift gate) emits no
+--   validators and drifts from the committed core-entities files.
+--   Guarded with IF NOT EXISTS because a developer database may already hold
+--   the LLM-generated rows for these fields.
+-- =============================================================================
+IF NOT EXISTS (
+    SELECT 1 FROM [${flyway:defaultSchema}].[GeneratedCode]
+    WHERE [CategoryID] = (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators')
+      AND [LinkedEntityID] = 'DF238F34-2837-EF11-86D4-6045BDEE16E6'
+      AND [LinkedRecordPrimaryKey] = '6BBA917B-3840-4BF5-B771-C82FC882CB32'
+)
+BEGIN
+    INSERT INTO [${flyway:defaultSchema}].[GeneratedCode] ([ID], [CategoryID], [GeneratedByModelID], [GeneratedAt], [Language], [Status], [Source], [Code], [Description], [Name], [LinkedEntityID], [LinkedRecordPrimaryKey])
+    VALUES (
+        '116FAA26-7D28-46AC-9952-E7797AAB80CE',
+        (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators'),
+        '4FD92457-0BA8-486F-978A-E5947154F4F4',
+        GETUTCDATE(),
+        'TypeScript',
+        'Approved',
+        '([AIReviewAttemptCount]>=(0))',
+        'public ValidateAIReviewAttemptCountNonNegative(result: ValidationResult) {
+	if (this.AIReviewAttemptCount < 0) {
+		result.Errors.push(new ValidationErrorInfo(
+			"AIReviewAttemptCount",
+			"AI review attempt count must be 0 or greater.",
+			this.AIReviewAttemptCount,
+			ValidationErrorType.Failure
+		));
+	}
+}',
+        'AI review attempt count must be zero or greater',
+        'ValidateAIReviewAttemptCountNonNegative',
+        'DF238F34-2837-EF11-86D4-6045BDEE16E6',
+        '6BBA917B-3840-4BF5-B771-C82FC882CB32'
+    );
+END
+GO
+
+IF NOT EXISTS (
+    SELECT 1 FROM [${flyway:defaultSchema}].[GeneratedCode]
+    WHERE [CategoryID] = (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators')
+      AND [LinkedEntityID] = 'DF238F34-2837-EF11-86D4-6045BDEE16E6'
+      AND [LinkedRecordPrimaryKey] = '9D1D0F99-439D-48DF-82D6-6C0431F10AA4'
+)
+BEGIN
+    INSERT INTO [${flyway:defaultSchema}].[GeneratedCode] ([ID], [CategoryID], [GeneratedByModelID], [GeneratedAt], [Language], [Status], [Source], [Code], [Description], [Name], [LinkedEntityID], [LinkedRecordPrimaryKey])
+    VALUES (
+        'C0DD2738-4BB5-43DE-BA68-2BF7E2C25333',
+        (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators'),
+        '4FD92457-0BA8-486F-978A-E5947154F4F4',
+        GETUTCDATE(),
+        'TypeScript',
+        'Approved',
+        '([AIReviewerConfidence] IS NULL OR [AIReviewerConfidence]>=(0) AND [AIReviewerConfidence]<=(1))',
+        'public ValidateAIReviewerConfidenceRange(result: ValidationResult) {
+	if (this.AIReviewerConfidence != null && (this.AIReviewerConfidence < 0 || this.AIReviewerConfidence > 1)) {
+		result.Errors.push(new ValidationErrorInfo(
+			"AIReviewerConfidence",
+			"AI reviewer confidence must be between 0 and 1.",
+			this.AIReviewerConfidence,
+			ValidationErrorType.Failure
+		));
+	}
+}',
+        'AI reviewer confidence must be between 0 and 1 when provided.',
+        'ValidateAIReviewerConfidenceRange',
+        'DF238F34-2837-EF11-86D4-6045BDEE16E6',
+        '9D1D0F99-439D-48DF-82D6-6C0431F10AA4'
+    );
 END
 GO
 
@@ -5306,78 +5394,3 @@ SET
    GeneratedFormSection = 'Category'
 WHERE 
    ID = '0650E2C8-D5E7-4BAA-AAF8-9AAF5C6630F4';
-
-
-
-/* ---------------------------------------------------------------------------
-   CodeGen validator metadata (Finding 874): GeneratedCode rows for the two
-   new CHECK-constraint validators emitted into generated entity classes so a
-   clean-database --no-ai CodeGen run reproduces the committed files exactly.
-   --------------------------------------------------------------------------- */
-IF NOT EXISTS (
-    SELECT 1 FROM [${flyway:defaultSchema}].[GeneratedCode]
-    WHERE [CategoryID] = (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators')
-      AND [LinkedEntityID] = 'DF238F34-2837-EF11-86D4-6045BDEE16E6'
-      AND [LinkedRecordPrimaryKey] = '6BBA917B-3840-4BF5-B771-C82FC882CB32'
-)
-BEGIN
-    INSERT INTO [${flyway:defaultSchema}].[GeneratedCode] ([ID], [CategoryID], [GeneratedByModelID], [GeneratedAt], [Language], [Status], [Source], [Code], [Description], [Name], [LinkedEntityID], [LinkedRecordPrimaryKey])
-    VALUES (
-        '116FAA26-7D28-46AC-9952-E7797AAB80CE',
-        (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators'),
-        '4FD92457-0BA8-486F-978A-E5947154F4F4',
-        GETUTCDATE(),
-        'TypeScript',
-        'Approved',
-        '([AIReviewAttemptCount]>=(0))',
-        'public ValidateAIReviewAttemptCountNonNegative(result: ValidationResult) {
-	if (this.AIReviewAttemptCount < 0) {
-		result.Errors.push(new ValidationErrorInfo(
-			"AIReviewAttemptCount",
-			"AI review attempt count must be 0 or greater.",
-			this.AIReviewAttemptCount,
-			ValidationErrorType.Failure
-		));
-	}
-}',
-        'AI review attempt count must be zero or greater',
-        'ValidateAIReviewAttemptCountNonNegative',
-        'DF238F34-2837-EF11-86D4-6045BDEE16E6',
-        '6BBA917B-3840-4BF5-B771-C82FC882CB32'
-    );
-END
-GO
-
-IF NOT EXISTS (
-    SELECT 1 FROM [${flyway:defaultSchema}].[GeneratedCode]
-    WHERE [CategoryID] = (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators')
-      AND [LinkedEntityID] = 'DF238F34-2837-EF11-86D4-6045BDEE16E6'
-      AND [LinkedRecordPrimaryKey] = '9D1D0F99-439D-48DF-82D6-6C0431F10AA4'
-)
-BEGIN
-    INSERT INTO [${flyway:defaultSchema}].[GeneratedCode] ([ID], [CategoryID], [GeneratedByModelID], [GeneratedAt], [Language], [Status], [Source], [Code], [Description], [Name], [LinkedEntityID], [LinkedRecordPrimaryKey])
-    VALUES (
-        'C0DD2738-4BB5-43DE-BA68-2BF7E2C25333',
-        (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators'),
-        '4FD92457-0BA8-486F-978A-E5947154F4F4',
-        GETUTCDATE(),
-        'TypeScript',
-        'Approved',
-        '([AIReviewerConfidence] IS NULL OR [AIReviewerConfidence]>=(0) AND [AIReviewerConfidence]<=(1))',
-        'public ValidateAIReviewerConfidenceRange(result: ValidationResult) {
-	if (this.AIReviewerConfidence != null && (this.AIReviewerConfidence < 0 || this.AIReviewerConfidence > 1)) {
-		result.Errors.push(new ValidationErrorInfo(
-			"AIReviewerConfidence",
-			"AI reviewer confidence must be between 0 and 1.",
-			this.AIReviewerConfidence,
-			ValidationErrorType.Failure
-		));
-	}
-}',
-        'AI reviewer confidence must be between 0 and 1 when provided.',
-        'ValidateAIReviewerConfidenceRange',
-        'DF238F34-2837-EF11-86D4-6045BDEE16E6',
-        '9D1D0F99-439D-48DF-82D6-6C0431F10AA4'
-    );
-END
-GO

@@ -152,5 +152,27 @@
     "primaryKey": {
       "ID": "0AED930A-D705-497F-8383-F003B847D707"
     }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.provisional.maxExpiryPagesPerGraph",
+      "Value": "100",
+      "Comments": "Maximum pages scanned per graph in RunCanonProposalReviewBatch when processing expired D28 Provisional proposals (Finding 834 & 902)."
+    },
+    "primaryKey": {
+      "ID": "B4C8E713-6B2F-4E91-9A34-4D81F2C6E905"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.fleet.maxProposalHistoryRowsPerGraph",
+      "Value": "500",
+      "Comments": "Maximum settled proposal history rows fetched per readable graph in the D41 Canon Fleet View before marking history truncated (Finding 733 & 902)."
+    },
+    "primaryKey": {
+      "ID": "E97A1C42-3D58-4F6B-B102-8C5E3A74D119"
+    }
   }
 ]

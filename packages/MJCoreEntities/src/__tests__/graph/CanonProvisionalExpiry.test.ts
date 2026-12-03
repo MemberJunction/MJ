@@ -383,8 +383,10 @@ describe('CanonProvisionalExpiry (Findings 609, 742, 746, 760–765 & 770)', () 
                 if (params.EntityName === 'MJ: Applications') return { Success: true, Results: [{ ID: 'app-kh' }] };
                 if (params.EntityName === 'MJ: Application Settings') return { Success: true, Results: [] };
                 if (params.EntityName === LedgerModule.PROPOSAL_LEDGER_ENTITY && params.ExtraFilter?.includes('[ReviewByDate] <=')) {
-                    // Page 0 returns 2 rows (1 non-provisional skipped + 1 valid), Page 1 returns 2 valid rows ->
-                    // With MaxRows=2, candidate #2 is at page1[0] (offset 2), and page1[1] (offset 3) is the FIRST dropped candidate!
+                    // Finding 932: put 4 verified Provisional candidates (> MaxRows=2) on a SINGLE page 0
+                    // (plus 1 leading non-Provisional row at offset 0 -> total 5 rows on page 0).
+                    // With MaxRows=2, offsets 1 & 2 are raised, offset 3 (p-due-3) is the FIRST dropped candidate
+                    // (old buggy code returned StartRow + pageRows.length = 5, skipping p-due-3 & p-due-4!).
                     if ((params.StartRow ?? 0) === 0) {
                         return {
                             Success: true,
@@ -392,21 +394,18 @@ describe('CanonProvisionalExpiry (Findings 609, 742, 746, 760–765 & 770)', () 
                                 { ID: 'p-skip-ratified', Title: 'Already Ratified', Claim: 'S', ReviewByDate: new Date('2026-11-29T00:00:00Z'), AppliedGraphConceptID: CONCEPT_ALREADY_OPEN_ID, AppliedGraphEdgeID: null },
                                 { ID: 'p-due-1', Title: 'Due 1', Claim: 'C1', ReviewByDate: new Date('2026-12-01T00:00:00Z'), AppliedGraphConceptID: CONCEPT_EXPIRED_ID, AppliedGraphEdgeID: null },
                                 { ID: 'p-due-2', Title: 'Due 2', Claim: 'C2', ReviewByDate: new Date('2026-12-02T00:00:00Z'), AppliedGraphConceptID: CONCEPT_PAGE2_EXPIRED_ID, AppliedGraphEdgeID: null },
+                                { ID: 'p-due-3', Title: 'Due 3', Claim: 'C3', ReviewByDate: new Date('2026-12-02T12:00:00Z'), AppliedGraphConceptID: null, AppliedGraphEdgeID: EDGE_EXPIRED_ID },
+                                { ID: 'p-due-4', Title: 'Due 4', Claim: 'C4', ReviewByDate: new Date('2026-12-02T18:00:00Z'), AppliedGraphConceptID: 'c-page0-extra-4444', AppliedGraphEdgeID: null },
                             ],
                         };
                     }
-                    return {
-                        Success: true,
-                        Results: [
-                            { ID: 'p-due-2', Title: 'Due 2', Claim: 'C2', ReviewByDate: new Date('2026-12-02T00:00:00Z'), AppliedGraphConceptID: CONCEPT_PAGE2_EXPIRED_ID, AppliedGraphEdgeID: null },
-                            { ID: 'p-due-3', Title: 'Due 3', Claim: 'C3', ReviewByDate: new Date('2026-12-02T12:00:00Z'), AppliedGraphConceptID: null, AppliedGraphEdgeID: EDGE_EXPIRED_ID },
-                        ],
-                    };
+                    return { Success: true, Results: [] };
                 }
                 if (params.EntityName === 'MJ: Graph Concepts') {
                     const out = [];
                     if (params.ExtraFilter?.includes(CONCEPT_EXPIRED_ID)) out.push({ ID: CONCEPT_EXPIRED_ID });
                     if (params.ExtraFilter?.includes(CONCEPT_PAGE2_EXPIRED_ID)) out.push({ ID: CONCEPT_PAGE2_EXPIRED_ID });
+                    if (params.ExtraFilter?.includes('c-page0-extra-4444')) out.push({ ID: 'c-page0-extra-4444' });
                     return { Success: true, Results: out };
                 }
                 if (params.EntityName === 'MJ: Graph Edges') {
@@ -419,7 +418,7 @@ describe('CanonProvisionalExpiry (Findings 609, 742, 746, 760–765 & 770)', () 
         const paged = await ProcessExpiredProvisionalProposals(GRAPH_ID, TEST_USER, makeProvider(), { Now: now, MaxRows: 2 });
         expect(paged.RaisedProposalIDs).toEqual(['rat-paged-1', 'rat-paged-2']);
         expect(paged.HasMore).toBe(true);
-        // Finding 834: offset 3 is p-due-3 (the first dropped candidate), NOT offset 4!
+        // Findings 834 & 932: offset 3 is p-due-3 (the first dropped verified candidate on page 0), NOT offset 5!
         expect(paged.NextStartRow).toBe(3);
     });
 

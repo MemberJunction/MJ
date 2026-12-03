@@ -198,13 +198,31 @@ describe('Decision A50 Blind Review Server-Only Isolation & Guards (Findings 728
         expect(blockedPost.Success).toBe(false);
         expect(blockedPost.ErrorMessage).toMatch(/server-only D41 blind-sample holdout store/i);
 
-        // Finding 810: blind PreRunView hook with missing provider does NOT neutralize unrelated RunViews without EntityName
+        // Findings 810 & 878: blind PreRunView AND PostRunView hooks with missing provider do NOT fail unrelated
+        // RunViews without EntityName (only explicit blind-review requests fail closed when provider is absent).
         const unrelatedNoProvider = await CanonProposalBlindReviewPreRunViewHook(
             { ViewID: '00000000-0000-0000-0000-000000000099', ResultType: 'simple' },
             STEWARD_USER,
             undefined,
         );
         expect(unrelatedNoProvider.ExtraFilter).toBeUndefined();
+        const unrelatedResult: RunViewResult<Record<string, unknown>> = {
+            Success: true,
+            Results: [{ ID: 'unrelated-1', Name: 'Saved View Row' }],
+            UserViewObject: null,
+            RowCount: 1,
+            TotalRowCount: 1,
+            ExecutionTime: 1,
+            ErrorMessage: '',
+        };
+        const unrelatedNoProviderPost = await CanonProposalBlindReviewPostRunViewHook(
+            unrelatedNoProvider,
+            unrelatedResult,
+            STEWARD_USER,
+            undefined,
+        );
+        expect(unrelatedNoProviderPost.Success).toBe(true);
+        expect(unrelatedNoProviderPost.Results).toEqual(unrelatedResult.Results);
 
         // Finding 771: even count_only query as Owner gets SQL predicate excluding blindEntity.ID!
         const ownerCountPre = await GraphRecordChangesPreRunViewHook(

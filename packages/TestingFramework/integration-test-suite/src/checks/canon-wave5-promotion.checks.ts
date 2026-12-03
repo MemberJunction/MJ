@@ -553,6 +553,7 @@ async function seedAndVerifyW5P1RecordChangesAndDatasets(
     const dsTable = QuoteTable(ctx, 'Dataset');
     const dsiTable = QuoteTable(ctx, 'DatasetItem');
 
+    let primaryError: unknown = null;
     try {
         // Finding 863: seed a REAL blind-review RecordChange row + positive-control Graph RecordChange row!
         const insertRcCols = `${QuoteIdent(ctx, 'ID')}, ${QuoteIdent(ctx, 'EntityID')}, ${QuoteIdent(ctx, 'RecordID')}, ${QuoteIdent(ctx, 'UserID')}, ${QuoteIdent(ctx, 'Type')}, ${QuoteIdent(ctx, 'Source')}, ${QuoteIdent(ctx, 'ChangesJSON')}, ${QuoteIdent(ctx, 'ChangesDescription')}, ${QuoteIdent(ctx, 'FullRecordJSON')}, ${QuoteIdent(ctx, 'Status')}`;
@@ -563,6 +564,23 @@ async function seedAndVerifyW5P1RecordChangesAndDatasets(
         await ExecDialectSQL(
             ctx,
             `INSERT INTO ${rcTable} (${insertRcCols}) VALUES ('${EscapeSQLString(graphRcId)}', '${EscapeSQLString(graphsEntityId)}', '${EscapeSQLString(graphA.ID)}', '${EscapeSQLString(ctx.User.ID)}', 'Update', 'Internal', '{"Name":"ok"}', 'Seeded positive-control graph audit probe', '{}', 'Complete')`,
+        );
+
+        // Finding 937: system-user positive control proving the seeded blind RecordChange row IS visible to ctx.User
+        // so non-system stripping/refusal below cannot pass vacuously on an empty table!
+        const sysRcControl = await rv.RunView<{ ID: string }>(
+            {
+                EntityName: 'MJ: Record Changes',
+                Fields: ['ID'],
+                ExtraFilter: `[ID] = '${EscapeSQLString(blindRcId)}'`,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            ctx.User,
+        );
+        Assert(
+            sysRcControl.Success && sysRcControl.Results.some((r) => UUIDsEqual(r.ID, blindRcId)),
+            `Finding 937: system-user positive control must see seeded blind RecordChange row '${blindRcId}', got Success=${String(sysRcControl.Success)} Count=${String(sysRcControl.Results.length)}`,
         );
 
         // Finding 801 & 864: seed a real Dataset containing BOTH a blind-store item and a positive-control Graphs item
@@ -643,7 +661,8 @@ async function seedAndVerifyW5P1RecordChangesAndDatasets(
             }
         }
 
-        // Finding 811: Owner ad-hoc SQL on vwRecordChanges is refused outright by PostRunView-protected ad-hoc gate!
+        // Finding 811 & 939: Owner ad-hoc SQL on vwRecordChanges is refused by AssertAdhocReadAllowed (PostRunView-protected);
+        // saved-query projected-EntityID row stripping via filterRecordChangeQueryRowsIfNeeded is covered by blindReviewStoreSecurity.test.ts.
         const rq = new RunQuery(ctx.Provider as unknown as IRunQueryProvider);
         const ownerRcSql = await rq.RunQuery(
             {
@@ -655,15 +674,30 @@ async function seedAndVerifyW5P1RecordChangesAndDatasets(
         );
         Assert(
             !ownerRcSql.Success && Boolean(ownerRcSql.ErrorMessage?.includes('MJ: Record Changes')),
-            `Finding 811 (owner): ad-hoc SQL on vwRecordChanges must be refused, got Success=${String(ownerRcSql.Success)} Error='${ownerRcSql.ErrorMessage}'`,
+            `Finding 811/939 (owner): ad-hoc SQL on vwRecordChanges must be refused by AssertAdhocReadAllowed, got Success=${String(ownerRcSql.Success)} Error='${ownerRcSql.ErrorMessage}'`,
         );
+    } catch (err: unknown) {
+        primaryError = err;
+        throw err;
     } finally {
-        await ExecDialectSQL(ctx, `DELETE FROM ${dsiTable} WHERE ${QuoteIdent(ctx, 'DatasetID')} = '${EscapeSQLString(datasetId)}'`).catch(() => undefined);
-        await ExecDialectSQL(ctx, `DELETE FROM ${dsTable} WHERE ${QuoteIdent(ctx, 'ID')} = '${EscapeSQLString(datasetId)}'`).catch(() => undefined);
-        await ExecDialectSQL(
-            ctx,
-            `DELETE FROM ${rcTable} WHERE ${QuoteIdent(ctx, 'ID')} IN ('${EscapeSQLString(blindRcId)}', '${EscapeSQLString(graphRcId)}')`,
-        ).catch(() => undefined);
+        // Finding 936: never swallow seeded-fixture cleanup errors!
+        const cleanupErrors: string[] = [];
+        for (const [stepName, sql] of [
+            ['DatasetItem', `DELETE FROM ${dsiTable} WHERE ${QuoteIdent(ctx, 'DatasetID')} = '${EscapeSQLString(datasetId)}'`],
+            ['Dataset', `DELETE FROM ${dsTable} WHERE ${QuoteIdent(ctx, 'ID')} = '${EscapeSQLString(datasetId)}'`],
+            ['RecordChange', `DELETE FROM ${rcTable} WHERE ${QuoteIdent(ctx, 'ID')} IN ('${EscapeSQLString(blindRcId)}', '${EscapeSQLString(graphRcId)}')`],
+        ] as const) {
+            try {
+                await ExecDialectSQL(ctx, sql);
+            } catch (cleanupErr: unknown) {
+                const msg = `${stepName} cleanup failed: ${cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr)}`;
+                cleanupErrors.push(msg);
+                console.error(`W5P1 seeded-fixture cleanup error: ${msg}`);
+            }
+        }
+        if (cleanupErrors.length > 0 && !primaryError) {
+            throw new Error(`W5P1 seeded-fixture cleanup failed: ${cleanupErrors.join('; ')}`);
+        }
     }
 }
 
@@ -736,13 +770,21 @@ async function verifyW5P1BlindVaultIsolationProbes(
         );
         Assert(graphControlRv.Success && graphControlRv.Results.length === 1, `Finding 864 (${label}): positive control RunView on MJ: Graphs must return 1 row`);
 
-        // Path 2: Direct InnerLoad (negative blind store + positive control on MJ: Graphs)
+        // Path 2: Direct InnerLoad (negative blind store + system-user blind control [938] + positive control on MJ: Graphs)
         const blindObj = await ctx.Provider.GetEntityObject<BaseEntity>(PROPOSAL_BLIND_REVIEW_ENTITY, probeUser);
         AssertEqual(
             await blindObj.InnerLoad(CompositeKey.FromID(blindRowId)), // first-pk-ok: MJ: AI Agent Proposal Blind Reviews single PK ID
             false,
             `Finding 864 (${label}): InnerLoad on blind store must return false`,
         );
+        if (label === 'owner') {
+            const sysBlindObj = await ctx.Provider.GetEntityObject<BaseEntity>(PROPOSAL_BLIND_REVIEW_ENTITY, ctx.User);
+            AssertEqual(
+                await sysBlindObj.InnerLoad(CompositeKey.FromID(blindRowId)), // first-pk-ok: MJ: AI Agent Proposal Blind Reviews single PK ID
+                true,
+                'Finding 938: system-user positive control InnerLoad on blind store must return true',
+            );
+        }
         const graphObj = await ctx.Provider.GetEntityObject<MJGraphEntity>('MJ: Graphs', probeUser);
         AssertEqual(
             await graphObj.InnerLoad(CompositeKey.FromID(graphA.ID)), // first-pk-ok: MJ: Graphs single PK ID
@@ -762,9 +804,17 @@ async function verifyW5P1BlindVaultIsolationProbes(
             } catch (e) {
                 screenErr = e instanceof Error ? e.message : String(e);
             }
+            const isValidRefusal =
+                clauseLabel === 'ExtraFilter(table)'
+                    ? Boolean(
+                          screenErr.includes('AIAgentProposalBlindReview') ||
+                              screenErr.includes('Decision A50') ||
+                              screenErr.includes('server-only'),
+                      )
+                    : Boolean(screenErr.includes('Decision A50') || screenErr.includes('server-only'));
             Assert(
-                Boolean(screenErr.includes('Decision A50') || screenErr.includes('server-only') || screenErr.includes('entity base view')),
-                `Finding 864 (${label}): ScreenClientClause ${clauseLabel} must throw explicit refusal, got '${screenErr}'`,
+                isValidRefusal,
+                `Finding 864/938 (${label}): ScreenClientClause ${clauseLabel} must throw blind-store-specific refusal, got '${screenErr}'`,
             );
         }
         clauseScreener.ScreenClientClause(`[ID] = '${EscapeSQLString(graphA.ID)}'`, 'ExtraFilter(control)', probeUser, graphsEntity);
@@ -908,6 +958,24 @@ async function verifyW5P1BlindWithholdingAndBatchRunner(
     AssertEqual(rawBlindBefore[0].AIReviewerDecision, 'Approve', 'Decision A50: blind vault row must hold hidden AIReviewerDecision');
     AssertEqual(rawBlindBefore[0].RevealedAt, null, 'Decision A50: blind vault row RevealedAt must be NULL before settlement');
 
+    // Finding 877: prove the blind store writes ZERO Record Changes rows on insert (queried as system user)!
+    const blindEntityMeta = ctx.Provider.EntityByName(PROPOSAL_BLIND_REVIEW_ENTITY);
+    Assert(Boolean(blindEntityMeta), 'Finding 877: blind review entity metadata must exist');
+    const rcBeforeReveal = await RunView.FromMetadataProvider(ctx.Provider).RunView<{ ID: string }>(
+        {
+            EntityName: 'MJ: Record Changes',
+            Fields: ['ID'],
+            ExtraFilter: `[EntityID] = '${EscapeSQLString(blindEntityMeta!.ID)}'`,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        ctx.User,
+    );
+    Assert(
+        rcBeforeReveal.Success && rcBeforeReveal.Results.length === 0,
+        `Finding 877: blind review insert must create 0 Record Changes rows (TrackRecordChanges=false), got ${String(rcBeforeReveal.Results.length)}`,
+    );
+
     await verifyW5P1BlindVaultIsolationProbes(ctx, lookups, graphA, blindRecorded.ProposalID, rawBlindBefore[0].ID, steward, suffix, tracker);
 
     // Settle blind proposal as Approved (agreeing) -> reveals verdict atomically, never stamps HumanOverruleReason
@@ -933,6 +1001,22 @@ async function verifyW5P1BlindWithholdingAndBatchRunner(
             `FROM ${QuoteTable(ctx, 'AIAgentProposalBlindReview')} WHERE ${QuoteIdent(ctx, 'ProposalID')} = '${EscapeSQLString(blindRecorded.ProposalID)}'`,
     );
     Assert(rawBlindAfter.length === 1 && rawBlindAfter[0].RevealedAt != null, 'Decision A50: blind vault row must stamp RevealedAt on settlement');
+
+    // Finding 877: prove settlement reveal also leaves ZERO Record Changes rows for the blind store (queried as system user)!
+    const rcAfterReveal = await RunView.FromMetadataProvider(ctx.Provider).RunView<{ ID: string }>(
+        {
+            EntityName: 'MJ: Record Changes',
+            Fields: ['ID'],
+            ExtraFilter: `[EntityID] = '${EscapeSQLString(blindEntityMeta!.ID)}'`,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        ctx.User,
+    );
+    Assert(
+        rcAfterReveal.Success && rcAfterReveal.Results.length === 0,
+        `Finding 877: blind review settlement reveal must leave 0 Record Changes rows (TrackRecordChanges=false), got ${String(rcAfterReveal.Results.length)}`,
+    );
 
     await verifyW5P1ProductionReviewActionAndExpiry(ctx, lookups, graphA, trustedSource, proposer, steward, suffix, tracker);
 }

@@ -140,6 +140,9 @@ export interface CanonAIReviewModelInput {
     readonly ImpactLevel: CanonReviewImpactLevel;
     readonly ConfidenceScore: number | null;
     readonly EvidenceLinks: readonly CanonReviewBriefEvidenceLink[];
+    /** True when one or more evidence excerpts were withheld due to scope or proposer permissions (Finding 904). */
+    readonly ExcerptsWithheld?: boolean;
+    readonly ExcerptsWithheldReason?: string | null;
     readonly Dependents: readonly CanonReviewBriefDependent[];
     readonly ReviewerModelID: string;
     readonly OverruleFewShotExamples: readonly CanonOverruleFewShotExample[];
@@ -699,6 +702,10 @@ export class ManagedPromptCanonAIReviewerModel implements ICanonAIReviewerModel 
             EvidenceLinksJson: EscapeUntrustedReviewPromptText(JSON.stringify(input.EvidenceLinks)),
             DependentsJson: EscapeUntrustedReviewPromptText(JSON.stringify(input.Dependents)),
             OverruleFewShotExamplesJson: EscapeUntrustedReviewPromptText(JSON.stringify(input.OverruleFewShotExamples)),
+            ExcerptsWithheld: input.ExcerptsWithheld === true,
+            ExcerptsWithheldReason: input.ExcerptsWithheldReason
+                ? EscapeUntrustedReviewPromptText(input.ExcerptsWithheldReason)
+                : null,
         };
 
         const runResult = await this.runnerFactory().ExecutePrompt<ManagedPromptReviewJsonPayload>(promptParams);
@@ -847,6 +854,7 @@ export async function ReviewCanonProposalWithAI(
 
     const reviewerModel = params.ReviewerModel ?? new ManagedPromptCanonAIReviewerModel();
     let modelOutput: CanonAIReviewModelOutput;
+    let effectiveReviewerModelId: string;
     try {
         modelOutput = await reviewerModel.Review({
             ProposalID: proposal.ID,
@@ -858,18 +866,22 @@ export async function ReviewCanonProposalWithAI(
             ImpactLevel: proposal.ImpactLevel,
             ConfidenceScore: proposal.ConfidenceScore,
             EvidenceLinks: params.EvidenceLinks ?? [],
+            ExcerptsWithheld: params.ExcerptsWithheld === true,
+            ExcerptsWithheldReason: params.ExcerptsWithheldReason ?? null,
             Dependents: params.Dependents ?? [],
             ReviewerModelID: params.ReviewerModelID,
             OverruleFewShotExamples: calibrationContext.FewShotExamples,
             IsBlindSample: isBlindSample,
             ContextUser: params.ContextUser,
         });
-        if (!modelOutput.ActualModelID?.trim()) {
+        const trimmedActualModelId = modelOutput.ActualModelID?.trim() ?? '';
+        if (!trimmedActualModelId) {
             throw new Error(
                 `CanonProposalAIReviewer: reviewer model runner did not report ActualModelID for proposal '${proposal.ID}'; refusing to stamp review without verified model separation (D33/A7).`,
             );
         }
-        AssertDistinctReviewerModel(proposingModelId, modelOutput.ActualModelID);
+        effectiveReviewerModelId = trimmedActualModelId;
+        AssertDistinctReviewerModel(proposingModelId, effectiveReviewerModelId);
         if (
             typeof modelOutput.Confidence !== 'number' ||
             !Number.isFinite(modelOutput.Confidence) ||
@@ -900,7 +912,6 @@ export async function ReviewCanonProposalWithAI(
             : undefined,
     );
 
-    const effectiveReviewerModelId = modelOutput.ActualModelID!.trim();
     const brief = BuildCanonReviewBrief({
         ProposalID: proposal.ID,
         ProposalType: proposal.ProposalType,

@@ -334,6 +334,8 @@ describe('Wave 5 Slice 5.4: Stewards Review Queue, D41 Fleet View & D43 Delete W
             const blindBriefJson = JSON.stringify({
                 WhatIsProposed: { Title: 'Grace Period', Claim: '60 calendar days', TargetSummary: 'Core Canon' },
                 EvidenceLinks: [{ SourceEntityName: 'MJ: Content Item Chunks', SourceRecordID: 'chunk-1', Label: 'Bylaws §4.2', AuthorityTier: 'Bylaws', Excerpt: '60 days' }],
+                ExcerptsWithheld: true,
+                ExcerptsWithheldReason: '1 evidence excerpt withheld due to source graph scope.',
                 Dependents: [{ Kind: 'Metric', ID: 'm-1', Name: 'NRR', Relationship: 'DependsOn' }],
                 CaseFor: ['Explicitly stated in Bylaws'],
                 CaseAgainst: ['Desk manual says 90 days'],
@@ -352,6 +354,8 @@ describe('Wave 5 Slice 5.4: Stewards Review Queue, D41 Fleet View & D43 Delete W
             expect(parsed.IsRecommendationHidden).toBe(true);
             expect(parsed.DisplayedRecommendation).toBeNull();
             expect(parsed.EvidenceLinks).toHaveLength(1);
+            expect(parsed.ExcerptsWithheld).toBe(true);
+            expect(parsed.ExcerptsWithheldReason).toBe('1 evidence excerpt withheld due to source graph scope.');
             expect(parsed.Dependents).toHaveLength(1);
             expect(IsDecisionOverrulingAI(parsed, 'Rejected')).toBe(false);
 
@@ -361,6 +365,8 @@ describe('Wave 5 Slice 5.4: Stewards Review Queue, D41 Fleet View & D43 Delete W
                 AIReviewerDecision: 'Needs Revision',
                 AIReviewerRationale: 'Clarify international scope',
             });
+            expect(needsRevBrief.ExcerptsWithheld).toBe(false);
+            expect(needsRevBrief.ExcerptsWithheldReason).toBeNull();
             expect(IsDecisionOverrulingAI(needsRevBrief, 'Approved')).toBe(true);
             expect(IsDecisionOverrulingAI(needsRevBrief, 'Provisional')).toBe(true);
             expect(IsDecisionOverrulingAI(needsRevBrief, 'Rejected')).toBe(false);

@@ -55,32 +55,27 @@ function clampExcerpt(raw: string | null | undefined): string | null {
 }
 
 /**
- * Findings 759 & 779: verifies whether a Content Source belongs to `targetGraphId` using the real
- * schema columns: top-level `ContentSource.GraphID` override OR `Configuration.GraphOverlay.TargetGraphs`
- * (or legacy `GraphID` / `GraphIDs` / `TargetGraphID` keys in JSON).
+ * Findings 759, 779 & 903: verifies whether a Content Source belongs to `targetGraphId` using the
+ * real schema contract:
+ * - `ContentSource.GraphID` column overrides `GraphOverlay.GraphID` as the primary graph;
+ * - `Configuration.GraphOverlay.TargetGraphs` is ALWAYS consulted in addition to the primary graph
+ *   (so column A with `TargetGraphs` containing B matches both A and B).
  */
 export function ContentSourceBelongsToGraph(
     sourceGraphId: string | null | undefined,
     configJson: string | null | undefined,
     targetGraphId: string,
 ): boolean {
-    if (typeof sourceGraphId === 'string' && sourceGraphId.trim().length > 0) {
-        return UUIDsEqual(sourceGraphId.trim(), targetGraphId);
-    }
-    if (!configJson) return false;
-    const parsed = SafeJSONParse<Record<string, unknown>>(configJson);
-    if (!parsed || typeof parsed !== 'object') return false;
-    const direct = parsed['GraphID'] ?? parsed['graphId'] ?? parsed['TargetGraphID'] ?? parsed['targetGraphId'];
-    if (typeof direct === 'string' && direct.trim().length > 0) {
-        return UUIDsEqual(direct.trim(), targetGraphId);
-    }
-    const list = parsed['GraphIDs'] ?? parsed['graphIds'];
-    if (Array.isArray(list) && list.some((id) => typeof id === 'string' && UUIDsEqual(id, targetGraphId))) {
-        return true;
-    }
-    const overlay = (parsed['GraphOverlay'] ?? parsed['graphOverlay']) as
+    const parsed = configJson ? SafeJSONParse<Record<string, unknown>>(configJson) : null;
+    const overlay = (parsed && typeof parsed === 'object' ? (parsed['GraphOverlay'] ?? parsed['graphOverlay']) : undefined) as
         | Partial<MJContentSourceEntity_IContentSourceGraphOverlayConfig>
         | undefined;
+    const colGraphId = typeof sourceGraphId === 'string' ? sourceGraphId.trim() : '';
+    const overlayGraphId = typeof overlay?.GraphID === 'string' ? overlay.GraphID.trim() : '';
+    const effectivePrimaryGraphId = colGraphId || overlayGraphId;
+    if (effectivePrimaryGraphId && UUIDsEqual(effectivePrimaryGraphId, targetGraphId)) {
+        return true;
+    }
     const targetGraphs = overlay?.TargetGraphs;
     return (
         Array.isArray(targetGraphs) &&
@@ -129,7 +124,7 @@ async function resolveAuthorizedProposerForTargetGraph(
                           EntityName: USER_ROLES_ENTITY,
                           Fields: ['RoleID', 'Role'],
                           ExtraFilter: `[UserID] = '${EscapeSQLString(trimmedProposerId)}'`,
-                          MaxRows: 200,
+                          IgnoreMaxRows: true,
                           ResultType: 'simple',
                           BypassCache: true,
                       },
@@ -257,7 +252,11 @@ export async function HydrateCanonProposalEvidenceExcerpts(
         };
     }
 
-    const loadRowsOrThrow = async (entityName: string, ids: UUIDSet, fields: string[]): Promise<Record<string, unknown>[]> => {
+    let withheldCount = 0;
+    const isPermissionDenial = (errMsg: string | null | undefined): boolean =>
+        Boolean(errMsg && /permission|access denied|not authorized|forbidden|cannot read|does not have read/i.test(errMsg));
+
+    const loadRowsOrWithhold = async (entityName: string, ids: UUIDSet, fields: string[]): Promise<Record<string, unknown>[]> => {
         if (ids.Size === 0 || !provider.EntityByName?.(entityName)) return [];
         const list = Array.from(ids);
         const res = await rv.RunView<Record<string, unknown>>(
@@ -273,20 +272,24 @@ export async function HydrateCanonProposalEvidenceExcerpts(
             authorizedProposer,
         );
         if (!res.Success) {
+            // Finding 908: proposer lacking Read permission on an evidence entity withholds excerpts instead of failing/retrying.
+            if (isPermissionDenial(res.ErrorMessage)) {
+                withheldCount += list.length;
+                return [];
+            }
             throw new Error(`Failed hydrating evidence excerpts from '${entityName}': ${res.ErrorMessage ?? 'unknown error'}`);
         }
         return res.Results ?? [];
     };
 
     const [chunkRows, directItemRows, conceptRows, edgeRows, noteRows] = await Promise.all([
-        loadRowsOrThrow(CONTENT_ITEM_CHUNKS_ENTITY, chunkIds, ['ID', 'ContentItemID', 'Text']),
-        loadRowsOrThrow(CONTENT_ITEMS_ENTITY, itemIds, ['ID', 'ContentSourceID', 'Name', 'Description', 'Text']),
-        loadRowsOrThrow(GRAPH_CONCEPTS_ENTITY, conceptIds, ['ID', 'GraphID', 'Status', 'Name', 'Description']),
-        loadRowsOrThrow(GRAPH_EDGES_ENTITY, edgeIds, ['ID', 'GraphID', 'Status', 'EdgeType', 'Description']),
-        loadRowsOrThrow(AGENT_NOTES_ENTITY, noteIds, ['ID', 'UserID', 'Status', 'IsCanonical', 'PrimaryScopeEntityID', 'PrimaryScopeRecordID', 'Note']),
+        loadRowsOrWithhold(CONTENT_ITEM_CHUNKS_ENTITY, chunkIds, ['ID', 'ContentItemID', 'Text']),
+        loadRowsOrWithhold(CONTENT_ITEMS_ENTITY, itemIds, ['ID', 'ContentSourceID', 'Name', 'Description', 'Text']),
+        loadRowsOrWithhold(GRAPH_CONCEPTS_ENTITY, conceptIds, ['ID', 'GraphID', 'Status', 'Name', 'Description']),
+        loadRowsOrWithhold(GRAPH_EDGES_ENTITY, edgeIds, ['ID', 'GraphID', 'Status', 'EdgeType', 'Description']),
+        loadRowsOrWithhold(AGENT_NOTES_ENTITY, noteIds, ['ID', 'UserID', 'Status', 'IsCanonical', 'PrimaryScopeEntityID', 'PrimaryScopeRecordID', 'Note']),
     ]);
 
-    let withheldCount = 0;
     for (const r of conceptRows) {
         const c = r as Partial<MJGraphConceptEntity>;
         if (!c.ID || !c.GraphID || !UUIDsEqual(c.GraphID, targetGraphId)) { withheldCount++; continue; }
@@ -307,13 +310,18 @@ export async function HydrateCanonProposalEvidenceExcerpts(
         if (!n.ID || n.Status !== 'Active') continue;
         const ownedByProposer = Boolean(proposerUserId && n.UserID && UUIDsEqual(n.UserID, proposerUserId));
         if (!n.IsCanonical && !ownedByProposer) { withheldCount++; continue; }
+        // Finding 905: fail closed on any note scoped to another graph OR to a non-Graphs entity whose graph cannot be verified.
         const scopedRecordId = n.PrimaryScopeRecordID?.trim() ?? '';
-        const isGraphScopedNote =
-            scopedRecordId.length > 0 &&
-            (!graphsEntityId || !n.PrimaryScopeEntityID || UUIDsEqual(n.PrimaryScopeEntityID, graphsEntityId));
-        if (isGraphScopedNote && !UUIDsEqual(scopedRecordId, targetGraphId)) {
-            withheldCount++;
-            continue;
+        const scopedEntityId = n.PrimaryScopeEntityID?.trim() ?? '';
+        if (scopedRecordId.length > 0 || scopedEntityId.length > 0) {
+            const matchesTargetGraph =
+                scopedRecordId.length > 0 &&
+                UUIDsEqual(scopedRecordId, targetGraphId) &&
+                (!graphsEntityId || !scopedEntityId || UUIDsEqual(scopedEntityId, graphsEntityId));
+            if (!matchesTargetGraph) {
+                withheldCount++;
+                continue;
+            }
         }
         const ex = clampExcerpt(typeof n.Note === 'string' ? n.Note : null);
         if (ex) NoteExcerpts.Set(n.ID, ex);
@@ -336,7 +344,7 @@ export async function HydrateCanonProposalEvidenceExcerpts(
         }
     }
     if (chunkItemIdsToLookup.Size > 0) {
-        const parentItems = await loadRowsOrThrow(CONTENT_ITEMS_ENTITY, chunkItemIdsToLookup, ['ID', 'ContentSourceID']);
+        const parentItems = await loadRowsOrWithhold(CONTENT_ITEMS_ENTITY, chunkItemIdsToLookup, ['ID', 'ContentSourceID']);
         for (const r of parentItems) {
             const it = r as Partial<MJContentItemEntity>;
             if (it.ID && it.ContentSourceID) {

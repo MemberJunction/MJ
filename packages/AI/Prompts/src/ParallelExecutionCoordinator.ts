@@ -426,7 +426,10 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
   ): Promise<ExecutionTaskResult[]> {
     const maxConcurrent = Math.min(config.maxConcurrentExecutions, group.Tasks.length);
     const results: ExecutionTaskResult[] = [];
-    const executing: Array<Promise<{ readonly Index: number; readonly Result: ExecutionTaskResult }>> = [];
+    const executing: Array<{
+      readonly Index: number;
+      readonly Promise: Promise<{ readonly Index: number; readonly Result: ExecutionTaskResult }>;
+    }> = [];
 
     let taskIndex = 0;
     let executionOrder = 0;
@@ -458,24 +461,23 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
         const task = group.Tasks[taskIndex++];
         progressTracker?.addActiveTask(task.taskId);
         const mySlot = ++slotSeq;
-        const execution = this.executeTask(params, task, config, parentPromptRunId, executionOrder++).then((Result) => ({
+        const promise = this.executeTask(params, task, config, parentPromptRunId, executionOrder++).then((Result) => ({
           Index: mySlot,
           Result,
         }));
-        Object.assign(execution, { _slotId: mySlot });
-        executing.push(execution);
+        executing.push({ Index: mySlot, Promise: promise });
       }
 
       // Wait for at least one task to complete
       if (executing.length > 0) {
-        const settled = await Promise.race(executing);
+        const settled = await Promise.race(executing.map((entry) => entry.Promise));
         results.push(settled.Result);
 
         // Notify progress tracker of task completion
         progressTracker?.taskCompleted(settled.Result);
 
         // Remove completed task from executing array
-        const completedIndex = executing.findIndex((p) => (p as unknown as { _slotId?: number })._slotId === settled.Index);
+        const completedIndex = executing.findIndex((entry) => entry.Index === settled.Index);
         if (completedIndex !== -1) {
           executing.splice(completedIndex, 1);
         }

@@ -16,6 +16,7 @@ const h = vi.hoisted(() => {
         vendors: [] as Array<{ ID: string; Name: string; CredentialTypeID?: string | null }>,
         modelTypes: [] as Array<{ ID: string; Name: string }>,
         configurations: [] as Array<{ ID: string; Name: string; ParentID: string | null }>,
+        prompts: [] as Array<Record<string, unknown>>,
         models: [] as Array<Record<string, unknown>>,
         modelVendors: [] as Array<Record<string, unknown>>,
         promptModels: [] as Array<Record<string, unknown>>,
@@ -27,6 +28,7 @@ const h = vi.hoisted(() => {
         get Vendors() { return state.vendors; },
         get ModelTypes() { return state.modelTypes; },
         get Configurations() { return state.configurations; },
+        get Prompts() { return state.prompts; },
         get Models() { return state.models; },
         get ModelVendors() { return state.modelVendors; },
         get PromptModels() { return state.promptModels; },
@@ -121,6 +123,9 @@ class FakePromptRun {
     public Result: string | null = null;
     public ErrorMessage: string | null = null;
     public ErrorDetails: string | null = null;
+    public FailoverErrors: string | null = null;
+    public FailoverAttempts: number | null = null;
+    public RunType: string | null = null;
     public FinalValidationError: string | null = null;
     public CommonValidationError: string | null = null;
     public ValidationAttempts: string | null = null;
@@ -268,13 +273,102 @@ describe('Findings 772, 802 & 862: End-to-end ExecutePrompt blind-sample run-log
         expect(saved.TokensCompletion).toBe(19);
     });
 
-    it('Finding 802: redacts consolidated parent AND child runs during parallel execution', async () => {
+    it('Findings 802, 875, 881, 933 & 934: redacts ParallelParent, ALL ParallelChild runs (with concurrent slot removal), AND ResultSelector judge run', async () => {
         const secretParallelOutput = 'SECRET_PARALLEL_BLIND_DECISION_5555';
         const secretParallelInput = 'SECRET_PARALLEL_INPUT_5555';
+        const secretJudgeReasoning = 'SECRET_JUDGE_REASONING_5555';
+        const judgePrompt = makePrompt({
+            ID: 'prompt-blind-judge',
+            Name: 'Blind Result Selector Judge',
+            ParallelizationMode: 'None',
+            OutputType: 'object',
+            ValidationBehavior: 'Warn',
+        });
+        h.state.prompts = [judgePrompt as unknown as Record<string, unknown>];
+        h.state.promptModels.push({
+            ID: 'pm-blind-judge',
+            PromptID: 'prompt-blind-judge',
+            ModelID: (h.state.models[0] as { ID: string }).ID,
+            Priority: 10,
+            Status: 'Active',
+            ExecutionGroup: 0,
+            ParallelizationMode: 'None',
+        });
+
+        // 3 child completions followed by 1 judge ranking completion (tests maxConcurrency slot removal in executeGroupInParallel!)
+        let callIndex = 0;
+        const origChat = testLLM.ChatCompletion.bind(testLLM);
+        testLLM.Script(
+            { kind: 'succeed', content: JSON.stringify({ Decision: 'Reject', Rationale: `${secretParallelOutput}_1`, Confidence: 0.84 }), usage: makeModelUsage({ promptTokens: 30, completionTokens: 15 }) },
+            { kind: 'succeed', content: JSON.stringify({ Decision: 'Approve', Rationale: `${secretParallelOutput}_2`, Confidence: 0.91 }), usage: makeModelUsage({ promptTokens: 30, completionTokens: 15 }) },
+            { kind: 'succeed', content: JSON.stringify({ Decision: 'Reject', Rationale: `${secretParallelOutput}_3`, Confidence: 0.77 }), usage: makeModelUsage({ promptTokens: 30, completionTokens: 15 }) },
+            { kind: 'succeed', content: JSON.stringify([{ resultIndex: 1, rank: 1, score: 96, reasoning: secretJudgeReasoning }]), usage: makeModelUsage({ promptTokens: 50, completionTokens: 20 }) },
+        );
+        vi.spyOn(testLLM, 'ChatCompletion').mockImplementation(async (p) => {
+            const idx = ++callIndex;
+            // Delay first child slightly so tasks complete out-of-order across concurrency slots (Finding 881)
+            if (idx === 1) {
+                await new Promise((resolve) => setTimeout(resolve, 15));
+            }
+            return origChat(p);
+        });
+
+        const runner = new AIPromptRunner();
+        const prompt = makePrompt({
+            SelectionStrategy: 'Specific',
+            OutputType: 'object',
+            ParallelizationMode: 'StaticCount',
+            ParallelCount: 3,
+            ParallelConfigParam: JSON.stringify({ maxConcurrency: 2 }),
+            ResultSelectorPromptID: 'prompt-blind-judge',
+            ValidationBehavior: 'Warn',
+        });
+        const params = new AIPromptParams();
+        params.prompt = prompt;
+        params.contextUser = { ID: 'u-steward', Name: 'Steward', Email: 'steward@example.com', UserRoles: [] } as unknown as UserInfo;
+        params.provider = fakeProvider;
+        params.conversationMessages = [{ role: 'user', content: secretParallelInput }];
+        params.templateMessageRole = 'none';
+        params.OmitResultAndMessagesInRunLog = true;
+
+        const res = await (runner as unknown as {
+            executePromptInParallel: (p: MJAIPromptEntityExtended, rendered: string, prms: AIPromptParams, start: Date) => Promise<{ success: boolean }>;
+        }).executePromptInParallel(prompt, '', params, new Date());
+        await runner.WaitForPendingPromptRunSaves();
+
+        expect(res.success).toBe(true);
+        const parentRuns = createdRuns.filter((r) => r.RunType === 'ParallelParent');
+        const childRuns = createdRuns.filter((r) => r.RunType === 'ParallelChild');
+        const judgeRuns = createdRuns.filter((r) => r.RunType === 'ResultSelector');
+        // Finding 934 & 933: explicitly verify ParallelParent, all 3 ParallelChild runs, AND ResultSelector judge run!
+        expect(parentRuns).toHaveLength(1);
+        expect(childRuns).toHaveLength(3);
+        expect(judgeRuns).toHaveLength(1);
+
+        for (const run of [...parentRuns, ...childRuns, ...judgeRuns]) {
+            expect(run.Result).toBe(MARKER);
+            // Finding 934: assert Messages is non-null redacted text (never vacuously passes on null!)
+            expect(typeof run.Messages).toBe('string');
+            expect(run.Messages).toContain(MARKER);
+            const serialized = JSON.stringify({
+                Result: run.Result,
+                Messages: run.Messages,
+                ErrorMessage: run.ErrorMessage,
+                FailoverErrors: run.FailoverErrors,
+            });
+            expect(serialized).not.toContain(secretParallelInput);
+            expect(serialized).not.toContain(secretParallelOutput);
+            expect(serialized).not.toContain(secretJudgeReasoning);
+        }
+    });
+
+    it('Finding 881: pre-selected parallel execution via ExecutePrompt populates task prompt/messages/group and redacts both parent & child runs', async () => {
+        const secretPreOutput = 'SECRET_PRESELECTED_OUTPUT_881';
+        const secretPreInput = 'SECRET_PRESELECTED_INPUT_881';
         testLLM.Script({
             kind: 'succeed',
-            content: JSON.stringify({ Decision: 'Reject', Rationale: secretParallelOutput, Confidence: 0.84 }),
-            usage: makeModelUsage({ promptTokens: 30, completionTokens: 15 }),
+            content: JSON.stringify({ Decision: 'Approve', Rationale: secretPreOutput, Confidence: 0.9 }),
+            usage: makeModelUsage({ promptTokens: 20, completionTokens: 10 }),
         });
 
         const runner = new AIPromptRunner();
@@ -288,7 +382,7 @@ describe('Findings 772, 802 & 862: End-to-end ExecutePrompt blind-sample run-log
         });
         params.contextUser = { ID: 'u-steward', Name: 'Steward', Email: 'steward@example.com', UserRoles: [] } as unknown as UserInfo;
         params.provider = fakeProvider;
-        params.conversationMessages = [{ role: 'user', content: secretParallelInput }];
+        params.conversationMessages = [{ role: 'user', content: secretPreInput }];
         params.templateMessageRole = 'none';
         params.OmitResultAndMessagesInRunLog = true;
 
@@ -296,11 +390,65 @@ describe('Findings 772, 802 & 862: End-to-end ExecutePrompt blind-sample run-log
         await runner.WaitForPendingPromptRunSaves();
 
         expect(res.success).toBe(true);
-        expect(createdRuns.length).toBeGreaterThanOrEqual(2);
-        for (const run of createdRuns) {
+        const parentRuns = createdRuns.filter((r) => r.RunType === 'ParallelParent');
+        const childRuns = createdRuns.filter((r) => r.RunType === 'ParallelChild');
+        expect(parentRuns).toHaveLength(1);
+        expect(childRuns).toHaveLength(1);
+        for (const run of [...parentRuns, ...childRuns]) {
             expect(run.Result).toBe(MARKER);
-            expect(run.Messages ?? '').not.toContain(secretParallelInput);
-            expect(run.Result ?? '').not.toContain(secretParallelOutput);
+            expect(typeof run.Messages).toBe('string');
+            expect(run.Messages).toContain(MARKER);
+            expect(run.Messages).not.toContain(secretPreInput);
+            expect(run.Result).not.toContain(secretPreOutput);
         }
+    });
+
+    it('Finding 876: redacts FailoverErrors on blind-sample runs so provider error details never leak', async () => {
+        const secretFailoverErr = 'SECRET_PROVIDER_FAILOVER_DETAIL_876';
+        const secretFallbackOutput = 'SECRET_FALLBACK_BLIND_DECISION_876';
+        const secondModel = h.state.models[1] as { ID: string };
+        h.state.promptModels.push({
+            ID: 'pm-blind-e2e-2',
+            PromptID: 'prompt-blind-e2e',
+            ModelID: secondModel.ID,
+            Priority: 20,
+            Status: 'Active',
+            ExecutionGroup: 0,
+            ParallelizationMode: 'None',
+        });
+
+        testLLM.Script(
+            { kind: 'returnError', errorMessage: secretFailoverErr },
+            { kind: 'succeed', content: JSON.stringify({ Decision: 'Approve', Rationale: secretFallbackOutput, Confidence: 0.88 }), usage: makeModelUsage({ promptTokens: 25, completionTokens: 12 }) },
+        );
+
+        const runner = new AIPromptRunner();
+        const params = new AIPromptParams();
+        params.prompt = makePrompt({
+            SelectionStrategy: 'Specific',
+            OutputType: 'object',
+            ValidationBehavior: 'Warn',
+            FailoverStrategy: 'NextBestModel',
+            FailoverMaxAttempts: 2,
+            FailoverDelaySeconds: 0,
+        });
+        params.contextUser = { ID: 'u-steward', Name: 'Steward', Email: 'steward@example.com', UserRoles: [] } as unknown as UserInfo;
+        params.provider = fakeProvider;
+        params.conversationMessages = [{ role: 'user', content: 'SECRET_FAILOVER_INPUT_876' }];
+        params.templateMessageRole = 'none';
+        params.OmitResultAndMessagesInRunLog = true;
+
+        const res = await runner.ExecutePrompt(params);
+        await runner.WaitForPendingPromptRunSaves();
+
+        expect(res.success).toBe(true);
+        expect(createdRuns).toHaveLength(1);
+        const saved = createdRuns[0];
+        expect(saved.FailoverAttempts).toBeGreaterThanOrEqual(1);
+        expect(typeof saved.FailoverErrors).toBe('string');
+        expect(saved.FailoverErrors).toContain(MARKER);
+        expect(saved.FailoverErrors).not.toContain(secretFailoverErr);
+        expect(saved.Result).toBe(MARKER);
+        expect(saved.Result).not.toContain(secretFallbackOutput);
     });
 });

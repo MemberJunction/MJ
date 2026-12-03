@@ -1735,13 +1735,27 @@ export abstract class BaseModelRunner {
     this.recordFailoverFields(promptRun, run => this.applyFailoverAttempts(run, failoverAttempts));
   }
 
+  /**
+   * Hook overridden by subclasses (e.g., {@link AIPromptRunner}) when a prompt run's log fields
+   * must be redacted for D41 blind calibration samples (Finding 876).
+   */
+  protected isPromptRunRedacted(_promptRun: MJAIPromptRunEntityExtended): boolean {
+    return false;
+  }
+
+  /** Replacement marker written to redacted run-log error fields when {@link isPromptRunRedacted} is true. */
+  protected get redactedRunLogMarker(): string {
+    return '[redacted: blind calibration sample]';
+  }
+
   /** Writes the failover attempts onto a prompt run: their count, errors and durations. */
   private applyFailoverAttempts(promptRun: MJAIPromptRunEntityExtended, failoverAttempts: FailoverAttempt[]): void {
+    const redacted = this.isPromptRunRedacted(promptRun);
     promptRun.FailoverAttempts = failoverAttempts.length;
     promptRun.FailoverErrors = JSON.stringify(failoverAttempts.map(a => ({
       model: a.modelId,
       vendor: a.vendorId,
-      error: a.error.message,
+      error: redacted ? this.redactedRunLogMarker : a.error.message,
       errorType: a.errorType
     })));
     promptRun.FailoverDurations = JSON.stringify(failoverAttempts.map(a => a.duration));

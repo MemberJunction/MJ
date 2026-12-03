@@ -183,4 +183,36 @@ describe('ReviewCanonProposalsAction (Findings 633, 594–596, 609, 732, 734, 74
         expect(result.ResultCode).toBe('GRAPH_NOT_FOUND');
         expect(runBatchMock).not.toHaveBeenCalled();
     });
+
+    it('Finding 906: prefixes committed ResetProposalID message on GRAPH_NOT_FOUND and UNEXPECTED_ERROR', async () => {
+        resetReviewMock.mockResolvedValue({ ProposalID: 'p-reset-906', Reset: true });
+        vi.spyOn(GraphEngine.Instance, 'GetGraphForUser').mockResolvedValueOnce(undefined);
+
+        const notFoundRes = await new TestableReviewCanonProposalsAction().RunForTest({
+            ContextUser: caller,
+            Provider: {} as unknown as IMetadataProvider,
+            Params: [
+                { Name: 'GraphName', Type: 'Input' as const, Value: 'Restricted Graph' },
+                { Name: 'ResetProposalID', Type: 'Input' as const, Value: 'p-reset-906' },
+            ],
+        } as unknown as RunActionParams);
+        expect(notFoundRes.Success).toBe(false);
+        expect(notFoundRes.ResultCode).toBe('GRAPH_NOT_FOUND');
+        expect(notFoundRes.Message).toContain("Reset proposal 'p-reset-906' to Pending;");
+
+        vi.spyOn(GraphEngine.Instance, 'GetGraphForUser').mockResolvedValueOnce(canon);
+        runBatchMock.mockRejectedValueOnce(new Error('downstream batch crash'));
+        const errRes = await new TestableReviewCanonProposalsAction().RunForTest({
+            ContextUser: caller,
+            Provider: {} as unknown as IMetadataProvider,
+            Params: [
+                { Name: 'GraphName', Type: 'Input' as const, Value: 'MJ Canon' },
+                { Name: 'ResetProposalID', Type: 'Input' as const, Value: 'p-reset-906' },
+            ],
+        } as unknown as RunActionParams);
+        expect(errRes.Success).toBe(false);
+        expect(errRes.ResultCode).toBe('UNEXPECTED_ERROR');
+        expect(errRes.Message).toContain("Reset proposal 'p-reset-906' to Pending;");
+        expect(errRes.Message).toContain('downstream batch crash');
+    });
 });

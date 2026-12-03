@@ -188,7 +188,9 @@ describe('Findings 771, 801, 809 & 811: System-only blind review store refusal a
         );
         expect(sysScope.Refusal).toBeNull();
 
-        // Finding 811: Owner saved query on vwRecordChanges strips blind review EntityID rows AND refuses unprojected aggregates
+        // Findings 811 & 877: Owner saved query on vwRecordChanges strips projected blind-review EntityID rows,
+        // while unprojected aggregates (e.g. user-activity-summary.sql, detect-deletions.sql, SELECT COUNT(*))
+        // are allowed cleanly without string-matching refusal (the blind store has TrackRecordChanges=false).
         const ownerRows = await provider.filterRecordChangeQueryRowsIfNeeded(
             { ID: 'q-rc', Name: 'RC Query', QueryEntities: [] },
             'SELECT ID, EntityID FROM __mj.vwRecordChanges',
@@ -201,14 +203,13 @@ describe('Findings 771, 801, 809 & 811: System-only blind review store refusal a
         );
         expect(ownerRows).toEqual([{ ID: 'rc-2', EntityID: RC_ENTITY.ID }]);
 
-        await expect(
-            provider.filterRecordChangeQueryRowsIfNeeded(
-                { ID: 'q-rc-cnt', Name: 'RC Count', QueryEntities: [] },
-                'SELECT COUNT(*) AS Total FROM __mj.vwRecordChanges',
-                [{ Total: 5 }],
-                'q-rc-cnt',
-                OWNER_USER,
-            ),
-        ).rejects.toThrow(/refused/i);
+        const ownerAggRows = await provider.filterRecordChangeQueryRowsIfNeeded(
+            { ID: 'q-rc-cnt', Name: 'RC Count', QueryEntities: [] },
+            'SELECT COUNT(*) AS Total FROM __mj.vwRecordChanges',
+            [{ Total: 5 }],
+            'q-rc-cnt',
+            OWNER_USER,
+        );
+        expect(ownerAggRows).toEqual([{ Total: 5 }]);
     });
 });

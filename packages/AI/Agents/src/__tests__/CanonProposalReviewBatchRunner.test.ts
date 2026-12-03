@@ -1,4 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
+import * as CoreModule from '@memberjunction/core';
 import { RunView, WellKnownUserSource, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import {
     GraphEngine,
@@ -9,10 +10,14 @@ import {
 import * as ExpiryModule from '@memberjunction/core-entities';
 import { AIEngine } from '@memberjunction/aiengine';
 import {
+    BLIND_SAMPLE_REVIEW_FAILURE_MESSAGE,
+    BlindCalibrationReviewError,
     CANON_PROPOSAL_AI_REVIEW_PROMPT_NAME,
     CANON_PROPOSAL_REVIEWER_CONFIG_NAME,
     type ICanonAIReviewerModel,
 } from '../canon/CanonProposalAIReviewer';
+import * as ReviewerModule from '../canon/CanonProposalAIReviewer';
+import { ContentSourceBelongsToGraph } from '../canon/CanonProposalEvidenceHydrator';
 import { ResetFailedCanonProposalReview, RunCanonProposalReviewBatch } from '../canon/CanonProposalReviewBatchRunner';
 import {
     LoadProposalDependentsForReview,
@@ -156,7 +161,8 @@ describe('RunCanonProposalReviewBatch (Findings 633, 728–735, 739, 743 & 749)'
         const provider = {
             PlatformKey: 'sqlserver',
             SupportsEntityTransactions: true,
-            IsInEntityTransaction: () => true,
+            TransactionDepth: 1,
+            IsInTransaction: false,
             BeginEntityTransaction: vi.fn().mockResolvedValue({
                 Commit: vi.fn().mockResolvedValue(undefined),
                 Rollback: vi.fn().mockResolvedValue(undefined),
@@ -688,7 +694,8 @@ describe('RunCanonProposalReviewBatch (Findings 633, 728–735, 739, 743 & 749)'
                       : undefined,
             Entities: [{ ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs' }],
             SupportsEntityTransactions: true,
-            IsInEntityTransaction: () => true,
+            TransactionDepth: 1,
+            IsInTransaction: false,
             BeginEntityTransaction: vi.fn().mockResolvedValue({
                 Commit: vi.fn().mockResolvedValue(undefined),
                 Rollback: vi.fn().mockResolvedValue(undefined),
@@ -728,5 +735,125 @@ describe('RunCanonProposalReviewBatch (Findings 633, 728–735, 739, 743 & 749)'
         expect(res.Items[0].Success).toBe(true);
         expect(res.Items[0].AutoPromotionError).toContain('transient lock timeout on promotion');
         expect(proposal.AIReviewAttemptCount).toBe(0);
+    });
+
+    it('Findings 903, 905, 908 & 879/907: validates ContentSourceBelongsToGraph schema, withholds on chunk Read denial & non-Graphs canonical note scope, and logs BlindCalibrationReviewError.CauseDetail server-side only', async () => {
+        // Finding 903: ContentSource.GraphID overrides GraphOverlay.GraphID while GraphOverlay.TargetGraphs is ALWAYS also consulted!
+        const colWithTargetGraphs = {
+            GraphID: GRAPH_A,
+            Configuration: JSON.stringify({ GraphOverlay: { TargetGraphs: [{ GraphID: GRAPH_B }] } }),
+        };
+        expect(ContentSourceBelongsToGraph(colWithTargetGraphs, GRAPH_A)).toBe(true);
+        expect(ContentSourceBelongsToGraph(colWithTargetGraphs, GRAPH_B)).toBe(true);
+
+        const overlayOnly = {
+            GraphID: null,
+            Configuration: JSON.stringify({ GraphOverlay: { GraphID: GRAPH_B } }),
+        };
+        expect(ContentSourceBelongsToGraph(overlayOnly, GRAPH_B)).toBe(true);
+        expect(ContentSourceBelongsToGraph(overlayOnly, GRAPH_A)).toBe(false);
+
+        const colOverridesOverlay = {
+            GraphID: GRAPH_A,
+            Configuration: JSON.stringify({ GraphOverlay: { GraphID: GRAPH_B } }),
+        };
+        expect(ContentSourceBelongsToGraph(colOverridesOverlay, GRAPH_A)).toBe(true);
+        expect(ContentSourceBelongsToGraph(colOverridesOverlay, GRAPH_B)).toBe(false);
+
+        // Unconfigured or invented top-level keys return false
+        expect(ContentSourceBelongsToGraph({ GraphID: null, Configuration: null }, GRAPH_A)).toBe(false);
+        expect(ContentSourceBelongsToGraph({ GraphID: null, Configuration: JSON.stringify({ GraphID: GRAPH_A, TargetGraphID: GRAPH_A, GraphIDs: [GRAPH_A] }) }, GRAPH_A)).toBe(false);
+
+        // Findings 905 & 908: chunk Read permission denial withholds excerpts instead of throwing,
+        // and canonical note scoped to a non-Graphs entity is withheld!
+        vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockResolvedValue(true);
+        const chunkEntityId = 'eeeeeeee-0000-4000-8000-000000000001';
+        const provider = {
+            EntityByName: (name: string) =>
+                name === 'MJ: Content Item Chunks'
+                    ? { ID: chunkEntityId, Name: name }
+                    : name === 'MJ: Graphs'
+                      ? { ID: GRAPHS_ENTITY_ID, Name: name }
+                      : name === 'MJ: Users' || name === 'MJ: User Roles'
+                        ? undefined
+                        : { ID: `ent-${name}`, Name: name },
+            Entities: [{ ID: chunkEntityId, Name: 'MJ: Content Item Chunks' }],
+        } as unknown as IMetadataProvider;
+
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn().mockImplementation(async (p: { EntityName: string }) => {
+                if (p.EntityName === PROPOSAL_SOURCE_ENTITY) {
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: 'src-c', SourceEntityID: chunkEntityId, SourceRecordID: 'chunk-denied', SourceGraphConceptID: null, SourceGraphEdgeID: null, SourceNoteID: null },
+                            { ID: 'src-n', SourceEntityID: null, SourceRecordID: null, SourceGraphConceptID: null, SourceGraphEdgeID: null, SourceNoteID: 'note-non-graph-scope' },
+                        ],
+                        TotalRowCount: 2,
+                    };
+                }
+                if (p.EntityName === 'MJ: Content Item Chunks') {
+                    return { Success: false, Results: [], ErrorMessage: 'User does not have read permissions on MJ: Content Item Chunks' };
+                }
+                if (p.EntityName === 'MJ: AI Agent Notes') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: 'note-non-graph-scope',
+                                Status: 'Active',
+                                IsCanonical: true,
+                                UserID: USER.ID,
+                                PrimaryScopeEntityID: 'ent-some-other-entity',
+                                PrimaryScopeRecordID: GRAPH_A,
+                                Note: 'SECRET_NON_GRAPH_CANONICAL_NOTE',
+                            },
+                        ],
+                    };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as RunView);
+
+        const hydrated = await LoadProposalEvidenceLinksForReview('p-908', 25, USER, provider, {
+            TargetGraphID: GRAPH_A,
+            ProposerUserID: USER.ID,
+        });
+        expect(hydrated.ExcerptsWithheld).toBe(true);
+        expect(JSON.stringify(hydrated.Links)).not.toContain('SECRET_NON_GRAPH_CANONICAL_NOTE');
+
+        // Findings 879 & 907: BlindCalibrationReviewError logs CauseDetail on server via LogError while persisting fixed text
+        const logErrorSpy = vi.spyOn(CoreModule, 'LogError').mockImplementation(() => undefined);
+        const blindFailProp = makeProposal({ ID: 'p-blind-err-907' });
+        const errProvider = {
+            EntityByName: (name: string) => (name === 'MJ: Graphs' ? { ID: GRAPHS_ENTITY_ID, Name: name } : undefined),
+            Entities: [{ ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs' }],
+            GetEntityObject: vi.fn().mockResolvedValue(blindFailProp),
+        } as unknown as IMetadataProvider;
+        vi.spyOn(ReviewerModule, 'ReviewCanonProposalWithAI').mockRejectedValueOnce(
+            new BlindCalibrationReviewError('SERVER_ONLY_CAUSE_DETAIL_907'),
+        );
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn().mockImplementation(async (p: { EntityName: string }) => {
+                if (p.EntityName === PROPOSAL_LEDGER_ENTITY) return { Success: true, Results: [blindFailProp], TotalRowCount: 1 };
+                return { Success: true, Results: [] };
+            }),
+            RunViews: vi.fn().mockResolvedValue([
+                { Success: true, Results: [], TotalRowCount: 0 },
+                { Success: true, Results: [], TotalRowCount: 0 },
+            ]),
+        } as unknown as RunView);
+
+        const errBatch = await RunCanonProposalReviewBatch({
+            GraphIDs: [GRAPH_A],
+            AutoPromote: false,
+            RunProvisionalExpiry: false,
+            ContextUser: USER,
+            Provider: errProvider,
+        });
+        expect(errBatch.FailedCount).toBe(1);
+        expect(blindFailProp.AIReviewLastError).toBe(BLIND_SAMPLE_REVIEW_FAILURE_MESSAGE);
+        expect(blindFailProp.AIReviewLastError).not.toContain('SERVER_ONLY_CAUSE_DETAIL_907');
+        expect(logErrorSpy.mock.calls.some((args) => String(args[0]).includes('SERVER_ONLY_CAUSE_DETAIL_907'))).toBe(true);
     });
 });

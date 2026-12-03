@@ -57,6 +57,8 @@ export interface ParsedCanonReviewBrief {
     readonly ProposalSummary: string;
     readonly TargetSummary: string | null;
     readonly EvidenceLinks: ParsedReviewBriefEvidenceLink[];
+    readonly ExcerptsWithheld: boolean;
+    readonly ExcerptsWithheldReason: string | null;
     readonly Dependents: ParsedReviewBriefDependent[];
     readonly CaseFor: string[];
     readonly CaseAgainst: string[];
@@ -188,6 +190,8 @@ interface RawReviewBriefShape {
         AuthorityTier?: string | null;
         Excerpt?: string | null;
     }>;
+    ExcerptsWithheld?: boolean;
+    ExcerptsWithheldReason?: string | null;
     Dependents?: Array<{ Kind?: string; ID?: string; Name?: string; Relationship?: string }>;
     CaseFor?: string[];
     CaseAgainst?: string[];
@@ -280,6 +284,10 @@ export function ParseCanonReviewBrief(
                 AuthorityTier: e.AuthorityTier ?? null,
                 Excerpt: e.Excerpt ?? null,
             })),
+            ExcerptsWithheld: parsed.ExcerptsWithheld === true,
+            ExcerptsWithheldReason: typeof parsed.ExcerptsWithheldReason === 'string' && parsed.ExcerptsWithheldReason.trim().length > 0
+                ? parsed.ExcerptsWithheldReason.trim()
+                : null,
             Dependents: (parsed.Dependents ?? []).map((d) => ({
                 Kind: d.Kind ?? 'Concept',
                 ID: d.ID ?? '',
@@ -298,6 +306,8 @@ export function ParseCanonReviewBrief(
         ProposalSummary: fallback.Claim,
         TargetSummary: null,
         EvidenceLinks: [],
+        ExcerptsWithheld: false,
+        ExcerptsWithheldReason: null,
         Dependents: [],
         CaseFor: fallback.Rationale?.trim() ? [fallback.Rationale.trim()] : [],
         CaseAgainst: [],

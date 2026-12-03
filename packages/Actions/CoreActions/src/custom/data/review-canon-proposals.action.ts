@@ -83,112 +83,126 @@ export class ReviewCanonProposalsAction extends BaseAction {
             const runProvisionalExpiry = GetGraphActionBoolean(params, 'RunProvisionalExpiry', true);
 
             let resetCommitted = false;
-            if (resetProposalId) {
-                await ResetFailedCanonProposalReview(resetProposalId, params.ContextUser, provider);
-                resetCommitted = true;
-                // Finding 842: when caller requested reset-only (RunAIReview=false, RunProvisionalExpiry=false),
-                // return immediately after committing the reset so a batch step cannot report a false failure.
-                if (!runAIReview && !runProvisionalExpiry) {
-                    SetGraphActionOutput(params, 'ReviewedCount', 0);
-                    SetGraphActionOutput(params, 'AutoPromotedCount', 0);
-                    SetGraphActionOutput(params, 'ExpiredProvisionalRaisedCount', 0);
-                    return {
-                        Success: true,
-                        ResultCode: 'SUCCESS',
-                        Message: `Reset AI review state for proposal '${resetProposalId}' to Pending.`,
-                        ReviewedCount: 0,
-                        AutoPromotedCount: 0,
-                        FailedCount: 0,
-                        SkippedCount: 0,
-                        AttemptCapReachedCount: 0,
-                        PendingRemainingCount: 0,
-                        NonGraphScopeCount: 0,
-                        FailedReviewCount: 0,
-                        ExpiredProvisionalRaisedCount: 0,
-                    };
-                }
-            }
-
-            const graphIds: string[] = [];
-            if (graphName) {
-                const graph = await GraphEngine.Instance.GetGraphForUser(
-                    graphName,
-                    params.ContextUser,
-                    undefined,
-                    provider,
-                    'Execute',
-                );
-                if (!graph) {
-                    return {
-                        Success: false,
-                        ResultCode: 'GRAPH_NOT_FOUND',
-                        Message: `Graph '${graphName}' was not found, is not active, or caller lacks Use permission.`,
-                    };
-                }
-                graphIds.push(graph.ID);
-            } else {
-                const activeGraphs = (GraphEngine.Instance.Graphs ?? []).filter((g) => g.Status === 'Active');
-                for (const g of activeGraphs) {
-                    if (await GraphEngine.Instance.CanUserUseGraph(params.ContextUser, g.ID, provider)) {
-                        graphIds.push(g.ID);
+            const withResetPrefix = (msg: string): string =>
+                resetCommitted ? `Reset proposal '${resetProposalId}' to Pending; ${msg}` : msg;
+            try {
+                if (resetProposalId) {
+                    await ResetFailedCanonProposalReview(resetProposalId, params.ContextUser, provider);
+                    resetCommitted = true;
+                    // Finding 842: when caller requested reset-only (RunAIReview=false, RunProvisionalExpiry=false),
+                    // return immediately after committing the reset so a batch step cannot report a false failure.
+                    if (!runAIReview && !runProvisionalExpiry) {
+                        SetGraphActionOutput(params, 'ReviewedCount', 0);
+                        SetGraphActionOutput(params, 'AutoPromotedCount', 0);
+                        SetGraphActionOutput(params, 'ExpiredProvisionalRaisedCount', 0);
+                        return {
+                            Success: true,
+                            ResultCode: 'SUCCESS',
+                            Message: `Reset AI review state for proposal '${resetProposalId}' to Pending.`,
+                            ReviewedCount: 0,
+                            AutoPromotedCount: 0,
+                            FailedCount: 0,
+                            SkippedCount: 0,
+                            AttemptCapReachedCount: 0,
+                            PendingRemainingCount: 0,
+                            NonGraphScopeCount: 0,
+                            FailedReviewCount: 0,
+                            ExpiredProvisionalRaisedCount: 0,
+                        };
                     }
                 }
-                if (graphIds.length === 0) {
-                    return {
-                        Success: false,
-                        ResultCode: 'GRAPH_NOT_FOUND',
-                        Message: 'No active graphs available with Use permission for caller.',
-                    };
+
+                const graphIds: string[] = [];
+                if (graphName) {
+                    const graph = await GraphEngine.Instance.GetGraphForUser(
+                        graphName,
+                        params.ContextUser,
+                        undefined,
+                        provider,
+                        'Execute',
+                    );
+                    if (!graph) {
+                        return {
+                            Success: false,
+                            ResultCode: 'GRAPH_NOT_FOUND',
+                            Message: withResetPrefix(
+                                `Graph '${graphName}' was not found, is not active, or caller lacks Use permission.`,
+                            ),
+                        };
+                    }
+                    graphIds.push(graph.ID);
+                } else {
+                    const activeGraphs = (GraphEngine.Instance.Graphs ?? []).filter((g) => g.Status === 'Active');
+                    for (const g of activeGraphs) {
+                        if (await GraphEngine.Instance.CanUserUseGraph(params.ContextUser, g.ID, provider)) {
+                            graphIds.push(g.ID);
+                        }
+                    }
+                    if (graphIds.length === 0) {
+                        return {
+                            Success: false,
+                            ResultCode: 'GRAPH_NOT_FOUND',
+                            Message: withResetPrefix('No active graphs available with Use permission for caller.'),
+                        };
+                    }
                 }
+
+                const batchResult = await RunCanonProposalReviewBatch({
+                    GraphIDs: graphIds,
+                    ProposalID: proposalId ?? null,
+                    MaxProposals: maxProposals,
+                    RunAIReview: runAIReview,
+                    RunProvisionalExpiry: runProvisionalExpiry,
+                    AutoPromote: autoPromote,
+                    ContextUser: params.ContextUser,
+                    Provider: provider,
+                });
+
+                const expiredRaisedCount = batchResult.ExpiredProvisionalResults.reduce(
+                    (sum, r) => sum + r.RaisedProposalIDs.length,
+                    0,
+                );
+                SetGraphActionOutput(params, 'ReviewedCount', batchResult.ReviewedCount);
+                SetGraphActionOutput(params, 'AutoPromotedCount', batchResult.AutoPromotedCount);
+                SetGraphActionOutput(params, 'ExpiredProvisionalRaisedCount', expiredRaisedCount);
+
+                // Finding 732 & 842: surface both AI-review failures AND provisional-expiry errors as PARTIAL_FAILURE,
+                // clearly noting if ResetProposalID already committed before a batch failure.
+                const hasFailures = batchResult.FailedCount > 0 || batchResult.ExpiryErrors.length > 0;
+                return {
+                    Success: !hasFailures,
+                    ResultCode: hasFailures ? 'PARTIAL_FAILURE' : 'SUCCESS',
+                    Message: withResetPrefix(
+                        `Reviewed ${batchResult.ReviewedCount} proposal(s) (${batchResult.AutoPromotedCount} auto-promoted, ` +
+                        `${batchResult.FailedCount} failed, ${batchResult.PendingRemainingCount} pending remaining); ` +
+                        `raised ${expiredRaisedCount} expired-Provisional ratification request(s)` +
+                        (batchResult.ExpiryErrors.length > 0 ? ` (${batchResult.ExpiryErrors.length} expiry error(s)).` : '.'),
+                    ),
+                    ReviewedCount: batchResult.ReviewedCount,
+                    AutoPromotedCount: batchResult.AutoPromotedCount,
+                    FailedCount: batchResult.FailedCount,
+                    SkippedCount: batchResult.SkippedCount,
+                    AttemptCapReachedCount: batchResult.AttemptCapReachedCount,
+                    PendingRemainingCount: batchResult.PendingRemainingCount,
+                    NonGraphScopeCount: batchResult.NonGraphScopeCount,
+                    FailedReviewCount: batchResult.FailedReviewCount,
+                    ExpiredProvisionalRaisedCount: expiredRaisedCount,
+                    CapsApplied: batchResult.CapsApplied,
+                    Items: batchResult.Items,
+                    SkippedItems: batchResult.SkippedItems,
+                    ExpiredProvisionalResults: batchResult.ExpiredProvisionalResults,
+                    ExpiryErrors: batchResult.ExpiryErrors,
+                    AutonomySuggestions: batchResult.AutonomySuggestions,
+                };
+            } catch (error: unknown) {
+                const msg = error instanceof Error ? error.message : String(error);
+                LogError(`ReviewCanonProposalsAction failed: ${msg}`);
+                return {
+                    Success: false,
+                    ResultCode: 'UNEXPECTED_ERROR',
+                    Message: withResetPrefix(`Review Canon Proposals failed: ${msg}`),
+                };
             }
-
-            const batchResult = await RunCanonProposalReviewBatch({
-                GraphIDs: graphIds,
-                ProposalID: proposalId ?? null,
-                MaxProposals: maxProposals,
-                RunAIReview: runAIReview,
-                RunProvisionalExpiry: runProvisionalExpiry,
-                AutoPromote: autoPromote,
-                ContextUser: params.ContextUser,
-                Provider: provider,
-            });
-
-            const expiredRaisedCount = batchResult.ExpiredProvisionalResults.reduce(
-                (sum, r) => sum + r.RaisedProposalIDs.length,
-                0,
-            );
-            SetGraphActionOutput(params, 'ReviewedCount', batchResult.ReviewedCount);
-            SetGraphActionOutput(params, 'AutoPromotedCount', batchResult.AutoPromotedCount);
-            SetGraphActionOutput(params, 'ExpiredProvisionalRaisedCount', expiredRaisedCount);
-
-            // Finding 732 & 842: surface both AI-review failures AND provisional-expiry errors as PARTIAL_FAILURE,
-            // clearly noting if ResetProposalID already committed before a batch failure.
-            const hasFailures = batchResult.FailedCount > 0 || batchResult.ExpiryErrors.length > 0;
-            const resetPrefix = resetCommitted ? `Reset proposal '${resetProposalId}' to Pending; ` : '';
-            return {
-                Success: !hasFailures,
-                ResultCode: hasFailures ? 'PARTIAL_FAILURE' : 'SUCCESS',
-                Message:
-                    `${resetPrefix}Reviewed ${batchResult.ReviewedCount} proposal(s) (${batchResult.AutoPromotedCount} auto-promoted, ` +
-                    `${batchResult.FailedCount} failed, ${batchResult.PendingRemainingCount} pending remaining); ` +
-                    `raised ${expiredRaisedCount} expired-Provisional ratification request(s)` +
-                    (batchResult.ExpiryErrors.length > 0 ? ` (${batchResult.ExpiryErrors.length} expiry error(s)).` : '.'),
-                ReviewedCount: batchResult.ReviewedCount,
-                AutoPromotedCount: batchResult.AutoPromotedCount,
-                FailedCount: batchResult.FailedCount,
-                SkippedCount: batchResult.SkippedCount,
-                AttemptCapReachedCount: batchResult.AttemptCapReachedCount,
-                PendingRemainingCount: batchResult.PendingRemainingCount,
-                NonGraphScopeCount: batchResult.NonGraphScopeCount,
-                FailedReviewCount: batchResult.FailedReviewCount,
-                ExpiredProvisionalRaisedCount: expiredRaisedCount,
-                CapsApplied: batchResult.CapsApplied,
-                Items: batchResult.Items,
-                SkippedItems: batchResult.SkippedItems,
-                ExpiredProvisionalResults: batchResult.ExpiredProvisionalResults,
-                ExpiryErrors: batchResult.ExpiryErrors,
-                AutonomySuggestions: batchResult.AutonomySuggestions,
-            };
         } catch (error: unknown) {
             const msg = error instanceof Error ? error.message : String(error);
             LogError(`ReviewCanonProposalsAction failed: ${msg}`);

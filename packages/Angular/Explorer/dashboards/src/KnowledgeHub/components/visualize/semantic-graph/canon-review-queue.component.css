@@ -455,6 +455,20 @@
   color: var(--mj-text-secondary);
 }
 
+.evidence-withheld-callout {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  border-radius: var(--mj-radius-sm, 6px);
+  border: 1px solid var(--mj-status-warning-border, var(--mj-status-warning));
+  background: var(--mj-status-warning-bg);
+  color: var(--mj-status-warning-text, var(--mj-status-warning));
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
 .brief-markdown {
   margin: 0;
   white-space: pre-wrap;

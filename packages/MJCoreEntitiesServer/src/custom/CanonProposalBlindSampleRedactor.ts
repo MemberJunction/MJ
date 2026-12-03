@@ -171,8 +171,9 @@ export const CanonProposalBlindReviewPostRunViewHook: PostRunViewHook = async (
     const rawEntityName = typeof params?.EntityName === 'string' ? params.EntityName.trim() : '';
     const provider = hookProvider ?? contextUser?.OwningProvider ?? Metadata.Provider;
     if (!provider) {
-        if ((!rawEntityName || isBlindReviewEntityName(rawEntityName, null)) && !IsAuthorizedForBlindReviewStore(contextUser)) {
-            LogError('CanonProposalBlindReviewPostRunViewHook: no provider resolved for blind/unresolved read; failing closed (Decision A50 / Finding 792).');
+        // Finding 878: narrow no-provider fail-closed check to explicit blind-review requests, matching PreRunView.
+        if (rawEntityName && isBlindReviewEntityName(rawEntityName, null) && !IsAuthorizedForBlindReviewStore(contextUser)) {
+            LogError('CanonProposalBlindReviewPostRunViewHook: no provider resolved for blind-review read; failing closed (Decision A50 / Finding 878).');
             return {
                 ...result,
                 Success: false,

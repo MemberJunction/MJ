@@ -438,6 +438,8 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
                 ImpactLevel: 'Medium',
                 ConfidenceScore: 0.8,
                 EvidenceLinks: [],
+                ExcerptsWithheld: true,
+                ExcerptsWithheldReason: '1 evidence excerpt withheld due to source graph scope.',
                 Dependents: [],
                 ReviewerModelID: REVIEWER_MODEL_ID,
                 OverruleFewShotExamples: [],
@@ -446,10 +448,17 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
             });
 
             expect(executePrompt).toHaveBeenCalledTimes(1);
-            const calledParams = executePrompt.mock.calls[0][0] as { override?: { modelId?: string }; OmitResultAndMessagesInRunLog?: boolean };
+            const calledParams = executePrompt.mock.calls[0][0] as {
+                override?: { modelId?: string };
+                OmitResultAndMessagesInRunLog?: boolean;
+                data?: Record<string, unknown>;
+            };
             expect(calledParams.override?.modelId).toBe(REVIEWER_MODEL_ID);
             // Finding 772: blind sample suppresses plaintext Result & Messages in MJ: AI Prompt Runs!
             expect(calledParams.OmitResultAndMessagesInRunLog).toBe(true);
+            // Finding 904: ExcerptsWithheld flag & reason reach the AI reviewer prompt payload
+            expect(calledParams.data?.ExcerptsWithheld).toBe(true);
+            expect(calledParams.data?.ExcerptsWithheldReason).toBe('1 evidence excerpt withheld due to source graph scope.');
             expect(out.Decision).toBe('Needs Revision');
             expect(out.Confidence).toBe(0.72);
             expect(out.ActualModelID).toBe(REVIEWER_MODEL_ID);
@@ -458,20 +467,44 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
         });
     });
 
-    describe('ReviewCanonProposalWithAI (Decision A50 & Findings 752–861)', () => {
-        it('Decision A50 (Findings 752, 807, 836, 861 & 868): blind sample writes secret verdict via SQL in tx, never auto-promotes (while non-blind twin DOES), and redacts blind failures', async () => {
-            const CONCEPT_TARGET_ID = 'cccccccc-0000-4000-8000-000000000099';
-            const proposal = makeMockProposal({ AppliedGraphConceptID: CONCEPT_TARGET_ID });
-            const sqlCalls: Array<{ sql: string; params: unknown[] }> = [];
-            const commitMock = vi.fn().mockResolvedValue(undefined);
-            const beginTxMock = vi.fn().mockResolvedValue({
-                Commit: commitMock,
-                Rollback: vi.fn().mockResolvedValue(undefined),
-            });
-            const makeTxSqlProvider = (proposalIdForLock: string): IMetadataProvider => ({
+    describe('ReviewCanonProposalWithAI (Decision A50 & Findings 752–935)', () => {
+        const sharedCalibration = {
+            GraphID: GRAPH_A_ID,
+            DecisionClass: 'Create Canon Concept',
+            FewShotExamples: [
+                {
+                    ProposalID: 'prev-1',
+                    ProposalType: 'Create Canon Concept' as const,
+                    Title: 'Old Metric',
+                    Claim: 'Old claim',
+                    AIReviewerDecision: 'Approve' as const,
+                    HumanOutcome: 'Rejected' as const,
+                    HumanOverruleReason: 'Needs finance owner approval',
+                },
+            ],
+            GraphStats: { TotalDecided: 10, AgreedCount: 6, OverruledCount: 4 },
+            BlindSampleStats: { TotalDecided: 2, AgreedCount: 1, OverruledCount: 1 },
+            CrossGraphStats: { TotalDecided: 100, AgreedCount: 90, OverruledCount: 10 },
+        };
+
+        const makeTxSqlProvider = (
+            proposalIdForLock: string,
+            hooks: {
+                sqlCalls?: Array<{ sql: string; params: unknown[] }>;
+                commitMock?: ReturnType<typeof vi.fn>;
+                rollbackMock?: ReturnType<typeof vi.fn>;
+                beginTxMock?: ReturnType<typeof vi.fn>;
+            } = {},
+        ): IMetadataProvider => {
+            const commitMock = hooks.commitMock ?? vi.fn().mockResolvedValue(undefined);
+            const rollbackMock = hooks.rollbackMock ?? vi.fn().mockResolvedValue(undefined);
+            const beginTxMock = hooks.beginTxMock ?? vi.fn().mockResolvedValue({ Commit: commitMock, Rollback: rollbackMock });
+            return {
                 PlatformKey: 'sqlserver',
                 SupportsEntityTransactions: true,
-                IsInEntityTransaction: () => true,
+                // Finding 931: real DatabaseProviderBase shape (TransactionDepth > 0 during active tx)
+                TransactionDepth: 1,
+                IsInTransaction: false,
                 BeginEntityTransaction: beginTxMock,
                 QuoteIdentifier: (c: string) => `[${c}]`,
                 QuoteSchemaAndView: (s: string, t: string) => `[${s}].[${t}]`,
@@ -486,15 +519,39 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
                     return undefined;
                 },
                 ExecuteSQL: vi.fn().mockImplementation(async (sql: string, params: unknown[] = []) => {
-                    sqlCalls.push({ sql, params });
+                    hooks.sqlCalls?.push({ sql, params });
                     if (sql.includes('AIAgentLearningCycleProposal') && sql.includes('SELECT')) {
                         return [{ ID: proposalIdForLock, Status: 'Awaiting Approval', AIReviewedAt: null }];
                     }
                     return [];
                 }),
-            }) as unknown as IMetadataProvider;
+            } as unknown as IMetadataProvider;
+        };
 
-            const mockProvider = makeTxSqlProvider(PROPOSAL_ID);
+        const makeApproveReviewer = (receivedInputs?: CanonAIReviewModelInput[]): ICanonAIReviewerModel => ({
+            Review: async (input) => {
+                receivedInputs?.push(input);
+                return {
+                    Decision: 'Approve',
+                    Rationale: 'Consistent with prior board guidance.',
+                    Confidence: 0.9,
+                    CaseFor: ['Direct citation from policy'],
+                    CaseAgainst: ['Minor wording overlap with legacy KPI'],
+                    ActualModelID: REVIEWER_MODEL_ID,
+                };
+            },
+        });
+
+        it('Decision A50 (Findings 752, 861 & 904): blind sample writes secret verdict via SQL in tx, forwards ExcerptsWithheld to model, and never auto-promotes (while non-blind twin DOES)', async () => {
+            const CONCEPT_TARGET_ID = 'cccccccc-0000-4000-8000-000000000099';
+            const proposal = makeMockProposal({ AppliedGraphConceptID: CONCEPT_TARGET_ID });
+            const sqlCalls: Array<{ sql: string; params: unknown[] }> = [];
+            const commitMock = vi.fn().mockResolvedValue(undefined);
+            const beginTxMock = vi.fn().mockResolvedValue({
+                Commit: commitMock,
+                Rollback: vi.fn().mockResolvedValue(undefined),
+            });
+            const mockProvider = makeTxSqlProvider(PROPOSAL_ID, { sqlCalls, commitMock, beginTxMock });
             const autoPromoteSpy = vi.spyOn(CoreEntitiesModule, 'ApplyAutomaticProposalPromotion').mockResolvedValue({
                 Promoted: true,
                 TargetStatus: 'Approved',
@@ -502,49 +559,19 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
             } as unknown as Awaited<ReturnType<typeof CoreEntitiesModule.ApplyAutomaticProposalPromotion>>);
 
             const receivedInputs: CanonAIReviewModelInput[] = [];
-            const fakeReviewer: ICanonAIReviewerModel = {
-                Review: async (input) => {
-                    receivedInputs.push(input);
-                    return {
-                        Decision: 'Approve',
-                        Rationale: 'Consistent with prior board guidance.',
-                        Confidence: 0.9,
-                        CaseFor: ['Direct citation from policy'],
-                        CaseAgainst: ['Minor wording overlap with legacy KPI'],
-                        ActualModelID: REVIEWER_MODEL_ID,
-                    };
-                },
-            };
-
-            const sharedCalibration = {
-                GraphID: GRAPH_A_ID,
-                DecisionClass: 'Create Canon Concept',
-                FewShotExamples: [
-                    {
-                        ProposalID: 'prev-1',
-                        ProposalType: 'Create Canon Concept' as const,
-                        Title: 'Old Metric',
-                        Claim: 'Old claim',
-                        AIReviewerDecision: 'Approve' as const,
-                        HumanOutcome: 'Rejected' as const,
-                        HumanOverruleReason: 'Needs finance owner approval',
-                    },
-                ],
-                GraphStats: { TotalDecided: 10, AgreedCount: 6, OverruledCount: 4 },
-                BlindSampleStats: { TotalDecided: 2, AgreedCount: 1, OverruledCount: 1 },
-                CrossGraphStats: { TotalDecided: 100, AgreedCount: 90, OverruledCount: 10 },
-            };
-
+            const fakeReviewer = makeApproveReviewer(receivedInputs);
             const reviewedAt = new Date('2026-12-02T22:00:00Z');
             const result = await ReviewCanonProposalWithAI({
                 Proposal: proposal,
                 GraphID: GRAPH_A_ID,
                 ReviewerModelID: REVIEWER_MODEL_ID,
                 TargetSummary: 'Sales Canon -> Qualified Pipeline',
+                ExcerptsWithheld: true,
+                ExcerptsWithheldReason: '1 excerpt withheld due to graph scope',
                 ReviewerModel: fakeReviewer,
                 CalibrationContext: sharedCalibration,
-                BlindSampleRate: 1, // Force blind sample -> Decision A50 vault isolation!
-                AutoPromoteAfterReview: true, // Finding 753/861: blind sample MUST NEVER auto-promote even with target ID!
+                BlindSampleRate: 1,
+                AutoPromoteAfterReview: true,
                 ReviewedAt: reviewedAt,
                 ContextUser: TEST_USER,
                 Provider: mockProvider,
@@ -552,6 +579,10 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
 
             expect(receivedInputs).toHaveLength(1);
             expect(receivedInputs[0].OverruleFewShotExamples).toHaveLength(1);
+            expect(receivedInputs[0].IsBlindSample).toBe(true);
+            // Finding 904: ExcerptsWithheld & ExcerptsWithheldReason forwarded to reviewer model!
+            expect(receivedInputs[0].ExcerptsWithheld).toBe(true);
+            expect(receivedInputs[0].ExcerptsWithheldReason).toBe('1 excerpt withheld due to graph scope');
             expect(proposal.AIReviewerModelID).toBe(REVIEWER_MODEL_ID);
             expect(proposal.AIReviewerDecision).toBeNull();
             expect(proposal.AIReviewerRationale).toBeNull();
@@ -561,12 +592,9 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
             expect(proposal.Save).toHaveBeenCalledTimes(1);
             expect(beginTxMock).toHaveBeenCalledTimes(1);
             expect(commitMock).toHaveBeenCalledTimes(1);
-            expect(receivedInputs[0].IsBlindSample).toBe(true);
-            // Finding 861: blind item did NOT call ApplyAutomaticProposalPromotion even though AppliedGraphConceptID is set!
             expect(autoPromoteSpy).not.toHaveBeenCalled();
             expect(result.AutoPromotionResult).toBeNull();
 
-            // Verify secret verdict persisted to server-only AIAgentProposalBlindReview via parameterized SQL
             const insertCall = sqlCalls.find((c) => c.sql.includes('INSERT INTO') && c.sql.includes('AIAgentProposalBlindReview'));
             expect(insertCall).toBeTruthy();
             expect(insertCall!.params[0]).toBe(PROPOSAL_ID);
@@ -575,14 +603,14 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
             expect(insertCall!.params[3]).toBe(result.CalibratedConfidence);
             expect(String(insertCall!.params[4])).toContain('Consistent with prior board guidance.');
 
-            // Ledger ReviewBrief holds IsRecommendationHidden=true and Recommendation=null (zero secret data!)
             const storedBrief = JSON.parse(proposal.ReviewBrief ?? '{}') as CanonReviewBrief;
             expect(storedBrief.IsRecommendationHidden).toBe(true);
             expect(storedBrief.DisplayedRecommendation).toBeNull();
             expect(storedBrief.Recommendation).toBeNull();
+            expect(storedBrief.ExcerptsWithheld).toBe(true);
             expect(result.MarkdownBrief).toContain('Blind Review Sample (D41)');
 
-            // Finding 861: non-blind TWIN with identical target ID DOES call ApplyAutomaticProposalPromotion!
+            // Non-blind twin with identical target ID DOES call ApplyAutomaticProposalPromotion
             const nonBlindProposal = makeMockProposal({ ID: '99999999-9999-4999-8999-999999999991', AppliedGraphConceptID: CONCEPT_TARGET_ID });
             const nonBlindResult = await ReviewCanonProposalWithAI({
                 Proposal: nonBlindProposal,
@@ -591,7 +619,7 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
                 TargetSummary: 'Sales Canon -> Qualified Pipeline',
                 ReviewerModel: fakeReviewer,
                 CalibrationContext: sharedCalibration,
-                BlindSampleRate: 0, // Non-blind twin!
+                BlindSampleRate: 0,
                 AutoPromoteAfterReview: true,
                 ReviewedAt: reviewedAt,
                 ContextUser: TEST_USER,
@@ -599,8 +627,12 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
             });
             expect(autoPromoteSpy).toHaveBeenCalledTimes(1);
             expect(nonBlindResult.AutoPromotionResult?.Promoted).toBe(true);
+        });
 
-            // Finding 836: failure on a blind sample throws BlindCalibrationReviewError with fixed message (no secret confidence leak!)
+        it('Findings 781, 807 & 836: redacts blind review failures and fails closed on non-tx or missing blind entity metadata', async () => {
+            const fakeReviewer = makeApproveReviewer();
+            const mockProvider = makeTxSqlProvider(PROPOSAL_ID);
+
             await expect(
                 ReviewCanonProposalWithAI({
                     Proposal: makeMockProposal({ ID: '99999999-9999-4999-8999-999999999992' }),
@@ -619,7 +651,6 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
                 }),
             ).rejects.toThrow(/blind calibration sample; details withheld/i);
 
-            // Findings 781 & 807: fail closed when provider lacks entity transactions OR lacks ExecuteSQL!
             const nonTxProvider = { EntityByName: () => ({ ID: 'ent-blind', Name: PROPOSAL_BLIND_REVIEW_ENTITY }) } as unknown as IMetadataProvider;
             await expect(
                 ReviewCanonProposalWithAI({
@@ -628,14 +659,7 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
                     ReviewerModelID: REVIEWER_MODEL_ID,
                     TargetSummary: 'T',
                     ReviewerModel: fakeReviewer,
-                    CalibrationContext: {
-                        GraphID: GRAPH_A_ID,
-                        DecisionClass: 'Create Canon Concept',
-                        FewShotExamples: [],
-                        GraphStats: { TotalDecided: 0, AgreedCount: 0, OverruledCount: 0 },
-                        BlindSampleStats: { TotalDecided: 0, AgreedCount: 0, OverruledCount: 0 },
-                        CrossGraphStats: { TotalDecided: 0, AgreedCount: 0, OverruledCount: 0 },
-                    },
+                    CalibrationContext: sharedCalibration,
                     BlindSampleRate: 0,
                     ContextUser: TEST_USER,
                     Provider: nonTxProvider,
@@ -653,14 +677,7 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
                 ReviewerModelID: REVIEWER_MODEL_ID,
                 TargetSummary: 'T',
                 ReviewerModel: fakeReviewer,
-                CalibrationContext: {
-                    GraphID: GRAPH_A_ID,
-                    DecisionClass: 'Create Canon Concept',
-                    FewShotExamples: [],
-                    GraphStats: { TotalDecided: 0, AgreedCount: 0, OverruledCount: 0 },
-                    BlindSampleStats: { TotalDecided: 0, AgreedCount: 0, OverruledCount: 0 },
-                    CrossGraphStats: { TotalDecided: 0, AgreedCount: 0, OverruledCount: 0 },
-                },
+                CalibrationContext: sharedCalibration,
                 BlindSampleRate: 1,
                 ContextUser: TEST_USER,
                 Provider: missingBlindEntityProvider,
@@ -668,6 +685,50 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
             expect(missingEntityErr).toBeInstanceOf(Error);
             expect((missingEntityErr as Error).message).toMatch(/blind calibration sample; details withheld/i);
             expect(String((missingEntityErr as { CauseDetail?: unknown }).CauseDetail)).toMatch(/entity metadata is unavailable/i);
+        });
+
+        it('Finding 935: rolls back transaction and restores all stamped proposal fields when proposal.Save() returns false', async () => {
+            const commitMock = vi.fn().mockResolvedValue(undefined);
+            const rollbackMock = vi.fn().mockResolvedValue(undefined);
+            const provider = makeTxSqlProvider(PROPOSAL_ID, { commitMock, rollbackMock });
+            const failingSaveProposal = makeMockProposal({
+                AIReviewerModelID: null,
+                AIReviewerDecision: null,
+                AIReviewerRationale: null,
+                AIReviewerConfidence: null,
+                AIReviewedAt: null,
+                ReviewBrief: null,
+                AIReviewState: 'Retrying',
+                AIReviewLastError: 'previous transient error',
+                Save: vi.fn().mockResolvedValue(false),
+                LatestResult: { CompleteMessage: 'DB constraint rejected save' } as MJAIAgentLearningCycleProposalEntity['LatestResult'],
+            });
+
+            await expect(
+                ReviewCanonProposalWithAI({
+                    Proposal: failingSaveProposal,
+                    GraphID: GRAPH_A_ID,
+                    ReviewerModelID: REVIEWER_MODEL_ID,
+                    TargetSummary: 'Sales Canon -> Save False',
+                    ReviewerModel: makeApproveReviewer(),
+                    CalibrationContext: sharedCalibration,
+                    BlindSampleRate: 0,
+                    ReviewedAt: new Date('2026-12-03T01:00:00Z'),
+                    ContextUser: TEST_USER,
+                    Provider: provider,
+                }),
+            ).rejects.toThrow(/DB constraint rejected save/i);
+
+            expect(rollbackMock).toHaveBeenCalledTimes(1);
+            expect(commitMock).not.toHaveBeenCalled();
+            expect(failingSaveProposal.AIReviewerModelID).toBeNull();
+            expect(failingSaveProposal.AIReviewerDecision).toBeNull();
+            expect(failingSaveProposal.AIReviewerRationale).toBeNull();
+            expect(failingSaveProposal.AIReviewerConfidence).toBeNull();
+            expect(failingSaveProposal.AIReviewedAt).toBeNull();
+            expect(failingSaveProposal.ReviewBrief).toBeNull();
+            expect(failingSaveProposal.AIReviewState).toBe('Retrying');
+            expect(failingSaveProposal.AIReviewLastError).toBe('previous transient error');
         });
 
         it('throws if reviewer model fails over and reports ActualModelID equal to ProposingModelID', async () => {

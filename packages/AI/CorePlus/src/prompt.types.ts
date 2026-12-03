@@ -883,7 +883,14 @@ export class AIPromptParams extends AIModelRunParams {
  */
 export type AIPromptExecutionScope = Pick<
   AIPromptParams,
-  'contextUser' | 'provider' | 'configurationId' | 'apiKeys' | 'APIKeyResolver' | 'credentialId' | 'CredentialScope'
+  | 'contextUser'
+  | 'provider'
+  | 'configurationId'
+  | 'apiKeys'
+  | 'APIKeyResolver'
+  | 'credentialId'
+  | 'CredentialScope'
+  | 'OmitResultAndMessagesInRunLog'
 >;
 
 /**
@@ -902,6 +909,7 @@ export function PickPromptExecutionScope(params: AIPromptExecutionScope): AIProm
     APIKeyResolver: params.APIKeyResolver,
     credentialId: params.credentialId,
     CredentialScope: params.CredentialScope,
+    OmitResultAndMessagesInRunLog: params.OmitResultAndMessagesInRunLog,
   } satisfies Record<keyof AIPromptExecutionScope, AIPromptExecutionScope[keyof AIPromptExecutionScope]>;
 }
 
