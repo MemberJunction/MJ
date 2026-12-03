@@ -63,9 +63,31 @@ describe('#750 TestingFramework Engine fixes (Red-first on next)', () => {
         });
     });
 
-    it('G-J: AgentEvalDriver returns a failed OracleResult when a configured oracle is not registered', async () => {
+    it('G-B: RubricOracle returns failed OracleResult when configured contentShaper is not registered', async () => {
+        const evaluateRecord = vi.fn();
+        const oracle = new RubricOracle({ EvaluateRecord: evaluateRecord });
+
+        const res = await oracle.evaluate(
+            {
+                test: { ID: 't-1' } as never,
+                expectedOutput: {},
+                actualOutput: {},
+                targetEntity: {} as never,
+                contextUser: {} as never,
+                testRunId: 'tr-1',
+            },
+            { rubricId: 'rub-1', contentShaper: 'test:unregistered-shaper-750' },
+        );
+
+        expect(res.passed).toBe(false);
+        expect(res.score).toBe(0);
+        expect(res.message.toLowerCase()).toContain('not registered');
+        expect(evaluateRecord).not.toHaveBeenCalled();
+    });
+
+    it('G-J: AgentEvalDriver returns a failed OracleResult when a configured oracle is not registered (single-turn & all-turns)', async () => {
         const driver = new AgentEvalDriver();
-        const runOracles = (driver as unknown as {
+        const runSingleTurn = (driver as unknown as {
             runOraclesForSingleTurn: (
                 config: unknown,
                 turn: unknown,
@@ -75,27 +97,55 @@ describe('#750 TestingFramework Engine fixes (Red-first on next)', () => {
                 prefix?: string,
             ) => Promise<Array<{ oracleType: string; passed: boolean; score: number; message: string }>>;
         }).runOraclesForSingleTurn.bind(driver);
+        const runAllTurns = (driver as unknown as {
+            runOraclesForAllTurns: (
+                config: unknown,
+                turns: unknown[],
+                turnResults: unknown[],
+                expected: unknown,
+                context: unknown,
+            ) => Promise<Array<{ oracleType: string; passed: boolean; score: number; message: string }>>;
+        }).runOraclesForAllTurns.bind(driver);
 
         (driver as unknown as { buildJudgeEvidence: () => Promise<undefined> }).buildJudgeEvidence = vi.fn().mockResolvedValue(undefined);
 
-        const results = await runOracles(
+        const ctx = {
+            oracleRegistry: new Map(),
+            test: { ID: 't-1' },
+            testRun: { ID: 'tr-1' },
+            contextUser: {},
+        };
+
+        const singleResults = await runSingleTurn(
             { oracles: [{ type: 'missing-oracle-xyz', config: {} }] },
             { userMessage: 'hi' },
             { agentRun: { ID: 'run-1' }, outputPayload: {} },
             {},
-            {
-                oracleRegistry: new Map(),
-                test: { ID: 't-1' },
-                testRun: { ID: 'tr-1' },
-                contextUser: {},
-            },
+            ctx,
         );
 
-        expect(results).toHaveLength(1);
-        expect(results[0].oracleType).toBe('missing-oracle-xyz');
-        expect(results[0].passed).toBe(false);
-        expect(results[0].score).toBe(0);
-        expect(results[0].message.toLowerCase()).toContain('not registered');
+        expect(singleResults).toHaveLength(1);
+        expect(singleResults[0].oracleType).toBe('missing-oracle-xyz');
+        expect(singleResults[0].passed).toBe(false);
+        expect(singleResults[0].score).toBe(0);
+        expect(singleResults[0].message.toLowerCase()).toContain('not registered');
+
+        const allTurnsResults = await runAllTurns(
+            { oracles: [{ type: 'missing-oracle-all-turns', config: {} }] },
+            [{ userMessage: 'turn 1' }, { userMessage: 'turn 2' }],
+            [
+                { turnNumber: 1, agentRun: { ID: 'run-1' }, outputPayload: {} },
+                { turnNumber: 2, agentRun: { ID: 'run-2' }, outputPayload: {} },
+            ],
+            {},
+            ctx,
+        );
+
+        expect(allTurnsResults).toHaveLength(1);
+        expect(allTurnsResults[0].oracleType).toBe('missing-oracle-all-turns');
+        expect(allTurnsResults[0].passed).toBe(false);
+        expect(allTurnsResults[0].score).toBe(0);
+        expect(allTurnsResults[0].message.toLowerCase()).toContain('not registered');
     });
 
     it('G-F1: TestEngine suite path honors options.repeatCountOverride over test.RepeatCount', async () => {
