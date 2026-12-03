@@ -4783,9 +4783,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             `INNER JOIN ${provider.QuoteSchemaAndView(schema, 'vwEntities')} e ON di.${provider.QuoteIdentifier('EntityID')} = e.${provider.QuoteIdentifier('ID')} ` +
             `WHERE d.${provider.QuoteIdentifier('Name')} = ${provider.BuildParameterPlaceholder(0)}`;
 
-        const items = await provider.ExecuteSQL<Record<string, unknown>>(
-            sSQL, [datasetName], { ignoreAmbientTransaction: this.datasetReadsOnPool(datasetName) }, contextUser,
-        );
+        // The items read and the status batch take the same route, as in GetDatasetByName.
+        const readOptions: ExecuteSQLOptions = { ignoreAmbientTransaction: this.datasetReadsOnPool(datasetName) };
+        const items = await provider.ExecuteSQL<Record<string, unknown>>(sSQL, [datasetName], readOptions, contextUser);
 
         if (!items || items.length === 0) {
             return {
@@ -4855,7 +4855,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
         let batchResults: Record<string, unknown>[][] = [];
         try {
-            batchResults = await provider.ExecuteSQLBatch(queries, undefined, undefined, contextUser);
+            batchResults = await provider.ExecuteSQLBatch(
+                queries, undefined, { ignoreAmbientTransaction: readOptions.ignoreAmbientTransaction }, contextUser,
+            );
         } catch (err) {
             LogError(`GetDatasetStatusByName: Batch execution failed: ${err instanceof Error ? err.message : String(err)}`);
         }
