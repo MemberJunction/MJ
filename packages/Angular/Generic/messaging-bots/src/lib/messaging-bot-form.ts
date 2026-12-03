@@ -1,0 +1,152 @@
+import {
+    Base64ToBytes,
+    CheckMessagingBotInput,
+    MakeBotPath,
+    ReadPngImageSize,
+    TEAMS_APP_TEXT_LIMITS,
+    TEAMS_COLOR_ICON_SIZE,
+    type MessagingBotAppSettings,
+    type MessagingBotFieldError,
+    type MessagingBotRow,
+    type MessagingBotsSaveInput,
+} from '@memberjunction/core-entities';
+import { UUIDsEqual } from '@memberjunction/global';
+
+/** Places where people can use a Teams app. */
+export type TeamsAppScope = 'personal' | 'team' | 'groupChat';
+
+/** The values of the publish dialog. */
+export interface MessagingBotFormValues {
+    BotID: string | null;
+    AgentID: string | null;
+    Name: string;
+    AppID: string;
+    /** Empty on an edit keeps the saved tenant. */
+    TenantID: string;
+    /** Empty on an edit keeps the saved secret. */
+    ClientSecret: string;
+    ShortName: string;
+    ShortDescription: string;
+    FullDescription: string;
+    ColorIconPngBase64: string | null;
+    Scopes: TeamsAppScope[];
+}
+
+/** The agent fields the dialog uses. */
+export interface FormAgent {
+    ID: string;
+    Name: string | null;
+    Description: string | null;
+    LogoURL: string | null;
+}
+
+/** The bot fields the dialog uses. */
+export interface FormBot {
+    ID: string;
+    AgentID: string | null;
+    Name: string;
+    AppID: string;
+    AppSettingsObject: MessagingBotAppSettings | null;
+}
+
+/** Scopes of a new app: 1:1 chat and teams. */
+export const DEFAULT_FORM_SCOPES: readonly TeamsAppScope[] = ['personal', 'team'];
+
+/** Name of a new main bot. */
+export const DEFAULT_MAIN_BOT_NAME = 'MJ Bot';
+
+const PNG_DATA_URL_PREFIX = 'data:image/png;base64,';
+
+/** The values of a new bot. An agent bot gets its texts and icon from the agent; the main bot leaves them to the server defaults. */
+export function NewBotForm(agent: FormAgent | null, defaultTenantID: string | null | undefined): MessagingBotFormValues {
+    const description = (agent?.Description ?? '').replace(/\s+/g, ' ').trim();
+    const firstSentence = description.split(/(?<=[.!?])\s/)[0] ?? '';
+    const name = agent?.Name ?? DEFAULT_MAIN_BOT_NAME;
+    return {
+        BotID: null,
+        AgentID: agent?.ID ?? null,
+        Name: name,
+        AppID: '',
+        TenantID: defaultTenantID ?? '',
+        ClientSecret: '',
+        ShortName: agent ? name.slice(0, TEAMS_APP_TEXT_LIMITS.ShortName) : '',
+        ShortDescription: agent ? firstSentence.slice(0, TEAMS_APP_TEXT_LIMITS.ShortDescription) : '',
+        FullDescription: agent ? description.slice(0, TEAMS_APP_TEXT_LIMITS.FullDescription) : '',
+        ColorIconPngBase64: agent ? IconFromLogoURL(agent.LogoURL) : null,
+        Scopes: [...DEFAULT_FORM_SCOPES],
+    };
+}
+
+/** The values of an existing bot. The tenant and secret stay empty, so the saved values are kept. */
+export function EditBotForm(bot: FormBot): MessagingBotFormValues {
+    const settings = bot.AppSettingsObject ?? {};
+    return {
+        BotID: bot.ID,
+        AgentID: bot.AgentID,
+        Name: bot.Name,
+        AppID: bot.AppID,
+        TenantID: '',
+        ClientSecret: '',
+        ShortName: settings.ShortName ?? '',
+        ShortDescription: settings.ShortDescription ?? '',
+        FullDescription: settings.FullDescription ?? '',
+        ColorIconPngBase64: settings.ColorIconPngBase64 ?? null,
+        Scopes: settings.Scopes?.length ? [...settings.Scopes] : [...DEFAULT_FORM_SCOPES],
+    };
+}
+
+/** The base64 of an agent logo that is a 192×192 PNG data URL, else null. The browser never fetches a URL for this. */
+export function IconFromLogoURL(logoURL: string | null): string | null {
+    if (!logoURL?.startsWith(PNG_DATA_URL_PREFIX)) {
+        return null;
+    }
+    const base64 = logoURL.slice(PNG_DATA_URL_PREFIX.length);
+    const bytes = Base64ToBytes(base64);
+    const size = bytes ? ReadPngImageSize(bytes) : null;
+    return size?.Width === TEAMS_COLOR_ICON_SIZE && size.Height === TEAMS_COLOR_ICON_SIZE ? base64 : null;
+}
+
+/** The `MessagingBots.Save` input. Empty texts become null, so the server defaults apply. */
+export function ToSaveInput(values: MessagingBotFormValues): MessagingBotsSaveInput {
+    return {
+        BotID: values.BotID,
+        AgentID: values.AgentID,
+        Name: values.Name.trim(),
+        AppID: values.AppID.trim(),
+        TenantID: values.TenantID.trim(),
+        ClientSecret: values.ClientSecret,
+        AppSettings: {
+            ShortName: values.ShortName.trim() || null,
+            ShortDescription: values.ShortDescription.trim() || null,
+            FullDescription: values.FullDescription.trim() || null,
+            ColorIconPngBase64: values.ColorIconPngBase64,
+            Scopes: [...values.Scopes],
+        },
+    };
+}
+
+/** The shared save checks, run in the browser before the save. The server runs them again. */
+export function CheckBotForm(values: MessagingBotFormValues, bots: readonly MessagingBotRow[]): MessagingBotFieldError[] {
+    return CheckMessagingBotInput(ToSaveInput(values), { Bots: bots, Platform: 'Teams', AgentProblem: null });
+}
+
+/** The messaging endpoint the bot has or will get. Null when Teams is off in the server. */
+export function EndpointPreview(
+    baseURL: string | null,
+    values: MessagingBotFormValues,
+    bots: readonly MessagingBotRow[],
+    agentName: string | null,
+): string | null {
+    if (!baseURL) {
+        return null;
+    }
+    const existing = values.BotID ? bots.find((bot) => UUIDsEqual(bot.ID, values.BotID)) : undefined;
+    const taken = bots.filter((bot) => bot.Platform === 'Teams' && bot.Path).map((bot) => bot.Path ?? '');
+    const path = existing ? existing.Path : values.AgentID ? MakeBotPath(agentName ?? values.Name, taken) : null;
+    return path ? `${baseURL.replace(/\/+$/, '')}/${path}` : baseURL;
+}
+
+/** The message for one field, or null. */
+export function ErrorFor(errors: readonly MessagingBotFieldError[], field: string): string | null {
+    return errors.find((error) => error.Field === field)?.Message ?? null;
+}
