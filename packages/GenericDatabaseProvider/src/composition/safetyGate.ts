@@ -90,15 +90,15 @@ export class SafetyGate {
             );
         }
         // B2 allow-list parser screen: whenever RLS enforcement is active for any entity
-        // (`ProtectedBaseTables.size > 0`) and entity metadata is available, parse with the real
-        // SQL parser and require every relation to be an entity BaseView, in-scope CTE, safe
-        // argument-only TVF, or explicit allow-list entry — refusing anything unparsed or unknown.
-        if (
-            options?.ProtectedBaseTables &&
-            options.ProtectedBaseTables.size > 0 &&
-            options.Entities &&
-            options.Entities.length > 0
-        ) {
+        // (`ProtectedBaseTables.size > 0`), fail closed if entity metadata is missing, and parse
+        // with the real SQL parser requiring every relation to be an entity BaseView, in-scope CTE,
+        // safe argument-only TVF, or explicit allow-list entry — refusing anything unparsed or unknown.
+        if (options?.ProtectedBaseTables && options.ProtectedBaseTables.size > 0) {
+            if (!options.Entities || options.Entities.length === 0) {
+                throw new QuerySafetyError(
+                    'RenderPipeline: entity metadata is required to allow-list caller SQL relations while RLS enforcement is active.',
+                );
+            }
             try {
                 ClientClauseScreen.AssertStatementRelationsAllowListed(sql, options.Entities, dialect, {
                     ProtectedBaseTables: options.ProtectedBaseTables,

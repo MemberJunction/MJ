@@ -306,10 +306,7 @@ export class ViewOperationsHandler {
             params.ResultType = 'simple';
         }
 
-        const protectedBaseTables =
-            provider && 'GetProtectedRLSBaseTables' in provider && typeof provider.GetProtectedRLSBaseTables === 'function'
-                ? (provider as { GetProtectedRLSBaseTables: () => ReadonlySet<string> }).GetProtectedRLSBaseTables()
-                : undefined;
+        const protectedBaseTables = ClientClauseScreen.ProtectedBaseTablesOf?.(provider);
         ClientClauseScreen.ScreenViewClauses(
             { ExtraFilter: params.ExtraFilter, OrderBy: params.OrderBy, OverrideExcludeFilter: params.OverrideExcludeFilter },
             md.Entities,

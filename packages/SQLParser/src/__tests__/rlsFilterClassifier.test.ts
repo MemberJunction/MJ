@@ -720,4 +720,27 @@ describe('RLS Deterministic SQL Filter Classifier', () => {
         expect(FindForbiddenRLSObjectReferences(`SELECT ID, Conversation FROM [__mj].[vwConversations]`, tsql, protectedTables)).toEqual([]);
         expect(FindForbiddenRLSObjectReferences(`SELECT [__mj].[vwComments].[Comment] FROM [__mj].[vwComments]`, tsql, protectedTables)).toEqual([]);
     });
+
+    it('B2.2 expression FROM forms: allows IS [NOT] DISTINCT FROM, EXTRACT(... FROM ...), TRIM(... FROM ...), and SUBSTRING(... FROM ...) on columns sharing protected table names while still refusing nested subqueries', () => {
+        const tsql = new SQLServerDialect();
+        const pg = new PostgreSQLDialect();
+        const protectedTables = new Set([
+            'user', 'role', 'task', 'list', 'action', 'query', 'conversation',
+            '__mj.user', '__mj.role', '__mj.task', '__mj.list', '__mj.action', '__mj.query', '__mj.conversation',
+        ]);
+
+        for (const dialect of [tsql, pg]) {
+            expect(FindForbiddenRLSObjectReferences(`SELECT ID FROM __mj.vwUsers WHERE x IS DISTINCT FROM Role`, dialect, protectedTables)).toEqual([]);
+            expect(FindForbiddenRLSObjectReferences(`SELECT ID FROM __mj.vwUsers WHERE x IS NOT DISTINCT FROM Role`, dialect, protectedTables)).toEqual([]);
+            expect(FindForbiddenRLSObjectReferences(`SELECT EXTRACT(YEAR FROM Role), EXTRACT(DAY FROM Action) FROM __mj.vwUsers`, dialect, protectedTables)).toEqual([]);
+            expect(FindForbiddenRLSObjectReferences(`SELECT TRIM(BOTH ' ' FROM Task), TRIM(LEADING 'x' FROM List), TRIM(' ' FROM Query) FROM __mj.vwUsers`, dialect, protectedTables)).toEqual([]);
+            expect(FindForbiddenRLSObjectReferences(`SELECT SUBSTRING(Action FROM 1 FOR 3), SUBSTRING(Role FROM Query) FROM __mj.vwUsers`, dialect, protectedTables)).toEqual([]);
+
+            // Negative controls: subqueries inside those expressions targeting a protected base table are STILL refused!
+            expect(FindForbiddenRLSObjectReferences(`SELECT ID FROM __mj.vwUsers WHERE x IS DISTINCT FROM (SELECT Name FROM __mj.Conversation)`, dialect, protectedTables)).toEqual(['__mj.Conversation']);
+            expect(FindForbiddenRLSObjectReferences(`SELECT EXTRACT(YEAR FROM (SELECT CreatedAt FROM __mj.Conversation)) FROM __mj.vwUsers`, dialect, protectedTables)).toEqual(['__mj.Conversation']);
+            expect(FindForbiddenRLSObjectReferences(`SELECT TRIM(BOTH ' ' FROM (SELECT Name FROM __mj.Conversation)) FROM __mj.vwUsers`, dialect, protectedTables)).toEqual(['__mj.Conversation']);
+            expect(FindForbiddenRLSObjectReferences(`SELECT SUBSTRING(Name FROM (SELECT 1 FROM __mj.Conversation)) FROM __mj.vwUsers`, dialect, protectedTables)).toEqual(['__mj.Conversation']);
+        }
+    });
 });

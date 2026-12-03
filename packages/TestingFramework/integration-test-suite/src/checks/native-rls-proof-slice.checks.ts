@@ -1407,9 +1407,10 @@ async function nrp11GeneratedDriverDDLLiveParity(): Promise<void> {
     // 4f. B2/S1: Caller-SQL screens MUST refuse *_Unfiltered, enforced base tables, and fn_rls_* on BOTH dialects!
     const activeDialect = GetDialect(isPG ? 'postgresql' : 'sqlserver');
     const protectedTables = BuildProtectedRLSBaseTableSet([nativeEntity, viewEntity], { Mode: 'all' });
+    const driverEntities = [nativeEntity, viewEntity];
     let unfilteredRefused = false;
     try {
-        SafetyGate.AssertSafeToExecute(`SELECT * FROM ${s}.vwDriverViewItems_Unfiltered`, activeDialect, true, { ProtectedBaseTables: protectedTables });
+        SafetyGate.AssertSafeToExecute(`SELECT * FROM ${s}.vwDriverViewItems_Unfiltered`, activeDialect, true, { ProtectedBaseTables: protectedTables, Entities: driverEntities });
     } catch {
         unfilteredRefused = true;
     }
@@ -1417,11 +1418,12 @@ async function nrp11GeneratedDriverDDLLiveParity(): Promise<void> {
 
     let baseTableRefused = false;
     try {
-        SafetyGate.AssertSafeToExecute(`SELECT * FROM ${s}.DriverViewItem`, activeDialect, true, { ProtectedBaseTables: protectedTables });
+        SafetyGate.AssertSafeToExecute(`SELECT * FROM ${s}.DriverViewItem`, activeDialect, true, { ProtectedBaseTables: protectedTables, Entities: driverEntities });
     } catch {
         baseTableRefused = true;
     }
     Assert(baseTableRefused, `NRP11 [${h.EngineLabel}] B2 SafetyGate MUST refuse enforced base table DriverViewItem`);
+    SafetyGate.AssertSafeToExecute(`SELECT * FROM ${s}.vwDriverViewItems`, activeDialect, true, { ProtectedBaseTables: protectedTables, Entities: driverEntities });
 
     let fnRlsRefused = false;
     try {

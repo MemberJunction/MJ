@@ -1554,11 +1554,8 @@ export class ResolverBase {
       throw new Error(`Invalid ${label}: a backslash inside a quoted string or identifier is not permitted in client-supplied filters`);
     }
 
-    const protectedBaseTables =
-      provider && 'GetProtectedRLSBaseTables' in provider && typeof provider.GetProtectedRLSBaseTables === 'function'
-        ? (provider as { GetProtectedRLSBaseTables: () => ReadonlySet<string> }).GetProtectedRLSBaseTables()
-        : undefined;
-    const screenOptions = protectedBaseTables && protectedBaseTables.size > 0
+    const protectedBaseTables = ClientClauseScreen.ProtectedBaseTablesOf?.(provider);
+    const screenOptions = protectedBaseTables
       ? { ...options, ProtectedBaseTables: protectedBaseTables }
       : options;
     ClientClauseScreen.AssertClauseUsesEntityBaseViews(clause, label, provider?.Entities ?? [], dialect, user, screenOptions);
@@ -1639,6 +1636,13 @@ export class ResolverBase {
       throw new Error(`Invalid ${label}: no acting user resolved for ad-hoc SQL — refusing`);
     }
     const dialect = this.dialectForProvider(provider);
+    const protectedBaseTables = ClientClauseScreen.ProtectedBaseTablesOf?.(provider);
+    if (protectedBaseTables) {
+      ClientClauseScreen.AssertStatementRelationsAllowListed(sqlText, provider?.Entities ?? [], dialect, {
+        ProtectedBaseTables: protectedBaseTables,
+        Label: label,
+      });
+    }
     ClientClauseScreen.AssertNoIdentifierAliasNames(sqlText, dialect, label);
     const reads = this.strictReadOnlyStatementReads(sqlText, dialect, label);
     ClientClauseScreen.AssertEverySelectAccountedFor(sqlText, dialect, reads, label);

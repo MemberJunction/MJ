@@ -363,14 +363,22 @@ export function FindForbiddenRLSObjectReferences(
     ]);
     const RELATION_CLAUSE_KEYWORDS = new Set(['FROM', 'JOIN', 'APPLY', 'INTO', 'UPDATE', 'TABLE', 'USING']);
     const TRANSPARENT_RELATION_MODIFIERS = new Set(['ONLY', 'LATERAL']);
+    // Scalar SQL functions that legally contain a non-relation `FROM` keyword inside their parens:
+    // `EXTRACT(YEAR FROM Role)`, `TRIM(BOTH ' ' FROM Task)`, `SUBSTRING(Action FROM 1 FOR 3)`, `OVERLAY(...)`.
+    const EXPRESSION_FROM_FUNCTIONS = new Set(['EXTRACT', 'TRIM', 'SUBSTRING', 'OVERLAY']);
 
-    // Track per-paren-depth whether we are in a FROM/JOIN table-source context.
+    // Track per-paren-depth whether we are in a FROM/JOIN table-source context, and whether the
+    // enclosing `(` belongs to one of `EXPRESSION_FROM_FUNCTIONS`.
     // A `(` immediately after FROM/JOIN/APPLY or `,` in a FROM clause opens either a
     // parenthesized join group `FROM ("Conversation" c JOIN ...)` or a subquery `FROM (SELECT ...)`.
     // Pushing `true` on relation-clause `(` and letting `SELECT`/`VALUES` flip it to `false`
     // handles both cleanly.
     const fromClauseStack: boolean[] = [false];
     const parenIsRelationGroupStack: boolean[] = [false];
+    const parenFunctionStack: Array<string | null> = [null];
+    // Token indices of genuine relation-clause `FROM` keywords (excludes `IS [NOT] DISTINCT FROM`
+    // and `FROM` inside `EXTRACT(...)` / `TRIM(...)` / `SUBSTRING(...)` / `OVERLAY(...)`).
+    const relationFromIndices = new Set<number>();
 
     const isRelationClauseStart = (index: number): boolean => {
         let cursor = index - 1;
@@ -386,6 +394,10 @@ export function FindForbiddenRLSObjectReferences(
                 continue;
             }
             if (prev.Kind === 'word' && RELATION_CLAUSE_KEYWORDS.has(prev.Text.toUpperCase())) {
+                const prevUpper = prev.Text.toUpperCase();
+                if (prevUpper === 'FROM' && !relationFromIndices.has(cursor)) {
+                    return false;
+                }
                 // Distinguish `JOIN vwB USING (col)` (column list) from `MERGE ... USING Table` (table source):
                 // in `USING (col)`, the token right after `USING` is `(` followed by column names, whereas
                 // `MERGE ... USING Table` has a relation name (or `(` containing a subquery/join).
@@ -425,19 +437,26 @@ export function FindForbiddenRLSObjectReferences(
             const opensRelationGroup = prevWord !== 'USING' && isRelationClauseStart(i);
             fromClauseStack.push(opensRelationGroup);
             parenIsRelationGroupStack.push(opensRelationGroup);
+            parenFunctionStack.push(EXPRESSION_FROM_FUNCTIONS.has(prevWord) ? prevWord : null);
             continue;
         }
         if (tok.Kind === 'close') {
             if (fromClauseStack.length > 1) {
                 fromClauseStack.pop();
                 parenIsRelationGroupStack.pop();
+                parenFunctionStack.pop();
             }
             continue;
         }
         if (tok.Kind === 'word') {
             const upper = tok.Text.toUpperCase();
             if (upper === 'FROM') {
-                fromClauseStack[fromClauseStack.length - 1] = true;
+                const prevWord = tokens[i - 1]?.Kind === 'word' ? tokens[i - 1].Text.toUpperCase() : '';
+                const inExprFromFn = parenFunctionStack[parenFunctionStack.length - 1] !== null;
+                if (prevWord !== 'DISTINCT' && !inExprFromFn) {
+                    relationFromIndices.add(i);
+                    fromClauseStack[fromClauseStack.length - 1] = true;
+                }
                 continue;
             }
             if (FROM_EXIT_KEYWORDS.has(upper)) {
