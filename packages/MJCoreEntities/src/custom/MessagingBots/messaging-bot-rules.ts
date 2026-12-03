@@ -44,7 +44,7 @@ export type MessagingBotPlatform = MJMessagingBotEntity['Platform'];
 export type MessagingBotAppSettings = MJMessagingBotEntity_IMessagingBotAppSettings;
 
 /** The bot fields that the finders and checks need. */
-export type MessagingBotRow = Pick<MJMessagingBotEntity, 'ID' | 'Platform' | 'AgentID' | 'AppID' | 'Path'>;
+export type MessagingBotRow = Pick<MJMessagingBotEntity, 'ID' | 'Platform' | 'Name' | 'AgentID' | 'AppID' | 'Path'>;
 
 /** A problem with one field of a bot. */
 export interface MessagingBotFieldError {

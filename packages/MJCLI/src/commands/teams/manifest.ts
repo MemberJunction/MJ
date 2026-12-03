@@ -78,7 +78,7 @@ export default class TeamsManifest extends Command {
     'accent-color': Flags.string({ description: 'Icon background color, #RRGGBB' }),
     'valid-domain': Flags.string({ description: 'Domain the app may open, for example the MJ Explorer host. Repeat for more than one', multiple: true }),
     scope: Flags.option({
-      description: `Where people can use the bot. Repeat for more than one. Default: ${DEFAULT_TEAMS_SCOPES.join(', ')}`,
+      description: `Where people can use the bot. Repeat for more than one. Default: the bot's AppSettings scopes, else ${DEFAULT_TEAMS_SCOPES.join(', ')}`,
       options: SCOPE_OPTIONS,
       multiple: true,
     })(),
@@ -88,7 +88,7 @@ export default class TeamsManifest extends Command {
         'Ask for File.ReadWriteSelected.User so the bot can read files people attach. Teams refuses this permission before 15 January 2027',
       allowNo: false,
     }),
-    'color-icon': Flags.string({ description: 'Path of a 192x192 color PNG. Default: the MemberJunction icon' }),
+    'color-icon': Flags.string({ description: "Path of a 192x192 color PNG. Default: the bot's uploaded icon, else the MemberJunction icon" }),
     'outline-icon': Flags.string({ description: 'Path of a 32x32 white-on-transparent PNG. Default: the MemberJunction icon' }),
   };
 

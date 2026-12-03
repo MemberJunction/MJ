@@ -35,17 +35,15 @@ import { AIAgentPermissionHelper, AIEngineBase } from '@memberjunction/ai-engine
 import { CredentialEngine } from '@memberjunction/credentials';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { BuildMessagingBotAppPackage } from '@memberjunction/teams-app-manifest';
-import { ApiRoute } from '../apiRoot.js';
-import { configInfo } from '../config.js';
 import {
   BotEndpointSubpath,
   CheckMicrosoftLogin,
-  FindTeamsExtension,
   HasMessagingBotsAccess,
   ValidDomainsFromURL,
   type BotLoginToCheck,
   type TeamsExtensionInfo,
 } from './messaging-bot-operation-helpers.js';
+import { MessagingBotServerContext } from './messaging-bot-server-context.js';
 
 export const MESSAGING_BOTS_GET_SETUP_INFO_KEY = 'MessagingBots.GetSetupInfo';
 export const MESSAGING_BOTS_CHECK_LOGIN_KEY = 'MessagingBots.CheckLogin';
@@ -57,12 +55,12 @@ const CREDENTIALS_ENTITY = 'MJ: Credentials';
 
 /** The Teams extension of this server, or null when it is off. */
 function teamsExtension(): TeamsExtensionInfo | null {
-  return FindTeamsExtension(configInfo.serverExtensions ?? [], { MJ_EXPLORER_BASE_URL: process.env.MJ_EXPLORER_BASE_URL });
+  return MessagingBotServerContext.Instance.GetTeamsExtension();
 }
 
 /** The public messaging endpoint of a bot, or null when Teams is off. */
 function endpointURL(teams: TeamsExtensionInfo | null, botPath: string | null): string | null {
-  return teams ? ApiRoute(BotEndpointSubpath(teams.RootPath, botPath), { absolute: true }) : null;
+  return teams ? MessagingBotServerContext.Instance.EndpointURL(BotEndpointSubpath(teams.RootPath, botPath)) : null;
 }
 
 /** Returns whether Teams is on, the main bot endpoint URL and the publisher details. Needs read permission. */
@@ -89,11 +87,11 @@ export class MessagingBotsGetSetupInfoServerOperation extends MessagingBotsGetSe
   }
 }
 
-/** Checks a bot login against Microsoft. Needs create or update permission. */
+/** Checks a bot login against Microsoft. Needs update permission for a saved bot, else create or update permission. */
 @RegisterClass(BaseRemotableOperation, MESSAGING_BOTS_CHECK_LOGIN_KEY)
 export class MessagingBotsCheckLoginServerOperation extends MessagingBotsCheckLoginOperation {
-  protected override async Authorize(_input: MessagingBotsCheckLoginInput, user: UserInfo, context?: RemoteOpServerContext): Promise<boolean> {
-    return HasMessagingBotsAccess(context?.provider, user, 'createOrUpdate');
+  protected override async Authorize(input: MessagingBotsCheckLoginInput, user: UserInfo, context?: RemoteOpServerContext): Promise<boolean> {
+    return HasMessagingBotsAccess(context?.provider, user, input.BotID ? 'update' : 'createOrUpdate');
   }
 
   protected override async InternalExecute(

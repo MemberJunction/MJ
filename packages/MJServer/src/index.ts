@@ -361,6 +361,8 @@ import { LoadArtifactGuestShareOperations } from './operations/ArtifactGuestShar
 import { LoadCommsAdminOperations } from './operations/CommsAdminOperations.js';
 import { LoadNotificationOperations } from './operations/NotificationOperations.js';
 import { LoadMessagingBotOperations } from './operations/MessagingBotOperations.js';
+import { MessagingBotServerContext } from './operations/messaging-bot-server-context.js';
+import { FindTeamsExtension } from './operations/messaging-bot-operation-helpers.js';
 LoadSynthesizeArtifactFromSourcesOperation();
 LoadArtifactComplianceAuditOperation();
 LoadArtifactEvaluateAiFormulaOperation();
@@ -368,6 +370,10 @@ LoadArtifactGuestShareOperations();
 LoadCommsAdminOperations();
 LoadNotificationOperations();
 LoadMessagingBotOperations();
+MessagingBotServerContext.Instance.Configure({
+  GetTeamsExtension: () => FindTeamsExtension(configInfo.serverExtensions ?? [], { MJ_EXPLORER_BASE_URL: process.env.MJ_EXPLORER_BASE_URL }),
+  EndpointURL: (subpath) => ApiRoute(subpath, { absolute: true }),
+});
 import type { RequestHandler, ErrorRequestHandler } from 'express';
 import type { ApolloServerPlugin } from '@apollo/server';
 import type { GraphQLSchema } from 'graphql';

@@ -34,10 +34,11 @@ function fakeRecord(id: string, saveResult = true): FakeRecord {
     return record;
 }
 
-function fakeProvider(bot: FakeRecord, credential: FakeRecord) {
+function fakeProvider(bot: FakeRecord, credential: FakeRecord, otherCredentials: Array<{ ID: string; Name: string }> = []) {
     const scope = { IsNested: false, Commit: vi.fn(async () => undefined), Rollback: vi.fn(async () => undefined) };
     const provider = {
         SupportsEntityTransactions: true,
+        RunView: vi.fn(async () => ({ Success: true, Results: otherCredentials })),
         BeginEntityTransaction: vi.fn(async () => scope),
         GetEntityObject: vi.fn(async (name: string) => (name === 'MJ: Credentials' ? credential : bot)),
     } as unknown as IMetadataProvider;
@@ -103,6 +104,18 @@ describe('SaveMessagingBotWithCredential', () => {
 
         expect(JSON.parse(String(credential.Values))).toMatchObject({ tenantId: 'botframework.com', clientId: APP_ID });
         expect(bot.AppID).toBe(APP_ID);
+    });
+
+    it('throws a Name error when another credential of the type has the bot credential name', async () => {
+        const credential = fakeRecord('cred-1');
+        const { provider, scope } = fakeProvider(fakeRecord('bot-1'), credential, [{ ID: 'cred-9', Name: 'teams bot: SAGE' }]);
+
+        await expect(SaveMessagingBotWithCredential(write(), provider, user)).rejects.toMatchObject({
+            Field: 'Name',
+            message: 'A credential named "Teams bot: Sage" already exists. Rename the bot, or delete that credential in Credentials.',
+        });
+        expect(credential.Save).not.toHaveBeenCalled();
+        expect(scope.Commit).not.toHaveBeenCalled();
     });
 
     it('throws a ClientSecret error when a new bot has no secret', async () => {

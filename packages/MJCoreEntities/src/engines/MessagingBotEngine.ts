@@ -1,4 +1,4 @@
-import { BaseEngine, type BaseEnginePropertyConfig, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { BaseEngine, Metadata, type BaseEnginePropertyConfig, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import type { Observable } from 'rxjs';
 import { MJMessagingBotEntityExtended } from '../custom/MessagingBots/MJMessagingBotEntityExtended';
 import { FindBotByPath, FindBotForAgent, FindMainBot, MESSAGING_BOTS_ENTITY, type MessagingBotPlatform } from '../custom/MessagingBots/messaging-bot-rules';
@@ -8,7 +8,8 @@ import { ApplicationSettingEngine } from './ApplicationSettingEngine';
 /**
  * Caches all `MJ: Messaging Bots` rows. The config has no filter and no order, so saves and deletes
  * update the array in place, and other servers' changes arrive as remote invalidations.
- * Also reads and writes the Teams publisher details through {@link ApplicationSettingEngine}.
+ * Also reads and writes the Teams publisher details through the {@link ApplicationSettingEngine}
+ * of the same provider.
  */
 export class MessagingBotEngine extends BaseEngine<MessagingBotEngine> {
     public static get Instance(): MessagingBotEngine {
@@ -18,7 +19,7 @@ export class MessagingBotEngine extends BaseEngine<MessagingBotEngine> {
     private _bots: MJMessagingBotEntityExtended[] = [];
 
     public async Config(forceRefresh?: boolean, contextUser?: UserInfo, provider?: IMetadataProvider): Promise<void> {
-        await ApplicationSettingEngine.Instance.Config(false, contextUser, provider);
+        await this.settingEngineFor(provider ?? this.ProviderToUse).Config(false, contextUser, provider);
         const configs: Partial<BaseEnginePropertyConfig>[] = [
             { Type: 'entity', EntityName: MESSAGING_BOTS_ENTITY, PropertyName: '_bots', CacheLocal: true },
         ];
@@ -52,11 +53,21 @@ export class MessagingBotEngine extends BaseEngine<MessagingBotEngine> {
 
     /** The Teams publisher details, or null when they are not set. */
     public get TeamsPublisherDetails(): ITeamsPublisherDetails | null {
-        return ParseTeamsPublisherDetails(ApplicationSettingEngine.Instance.GetSetting(TEAMS_PUBLISHER_DETAILS_SETTING));
+        return ParseTeamsPublisherDetails(this.settingEngineFor(this.ProviderToUse).GetSetting(TEAMS_PUBLISHER_DETAILS_SETTING));
     }
 
     /** Saves the Teams publisher details as a global Application Setting. */
     public async SaveTeamsPublisherDetails(details: ITeamsPublisherDetails, contextUser?: UserInfo): Promise<boolean> {
-        return ApplicationSettingEngine.Instance.SetSetting(TEAMS_PUBLISHER_DETAILS_SETTING, JSON.stringify(details), undefined, contextUser);
+        return this.settingEngineFor(this.ProviderToUse).SetSetting(TEAMS_PUBLISHER_DETAILS_SETTING, JSON.stringify(details), undefined, contextUser);
+    }
+
+    /**
+     * The Application Setting cache of the provider: the global one for the default provider, else
+     * the one bound to the provider's connection.
+     */
+    private settingEngineFor(provider: IMetadataProvider): ApplicationSettingEngine {
+        return provider === Metadata.Provider // global-provider-ok: compares with the default provider to pick the global setting engine
+            ? ApplicationSettingEngine.Instance
+            : (ApplicationSettingEngine.GetProviderInstance(provider, ApplicationSettingEngine) as ApplicationSettingEngine);
     }
 }

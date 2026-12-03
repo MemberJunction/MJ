@@ -89,27 +89,42 @@ async function checkMb2SavePackageDelete(ctx: IntegrationCheckContext): Promise<
         SkipCheck(unavailable);
     }
     const saved = output(saveResult, 'MessagingBots.Save');
-    Assert(saved.Success && !!saved.BotID && !!saved.Path, `MB2: Save must succeed: ${JSON.stringify(saved.Errors)}`);
-    Assert(!JSON.stringify(saveResult).includes(TEST_SECRET), 'MB2: the Save result must not hold the secret');
+    try {
+        Assert(saved.Success && !!saved.BotID && !!saved.Path, `MB2: Save must succeed: ${JSON.stringify(saved.Errors)}`);
+        Assert(!JSON.stringify(saveResult).includes(TEST_SECRET), 'MB2: the Save result must not hold the secret');
 
+        const bot = await ctx.Provider.GetEntityObject<MJMessagingBotEntityExtended>('MJ: Messaging Bots', ctx.User);
+        Assert(await bot.Load(saved.BotID!), 'MB2: the saved bot loads');
+        const credential = await ctx.Provider.GetEntityObject<MJCredentialEntity>('MJ: Credentials', ctx.User);
+        Assert(await credential.Load(bot.CredentialID), 'MB2: the bot credential loads');
+        AssertEqual(credential.Name, `Teams bot: ${name}`, 'MB2: the credential name');
+
+        const appPackage = output(await new MessagingBotsBuildAppPackageOperation().Execute({ BotID: bot.ID }, options), 'MessagingBots.BuildAppPackage');
+        AssertEqual(appPackage.AppVersion, '1.0.1', 'MB2: the first package raises 1.0.0 to 1.0.1');
+        Assert(Buffer.from(appPackage.ZipBase64, 'base64').subarray(0, 2).toString('latin1') === 'PK', 'MB2: the package is a zip');
+        Assert(await bot.Load(bot.ID), 'MB2: the bot loads again');
+        AssertEqual(bot.AppVersion, '1.0.1', 'MB2: the version is saved on the bot');
+
+        const deleted = output(await new MessagingBotsDeleteOperation().Execute({ BotID: bot.ID }, options), 'MessagingBots.Delete');
+        AssertEqual(deleted.Deleted, true, 'MB2: Delete reports the delete');
+        const botAfter = await ctx.Provider.GetEntityObject<MJMessagingBotEntityExtended>('MJ: Messaging Bots', ctx.User);
+        AssertEqual(await botAfter.Load(bot.ID), false, 'MB2: the bot row is gone');
+        const credentialAfter = await ctx.Provider.GetEntityObject<MJCredentialEntity>('MJ: Credentials', ctx.User);
+        AssertEqual(await credentialAfter.Load(bot.CredentialID), false, 'MB2: the credential row is gone');
+    } finally {
+        await deleteBotIfPresent(saved.BotID, ctx);
+    }
+}
+
+/** Deletes the bot when its row still loads, so a failed check leaves no bot. Ignores the result. */
+async function deleteBotIfPresent(botID: string | null | undefined, ctx: IntegrationCheckContext): Promise<void> {
+    if (!botID) {
+        return;
+    }
     const bot = await ctx.Provider.GetEntityObject<MJMessagingBotEntityExtended>('MJ: Messaging Bots', ctx.User);
-    Assert(await bot.Load(saved.BotID!), 'MB2: the saved bot loads');
-    const credential = await ctx.Provider.GetEntityObject<MJCredentialEntity>('MJ: Credentials', ctx.User);
-    Assert(await credential.Load(bot.CredentialID), 'MB2: the bot credential loads');
-    AssertEqual(credential.Name, `Teams bot: ${name}`, 'MB2: the credential name');
-
-    const appPackage = output(await new MessagingBotsBuildAppPackageOperation().Execute({ BotID: bot.ID }, options), 'MessagingBots.BuildAppPackage');
-    AssertEqual(appPackage.AppVersion, '1.0.1', 'MB2: the first package raises 1.0.0 to 1.0.1');
-    Assert(Buffer.from(appPackage.ZipBase64, 'base64').subarray(0, 2).toString('latin1') === 'PK', 'MB2: the package is a zip');
-    Assert(await bot.Load(bot.ID), 'MB2: the bot loads again');
-    AssertEqual(bot.AppVersion, '1.0.1', 'MB2: the version is saved on the bot');
-
-    const deleted = output(await new MessagingBotsDeleteOperation().Execute({ BotID: bot.ID }, options), 'MessagingBots.Delete');
-    AssertEqual(deleted.Deleted, true, 'MB2: Delete reports the delete');
-    const botAfter = await ctx.Provider.GetEntityObject<MJMessagingBotEntityExtended>('MJ: Messaging Bots', ctx.User);
-    AssertEqual(await botAfter.Load(bot.ID), false, 'MB2: the bot row is gone');
-    const credentialAfter = await ctx.Provider.GetEntityObject<MJCredentialEntity>('MJ: Credentials', ctx.User);
-    AssertEqual(await credentialAfter.Load(bot.CredentialID), false, 'MB2: the credential row is gone');
+    if (await bot.Load(botID)) {
+        await new MessagingBotsDeleteOperation().Execute({ BotID: botID }, { provider: ctx.Provider, user: ctx.User });
+    }
 }
 
 /** MB3: a UI-role user can read bots but cannot save, package or delete them. */

@@ -70,7 +70,7 @@ export function Base64ToBytes(base64: string): Uint8Array | null {
 export function CheckMessagingBotInput(input: MessagingBotInputToCheck, context: MessagingBotCheckContext): MessagingBotFieldError[] {
     const existing = input.BotID ? context.Bots.find((bot) => UUIDsEqual(bot.ID, input.BotID)) : undefined;
     return [
-        ...checkName(input),
+        ...checkName(input, context),
         ...checkAppID(input, context),
         ...checkLogin(input, !existing),
         ...checkAgent(input, existing, context),
@@ -78,8 +78,15 @@ export function CheckMessagingBotInput(input: MessagingBotInputToCheck, context:
     ];
 }
 
-function checkName(input: MessagingBotInputToCheck): MessagingBotFieldError[] {
-    return input.Name.trim() ? [] : [{ Field: 'Name', Message: 'Enter a name.' }];
+function checkName(input: MessagingBotInputToCheck, context: MessagingBotCheckContext): MessagingBotFieldError[] {
+    const name = input.Name.trim().toLowerCase();
+    if (!name) {
+        return [{ Field: 'Name', Message: 'Enter a name.' }];
+    }
+    const usedBy = context.Bots.find(
+        (bot) => bot.Platform === context.Platform && bot.Name.trim().toLowerCase() === name && !(input.BotID && UUIDsEqual(bot.ID, input.BotID)),
+    );
+    return usedBy ? [{ Field: 'Name', Message: `Another ${context.Platform} bot has this name.` }] : [];
 }
 
 function checkAppID(input: MessagingBotInputToCheck, context: MessagingBotCheckContext): MessagingBotFieldError[] {

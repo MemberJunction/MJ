@@ -8,8 +8,10 @@ import {
     type MessagingBotAppSettings,
     type MessagingBotFieldError,
     type MessagingBotRow,
+    type MessagingBotsDeleteOutput,
     type MessagingBotsSaveInput,
 } from '@memberjunction/core-entities';
+import type { RemoteOpResult } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 
 /** Places where people can use a Teams app. */
@@ -30,6 +32,8 @@ export interface MessagingBotFormValues {
     FullDescription: string;
     ColorIconPngBase64: string | null;
     Scopes: TeamsAppScope[];
+    /** The saved `AppSettings`. The save keeps the fields that the dialog does not show. */
+    SavedAppSettings: MessagingBotAppSettings;
 }
 
 /** The agent fields the dialog uses. */
@@ -74,6 +78,7 @@ export function NewBotForm(agent: FormAgent | null, defaultTenantID: string | nu
         FullDescription: agent ? description.slice(0, TEAMS_APP_TEXT_LIMITS.FullDescription) : '',
         ColorIconPngBase64: agent ? IconFromLogoURL(agent.LogoURL) : null,
         Scopes: [...DEFAULT_FORM_SCOPES],
+        SavedAppSettings: {},
     };
 }
 
@@ -92,6 +97,7 @@ export function EditBotForm(bot: FormBot): MessagingBotFormValues {
         FullDescription: settings.FullDescription ?? '',
         ColorIconPngBase64: settings.ColorIconPngBase64 ?? null,
         Scopes: settings.Scopes?.length ? [...settings.Scopes] : [...DEFAULT_FORM_SCOPES],
+        SavedAppSettings: { ...settings },
     };
 }
 
@@ -106,7 +112,7 @@ export function IconFromLogoURL(logoURL: string | null): string | null {
     return size?.Width === TEAMS_COLOR_ICON_SIZE && size.Height === TEAMS_COLOR_ICON_SIZE ? base64 : null;
 }
 
-/** The `MessagingBots.Save` input. Empty texts become null, so the server defaults apply. */
+/** The `MessagingBots.Save` input. Empty texts become null, so the server defaults apply. Saved settings that the dialog does not show are kept. */
 export function ToSaveInput(values: MessagingBotFormValues): MessagingBotsSaveInput {
     return {
         BotID: values.BotID,
@@ -116,6 +122,7 @@ export function ToSaveInput(values: MessagingBotFormValues): MessagingBotsSaveIn
         TenantID: values.TenantID.trim(),
         ClientSecret: values.ClientSecret,
         AppSettings: {
+            ...values.SavedAppSettings,
             ShortName: values.ShortName.trim() || null,
             ShortDescription: values.ShortDescription.trim() || null,
             FullDescription: values.FullDescription.trim() || null,
@@ -167,4 +174,12 @@ export const DIALOG_FIELD_NAMES: readonly string[] = [
 /** The errors that have no input in the dialog, such as `BotID` and `AgentID`. The dialog shows them at the top. */
 export function UnplacedErrors(errors: readonly MessagingBotFieldError[]): MessagingBotFieldError[] {
     return errors.filter((error) => !DIALOG_FIELD_NAMES.includes(error.Field));
+}
+
+/** The message for a delete result, or null when the bot was deleted. */
+export function DeleteResultMessage(result: Pick<RemoteOpResult<MessagingBotsDeleteOutput>, 'Success' | 'ErrorMessage' | 'Output'>): string | null {
+    if (!result.Success) {
+        return result.ErrorMessage ?? 'The delete failed.';
+    }
+    return result.Output?.Deleted === false ? 'The bot was not found. Another user may have deleted it.' : null;
 }

@@ -2,15 +2,12 @@ import { ChangeDetectionStrategy, ChangeDetectorRef, Component, OnDestroy, OnIni
 import { FormsModule } from '@angular/forms';
 import { AIAgentPermissionHelper, AIEngineBase } from '@memberjunction/ai-engine-base';
 import {
-    ApplicationSettingEngine,
     MESSAGING_BOTS_ENTITY,
     MessagingBotEngine,
     MessagingBotsBuildAppPackageOperation,
     MessagingBotsDeleteOperation,
     MessagingBotsGetSetupInfoOperation,
     MissingPublisherFields,
-    ParseTeamsPublisherDetails,
-    TEAMS_PUBLISHER_DETAILS_SETTING,
     type ITeamsPublisherDetails,
     type MJMessagingBotEntityExtended,
     type MessagingBotsGetSetupInfoOutput,
@@ -20,6 +17,7 @@ import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import type { Subscription } from 'rxjs';
 import { DownloadBase64File } from './download-base64-file';
+import { DeleteResultMessage } from './messaging-bot-form';
 import { MessagingBotDialogComponent } from './messaging-bot-dialog.component';
 
 interface AgentOption {
@@ -136,7 +134,6 @@ export class MessagingBotListComponent extends BaseAngularComponent implements O
     public async ngOnInit(): Promise<void> {
         await this.run(async () => {
             const provider = this.ProviderToUse;
-            await this.settingEngine.Config(false, undefined, provider);
             await this.botEngine.Config(false, undefined, provider);
             await this.agentEngine.Config(false, undefined, provider);
             this.subscription = this.botEngine.Bots$.subscribe((bots) => {
@@ -144,8 +141,7 @@ export class MessagingBotListComponent extends BaseAngularComponent implements O
                 this.cdr.markForCheck();
             });
             await this.loadSetupInfo();
-            const details = ParseTeamsPublisherDetails(this.settingEngine.GetSetting(TEAMS_PUBLISHER_DETAILS_SETTING));
-            this.Publisher = { ...this.Publisher, ...details };
+            this.Publisher = { ...this.Publisher, ...this.botEngine.TeamsPublisherDetails };
         });
     }
 
@@ -237,9 +233,7 @@ export class MessagingBotListComponent extends BaseAngularComponent implements O
         await this.run(async () => {
             this.DeletingID = null;
             const result = await new MessagingBotsDeleteOperation().Execute({ BotID: bot.ID }, { provider: this.ProviderToUse });
-            if (!result.Success) {
-                this.Message = result.ErrorMessage ?? 'The delete failed.';
-            }
+            this.Message = DeleteResultMessage(result);
             await this.botEngine.Config(true, undefined, this.ProviderToUse);
         });
     }
@@ -252,7 +246,7 @@ export class MessagingBotListComponent extends BaseAngularComponent implements O
                 DefaultTenantID: this.Publisher.DefaultTenantID?.trim() || null,
                 AccentColor: this.Publisher.AccentColor?.trim() || null,
             };
-            const saved = await this.settingEngine.SetSetting(TEAMS_PUBLISHER_DETAILS_SETTING, JSON.stringify(details), undefined, this.ProviderToUse.CurrentUser);
+            const saved = await this.botEngine.SaveTeamsPublisherDetails(details, this.ProviderToUse.CurrentUser);
             this.PublisherMessage = saved ? 'Saved.' : 'The save failed.';
             await this.loadSetupInfo();
         });
@@ -266,11 +260,6 @@ export class MessagingBotListComponent extends BaseAngularComponent implements O
     /** The agent cache of this component's provider. */
     private get agentEngine(): AIEngineBase {
         return AIEngineBase.GetProviderInstance(this.ProviderToUse, AIEngineBase) as AIEngineBase;
-    }
-
-    /** The Application Setting cache of this component's provider. */
-    private get settingEngine(): ApplicationSettingEngine {
-        return ApplicationSettingEngine.GetProviderInstance(this.ProviderToUse, ApplicationSettingEngine) as ApplicationSettingEngine;
     }
 
     private async loadSetupInfo(): Promise<void> {

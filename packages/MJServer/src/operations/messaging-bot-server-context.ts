@@ -1,0 +1,42 @@
+import { BaseSingleton } from '@memberjunction/global';
+import type { TeamsExtensionInfo } from './messaging-bot-operation-helpers.js';
+
+/** The server settings that the `MessagingBots.*` operations read. */
+export interface MessagingBotServerSettings {
+    /** The Teams extension of this server, or null when it is off. */
+    GetTeamsExtension: () => TeamsExtensionInfo | null;
+    /** The absolute public URL of an API subpath, or null when the server has no URL. */
+    EndpointURL: (subpath: string) => string | null;
+}
+
+/**
+ * Holds the server settings of the `MessagingBots.*` operations. This module does not load the
+ * server config, so the operations can be imported by tools that have no `mj.config.cjs`.
+ * By default Teams is off and the URL is null. MJServer sets the real settings at start.
+ */
+export class MessagingBotServerContext extends BaseSingleton<MessagingBotServerContext> {
+    protected constructor() {
+        super();
+    }
+
+    public static get Instance(): MessagingBotServerContext {
+        return super.getInstance<MessagingBotServerContext>();
+    }
+
+    private settings: MessagingBotServerSettings = { GetTeamsExtension: () => null, EndpointURL: () => null };
+
+    /** Sets the functions that read the Teams extension and make endpoint URLs. */
+    public Configure(settings: MessagingBotServerSettings): void {
+        this.settings = settings;
+    }
+
+    /** The Teams extension of this server, or null when it is off. */
+    public GetTeamsExtension(): TeamsExtensionInfo | null {
+        return this.settings.GetTeamsExtension();
+    }
+
+    /** The absolute public URL of an API subpath, or null when the server has no URL. */
+    public EndpointURL(subpath: string): string | null {
+        return this.settings.EndpointURL(subpath);
+    }
+}

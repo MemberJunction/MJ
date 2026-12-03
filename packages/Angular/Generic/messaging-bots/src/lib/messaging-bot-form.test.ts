@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { MessagingBotRow } from '@memberjunction/core-entities';
-import { CheckBotForm, EditBotForm, EndpointPreview, IconFromLogoURL, NewBotForm, ToSaveInput, UnplacedErrors } from './messaging-bot-form';
+import { CheckBotForm, DeleteResultMessage, EditBotForm, EndpointPreview, IconFromLogoURL, NewBotForm, ToSaveInput, UnplacedErrors } from './messaging-bot-form';
 
 const APP_ID = '11111111-2222-3333-4444-555555555555';
 const TENANT_ID = '22222222-3333-4444-5555-666666666666';
@@ -47,6 +47,14 @@ describe('EditBotForm and ToSaveInput', () => {
         const form = EditBotForm({ ID: 'B1', AgentID: SAGE_ID, Name: 'Sage', AppID: APP_ID, AppSettingsObject: { ShortName: 'Sage AI', Scopes: ['personal'] } });
         expect(form).toMatchObject({ BotID: 'B1', TenantID: '', ClientSecret: '', ShortName: 'Sage AI', Scopes: ['personal'] });
     });
+    it('keeps the AppSettings fields that the dialog does not show', () => {
+        const form = EditBotForm({
+            ID: 'B1', AgentID: SAGE_ID, Name: 'Sage', AppID: APP_ID,
+            AppSettingsObject: { ShortName: 'Sage AI', FullName: 'Sage, the data agent', RequestFileUploadPermission: true, Scopes: ['personal'] },
+        });
+        const input = ToSaveInput({ ...form, ShortName: 'Sage 2' });
+        expect(input.AppSettings).toMatchObject({ ShortName: 'Sage 2', FullName: 'Sage, the data agent', RequestFileUploadPermission: true, Scopes: ['personal'] });
+    });
     it('sends empty texts as null', () => {
         const input = ToSaveInput({ ...NewBotForm(null, null), AppID: ` ${APP_ID} `, TenantID: TENANT_ID, ClientSecret: 's' });
         expect(input.AppID).toBe(APP_ID);
@@ -62,14 +70,14 @@ describe('CheckBotForm', () => {
 });
 
 describe('EndpointPreview', () => {
-    const taken: MessagingBotRow[] = [{ ID: 'B9', Platform: 'Teams', AgentID: 'AAAAAAAA-0000-0000-0000-000000000009', AppID: APP_ID, Path: 'sage' }];
+    const taken: MessagingBotRow[] = [{ ID: 'B9', Platform: 'Teams', Name: 'Sage', AgentID: 'AAAAAAAA-0000-0000-0000-000000000009', AppID: APP_ID, Path: 'sage' }];
 
     it('shows the path a new agent bot will get', () => {
         expect(EndpointPreview(BASE, NewBotForm(sage, null), [], 'Sage')).toBe(`${BASE}/sage`);
         expect(EndpointPreview(BASE, NewBotForm(sage, null), taken, 'Sage')).toBe(`${BASE}/sage-2`);
     });
     it('shows the saved path of an existing bot and the base URL of the main bot', () => {
-        const existing: MessagingBotRow = { ID: 'B1', Platform: 'Teams', AgentID: SAGE_ID, AppID: APP_ID, Path: 'my-sage' };
+        const existing: MessagingBotRow = { ID: 'B1', Platform: 'Teams', Name: 'Sage', AgentID: SAGE_ID, AppID: APP_ID, Path: 'my-sage' };
         expect(EndpointPreview(BASE, { ...NewBotForm(sage, null), BotID: 'B1' }, [existing], 'Sage')).toBe(`${BASE}/my-sage`);
         expect(EndpointPreview(BASE, NewBotForm(null, null), [], null)).toBe(BASE);
     });
@@ -88,5 +96,11 @@ describe('UnplacedErrors', () => {
             { Field: 'AppSettings.FullName', Message: 'Too long.' },
         ];
         expect(UnplacedErrors(errors).map((error) => error.Field)).toEqual(['BotID', 'AgentID', 'AppSettings.FullName']);
+    });
+});
+
+describe('DeleteResultMessage', () => {
+    it('says that the bot was not found when the delete removed nothing', () => {
+        expect(DeleteResultMessage({ Success: true, Output: { Deleted: false } })).toBe('The bot was not found. Another user may have deleted it.');
     });
 });

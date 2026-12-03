@@ -67,7 +67,7 @@ export interface ManifestOverrideFlags {
   'privacy-url'?: string;
   'terms-url'?: string;
   'accent-color'?: string;
-  scope?: TeamsAppScope[];
+  'scope'?: TeamsAppScope[];
   'file-upload-permission'?: boolean;
 }
 

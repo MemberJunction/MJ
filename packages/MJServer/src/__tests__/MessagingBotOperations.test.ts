@@ -1,14 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ServerExtensionConfig } from '../config.js';
 
 const state = vi.hoisted(() => ({
-    extensions: [] as Array<Record<string, unknown>>,
-    bots: [] as Array<{ ID: string; Platform: string; AgentID: string | null; AppID: string; Path: string | null; CredentialID: string }>,
+    extensions: [] as ServerExtensionConfig[],
+    bots: [] as Array<{ ID: string; Platform: string; Name: string; AgentID: string | null; AppID: string; Path: string | null; CredentialID: string }>,
     agents: [] as Array<{ ID: string; Name: string; Status: string; InvocationMode: string }>,
     publisher: null as Record<string, string> | null,
 }));
 
-vi.mock('../config.js', () => ({ configInfo: { get serverExtensions() { return state.extensions; } } }));
-vi.mock('../apiRoot.js', () => ({ ApiRoute: (subpath: string) => `https://api.example.org/api${subpath}` }));
 vi.mock('@memberjunction/ai-engine-base', () => ({
     AIEngineBase: { Instance: { Config: vi.fn(async () => undefined), get Agents() { return state.agents; } } },
     AIAgentPermissionHelper: { IsDirectlyDiscoverable: (agent: { InvocationMode: string }) => agent.InvocationMode !== 'Sub-Agent' },
@@ -42,6 +41,8 @@ import {
     MessagingBotsGetSetupInfoServerOperation,
     MessagingBotsSaveServerOperation,
 } from '../operations/MessagingBotOperations.js';
+import { FindTeamsExtension } from '../operations/messaging-bot-operation-helpers.js';
+import { MessagingBotServerContext } from '../operations/messaging-bot-server-context.js';
 
 const APP_ID = '11111111-2222-3333-4444-555555555555';
 const OTHER_APP_ID = '99999999-2222-3333-4444-555555555555';
@@ -67,6 +68,11 @@ function context(permissions = FULL, entities: Record<string, unknown> = {}) {
 function saveInput(overrides: Partial<MessagingBotsSaveInput> = {}): MessagingBotsSaveInput {
     return { BotID: null, AgentID: SAGE_ID, Name: 'Sage', AppID: APP_ID, TenantID: TENANT_ID, ClientSecret: 'the-secret', AppSettings: null, ...overrides };
 }
+
+MessagingBotServerContext.Instance.Configure({
+    GetTeamsExtension: () => FindTeamsExtension(state.extensions, {}),
+    EndpointURL: (subpath) => `https://api.example.org/api${subpath}`,
+});
 
 beforeEach(() => {
     vi.clearAllMocks();
@@ -117,13 +123,13 @@ describe('MessagingBots.Save', () => {
     });
 
     it('adds -2 when the path is taken', async () => {
-        state.bots = [{ ID: 'B9', Platform: 'Teams', AgentID: OTHER_AGENT_ID, AppID: OTHER_APP_ID, Path: 'sage', CredentialID: 'C9' }];
+        state.bots = [{ ID: 'B9', Platform: 'Teams', Name: 'Helper', AgentID: OTHER_AGENT_ID, AppID: OTHER_APP_ID, Path: 'sage', CredentialID: 'C9' }];
         const result = await new MessagingBotsSaveServerOperation().ExecuteServer(saveInput(), context());
         expect(result.Output?.Path).toBe('sage-2');
     });
 
     it('keeps the path of an existing bot and passes an empty secret through', async () => {
-        state.bots = [{ ID: 'B1', Platform: 'Teams', AgentID: SAGE_ID, AppID: APP_ID, Path: 'my-sage', CredentialID: 'C1' }];
+        state.bots = [{ ID: 'B1', Platform: 'Teams', Name: 'Sage', AgentID: SAGE_ID, AppID: APP_ID, Path: 'my-sage', CredentialID: 'C1' }];
         const result = await new MessagingBotsSaveServerOperation().ExecuteServer(saveInput({ BotID: 'B1', ClientSecret: '' }), context());
 
         expect(result.Output?.Path).toBe('my-sage');
@@ -179,6 +185,10 @@ describe('MessagingBots.CheckLogin', () => {
         expect(JSON.stringify(result)).not.toContain('stored-secret');
         vi.unstubAllGlobals();
     });
+    it('needs update permission to check the stored login of a bot', async () => {
+        const result = await new MessagingBotsCheckLoginServerOperation().ExecuteServer({ BotID: 'B1' }, context({ ...READ_ONLY, CanCreate: true }));
+        expect(result.ResultCode).toBe('FORBIDDEN');
+    });
 });
 
 describe('MessagingBots.BuildAppPackage', () => {
@@ -215,7 +225,7 @@ describe('MessagingBots.Delete', () => {
 });
 
 describe('MessagingBots.Save input rules', () => {
-    const SAGE_BOT = { ID: 'B1', Platform: 'Teams', AgentID: SAGE_ID, AppID: APP_ID, Path: 'sage', CredentialID: 'C1' };
+    const SAGE_BOT = { ID: 'B1', Platform: 'Teams', Name: 'Sage', AgentID: SAGE_ID, AppID: APP_ID, Path: 'sage', CredentialID: 'C1' };
 
     it('returns a Name error when the name is not a string', async () => {
         const wireInput = { ...saveInput(), Name: 42 } as unknown as MessagingBotsSaveInput;

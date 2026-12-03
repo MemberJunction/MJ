@@ -15,7 +15,7 @@ const APP_ID = '11111111-2222-3333-4444-555555555555';
 const AGENT_ID = 'AAAAAAAA-0000-0000-0000-000000000001';
 
 function row(overrides: Partial<MessagingBotRow>): MessagingBotRow {
-    return { ID: 'B0000000-0000-0000-0000-000000000001', Platform: 'Teams', AgentID: null, AppID: APP_ID, Path: null, ...overrides };
+    return { ID: 'B0000000-0000-0000-0000-000000000001', Platform: 'Teams', Name: 'Bot', AgentID: null, AppID: APP_ID, Path: null, ...overrides };
 }
 
 describe('MakeBotPath', () => {

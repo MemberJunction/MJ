@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { InMemoryLocalStorageProvider, UserInfo } from '@memberjunction/core';
 import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import { IntegrationCheckRegistry, InstrumentedLocalStorageProvider } from '@memberjunction/testing-integration';
@@ -146,10 +146,6 @@ import { IntegrationSchemaPipelineChecks } from '../checks/integration-schema-pi
 import { GeminiDecisionsChecks } from '../checks/gemini-decisions.checks';
 import { MessagingAdaptersChecks } from '../checks/messaging-adapters.checks';
 import { MessagingBotsChecks } from '../checks/messaging-bots.checks';
-
-// The MessagingBots server operations module reads the server config when it loads, which needs
-// database settings a unit run does not have. Registration is not under test here.
-vi.mock('@memberjunction/server/messaging-bot-operations', () => ({ LoadMessagingBotOperations: () => undefined }));
 
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
 

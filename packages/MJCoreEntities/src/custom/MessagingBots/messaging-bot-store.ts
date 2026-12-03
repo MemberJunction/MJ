@@ -1,6 +1,7 @@
-import { RunInEntityTransaction, type BaseEntity, type IEntityDataProvider, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { RunInEntityTransaction, RunView, type BaseEntity, type IEntityDataProvider, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import type { MJCredentialEntity } from '../../generated/entity_subclasses';
 import type { MJMessagingBotEntityExtended } from './MJMessagingBotEntityExtended';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { CredentialNameForBot, MESSAGING_BOTS_ENTITY, MULTI_TENANT_BOT_TENANT, type MessagingBotAppSettings, type MessagingBotPlatform } from './messaging-bot-rules';
 
 const CREDENTIALS_ENTITY = 'MJ: Credentials';
@@ -42,7 +43,8 @@ interface BotCredentialValues {
 /**
  * Saves a bot and its `Azure Service Principal` credential in one entity transaction, as
  * `contextUser`. A failed save throws, so neither row is kept.
- * @throws MessagingBotWriteError when the bot is not found or a required login value is empty.
+ * @throws MessagingBotWriteError when the bot is not found, a required login value is empty, or
+ * another credential of the type has the bot's credential name.
  */
 export async function SaveMessagingBotWithCredential(
     write: MessagingBotWrite,
@@ -52,8 +54,10 @@ export async function SaveMessagingBotWithCredential(
     return RunInEntityTransaction(asTransactionalProvider(provider), async () => {
         const bot = await loadOrNewBot(write.BotID, provider, contextUser);
         const credential = await loadOrNewCredential(bot, provider, contextUser);
+        const credentialName = CredentialNameForBot(write.Name);
+        await checkCredentialNameFree(credential, credentialName, write.CredentialTypeID, provider, contextUser);
         credential.Values = JSON.stringify(credentialValues(write, credential));
-        credential.Name = CredentialNameForBot(write.Name);
+        credential.Name = credentialName;
         credential.CredentialTypeID = write.CredentialTypeID;
         credential.IsActive = true;
         await saveOrThrow(credential, 'credential');
@@ -101,6 +105,39 @@ async function loadOrNewCredential(bot: MJMessagingBotEntityExtended, provider: 
         credential.NewRecord();
     }
     return credential;
+}
+
+/**
+ * Throws a `Name` error when another credential of the type has the name. Case is ignored.
+ * Does nothing when the bot's credential keeps its name.
+ */
+async function checkCredentialNameFree(
+    credential: MJCredentialEntity,
+    name: string,
+    credentialTypeID: string,
+    provider: IMetadataProvider,
+    contextUser: UserInfo,
+): Promise<void> {
+    if (credential.IsSaved && credential.Name === name) {
+        return;
+    }
+    const result = await RunView.FromMetadataProvider(provider).RunView<{ ID: string; Name: string }>(
+        {
+            EntityName: CREDENTIALS_ENTITY,
+            ExtraFilter: `CredentialTypeID='${EscapeSQLString(credentialTypeID)}'`,
+            Fields: ['ID', 'Name'],
+            ResultType: 'simple',
+        },
+        contextUser,
+    );
+    if (!result.Success) {
+        throw new Error(`Could not read the credentials: ${result.ErrorMessage}`);
+    }
+    const wanted = name.toLowerCase();
+    const taken = result.Results.some((row) => row.Name.toLowerCase() === wanted && !(credential.IsSaved && UUIDsEqual(row.ID, credential.ID)));
+    if (taken) {
+        throw new MessagingBotWriteError('Name', `A credential named "${name}" already exists. Rename the bot, or delete that credential in Credentials.`);
+    }
 }
 
 function credentialValues(write: MessagingBotWrite, credential: MJCredentialEntity): BotCredentialValues {

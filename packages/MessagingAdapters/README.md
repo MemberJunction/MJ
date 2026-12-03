@@ -79,6 +79,8 @@ The Teams logins live in the `MJ: Messaging Bots` table, not in `mj.config.cjs`.
 - Add and edit bots in Explorer > Communication > Chat Apps, or with the Publish to Teams button on an AI Agent form.
 - A bot record holds only a client-secret login (single-tenant or multi-tenant). `UserAssignedMsi` is not supported. A main bot that used it needs a client secret.
 - A multi-tenant bot (tenant `botframework.com`) accepts Teams messages only from the tenants in `AllowedTenantIDs`. Set that list for a multi-tenant bot.
+- Two bots of a platform cannot have the same name, because each bot credential is named `Teams bot: <bot name>`.
+- When you delete an AI agent, MJ deletes the agent's bot records but keeps each bot's credential record. MJAPI stops the bot at its next bot-cache refresh or at the next restart. Delete the credential in Credentials.
 
 ### Tree-Shaking Prevention
 

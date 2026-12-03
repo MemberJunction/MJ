@@ -1278,10 +1278,11 @@ mj teams manifest --bot-id 11111111-2222-3333-4444-555555555555 --app-version 1.
 | `--developer-name`, `--website-url`, `--privacy-url`, `--terms-url` | Publisher details (override the record values; required with `--bot-id`) |
 | `--accent-color <#RRGGBB>` | Icon background color (default: the publisher details, else `#264FAF`) |
 | `--valid-domain <domain>` | Domain the app may open (repeatable) |
-| `--scope <personal\|team\|groupChat>` | Bot scopes (repeatable; default `personal`, `team`) |
+| `--scope <personal\|team\|groupChat>` | Bot scopes (repeatable; default: the bot's AppSettings scopes, else `personal`, `team`) |
 | `--exclude-agent <name>` | Agent to leave out (repeatable) |
 | `--file-upload-permission` | Ask for `File.ReadWriteSelected.User` (default: the bot record setting; Teams refuses it before 15 January 2027) |
-| `--color-icon <png>` / `--outline-icon <png>` | 192x192 color icon / 32x32 outline icon (default: the MemberJunction icons) |
+| `--color-icon <png>` | 192x192 color icon (default: the bot's uploaded icon, else the MemberJunction icon) |
+| `--outline-icon <png>` | 32x32 outline icon (default: the MemberJunction icon) |
 
 ---
 
