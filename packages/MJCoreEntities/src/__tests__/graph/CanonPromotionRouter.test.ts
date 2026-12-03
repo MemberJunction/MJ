@@ -826,8 +826,7 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
         }
     });
 
-    it('Findings 610, 636, 644, 647, 664, 668 & 672: reads Knowledge Hub autonomy settings, logs out-of-range/failed reads, blocks Graph:ExternalAudience internally, fails closed on unset approver, names Graph:ExternalAudience in D32, and throws if auto-promoted request is closed', async () => {
-        // 1. Finding 644 / 664: scopes MJ: Application Settings by Knowledge Hub ApplicationID and blocks Graph:ExternalAudience regardless of D32Blocked=false
+    it('Findings 610, 644, 664, 687, 691 & 704: reads Knowledge Hub autonomy settings, logs out-of-range/failed/missing reads without unscoped queries, and blocks Graph:ExternalAudience internally', async () => {
         const seenSettingsFilters: string[] = [];
         const settingsProvider = {
             EntityByName: (name: string) =>
@@ -868,71 +867,63 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
 
         // Findings 664, 687, 691 & 704: missing MJ: Applications metadata, failed settings read, missing KH app, and out-of-range values log via LogError and never run unscoped settings queries
         const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-        const noAppsRunView = vi.fn().mockResolvedValue({ Success: true, Results: [] });
-        const noAppsMetaProvider = {
-            EntityByName: (name: string) => (name === 'MJ: Application Settings' ? { ID: 'e-s', Name: name } : undefined),
-            RunView: noAppsRunView,
-        } as unknown as IMetadataProvider;
-        expect(await ReadAutonomySuggestionThresholds(OWNER_USER, noAppsMetaProvider)).toEqual({
-            MinDecisionCount: 50,
-            MinAgreementRate: 0.95,
-        });
-        expect(noAppsRunView).not.toHaveBeenCalled();
-        expect(errSpy).toHaveBeenCalled();
+        try {
+            const noAppsRunView = vi.fn().mockResolvedValue({ Success: true, Results: [] });
+            const noAppsMetaProvider = {
+                EntityByName: (name: string) => (name === 'MJ: Application Settings' ? { ID: 'e-s', Name: name } : undefined),
+                RunView: noAppsRunView,
+            } as unknown as IMetadataProvider;
+            expect(await ReadAutonomySuggestionThresholds(OWNER_USER, noAppsMetaProvider)).toEqual({ MinDecisionCount: 50, MinAgreementRate: 0.95 });
+            expect(noAppsRunView).not.toHaveBeenCalled();
+            expect(errSpy).toHaveBeenCalled();
 
-        errSpy.mockClear();
-        const badSettingsProvider = {
-            EntityByName: (name: string) =>
-                name === 'MJ: Application Settings' || name === 'MJ: Applications' ? { ID: `e-${name}`, Name: name } : undefined,
-            RunView: vi.fn().mockImplementation(async (params: RunViewParams) =>
-                params.EntityName === 'MJ: Applications'
-                    ? { Success: true, Results: [{ ID: 'app-kh' }] }
-                    : { Success: false, ErrorMessage: 'DB timeout' },
-            ),
-        } as unknown as IMetadataProvider;
-        expect(await ReadAutonomySuggestionThresholds(OWNER_USER, badSettingsProvider)).toEqual({
-            MinDecisionCount: 50,
-            MinAgreementRate: 0.95,
-        });
-        expect(errSpy).toHaveBeenCalled();
+            errSpy.mockClear();
+            const badSettingsProvider = {
+                EntityByName: (name: string) =>
+                    name === 'MJ: Application Settings' || name === 'MJ: Applications' ? { ID: `e-${name}`, Name: name } : undefined,
+                RunView: vi.fn().mockImplementation(async (params: RunViewParams) =>
+                    params.EntityName === 'MJ: Applications'
+                        ? { Success: true, Results: [{ ID: 'app-kh' }] }
+                        : { Success: false, ErrorMessage: 'DB timeout' },
+                ),
+            } as unknown as IMetadataProvider;
+            expect(await ReadAutonomySuggestionThresholds(OWNER_USER, badSettingsProvider)).toEqual({ MinDecisionCount: 50, MinAgreementRate: 0.95 });
+            expect(errSpy).toHaveBeenCalled();
 
-        errSpy.mockClear();
-        const outOfRangeProvider = {
-            EntityByName: (name: string) =>
-                name === 'MJ: Application Settings' || name === 'MJ: Applications' ? { ID: `e-${name}`, Name: name } : undefined,
-            RunView: vi.fn().mockImplementation(async (params: RunViewParams) => {
-                if (params.EntityName === 'MJ: Applications') return { Success: true, Results: [{ ID: 'app-kh' }] };
-                return {
-                    Success: true,
-                    Results: [
-                        { Name: 'canon.autonomySuggestion.minDecisionCount', Value: '0' },
-                        { Name: 'canon.autonomySuggestion.minAgreementRate', Value: '1.5' },
-                    ],
-                };
-            }),
-        } as unknown as IMetadataProvider;
-        expect(await ReadAutonomySuggestionThresholds(OWNER_USER, outOfRangeProvider)).toEqual({
-            MinDecisionCount: 50,
-            MinAgreementRate: 0.95,
-        });
-        expect(errSpy).toHaveBeenCalledTimes(2);
+            errSpy.mockClear();
+            const outOfRangeProvider = {
+                EntityByName: (name: string) =>
+                    name === 'MJ: Application Settings' || name === 'MJ: Applications' ? { ID: `e-${name}`, Name: name } : undefined,
+                RunView: vi.fn().mockImplementation(async (params: RunViewParams) => {
+                    if (params.EntityName === 'MJ: Applications') return { Success: true, Results: [{ ID: 'app-kh' }] };
+                    return {
+                        Success: true,
+                        Results: [
+                            { Name: 'canon.autonomySuggestion.minDecisionCount', Value: '0' },
+                            { Name: 'canon.autonomySuggestion.minAgreementRate', Value: '1.5' },
+                        ],
+                    };
+                }),
+            } as unknown as IMetadataProvider;
+            expect(await ReadAutonomySuggestionThresholds(OWNER_USER, outOfRangeProvider)).toEqual({ MinDecisionCount: 50, MinAgreementRate: 0.95 });
+            expect(errSpy).toHaveBeenCalledTimes(2);
 
-        errSpy.mockClear();
-        const missingKhRunView = vi.fn().mockResolvedValue({ Success: true, Results: [] });
-        const missingKhProvider = {
-            EntityByName: (name: string) =>
-                name === 'MJ: Application Settings' || name === 'MJ: Applications' ? { ID: `e-${name}`, Name: name } : undefined,
-            RunView: missingKhRunView,
-        } as unknown as IMetadataProvider;
-        expect(await ReadAutonomySuggestionThresholds(OWNER_USER, missingKhProvider)).toEqual({
-            MinDecisionCount: 50,
-            MinAgreementRate: 0.95,
-        });
-        expect(missingKhRunView).toHaveBeenCalledTimes(1); // Only MJ: Applications queried; never unscoped MJ: Application Settings!
-        expect(errSpy).toHaveBeenCalled();
-        errSpy.mockRestore();
+            errSpy.mockClear();
+            const missingKhRunView = vi.fn().mockResolvedValue({ Success: true, Results: [] });
+            const missingKhProvider = {
+                EntityByName: (name: string) =>
+                    name === 'MJ: Application Settings' || name === 'MJ: Applications' ? { ID: `e-${name}`, Name: name } : undefined,
+                RunView: missingKhRunView,
+            } as unknown as IMetadataProvider;
+            expect(await ReadAutonomySuggestionThresholds(OWNER_USER, missingKhProvider)).toEqual({ MinDecisionCount: 50, MinAgreementRate: 0.95 });
+            expect(missingKhRunView).toHaveBeenCalledTimes(1);
+            expect(errSpy).toHaveBeenCalled();
+        } finally {
+            errSpy.mockRestore();
+        }
+    });
 
-        // 2. Finding 668: D32 external-audience reason names 'Graph:ExternalAudience' (not AllowAutoApprovalForExternalAudience)
+    it('Findings 636, 647, 668 & 672: names Graph:ExternalAudience in D32, fails closed on unset approver, and makes zero saves if linked ApprovalRequestID is closed', async () => {
         const extBlock = EvaluateD32AutoApprovalBlock({
             ProposalType: 'Create Canon Concept',
             ConceptTypeName: 'Term',
@@ -943,16 +934,15 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
         expect(extBlock.Reasons.join(' ')).toContain('Graph:ExternalAudience');
         expect(extBlock.Reasons.join(' ')).not.toContain('AllowAutoApprovalForExternalAudience');
 
-        // 3. Finding 636: CanUserActAsDesignatedSourceApprover fails CLOSED when neither user nor role approver is configured
+        const stubProvider = { EntityByName: () => undefined } as unknown as IMetadataProvider;
         const noApproverResult = await CanUserActAsDesignatedSourceApprover(
             STEWARD_USER,
             GRAPH_ID,
             { SourceApproverUserID: null, SourceApproverRoleID: null },
-            settingsProvider,
+            stubProvider,
         );
         expect(noApproverResult).toBe(false);
 
-        // 4. Finding 647 / 672: ApplyAutomaticProposalPromotion throws if linked ApprovalRequestID is already closed
         const closedReqId = 'aaaa1111-1111-4111-8111-111111111199';
         const closedReqProposal = {
             ID: PROPOSAL_ID,

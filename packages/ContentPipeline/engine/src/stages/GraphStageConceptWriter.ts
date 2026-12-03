@@ -181,12 +181,35 @@ export async function PersistSectionResults(
         });
     }
 
+    const sectionMediaChunkID = ctx.Section.MediaChunkRanges?.[0]?.ChunkID?.trim() || null;
+    const conceptChunkByID = new UUIDMap<string>();
+    for (const entry of pending) {
+        const chunkID = entry.Concept.Citations?.find((c) => c.ChunkID?.trim())?.ChunkID?.trim();
+        if (chunkID) {
+            conceptChunkByID.Set(entry.ConceptID, chunkID);
+        }
+    }
+
     const resolvedEdges = edges
-        .map((edge) => ({
-            ...edge,
-            SourceRecordID: resolveConceptPlaceholderID(edge.SourceRecordID, resolvedConceptIDByName),
-            TargetRecordID: resolveConceptPlaceholderID(edge.TargetRecordID, resolvedConceptIDByName),
-        }))
+        .map((edge) => {
+            const sourceRecordID = resolveConceptPlaceholderID(edge.SourceRecordID, resolvedConceptIDByName);
+            const targetRecordID = resolveConceptPlaceholderID(edge.TargetRecordID, resolvedConceptIDByName);
+            const derivedChunkID =
+                edge.SourceChunkID?.trim() ||
+                conceptChunkByID.Get(sourceRecordID) ||
+                conceptChunkByID.Get(targetRecordID) ||
+                sectionMediaChunkID ||
+                null;
+            return {
+                ...edge,
+                SourceRecordID: sourceRecordID,
+                TargetRecordID: targetRecordID,
+                // Finding 707: carry the extracting document/chunk on every synthesized edge so
+                // inter-concept and query->concept proposals cite their stored document source.
+                SourceContentItemID: edge.SourceContentItemID?.trim() || ctx.Section.ContentItemID || null,
+                SourceChunkID: derivedChunkID,
+            };
+        })
         .filter((edge) => !edge.SourceRecordID.startsWith('concept:') && !edge.TargetRecordID.startsWith('concept:'));
 
     // Associate each resolved edge with its owning concept for summary reporting and anchor tracking.

@@ -41,7 +41,12 @@ import {
     UUIDsEqual,
 } from '@memberjunction/global';
 import { GraphEngine } from './GraphEngine';
-import { RunInSourceRetractionReviewScope } from './canonProposalInternalScopes';
+import {
+    HasActiveDomainProposalWriterScope,
+    INTERNAL_DOMAIN_WRITER_VERIFIED_SCHEMA_KEY,
+    INTERNAL_SOURCE_RETRACTION_REQUEST_TYPE_ID,
+    RunInSourceRetractionReviewScope,
+} from './canonProposalInternalScopes';
 import { GRAPH_PROPOSAL_SCORE_STAMP_OPERATION, StampProposalImpactAndConfidence } from './CanonProposalScorer';
 import {
     EvaluateD61ProposalPolicy,
@@ -76,7 +81,7 @@ export const CANON_REVIEWER_AGENT_ID = '8CC7BB7B-AA0A-4AE7-A9A0-261E4DE2A411';
 export const LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME = 'Learning Cycle Proposal Approval';
 export const LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID = 'D0DBD465-620A-445B-AB3C-EC93C3CA244D';
 export const CANON_SOURCE_RETRACTION_REQUEST_TYPE_NAME = 'Canon Source Retraction Review';
-export const CANON_SOURCE_RETRACTION_REQUEST_TYPE_ID = '2ECB140B-1350-4F25-9E16-FA58F65AB7F9';
+export const CANON_SOURCE_RETRACTION_REQUEST_TYPE_ID = INTERNAL_SOURCE_RETRACTION_REQUEST_TYPE_ID;
 export const CANON_AUDIT_REQUEST_TYPE_NAME = 'Canon Judged Precision Audit';
 export const CANON_AUDIT_REQUEST_TYPE_ID = '0F490110-3A9D-4073-8093-97B077F40A15';
 export const CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_NAME = 'Canon Instance Constraint Conflict';
@@ -450,6 +455,11 @@ export function StampServerCreatedCanonGovernanceSchema(
     delete base['requestedByUserId'];
     delete base['createdByUserId'];
     delete base['proposedByUserId'];
+    // Finding 706: strip any caller-supplied domain-writer marker; stamp it ONLY inside RunInDomainProposalWriterScope.
+    delete base[INTERNAL_DOMAIN_WRITER_VERIFIED_SCHEMA_KEY];
+    if (HasActiveDomainProposalWriterScope()) {
+        base[INTERNAL_DOMAIN_WRITER_VERIFIED_SCHEMA_KEY] = true;
+    }
     base[CANON_GOVERNANCE_SERVER_CREATED_KEY] = true;
     base[CANON_GOVERNANCE_RAISED_BY_USER_KEY] = raisedByUserId.trim();
     return JSON.stringify(base);

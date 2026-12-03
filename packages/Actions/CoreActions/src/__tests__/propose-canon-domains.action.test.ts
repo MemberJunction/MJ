@@ -210,4 +210,16 @@ describe('ProposeCanonDomainsAction', () => {
         expect(failClosed.Message).toMatch(/System user is unavailable/i);
         expect(failClosed.Message).toMatch(/Remedy:/i);
     });
+
+    it('Finding 713: requires Use (Execute) permission on the target graph', async () => {
+        const getGraphSpy = vi.spyOn(GraphEngine.Instance, 'GetGraphForUser');
+        await run([{ Name: 'DryRun', Value: true }], fakeProvider([]));
+        expect(getGraphSpy).toHaveBeenLastCalledWith('MJ Canon', caller, undefined, expect.anything(), 'Execute');
+
+        getGraphSpy.mockResolvedValueOnce(undefined);
+        const deniedWrite = await run([{ Name: 'DryRun', Value: false }], fakeProvider([]));
+        expect(getGraphSpy).toHaveBeenLastCalledWith('MJ Canon', caller, undefined, expect.anything(), 'Execute');
+        expect(deniedWrite.Success).toBe(false);
+        expect(deniedWrite.ResultCode).toBe('GRAPH_NOT_FOUND');
+    });
 });

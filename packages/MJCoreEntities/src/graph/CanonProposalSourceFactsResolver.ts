@@ -33,7 +33,7 @@ import {
     type RunViewParams,
     type VisibilityNodeRef,
 } from '@memberjunction/core';
-import { EscapeSQLString, IndexByUUID, NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, NormalizeUUID, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type {
     MJAIAgentLearningCycleProposalEntity,
     MJAIAgentLearningCycleProposalSourceEntity,
@@ -50,8 +50,8 @@ import type {
     MJUserRoleEntity,
 } from '../generated/entity_subclasses';
 import {
+    INTERNAL_DOMAIN_WRITER_VERIFIED_SCHEMA_KEY,
     INTERNAL_SOURCE_RETRACTION_REQUEST_TYPE_ID,
-    INTERNAL_SOURCE_RETRACTION_REQUEST_TYPE_NAME,
     IsInDomainProposalWriterScope,
 } from './canonProposalInternalScopes';
 import type { CanonScorerSourceTrustCeiling } from './CanonProposalScorer';
@@ -775,6 +775,10 @@ async function resolveProposerReadabilityAsync(
 
 const NOTE_CREATOR_CHUNK_SIZE = 125;
 const NOTE_CREATOR_PAGE_SIZE = 500;
+/**
+ * Finding 714: 20 pages × 500 rows = 10,000 `Type = 'Create'` audit rows per 125-note chunk —
+ * well above realistic note-creation history while bounding runaway loops; throws loudly on overflow.
+ */
 const NOTE_CREATOR_MAX_PAGES = 20;
 
 interface NoteCreatorChangeRow {
@@ -856,7 +860,7 @@ function buildStage2ReadSpecs(
             key: 'approvalRequest',
             params: {
                 EntityName: AGENT_REQUESTS_ENTITY,
-                Fields: ['ID', 'RequestTypeID', 'RequestType'],
+                Fields: ['ID', 'RequestTypeID', 'ResponseSchema'],
                 ExtraFilter: `[ID] = '${EscapeSQLString(persistedProposal.ApprovalRequestID.trim())}'`,
                 MaxRows: 1,
                 ResultType: 'simple',
@@ -1191,8 +1195,9 @@ function aggregateDirectSourcesFromStage2(
         trustTiers.push(tier);
     }
 
-    // Finding 698: MJ: Entities metadata citations NEVER earn trust on existence alone — restricted
-    // strictly to schema-derived domain proposals written by the system user through DomainProposalWriter.
+    // Findings 698 & 706: MJ: Entities metadata citations NEVER earn trust on existence alone — restricted
+    // strictly to schema-derived domain proposals authorized via DomainProposalWriter scope (create)
+    // or the server-stamped frozen ResponseSchema marker on the linked review request (persisted).
     const entitiesById =
         buckets.entityMetadataIds.Size > 0 && provider.Entities ? IndexByUUID(provider.Entities) : null;
     for (const schemaEntityId of buckets.entityMetadataIds) {
@@ -1296,23 +1301,32 @@ export async function ResolveProposalSourceFactsOrThrow(
         readUser,
         provider,
     );
-    const isProposerSystemUser = Boolean(
-        proposerUser &&
-            (UUIDsEqual(proposerUser.ID, readUser.ID) || WellKnownUserSource.Instance.IsSystemUser(proposerUser)),
+    const approvalReqRow = (stage2Batch.get('approvalRequest') ?? [])[0] as
+        | Pick<MJAIAgentRequestEntity, 'ID' | 'RequestTypeID' | 'ResponseSchema'>
+        | undefined;
+    const parsedReqSchema = approvalReqRow?.ResponseSchema?.trim()
+        ? SafeJSONParse<Record<string, unknown>>(approvalReqRow.ResponseSchema)
+        : null;
+    const hasVerifiedDomainWriterRequestMarker = Boolean(
+        parsedReqSchema &&
+            typeof parsedReqSchema === 'object' &&
+            !Array.isArray(parsedReqSchema) &&
+            parsedReqSchema['serverCreated'] === true &&
+            parsedReqSchema[INTERNAL_DOMAIN_WRITER_VERIFIED_SCHEMA_KEY] === true,
     );
     const domainTargetId = input.AppliedGraphConceptID?.trim() || input.AppliedGraphEdgeID?.trim() || null;
-    const isAuthorizedDomainProposal =
-        isProposerSystemUser &&
-        (!input.ProposalID?.trim()
-            ? IsInDomainProposalWriterScope(domainTargetId)
-            : Boolean(
-                  persistedProposal &&
-                      persistedProposal.SamplerStrategy === 'DBAutoDoc' &&
-                      (persistedProposal.ProposalType === 'Create Canon Concept' ||
-                          persistedProposal.ProposalType === 'Create Graph Edge') &&
-                      persistedProposal.UserID &&
-                      UUIDsEqual(persistedProposal.UserID, readUser.ID),
-              ));
+    // Findings 698 & 706: authorize entity-metadata citations strictly via the server-internal
+    // DomainProposalWriter scope at create or the server-stamped frozen ResponseSchema marker on
+    // the linked MJ: AI Agent Requests row at rest (preserving the human caller as proposer of record).
+    const isAuthorizedDomainProposal = !input.ProposalID?.trim()
+        ? IsInDomainProposalWriterScope(domainTargetId)
+        : Boolean(
+              persistedProposal &&
+                  persistedProposal.SamplerStrategy === 'DBAutoDoc' &&
+                  (persistedProposal.ProposalType === 'Create Canon Concept' ||
+                      persistedProposal.ProposalType === 'Create Graph Edge') &&
+                  hasVerifiedDomainWriterRequestMarker,
+          );
     const directResult = aggregateDirectSourcesFromStage2(
         buckets,
         readable,
@@ -1323,16 +1337,11 @@ export async function ResolveProposalSourceFactsOrThrow(
     );
     const humanAuthors = await filterHumanAuthorUserIdsOrThrow(directResult.DistinctUserIds, readUser, provider);
 
-    const approvalReqRow = (stage2Batch.get('approvalRequest') ?? [])[0] as
-        | Pick<MJAIAgentRequestEntity, 'ID' | 'RequestTypeID' | 'RequestType'>
-        | undefined;
+    // Findings 695 & 708: match strictly on server-locked, frozen RequestTypeID (never name).
     const isVerifiedSourceRetractionProposal = Boolean(
         persistedProposal?.ProposalType === 'Deprecate Concept' &&
-            approvalReqRow &&
-            ((approvalReqRow.RequestTypeID &&
-                UUIDsEqual(approvalReqRow.RequestTypeID, INTERNAL_SOURCE_RETRACTION_REQUEST_TYPE_ID)) ||
-                approvalReqRow.RequestType?.trim().toLowerCase() ===
-                    INTERNAL_SOURCE_RETRACTION_REQUEST_TYPE_NAME.toLowerCase()),
+            approvalReqRow?.RequestTypeID &&
+            UUIDsEqual(approvalReqRow.RequestTypeID, INTERNAL_SOURCE_RETRACTION_REQUEST_TYPE_ID),
     );
 
     const allTrustTiers: CanonScorerSourceTrustCeiling[] = [

@@ -94,6 +94,10 @@ export interface SynthesizedGraphEdge {
     readonly Origin?: 'Declared' | 'Inferred';
     readonly Description: string;
     readonly Attributes?: Record<string, unknown>;
+    /** Content Item ID from which this edge was extracted (attached to its proposal for D61 document provenance; Finding 707). */
+    readonly SourceContentItemID?: string | null;
+    /** Optional Content Item Chunk ID from which this edge was extracted (preferred over `SourceContentItemID` when present; Finding 707). */
+    readonly SourceChunkID?: string | null;
 }
 
 /** Weak contextual hints supplied to the model extractor (never promoted directly into synonyms or concepts). */

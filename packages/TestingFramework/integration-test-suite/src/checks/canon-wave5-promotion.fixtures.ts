@@ -680,7 +680,7 @@ export async function CreateWave5ConversationDetail(
         await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Roles', convRole.ID);
         const reloaded = await ctx.Provider.GetEntityObject<MJRoleEntity>('MJ: Roles', ctx.User);
         if (await reloaded.InnerLoad(CompositeKey.FromID(convRole.ID))) { // first-pk-ok: MJ: Roles single PK ID
-            await reloaded.Delete();
+            Assert(await reloaded.Delete(), `Finding 711: failed deleting temporary role '${convRole.ID}': ${reloaded.LatestResult?.CompleteMessage ?? ''}`);
         }
     });
 
@@ -694,13 +694,13 @@ export async function CreateWave5ConversationDetail(
         ep.CanRead = true;
         ep.CanCreate = true;
         ep.CanUpdate = false;
-        ep.CanDelete = false;
+        ep.CanDelete = true;
         Assert(await ep.Save(), `Failed creating EntityPermission on '${entName}': ${ep.LatestResult?.CompleteMessage ?? ''}`);
         tracker.Cleanups.push(async () => {
             await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Entity Permissions', ep.ID);
             const reloaded = await ctx.Provider.GetEntityObject<MJEntityPermissionEntity>('MJ: Entity Permissions', ctx.User);
             if (await reloaded.InnerLoad(CompositeKey.FromID(ep.ID))) { // first-pk-ok: MJ: Entity Permissions single PK ID
-                await reloaded.Delete();
+                Assert(await reloaded.Delete(), `Finding 711: failed deleting temporary EntityPermission '${ep.ID}': ${reloaded.LatestResult?.CompleteMessage ?? ''}`);
             }
         });
     }
@@ -714,7 +714,7 @@ export async function CreateWave5ConversationDetail(
         await DeleteRecordChangesForEntityRecord(ctx, 'MJ: User Roles', userRole.ID);
         const reloaded = await ctx.Provider.GetEntityObject<MJUserRoleEntity>('MJ: User Roles', ctx.User);
         if (await reloaded.InnerLoad(CompositeKey.FromID(userRole.ID))) { // first-pk-ok: MJ: User Roles single PK ID
-            await reloaded.Delete();
+            Assert(await reloaded.Delete(), `Finding 711: failed deleting temporary UserRole '${userRole.ID}': ${reloaded.LatestResult?.CompleteMessage ?? ''}`);
         }
     });
 
@@ -740,9 +740,9 @@ export async function CreateWave5ConversationDetail(
     Assert(await conv.Save(), `Failed creating W5P conversation as authorized author: ${conv.LatestResult?.CompleteMessage ?? ''}`);
     tracker.Cleanups.push(async () => {
         await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Conversations', conv.ID);
-        const reloaded = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', ctx.User);
+        const reloaded = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', authorWithConvRole);
         if (await reloaded.InnerLoad(CompositeKey.FromID(conv.ID))) { // first-pk-ok: MJ: Conversations single PK ID
-            await reloaded.Delete();
+            Assert(await reloaded.Delete(), `Finding 711: failed deleting temporary Conversation '${conv.ID}': ${reloaded.LatestResult?.CompleteMessage ?? ''}`);
         }
     });
 
@@ -756,9 +756,9 @@ export async function CreateWave5ConversationDetail(
     Assert(await detail.Save(), `Failed creating W5P conversation detail as authorized author: ${detail.LatestResult?.CompleteMessage ?? ''}`);
     tracker.Cleanups.push(async () => {
         await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Conversation Details', detail.ID);
-        const reloaded = await ctx.Provider.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', ctx.User);
+        const reloaded = await ctx.Provider.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', authorWithConvRole);
         if (await reloaded.InnerLoad(CompositeKey.FromID(detail.ID))) { // first-pk-ok: MJ: Conversation Details single PK ID
-            await reloaded.Delete();
+            Assert(await reloaded.Delete(), `Finding 711: failed deleting temporary ConversationDetail '${detail.ID}': ${reloaded.LatestResult?.CompleteMessage ?? ''}`);
         }
     });
     return { ConversationID: conv.ID, ConversationDetailID: detail.ID, AuthorUserWithConvRole: authorWithConvRole };

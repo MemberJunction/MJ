@@ -898,6 +898,21 @@ describe('CanonProposalLedger', () => {
                 expect(String(req.Request)).not.toContain('Confidential billing cluster');
             }
 
+            // Finding 706: the person who ran SaveDomainProposals remains proposer of record —
+            // self-settlement by that person is REFUSED, while another approver IS accepted!
+            const conceptProposal = env.proposals.get(saved.ConceptProposalIDs![0])!;
+            expect(conceptProposal.UserID).toBe(PROPOSER_USER.ID);
+            await expect(
+                ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+                    SettleCanonProposal(conceptProposal as unknown as MJAIAgentLearningCycleProposalEntity, 'Approved', PROPOSER_USER, env.provider),
+                ),
+            ).rejects.toThrow(/cannot be settled by the user who proposed it/i);
+            const settled = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+                SettleCanonProposal(conceptProposal as unknown as MJAIAgentLearningCycleProposalEntity, 'Approved', APPROVE_STEWARD, env.provider),
+            );
+            expect(settled.Settled).toBe(true);
+            expect(settled.ProposalStatus).toBe('Applied');
+
             // Missing ledger entity throws explicitly (Finding 426)
             const noLedgerEnv = makeInMemoryProvider({ includeLedgerEntity: false });
             await expect(

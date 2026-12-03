@@ -1,10 +1,12 @@
 /**
  * @fileoverview Package-internal nonce-backed server operation scopes for Canon proposal creation
- * (Findings 695 & 698).
+ * (Findings 695, 698, 706, 708 & 709).
  *
- * Strictly internal to `@memberjunction/core-entities/src/graph/` — NEVER exported from the
- * package public API (`index.ts`). Uses `ServerOperationScopeManager` + per-invocation nonces
- * stored in `GetGlobalObjectStore()` so external callers cannot forge these scopes.
+ * Security model (Finding 709): this is **server-code trust** (not a hard module-boundary wall,
+ * because `package.json` exports `./dist/*` to in-process server packages). Concurrency isolation
+ * relies on `ServerOperationScopeManager`, for which `@memberjunction/generic-database-provider`
+ * installs `NodeAsyncServerOperationScopeTracker` (`AsyncLocalStorage`) at module load time on
+ * every server host (MJAPI, MJCLI, integration runner, and background workers).
  *
  * @module @memberjunction/core-entities
  */
@@ -14,9 +16,16 @@ import { GetGlobalObjectStore, UUIDsEqual } from '@memberjunction/global';
 
 const PROPOSAL_LEDGER_ENTITY_NAME = 'MJ: AI Agent Learning Cycle Proposals';
 
-/** Seeded request type name/ID for D43 source-retraction reviews (shared without circular imports). */
-export const INTERNAL_SOURCE_RETRACTION_REQUEST_TYPE_NAME = 'Canon Source Retraction Review';
+/** Single source of truth for the seeded D43 source-retraction review request type ID (Finding 708). */
 export const INTERNAL_SOURCE_RETRACTION_REQUEST_TYPE_ID = '2ECB140B-1350-4F25-9E16-FA58F65AB7F9';
+
+/**
+ * Server-only `ResponseSchema` marker stamped onto the frozen, server-created `MJ: AI Agent Requests`
+ * row linked to a `DomainProposalWriter` proposal (Findings 698 & 706). Clients cannot set it on
+ * create (`MJAIAgentRequestEntityServer` Finding 541 + `StampServerCreatedCanonGovernanceSchema`
+ * strips caller values) and cannot mutate `ResponseSchema` after create (`CANON_GOVERNANCE_FROZEN_FIELDS`).
+ */
+export const INTERNAL_DOMAIN_WRITER_VERIFIED_SCHEMA_KEY = 'canonDomainWriterVerified';
 
 const SOURCE_RETRACTION_SCOPE_KEY = '__MJ_INTERNAL_CANON_SOURCE_RETRACTION_PROPOSAL__';
 const DOMAIN_WRITER_SCOPE_KEY = '__MJ_INTERNAL_CANON_DOMAIN_PROPOSAL_WRITER__';
@@ -111,7 +120,7 @@ export function IsInSourceRetractionReviewScope(conceptId: string | null | undef
 
 /**
  * Opens the server-only `DomainProposalWriter` creation scope bound to `targetId`
- * (called ONLY by `SaveDomainProposals`, Finding 698).
+ * (called ONLY by `SaveDomainProposals`, Findings 698 & 706).
  */
 export function RunInDomainProposalWriterScope<T>(
     targetId: string,
@@ -121,7 +130,20 @@ export function RunInDomainProposalWriterScope<T>(
     return runWithInternalScope(DOMAIN_WRITER_SCOPE_KEY, 'domainWriter', targetId, userId, fn);
 }
 
-/** True ONLY while inside {@link RunInDomainProposalWriterScope} for the exact `targetId` (Finding 698). */
+/** True ONLY while inside {@link RunInDomainProposalWriterScope} for the exact `targetId` (Findings 698 & 706). */
 export function IsInDomainProposalWriterScope(targetId: string | null | undefined): boolean {
     return isInternalScopeActive(DOMAIN_WRITER_SCOPE_KEY, 'domainWriter', targetId);
+}
+
+/** True ONLY while any active {@link RunInDomainProposalWriterScope} nonce frame is on the call stack (Finding 706). */
+export function HasActiveDomainProposalWriterScope(): boolean {
+    const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+        [DOMAIN_WRITER_SCOPE_KEY],
+        PROPOSAL_LEDGER_ENTITY_NAME,
+    );
+    if (!frame || frame.source !== 'ServerEngine' || !frame.operationToken) {
+        return false;
+    }
+    const record = getInternalScopeRegistry().get(frame.operationToken);
+    return Boolean(record && record.kind === 'domainWriter');
 }

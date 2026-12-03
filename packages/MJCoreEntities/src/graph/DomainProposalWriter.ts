@@ -92,8 +92,7 @@ export async function SaveDomainProposals(
         EdgeApprovalRequestIDs: [],
     };
     try {
-        const systemUser = proposals.length > 0 ? await WellKnownUserSource.Instance.GetSystemUser(provider) : null;
-        if (proposals.length > 0 && !systemUser) {
+        if (proposals.length > 0 && !(await WellKnownUserSource.Instance.GetSystemUser(provider))) {
             throw new DomainProposalConfigurationError(
                 'System user is unavailable — cannot record Canon domain proposals without a server system user.',
                 saved,
@@ -102,7 +101,7 @@ export async function SaveDomainProposals(
         for (const proposal of proposals) {
             // A server provider exposes entity transactions; a client one runs the work as-is.
             const one = await RunInEntityTransaction(provider as TransactableProvider, () =>
-                saveOne(graph, proposal, lookups, user, systemUser!, provider),
+                saveOne(graph, proposal, lookups, user, provider),
             );
             saved.ConceptIDs.push(one.ConceptID);
             saved.EdgeCount += proposal.Members.length;
@@ -177,7 +176,6 @@ async function saveOne(
     proposal: DomainProposal,
     lookups: WriterLookups,
     user: UserInfo,
-    systemUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<SavedOneDomainProposal> {
     const concept = await provider.GetEntityObject<MJGraphConceptEntity>(CONCEPT_ENTITY, user);
@@ -201,9 +199,10 @@ async function saveOne(
         Role: 'Bridge Node',
         TrustTier: 'Verified Active',
     }));
-    // Finding 698: schema-derived domain proposals are recorded by the system user inside the
-    // package-internal DomainProposalWriter scope so entity-metadata citations never earn trust elsewhere.
-    const recordedConcept = await RunInDomainProposalWriterScope(concept.ID, systemUser.ID, () =>
+    // Findings 698 & 706: keep `user` as the proposer of record (preserving self-settlement separation)
+    // while authorizing schema-metadata citations strictly via the server-internal DomainProposalWriter
+    // scope at create and the server-stamped frozen ResponseSchema marker on the linked review request.
+    const recordedConcept = await RunInDomainProposalWriterScope(concept.ID, user.ID, () =>
         RecordCanonProposal(
             {
                 ProposalType: 'Create Canon Concept',
@@ -225,7 +224,6 @@ async function saveOne(
                     description: proposal.Description,
                     cohesion: proposal.Cohesion,
                     memberEntityIds: proposal.Members.map((m) => m.EntityID),
-                    requestedByUserId: user.ID,
                 },
                 Sources: conceptSources,
                 ReviewRequest: {
@@ -238,7 +236,7 @@ async function saveOne(
                     RequestForUserID: null,
                 },
             },
-            systemUser,
+            user,
             provider,
         ),
     );
@@ -265,7 +263,7 @@ async function saveOne(
         if (!(await edge.Save())) {
             throw new Error(`Saving the Describes edge from "${member.EntityName}" to "${proposal.Name}" failed: ${edge.LatestResult?.CompleteMessage ?? 'unknown error'}`);
         }
-        const recordedEdge = await RunInDomainProposalWriterScope(edge.ID, systemUser.ID, () =>
+        const recordedEdge = await RunInDomainProposalWriterScope(edge.ID, user.ID, () =>
             RecordCanonProposal(
                 {
                     ProposalType: 'Create Graph Edge',
@@ -289,7 +287,6 @@ async function saveOne(
                         weight: lookups.DescribesWeight,
                         confidence: member.Confidence,
                         description: edge.Description,
-                        requestedByUserId: user.ID,
                     },
                     Sources: [
                         {
@@ -317,7 +314,7 @@ async function saveOne(
                         RequestForUserID: null,
                     },
                 },
-                systemUser,
+                user,
                 provider,
             ),
         );

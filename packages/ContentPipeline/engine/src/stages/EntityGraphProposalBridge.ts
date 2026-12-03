@@ -157,7 +157,7 @@ export async function RecordPipelineEdgeProposal(
     const isContradictsEdge = NormalizeGraphEdgeTypeName(edge.EdgeTypeName) === 'contradicts';
     const proposalType: CanonProposalType = isContradictsEdge ? 'Resolve Graph Contradiction' : 'Create Graph Edge';
     const samplerStrategy = resolveEdgeSamplerStrategy(edge);
-    const sources = buildEdgeSources(edgeEntity, provider);
+    const sources = buildEdgeSources(edge, edgeEntity, provider);
 
     const payloadAttributes = toJsonObject(edge.Attributes);
     const recorded = await RecordCanonProposal(
@@ -253,6 +253,7 @@ export async function RecordPipelineEdgeProposal(
                         Role: 'Other',
                         TrustTier: 'Untrusted External',
                     },
+                    ...buildExtractingDocumentSource(edge, provider),
                 ],
                 ReviewRequest: {
                     RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
@@ -324,13 +325,54 @@ function buildConceptSources(concept: SynthesizedGraphConcept, provider: IMetada
     return sources;
 }
 
-function buildEdgeSources(edgeEntity: MJGraphEdgeEntity, provider: IMetadataProvider): CanonProposalSourceInput[] {
+function buildExtractingDocumentSource(
+    edge: SynthesizedGraphEdge,
+    provider: IMetadataProvider,
+): CanonProposalSourceInput[] {
+    const chunksEntityID = provider.EntityByName(CHUNKS_ENTITY)?.ID;
+    const itemsEntityID = provider.EntityByName(ITEMS_ENTITY)?.ID;
+    if (chunksEntityID && edge.SourceChunkID?.trim()) {
+        return [
+            {
+                Kind: 'Record',
+                EntityID: chunksEntityID,
+                RecordID: edge.SourceChunkID.trim(),
+                Role: 'Other',
+                TrustTier: 'Untrusted External',
+            },
+        ];
+    }
+    if (itemsEntityID && edge.SourceContentItemID?.trim()) {
+        return [
+            {
+                Kind: 'Record',
+                EntityID: itemsEntityID,
+                RecordID: edge.SourceContentItemID.trim(),
+                Role: 'Other',
+                TrustTier: 'Untrusted External',
+            },
+        ];
+    }
+    return [];
+}
+
+function buildEdgeSources(
+    edge: SynthesizedGraphEdge,
+    edgeEntity: MJGraphEdgeEntity,
+    provider: IMetadataProvider,
+): CanonProposalSourceInput[] {
     const conceptEntityID = provider.EntityByName(CONCEPTS_ENTITY)?.ID;
     const sources: CanonProposalSourceInput[] = [];
+    const seenRecords = new Set<string>();
     const appendEndpoint = (entityID: string, recordID: string): void => {
         if (!entityID || !recordID) {
             return;
         }
+        const key = `${entityID.trim().toLowerCase()}:${recordID.trim().toLowerCase()}`;
+        if (seenRecords.has(key)) {
+            return;
+        }
+        seenRecords.add(key);
         if (conceptEntityID && UUIDsEqual(entityID, conceptEntityID)) {
             sources.push({
                 Kind: 'GraphConcept',
@@ -350,6 +392,13 @@ function buildEdgeSources(edgeEntity: MJGraphEdgeEntity, provider: IMetadataProv
     };
     appendEndpoint(edgeEntity.SourceEntityID, edgeEntity.SourceRecordID);
     appendEndpoint(edgeEntity.TargetEntityID, edgeEntity.TargetRecordID);
+    // Finding 707: attach the extracting document/chunk so non-SourcedFrom edges (Measures,
+    // RelatedTo, Contradicts between Proposed concepts, etc.) qualify on stored document provenance.
+    for (const docSrc of buildExtractingDocumentSource(edge, provider)) {
+        if (docSrc.Kind === 'Record' && docSrc.EntityID && docSrc.RecordID) {
+            appendEndpoint(docSrc.EntityID, docSrc.RecordID);
+        }
+    }
     return sources;
 }
 

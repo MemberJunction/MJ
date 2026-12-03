@@ -22,10 +22,13 @@ import {
 } from '../../graph/CanonProposalScoringInputsResolver';
 import {
     CANON_SOURCE_RETRACTION_REQUEST_TYPE_ID,
-    CANON_SOURCE_RETRACTION_REQUEST_TYPE_NAME,
     PROPOSAL_LEDGER_ENTITY,
     RecordCanonProposal,
 } from '../../graph/CanonProposalLedger';
+import {
+    INTERNAL_DOMAIN_WRITER_VERIFIED_SCHEMA_KEY,
+    RunInDomainProposalWriterScope,
+} from '../../graph/canonProposalInternalScopes';
 import { GraphEngine } from '../../graph/GraphEngine';
 import {
     ResolveGraphOverlaySourcePolicy,
@@ -683,24 +686,99 @@ describe('Slice 5.1 end-to-end wiring & Findings 625, 626, 627, 630', () => {
                 expect(bogusFacts.HasDocumentSource).toBe(false);
                 expect(bogusFacts.SourceKind).toBe('EmployeeStatement');
                 expect(bogusFacts.DerivedSourceTrustCeiling).toBe('Untrusted External');
+                expect(bogusFacts.DerivedDistinctUserCount).toBe(0);
             }
 
-            // Finding 695: client-written {"proposalKind":"SourceRetraction"} Draft with no sources stays EmployeeStatement (NOT offered)
-            const forgedRetraction = await ResolveAuthoritativeProposalFacts(
+            // Finding 710 positive control: DomainProposalWriter citing MJ: Entities earns Verified Active
+            // both inside the create-time writer scope AND on persisted reads backed by the frozen marker!
+            const writerScopeFacts = await RunInDomainProposalWriterScope(conceptId, proposerUser.ID, () =>
+                ResolveAuthoritativeProposalFacts(
+                    {
+                        ProposalType: 'Create Canon Concept',
+                        GraphID: graphId,
+                        AppliedGraphConceptID: conceptId,
+                        PendingSources: [{ Kind: 'Record', EntityID: 'e-MJ: Entities', RecordID: '10101010-1010-4010-8010-101010101010' }],
+                        ProposerUser: proposerUser,
+                    },
+                    makeSourceFactsMockProvider({ proposerCanReadChunk: true, contentSourceConfig: { Enabled: true }, noteCreatorIds: [] }),
+                ),
+            );
+            expect(writerScopeFacts.DerivedSourceTrustCeiling).toBe('Verified Active');
+            expect(writerScopeFacts.SourceKind).toBe('GeneralReference');
+
+            const persistedDomainFacts = await ResolveAuthoritativeProposalFacts(
                 {
-                    ProposalType: 'Deprecate Concept',
+                    ProposalID: '77777777-7777-4706-8706-000000000001',
+                    ProposalType: 'Create Canon Concept',
                     GraphID: graphId,
                     AppliedGraphConceptID: conceptId,
-                    ProposedPayload: JSON.stringify({ proposalKind: 'SourceRetraction' }),
-                    PendingSources: [],
+                    PendingSources: [{ Kind: 'Record', EntityID: 'e-MJ: Entities', RecordID: '10101010-1010-4010-8010-101010101010' }],
                     ProposerUser: proposerUser,
                 },
-                makeSourceFactsMockProvider({ proposerCanReadChunk: true, contentSourceConfig: { Enabled: true }, noteCreatorIds: [] }),
+                makeSourceFactsMockProvider({
+                    proposerCanReadChunk: true,
+                    contentSourceConfig: { Enabled: true },
+                    noteCreatorIds: [],
+                    persistedProposalRow: {
+                        ID: '77777777-7777-4706-8706-000000000001',
+                        UserID: proposerUser.ID,
+                        SamplerStrategy: 'DBAutoDoc',
+                        ProposalType: 'Create Canon Concept',
+                        ApprovalRequestID: '77777777-7777-4706-8706-000000000002',
+                    },
+                    approvalRequestRow: {
+                        ID: '77777777-7777-4706-8706-000000000002',
+                        RequestTypeID: 'd0dbd465-620a-445b-ab3c-ec93c3ca244d',
+                        ResponseSchema: JSON.stringify({ serverCreated: true, [INTERNAL_DOMAIN_WRITER_VERIFIED_SCHEMA_KEY]: true }),
+                    },
+                }),
             );
-            expect(forgedRetraction.SourceKind).toBe('EmployeeStatement');
-            expect(EvaluateD61ProposalPolicy({ SourceKind: forgedRetraction.SourceKind, HasDocumentSource: forgedRetraction.HasDocumentSource, DistinctUserCount: forgedRetraction.DerivedDistinctUserCount }).EligibleForApprovalOffering).toBe(false);
+            expect(persistedDomainFacts.DerivedSourceTrustCeiling).toBe('Verified Active');
+            expect(persistedDomainFacts.SourceKind).toBe('GeneralReference');
 
-            // Finding 695 positive control: persisted Deprecate Concept backed by server-locked Canon Source Retraction Review request qualifies
+            // Findings 695 & 710: client-written {"proposalKind":"SourceRetraction"} Draft with no sources stays EmployeeStatement
+            // on BOTH create path (!ProposalID) AND persisted Draft path (ProposalID set, ApprovalRequestID=null)!
+            for (const draftCase of [
+                { proposalId: undefined, persistedProposalRow: null },
+                {
+                    proposalId: '77777777-7777-4695-8695-000000000099',
+                    persistedProposalRow: {
+                        ID: '77777777-7777-4695-8695-000000000099',
+                        UserID: proposerUser.ID,
+                        SamplerStrategy: 'Source Retraction',
+                        ProposalType: 'Deprecate Concept',
+                        ApprovalRequestID: null,
+                    },
+                },
+            ]) {
+                const forgedRetraction = await ResolveAuthoritativeProposalFacts(
+                    {
+                        ...(draftCase.proposalId ? { ProposalID: draftCase.proposalId } : {}),
+                        ProposalType: 'Deprecate Concept',
+                        GraphID: graphId,
+                        AppliedGraphConceptID: conceptId,
+                        ProposedPayload: JSON.stringify({ proposalKind: 'SourceRetraction' }),
+                        PendingSources: [],
+                        ProposerUser: proposerUser,
+                    },
+                    makeSourceFactsMockProvider({
+                        proposerCanReadChunk: true,
+                        contentSourceConfig: { Enabled: true },
+                        noteCreatorIds: [],
+                        persistedProposalRow: draftCase.persistedProposalRow,
+                    }),
+                );
+                expect(forgedRetraction.SourceKind).toBe('EmployeeStatement');
+                expect(
+                    EvaluateD61ProposalPolicy({
+                        SourceKind: forgedRetraction.SourceKind,
+                        HasDocumentSource: forgedRetraction.HasDocumentSource,
+                        DistinctUserCount: forgedRetraction.DerivedDistinctUserCount,
+                    }).EligibleForApprovalOffering,
+                ).toBe(false);
+            }
+
+            // Findings 695 & 708 positive control: persisted Deprecate Concept backed by server-locked RequestTypeID qualifies
             const realRetraction = await ResolveAuthoritativeProposalFacts(
                 {
                     ProposalID: '77777777-7777-4695-8695-000000000001',
@@ -725,7 +803,7 @@ describe('Slice 5.1 end-to-end wiring & Findings 625, 626, 627, 630', () => {
                     approvalRequestRow: {
                         ID: '77777777-7777-4695-8695-000000000002',
                         RequestTypeID: CANON_SOURCE_RETRACTION_REQUEST_TYPE_ID,
-                        RequestType: CANON_SOURCE_RETRACTION_REQUEST_TYPE_NAME,
+                        ResponseSchema: JSON.stringify({ serverCreated: true }),
                     },
                 }),
             );
