@@ -674,10 +674,8 @@
         "--mj-metric-gap",
         "--mj-metric-label-text",
         "--mj-metric-lg-font-size",
-        "--mj-metric-lg-min-height",
         "--mj-metric-min-height",
         "--mj-metric-sm-font-size",
-        "--mj-metric-sm-min-height",
         "--mj-metric-text",
         "--mj-metric-xs-font-size",
         "--mj-metric-xs-gap",
@@ -1874,13 +1872,6 @@
     },
     {
       "component": "metric",
-      "description": "Large-density (Density=\"lg\") metric minimum block height",
-      "fallsBackTo": "--mj-control-height-lg",
-      "name": "--mj-metric-lg-min-height",
-      "tier": "component"
-    },
-    {
-      "component": "metric",
       "description": "Metric minimum block height",
       "fallsBackTo": "auto",
       "name": "--mj-metric-min-height",
@@ -1891,13 +1882,6 @@
       "description": "Small metric value font size",
       "fallsBackTo": "--mj-text-xl",
       "name": "--mj-metric-sm-font-size",
-      "tier": "component"
-    },
-    {
-      "component": "metric",
-      "description": "Small-density (Density=\"sm\") metric minimum block height",
-      "fallsBackTo": "--mj-control-height-sm",
-      "name": "--mj-metric-sm-min-height",
       "tier": "component"
     },
     {

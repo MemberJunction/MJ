@@ -84,17 +84,17 @@ describe('ComputeMetricProps', () => {
     expect(fallback.Classes).toContain('mj-metric-md');
     expect(fallback.CssVars['--_mj-metric-value-size']).toBe('var(--mj-metric-xxl-font-size, var(--mj-text-2xl))');
     expect(fallback.CssVars['--_mj-metric-min-height']).toBe(
-      'var(--mj-metric-sm-min-height, var(--mj-control-height-sm))',
+      'var(--mj-metric-min-height, var(--mj-control-height-sm))',
     );
 
     const lgDensity = ComputeMetricProps({ Density: 'lg' });
     expect(lgDensity.CssVars['--_mj-metric-min-height']).toBe(
-      'var(--mj-metric-lg-min-height, var(--mj-control-height-lg))',
+      'var(--mj-metric-min-height, var(--mj-control-height-lg))',
     );
 
     const customDensity = ComputeMetricProps({ Density: 'xl' });
     expect(customDensity.CssVars['--_mj-metric-min-height']).toBe(
-      'var(--mj-metric-xl-min-height, var(--mj-control-height-xl))',
+      'var(--mj-metric-min-height, var(--mj-control-height-xl))',
     );
 
     const emptyStringVal = ComputeMetricProps({ Value: '   ', Trend: null });

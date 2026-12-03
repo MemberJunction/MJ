@@ -36,8 +36,8 @@ const METRIC_SIZE_VALUE_VAR_MAP: Readonly<Record<string, string>> = {
 
 const METRIC_DENSITY_MIN_HEIGHT_VAR_MAP: Readonly<Record<string, string>> = {
   xs: 'var(--mj-metric-xs-min-height, var(--mj-control-height-xs))',
-  sm: 'var(--mj-metric-sm-min-height, var(--mj-control-height-sm))',
-  lg: 'var(--mj-metric-lg-min-height, var(--mj-control-height-lg))',
+  sm: 'var(--mj-metric-min-height, var(--mj-control-height-sm))',
+  lg: 'var(--mj-metric-min-height, var(--mj-control-height-lg))',
 };
 
 const TREND_ICON_MAP: Readonly<Record<MetricTrend, 'arrow-up' | 'arrow-down' | 'minus'>> = {
@@ -95,7 +95,7 @@ function appendMetricSizeAndDensityVars(
     const effectiveDensity = safeDensity !== METRIC_DEFAULTS.Density ? safeDensity : 'xs';
     vars['--_mj-metric-min-height'] =
       METRIC_DENSITY_MIN_HEIGHT_VAR_MAP[effectiveDensity] ??
-      `var(--mj-metric-${effectiveDensity}-min-height, var(--mj-control-height-${effectiveDensity}))`;
+      `var(--mj-metric-min-height, var(--mj-control-height-${effectiveDensity}))`;
   }
   if (isCompact) {
     vars['--_mj-metric-gap'] = 'var(--mj-metric-xs-gap, var(--mj-space-0-5))';

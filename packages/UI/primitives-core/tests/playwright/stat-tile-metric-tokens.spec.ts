@@ -71,7 +71,7 @@ test.describe('StatTile & Metric sized public tokens (real Chromium CSS cascade)
         padToken: '--mj-stat-tile-sm-padding',
         gapToken: '--mj-stat-tile-sm-gap',
         minHeightToken: '--mj-stat-tile-sm-min-height',
-        metricMinHeightToken: '--mj-metric-sm-min-height',
+        metricMinHeightToken: '--mj-metric-min-height',
         metricGapToken: '--mj-metric-gap',
         defaultPad: '12px',
         defaultGap: '12px',
@@ -123,7 +123,7 @@ test.describe('StatTile & Metric sized public tokens (real Chromium CSS cascade)
               --mj-stat-tile-sm-padding: 15px;
               --mj-stat-tile-sm-gap: 10px;
               --mj-stat-tile-sm-min-height: 45px;
-              --mj-metric-sm-min-height: 22px;
+              --mj-metric-min-height: 22px;
             }
             #css-only-override {
               --mj-stat-tile-padding: 19px;
@@ -181,7 +181,7 @@ test.describe('StatTile & Metric sized public tokens (real Chromium CSS cascade)
             class="${standaloneLgMetric.ClassName}"
             style="${serializeInlineStyle({
               ...standaloneLgMetric.CssVars,
-              '--mj-metric-lg-min-height': '77px',
+              '--mj-metric-min-height': '77px',
             })}"
           >
             <div class="mj-metric-value"><span>99</span></div>

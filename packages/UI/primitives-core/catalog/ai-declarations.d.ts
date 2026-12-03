@@ -99,7 +99,7 @@ export interface MJMetricContract {
   VisualRole?: 'metric' | (string & Record<never, never>);
 }
 export type MJMetricParts = 'delta' | 'label' | 'unit' | 'value';
-export type MJMetricTokens = '--mj-metric-bg' | '--mj-metric-border' | '--mj-metric-delta-text' | '--mj-metric-font-size' | '--mj-metric-gap' | '--mj-metric-label-text' | '--mj-metric-lg-font-size' | '--mj-metric-lg-min-height' | '--mj-metric-min-height' | '--mj-metric-sm-font-size' | '--mj-metric-sm-min-height' | '--mj-metric-text' | '--mj-metric-xs-font-size' | '--mj-metric-xs-gap' | '--mj-metric-xs-min-height';
+export type MJMetricTokens = '--mj-metric-bg' | '--mj-metric-border' | '--mj-metric-delta-text' | '--mj-metric-font-size' | '--mj-metric-gap' | '--mj-metric-label-text' | '--mj-metric-lg-font-size' | '--mj-metric-min-height' | '--mj-metric-sm-font-size' | '--mj-metric-text' | '--mj-metric-xs-font-size' | '--mj-metric-xs-gap' | '--mj-metric-xs-min-height';
 
 /** Horizontal flex item primitive for list rows, nav rows, menu items, and picker options. */
 export interface MJRowContract {
