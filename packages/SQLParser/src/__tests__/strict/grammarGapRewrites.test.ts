@@ -117,6 +117,91 @@ describe('RewriteGrammarGaps — PostgreSQL', () => {
     });
 });
 
+describe('RewriteGrammarGaps — GROUPING SETS', () => {
+    it.each([
+        ['on SQL Server', ss],
+        ['on PostgreSQL', pg],
+    ])('reads GROUPING SETS as ROLLUP and each empty set as (NULL) %s', (_case, dialect) => {
+        expect(RewriteGrammarGaps('SELECT a, b, COUNT(*) FROM t GROUP BY grouping sets ((a, b), (a), ( ))', dialect))
+            .toBe('SELECT a, b, COUNT(*) FROM t GROUP BY ROLLUP ((a, b), (a), (NULL))');
+    });
+
+    it('keeps a subquery in a grouping set and the empty set that comes first', () => {
+        expect(RewriteGrammarGaps('SELECT a FROM t GROUP BY GROUPING SETS ((), (a, (SELECT MAX(x) FROM u)))', ss))
+            .toBe('SELECT a FROM t GROUP BY ROLLUP ((NULL), (a, (SELECT MAX(x) FROM u)))');
+    });
+
+    it.each([
+        ['an empty call', 'SELECT GETDATE() AS d, a FROM t GROUP BY ROLLUP (a)'],
+        ['the words inside a string literal', "SELECT 'GROUPING SETS (())' AS s FROM t"],
+        ['a function named GROUPING', 'SELECT a, GROUPING(a) AS g FROM t GROUP BY ROLLUP (a)'],
+    ])('leaves %s alone', (_case, sql) => {
+        expect(RewriteGrammarGaps(sql, ss)).toBe(sql);
+    });
+});
+
+describe('RewriteGrammarGaps — PostgreSQL CTE materialization', () => {
+    it('drops MATERIALIZED and NOT MATERIALIZED after a CTE AS', () => {
+        expect(RewriteGrammarGaps('WITH x AS MATERIALIZED (SELECT a FROM t), y AS not materialized (SELECT a FROM u) SELECT a FROM x', pg))
+            .toBe('WITH x AS  (SELECT a FROM t), y AS  (SELECT a FROM u) SELECT a FROM x');
+    });
+
+    it.each([
+        ['a column aliased MATERIALIZED', 'SELECT a AS materialized FROM t'],
+        ['the words inside a string literal', "SELECT 'x AS MATERIALIZED (' AS s FROM t"],
+    ])('leaves %s alone', (_case, sql) => {
+        expect(RewriteGrammarGaps(sql, pg)).toBe(sql);
+    });
+
+    it('leaves the keyword alone on SQL Server, whose grammar has no such gap listed', () => {
+        const sql = 'WITH x AS MATERIALIZED (SELECT a FROM t) SELECT a FROM x';
+        expect(RewriteGrammarGaps(sql, ss)).toBe(sql);
+    });
+});
+
+describe('RewriteGrammarGaps — PostgreSQL window clauses', () => {
+    it.each([
+        ['PARTITION BY with ORDER BY as one ORDER BY list', 'SELECT ROW_NUMBER() OVER (PARTITION BY CASE WHEN b > 0 THEN 1 END ORDER BY a) FROM t', 'SELECT ROW_NUMBER() OVER (ORDER BY CASE WHEN b > 0 THEN 1 END , a) FROM t'],
+        ['PARTITION BY alone as ORDER BY', 'SELECT ROW_NUMBER() OVER (PARTITION BY a + 1) FROM t', 'SELECT ROW_NUMBER() OVER (ORDER BY a + 1) FROM t'],
+        ['FILTER before OVER as OVER before FILTER', 'SELECT COUNT(*) FILTER (WHERE b > 0) OVER () AS n FROM t', 'SELECT COUNT(*) OVER () FILTER (WHERE b > 0) AS n FROM t'],
+        [
+            'nested FILTER … OVER pairs, inner and outer',
+            'SELECT SUM(b) FILTER (WHERE b > (SELECT COUNT(*) FILTER (WHERE c) OVER (ORDER BY c) FROM u)) OVER (ORDER BY a) FROM t',
+            'SELECT SUM(b) OVER (ORDER BY a) FILTER (WHERE b > (SELECT COUNT(*) OVER (ORDER BY c) FILTER (WHERE c) FROM u)) FROM t',
+        ],
+    ])('reads %s', (_case, sql, expected) => {
+        expect(RewriteGrammarGaps(sql, pg)).toBe(expected);
+    });
+
+    it.each([
+        ['PARTITION BY in a WINDOW definition', 'SELECT ROW_NUMBER() OVER w FROM t WINDOW w AS (PARTITION BY a + 1 ORDER BY b)', 'SELECT ROW_NUMBER() OVER w FROM t WINDOW w AS (ORDER BY a + 1 , b)'],
+        ['a window refining a named one', 'SELECT ROW_NUMBER() OVER (w ORDER BY b), SUM(b) OVER (v) FROM t WINDOW w AS (PARTITION BY a), v AS (ORDER BY a)', 'SELECT ROW_NUMBER() OVER ( ORDER BY b), SUM(b) OVER () FROM t WINDOW w AS (ORDER BY a), v AS (ORDER BY a)'],
+        ['FILTER before OVER <name>', 'SELECT COUNT(*) FILTER (WHERE b > 0) OVER w FROM t WINDOW w AS (ORDER BY a)', 'SELECT COUNT(*) OVER w FILTER (WHERE b > 0) FROM t WINDOW w AS (ORDER BY a)'],
+    ])('reads %s', (_case, sql, expected) => {
+        expect(RewriteGrammarGaps(sql, pg)).toBe(expected);
+    });
+
+    it.each([
+        ['a window that starts with ROWS', 'SELECT SUM(b) OVER (ROWS UNBOUNDED PRECEDING) FROM t'],
+        ['a CTE whose body is a query', 'WITH x AS (SELECT a FROM t ORDER BY a) SELECT a FROM x'],
+    ])('leaves %s alone', (_case, sql) => {
+        expect(RewriteGrammarGaps(sql, pg)).toBe(sql);
+    });
+
+    it('keeps an ORDER BY inside a subquery of the partition list', () => {
+        expect(RewriteGrammarGaps('SELECT ROW_NUMBER() OVER (PARTITION BY (SELECT MAX(x) FROM u ORDER BY 1)) FROM t', pg))
+            .toBe('SELECT ROW_NUMBER() OVER (ORDER BY (SELECT MAX(x) FROM u ORDER BY 1)) FROM t');
+    });
+
+    it.each([
+        ['FILTER without OVER', 'SELECT COUNT(*) FILTER (WHERE b > 0) AS n FROM t'],
+        ['a statement ORDER BY', 'SELECT a FROM t ORDER BY a'],
+        ['a window ORDER BY with no PARTITION BY', 'SELECT ROW_NUMBER() OVER (ORDER BY a) FROM t'],
+    ])('leaves %s alone', (_case, sql) => {
+        expect(RewriteGrammarGaps(sql, pg)).toBe(sql);
+    });
+});
+
 describe('RewriteGrammarGaps — dialects', () => {
     it('returns the text unchanged for a dialect whose grammar reads both forms', () => {
         const sql = "SELECT a FROM t EXCEPT SELECT a FROM u";
