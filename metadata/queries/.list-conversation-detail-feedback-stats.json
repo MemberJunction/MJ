@@ -24,8 +24,36 @@
             "ID": "B3FCE5D8-B973-4E6E-9D69-4BB8302BA219"
           },
           "sync": {
-            "lastModified": "2026-10-28T22:16:26.736Z",
-            "checksum": "00b8bcf7a53c8e9185b895ec87bd3fd1b0077833efc3a1262def108a9bb7eb15"
+            "lastModified": "2026-12-02T18:14:36.508Z",
+            "checksum": "ed7097f14f9872df6736f3cc72ac675130118253e134e37fa504bb558c158e6c"
+          }
+        }
+      ],
+      "MJ: Query Permissions": [
+        {
+          "fields": {
+            "QueryID": "@parent:ID",
+            "RoleID": "@lookup:MJ: Roles.Name=UI"
+          },
+          "primaryKey": {
+            "ID": "4D8B6E02-5C4D-4F29-9A31-0B2E7D5C6F01"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T18:14:36.529Z",
+            "checksum": "5a778673ca20762cd0bb6fed75717ca7b91318850c8757be3d06f4429f8857f0"
+          }
+        },
+        {
+          "fields": {
+            "QueryID": "@parent:ID",
+            "RoleID": "@lookup:MJ: Roles.Name=Feedback Reviewer"
+          },
+          "primaryKey": {
+            "ID": "4D8B6E02-5C4D-4F29-9A31-0B2E7D5C6F02"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T18:14:36.546Z",
+            "checksum": "9edaeb721a54ad263d24356f47d2bcc87b82d96b35eff90ed2ed118a124b7f35"
           }
         }
       ]
@@ -184,8 +212,8 @@
       "ID": "F3D2A1B8-9C4E-4E7A-BCDE-1234567ABCDE"
     },
     "sync": {
-      "lastModified": "2026-10-28T22:14:02.161Z",
-      "checksum": "6aa4e6814d1550a43a2a91ce5b178e312bd273b1469bed0ef69698a15573a6b0"
+      "lastModified": "2026-12-02T18:14:36.471Z",
+      "checksum": "0e6cf1b49e4d1d9c2b7344bd894380fd99efcbb079f9b96ebb52eed36a486371"
     }
   }
 ]
