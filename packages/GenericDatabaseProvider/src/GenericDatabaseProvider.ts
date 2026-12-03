@@ -5652,14 +5652,22 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
         // Phase 2: Execute SQL only for cache misses
         let batchResults: Record<string, unknown>[][] = [];
+        // A batch that throws is a FAILED read, not an empty one. Falling through with empty
+        // results made every uncached item report Success with zero rows, the dataset report
+        // Success overall, and — for MJ_Metadata — GetAllMetadata replace a good metadata cache
+        // with an empty one, after which every EntityByName in the process fails until restart.
+        // One dropped connection or timed-out request during a background refresh did exactly
+        // that (#4486). The error is carried on each affected item and on the dataset so callers
+        // can keep what they already have.
+        let batchError: string | null = null;
         if (uncachedQueries.length > 0) {
             try {
                 batchResults = await provider.ExecuteSQLBatch(
                     uncachedQueries, undefined, { ignoreAmbientTransaction: readOptions.ignoreAmbientTransaction }, contextUser,
                 );
             } catch (err) {
-                LogError(`GetDatasetByName: Batch execution failed: ${err instanceof Error ? err.message : String(err)}`);
-                // Fall through with empty results
+                batchError = err instanceof Error ? err.message : String(err);
+                LogError(`GetDatasetByName("${datasetName}"): Batch execution failed: ${batchError}`);
             }
         }
 
@@ -5672,6 +5680,21 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             const entityID = String(item['EntityID']);
             const code = String(item['Code']);
             const dateFieldToCheck = String(item['DateFieldToCheck'] ?? '__mj_UpdatedAt');
+
+            if (batchError !== null) {
+                // Nothing is written through to the cache for a failed read: an empty slot
+                // would be served as a genuine empty result until it expired.
+                sqlResults.push({
+                    EntityID: entityID,
+                    EntityName: entityName,
+                    Code: code,
+                    Results: [],
+                    LatestUpdateDate: new Date(0),
+                    Success: false,
+                    Status: batchError,
+                });
+                continue;
+            }
 
             let itemData = batchResults[i] || [];
 
@@ -5735,8 +5758,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             verboseOnly: true
         });
 
-        // Aggregate results
+        // Aggregate results. A failed item fails the dataset, and its error becomes the
+        // dataset's Status so the caller sees WHY rather than an empty success.
         const bSuccess = results.every(result => result.Success);
+        const firstFailure = results.find(result => !result.Success);
         const latestUpdateDate = results.reduce(
             (acc, result) => {
                 if (result?.LatestUpdateDate) {
@@ -5752,7 +5777,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             DatasetID: String(items[0]['DatasetID']),
             DatasetName: datasetName,
             Success: bSuccess,
-            Status: '',
+            Status: bSuccess ? '' : (firstFailure?.Status ?? 'One or more dataset items failed to load'),
             LatestUpdateDate: latestUpdateDate,
             Results: results,
         };
@@ -6192,11 +6217,27 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     /**
+     * A debounced metadata refresh is timer-driven, so it can fire at any point of a caller's
+     * unit of work. Metadata reads are not part of anyone's unit of work, so wait for the
+     * transaction to end before starting one (#4486): a refresh that ran while the transaction
+     * was open would block on its locks (SQL Server, locking READ COMMITTED) or read the
+     * pre-commit snapshot (PostgreSQL, RCSI) and never be re-run once it committed.
+     *
+     * Under scope affinity (#4786) the timer inherits the membership of the code that scheduled it
+     * (re-arms included). The check is instance-wide, so an unrelated transaction also defers the
+     * refresh; a transaction held past {@link ProviderBase.MaxMetadataMemberRefreshWaits} windows
+     * drops it until the next member write.
+     */
+    protected override get MetadataMemberRefreshMustWait(): boolean {
+        return this.CurrentTransactionDepth > 0 || this.HasPhysicalTransaction;
+    }
+
+    /**
      * The member-change refresh is timer-driven, and the timer inherits the membership of the write
      * that armed it (#4786). Metadata reads are not part of anyone's unit of work, so run the whole
-     * refresh outside every transaction on this instance: its reads go to the pool even when the
-     * write that armed it is still inside an open transaction. lts/6.1 only: next defers the refresh
-     * instead (MetadataMemberRefreshMustWait, #4486), which this line does not have.
+     * refresh outside every transaction on this instance. The refresh already waits for the
+     * transaction to end ({@link MetadataMemberRefreshMustWait}); running it detached keeps every
+     * read in it on the pool even if one begins between that check and the reads. lts/6.1 only.
      */
     protected override async RefreshAfterMetadataMemberChange(): Promise<boolean> {
         return this._affinity.RunDetached(() => super.RefreshAfterMetadataMemberChange());

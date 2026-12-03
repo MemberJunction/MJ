@@ -16,4 +16,4 @@ The transaction now belongs to the async scope that began it (tracked with `Asyn
 - A begin that fails no longer leaves a pending claim behind that would make work forked from the same scope a member of that scope's next transaction.
 - A begin that runs synchronously inside un-awaited work or an event listener makes the launcher part of the transaction.
 - Work launched inside the scope that runs after it ends runs on the pool, as before, and never joins a later transaction.
-- lts/6.1 only: the debounced metadata refresh after a member-entity write runs outside every transaction on the instance, so its reads go to the pool even when the write that armed it is still in an open transaction (next defers the refresh instead, via #4486, which this line does not have).
+- The debounced metadata refresh after a member-entity write waits for the open transaction to end (MJ#4486, backported alongside), then runs outside every transaction on the instance (lts/6.1 only), so its reads go to the pool even if a transaction begins in between.
