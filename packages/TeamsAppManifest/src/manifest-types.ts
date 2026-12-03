@@ -106,6 +106,11 @@ export interface TeamsAppManifestOptions {
     /** The agents that get a command. */
     Agents: TeamsManifestAgent[];
     /**
+     * Builds the app of one agent: the command menu has only `new`, and {@link Agents} must be empty.
+     * The agent answers every message, so it needs no agent commands.
+     */
+    ForSingleAgent?: boolean;
+    /**
      * Asks for the `File.ReadWriteSelected.User` permission, so the bot can read files that people
      * attach in Teams. Off by default. Microsoft docs
      * (https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/bots-filesv4) say Teams

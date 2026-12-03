@@ -33,6 +33,7 @@ export function ValidateTeamsAppManifestOptions(options: TeamsAppManifestOptions
         ...textProblems(options),
         ...urlProblems(options),
         ...scopeProblems(options.Scopes),
+        ...singleAgentProblems(options),
     ];
     if (problems.length > 0) {
         throw new Error(`The Teams app manifest options are not valid:\n- ${problems.join('\n- ')}`);
@@ -84,6 +85,12 @@ function urlProblems(options: TeamsAppManifestOptions): string[] {
     return fields
         .filter(([, value]) => !HTTP_URL_PATTERN.test(value))
         .map(([label, value]) => `The ${label} "${value}" must start with https:// or http://.`);
+}
+
+function singleAgentProblems(options: TeamsAppManifestOptions): string[] {
+    return options.ForSingleAgent && options.Agents.length > 0
+        ? ['A single-agent app has no agent commands, so give no agents.']
+        : [];
 }
 
 function scopeProblems(scopes: TeamsAppScope[] | undefined): string[] {

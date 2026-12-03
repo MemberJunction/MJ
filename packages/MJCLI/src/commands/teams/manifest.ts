@@ -9,13 +9,15 @@ import {
   DEFAULT_TEAMS_SCOPES,
   DefaultTeamsIconPaths,
   MANIFEST_FILE_NAME,
+  SelectManifestAgents,
   TeamsAppPackageFileName,
   type TeamsAppManifest,
   type TeamsAppScope,
+  type TeamsManifestAgentRow,
 } from '@memberjunction/teams-app-manifest';
 import { GetRawConfig } from '../../config.js';
 import { BuildContextUser, CloseConnectionPool } from '../../utils/open-app-context.js';
-import { LoadActiveAgents, ReadTeamsBotSettings, ResolveBotAppId, SelectManifestAgents, type TeamsManifestAgentRow } from '../../lib/teams-manifest.js';
+import { LoadActiveAgents, ReadTeamsBotSettings, ResolveBotAppId } from '../../lib/teams-manifest.js';
 
 /** The two icon files, read from disk. */
 interface IconFiles {

@@ -205,4 +205,15 @@ describe('BuildTeamsAppManifest', () => {
     it('fails on a developer URL that is not http(s)', () => {
         expect(() => BuildTeamsAppManifest(options({ PrivacyUrl: 'example.org' }))).toThrow(/privacy url/i);
     });
+
+    it('gives a single-agent app a menu with only new, in each list', () => {
+        const manifest = BuildTeamsAppManifest(options({ ForSingleAgent: true, Agents: [] }));
+        expect(manifest.bots[0].commandLists).toEqual([
+            { scopes: ['personal', 'team'], triggers: ['mention'], commands: [{ title: 'new', description: 'Start a new conversation' }] },
+        ]);
+    });
+
+    it('refuses agents in a single-agent app', () => {
+        expect(() => BuildTeamsAppManifest(options({ ForSingleAgent: true }))).toThrow(/single-agent app has no agent commands/);
+    });
 });

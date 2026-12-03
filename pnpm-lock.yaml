@@ -16973,6 +16973,19 @@ importers:
         version: 3.2.6(@types/debug@4.1.12)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
 
   packages/TeamsAppManifest:
+    dependencies:
+      '@memberjunction/ai-engine-base':
+        specifier: 6.3.0-edge.2
+        version: link:../AI/BaseAIEngine
+      '@memberjunction/core':
+        specifier: 6.3.0-edge.2
+        version: link:../MJCore
+      '@memberjunction/core-entities':
+        specifier: 6.3.0-edge.2
+        version: link:../MJCoreEntities
+      '@memberjunction/global':
+        specifier: 6.3.0-edge.2
+        version: link:../MJGlobal
     devDependencies:
       '@types/node':
         specifier: 24.10.11

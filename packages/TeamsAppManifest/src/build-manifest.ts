@@ -39,6 +39,9 @@ export const RESERVED_COMMANDS: readonly TeamsBotCommand[] = [
     { title: 'new', description: 'Start a new conversation' },
 ];
 
+/** Bot commands of a single-agent app. */
+export const SINGLE_AGENT_COMMANDS: readonly TeamsBotCommand[] = RESERVED_COMMANDS.filter((command) => command.title === 'new');
+
 /** The schema allows at most 3 entries in `bots[].commandLists`. */
 export const MAX_COMMAND_LISTS = 3;
 
@@ -123,12 +126,15 @@ export function BuildTeamsAppManifest(options: TeamsAppManifestOptions): TeamsAp
 }
 
 function buildBot(options: TeamsAppManifestOptions, scopes: TeamsAppScope[]): TeamsBot {
+    const commands = options.ForSingleAgent
+        ? SINGLE_AGENT_COMMANDS.map((command) => ({ ...command }))
+        : BuildAgentCommands(options.Agents);
     return {
         botId: options.BotAppId,
         scopes,
         supportsFiles: true,
         isNotificationOnly: false,
-        commandLists: splitIntoCommandLists(BuildAgentCommands(options.Agents), scopes),
+        commandLists: splitIntoCommandLists(commands, scopes),
     };
 }
 

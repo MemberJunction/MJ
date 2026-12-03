@@ -9,3 +9,5 @@ export * from './manifest-validation.js';
 export * from './build-manifest.js';
 export * from './zip.js';
 export * from './app-package.js';
+export * from './app-version.js';
+export * from './main-bot-agents.js';

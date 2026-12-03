@@ -1,11 +1,9 @@
 /**
- * Helpers for `mj teams manifest`: read the Teams bot settings from mj.config.cjs, choose the agents
- * that get a command (the same rule the Teams bot uses), and find the bot app ID.
+ * Helpers for `mj teams manifest`: read the Teams bot settings from mj.config.cjs, load the active
+ * agents, and find the bot app ID.
  */
-import { AIAgentPermissionHelper } from '@memberjunction/ai-engine-base';
 import { RunView, type UserInfo } from '@memberjunction/core';
-import type { MJAIAgentEntity } from '@memberjunction/core-entities';
-import { UUIDSet } from '@memberjunction/global';
+import type { TeamsManifestAgentRow } from '@memberjunction/teams-app-manifest';
 
 /** The `DriverClass` of the Teams bot entry in `serverExtensions[]`. */
 export const TEAMS_EXTENSION_DRIVER_CLASS = 'TeamsMessagingExtension';
@@ -15,12 +13,6 @@ export interface TeamsBotSettings {
   MicrosoftAppId?: string;
   AllowedAgentIDs?: string[];
 }
-
-/** The agent fields that the manifest and the bot's agent rule need. */
-export type TeamsManifestAgentRow = Pick<
-  MJAIAgentEntity,
-  'ID' | 'Name' | 'Description' | 'InvocationMode' | 'ParentID' | 'InstantiationMode'
->;
 
 /** Environment variables that can hold the bot app ID. */
 export interface TeamsBotEnvironment {
@@ -65,31 +57,6 @@ export function ResolveBotAppId(flagValue: string | undefined, settings: TeamsBo
   return botAppId;
 }
 
-/**
- * The agents that get a command: directly discoverable agents, narrowed by `AllowedAgentIDs` when
- * set, less the excluded names (compared without case). Keeps the input order.
- * @throws Error when an excluded name matches none of these agents.
- */
-export function SelectManifestAgents<T extends TeamsManifestAgentRow>(
-  activeAgents: T[],
-  allowedAgentIds: string[] | undefined,
-  excludeNames: string[]
-): T[] {
-  const allowed = allowedAgentIds === undefined ? null : new UUIDSet(allowedAgentIds);
-  const runnable = activeAgents.filter(
-    (agent) => AIAgentPermissionHelper.IsDirectlyDiscoverable(agent) && (allowed === null || allowed.Has(agent.ID))
-  );
-  const excluded = new Set(excludeNames.map(normalizeName));
-  const runnableNames = new Set(runnable.map((agent) => normalizeName(agent.Name ?? '')));
-  const unknown = excludeNames.filter((name) => !runnableNames.has(normalizeName(name)));
-  if (unknown.length > 0) {
-    throw new Error(
-      `--exclude-agent names no agent that the Teams bot can run: ${unknown.map((name) => `"${name.trim()}"`).join(', ')}.`
-    );
-  }
-  return runnable.filter((agent) => !excluded.has(normalizeName(agent.Name ?? '')));
-}
-
 /** Loads the active agents, ordered by name, as the Teams bot does. */
 export async function LoadActiveAgents(contextUser: UserInfo): Promise<TeamsManifestAgentRow[]> {
   const result = await new RunView().RunView<TeamsManifestAgentRow>(
@@ -125,8 +92,4 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /** Narrows a value read from the raw mj.config.cjs object. */
 function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === 'string');
-}
-
-function normalizeName(name: string): string {
-  return name.trim().toLowerCase();
 }
