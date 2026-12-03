@@ -209,6 +209,23 @@
   color: var(--mj-status-warning);
 }
 
+.batch-extend-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.batch-extend-reason-input {
+  min-width: 180px;
+  padding: 4px 8px;
+  font-size: 11px;
+  border-radius: 4px;
+  border: 1px solid var(--mj-border-default);
+  background: var(--mj-bg-surface);
+  color: var(--mj-text-primary);
+}
+
 .batch-group-members {
   display: flex;
   flex-direction: column;

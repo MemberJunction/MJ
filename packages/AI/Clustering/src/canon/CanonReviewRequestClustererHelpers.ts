@@ -60,7 +60,6 @@ export const CANON_REVIEW_CLUSTER_SETTING_KEYS = {
     ClusterEpsilon: 'canon.reviewQueue.clusterEpsilon',
     ClusterMinPoints: 'canon.reviewQueue.clusterMinPoints',
     MaxBatchSettleSize: 'canon.reviewQueue.maxBatchSettleSize',
-    FleetHistoryCapPerGraph: 'canon.aiReview.maxAutonomyHistoryRows',
 } as const;
 
 export const DEFAULT_CANON_CLUSTER_EPSILON = 0.16; // Default DBSCAN epsilon (SimpleVectorService cosine score 1 - 0.16 = 0.84 => raw cosine >= 0.68)
@@ -531,8 +530,10 @@ export function ValidateBatchItemEligibility(
     if (blindKind === 'blind' || blindKind === 'invalid') {
         return `Request '${requestId}' is a blind calibration sample and must be reviewed and settled individually (Decision A51 / A54).`;
     }
-    // Finding 841 (amends A54): group settlement may extend Provisional ratification windows;
-    // per-item extension cap (`canon.provisional.maxExtensions`) and `extensionReason` are enforced separately.
+    // Finding 841 & 1127 (amends A54): group settlement may extend Provisional ratification windows.
+    // Every Ratify Provisional Item belongs to a D32 hard-floor class and starts unscored (ImpactLevel=null),
+    // so Provisional extensions return early here before the Low-impact / D32 auto-promotion checks;
+    // blind-sample (A51), extensionReason (764/785), and per-item maxExtensions (841) checks still apply.
     const isProvisionalExtension =
         decision === 'Provisional' && proposal.ProposalType === RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE;
     if (isProvisionalExtension) {
@@ -577,9 +578,10 @@ export function ComputeOverruleRequiredDecisions(
 }
 
 /**
- * Resolves the per-item `HumanOverruleReason` (Finding 1014 / 596):
- * - Returns `{ OverruleReason: null, Error: null }` whenever the decision does NOT overrule a
- *   visible AI recommendation (so agreeing items are NEVER stamped as overrules!).
+ * Resolves the per-item `HumanOverruleReason` (Findings 1014, 596 & 1126):
+ * - When the decision does NOT overrule a visible AI recommendation, returns `OverruleReason: null`
+ *   (so agreeing items are NEVER stamped as overrules!), and preserves any caller-supplied item
+ *   reason as `FallbackResponseText` so written steward notes are never silently discarded.
  * - When overruling a visible AI recommendation, reads the per-item reason from `ItemOverruleReasons`
  *   (or single-item `HumanOverruleReason` when settling 1 item) and refuses if blank.
  */
@@ -589,10 +591,7 @@ export function ResolvePerItemOverruleReason(
     decision: ProposalSettlementDecision,
     isBatchMulti: boolean,
     options?: BatchSettleReviewRequestOptions,
-): { readonly OverruleReason: string | null; readonly Error: string | null } {
-    if (!DoesDecisionOverruleVisibleAI(proposal, decision)) {
-        return { OverruleReason: null, Error: null };
-    }
+): { readonly OverruleReason: string | null; readonly FallbackResponseText: string | null; readonly Error: string | null } {
     let reason = '';
     if (options?.ItemOverruleReasons) {
         for (const [key, value] of Object.entries(options.ItemOverruleReasons)) {
@@ -605,13 +604,17 @@ export function ResolvePerItemOverruleReason(
     if (reason.length === 0 && !isBatchMulti && options?.HumanOverruleReason?.trim()) {
         reason = options.HumanOverruleReason.trim();
     }
+    if (!DoesDecisionOverruleVisibleAI(proposal, decision)) {
+        return { OverruleReason: null, FallbackResponseText: reason.length > 0 ? reason : null, Error: null };
+    }
     if (reason.length === 0) {
         return {
             OverruleReason: null,
+            FallbackResponseText: null,
             Error: `Request '${requestId}' overrules a visible AI reviewer recommendation and requires a per-item Human Overrule Reason (D41 / Finding 596).`,
         };
     }
-    return { OverruleReason: reason, Error: null };
+    return { OverruleReason: reason, FallbackResponseText: null, Error: null };
 }
 
 /** Persists a single `MJ: AI Agent Requests` settlement row via `InnerLoad` + `Save()` (Finding 601 & 1014). */

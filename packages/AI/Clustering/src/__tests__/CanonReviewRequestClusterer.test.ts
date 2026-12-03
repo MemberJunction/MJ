@@ -532,22 +532,107 @@ describe('CanonReviewRequestClusterer & CanonStewardGovernance (Wave 5 Slice 5.4
             warnSpy.mockRestore();
         });
 
-        it('Finding 773 & Finding 841: strips CaseFor/CaseAgainst from unsettled blind queue items, allows group Provisional extension up to canon.provisional.maxExtensions from stored rows, and refuses at-cap items per item', async () => {
+        it('Finding 773: strips CaseFor and CaseAgainst from unsettled blind queue items while retaining them on visible items', async () => {
             const steward = makeUser(STEWARD_USER_ID);
             const reqBlind = makeUuid('91000001', 1);
             const reqVisible = makeUuid('91000001', 2);
-            const reqExtUnderCap = makeUuid('91000001', 3);
-            const reqExtAtCap = makeUuid('91000001', 4);
-            const conceptUnderCap = makeUuid('92000001', 1);
+            const provider = new MockCanonMetadataProvider((params) => {
+                if (params.EntityName === 'MJ: Applications') return makeOkResult([{ ID: 'APP-KH-1' }]);
+                if (params.EntityName === 'MJ: Application Settings') return makeOkResult([]);
+                if (params.EntityName === PROPOSAL_LEDGER_ENTITY) {
+                    return makeOkResult([
+                        {
+                            ID: makeUuid('94000001', 1),
+                            UserID: makeUuid('11111111', 99),
+                            ApprovalRequestID: reqBlind,
+                            PrimaryScopeRecordID: GRAPH_READABLE_A,
+                            Title: 'Blind proposal',
+                            Claim: 'Blind claim',
+                            Rationale: 'Blind rationale',
+                            ProposalType: 'Create Canon Concept',
+                            AppliedGraphConceptID: CONCEPT_TERM_ID,
+                            AppliedGraphEdgeID: null,
+                            ProposedPayload: null,
+                            ImpactLevel: 'Low',
+                            ConfidenceScore: 0.9,
+                            PromotionRoute: 'Human',
+                            ReviewByDate: null,
+                            AIReviewerDecision: 'Approve',
+                            ReviewBrief: JSON.stringify({
+                                IsRecommendationHidden: true,
+                                CaseFor: ['Withheld pro argument'],
+                                CaseAgainst: ['Withheld con argument'],
+                                Recommendation: { Decision: 'Approve' },
+                            }),
+                        },
+                        {
+                            ID: makeUuid('94000001', 2),
+                            UserID: makeUuid('11111111', 99),
+                            ApprovalRequestID: reqVisible,
+                            PrimaryScopeRecordID: GRAPH_READABLE_A,
+                            Title: 'Visible proposal',
+                            Claim: 'Visible claim',
+                            Rationale: 'Visible rationale',
+                            ProposalType: 'Create Canon Concept',
+                            AppliedGraphConceptID: CONCEPT_TERM_ID,
+                            AppliedGraphEdgeID: null,
+                            ProposedPayload: null,
+                            ImpactLevel: 'Low',
+                            ConfidenceScore: 0.9,
+                            PromotionRoute: 'Human',
+                            ReviewByDate: null,
+                            AIReviewerDecision: 'Approve',
+                            ReviewBrief: JSON.stringify({
+                                IsRecommendationHidden: false,
+                                CaseFor: ['Visible pro argument'],
+                                CaseAgainst: ['Visible con argument'],
+                            }),
+                        },
+                    ]);
+                }
+                if (params.EntityName === AGENT_REQUESTS_ENTITY) {
+                    return makeOkResult([
+                        { ID: reqBlind, RequestedAt: new Date('2026-12-01T00:00:00Z'), RequestTypeID: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID, Status: 'Requested' },
+                        { ID: reqVisible, RequestedAt: new Date('2026-12-01T00:01:00Z'), RequestTypeID: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID, Status: 'Requested' },
+                    ]);
+                }
+                if (params.EntityName === 'MJ: Graph Concepts') return makeOkResult([{ ID: CONCEPT_TERM_ID, ConceptType: 'Term' }]);
+                if (params.EntityName === 'MJ: Graphs') return makeOkResult([{ ID: GRAPH_READABLE_A, Name: 'Core Canon' }]);
+                return makeOkResult([]);
+            });
+
+            vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockResolvedValue(true);
+            vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockResolvedValue(true);
+            const queueRes = await LoadAndGroupCanonReviewQueue(steward, provider as IMetadataProvider);
+            const blindItem = queueRes.Items.find((i) => UUIDsEqual(i.RequestID, reqBlind))!;
+            const blindBrief = JSON.parse(blindItem.ReviewBrief ?? '{}') as Record<string, unknown>;
+            expect('CaseFor' in blindBrief).toBe(false);
+            expect('CaseAgainst' in blindBrief).toBe(false);
+            expect(blindItem.ReviewBrief ?? '').not.toContain('Withheld pro argument');
+            expect(blindItem.ReviewBrief ?? '').not.toContain('Withheld con argument');
+            const visibleItem = queueRes.Items.find((i) => UUIDsEqual(i.RequestID, reqVisible))!;
+            const visibleBrief = JSON.parse(visibleItem.ReviewBrief ?? '{}') as Record<string, unknown>;
+            expect(visibleBrief['CaseFor']).toEqual(['Visible pro argument']);
+            expect(visibleBrief['CaseAgainst']).toEqual(['Visible con argument']);
+        });
+
+        it('Findings 841, 1124, 1126, 1152 & 1157: exposes queue extension counts, batches stored-row counts, allows group Provisional extension up to cap (including same-target batch & ignoring client-spoofed count), and preserves non-overruling reason as ResponseText', async () => {
+            const steward = makeUser(STEWARD_USER_ID);
+            const reqExtSameTarget1 = makeUuid('91000001', 3);
+            const reqExtSameTarget2 = makeUuid('91000001', 4);
+            const reqExtAtCap = makeUuid('91000001', 5);
+            const reqAgreeWithNote = makeUuid('91000001', 6);
+            const conceptOnePrior = makeUuid('92000001', 1);
             const conceptAtCap = makeUuid('92000001', 2);
 
             const requestStore = new Map<string, MockRequestRow>([
-                [reqBlind, { ID: reqBlind, Status: 'Requested' }],
-                [reqVisible, { ID: reqVisible, Status: 'Requested' }],
-                [reqExtUnderCap, { ID: reqExtUnderCap, Status: 'Requested' }],
+                [reqExtSameTarget1, { ID: reqExtSameTarget1, Status: 'Requested' }],
+                [reqExtSameTarget2, { ID: reqExtSameTarget2, Status: 'Requested' }],
                 [reqExtAtCap, { ID: reqExtAtCap, Status: 'Requested' }],
+                [reqAgreeWithNote, { ID: reqAgreeWithNote, Status: 'Requested' }],
             ]);
             const savedCaptures: SavedRequestCapture[] = [];
+            let extensionCountQueries = 0;
             const provider = new MockCanonMetadataProvider(
                 (params) => {
                     if (params.EntityName === 'MJ: Applications') return makeOkResult([{ ID: 'APP-KH-1' }]);
@@ -556,74 +641,31 @@ describe('CanonReviewRequestClusterer & CanonStewardGovernance (Wave 5 Slice 5.4
                     }
                     if (params.EntityName === PROPOSAL_LEDGER_ENTITY) {
                         const filter = params.ExtraFilter ?? '';
-                        // Stored extension count query (Finding 841)
                         if (filter.includes("ProposalType] = 'Ratify Provisional Item'") && filter.includes("Status] = 'Applied'")) {
+                            extensionCountQueries++;
+                            const rows: Array<{ ID: string; AppliedGraphConceptID: string; AppliedGraphEdgeID: null }> = [];
                             if (filter.includes(conceptAtCap)) {
-                                return makeOkResult([{ ID: makeUuid('93000001', 1) }, { ID: makeUuid('93000001', 2) }]);
+                                rows.push(
+                                    { ID: makeUuid('93000001', 1), AppliedGraphConceptID: conceptAtCap, AppliedGraphEdgeID: null },
+                                    { ID: makeUuid('93000001', 2), AppliedGraphConceptID: conceptAtCap, AppliedGraphEdgeID: null },
+                                );
                             }
-                            if (filter.includes(conceptUnderCap)) {
-                                return makeOkResult([{ ID: makeUuid('93000001', 3) }]);
+                            if (filter.includes(conceptOnePrior)) {
+                                rows.push({ ID: makeUuid('93000001', 3), AppliedGraphConceptID: conceptOnePrior, AppliedGraphEdgeID: null });
                             }
-                            return makeOkResult([]);
+                            return makeOkResult(rows);
                         }
                         return makeOkResult([
                             {
-                                ID: makeUuid('94000001', 1),
-                                UserID: makeUuid('11111111', 99),
-                                ApprovalRequestID: reqBlind,
-                                PrimaryScopeRecordID: GRAPH_READABLE_A,
-                                Title: 'Blind proposal',
-                                Claim: 'Blind claim',
-                                Rationale: 'Blind rationale',
-                                ProposalType: 'Create Canon Concept',
-                                AppliedGraphConceptID: CONCEPT_TERM_ID,
-                                AppliedGraphEdgeID: null,
-                                ProposedPayload: null,
-                                ImpactLevel: 'Low',
-                                ConfidenceScore: 0.9,
-                                PromotionRoute: 'Human',
-                                ReviewByDate: null,
-                                AIReviewerDecision: 'Approve',
-                                ReviewBrief: JSON.stringify({
-                                    IsRecommendationHidden: true,
-                                    CaseFor: ['Withheld pro argument'],
-                                    CaseAgainst: ['Withheld con argument'],
-                                    Recommendation: { Decision: 'Approve' },
-                                }),
-                            },
-                            {
-                                ID: makeUuid('94000001', 2),
-                                UserID: makeUuid('11111111', 99),
-                                ApprovalRequestID: reqVisible,
-                                PrimaryScopeRecordID: GRAPH_READABLE_A,
-                                Title: 'Visible proposal',
-                                Claim: 'Visible claim',
-                                Rationale: 'Visible rationale',
-                                ProposalType: 'Create Canon Concept',
-                                AppliedGraphConceptID: CONCEPT_TERM_ID,
-                                AppliedGraphEdgeID: null,
-                                ProposedPayload: null,
-                                ImpactLevel: 'Low',
-                                ConfidenceScore: 0.9,
-                                PromotionRoute: 'Human',
-                                ReviewByDate: null,
-                                AIReviewerDecision: 'Approve',
-                                ReviewBrief: JSON.stringify({
-                                    IsRecommendationHidden: false,
-                                    CaseFor: ['Visible pro argument'],
-                                    CaseAgainst: ['Visible con argument'],
-                                }),
-                            },
-                            {
                                 ID: makeUuid('94000001', 3),
                                 UserID: makeUuid('11111111', 99),
-                                ApprovalRequestID: reqExtUnderCap,
+                                ApprovalRequestID: reqExtSameTarget1,
                                 PrimaryScopeRecordID: GRAPH_READABLE_A,
-                                Title: 'Ratify under-cap item',
+                                Title: 'Ratify same-target 1',
                                 Claim: 'Ratify claim',
                                 Rationale: 'Ratify rationale',
                                 ProposalType: 'Ratify Provisional Item',
-                                AppliedGraphConceptID: conceptUnderCap,
+                                AppliedGraphConceptID: conceptOnePrior,
                                 AppliedGraphEdgeID: null,
                                 ProposedPayload: null,
                                 ImpactLevel: null,
@@ -635,6 +677,25 @@ describe('CanonReviewRequestClusterer & CanonStewardGovernance (Wave 5 Slice 5.4
                             },
                             {
                                 ID: makeUuid('94000001', 4),
+                                UserID: makeUuid('11111111', 99),
+                                ApprovalRequestID: reqExtSameTarget2,
+                                PrimaryScopeRecordID: GRAPH_READABLE_A,
+                                Title: 'Ratify same-target 2',
+                                Claim: 'Ratify claim',
+                                Rationale: 'Ratify rationale',
+                                ProposalType: 'Ratify Provisional Item',
+                                AppliedGraphConceptID: conceptOnePrior,
+                                AppliedGraphEdgeID: null,
+                                ProposedPayload: null,
+                                ImpactLevel: null,
+                                ConfidenceScore: 0.85,
+                                PromotionRoute: 'Provisional',
+                                ReviewByDate: null,
+                                AIReviewerDecision: null,
+                                ReviewBrief: null,
+                            },
+                            {
+                                ID: makeUuid('94000001', 5),
                                 UserID: makeUuid('11111111', 99),
                                 ApprovalRequestID: reqExtAtCap,
                                 PrimaryScopeRecordID: GRAPH_READABLE_A,
@@ -652,12 +713,31 @@ describe('CanonReviewRequestClusterer & CanonStewardGovernance (Wave 5 Slice 5.4
                                 AIReviewerDecision: null,
                                 ReviewBrief: null,
                             },
+                            {
+                                ID: makeUuid('94000001', 6),
+                                UserID: makeUuid('11111111', 99),
+                                ApprovalRequestID: reqAgreeWithNote,
+                                PrimaryScopeRecordID: GRAPH_READABLE_A,
+                                Title: 'Agreeing item with note',
+                                Claim: 'Claim',
+                                Rationale: 'Rationale',
+                                ProposalType: 'Add Synonym',
+                                AppliedGraphConceptID: CONCEPT_TERM_ID,
+                                AppliedGraphEdgeID: null,
+                                ProposedPayload: null,
+                                ImpactLevel: 'Low',
+                                ConfidenceScore: 0.9,
+                                PromotionRoute: 'Human',
+                                ReviewByDate: null,
+                                AIReviewerDecision: 'Approve',
+                                ReviewBrief: JSON.stringify({ IsRecommendationHidden: false }),
+                            },
                         ]);
                     }
                     if (params.EntityName === AGENT_REQUESTS_ENTITY) {
                         return makeOkResult([
-                            { ID: reqBlind, RequestedAt: new Date('2026-12-01T00:00:00Z'), RequestTypeID: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID, Status: 'Requested' },
-                            { ID: reqVisible, RequestedAt: new Date('2026-12-01T00:01:00Z'), RequestTypeID: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID, Status: 'Requested' },
+                            { ID: reqExtSameTarget1, RequestedAt: new Date('2026-12-01T00:00:00Z'), RequestTypeID: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID, Status: 'Requested' },
+                            { ID: reqExtAtCap, RequestedAt: new Date('2026-12-01T00:01:00Z'), RequestTypeID: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID, Status: 'Requested' },
                         ]);
                     }
                     if (params.EntityName === 'MJ: Graph Concepts') return makeOkResult([{ ID: CONCEPT_TERM_ID, ConceptType: 'Term' }]);
@@ -668,40 +748,44 @@ describe('CanonReviewRequestClusterer & CanonStewardGovernance (Wave 5 Slice 5.4
                 savedCaptures,
             );
 
-            // Finding 773: blind queue item has CaseFor & CaseAgainst ABSENT; visible item retains them!
+            // Finding 1157: queue items carry stored extension counts (used/remaining/max)
             vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockResolvedValue(true);
             vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockResolvedValue(true);
             const queueRes = await LoadAndGroupCanonReviewQueue(steward, provider as IMetadataProvider);
-            const blindItem = queueRes.Items.find((i) => UUIDsEqual(i.RequestID, reqBlind))!;
-            const blindBrief = JSON.parse(blindItem.ReviewBrief ?? '{}') as Record<string, unknown>;
-            expect('CaseFor' in blindBrief).toBe(false);
-            expect('CaseAgainst' in blindBrief).toBe(false);
-            expect(blindItem.ReviewBrief ?? '').not.toContain('Withheld pro argument');
-            expect(blindItem.ReviewBrief ?? '').not.toContain('Withheld con argument');
-            const visibleItem = queueRes.Items.find((i) => UUIDsEqual(i.RequestID, reqVisible))!;
-            const visibleBrief = JSON.parse(visibleItem.ReviewBrief ?? '{}') as Record<string, unknown>;
-            expect(visibleBrief['CaseFor']).toEqual(['Visible pro argument']);
-            expect(visibleBrief['CaseAgainst']).toEqual(['Visible con argument']);
+            const underItem = queueRes.Items.find((i) => UUIDsEqual(i.RequestID, reqExtSameTarget1))!;
+            const atCapItem = queueRes.Items.find((i) => UUIDsEqual(i.RequestID, reqExtAtCap))!;
+            expect(underItem.ProvisionalExtensionsUsed).toBe(1);
+            expect(underItem.ProvisionalExtensionsRemaining).toBe(1);
+            expect(underItem.MaxProvisionalExtensions).toBe(2);
+            expect(atCapItem.ProvisionalExtensionsUsed).toBe(2);
+            expect(atCapItem.ProvisionalExtensionsRemaining).toBe(0);
 
-            // Finding 841 (amending A54): multi-item group settlement extends under-cap Provisional item (1/2 -> 2/2)
-            // and refuses at-cap Provisional item (2/2) with per-item cap reason!
+            // Findings 841 & 1124: 1 batched count query for all 3 items; same-target 1st extends (1->2),
+            // same-target 2nd refused (2/2), and at-cap item refused even when client spoofs extensionCount=0!
+            extensionCountQueries = 0;
             const extBatch = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
-                BatchSettleReviewRequests([reqExtUnderCap, reqExtAtCap], 'Provisional', steward, provider as IMetadataProvider, {
+                BatchSettleReviewRequests([reqExtSameTarget1, reqExtSameTarget2, reqExtAtCap], 'Provisional', steward, provider as IMetadataProvider, {
                     ExtensionReason: 'Awaiting Q4 compliance review',
+                    AdditionalResponseData: { extensionCount: 0, priorExtensions: 0 },
                 }),
             );
+            expect(extensionCountQueries).toBe(1);
             expect(extBatch.SucceededCount).toBe(1);
-            expect(extBatch.FailedCount).toBe(1);
-            const underCapRes = extBatch.Results.find((r) => UUIDsEqual(r.RequestID, reqExtUnderCap));
-            const atCapRes = extBatch.Results.find((r) => UUIDsEqual(r.RequestID, reqExtAtCap));
-            expect(underCapRes?.Succeeded).toBe(true);
-            expect(atCapRes?.Succeeded).toBe(false);
-            expect(atCapRes?.ErrorMessage).toContain('reaching the maximum of 2 extensions');
-            expect(atCapRes?.ErrorMessage).toContain('canon.provisional.maxExtensions');
-            expect(JSON.parse(savedCaptures[0].ResponseData ?? '{}')).toEqual({
-                decision: 'provisional',
-                extensionReason: 'Awaiting Q4 compliance review',
-            });
+            expect(extBatch.FailedCount).toBe(2);
+            expect(extBatch.Results.find((r) => UUIDsEqual(r.RequestID, reqExtSameTarget1))?.Succeeded).toBe(true);
+            expect(extBatch.Results.find((r) => UUIDsEqual(r.RequestID, reqExtSameTarget2))?.ErrorMessage).toContain('reaching the maximum of 2 extensions');
+            expect(extBatch.Results.find((r) => UUIDsEqual(r.RequestID, reqExtAtCap))?.ErrorMessage).toContain('canon.provisional.maxExtensions');
+
+            // Finding 1126: item reason supplied for a non-overruling item is preserved as ResponseText (not stamped as overrule)
+            const noteRes = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+                BatchSettleReviewRequests([reqAgreeWithNote], 'Approved', steward, provider as IMetadataProvider, {
+                    ItemOverruleReasons: { [reqAgreeWithNote]: 'Looks good per glossary' },
+                }),
+            );
+            expect(noteRes.SucceededCount).toBe(1);
+            const noteCapture = savedCaptures.find((c) => UUIDsEqual(c.ID, reqAgreeWithNote));
+            expect(noteCapture?.Response).toBe('Looks good per glossary');
+            expect(JSON.parse(noteCapture?.ResponseData ?? '{}')).toEqual({ decision: 'approved' });
         });
     });
 

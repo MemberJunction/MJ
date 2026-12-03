@@ -5,17 +5,13 @@
  * (backed by `@memberjunction/clustering-engine`).
  */
 
-import { CompositeKey, DatabaseProviderBase, RunInEntityTransaction, ServerOperationScopeManager, type UserInfo } from '@memberjunction/core';
+import { CompositeKey, DatabaseProviderBase, ServerOperationScopeManager, type UserInfo } from '@memberjunction/core';
 import {
     ApplyAutomaticProposalPromotion,
-    BuildBlindReviewHoldoutJSON,
     GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
     GRAPH_PROPOSAL_SCORE_STAMP_OPERATION,
     GraphEngine,
-    InsertBlindReviewInTx,
     PROPOSAL_LEDGER_ENTITY,
-    ProcessExpiredProvisionalProposals,
-    RedactUnsettledBlindReviewBrief,
     type MJAIAgentLearningCycleProposalEntity,
     type MJAIAgentRequestEntity,
     type MJContentItemChunkEntity,
@@ -23,8 +19,14 @@ import {
     type MJGraphEdgeEntity,
     type MJGraphEntity,
 } from '@memberjunction/core-entities';
-import { CanonStewardResolver, type AppContext } from '@memberjunction/server';
-import { UUIDsEqual } from '@memberjunction/global';
+import { RunCanonProposalReviewBatch } from '@memberjunction/ai-agents';
+import {
+    VerifyFinding773BlindCaseWithholdingAndReveal,
+    VerifyFinding841ProvisionalExtensionCapAndGroupSettle,
+} from './canon-wave5-promotion-w5p3-rulings.helpers';
+import { CanonStewardResolver } from '@memberjunction/server/canon-steward-resolver';
+import type { AppContext } from '@memberjunction/server';
+import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { Assert, AssertEqual } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext } from '@memberjunction/testing-integration';
 import {
@@ -205,8 +207,9 @@ export async function VerifyW5P3Slice54RealServerChecks(
         suffix,
         tracker,
     );
-    await verifyFinding773BlindCaseWithholdingAndReveal(ctx, lookups, resolver, actors, graphA, trustedSource, suffix, tracker);
-    await verifyFinding841ProvisionalExtensionCapAndGroupSettle(ctx, lookups, resolver, actors, graphA, trustedSource, suffix, tracker);
+    const rulingActors = { Steward: actors.steward, StewardCtx: actors.stewardCtx, Proposer: actors.proposer };
+    await VerifyFinding773BlindCaseWithholdingAndReveal(ctx, lookups, resolver, rulingActors, graphA, trustedSource, suffix, tracker);
+    await VerifyFinding841ProvisionalExtensionCapAndGroupSettle(ctx, lookups, resolver, rulingActors, graphA, trustedSource, suffix, tracker);
 
     return { GraphA: graphA, Proposer: proposer, Steward: steward, TrustedSource: trustedSource };
 }
@@ -357,10 +360,13 @@ async function verifyBatchCallerControlsAndA54Refusals(
     // Findings 1041, 1113 & 1114: assert BOTH failure AND exact refusal reason on all 3 caller negative controls!
     const sampleTwoIds = [batchRecords[0].RequestID, batchRecords[1].RequestID];
 
+    // Finding 1160: assert exact server authorization refusal text (never bare 'permission' or 'cannot be loaded').
     const readerAttempt = await resolver.CanonBatchSettleReviewRequests({ RequestIDs: sampleTwoIds, Decision: 'Approved' }, actors.fleetReaderCtx);
     Assert(
-        !readerAttempt.Success && readerAttempt.SucceededCount === 0 && /Approve permission|not authorized|cannot be loaded|permission/i.test(readerAttempt.ErrorMessage ?? ''),
-        `Findings 1041/1114: reader without Approve must be refused with authorization reason, got '${readerAttempt.ErrorMessage ?? ''}'`,
+        !readerAttempt.Success &&
+            readerAttempt.SucceededCount === 0 &&
+            (readerAttempt.ErrorMessage ?? '').includes('lacks Approve permission on graph'),
+        `Findings 1041/1114/1160: reader without Approve must be refused with exact graph Approve message, got '${readerAttempt.ErrorMessage ?? ''}'`,
     );
 
     // Finding 1113: proposer HOLDS Approve on Graph A, so refusal MUST be specifically the self-approval rule!
@@ -372,8 +378,11 @@ async function verifyBatchCallerControlsAndA54Refusals(
 
     const otherGraphAttempt = await resolver.CanonBatchSettleReviewRequests({ RequestIDs: sampleTwoIds, Decision: 'Approved' }, actors.graphBOnlyCtx);
     Assert(
-        !otherGraphAttempt.Success && otherGraphAttempt.SucceededCount === 0 && /Approve permission|not authorized|readable Canon proposal|cannot be loaded|permission/i.test(otherGraphAttempt.ErrorMessage ?? ''),
-        `Findings 1041/1114: Graph B-only approver must be refused on Graph A with scope/auth reason, got '${otherGraphAttempt.ErrorMessage ?? ''}'`,
+        !otherGraphAttempt.Success &&
+            otherGraphAttempt.SucceededCount === 0 &&
+            ((otherGraphAttempt.ErrorMessage ?? '').includes('not linked to a readable Canon proposal') ||
+                (otherGraphAttempt.ErrorMessage ?? '').includes('lacks Approve permission on graph')),
+        `Findings 1041/1114/1160: Graph B-only approver must be refused on Graph A with exact graph-scope refusal, got '${otherGraphAttempt.ErrorMessage ?? ''}'`,
     );
 
     // Finding 1114 (A54): prove EVERY A54 per-item refusal category on a real DB (1 valid Low Term + 1 non-Low Term + 1 Low D32 Policy + 1 Low Blind Term + 1 invalid UUID)!
@@ -629,6 +638,30 @@ async function verifyRealServerFleetViewAndCaseInsensitiveUniqueness(
     Assert(stewardFleet.Graphs.some((g) => UUIDsEqual(g.GraphID, graphB.ID)), 'Finding 1042: steward must see readable Graph B in FleetView');
     const rowB = stewardFleet.Rows.find((r) => UUIDsEqual(r.GraphID, graphB.ID) && r.DecisionClass === 'Create Canon Concept:Term');
     Assert(Boolean(rowB) && rowB!.DecisionCount === 1, `Finding 1042: steward must see Graph B's 1 rejected proposal in 'Create Canon Concept:Term'`);
+
+    // Finding 1153: drive RunCanonProposalReviewBatch's real computeReadOnlyAutonomySuggestions on Graph A
+    // and assert every decision-class suggestion matches CanonStewardResolver.CanonFleetView!
+    const batchAdvisorRes = await RunCanonProposalReviewBatch({
+        GraphIDs: [graphA.ID],
+        RunAIReview: false,
+        RunProvisionalExpiry: false,
+        ContextUser: actors.steward,
+        Provider: ctx.Provider,
+    });
+    const fleetRowsForA = stewardFleet.Rows.filter((r) => UUIDsEqual(r.GraphID, graphA.ID));
+    AssertEqual(
+        batchAdvisorRes.AutonomySuggestions.length,
+        fleetRowsForA.length,
+        'Finding 1153: batch runner autonomy suggestion count must match Fleet View row count for Graph A',
+    );
+    const suggestionByKey = new Map(
+        batchAdvisorRes.AutonomySuggestions.map((s) => [`${NormalizeUUID(s.GraphID)}|${s.DecisionClass}`, s] as const),
+    );
+    for (const fleetRow of fleetRowsForA) {
+        const match = suggestionByKey.get(`${NormalizeUUID(fleetRow.GraphID)}|${fleetRow.DecisionClass}`);
+        Assert(Boolean(match), `Finding 1153: batch runner missing suggestion row for '${fleetRow.DecisionClass}'`);
+        AssertEqual(match!.CurrentMode, fleetRow.Mode, `Finding 1153: Mode mismatch for '${fleetRow.DecisionClass}'`);
+    }
 }
 
 async function verifyRealServerD43SoleSourceWarning(
@@ -718,226 +751,4 @@ async function verifyRealServerD43SoleSourceWarning(
     // Negative control: backupSource is NOT sole source for any Approved concept -> HasWarnings === false
     const backupWarnRes = await resolver.CanonCheckDocumentSoleSourceApprovedConcepts('MJ: Content Sources', backupSource.ContentSourceID, stewardCtx);
     Assert(backupWarnRes.Success && !backupWarnRes.HasWarnings, 'D43 (599): backupSource must return HasWarnings=false when concept has another source');
-}
-
-/**
- * Finding 773 real-DB check: proves `CaseFor` and `CaseAgainst` are ABSENT from the
- * `CanonReviewQueueGroups` payload for an unsettled blind-sample item and PRESENT on the
- * persisted proposal `ReviewBrief` immediately after steward settlement.
- */
-async function verifyFinding773BlindCaseWithholdingAndReveal(
-    ctx: IntegrationCheckContext,
-    lookups: Wave5Lookups,
-    resolver: CanonStewardResolver,
-    actors: Slice54Actors,
-    graphA: MJGraphEntity,
-    trustedSource: W5P2SharedControlSource,
-    suffix: string,
-    tracker: Wave5TeardownTracker,
-): Promise<void> {
-    const blindConcept = await CreateWave5Concept(
-        ctx,
-        lookups,
-        {
-            GraphID: graphA.ID,
-            ConceptTypeID: lookups.TermConceptTypeID,
-            Name: `W5P3 Finding 773 Blind Term ${suffix}`,
-            Description: 'Blind-sample CaseFor/CaseAgainst withholding test concept',
-            Status: 'Proposed',
-            Origin: 'Declared',
-        },
-        tracker,
-    );
-    const blindRecorded = await RecordConceptProposalWithRequest(ctx, {
-        GraphID: graphA.ID,
-        ConceptID: blindConcept.ID,
-        Title: blindConcept.Name,
-        Claim: 'Finding 773 blind-sample withholding claim.',
-        ProblemKey: `w5p3:f773-blind:${suffix}`,
-        ProposingModelID: lookups.ModelAID,
-        Sources: [trustedSource.SourceInput],
-        ProposerUser: actors.proposer,
-    });
-    const secretCaseFor = `F773-SECRET-CASE-FOR-${suffix}`;
-    const secretCaseAgainst = `F773-SECRET-CASE-AGAINST-${suffix}`;
-    const fullBriefJson = JSON.stringify({
-        WhatIsProposed: { Title: blindConcept.Name, Claim: 'Finding 773 blind-sample withholding claim.' },
-        CaseFor: [secretCaseFor],
-        CaseAgainst: [secretCaseAgainst],
-        IsRecommendationHidden: true,
-        Recommendation: { Decision: 'Approve', Rationale: 'F773 blind rationale', Confidence: 0.91 },
-        DisplayedRecommendation: null,
-    });
-
-    await RunInEntityTransaction(ctx.Provider as DatabaseProviderBase, async () => {
-        await InsertBlindReviewInTx({
-            ProposalID: blindRecorded.ProposalID,
-            AIReviewerDecision: 'Approve',
-            AIReviewerRationale: 'F773 blind rationale',
-            AIReviewerConfidence: 0.91,
-            RecommendationJSON: BuildBlindReviewHoldoutJSON(
-                { Decision: 'Approve', Rationale: 'F773 blind rationale', Confidence: 0.91 },
-                [secretCaseFor],
-                [secretCaseAgainst],
-            ),
-            ContextUser: ctx.User,
-            Provider: ctx.Provider,
-        });
-        await stampProposalServerFields(ctx, blindRecorded.ProposalID, GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION, (p) => {
-            p.AIReviewerModelID = lookups.ModelBID;
-            p.AIReviewerDecision = null;
-            p.AIReviewerRationale = null;
-            p.AIReviewerConfidence = null;
-            p.AIReviewedAt = new Date();
-            p.ReviewBrief = RedactUnsettledBlindReviewBrief(fullBriefJson);
-            p.AIReviewState = 'Completed';
-        });
-    });
-
-    // Before settlement: queue payload MUST omit CaseFor and CaseAgainst completely
-    const queueBefore = await resolver.CanonReviewQueueGroups({ GraphID: graphA.ID, ImpactFilter: 'All' }, actors.stewardCtx);
-    Assert(queueBefore.Success, `Finding 773: CanonReviewQueueGroups failed: ${queueBefore.ErrorMessage ?? ''}`);
-    Assert(!queueBefore.ItemsJSON.includes(secretCaseFor), 'Finding 773: secret CaseFor MUST NOT appear in queue payload before settlement');
-    Assert(!queueBefore.ItemsJSON.includes(secretCaseAgainst), 'Finding 773: secret CaseAgainst MUST NOT appear in queue payload before settlement');
-    const queueItems = JSON.parse(queueBefore.ItemsJSON) as Array<{ RequestID: string; IsBlindSample: boolean; ReviewBrief: string | null }>;
-    const blindQueueItem = queueItems.find((i) => UUIDsEqual(i.RequestID, blindRecorded.ApprovalRequestID!));
-    Assert(Boolean(blindQueueItem) && blindQueueItem!.IsBlindSample === true, 'Finding 773: blind item must appear in queue as IsBlindSample=true');
-    const parsedBefore = JSON.parse(blindQueueItem!.ReviewBrief ?? '{}') as Record<string, unknown>;
-    Assert(!('CaseFor' in parsedBefore), 'Finding 773: CaseFor key must be absent from unsettled blind queue ReviewBrief');
-    Assert(!('CaseAgainst' in parsedBefore), 'Finding 773: CaseAgainst key must be absent from unsettled blind queue ReviewBrief');
-
-    // Settle blind item -> CaseFor, CaseAgainst, and Recommendation are revealed on persisted proposal
-    const settledBlind = await resolver.CanonBatchSettleReviewRequests(
-        { RequestIDs: [blindRecorded.ApprovalRequestID!], Decision: 'Approved' },
-        actors.stewardCtx,
-    );
-    Assert(settledBlind.Success && settledBlind.SucceededCount === 1, `Finding 773: blind settlement failed: ${settledBlind.ErrorMessage ?? ''}`);
-
-    const reloadedBlind = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, ctx.User);
-    Assert(await reloadedBlind.InnerLoad(CompositeKey.FromID(blindRecorded.ProposalID)), 'Finding 773: settled blind proposal must reload'); // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
-    const parsedAfter = JSON.parse(reloadedBlind.ReviewBrief ?? '{}') as { CaseFor?: string[]; CaseAgainst?: string[]; Recommendation?: { Decision?: string } };
-    AssertEqual(parsedAfter.CaseFor?.[0], secretCaseFor, 'Finding 773: CaseFor must be present after settlement');
-    AssertEqual(parsedAfter.CaseAgainst?.[0], secretCaseAgainst, 'Finding 773: CaseAgainst must be present after settlement');
-    AssertEqual(parsedAfter.Recommendation?.Decision, 'Approve', 'Finding 773: Recommendation must be revealed after settlement');
-}
-
-/**
- * Finding 841 real-DB check (amending A54): proves at most 2 extensions per Provisional item
- * (`canon.provisional.maxExtensions` = 2 counted from stored rows), group settlement MAY extend
- * Provisional items with per-item cap enforcement, and Approve still ratifies at-cap items.
- */
-async function verifyFinding841ProvisionalExtensionCapAndGroupSettle(
-    ctx: IntegrationCheckContext,
-    lookups: Wave5Lookups,
-    resolver: CanonStewardResolver,
-    actors: Slice54Actors,
-    graphA: MJGraphEntity,
-    trustedSource: W5P2SharedControlSource,
-    suffix: string,
-    tracker: Wave5TeardownTracker,
-): Promise<void> {
-    const createProvisionalConcept = async (label: string): Promise<MJGraphConceptEntity> => {
-        const c = await CreateWave5Concept(
-            ctx,
-            lookups,
-            {
-                GraphID: graphA.ID,
-                ConceptTypeID: lookups.TermConceptTypeID,
-                Name: `W5P3 F841 ${label} ${suffix}`,
-                Description: `Finding 841 provisional cap test (${label})`,
-                Status: 'Proposed',
-                Origin: 'Declared',
-            },
-            tracker,
-        );
-        const rec = await RecordConceptProposalWithRequest(ctx, {
-            GraphID: graphA.ID,
-            ConceptID: c.ID,
-            Title: c.Name,
-            Claim: `Initial provisional claim for ${label}`,
-            ProblemKey: `w5p3:f841-${label}:${suffix}`,
-            ProposingModelID: lookups.ModelAID,
-            Sources: [trustedSource.SourceInput],
-            ProposerUser: actors.proposer,
-        });
-        const provSettle = await resolver.CanonBatchSettleReviewRequests(
-            { RequestIDs: [rec.ApprovalRequestID!], Decision: 'Provisional' },
-            actors.stewardCtx,
-        );
-        Assert(provSettle.Success && provSettle.SucceededCount === 1, `Finding 841 setup (${label}): initial Provisional settlement failed: ${provSettle.ErrorMessage ?? ''}`);
-        return c;
-    };
-
-    const conceptAtCap = await createProvisionalConcept('AtCap');
-    const conceptUnderCap = await createProvisionalConcept('UnderCap');
-    const futureExpiryNow = new Date(Date.now() + 60 * 86_400_000);
-
-    // Raise 1st expiry ratification requests for both concepts
-    const scan1 = await ProcessExpiredProvisionalProposals(graphA.ID, ctx.User, ctx.Provider, { Now: futureExpiryNow });
-    Assert(scan1.RaisedProposalIDs.length >= 2, `Finding 841: expected >=2 expiry ratifications raised, got ${scan1.RaisedProposalIDs.length}`);
-
-    const findRaisedRequestForConcept = async (proposalIds: readonly string[], conceptId: string): Promise<string> => {
-        for (const pid of proposalIds) {
-            const p = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, ctx.User);
-            if ((await p.InnerLoad(CompositeKey.FromID(pid))) && UUIDsEqual(p.AppliedGraphConceptID, conceptId) && p.ApprovalRequestID) { // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
-                return p.ApprovalRequestID;
-            }
-        }
-        throw new Error(`Finding 841: could not locate raised ratification request for concept '${conceptId}'`);
-    };
-
-    const reqAtCap1 = await findRaisedRequestForConcept(scan1.RaisedProposalIDs, conceptAtCap.ID);
-    const reqUnderCap1 = await findRaisedRequestForConcept(scan1.RaisedProposalIDs, conceptUnderCap.ID);
-
-    // Extension #1 on conceptAtCap -> succeeds (1/2)
-    const ext1 = await resolver.CanonBatchSettleReviewRequests(
-        { RequestIDs: [reqAtCap1], Decision: 'Provisional', ExtensionReason: 'Finding 841 extension 1 of 2' },
-        actors.stewardCtx,
-    );
-    Assert(ext1.Success && ext1.SucceededCount === 1, `Finding 841: extension 1/2 must succeed: ${ext1.ErrorMessage ?? ''}`);
-
-    // Raise 2nd expiry ratification for conceptAtCap & extend -> succeeds (2/2)
-    const scan2 = await ProcessExpiredProvisionalProposals(graphA.ID, ctx.User, ctx.Provider, { Now: futureExpiryNow });
-    const reqAtCap2 = await findRaisedRequestForConcept(scan2.RaisedProposalIDs, conceptAtCap.ID);
-    const ext2 = await resolver.CanonBatchSettleReviewRequests(
-        { RequestIDs: [reqAtCap2], Decision: 'Provisional', ExtensionReason: 'Finding 841 extension 2 of 2' },
-        actors.stewardCtx,
-    );
-    Assert(ext2.Success && ext2.SucceededCount === 1, `Finding 841: extension 2/2 must succeed: ${ext2.ErrorMessage ?? ''}`);
-
-    // Raise 3rd expiry ratification for conceptAtCap (now 2/2 = AT CAP!) and submit WITH reqUnderCap1 (0/2 = UNDER CAP) in ONE group settlement!
-    const scan3 = await ProcessExpiredProvisionalProposals(graphA.ID, ctx.User, ctx.Provider, { Now: futureExpiryNow });
-    const reqAtCap3 = await findRaisedRequestForConcept(scan3.RaisedProposalIDs, conceptAtCap.ID);
-
-    const groupExt = await resolver.CanonBatchSettleReviewRequests(
-        {
-            RequestIDs: [reqAtCap3, reqUnderCap1],
-            Decision: 'Provisional',
-            ExtensionReason: 'Finding 841 group extension test',
-        },
-        actors.stewardCtx,
-    );
-    Assert(
-        !groupExt.Success && groupExt.SucceededCount === 1 && groupExt.FailedCount === 1,
-        `Finding 841: group Provisional extension expected Succeeded=1 Failed=1, got Succeeded=${groupExt.SucceededCount} Failed=${groupExt.FailedCount} Error='${groupExt.ErrorMessage ?? ''}'`,
-    );
-    const groupItems = JSON.parse(groupExt.ResultsJSON) as ParsedBatchItemResult[];
-    const underRes = groupItems.find((r) => UUIDsEqual(r.RequestID, reqUnderCap1));
-    const atCapRes = groupItems.find((r) => UUIDsEqual(r.RequestID, reqAtCap3));
-    Assert(underRes?.Succeeded === true, 'Finding 841: under-cap Provisional item MUST succeed in group extension (amending A54)');
-    Assert(
-        atCapRes?.Succeeded === false && (atCapRes.ErrorMessage ?? '').includes('reaching the maximum of 2 extensions'),
-        `Finding 841: at-cap Provisional item must be refused with cap reason, got '${atCapRes?.ErrorMessage ?? ''}'`,
-    );
-    await assertRequestStillOpen(ctx, reqAtCap3, 'Finding 841 at-cap refused extension');
-
-    // Ratifying at-cap item with Approved MUST still succeed!
-    const ratifyAtCap = await resolver.CanonBatchSettleReviewRequests(
-        { RequestIDs: [reqAtCap3], Decision: 'Approved' },
-        actors.stewardCtx,
-    );
-    Assert(ratifyAtCap.Success && ratifyAtCap.SucceededCount === 1, `Finding 841: ratifying at-cap item as Approved must succeed: ${ratifyAtCap.ErrorMessage ?? ''}`);
-    const reloadedAtCap = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
-    Assert(await reloadedAtCap.InnerLoad(CompositeKey.FromID(conceptAtCap.ID)), 'Finding 841: ratified concept must reload'); // first-pk-ok: MJ: Graph Concepts single PK ID
-    AssertEqual(reloadedAtCap.Status, 'Approved', 'Finding 841: ratified concept must transition to Approved');
 }

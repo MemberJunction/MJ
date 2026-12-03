@@ -16,7 +16,7 @@ import {
     type IMetadataProvider,
     type UserInfo,
 } from '@memberjunction/core';
-import { EscapeSQLString } from '@memberjunction/global';
+import { EscapeSQLString, NormalizeUUID, UUIDSet } from '@memberjunction/global';
 import type { MJAIAgentLearningCycleProposalEntity } from '../generated/entity_subclasses';
 import { ReadKnowledgeHubSettingsWithSystemAuthority } from './CanonKnowledgeHubSettings';
 import {
@@ -123,6 +123,104 @@ export async function CountStoredProvisionalExtensions(
         );
     }
     return (res.Results ?? []).length;
+}
+
+/** Canonical normalized key identifying a Provisional concept or edge target (`c:<uuid>` or `e:<uuid>`). */
+export function BuildProvisionalTargetKey(
+    conceptId: string | null | undefined,
+    edgeId: string | null | undefined,
+): string | null {
+    const c = conceptId?.trim();
+    if (c) return `c:${NormalizeUUID(c)}`;
+    const e = edgeId?.trim();
+    if (e) return `e:${NormalizeUUID(e)}`;
+    return null;
+}
+
+const PROVISIONAL_COUNT_CHUNK_SIZE = 100; // Bounds SQL IN clause width when batch-counting stored extensions
+
+/**
+ * Batch-counts prior stored D28 Provisional extensions across many Provisional concepts/edges in
+ * minimal SQL queries (`ProposalType = 'Ratify Provisional Item'`, `Status = 'Applied'`,
+ * `ReviewByDate IS NOT NULL`), keyed by {@link BuildProvisionalTargetKey} (Findings 841, 1124 & 1157).
+ * Fails closed (throws) on any database read failure.
+ */
+export async function CountStoredProvisionalExtensionsBatch(
+    targets: readonly ProvisionalExtensionTarget[],
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<Map<string, number>> {
+    const counts = new Map<string, number>();
+    const conceptIds = Array.from(
+        new UUIDSet(
+            targets
+                .map((t) => t.AppliedGraphConceptID?.trim() ?? '')
+                .filter((id) => id.length > 0),
+        ),
+    );
+    const edgeIds = Array.from(
+        new UUIDSet(
+            targets
+                .map((t) => t.AppliedGraphEdgeID?.trim() ?? '')
+                .filter((id) => id.length > 0),
+        ),
+    );
+    if (conceptIds.length === 0 && edgeIds.length === 0) {
+        return counts;
+    }
+    const excludeSet = new UUIDSet(
+        targets
+            .map((t) => t.ExcludeProposalID?.trim() ?? '')
+            .filter((id) => id.length > 0),
+    );
+    const rv = RunView.FromMetadataProvider(provider);
+    const runColumnChunks = async (
+        col: 'AppliedGraphConceptID' | 'AppliedGraphEdgeID',
+        ids: readonly string[],
+    ): Promise<void> => {
+        for (let i = 0; i < ids.length; i += PROVISIONAL_COUNT_CHUNK_SIZE) {
+            const chunk = ids.slice(i, i + PROVISIONAL_COUNT_CHUNK_SIZE);
+            const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+            const res = await ServerOperationScopeManager.Instance.RunWithAuthority(
+                {
+                    operationKey: GRAPH_PROPOSAL_PROVISIONAL_EXPIRY_OPERATION,
+                    source: 'ServerEngine',
+                    allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+                    userId: contextUser.ID,
+                },
+                () =>
+                    rv.RunView<Pick<MJAIAgentLearningCycleProposalEntity, 'ID' | 'AppliedGraphConceptID' | 'AppliedGraphEdgeID'>>(
+                        {
+                            EntityName: PROPOSAL_LEDGER_ENTITY,
+                            Fields: ['ID', 'AppliedGraphConceptID', 'AppliedGraphEdgeID'],
+                            ExtraFilter:
+                                `[ProposalType] = '${EscapeSQLString(RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE)}' ` +
+                                `AND [Status] = 'Applied' AND [ReviewByDate] IS NOT NULL ` +
+                                `AND [${col}] IN (${inList})`,
+                            ResultType: 'simple',
+                            IgnoreMaxRows: true,
+                            BypassCache: true,
+                        },
+                        contextUser,
+                    ),
+            );
+            if (!res.Success) {
+                throw new Error(
+                    `CountStoredProvisionalExtensionsBatch failed querying prior extensions by ${col}: ${res.ErrorMessage ?? 'unknown error'}`,
+                );
+            }
+            for (const row of res.Results ?? []) {
+                if (row.ID && excludeSet.Has(row.ID)) continue;
+                const key = BuildProvisionalTargetKey(row.AppliedGraphConceptID, row.AppliedGraphEdgeID);
+                if (key) {
+                    counts.set(key, (counts.get(key) ?? 0) + 1);
+                }
+            }
+        }
+    };
+    await runColumnChunks('AppliedGraphConceptID', conceptIds);
+    await runColumnChunks('AppliedGraphEdgeID', edgeIds);
+    return counts;
 }
 
 /** Formats the canonical per-item refusal message when a Provisional item hits `canon.provisional.maxExtensions` (Finding 841). */

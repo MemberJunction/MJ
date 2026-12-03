@@ -117,6 +117,8 @@ export class CanonReviewQueueComponent extends BaseAngularComponent implements O
     public HumanOverruleReasonInput = '';
     /** Written reason required when extending a D28 `Ratify Provisional Item` window (Finding 785). */
     public ExtensionReasonInput = '';
+    /** Per-group written reason owned by each Provisional group Extend action (Decision A58 / Finding 1157). */
+    public GroupExtensionReasonByGroupID: Record<string, string> = {};
     public ExpandedGroupIDs = new Set<string>();
 
     async ngOnInit(): Promise<void> {
@@ -211,6 +213,52 @@ export class CanonReviewQueueComponent extends BaseAngularComponent implements O
             group.Items.length > 0 &&
             group.Items.every((i) => i.CanApprove === true && !this.WillOverruleAI(i, 'Approved'))
         );
+    }
+
+    /**
+     * True when every item in `group` is a non-blind `Ratify Provisional Item` that the steward
+     * can approve without overruling visible AI on `'Provisional'`, and at least one item has
+     * remaining Provisional extensions under `canon.provisional.maxExtensions` (Finding 841 / 1157 / A58).
+     */
+    public CanBatchExtendGroup(group: CanonReviewQueueBatchGroup): boolean {
+        if (group.Items.length === 0) return false;
+        const allEligibleRatify = group.Items.every(
+            (i) =>
+                this.IsRatificationProposal(i) &&
+                !i.Brief.IsRecommendationHidden &&
+                i.CanApprove === true &&
+                !this.WillOverruleAI(i, 'Provisional'),
+        );
+        if (!allEligibleRatify) return false;
+        return group.Items.some(
+            (i) => i.ProvisionalExtensionsRemaining == null || i.ProvisionalExtensionsRemaining > 0,
+        );
+    }
+
+    /**
+     * Extends a group of `Ratify Provisional Item` requests in one steward action using a reason
+     * entered specifically for that group (Decision A58 / Findings 841 & 1157). Never borrows the
+     * selected single-item `ExtensionReasonInput`.
+     */
+    public async BatchExtendProvisionalGroup(group: CanonReviewQueueBatchGroup): Promise<void> {
+        if (!this.CanBatchExtendGroup(group)) {
+            this.LoadError = 'Only non-blind Provisional ratification groups with Approve permission and remaining extensions may be group-extended.';
+            this.cdr.detectChanges();
+            return;
+        }
+        const reason = (this.GroupExtensionReasonByGroupID[group.GroupID] ?? '').trim();
+        if (reason.length === 0) {
+            this.LoadError = 'Please enter a written Extension Reason for this group before extending Provisional items (D28 / A58).';
+            this.cdr.detectChanges();
+            return;
+        }
+        await this.executeServerSettlement({
+            RequestIDs: group.Items.map((i) => i.RequestID),
+            Decision: 'Provisional',
+            ExtensionReason: reason,
+            ResponseText: null,
+        });
+        delete this.GroupExtensionReasonByGroupID[group.GroupID];
     }
 
     /**
@@ -480,6 +528,9 @@ export class CanonReviewQueueComponent extends BaseAngularComponent implements O
             AIReviewLastError: wire.AIReviewLastError ?? null,
             OverruleRequiredForDecisions: brief.IsRecommendationHidden ? [] : wire.OverruleRequiredForDecisions,
             CanApprove: wire.CanApprove ?? false,
+            ProvisionalExtensionsUsed: wire.ProvisionalExtensionsUsed ?? null,
+            ProvisionalExtensionsRemaining: wire.ProvisionalExtensionsRemaining ?? null,
+            MaxProvisionalExtensions: wire.MaxProvisionalExtensions ?? null,
             Brief: brief,
         };
     }

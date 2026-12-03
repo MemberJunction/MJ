@@ -43,9 +43,12 @@ import {
     BuildCaseInsensitiveUUIDInValues,
     ReadKnowledgeHubSettingsWithSystemAuthority,
 } from './CanonKnowledgeHubSettings';
-import { AGENT_REQUESTS_ENTITY, PROPOSAL_LEDGER_ENTITY } from './CanonProposalLedger';
+import {
+    AGENT_REQUESTS_ENTITY,
+    GRAPH_PROPOSAL_FLEET_STATS_READ_OPERATION,
+    PROPOSAL_LEDGER_ENTITY,
+} from './CanonProposalLedger';
 import { EvaluateHumanAIAgreement } from './CanonProposalOverrule';
-import { GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION } from './CanonProposalScorer';
 import { FormatDecisionClassKey } from './CanonPromotionRouter';
 
 const GRAPHS_ENTITY = 'MJ: Graphs';
@@ -359,7 +362,7 @@ export async function LoadCanonSettledAgreementHistory(params: {
 
     const [classRes, perGraphPropResults] = await ServerOperationScopeManager.Instance.RunWithAuthority(
         {
-            operationKey: GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
+            operationKey: GRAPH_PROPOSAL_FLEET_STATS_READ_OPERATION,
             source: 'ServerEngine',
             allowedEntities: [PROPOSAL_LEDGER_ENTITY, GRAPH_DECISION_CLASSES_ENTITY],
             userId: params.ContextUser.ID,

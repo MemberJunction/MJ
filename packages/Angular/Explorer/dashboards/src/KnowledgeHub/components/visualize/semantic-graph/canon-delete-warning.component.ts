@@ -49,8 +49,8 @@ export class CanonDeleteWarningComponent extends BaseAngularComponent implements
     @Input() UnreadableAffectedConceptCount = 0;
     @Input() Mode: 'dialog' | 'banner' = 'dialog';
     @Input() Visible = false;
-    /** Optional override handler for the server D43 check in unit tests / custom hosts. */
-    @Input() CheckSoleSourceHandler:
+    /** Protected override hook for server D43 sole-source checks in unit tests (Finding 1156; non-public). */
+    protected CheckSoleSourceHandler:
         | ((entityName: string, recordId: string) => Promise<CanonSoleSourceWarningClientResult>)
         | null = null;
 

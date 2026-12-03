@@ -206,13 +206,6 @@ export function normalizeRecordedUsage(
  */
 @RegisterClass(BaseEntity, "MJ: AI Prompt Runs")
 export class MJAIPromptRunEntityServer extends MJAIPromptRunEntityExtended {
-    /**
-     * Tracks whether `CalculateAndSetCost` has already run on this entity instance so an
-     * `IgnoreDirtyState` follow-up save (e.g. `BaseEntitySaveQueue.Update`) will price a completed
-     * run whose `CompletedAt.Dirty` was cleared by a concurrent `datestamps_only` INSERT, without
-     * re-running pricing repeatedly on an unpriced model.
-     */
-    private _costCalculationAttempted = false;
     
     /**
      * Override Save to calculate costs when status changes to Complete or Error
@@ -220,7 +213,7 @@ export class MJAIPromptRunEntityServer extends MJAIPromptRunEntityExtended {
     override async Save(options?: EntitySaveOptions): Promise<boolean> {
         try {
             // Check if we need to calculate costs
-            const shouldCalculateCost = this.ShouldCalculateCost(options);
+            const shouldCalculateCost = this.ShouldCalculateCost();
             
             if (shouldCalculateCost) {
                 await this.CalculateAndSetCost();
@@ -255,23 +248,16 @@ export class MJAIPromptRunEntityServer extends MJAIPromptRunEntityExtended {
      * Determines if we should calculate costs for this run
      * @returns true if costs should be calculated
      */
-    protected ShouldCalculateCost(options?: EntitySaveOptions): boolean {
+    protected ShouldCalculateCost(): boolean {
         // Only calculate if we have a CompletedAt timestamp
         if (!this.CompletedAt) {
             return false;
         }
         
-        // Check if CompletedAt was just set (either new record or just changed).
-        // Also allow IgnoreDirtyState saves (used by BaseEntitySaveQueue.Update) when Cost is still
-        // unset and we have not yet attempted calculation on this instance: under
-        // saveReturnMode='datestamps_only', an in-flight INSERT's finalizeSave resets OldValue on
-        // fields mutated synchronously in memory by BaseModelRunner.FinalizeRunRecord(), clearing
-        // CompletedAt.Dirty to false before the chained Update runs.
+        // Check if CompletedAt was just set (either new record or just changed)
+        // For existing records, check if any fields have changed
         const f = this.GetFieldByName('CompletedAt');
-        const completedAtChanged =
-            !this.IsSaved ||
-            f?.Dirty ||
-            (options?.IgnoreDirtyState === true && this.Cost == null && !this._costCalculationAttempted);
+        const completedAtChanged = !this.IsSaved || f?.Dirty;
         
         if (!completedAtChanged) {
             return false;
@@ -318,7 +304,6 @@ export class MJAIPromptRunEntityServer extends MJAIPromptRunEntityExtended {
      * tokens as actually left the bucket, so a line never bills more than the run recorded.
      */
     protected async CalculateAndSetCost(): Promise<void> {
-        this._costCalculationAttempted = true;
         try {
             // Ensure AI metadata is loaded
             await AIEngineBase.Instance.Config(false, this.ContextCurrentUser);

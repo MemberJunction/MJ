@@ -60,6 +60,7 @@ import {
     AppendProvisionalExtensionReasonToReviewBrief,
     ClassifyReviewBriefBlindSample,
     IsHumanDecisionOverrulingAI,
+    IsUserProposerOfProposal,
     RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE,
     RevealBlindReviewInTx,
     type RevealedBlindReviewPayload,
@@ -774,12 +775,8 @@ async function settleCanonProposalInternal(
 
     const rawPayload = SafeJSONParse<ProposalJsonObject>(proposal.ProposedPayload) ?? {};
 
-    // Finding 416: proposer can NEVER settle their own proposal (no Owner exemption).
-    const payloadProposerID = typeof rawPayload.proposedByUserId === 'string' ? rawPayload.proposedByUserId : null;
-    if (
-        (proposal.UserID && UUIDsEqual(proposal.UserID, contextUser.ID)) ||
-        (payloadProposerID && UUIDsEqual(payloadProposerID, contextUser.ID))
-    ) {
+    // Findings 416 & 1129: proposer can NEVER settle their own proposal (no Owner exemption).
+    if (IsUserProposerOfProposal(proposal, contextUser.ID)) {
         throw new Error(
             `Proposal '${proposal.ID}' cannot be settled by the user who proposed it.`,
         );

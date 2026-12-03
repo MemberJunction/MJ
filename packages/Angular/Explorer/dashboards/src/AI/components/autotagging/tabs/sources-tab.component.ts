@@ -44,8 +44,8 @@ export class ClassifySourcesTabComponent extends BaseAngularComponent {
     private confirmService = inject(MJConfirmService);
     private navigationService = inject(NavigationService, { optional: true });
 
-    /** Optional override for server D43 sole-source pre-delete check in unit tests (Finding 599). */
-    @Input() CheckCanonSoleSourceHandler:
+    /** Protected override hook for server D43 sole-source pre-delete checks in unit tests (Findings 599 & 1156; non-public). */
+    protected CheckCanonSoleSourceHandler:
         | ((entityName: string, recordId: string) => Promise<CanonSoleSourceWarningClientResult>)
         | null = null;
 

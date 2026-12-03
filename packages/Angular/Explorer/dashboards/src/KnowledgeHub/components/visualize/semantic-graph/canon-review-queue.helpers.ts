@@ -87,6 +87,12 @@ export interface CanonReviewQueueViewItem {
     readonly OverruleRequiredForDecisions?: readonly ProposalSettlementDecision[];
     /** True when the signed-in user holds `Approve` on the proposal's graph (or is Owner) and is not the proposer (Findings 842 & 1087). */
     readonly CanApprove?: boolean;
+    /** Stored prior Provisional extensions used for this item (`Ratify Provisional Item`, Finding 1157 / 841). */
+    readonly ProvisionalExtensionsUsed?: number | null;
+    /** Remaining Provisional extensions before `canon.provisional.maxExtensions` is reached (Finding 1157 / 841). */
+    readonly ProvisionalExtensionsRemaining?: number | null;
+    /** Effective configured `canon.provisional.maxExtensions` cap (Finding 1157 / 841). */
+    readonly MaxProvisionalExtensions?: number | null;
     readonly Brief: ParsedCanonReviewBrief;
 }
 

@@ -90,6 +90,24 @@
                       <i class="fa-solid fa-check-double"></i>
                       Approve All ({{ group.Items.length }})
                     </button>
+                  } @else if (CanBatchExtendGroup(group)) {
+                    <div class="batch-extend-controls">
+                      <input
+                        type="text"
+                        class="batch-extend-reason-input"
+                        [(ngModel)]="GroupExtensionReasonByGroupID[group.GroupID]"
+                        placeholder="Group extension reason (required)..."
+                        aria-label="Group Provisional extension reason" />
+                      <button
+                        mjButton
+                        variant="outline"
+                        size="sm"
+                        [disabled]="IsSettling"
+                        (click)="BatchExtendProvisionalGroup(group)">
+                        <i class="fa-solid fa-clock"></i>
+                        Extend All ({{ group.Items.length }})
+                      </button>
+                    </div>
                   } @else if (group.BatchEligible) {
                     <span class="batch-manual-tag">Approve Permission Required</span>
                   } @else {
@@ -140,6 +158,11 @@
                 <span>{{ item.GraphName }}</span>
                 @if (item.ReviewByDate) {
                   <span class="review-by-date">Review by {{ item.ReviewByDate | date:'mediumDate' }}</span>
+                }
+                @if (IsRatificationProposal(item) && item.ProvisionalExtensionsUsed !== null && item.ProvisionalExtensionsUsed !== undefined && item.MaxProvisionalExtensions !== null && item.MaxProvisionalExtensions !== undefined) {
+                  <span class="provisional-badge">
+                    Extensions: {{ item.ProvisionalExtensionsUsed }}/{{ item.MaxProvisionalExtensions }} ({{ item.ProvisionalExtensionsRemaining ?? 0 }} left)
+                  </span>
                 }
                 @if (item.Brief.IsRecommendationHidden) {
                   <span class="blind-chip"><i class="fa-solid fa-eye-slash"></i> Blind sample</span>

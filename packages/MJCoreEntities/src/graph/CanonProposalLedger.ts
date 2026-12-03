@@ -132,6 +132,12 @@ export const GRAPH_PROPOSAL_PROVISIONAL_EXPIRY_OPERATION = 'Canon.LearningCycleP
 export const GRAPH_PROPOSAL_BLIND_REVIEW_OPERATION = 'Canon.LearningCycleProposal.BlindReviewAccess';
 
 /**
+ * Server-only read operation key authorizing D41 Fleet View and read-only autonomy suggestion
+ * loaders to query settled proposal history across readable graphs (Finding 1129).
+ */
+export const GRAPH_PROPOSAL_FLEET_STATS_READ_OPERATION = 'Canon.LearningCycleProposal.FleetStatsRead';
+
+/**
  * Server-only operation key authorizing an Owner or per-graph Approve steward to reset a `'Failed'`
  * AI review state back to `'Pending'` with `AIReviewAttemptCount = 0` (Finding 756).
  */

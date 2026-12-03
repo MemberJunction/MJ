@@ -481,8 +481,9 @@ async function loadCalibrationHistoryRows(input: {
                     },
                     {
                         EntityName: PROPOSAL_LEDGER_ENTITY,
-                        // Finding 1055 / Decision A7: cross-graph query MUST NOT read ProposedPayload or any free-text column (zero cross-graph text leak).
-                        Fields: ['ID', 'ProposalType', 'AppliedGraphConceptID', 'AIReviewerDecision', 'Status', 'ApprovalRequestID', 'PromotionRoute'],
+                        // Finding 1122: select ProposedPayload strictly on the server to derive ConceptTypeName for
+                        // rejected cross-graph rows; zero cross-graph text is ever returned or sent to prompts.
+                        Fields: ['ID', 'ProposalType', 'AppliedGraphConceptID', 'ProposedPayload', 'AIReviewerDecision', 'Status', 'ApprovalRequestID', 'PromotionRoute'],
                         ExtraFilter: `${scopeEntityClause}[PrimaryScopeRecordID] IS NOT NULL AND [PrimaryScopeRecordID] <> '${escapedGraphId}' AND ${settledClause}${decisionClassClause}`,
                         OrderBy: '__mj_UpdatedAt DESC',
                         MaxRows: input.MaxHistoryRows,
@@ -528,15 +529,16 @@ export async function LoadOverruleCalibrationContext(
         throw new Error('LoadOverruleCalibrationContext: a metadata provider is required (Finding 768).');
     }
 
+    // Finding 1128: honor admin-configured setting values without artificial hardcoded upper ceilings.
     const configuredMaxFewShot =
         options?.MaxFewShotExamples !== undefined
             ? options.MaxFewShotExamples
-            : await ReadCanonKnowledgeHubNumericSetting(CANON_MAX_OVERRULE_FEW_SHOT_SETTING_KEY, DEFAULT_MAX_OVERRULE_FEW_SHOT_EXAMPLES, 0, MAX_OVERRULE_FEW_SHOT_EXAMPLES_LIMIT, true, contextUser, resolvedProvider);
+            : await ReadCanonKnowledgeHubNumericSetting(CANON_MAX_OVERRULE_FEW_SHOT_SETTING_KEY, DEFAULT_MAX_OVERRULE_FEW_SHOT_EXAMPLES, 0, Number.MAX_SAFE_INTEGER, true, contextUser, resolvedProvider);
     const configuredMaxHistory =
         options?.MaxHistoryRows !== undefined
             ? options.MaxHistoryRows
-            : await ReadCanonKnowledgeHubNumericSetting(CANON_MAX_CALIBRATION_HISTORY_SETTING_KEY, DEFAULT_MAX_CALIBRATION_HISTORY_ROWS, 1, 5000, true, contextUser, resolvedProvider);
-    const maxFewShot = Math.max(0, Math.min(MAX_OVERRULE_FEW_SHOT_EXAMPLES_LIMIT, Math.floor(configuredMaxFewShot)));
+            : await ReadCanonKnowledgeHubNumericSetting(CANON_MAX_CALIBRATION_HISTORY_SETTING_KEY, DEFAULT_MAX_CALIBRATION_HISTORY_ROWS, 1, Number.MAX_SAFE_INTEGER, true, contextUser, resolvedProvider);
+    const maxFewShot = Math.max(0, Math.floor(configuredMaxFewShot));
     const maxHistoryRows = Math.max(1, Math.floor(configuredMaxHistory));
 
     const parsedClass = parseDecisionClassKey(normalizedClass);

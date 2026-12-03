@@ -196,6 +196,9 @@ function projectQueueItemForClient(item: CanonReviewQueueItem): Record<string, u
         AIReviewLastError: item.AIReviewLastError ?? null,
         OverruleRequiredForDecisions: item.IsBlindSample ? [] : (item.OverruleRequiredForDecisions ?? []),
         CanApprove: item.CanApprove ?? false,
+        ProvisionalExtensionsUsed: item.ProvisionalExtensionsUsed ?? null,
+        ProvisionalExtensionsRemaining: item.ProvisionalExtensionsRemaining ?? null,
+        MaxProvisionalExtensions: item.MaxProvisionalExtensions ?? null,
     };
 }
 

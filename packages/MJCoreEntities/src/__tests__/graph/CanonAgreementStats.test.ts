@@ -250,6 +250,5 @@ describe('CanonAgreementStats & CanonKnowledgeHubSettings (Findings 979, 980, 98
         expect(summaries[0].BlindOverruledCount).toBe(1);
         expect(summaries[0].OverruleReasonCounts).toEqual([{ Category: 'Insufficient Evidence', Count: 1 }]);
         expect(CategorizeOverruleReason('Policy bylaw conflict')).toBe('Authority / Policy Conflict');
-        expect(typeof LogError).toBe('function');
     });
 });

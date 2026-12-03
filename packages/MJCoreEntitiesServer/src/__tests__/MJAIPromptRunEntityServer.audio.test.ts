@@ -343,30 +343,5 @@ describe('MJAIPromptRunEntityServer pricing: the audio lines', () => {
             ]);
             expect(logs.LogStatus).not.toHaveBeenCalled();
         });
-
-        it('Finding 1053: calculates Cost on IgnoreDirtyState update when datestamps_only INSERT cleared CompletedAt.Dirty with Cost still null', async () => {
-            const run = makeRun(null, { Prompt: 120, Completion: 3 });
-            const entity = run as unknown as {
-                IsSaved: boolean;
-                CompletedAt: Date | null;
-                Cost: number | null;
-                GetFieldByName: (name: string) => { Dirty: boolean } | undefined;
-                ShouldCalculateCost: (options?: { IgnoreDirtyState?: boolean }) => boolean;
-            };
-            entity.IsSaved = true;
-            entity.CompletedAt = new Date('2026-12-03T18:56:34.000Z');
-            entity.Cost = null;
-            entity.GetFieldByName = (name: string) =>
-                name === 'CompletedAt' ? { Dirty: false } : undefined;
-
-            expect(entity.ShouldCalculateCost()).toBe(false);
-            expect(entity.ShouldCalculateCost({ IgnoreDirtyState: true })).toBe(true);
-
-            await run.Price();
-            expect(run.Cost).toBeCloseTo((120 / 1_000_000) * 4 + (3 / 1_000_000) * 16, 10);
-            // Once attempted, a follow-up IgnoreDirtyState save does not re-trigger pricing when Cost stays null
-            entity.Cost = null;
-            expect(entity.ShouldCalculateCost({ IgnoreDirtyState: true })).toBe(false);
-        });
     });
 });

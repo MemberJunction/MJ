@@ -414,7 +414,7 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
     public PendingDeleteAffectedConcepts: CanonSoleSourceConceptItem[] = [];
     public PendingDeleteUnreadableCount = 0;
     public PendingDeleteCheckError: string | null = null;
-    public CheckCanonSoleSourceHandler:
+    protected CheckCanonSoleSourceHandler:
         | ((entityName: string, recordId: string) => Promise<CanonSoleSourceWarningClientResult>)
         | null = null;
 

@@ -143,6 +143,28 @@ export type CanonProposalStatusValue = MJAIAgentLearningCycleProposalEntity['Sta
 export type ReviewBriefBlindClassification = 'none' | 'visible' | 'blind' | 'invalid';
 
 /**
+ * Canonical proposer self-approval check shared across queue `CanApprove` computation and
+ * server-side settlement enforcement (Findings 416, 1087 & 1129; no Owner exemption).
+ */
+export function IsUserProposerOfProposal(
+    proposal: { readonly UserID?: string | null; readonly ProposedPayload?: string | null },
+    userId: string | null | undefined,
+): boolean {
+    if (!userId || userId.trim().length === 0) {
+        return false;
+    }
+    if (proposal.UserID && UUIDsEqual(proposal.UserID, userId)) {
+        return true;
+    }
+    if (!proposal.ProposedPayload) {
+        return false;
+    }
+    const parsed = SafeJSONParse<Record<string, unknown>>(proposal.ProposedPayload);
+    const payloadProposerId = typeof parsed?.['proposedByUserId'] === 'string' ? parsed['proposedByUserId'] : null;
+    return Boolean(payloadProposerId && UUIDsEqual(payloadProposerId, userId));
+}
+
+/**
  * Single canonical D41 overrule predicate (Finding 741):
  * - If `aiDecision` is null/undefined, returns `false` (no AI recommendation to overrule).
  * - Approving (`'Approved'` or `'Provisional'`) overrules `'Reject'` OR `'Needs Revision'`.

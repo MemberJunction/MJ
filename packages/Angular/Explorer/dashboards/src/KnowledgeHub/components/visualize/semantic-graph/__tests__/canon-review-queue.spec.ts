@@ -308,12 +308,40 @@ describe('Wave 5 Slice 5.4: Thin Stewards Review Queue, D41 Fleet View & D43 Del
             await comp.SettleSingleItem(readOnlyItem, 'Approved');
             expect(comp.LoadError).toContain('do not have Approve permission');
 
-            // Finding 1081: server OverruleRequiredForDecisions flags Needs Revision + Provisional as overrule
+            // Finding 1081 & 1151: server OverruleRequiredForDecisions flags Needs Revision + Provisional as overrule,
+            // refuses blank reason, and when provided sends ItemOverruleReasons with ResponseText=null!
             const overruleItem = comp.VisibleItems.find((i) => i.RequestID === reqOverrule)!;
             expect(comp.WillOverruleAI(overruleItem, 'Provisional')).toBe(true);
             comp.HumanOverruleReasonInput = '';
             await comp.SettleSingleItem(overruleItem, 'Provisional');
             expect(comp.LoadError).toContain('Human Overrule Reason');
+
+            let capturedOverrulePayload:
+                | { ItemOverruleReasons?: Readonly<Record<string, string>>; ResponseText?: string | null; Decision?: string }
+                | undefined;
+            comp.BatchSettleHandler = async (input) => {
+                capturedOverrulePayload = {
+                    ItemOverruleReasons: input.ItemOverruleReasons,
+                    ResponseText: input.ResponseText,
+                    Decision: input.Decision,
+                };
+                return {
+                    Success: true,
+                    TotalRequested: 1,
+                    SucceededCount: 1,
+                    FailedCount: 0,
+                    MaxBatchSize: 50,
+                    BatchSizeLimitReached: false,
+                    Results: [{ RequestID: reqOverrule, Succeeded: true, ErrorMessage: null, RecordedStatus: 'Responded' }],
+                };
+            };
+            comp.HumanOverruleReasonInput = 'Vendor contract confirms provisional acceptance';
+            await comp.SettleSingleItem(overruleItem, 'Provisional');
+            expect(capturedOverrulePayload?.Decision).toBe('Provisional');
+            expect(capturedOverrulePayload?.ItemOverruleReasons).toEqual({
+                [reqOverrule]: 'Vendor contract confirms provisional acceptance',
+            });
+            expect(capturedOverrulePayload?.ResponseText).toBeNull();
 
             // Finding 1115: partial batch settlement removes settled items from VisibleItems & BatchGroups AND surfaces EVERY failure message
             let capturedBatchPayload: { ItemOverruleReasons?: Readonly<Record<string, string>>; ResponseText?: string | null } | undefined;
@@ -357,6 +385,111 @@ describe('Wave 5 Slice 5.4: Thin Stewards Review Queue, D41 Fleet View & D43 Del
             });
             await comp.LoadQueue();
             expect(comp.LoadError).toContain('Clustering service unavailable');
+        });
+
+        it('Findings 841, 1157 & A58: exposes Provisional extension counts and group Extend action with its own reason input', async () => {
+            const reqExt1 = makeUuid('10000009', 1);
+            const reqExt2 = makeUuid('10000009', 2);
+            const comp = new CanonReviewQueueComponent();
+            comp.ReviewQueueGroupsHandler = async () => ({
+                Success: true,
+                IsSuggestionOnly: true,
+                GroupingBasis: 'wording',
+                EffectiveEpsilon: 0.16,
+                EffectiveMinPoints: 2,
+                Items: [
+                    {
+                        RequestID: reqExt1,
+                        ProposalID: makeUuid('20000009', 1),
+                        GraphID: GRAPH_A,
+                        GraphName: 'Core Canon',
+                        Title: 'Ratify Term A',
+                        Claim: 'Expired provisional term A',
+                        ProposalType: 'Ratify Provisional Item',
+                        ConceptTypeName: 'Term',
+                        ImpactLevel: null,
+                        ConfidenceScore: 0.88,
+                        RequestedAt: '2026-12-01T00:01:00Z',
+                        CanApprove: true,
+                        ProvisionalExtensionsUsed: 1,
+                        ProvisionalExtensionsRemaining: 1,
+                        MaxProvisionalExtensions: 2,
+                    },
+                    {
+                        RequestID: reqExt2,
+                        ProposalID: makeUuid('20000009', 2),
+                        GraphID: GRAPH_A,
+                        GraphName: 'Core Canon',
+                        Title: 'Ratify Term B',
+                        Claim: 'Expired provisional term B',
+                        ProposalType: 'Ratify Provisional Item',
+                        ConceptTypeName: 'Term',
+                        ImpactLevel: null,
+                        ConfidenceScore: 0.89,
+                        RequestedAt: '2026-12-01T00:02:00Z',
+                        CanApprove: true,
+                        ProvisionalExtensionsUsed: 2,
+                        ProvisionalExtensionsRemaining: 0,
+                        MaxProvisionalExtensions: 2,
+                    },
+                ],
+                Groups: [
+                    {
+                        GroupID: 'canon-provisional-group-0',
+                        ClusterIndex: 0,
+                        Label: 'Ratify Provisional Item (2 requests)',
+                        Color: 'var(--mj-brand-primary)',
+                        ProposalTypeSummary: 'Ratify Provisional Item',
+                        HighestImpactLevel: null,
+                        BatchEligible: false,
+                        Items: [
+                            { RequestID: reqExt1, ConceptTypeName: 'Term' },
+                            { RequestID: reqExt2, ConceptTypeName: 'Term' },
+                        ],
+                    },
+                ],
+            });
+            await comp.ngOnInit();
+
+            expect(comp.VisibleItems[0].ProvisionalExtensionsUsed).toBe(1);
+            expect(comp.VisibleItems[0].ProvisionalExtensionsRemaining).toBe(1);
+            expect(comp.VisibleItems[0].MaxProvisionalExtensions).toBe(2);
+            expect(comp.CanBatchApproveGroup(comp.BatchGroups[0])).toBe(false);
+            expect(comp.CanBatchExtendGroup(comp.BatchGroups[0])).toBe(true);
+
+            // A58: group extend MUST use its own group input, never borrowing selected item ExtensionReasonInput
+            const batchSpy = vi.fn();
+            comp.BatchSettleHandler = batchSpy;
+            comp.ExtensionReasonInput = 'Single-item textarea must NOT be borrowed';
+            await comp.BatchExtendProvisionalGroup(comp.BatchGroups[0]);
+            expect(comp.LoadError).toContain('written Extension Reason for this group');
+            expect(batchSpy).not.toHaveBeenCalled();
+
+            let capturedExtPayload: { RequestIDs: readonly string[]; Decision: string; ExtensionReason?: string | null; ResponseText?: string | null } | undefined;
+            comp.BatchSettleHandler = async (input) => {
+                capturedExtPayload = input;
+                return {
+                    Success: false,
+                    TotalRequested: 2,
+                    SucceededCount: 1,
+                    FailedCount: 1,
+                    MaxBatchSize: 50,
+                    BatchSizeLimitReached: false,
+                    Results: [
+                        { RequestID: reqExt1, Succeeded: true, ErrorMessage: null, RecordedStatus: 'Responded' },
+                        { RequestID: reqExt2, Succeeded: false, ErrorMessage: 'reaching the maximum of 2 extensions (canon.provisional.maxExtensions)', RecordedStatus: null },
+                    ],
+                };
+            };
+            comp.GroupExtensionReasonByGroupID['canon-provisional-group-0'] = 'Pending quarterly committee sign-off';
+            await comp.BatchExtendProvisionalGroup(comp.BatchGroups[0]);
+            expect(capturedExtPayload).toEqual({
+                RequestIDs: [reqExt1, reqExt2],
+                Decision: 'Provisional',
+                ExtensionReason: 'Pending quarterly committee sign-off',
+                ResponseText: null,
+            });
+            expect(comp.LoadError).toContain('reaching the maximum of 2 extensions');
         });
 
         it('Findings 782, 785 & 980: invokes reset action and routes single-item Ratify Provisional extension through server mutation', async () => {
@@ -494,7 +627,7 @@ describe('Wave 5 Slice 5.4: Thin Stewards Review Queue, D41 Fleet View & D43 Del
         it('Findings 599, 984, 1011, 1012: wires non-blocking D43 warnings + failed-check disclosure into ClassifySourcesTabComponent AND TagsResourceComponent', async () => {
             const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
             const warningComp = new CanonDeleteWarningComponent();
-            warningComp.CheckSoleSourceHandler = async () => ({
+            (warningComp as unknown as { CheckSoleSourceHandler: unknown }).CheckSoleSourceHandler = async () => ({
                 Success: true,
                 HasWarnings: true,
                 UnreadableAffectedConceptCount: 1,
@@ -521,7 +654,7 @@ describe('Wave 5 Slice 5.4: Thin Stewards Review Queue, D41 Fleet View & D43 Del
             const provider = new MockDashboardProvider(makeUser(USER_STEWARD), () => makeOkResult([]));
             const sourcesTab = new ClassifySourcesTabComponent();
             sourcesTab.Provider = provider.AsMetadataProvider();
-            sourcesTab.CheckCanonSoleSourceHandler = async () => {
+            (sourcesTab as unknown as { CheckCanonSoleSourceHandler: unknown }).CheckCanonSoleSourceHandler = async () => {
                 throw new Error('Server timeout during D43 check');
             };
             const card = { ID: makeUuid('88000001', 1), Name: 'Bylaws Source' } as SourceCard;
@@ -535,7 +668,7 @@ describe('Wave 5 Slice 5.4: Thin Stewards Review Queue, D41 Fleet View & D43 Del
             // Finding 1011: TagsResourceComponent also opens D43 warning dialog before deleting a Content Source
             const tagsComp = new TagsResourceComponent();
             tagsComp.Provider = provider.AsMetadataProvider();
-            tagsComp.CheckCanonSoleSourceHandler = async () => ({
+            (tagsComp as unknown as { CheckCanonSoleSourceHandler: unknown }).CheckCanonSoleSourceHandler = async () => ({
                 Success: true,
                 HasWarnings: true,
                 UnreadableAffectedConceptCount: 0,

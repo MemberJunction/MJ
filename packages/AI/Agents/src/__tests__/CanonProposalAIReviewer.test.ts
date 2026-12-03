@@ -278,19 +278,22 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
             );
 
             expect(capturedParams).toHaveLength(2);
-            // Cross-graph query MUST NOT request any text fields (zero cross-graph text leak!)
+            // Finding 1122: cross-graph query selects ProposedPayload strictly server-side to derive
+            // ConceptTypeName on rejected rows; free-text narrative columns are never selected and zero
+            // cross-graph text is returned in FewShotExamples.
             const crossQuery = capturedParams[1];
             expect(crossQuery.Fields).toEqual([
                 'ID',
                 'ProposalType',
                 'AppliedGraphConceptID',
+                'ProposedPayload',
                 'AIReviewerDecision',
                 'Status',
                 'ApprovalRequestID',
                 'PromotionRoute',
             ]);
             expect(crossQuery.ExtraFilter).toContain(`[PrimaryScopeRecordID] <> '${GRAPH_A_ID}'`);
-            for (const forbiddenField of ['Title', 'Claim', 'ProposedPayload', 'HumanOverruleReason', 'ReviewBrief', 'AIReviewerRationale']) {
+            for (const forbiddenField of ['Title', 'Claim', 'HumanOverruleReason', 'ReviewBrief', 'AIReviewerRationale']) {
                 expect(crossQuery.Fields).not.toContain(forbiddenField);
             }
 
