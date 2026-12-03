@@ -6916,3 +6916,67 @@ Do not push. Tell the user that the branch is ready, with:
 - the real test numbers;
 - the live test results;
 - the next step: push and open the PR, after the connector and channel PRs merge and the branch is rebased onto `next`.
+
+---
+
+## Decisions made during implementation
+
+Each decision gives what was decided, the reason, and the cost if it is wrong.
+
+### Branch, database and process
+
+1. **Branch base.** The branch starts from the connector branch head (9d8905f43c) plus two snapshot commits of the connector and channel work that was not committed. The plan needs that work. Cost if wrong: after the connector and channel PRs are committed, rebase with `git rebase --onto <channel head> 3f9dda5425`, and drop or move the DataArtifactPreviewer fix and the lock file commit.
+2. **Private database.** The work database is `MJ_6_3_CLEAN_teams_bots` in a private Docker SQL Server container (`mj-teams-bots-sql`, 127.0.0.1:14335, sa login). The shared logins cannot create a database. Cost if wrong: the tests run as sa, so a permission gap of the MJ logins stays hidden. Remove it with `docker rm -f mj-teams-bots-sql`.
+3. **Commits.** Each task ends with a local commit. Nothing is pushed.
+4. **DataArtifactPreviewer export.** The MessagingAdapters index exports `DataArtifactPreviewer`, because the manifest generator imports every registered class from the package root. This is a defect of the connector branch. Cost if wrong: the connector author can remove `@RegisterClass` instead.
+5. **Regression test.** T156 "Communication Chat Apps" is accepted as proposed (P2, communication, 25 steps, from T123). The regression stack was not run; the next suite harvest records its replay script.
+6. **Live test.** Task 19 Steps 4-6 (Azure portal, Teams, ngrok) wait for the user.
+7. **Gates after the final fixes.** The full build, the gates, the verify database and the integration tier run once, after the final review fixes, so the numbers describe the final code.
+8. **Local test settings.** The worktree `.env` (not committed) uses `GRAPHQL_PORT=4011` and a random `MJ_FROZEN_BLOCK_HMAC_SECRET`. The integration tier runs against an MJAPI from this worktree on port 4011.
+
+### Database and metadata
+
+9. **Grants.** Only `cdp_Developer` gets the create, update and delete procedures of `MJ: Messaging Bots`. `cdp_Integration` gets read only.
+10. **Agent delete.** Deleting an AI agent deletes its bot rows but leaves the bot's credential row, and the running MJAPI stops the bot only at its next engine refresh or restart. This is accepted. The MessagingAdapters README names the limit. Cost if wrong: an unused encrypted secret stays until an admin deletes it in Credentials.
+11. **Bot names.** A bot name is unique per platform, ignoring case. The store also refuses a credential name that another credential of the bot type already has. Reason: the credential name `Teams bot: <name>` has a unique index. Cost if wrong: users must pick distinct bot names.
+12. **Changeset.** Every listed package is `minor`, and `@memberjunction/core`, the four bootstrap packages and `@memberjunction/ng-explorer-core` are listed. Reason: `.claude/rules/changesets.md` (a migration branch uses one level and lists every changed package).
+
+### Teams bot runtime
+
+13. **Tenants.** Agent bots use the extension's `AllowedTenantIDs`, like the main bot. A multi-tenant bot (tenant `botframework.com`) accepts messages only from those tenants. Cost if wrong: a per-bot tenant list is a later setting.
+14. **Login type.** Bot records hold only client-secret logins (single-tenant or multi-tenant). `UserAssignedMsi` is not supported. Cost if wrong: an install that used MSI for the main bot must add a client secret.
+15. **Agent lock.** `LockToDefaultAgent` uses one shared private method in the base adapter, not two copies.
+16. **Path match.** `TeamsBotHost` compares bot paths in lower case.
+17. **Disabled main bot.** A disabled main bot record also stops the main bot that runs from the environment login.
+18. **Server config load.** Importing `@memberjunction/server/messaging-bot-operations` does not load the MJServer config. A small context module holds the Teams extension and endpoint URL functions. MJServer sets them at start. Without them, Teams is off and the URL is null.
+
+### Server operations
+
+19. **Save checks.** Save returns field errors, not exceptions, for these cases:
+    - a `Name` that is not a string;
+    - a client secret of only spaces;
+    - a `BotID` that is not found (no other check runs and the store is not called);
+    - an App ID change on update with no new client secret.
+20. **Provider.** The operations give the per-request read-write provider to the store, so the bot and credential rows save in one transaction.
+21. **Permissions.**
+    - BuildAppPackage needs update permission, because the build saves a new app version.
+    - CheckLogin needs update permission when it uses a stored bot's secret, and create or update permission otherwise.
+
+### Explorer
+
+22. **Errors.** The bot dialog shows every Save error that has no field slot (BotID, AgentID and others) in the general error block.
+23. **Angular rules.** The components use `@Input` setters, not `ngOnChanges`. They extend `BaseAngularComponent` and read the engines through the component's provider.
+24. **Small fixes.**
+    - `Busy` is always reset.
+    - `ToggleStatus` passes the current user.
+    - Delete uses the danger style.
+    - The list shows a message when Delete does not delete.
+25. **Button permissions.** Publish to Teams needs create permission for a new bot and update permission for an existing one.
+26. **Edit keeps settings.** On edit, the dialog keeps the app settings it does not show (`FullName`, `RequestFileUploadPermission` and others).
+27. **Publisher details.** `MessagingBotEngine` reads the application setting engine through the given provider. The Chat Apps list uses the engine methods and has no copy of them.
+28. **Lazy loading.** The Chat Apps resource is in the Explorer lazy feature list (`lazy-feature-config.ts`), so the tab loads.
+
+### Tests
+
+29. **IT195 checks.** IT195 (MB1-MB4) runs the operations against the database. MB2 and MB4 skip when there is no base encryption key. MB2 removes its bot in a `finally` block.
+30. **Failures outside the branch.** A failure in the integration tier is called pre-existing only when its check does not touch a file this branch changed. The channel database is not used for comparison.
