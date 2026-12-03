@@ -135,7 +135,14 @@ export function IsInDomainProposalWriterScope(targetId: string | null | undefine
     return isInternalScopeActive(DOMAIN_WRITER_SCOPE_KEY, 'domainWriter', targetId);
 }
 
-/** True ONLY while any active {@link RunInDomainProposalWriterScope} nonce frame is on the call stack (Finding 706). */
+/**
+ * True ONLY while any active {@link RunInDomainProposalWriterScope} nonce frame is on the call stack
+ * (Findings 706 & 721). Not binding to a specific target ID here is safe because
+ * `StampServerCreatedCanonGovernanceSchema` only sets `canonDomainWriterVerified` on the request row
+ * created synchronously inside `SaveDomainProposals`, and `CanonProposalSourceFactsResolver` still
+ * requires `SamplerStrategy === 'DBAutoDoc'`, `ProposalType IN ('Create Canon Concept', 'Create Graph Edge')`,
+ * `serverCreated === true`, and the proposal's own ledger-bound `ApprovalRequestID`.
+ */
 export function HasActiveDomainProposalWriterScope(): boolean {
     const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
         [DOMAIN_WRITER_SCOPE_KEY],

@@ -181,36 +181,7 @@ export async function PersistSectionResults(
         });
     }
 
-    const sectionMediaChunkID = ctx.Section.MediaChunkRanges?.[0]?.ChunkID?.trim() || null;
-    const conceptChunkByID = new UUIDMap<string>();
-    for (const entry of pending) {
-        const chunkID = entry.Concept.Citations?.find((c) => c.ChunkID?.trim())?.ChunkID?.trim();
-        if (chunkID) {
-            conceptChunkByID.Set(entry.ConceptID, chunkID);
-        }
-    }
-
-    const resolvedEdges = edges
-        .map((edge) => {
-            const sourceRecordID = resolveConceptPlaceholderID(edge.SourceRecordID, resolvedConceptIDByName);
-            const targetRecordID = resolveConceptPlaceholderID(edge.TargetRecordID, resolvedConceptIDByName);
-            const derivedChunkID =
-                edge.SourceChunkID?.trim() ||
-                conceptChunkByID.Get(sourceRecordID) ||
-                conceptChunkByID.Get(targetRecordID) ||
-                sectionMediaChunkID ||
-                null;
-            return {
-                ...edge,
-                SourceRecordID: sourceRecordID,
-                TargetRecordID: targetRecordID,
-                // Finding 707: carry the extracting document/chunk on every synthesized edge so
-                // inter-concept and query->concept proposals cite their stored document source.
-                SourceContentItemID: edge.SourceContentItemID?.trim() || ctx.Section.ContentItemID || null,
-                SourceChunkID: derivedChunkID,
-            };
-        })
-        .filter((edge) => !edge.SourceRecordID.startsWith('concept:') && !edge.TargetRecordID.startsWith('concept:'));
+    const resolvedEdges = resolveEdgesWithDocumentProvenance(ctx, pending, resolvedConceptIDByName, edges);
 
     // Associate each resolved edge with its owning concept for summary reporting and anchor tracking.
     const edgeIndicesByEndpoint = new UUIDMap<number[]>();
@@ -259,63 +230,116 @@ export async function PersistSectionResults(
         });
     }
 
-    let edgeCount = 0;
-    if (!ctx.Context.IsTest && ctx.Store && allAnchoredEdges.length > 0) {
-        // Finding 456: Phase 1 writes ALL SourcedFrom provenance edges across the entire batch FIRST
-        // so every newly created concept (including both endpoints of inter-concept edges) has its
-        // SourcedFrom evidence persisted before Phase 2 writes inter-concept or concept-to-entity edges.
-        // Finding 461: batching by phase also collapses per-concept edge-existence RunView lookups.
-        const phase1SourcedFrom: SynthesizedGraphEdge[] = [];
-        const phase2StandardOther: SynthesizedGraphEdge[] = [];
-        const phase2SynonymByAnchor = new UUIDMap<SynthesizedGraphEdge[]>();
+    const edgeCount = await persistAnchoredEdgesByPhase(ctx, allAnchoredEdges, fallbackAnchor, proposedStatus);
+    return { ConceptCount: conceptCount, EdgeCount: edgeCount };
+}
 
-        for (const item of allAnchoredEdges) {
-            if (NormalizeGraphEdgeTypeName(item.Edge.EdgeTypeName) === 'sourcedfrom') {
-                phase1SourcedFrom.push(item.Edge);
-            } else if (typeof item.Edge.Attributes?.[PROPOSED_SYNONYM_ATTRIBUTE_KEY] === 'string') {
-                const list = phase2SynonymByAnchor.Get(item.AnchorConceptID) ?? [];
-                list.push(item.Edge);
-                phase2SynonymByAnchor.Set(item.AnchorConceptID, list);
-            } else {
-                phase2StandardOther.push(item.Edge);
-            }
-        }
-
-        if (phase1SourcedFrom.length > 0) {
-            const phase1Anchor = fallbackAnchor ?? phase1SourcedFrom[0].SourceRecordID;
-            edgeCount += await ctx.Store.UpsertEdges(
-                ctx.GraphID,
-                phase1Anchor,
-                phase1SourcedFrom,
-                proposedStatus,
-                ctx.Context.ContextUser,
-                ctx.Context.Provider,
-            );
-        }
-
-        if (phase2StandardOther.length > 0) {
-            const phase2Anchor = fallbackAnchor ?? phase2StandardOther[0].TargetRecordID;
-            edgeCount += await ctx.Store.UpsertEdges(
-                ctx.GraphID,
-                phase2Anchor,
-                phase2StandardOther,
-                proposedStatus,
-                ctx.Context.ContextUser,
-                ctx.Context.Provider,
-            );
-        }
-
-        for (const [anchorConceptID, synonymEdges] of phase2SynonymByAnchor) {
-            edgeCount += await ctx.Store.UpsertEdges(
-                ctx.GraphID,
-                anchorConceptID,
-                synonymEdges,
-                proposedStatus,
-                ctx.Context.ContextUser,
-                ctx.Context.Provider,
-            );
+/**
+ * Resolves `concept:<name>` endpoint placeholders and attaches section/heuristic chunk provenance
+ * (`SourceContentItemID` / `SourceChunkID`) so non-`SourcedFrom` edge proposals cite stored document
+ * evidence (Findings 707, 717 & 720).
+ */
+function resolveEdgesWithDocumentProvenance(
+    ctx: SectionWriteContext,
+    pending: readonly PendingConcept[],
+    resolvedConceptIDByName: ReadonlyMap<string, string>,
+    edges: readonly SynthesizedGraphEdge[],
+): SynthesizedGraphEdge[] {
+    const sectionMediaChunkID = ctx.Section.MediaChunkRanges?.[0]?.ChunkID?.trim() || null;
+    const conceptChunkByID = new UUIDMap<string>();
+    for (const entry of pending) {
+        const chunkID = entry.Concept.Citations?.find((c) => c.ChunkID?.trim())?.ChunkID?.trim();
+        if (chunkID) {
+            conceptChunkByID.Set(entry.ConceptID, chunkID);
         }
     }
 
-    return { ConceptCount: conceptCount, EdgeCount: edgeCount };
+    return edges
+        .map((edge) => {
+            const sourceRecordID = resolveConceptPlaceholderID(edge.SourceRecordID, resolvedConceptIDByName);
+            const targetRecordID = resolveConceptPlaceholderID(edge.TargetRecordID, resolvedConceptIDByName);
+            const derivedChunkID =
+                edge.SourceChunkID?.trim() ||
+                conceptChunkByID.Get(sourceRecordID) ||
+                conceptChunkByID.Get(targetRecordID) ||
+                sectionMediaChunkID ||
+                null;
+            return {
+                ...edge,
+                SourceRecordID: sourceRecordID,
+                TargetRecordID: targetRecordID,
+                SourceContentItemID: edge.SourceContentItemID?.trim() || ctx.Section.ContentItemID || null,
+                SourceChunkID: derivedChunkID,
+            };
+        })
+        .filter((edge) => !edge.SourceRecordID.startsWith('concept:') && !edge.TargetRecordID.startsWith('concept:'));
+}
+
+/**
+ * Finding 456 / 461 / 717: Phase 1 writes ALL `SourcedFrom` provenance edges across the entire batch
+ * FIRST so every newly created concept has its `SourcedFrom` evidence persisted before Phase 2 writes
+ * inter-concept, concept-to-entity, or synonym edges.
+ */
+async function persistAnchoredEdgesByPhase(
+    ctx: SectionWriteContext,
+    allAnchoredEdges: readonly AnchoredEdge[],
+    fallbackAnchor: string | undefined,
+    proposedStatus: GraphStageUpsertStatus,
+): Promise<number> {
+    if (ctx.Context.IsTest || !ctx.Store || allAnchoredEdges.length === 0) {
+        return 0;
+    }
+    const phase1SourcedFrom: SynthesizedGraphEdge[] = [];
+    const phase2StandardOther: SynthesizedGraphEdge[] = [];
+    const phase2SynonymByAnchor = new UUIDMap<SynthesizedGraphEdge[]>();
+
+    for (const item of allAnchoredEdges) {
+        if (NormalizeGraphEdgeTypeName(item.Edge.EdgeTypeName) === 'sourcedfrom') {
+            phase1SourcedFrom.push(item.Edge);
+        } else if (typeof item.Edge.Attributes?.[PROPOSED_SYNONYM_ATTRIBUTE_KEY] === 'string') {
+            const list = phase2SynonymByAnchor.Get(item.AnchorConceptID) ?? [];
+            list.push(item.Edge);
+            phase2SynonymByAnchor.Set(item.AnchorConceptID, list);
+        } else {
+            phase2StandardOther.push(item.Edge);
+        }
+    }
+
+    let edgeCount = 0;
+    if (phase1SourcedFrom.length > 0) {
+        const phase1Anchor = fallbackAnchor ?? phase1SourcedFrom[0].SourceRecordID;
+        edgeCount += await ctx.Store.UpsertEdges(
+            ctx.GraphID,
+            phase1Anchor,
+            phase1SourcedFrom,
+            proposedStatus,
+            ctx.Context.ContextUser,
+            ctx.Context.Provider,
+        );
+    }
+
+    if (phase2StandardOther.length > 0) {
+        const phase2Anchor = fallbackAnchor ?? phase2StandardOther[0].TargetRecordID;
+        edgeCount += await ctx.Store.UpsertEdges(
+            ctx.GraphID,
+            phase2Anchor,
+            phase2StandardOther,
+            proposedStatus,
+            ctx.Context.ContextUser,
+            ctx.Context.Provider,
+        );
+    }
+
+    for (const [anchorConceptID, synonymEdges] of phase2SynonymByAnchor) {
+        edgeCount += await ctx.Store.UpsertEdges(
+            ctx.GraphID,
+            anchorConceptID,
+            synonymEdges,
+            proposedStatus,
+            ctx.Context.ContextUser,
+            ctx.Context.Provider,
+        );
+    }
+
+    return edgeCount;
 }

@@ -96,7 +96,11 @@ export interface SynthesizedGraphEdge {
     readonly Attributes?: Record<string, unknown>;
     /** Content Item ID from which this edge was extracted (attached to its proposal for D61 document provenance; Finding 707). */
     readonly SourceContentItemID?: string | null;
-    /** Optional Content Item Chunk ID from which this edge was extracted (preferred over `SourceContentItemID` when present; Finding 707). */
+    /**
+     * Heuristic Content Item Chunk ID populated by `GraphStageConceptWriter` from an endpoint concept's
+     * first citation chunk (or, if none, the section's first media chunk) rather than per-edge extractor
+     * attribution. Preferred over `SourceContentItemID` when present for D61 document provenance (Findings 707 & 720).
+     */
     readonly SourceChunkID?: string | null;
 }
 

@@ -36,6 +36,7 @@ import {
     PROPOSAL_LEDGER_ENTITY,
     PROPOSAL_SOURCE_ENTITY,
     RaiseCanonSourceRetractionReview,
+    ResolveAuthoritativeProposalFacts,
     SaveDomainProposals,
     SettleCanonProposal,
     WithdrawCanonGovernanceRequest,
@@ -605,6 +606,56 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                 Assert(await domainReq.InnerLoad(CompositeKey.FromID(domainProposals[0].ApprovalRequestID!)), 'Domain review request must load');
                 AssertEqual(domainReq.RequestForUserID, null, 'Domain review request must be unassigned');
                 Assert(!String(domainReq.Request ?? '').includes(domainName), 'Finding 417: Domain review request text must omit concept name');
+                // Finding 715: real DB row from SaveDomainProposals MUST carry serverCreated + canonDomainWriterVerified,
+                // and re-resolving the stored proposal's facts must yield Verified Active / GeneralReference (not EmployeeStatement).
+                const domainReqSchema = JSON.parse(String(domainReq.ResponseSchema ?? '{}')) as Record<string, unknown>;
+                AssertEqual(domainReqSchema['serverCreated'], true, 'Finding 715: Domain review request schema must carry serverCreated=true');
+                AssertEqual(
+                    domainReqSchema['canonDomainWriterVerified'],
+                    true,
+                    'Finding 715: Domain review request schema must carry canonDomainWriterVerified=true on real DB save',
+                );
+                const domainEdgeReq = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', ctx.User);
+                Assert(
+                    await domainEdgeReq.InnerLoad(CompositeKey.FromID(savedDomains.EdgeApprovalRequestIDs![0])),
+                    'Domain edge review request must load',
+                );
+                const domainEdgeReqSchema = JSON.parse(String(domainEdgeReq.ResponseSchema ?? '{}')) as Record<string, unknown>;
+                AssertEqual(
+                    domainEdgeReqSchema['canonDomainWriterVerified'],
+                    true,
+                    'Finding 715: Domain edge review request schema must carry canonDomainWriterVerified=true on real DB save',
+                );
+                const resolvedDomainFacts = await ResolveAuthoritativeProposalFacts(
+                    {
+                        ProposalID: domainProposals[0].ID,
+                        ProposalType: domainProposals[0].ProposalType,
+                        GraphID: graph.ID,
+                        AppliedGraphConceptID: domainConceptID,
+                        ProposerUserID: proposerUser.ID,
+                        ProposerUser: proposerUser,
+                    },
+                    ctx.Provider,
+                );
+                AssertEqual(
+                    resolvedDomainFacts.DerivedSourceTrustCeiling,
+                    'Verified Active',
+                    'Finding 715: stored domain proposal trust ceiling must be Verified Active',
+                );
+                Assert(
+                    resolvedDomainFacts.SourceKind !== 'EmployeeStatement',
+                    `Finding 715: stored domain proposal SourceKind must not fall back to EmployeeStatement, got '${resolvedDomainFacts.SourceKind}'`,
+                );
+                AssertEqual(
+                    resolvedDomainFacts.SourceKind,
+                    'GeneralReference',
+                    'Finding 715: stored domain proposal SourceKind must be GeneralReference',
+                );
+                AssertEqual(
+                    resolvedDomainFacts.SourcesVerifiedFromDb,
+                    true,
+                    'Finding 715: stored domain proposal sources must verify from DB',
+                );
 
                 const domainEdgesRes = await rv.RunView<MJGraphEdgeEntity>(
                     { EntityName: 'MJ: Graph Edges', ExtraFilter: `[GraphID] = '${EscapeSQLString(graph.ID)}' AND [TargetRecordID] = '${EscapeSQLString(domainConceptID)}'`, ResultType: 'entity_object', BypassCache: true },

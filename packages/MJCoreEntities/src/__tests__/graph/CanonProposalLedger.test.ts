@@ -896,7 +896,40 @@ describe('CanonProposalLedger', () => {
                 expect(req.RequestForUserID).toBeNull();
                 expect(String(req.Request)).not.toContain('Secret Billing Domain');
                 expect(String(req.Request)).not.toContain('Confidential billing cluster');
+                // Finding 715: prove SaveDomainProposals actually stamps canonDomainWriterVerified onto the stored request schema.
+                const schema = JSON.parse(String(req.ResponseSchema)) as Record<string, unknown>;
+                expect(schema['serverCreated']).toBe(true);
+                expect(schema['canonDomainWriterVerified']).toBe(true);
             }
+
+            // Finding 715: a governance request created outside SaveDomainProposals must NOT receive canonDomainWriterVerified.
+            const nonDomainConceptId = '99999999-9999-4999-8999-999999999975';
+            env.seedConcept(nonDomainConceptId, { GraphID: GRAPH_ID, Name: 'Ordinary Concept', Status: 'Proposed', Description: 'Desc' });
+            const nonDomainRecorded = await RecordCanonProposal(
+                {
+                    ProposalType: 'Create Canon Concept',
+                    SamplerStrategy: 'Document Extraction',
+                    GraphID: GRAPH_ID,
+                    Title: 'Propose Ordinary Concept',
+                    Claim: 'Ordinary claim',
+                    Rationale: 'Document extracted',
+                    ProblemKey: 'canon:non-domain-715',
+                    AppliedGraphConceptID: nonDomainConceptId,
+                    ProposedPayload: { graphId: GRAPH_ID, conceptId: nonDomainConceptId },
+                    Sources: [{ Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: 'chunk-1', Role: 'Other', TrustTier: 'Untrusted External' }],
+                    ReviewRequest: {
+                        RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
+                        RequestText: 'Neutral review text',
+                    },
+                },
+                PROPOSER_USER,
+                env.provider,
+            );
+            expect(nonDomainRecorded.ApprovalRequestID).toBeTruthy();
+            const nonDomainReq = env.requests.get(nonDomainRecorded.ApprovalRequestID!)!;
+            const nonDomainSchema = JSON.parse(String(nonDomainReq.ResponseSchema)) as Record<string, unknown>;
+            expect(nonDomainSchema['serverCreated']).toBe(true);
+            expect(nonDomainSchema['canonDomainWriterVerified']).toBeUndefined();
 
             // Finding 706: the person who ran SaveDomainProposals remains proposer of record —
             // self-settlement by that person is REFUSED, while another approver IS accepted!

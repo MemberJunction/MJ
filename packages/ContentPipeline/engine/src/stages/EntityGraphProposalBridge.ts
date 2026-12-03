@@ -9,7 +9,7 @@
  * @module @memberjunction/content-pipeline
  */
 
-import { type IMetadataProvider, ServerOperationScopeManager, type UserInfo } from '@memberjunction/core';
+import { type IMetadataProvider, LogStatus, ServerOperationScopeManager, type UserInfo } from '@memberjunction/core';
 import {
     FormatNeutralProposalReviewRequestText,
     GRAPH_PIPELINE_INITIAL_PROVENANCE_OPERATION,
@@ -353,6 +353,12 @@ function buildExtractingDocumentSource(
             },
         ];
     }
+    if (NormalizeGraphEdgeTypeName(edge.EdgeTypeName) !== 'sourcedfrom') {
+        LogStatus(
+            `EntityGraphProposalBridge: no SourceChunkID or SourceContentItemID on '${edge.EdgeTypeName}' edge ` +
+                `(${edge.SourceRecordID} -> ${edge.TargetRecordID}); proposal will omit extracting-document provenance and may be held in Draft.`,
+        );
+    }
     return [];
 }
 
@@ -368,7 +374,7 @@ function buildEdgeSources(
         if (!entityID || !recordID) {
             return;
         }
-        const key = `${entityID.trim().toLowerCase()}:${recordID.trim().toLowerCase()}`;
+        const key = `${NormalizeUUID(entityID)}:${NormalizeUUID(recordID)}`;
         if (seenRecords.has(key)) {
             return;
         }

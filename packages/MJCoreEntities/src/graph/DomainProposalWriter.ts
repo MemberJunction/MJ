@@ -92,6 +92,9 @@ export async function SaveDomainProposals(
         EdgeApprovalRequestIDs: [],
     };
     try {
+        // Finding 655/688/719: RecordCanonProposal -> ResolveProposalSourceFactsOrThrow requires
+        // the server system user to read and score stored source facts. Checking it up front fails
+        // fast with DomainProposalConfigurationError (CONFIGURATION_ERROR) before writing any graph rows.
         if (proposals.length > 0 && !(await WellKnownUserSource.Instance.GetSystemUser(provider))) {
             throw new DomainProposalConfigurationError(
                 'System user is unavailable — cannot record Canon domain proposals without a server system user.',
