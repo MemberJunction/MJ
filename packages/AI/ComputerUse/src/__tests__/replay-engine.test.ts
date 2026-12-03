@@ -959,6 +959,68 @@ describe('ComputerUseEngine.Replay — tour sections that are still pending at t
     });
 });
 
+describe('ComputerUseEngine.Replay — a tour section that its recorded frame or the end state does not show', () => {
+    /**
+     * The judge confirms a section only on a frame where it is on screen. A recorded
+     * frame that is one step off, or a section the recording confirmed only at the
+     * end, must not fail a replay whose frames show every section.
+     */
+    class FrameJudgeEngine extends ComputerUseEngine {
+        /** criterion → the URL part of the only frame where the judge sees it. */
+        constructor(private readonly shownAt: Map<string, string>) { super(); }
+        protected async executeJudgePrompt(r: JudgePromptRequest): Promise<JudgePromptResponse> {
+            const criteria = r.ValidationCriteria ?? [];
+            const done = criteria.length > 0 && criteria.every(c => r.CurrentUrl.includes(this.shownAt.get(c) ?? '\u0000'));
+            const resp = new JudgePromptResponse();
+            resp.RawResponse = JSON.stringify({ done, confidence: 0.9, reason: done ? 'met' : 'not met' });
+            return resp;
+        }
+    }
+
+    /** Three clicks: the frames are /app/s1, /app/s2 and /app/s3, and the end state is /app/s4. */
+    function threeStepTour(engine: ComputerUseEngine): TraceStep[] {
+        const adapter = new FakeAdapter();
+        adapter.Url = 'http://localhost:4200/app/s1';
+        ['#a', '#b', '#c'].forEach((sel, i) => {
+            adapter.visible.set(sel, true);
+            adapter.clickNavigates.set(sel, `http://localhost:4200/app/s${i + 2}`);
+        });
+        engine.SetBrowserAdapter(adapter);
+        return ['#a', '#b', '#c'].map(sel => clickStep(sel));
+    }
+
+    function visualCheckpoint(name: string, criterion: string): RunCheckpoint {
+        const cp = new RunCheckpoint();
+        cp.Name = name;
+        cp.VisualCriteria = [criterion];
+        return cp;
+    }
+
+    it('confirms a section on a frame next to its recorded frame', async () => {
+        const engine = new FrameJudgeEngine(new Map([['the panel is open', '/app/s2']]));
+        const steps = threeStepTour(engine);
+        steps[2].CheckpointsSeen = ['panel'];
+        const params = baseParams();
+        params.Checkpoints = [visualCheckpoint('panel', 'the panel is open')];
+
+        const result = await engine.Replay(trace(steps), params);
+
+        expect(result.FinalJudgeVerdict?.Reason).toContain('1/1 checkpoints reached');
+    });
+
+    it('confirms a section that the recording saw only at the end on the frame where it shows', async () => {
+        const engine = new FrameJudgeEngine(new Map([['the list shows', '/app/s2'], ['the summary shows', '/app/s4']]));
+        const t = trace(threeStepTour(engine));
+        t.EndCheckpoints = ['list', 'summary'];
+        const params = baseParams();
+        params.Checkpoints = [visualCheckpoint('list', 'the list shows'), visualCheckpoint('summary', 'the summary shows')];
+
+        const result = await engine.Replay(t, params);
+
+        expect(result.FinalJudgeVerdict?.Reason).toContain('2/2 checkpoints reached');
+    });
+});
+
 describe('ComputerUseEngine.Replay — a tour section judged at its recorded step', () => {
     class HistoryCountingEngine extends ComputerUseEngine {
         public historySizes: number[] = [];

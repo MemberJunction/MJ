@@ -438,9 +438,7 @@ export function SelectCheckpointFrame(
     if (recorded) {
         return recorded;
     }
-    const patterns = (checkpoint.Assertions ?? [])
-        .filter(a => a.Kind === 'url' && a.UrlPattern)
-        .map(a => a.UrlPattern as string);
+    const patterns = checkpointUrlPatterns(checkpoint);
     if (patterns.length === 0) {
         return undefined;
     }
@@ -450,6 +448,78 @@ export function SelectCheckpointFrame(
         }
     }
     return undefined;
+}
+
+/** The URL patterns of a checkpoint's `url` assertions. */
+function checkpointUrlPatterns(checkpoint: RunCheckpoint): string[] {
+    return (checkpoint.Assertions ?? [])
+        .filter(a => a.Kind === 'url' && a.UrlPattern)
+        .map(a => a.UrlPattern as string);
+}
+
+/** Most frames judged for one checkpoint in {@link SelectCheckpointWindowFrames}. */
+export const CHECKPOINT_WINDOW_MAX_FRAMES = 8;
+
+/** Options of {@link SelectCheckpointWindowFrames}. */
+export interface CheckpointWindowOptions {
+    /** Step of a frame that was already judged for this checkpoint. */
+    SkipStep?: number;
+    /** Query parameters to ignore when a frame URL is compared with a URL assertion. */
+    VolatileParams?: string[];
+    /** Most frames to give. Default {@link CHECKPOINT_WINDOW_MAX_FRAMES}. */
+    MaxFrames?: number;
+}
+
+/**
+ * The frames on which to judge a checkpoint that its own frame did not confirm, or
+ * that has no frame of its own.
+ *
+ * A tour walks its checkpoints in order. So a checkpoint is on screen at or after
+ * the frame where the nearest earlier checkpoint was confirmed, and at or before the
+ * frame where the nearest later checkpoint was confirmed (`confirmedAt`: checkpoint
+ * name → frame step). With no such checkpoint, the window starts at the first frame
+ * or ends at the last frame. When the earlier frame comes after the later frame, every
+ * frame is in the window. A checkpoint that names a URL is judged only on frames with
+ * that URL. Gives the frames oldest first, at most `MaxFrames` of them.
+ */
+export function SelectCheckpointWindowFrames(
+    checkpoint: RunCheckpoint,
+    checkpoints: RunCheckpoint[],
+    frames: ReplayFrame[],
+    confirmedAt: Map<string, number>,
+    options: CheckpointWindowOptions = {}
+): ReplayFrame[] {
+    if (frames.length === 0) {
+        return [];
+    }
+    const [first, last] = [frames[0].stepNumber, frames[frames.length - 1].stepNumber];
+    const [earlier, later] = neighborFrameSteps(checkpoint, checkpoints, confirmedAt);
+    const inOrder = (earlier ?? first) <= (later ?? last);
+    const low = inOrder ? (earlier ?? first) : first;
+    const high = inOrder ? (later ?? last) : last;
+    const patterns = checkpointUrlPatterns(checkpoint);
+    const volatile = options.VolatileParams ?? [];
+    return frames
+        .filter(f => f.stepNumber >= low && f.stepNumber <= high && f.stepNumber !== options.SkipStep)
+        .filter(f => patterns.every(p => TraceUrlMatches(p, f.url, volatile)))
+        .slice(0, options.MaxFrames ?? CHECKPOINT_WINDOW_MAX_FRAMES);
+}
+
+/** The confirmed frame steps of the nearest earlier and the nearest later checkpoint that have one. */
+function neighborFrameSteps(
+    checkpoint: RunCheckpoint,
+    checkpoints: RunCheckpoint[],
+    confirmedAt: Map<string, number>
+): [number | undefined, number | undefined] {
+    const known = new Map([...confirmedAt].map(([name, step]) => [name.trim().toLowerCase(), step]));
+    const stepOf = (cp: RunCheckpoint) => known.get(cp.Name.trim().toLowerCase());
+    const index = checkpoints.findIndex(cp => cp.Name.trim().toLowerCase() === checkpoint.Name.trim().toLowerCase());
+    if (index < 0) {
+        return [undefined, undefined];
+    }
+    const earlier = checkpoints.slice(0, index).reverse().map(stepOf).find(s => s !== undefined);
+    const later = checkpoints.slice(index + 1).map(stepOf).find(s => s !== undefined);
+    return [earlier, later];
 }
 
 /** @deprecated Use {@link SelectCheckpointFrame}. */

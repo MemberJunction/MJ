@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
     SelectCheckpointFrame,
+    SelectCheckpointWindowFrames,
     ReplayFrame,
     LatchVisualFromVerdict,
     CountMetCheckpoints,
@@ -91,6 +92,46 @@ describe('selectCheckpointFrame', () => {
         const frames = [frame(1, 'http://localhost:4200/app/admin/Users?nonce=abc123')];
         const picked = SelectCheckpointFrame(urlCheckpoint('Users grid', '/app/admin/Users'), frames, ['nonce']);
         expect(picked?.stepNumber).toBe(1);
+    });
+});
+
+describe('SelectCheckpointWindowFrames', () => {
+    /**
+     * A checkpoint whose own frame does not show it (or that has no frame of its own)
+     * can still be on screen anywhere between the checkpoints around it in the tour.
+     */
+    const FRAMES = [1, 2, 3, 4, 5, 6].map(n => frame(n, `http://localhost:4200/app/s${n}`));
+    function named(name: string): RunCheckpoint {
+        const cp = new RunCheckpoint();
+        cp.Name = name;
+        cp.VisualCriteria = [`${name} shows`];
+        return cp;
+    }
+    const TOUR = ['a', 'b', 'c', 'd'].map(named);
+    const steps = (picked: ReplayFrame[]) => picked.map(f => f.stepNumber);
+
+    it('gives the frames from the frame of the checkpoint before it to the frame of the checkpoint after it', () => {
+        const confirmed = new Map([['a', 2], ['c', 5]]);
+        expect(steps(SelectCheckpointWindowFrames(TOUR[1], TOUR, FRAMES, confirmed))).toEqual([2, 3, 4, 5]);
+    });
+
+    it('leaves out the frame that was already judged', () => {
+        const confirmed = new Map([['a', 2], ['c', 5]]);
+        expect(steps(SelectCheckpointWindowFrames(TOUR[1], TOUR, FRAMES, confirmed, { SkipStep: 4 }))).toEqual([2, 3, 5]);
+    });
+
+    it('uses every frame when the checkpoint before it was confirmed after the checkpoint after it', () => {
+        const confirmed = new Map([['a', 5], ['c', 2]]);
+        expect(steps(SelectCheckpointWindowFrames(TOUR[1], TOUR, FRAMES, confirmed))).toEqual([1, 2, 3, 4, 5, 6]);
+    });
+
+    it('leaves out the frames whose URL does not match the URL the checkpoint names', () => {
+        const cp = urlCheckpoint('b', '/app/s3');
+        expect(steps(SelectCheckpointWindowFrames(cp, [TOUR[0], cp, TOUR[2]], FRAMES, new Map()))).toEqual([3]);
+    });
+
+    it('gives at most the maximum number of frames, oldest first', () => {
+        expect(steps(SelectCheckpointWindowFrames(TOUR[1], TOUR, FRAMES, new Map(), { MaxFrames: 2 }))).toEqual([1, 2]);
     });
 });
 

@@ -106,7 +106,17 @@ If a replay diverges, the run **falls back to the model within the same attempt*
 
 1. The fallback **restarts clean** rather than inheriting the failed replay's memo. Priming a fresh run with another run's partial progress made the agent behave as though work had been done that its context never performed.
 2. A replay is **never re-recorded** — that would launder healed selectors into storage without re-deriving them. The fallback run is not recorded either: the failed replay already changed saved settings and data, so the model did not start from the state a replay starts from. To record a new script, run the test with `CU_FORCE_TIER=llm` (or `forceTier: 'llm'`) on a clean database; the regression LLM lane does this in its second run.
-3. A test can refuse the fallback with `AllowLLMFallback: false`, taking the divergence as the result. Default is `true`. Turn it off wherever a silent re-derivation would paper over the very regression the test exists to catch. That governs re-deriving the *whole goal*; to stop a *single step* being repaired during replay, see `replayHeal` in Part 4.
+3. A test can refuse the fallback with `AllowLLMFallback: false`, taking the divergence as the result. Default is `true`. Turn it off wherever a silent re-derivation would paper over the very regression the test exists to catch. That governs re-deriving the *whole goal*; to stop a *single step* being repaired during replay, see `replayHeal` in Part 4. With the fallback off (for the test, or for the run with `CU_REPLAY_ALLOW_LLM_FALLBACK=false`), a script that cannot be used — for example, the goal changed after it was recorded — fails the test with that reason; the model does not run.
+
+### How a replayed tour is judged
+
+A test with checkpoints walks several sections, and each section is on screen for only part of the run. Replay captures a frame before each step, and the script stores the step where the recording run confirmed each checkpoint (`CheckpointsSeen`), or `EndCheckpoints` for the ones it confirmed after the last step. After the last step, each checkpoint that a URL or element assertion did not settle is judged with its own judge call:
+
+1. **On its own frame** — the frame of its recorded step, or else the last frame whose URL matches its URL assertion.
+2. **On the frames between its neighbors** — when its own frame does not show it, or when it has no own frame. A tour walks its checkpoints in order, so the section is on screen between the frame that confirmed the checkpoint before it and the frame that confirmed the checkpoint after it. The frames are judged oldest first, at most 8, and only those whose URL matches the checkpoint's URL assertion. The first frame that confirms it bounds the window of the next checkpoint.
+3. **At the end state** — a fresh capture after the last step.
+
+A checkpoint whose own frame did not confirm it takes the order 1, 2, 3. A checkpoint with no own frame takes 3, then 2, because the end state is the real frame of the last section and needs no extra call. So a recorded frame that is one step off, or a section the recording confirmed only at the end, does not fail a replay whose frames show every section.
 
 ---
 
@@ -212,6 +222,9 @@ These are the lines worth knowing:
 | `was NOT re-pointed: 2 elements match role+name — ambiguous (confidence 0.3)` | declined on purpose; likely wants `Scope` |
 | `Replay Failed: diverged at step N: postcondition — …` | the step didn't advance the page as recorded |
 | `the stored script is stale for this build; restarting clean on the LLM tier` | the fallback, working as designed |
+| `checkpoint "X" judged at its own frame (step N, …): Done=true` | the section was on screen at its recorded step |
+| `checkpoint "X" judged on a frame between its neighbors (step N, …)` | its own frame or the end state did not show it; frame N is tried instead |
+| `Script not used (goal text changed …) and the model is off` | the script must be recorded again; the test fails without a model run |
 
 A rising **heal count** across runs is the signal to watch: it means the UI is drifting and the script is being held together by re-resolution. Past a threshold the tier demotes itself to `llm` and re-derives.
 

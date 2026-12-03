@@ -107,6 +107,7 @@ import {
     FindCheckpoint,
     CheckpointVisualCriteria,
     SelectCheckpointFrame,
+    SelectCheckpointWindowFrames,
     VisualMetCheckpointNames,
     BuildFailureMemo,
 } from './verdict.js';
@@ -1406,10 +1407,11 @@ export class ComputerUseEngine {
     /**
      * Score a fully-replayed checkpoint tour from its latch state. Sections latched
      * deterministically during replay; each checkpoint with still-pending visual
-     * criteria gets its own end-state judge call narrowed to its criteria, skipped
-     * entirely when nothing is pending (so a URL-anchored tour replays with zero LLM
-     * cost). The synthesized verdict is always returned so the goal-completion
-     * oracle can't fall through to "no judge verdict available".
+     * criteria is judged on its own frame, then on the frames between its neighbors
+     * and at the end state ({@link judgeReplayCheckpoints}). Nothing is judged when
+     * nothing is pending (so a URL-anchored tour replays with zero LLM cost). The
+     * synthesized verdict is always returned so the goal-completion oracle can't
+     * fall through to "no judge verdict available".
      *
      * Strict: passes iff every checkpoint is met, so a partial tour returns Failed
      * and the driver falls back to the LLM tier instead of false-passing.
@@ -1419,21 +1421,8 @@ export class ComputerUseEngine {
         replay: ReplayInfo,
         trace: ComputerUseTrace
     ): Promise<ComputerUseResult> {
-        const stepNumber = trace.Steps.length;
         const checkpoints = context.Params.Checkpoints ?? [];
-        await this.judgeCheckpointsAgainstOwnFrames(context, checkpoints, trace);
-
-        const pending = checkpoints.filter(cp => CheckpointVisualCriteria(checkpoints, context.CheckpointState, cp.Name).length > 0);
-        if (pending.length === 0) {
-            this.log(`Replay — all checkpoint sections latched deterministically; no judge call needed`);
-        }
-        for (const cp of pending) {
-            const verdict = await this.judgeReplayEndState(context, stepNumber, cp.Name);
-            if (verdict) {
-                LatchVisualFromVerdict(checkpoints, context.CheckpointState, verdict, stepNumber, cp.Name);
-                this.log(`Replay — checkpoint "${cp.Name}" judged at the end state: Done=${verdict.Done}. ${verdict.Reason}`);
-            }
-        }
+        await this.judgeReplayCheckpoints(context, checkpoints, trace);
 
         const verdict = SynthesizeCheckpointVerdict(checkpoints, context.CheckpointState);
         const allMet = AllCheckpointsMet(checkpoints, context.CheckpointState);
@@ -1470,30 +1459,122 @@ export class ComputerUseEngine {
      * the honest price of verifying N independent visual claims.
      *
      * A checkpoint with no URL anchor, or one the trajectory never reached, is
-     * left alone for the end-state pass that follows.
+     * left alone for the passes that follow. Records the frame step of each
+     * checkpoint confirmed here in `confirmedAt`, and returns the frame step of
+     * each own frame that did not confirm its checkpoint (by lower-case name).
      */
     private async judgeCheckpointsAgainstOwnFrames(
         context: RunContext,
         checkpoints: RunCheckpoint[],
-        trace: ComputerUseTrace
-    ): Promise<void> {
-        const frames = this.replayFrames(context);
-        if (frames.length === 0) {
-            return;
-        }
+        trace: ComputerUseTrace,
+        frames: ReplayFrame[],
+        confirmedAt: Map<string, number>
+    ): Promise<Map<string, number>> {
+        const rejectedAt = new Map<string, number>();
         const volatile = context.Params.AppProfile?.Loop?.VolatileParams ?? [];
         for (const cp of checkpoints) {
-            if (CheckpointVisualCriteria(checkpoints, context.CheckpointState, cp.Name).length === 0) {
+            if (!this.hasPendingVisual(context, checkpoints, cp)) {
                 continue;   // nothing visual pending for this section
             }
             const frame = SelectCheckpointFrame(cp, frames, volatile, trace.Steps, trace.EndCheckpoints);
             if (!frame) {
-                continue;   // no recorded step and no URL anchor, or never reached — the end-state pass covers it
+                continue;   // no recorded step and no URL anchor, or never reached — the later passes cover it
             }
             const verdict = await this.judgeReplayFrame(context, frame, cp.Name);
             if (verdict) {
                 LatchVisualFromVerdict(checkpoints, context.CheckpointState, verdict, frame.stepNumber, cp.Name);
                 this.log(`Replay — checkpoint "${cp.Name}" judged at its own frame (step ${frame.stepNumber}, ${frame.url}): Done=${verdict.Done}. ${verdict.Reason}`);
+            }
+            const outcome = this.hasPendingVisual(context, checkpoints, cp) ? rejectedAt : confirmedAt;
+            outcome.set(cp.Name.trim().toLowerCase(), frame.stepNumber);
+        }
+        return rejectedAt;
+    }
+
+    /**
+     * Judges the visual criteria of every checkpoint that replay did not latch.
+     *
+     * Each checkpoint is first judged on its own frame. A checkpoint that its own
+     * frame did not confirm is then judged on the frames between its neighbors in the
+     * tour, and then at the end state. A checkpoint with no frame of its own (for
+     * example one the recording run confirmed only at the end) is judged at the end
+     * state first, because the end state is the frame of the last section, and then
+     * on the frames between its neighbors. Checkpoints are taken in tour order, so the
+     * frame that confirms one checkpoint bounds the window of the next.
+     */
+    private async judgeReplayCheckpoints(
+        context: RunContext,
+        checkpoints: RunCheckpoint[],
+        trace: ComputerUseTrace
+    ): Promise<void> {
+        const frames = this.replayFrames(context);
+        const confirmedAt = new Map<string, number>();
+        const rejectedAt = await this.judgeCheckpointsAgainstOwnFrames(context, checkpoints, trace, frames, confirmedAt);
+        if (!checkpoints.some(cp => this.hasPendingVisual(context, checkpoints, cp))) {
+            this.log(`Replay — all checkpoint sections latched deterministically; no judge call needed`);
+            return;
+        }
+        for (const cp of checkpoints) {
+            if (!this.hasPendingVisual(context, checkpoints, cp)) {
+                continue;
+            }
+            const ownStep = rejectedAt.get(cp.Name.trim().toLowerCase());
+            if (ownStep !== undefined) {
+                await this.judgeCheckpointInWindow(context, checkpoints, cp, frames, confirmedAt, ownStep);
+            }
+            if (this.hasPendingVisual(context, checkpoints, cp)) {
+                await this.judgeCheckpointAtEndState(context, checkpoints, cp, trace.Steps.length);
+            }
+            if (ownStep === undefined && this.hasPendingVisual(context, checkpoints, cp)) {
+                await this.judgeCheckpointInWindow(context, checkpoints, cp, frames, confirmedAt);
+            }
+        }
+    }
+
+    /** True while a checkpoint has visual criteria that no judge call has confirmed. */
+    private hasPendingVisual(context: RunContext, checkpoints: RunCheckpoint[], cp: RunCheckpoint): boolean {
+        return CheckpointVisualCriteria(checkpoints, context.CheckpointState, cp.Name).length > 0;
+    }
+
+    /** Judges one checkpoint at the end state of the replay. */
+    private async judgeCheckpointAtEndState(
+        context: RunContext,
+        checkpoints: RunCheckpoint[],
+        cp: RunCheckpoint,
+        stepNumber: number
+    ): Promise<void> {
+        const verdict = await this.judgeReplayEndState(context, stepNumber, cp.Name);
+        if (verdict) {
+            LatchVisualFromVerdict(checkpoints, context.CheckpointState, verdict, stepNumber, cp.Name);
+            this.log(`Replay — checkpoint "${cp.Name}" judged at the end state: Done=${verdict.Done}. ${verdict.Reason}`);
+        }
+    }
+
+    /**
+     * Judges one checkpoint on the frames between its neighbors in the tour
+     * ({@link SelectCheckpointWindowFrames}), oldest first, until a frame confirms it.
+     * Records the confirming frame step in `confirmedAt`.
+     */
+    private async judgeCheckpointInWindow(
+        context: RunContext,
+        checkpoints: RunCheckpoint[],
+        cp: RunCheckpoint,
+        frames: ReplayFrame[],
+        confirmedAt: Map<string, number>,
+        skipStep?: number
+    ): Promise<void> {
+        const volatileParams = context.Params.AppProfile?.Loop?.VolatileParams ?? [];
+        const window = SelectCheckpointWindowFrames(cp, checkpoints, frames, confirmedAt, { SkipStep: skipStep, VolatileParams: volatileParams });
+        for (const frame of window) {
+            const verdict = await this.judgeReplayFrame(context, frame, cp.Name);
+            if (!verdict) {
+                continue;
+            }
+            LatchVisualFromVerdict(checkpoints, context.CheckpointState, verdict, frame.stepNumber, cp.Name);
+            this.log(`Replay — checkpoint "${cp.Name}" judged on a frame between its neighbors (step ${frame.stepNumber}, ${frame.url}): Done=${verdict.Done}. ${verdict.Reason}`);
+            if (!this.hasPendingVisual(context, checkpoints, cp)) {
+                confirmedAt.set(cp.Name.trim().toLowerCase(), frame.stepNumber);
+                return;
             }
         }
     }
