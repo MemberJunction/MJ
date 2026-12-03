@@ -257,7 +257,7 @@ export class MJAIAgentProposalBlindReviewEntityServer extends MJAIAgentProposalB
         EntityRelationshipsToLoad?: string[],
     ): Promise<boolean> {
         if (!IsAuthorizedForBlindReviewStore(this.ContextCurrentUser)) {
-            return false;
+            return this.refuseOperation();
         }
         return super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
     }
@@ -292,10 +292,12 @@ export class MJAIAgentProposalBlindReviewEntityServer extends MJAIAgentProposalB
         return BaseEntity.prototype.Delete.call(this, options);
     }
 
-    private refuseOperation(type: 'create' | 'update' | 'delete'): boolean {
+    private refuseOperation(type?: 'create' | 'update' | 'delete'): boolean {
         const res = new BaseEntityResult();
         res.Success = false;
-        res.Type = type;
+        if (type) {
+            res.Type = type;
+        }
         res.Message = BLIND_REVIEW_ACCESS_DENIED_MESSAGE;
         res.Errors.push(
             new ValidationErrorInfo('ProposalID', BLIND_REVIEW_ACCESS_DENIED_MESSAGE, null, ValidationErrorType.Failure),

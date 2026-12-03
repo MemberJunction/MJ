@@ -167,7 +167,7 @@ describe('Findings 806, 808 & 868: InsertBlindReviewInTx & RevealBlindReviewInTx
                 ContextUser: TEST_USER,
                 Provider: missingTxStateProvider,
             }),
-        ).rejects.toThrow(/active entity transaction/i);
+        ).rejects.toThrow(/active transaction/i);
 
         // Provider exposing only IsInTransaction=true (without TransactionDepth) succeeds
         const pgBoolOnlySql = vi.fn().mockResolvedValue([]);

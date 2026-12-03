@@ -739,30 +739,27 @@ describe('RunCanonProposalReviewBatch (Findings 633, 728–735, 739, 743 & 749)'
 
     it('Findings 903, 905, 908 & 879/907: validates ContentSourceBelongsToGraph schema, withholds on chunk Read denial & non-Graphs canonical note scope, and logs BlindCalibrationReviewError.CauseDetail server-side only', async () => {
         // Finding 903: ContentSource.GraphID overrides GraphOverlay.GraphID while GraphOverlay.TargetGraphs is ALWAYS also consulted!
-        const colWithTargetGraphs = {
-            GraphID: GRAPH_A,
-            Configuration: JSON.stringify({ GraphOverlay: { TargetGraphs: [{ GraphID: GRAPH_B }] } }),
-        };
-        expect(ContentSourceBelongsToGraph(colWithTargetGraphs, GRAPH_A)).toBe(true);
-        expect(ContentSourceBelongsToGraph(colWithTargetGraphs, GRAPH_B)).toBe(true);
+        const colWithTargetGraphsCfg = JSON.stringify({ GraphOverlay: { TargetGraphs: [{ GraphID: GRAPH_B }] } });
+        expect(ContentSourceBelongsToGraph(GRAPH_A, colWithTargetGraphsCfg, GRAPH_A)).toBe(true);
+        expect(ContentSourceBelongsToGraph(GRAPH_A, colWithTargetGraphsCfg, GRAPH_B)).toBe(true);
 
-        const overlayOnly = {
-            GraphID: null,
-            Configuration: JSON.stringify({ GraphOverlay: { GraphID: GRAPH_B } }),
-        };
-        expect(ContentSourceBelongsToGraph(overlayOnly, GRAPH_B)).toBe(true);
-        expect(ContentSourceBelongsToGraph(overlayOnly, GRAPH_A)).toBe(false);
+        const overlayOnlyCfg = JSON.stringify({ GraphOverlay: { GraphID: GRAPH_B } });
+        expect(ContentSourceBelongsToGraph(null, overlayOnlyCfg, GRAPH_B)).toBe(true);
+        expect(ContentSourceBelongsToGraph(null, overlayOnlyCfg, GRAPH_A)).toBe(false);
 
-        const colOverridesOverlay = {
-            GraphID: GRAPH_A,
-            Configuration: JSON.stringify({ GraphOverlay: { GraphID: GRAPH_B } }),
-        };
-        expect(ContentSourceBelongsToGraph(colOverridesOverlay, GRAPH_A)).toBe(true);
-        expect(ContentSourceBelongsToGraph(colOverridesOverlay, GRAPH_B)).toBe(false);
+        const colOverridesOverlayCfg = JSON.stringify({ GraphOverlay: { GraphID: GRAPH_B } });
+        expect(ContentSourceBelongsToGraph(GRAPH_A, colOverridesOverlayCfg, GRAPH_A)).toBe(true);
+        expect(ContentSourceBelongsToGraph(GRAPH_A, colOverridesOverlayCfg, GRAPH_B)).toBe(false);
 
         // Unconfigured or invented top-level keys return false
-        expect(ContentSourceBelongsToGraph({ GraphID: null, Configuration: null }, GRAPH_A)).toBe(false);
-        expect(ContentSourceBelongsToGraph({ GraphID: null, Configuration: JSON.stringify({ GraphID: GRAPH_A, TargetGraphID: GRAPH_A, GraphIDs: [GRAPH_A] }) }, GRAPH_A)).toBe(false);
+        expect(ContentSourceBelongsToGraph(null, null, GRAPH_A)).toBe(false);
+        expect(
+            ContentSourceBelongsToGraph(
+                null,
+                JSON.stringify({ GraphID: GRAPH_A, TargetGraphID: GRAPH_A, GraphIDs: [GRAPH_A] }),
+                GRAPH_A,
+            ),
+        ).toBe(false);
 
         // Findings 905 & 908: chunk Read permission denial withholds excerpts instead of throwing,
         // and canonical note scoped to a non-Graphs entity is withheld!

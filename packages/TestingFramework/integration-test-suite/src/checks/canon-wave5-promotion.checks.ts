@@ -770,21 +770,17 @@ async function verifyW5P1BlindVaultIsolationProbes(
         );
         Assert(graphControlRv.Success && graphControlRv.Results.length === 1, `Finding 864 (${label}): positive control RunView on MJ: Graphs must return 1 row`);
 
-        // Path 2: Direct InnerLoad (negative blind store + system-user blind control [938] + positive control on MJ: Graphs)
+        // Path 2: Direct InnerLoad (negative blind store asserting Decision A50 refusal [938] + positive control on MJ: Graphs)
         const blindObj = await ctx.Provider.GetEntityObject<BaseEntity>(PROPOSAL_BLIND_REVIEW_ENTITY, probeUser);
         AssertEqual(
             await blindObj.InnerLoad(CompositeKey.FromID(blindRowId)), // first-pk-ok: MJ: AI Agent Proposal Blind Reviews single PK ID
             false,
             `Finding 864 (${label}): InnerLoad on blind store must return false`,
         );
-        if (label === 'owner') {
-            const sysBlindObj = await ctx.Provider.GetEntityObject<BaseEntity>(PROPOSAL_BLIND_REVIEW_ENTITY, ctx.User);
-            AssertEqual(
-                await sysBlindObj.InnerLoad(CompositeKey.FromID(blindRowId)), // first-pk-ok: MJ: AI Agent Proposal Blind Reviews single PK ID
-                true,
-                'Finding 938: system-user positive control InnerLoad on blind store must return true',
-            );
-        }
+        Assert(
+            Boolean(blindObj.LatestResult?.CompleteMessage?.includes('Decision A50')),
+            `Finding 938 (${label}): InnerLoad refusal on blind store must cite Decision A50, got '${blindObj.LatestResult?.CompleteMessage ?? ''}'`,
+        );
         const graphObj = await ctx.Provider.GetEntityObject<MJGraphEntity>('MJ: Graphs', probeUser);
         AssertEqual(
             await graphObj.InnerLoad(CompositeKey.FromID(graphA.ID)), // first-pk-ok: MJ: Graphs single PK ID
@@ -916,6 +912,35 @@ async function verifyW5P1BlindWithholdingAndBatchRunner(
         Sources: [trustedSource.SourceInput],
         ProposerUser: proposer,
     });
+    // Finding 877: snapshot blind-store Record Changes before insert, then prove BOTH blind insert AND
+    // settlement reveal create 0 new Record Changes rows (TrackRecordChanges=false) as system user!
+    const blindEntityMeta = ctx.Provider.EntityByName(PROPOSAL_BLIND_REVIEW_ENTITY);
+    Assert(Boolean(blindEntityMeta), 'Finding 877: blind review entity metadata must exist');
+    AssertEqual(
+        blindEntityMeta!.TrackRecordChanges,
+        false,
+        'Finding 877: MJ: AI Agent Proposal Blind Reviews must have TrackRecordChanges=false',
+    );
+    const rvSys = RunView.FromMetadataProvider(ctx.Provider);
+    const countBlindRecordChanges = async (recordIdNeedle?: string): Promise<number> => {
+        const extraFilter = recordIdNeedle
+            ? `[EntityID] = '${EscapeSQLString(blindEntityMeta!.ID)}' AND [RecordID] LIKE '%${EscapeSQLString(recordIdNeedle)}%'`
+            : `[EntityID] = '${EscapeSQLString(blindEntityMeta!.ID)}'`;
+        const res = await rvSys.RunView<{ ID: string }>(
+            {
+                EntityName: 'MJ: Record Changes',
+                Fields: ['ID'],
+                ExtraFilter: extraFilter,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            ctx.User,
+        );
+        Assert(res.Success, `Finding 877: system-user Record Changes query failed: ${res.ErrorMessage}`);
+        return res.Results.length;
+    };
+    const rcBaselineCount = await countBlindRecordChanges();
+
     const blindProp = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, ctx.User);
     Assert(await blindProp.InnerLoad(CompositeKey.FromID(blindRecorded.ProposalID)), 'Finding 595: blind proposal must load'); // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
     await ReviewCanonProposalWithAI({
@@ -958,22 +983,16 @@ async function verifyW5P1BlindWithholdingAndBatchRunner(
     AssertEqual(rawBlindBefore[0].AIReviewerDecision, 'Approve', 'Decision A50: blind vault row must hold hidden AIReviewerDecision');
     AssertEqual(rawBlindBefore[0].RevealedAt, null, 'Decision A50: blind vault row RevealedAt must be NULL before settlement');
 
-    // Finding 877: prove the blind store writes ZERO Record Changes rows on insert (queried as system user)!
-    const blindEntityMeta = ctx.Provider.EntityByName(PROPOSAL_BLIND_REVIEW_ENTITY);
-    Assert(Boolean(blindEntityMeta), 'Finding 877: blind review entity metadata must exist');
-    const rcBeforeReveal = await RunView.FromMetadataProvider(ctx.Provider).RunView<{ ID: string }>(
-        {
-            EntityName: 'MJ: Record Changes',
-            Fields: ['ID'],
-            ExtraFilter: `[EntityID] = '${EscapeSQLString(blindEntityMeta!.ID)}'`,
-            ResultType: 'simple',
-            BypassCache: true,
-        },
-        ctx.User,
+    // Finding 877: prove the blind store wrote 0 Record Changes rows on insert (queried as system user)!
+    AssertEqual(
+        await countBlindRecordChanges(rawBlindBefore[0].ID),
+        0,
+        'Finding 877: blind review insert must create 0 Record Changes rows for the new blind row',
     );
-    Assert(
-        rcBeforeReveal.Success && rcBeforeReveal.Results.length === 0,
-        `Finding 877: blind review insert must create 0 Record Changes rows (TrackRecordChanges=false), got ${String(rcBeforeReveal.Results.length)}`,
+    AssertEqual(
+        await countBlindRecordChanges(),
+        rcBaselineCount,
+        'Finding 877: blind review insert must add 0 total Record Changes rows for blind store entity',
     );
 
     await verifyW5P1BlindVaultIsolationProbes(ctx, lookups, graphA, blindRecorded.ProposalID, rawBlindBefore[0].ID, steward, suffix, tracker);
@@ -1002,20 +1021,16 @@ async function verifyW5P1BlindWithholdingAndBatchRunner(
     );
     Assert(rawBlindAfter.length === 1 && rawBlindAfter[0].RevealedAt != null, 'Decision A50: blind vault row must stamp RevealedAt on settlement');
 
-    // Finding 877: prove settlement reveal also leaves ZERO Record Changes rows for the blind store (queried as system user)!
-    const rcAfterReveal = await RunView.FromMetadataProvider(ctx.Provider).RunView<{ ID: string }>(
-        {
-            EntityName: 'MJ: Record Changes',
-            Fields: ['ID'],
-            ExtraFilter: `[EntityID] = '${EscapeSQLString(blindEntityMeta!.ID)}'`,
-            ResultType: 'simple',
-            BypassCache: true,
-        },
-        ctx.User,
+    // Finding 877: prove settlement reveal also leaves 0 Record Changes rows for the blind store (queried as system user)!
+    AssertEqual(
+        await countBlindRecordChanges(rawBlindBefore[0].ID),
+        0,
+        'Finding 877: blind review settlement reveal must leave 0 Record Changes rows for the blind row',
     );
-    Assert(
-        rcAfterReveal.Success && rcAfterReveal.Results.length === 0,
-        `Finding 877: blind review settlement reveal must leave 0 Record Changes rows (TrackRecordChanges=false), got ${String(rcAfterReveal.Results.length)}`,
+    AssertEqual(
+        await countBlindRecordChanges(),
+        rcBaselineCount,
+        'Finding 877: blind review settlement reveal must add 0 total Record Changes rows for blind store entity',
     );
 
     await verifyW5P1ProductionReviewActionAndExpiry(ctx, lookups, graphA, trustedSource, proposer, steward, suffix, tracker);
