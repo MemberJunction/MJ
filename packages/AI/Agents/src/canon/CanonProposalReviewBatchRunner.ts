@@ -15,7 +15,6 @@ import {
     type UserInfo,
 } from '@memberjunction/core';
 import {
-    AGENT_REQUESTS_ENTITY,
     ApplyAutomaticProposalPromotion,
     ComputeDecisionClassAutonomySuggestionsFromSettings,
     EvaluateHumanAIAgreement,
@@ -32,11 +31,9 @@ import {
     type DecisionClassAutonomySuggestion,
     type ExpiredProvisionalProcessingResult,
     type MJAIAgentLearningCycleProposalEntity,
-    type MJAIAgentRequestEntity,
-    type MJGraphConceptEntity,
     type MJGraphDecisionClassEntity,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     GetConfiguredCanonReviewerModelIDs,
     ResolveIndependentReviewerModelID,
@@ -45,6 +42,8 @@ import {
     type ReviewCanonProposalWithAIResult,
 } from './CanonProposalAIReviewer';
 import {
+    LoadConceptTypesById,
+    LoadHumanSettledRequestIds,
     LoadProposalDependentsForReview,
     LoadProposalEvidenceLinksForReview,
     ReadCanonReviewBatchCaps,
@@ -52,8 +51,8 @@ import {
 } from './CanonProposalReviewBatchHelpers';
 
 const GRAPHS_ENTITY = 'MJ: Graphs';
-const GRAPH_CONCEPTS_ENTITY = 'MJ: Graph Concepts';
 const GRAPH_DECISION_CLASSES_ENTITY = 'MJ: Graph Decision Classes';
+const MAX_EXPIRY_PAGES_PER_GRAPH = 1000; // Safety ceiling when draining HasMore pages per graph (Finding 783)
 
 type TransactableProvider = Parameters<typeof RunInEntityTransaction>[0];
 
@@ -269,76 +268,39 @@ export async function RunCanonProposalReviewBatch(
 
     const reviewOutcome = runAIReview
         ? await executeAIReviewStage({
-              GraphIDs: uniqueGraphIds,
-              GraphsEntityID: graphsEntityId,
-              SingleProposalID: params.ProposalID ?? null,
-              ExplicitReviewerModelID: explicitReviewerModelId,
-              ReviewerModel: params.ReviewerModel,
-              AutoPromote: autoPromote,
-              Now: now,
-              Caps: caps,
-              ContextUser: contextUser,
-              Provider: provider,
+              GraphIDs: uniqueGraphIds, GraphsEntityID: graphsEntityId, SingleProposalID: params.ProposalID ?? null,
+              ExplicitReviewerModelID: explicitReviewerModelId, ReviewerModel: params.ReviewerModel,
+              AutoPromote: autoPromote, Now: now, Caps: caps, ContextUser: contextUser, Provider: provider,
           })
         : {
-              ReviewedCount: 0,
-              AutoPromotedCount: 0,
-              FailedCount: 0,
-              AttemptCapReachedCount: 0,
-              PendingRemainingCount: 0,
-              NonGraphScopeCount: 0,
-              FailedReviewCount: 0,
-              Items: [] as CanonProposalReviewBatchItemOutcome[],
-              SkippedItems: [] as CanonProposalReviewBatchSkippedItem[],
+              ReviewedCount: 0, AutoPromotedCount: 0, FailedCount: 0, AttemptCapReachedCount: 0,
+              PendingRemainingCount: 0, NonGraphScopeCount: 0, FailedReviewCount: 0,
+              Items: [] as CanonProposalReviewBatchItemOutcome[], SkippedItems: [] as CanonProposalReviewBatchSkippedItem[],
           };
 
     const expiryOutcome = runProvisionalExpiry
         ? await executeProvisionalExpiryStage(uniqueGraphIds, now, contextUser, provider)
         : { Results: [] as ExpiredProvisionalProcessingResult[], Errors: [] as CanonProposalReviewExpiryError[] };
 
-    const autonomy = await computeReadOnlyAutonomySuggestions(
-        uniqueGraphIds,
-        caps.MaxAutonomyHistoryRows,
-        contextUser,
-        provider,
-    );
+    const autonomy = await computeReadOnlyAutonomySuggestions(uniqueGraphIds, caps.MaxAutonomyHistoryRows, contextUser, provider);
 
     return {
-        ReviewedCount: reviewOutcome.ReviewedCount,
-        AutoPromotedCount: reviewOutcome.AutoPromotedCount,
-        FailedCount: reviewOutcome.FailedCount,
-        SkippedCount: reviewOutcome.SkippedItems.length,
-        AttemptCapReachedCount: reviewOutcome.AttemptCapReachedCount,
-        PendingRemainingCount: reviewOutcome.PendingRemainingCount,
-        NonGraphScopeCount: reviewOutcome.NonGraphScopeCount,
-        FailedReviewCount: reviewOutcome.FailedReviewCount,
-        CapsApplied: caps,
-        AutonomyHistoryTruncated: autonomy.Truncated,
-        Items: reviewOutcome.Items,
-        SkippedItems: reviewOutcome.SkippedItems,
-        ExpiredProvisionalResults: expiryOutcome.Results,
-        ExpiryErrors: expiryOutcome.Errors,
-        AutonomySuggestions: autonomy.Suggestions,
+        ReviewedCount: reviewOutcome.ReviewedCount, AutoPromotedCount: reviewOutcome.AutoPromotedCount,
+        FailedCount: reviewOutcome.FailedCount, SkippedCount: reviewOutcome.SkippedItems.length,
+        AttemptCapReachedCount: reviewOutcome.AttemptCapReachedCount, PendingRemainingCount: reviewOutcome.PendingRemainingCount,
+        NonGraphScopeCount: reviewOutcome.NonGraphScopeCount, FailedReviewCount: reviewOutcome.FailedReviewCount,
+        CapsApplied: caps, AutonomyHistoryTruncated: autonomy.Truncated,
+        Items: reviewOutcome.Items, SkippedItems: reviewOutcome.SkippedItems,
+        ExpiredProvisionalResults: expiryOutcome.Results, ExpiryErrors: expiryOutcome.Errors, AutonomySuggestions: autonomy.Suggestions,
     };
 }
 
 function buildEmptyBatchResult(caps: CanonProposalReviewBatchCaps): RunCanonProposalReviewBatchResult {
     return {
-        ReviewedCount: 0,
-        AutoPromotedCount: 0,
-        FailedCount: 0,
-        SkippedCount: 0,
-        AttemptCapReachedCount: 0,
-        PendingRemainingCount: 0,
-        NonGraphScopeCount: 0,
-        FailedReviewCount: 0,
-        CapsApplied: caps,
-        AutonomyHistoryTruncated: false,
-        Items: [],
-        SkippedItems: [],
-        ExpiredProvisionalResults: [],
-        ExpiryErrors: [],
-        AutonomySuggestions: [],
+        ReviewedCount: 0, AutoPromotedCount: 0, FailedCount: 0, SkippedCount: 0,
+        AttemptCapReachedCount: 0, PendingRemainingCount: 0, NonGraphScopeCount: 0, FailedReviewCount: 0,
+        CapsApplied: caps, AutonomyHistoryTruncated: false,
+        Items: [], SkippedItems: [], ExpiredProvisionalResults: [], ExpiryErrors: [], AutonomySuggestions: [],
     };
 }
 
@@ -494,7 +456,7 @@ async function processSingleProposalInBatch(input: {
                 TargetGraphID: graphId,
                 ProposerUserID: proposal.UserID,
             }),
-            LoadProposalDependentsForReview(proposal, caps.MaxDependents, contextUser, provider),
+            LoadProposalDependentsForReview(proposal, caps.MaxDependents, contextUser, provider, graphId),
         ]);
         // Finding 769: run AI review stamp first with AutoPromoteAfterReview = false so an auto-promotion
         // error after the stamp is already saved NEVER marks the review itself failed or increments retry state.
@@ -585,7 +547,58 @@ async function executeProvisionalExpiryStage(
     const errors: CanonProposalReviewExpiryError[] = [];
     for (const gid of uniqueGraphIds) {
         try {
-            results.push(await ProcessExpiredProvisionalProposals(gid, contextUser, provider, { Now: now }));
+            // Finding 783: follow HasMore across pages until exhausted so large graphs never starve,
+            // recording an explicit error if the safety page cap is reached while HasMore remains true.
+            let startRow = 0;
+            let checkedTotal = 0;
+            let expiredTotal = 0;
+            let skippedTotal = 0;
+            let maxRowsCap = 100;
+            let hasMore = false;
+            const raisedProposalIDs: string[] = [];
+            const raisedApprovalRequestIDs: string[] = [];
+
+            for (let pageIndex = 0; pageIndex < MAX_EXPIRY_PAGES_PER_GRAPH; pageIndex++) {
+                const pageRes = await ProcessExpiredProvisionalProposals(gid, contextUser, provider, {
+                    Now: now,
+                    StartRow: startRow,
+                });
+                checkedTotal += pageRes.CheckedCount;
+                expiredTotal += pageRes.ExpiredCount;
+                skippedTotal += pageRes.SkippedAlreadyOpenCount;
+                maxRowsCap = pageRes.MaxRowsCap;
+                raisedProposalIDs.push(...pageRes.RaisedProposalIDs);
+                raisedApprovalRequestIDs.push(...pageRes.RaisedApprovalRequestIDs);
+                hasMore = pageRes.HasMore;
+                if (!pageRes.HasMore) {
+                    break;
+                }
+                const nextStart = pageRes.NextStartRow ?? startRow + pageRes.MaxRowsCap;
+                if (nextStart <= startRow) {
+                    errors.push({
+                        GraphID: gid,
+                        ErrorMessage: `Provisional expiry paging stopped: StartRow did not advance past ${startRow} while HasMore remained true.`,
+                    });
+                    break;
+                }
+                startRow = nextStart;
+            }
+            if (hasMore) {
+                errors.push({
+                    GraphID: gid,
+                    ErrorMessage: `Provisional expiry reached maximum page cap (${MAX_EXPIRY_PAGES_PER_GRAPH}) while more due items remained (Finding 783).`,
+                });
+            }
+            results.push({
+                GraphID: gid,
+                CheckedCount: checkedTotal,
+                ExpiredCount: expiredTotal,
+                RaisedProposalIDs: raisedProposalIDs,
+                RaisedApprovalRequestIDs: raisedApprovalRequestIDs,
+                SkippedAlreadyOpenCount: skippedTotal,
+                HasMore: hasMore,
+                MaxRowsCap: maxRowsCap,
+            });
         } catch (err: unknown) {
             const msg = err instanceof Error ? err.message : String(err);
             LogError(`RunCanonProposalReviewBatch: ProcessExpiredProvisionalProposals failed on graph '${gid}': ${msg}`);
@@ -719,9 +732,20 @@ async function countExcludedUnreviewedProposals(
                 contextUser,
             ),
     );
+    // Finding 789: fail closed on diagnostic count query errors instead of silently reporting 0.
+    if (!nonGraphRes?.Success) {
+        throw new Error(
+            `RunCanonProposalReviewBatch failed counting non-graph unreviewed proposals: ${nonGraphRes?.ErrorMessage ?? 'unknown error'}`,
+        );
+    }
+    if (!failedRes?.Success) {
+        throw new Error(
+            `RunCanonProposalReviewBatch failed counting failed-review proposals: ${failedRes?.ErrorMessage ?? 'unknown error'}`,
+        );
+    }
     return {
-        NonGraphScopeCount: nonGraphRes?.Success ? (nonGraphRes.TotalRowCount ?? 0) : 0,
-        FailedReviewCount: failedRes?.Success ? (failedRes.TotalRowCount ?? 0) : 0,
+        NonGraphScopeCount: nonGraphRes.TotalRowCount ?? 0,
+        FailedReviewCount: failedRes.TotalRowCount ?? 0,
     };
 }
 
@@ -905,48 +929,11 @@ async function computeReadOnlyAutonomySuggestions(
     const settledProposals = rawProposals.slice(0, maxHistoryRows);
 
     const requestIds = Array.from(new UUIDSet(settledProposals.map((p) => p.ApprovalRequestID).filter((id): id is string => Boolean(id))));
-    const humanRequestIds = new UUIDSet();
-    if (requestIds.length > 0) {
-        const reqRes = await rv.RunView<Pick<MJAIAgentRequestEntity, 'ID' | 'ResponseByUserID'>>(
-            {
-                EntityName: AGENT_REQUESTS_ENTITY,
-                Fields: ['ID', 'ResponseByUserID'],
-                ExtraFilter: `[ID] IN (${requestIds.map((id) => `'${EscapeSQLString(id)}'`).join(',')}) AND [ResponseByUserID] IS NOT NULL`,
-                MaxRows: requestIds.length,
-                ResultType: 'simple',
-                BypassCache: true,
-            },
-            contextUser,
-        );
-        if (!reqRes.Success) {
-            throw new Error(`RunCanonProposalReviewBatch failed loading human settlement flags: ${reqRes.ErrorMessage ?? 'unknown error'}`);
-        }
-        for (const r of reqRes.Results ?? []) {
-            if (r.ID && r.ResponseByUserID) humanRequestIds.Add(r.ID);
-        }
-    }
+    // Findings 753 & 787: chunked human-settlement lookup that throws on error and excludes the MJ system user.
+    const humanRequestIds = await LoadHumanSettledRequestIds(requestIds, contextUser, provider);
 
     const conceptIds = Array.from(new UUIDSet(settledProposals.map((p) => p.AppliedGraphConceptID).filter((id): id is string => Boolean(id))));
-    const conceptTypeById = new UUIDMap<string>();
-    if (conceptIds.length > 0) {
-        const cRes = await rv.RunView<Pick<MJGraphConceptEntity, 'ID' | 'ConceptType'>>(
-            {
-                EntityName: GRAPH_CONCEPTS_ENTITY,
-                Fields: ['ID', 'ConceptType'],
-                ExtraFilter: `[ID] IN (${conceptIds.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
-                MaxRows: conceptIds.length,
-                ResultType: 'simple',
-                BypassCache: true,
-            },
-            contextUser,
-        );
-        if (!cRes.Success) {
-            throw new Error(`RunCanonProposalReviewBatch failed loading concept types for autonomy advisor: ${cRes.ErrorMessage ?? 'unknown error'}`);
-        }
-        for (const c of cRes.Results ?? []) {
-            if (c.ID && c.ConceptType) conceptTypeById.Set(c.ID, c.ConceptType);
-        }
-    }
+    const conceptTypeById = await LoadConceptTypesById(conceptIds, contextUser, provider);
 
     // Finding 753: single canonical EvaluateHumanAIAgreement; track all observed classes so classes
     // with 0 blind decisions explicitly surface "Not enough data" rather than silently vanishing.

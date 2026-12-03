@@ -8,7 +8,7 @@
  *   Draft rescore preserving asserted `ExtractionConfidence`, server-only score tamper refusal),
  *   strict AI Reviewer model separation (`AIReviewerModelID !== ProposingModelID`) using 2 real
  *   active `MJ: AI Models` rows, structured `ReviewBrief` JSON persistence, D41 blind-recommendation
- *   sampling guard, `RecordHumanOverrule`, and `LoadOverruleCalibrationContext` (local few-shot
+ *   sampling guard, settlement-only `HumanOverruleReason` enforcement, and `LoadOverruleCalibrationContext` (local few-shot
  *   overrules + counts-only cross-graph stats with zero proposal text leak).
  * - `W5P2` (Slice 5.3 + Frozen Tests #9, #10, #11, #12 — D28, D30, D31, D32, D41, D42, D54, D61):
  *   Default `'Review'` mode refusal (FT #9), `MJGraphDecisionClassEntityServer` direct-human +
@@ -28,7 +28,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { CompositeKey, RunView, ServerOperationScopeManager, type UserInfo } from '@memberjunction/core';
+import { BaseEntity, CompositeKey, RunView, ServerOperationScopeManager, type UserInfo } from '@memberjunction/core';
 import { ActionEngineServer } from '@memberjunction/actions';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
@@ -48,10 +48,10 @@ import {
     StampProposalImpactAndConfidence,
     VerifyStoredProposalScoreDeterminism,
     WithdrawCanonGovernanceRequest,
+    type CanonProposalBlindReviewRecord,
     type MJActionEntity,
     type MJActionParamEntity,
     type MJAIAgentLearningCycleProposalEntity,
-    type MJAIAgentProposalBlindReviewEntity,
     type MJAIAgentRequestEntity,
     type MJAIConfigurationEntity,
     type MJAIPromptEntity,
@@ -590,11 +590,48 @@ async function verifyW5P1BlindWithholdingAndBatchRunner(
     AssertEqual(redactedBrief['IsRecommendationHidden'], true, 'Decision A50: ReviewBrief must keep IsRecommendationHidden=true');
     AssertEqual(redactedBrief['Recommendation'], null, 'Decision A50: ledger ReviewBrief.Recommendation must be null while unsettled');
 
+    // Finding 786: raw SQL reload proving the persisted ledger columns are NULL BEFORE settlement!
+    const rawLedgerBefore = await ExecDialectSQL<{
+        AIReviewerDecision: string | null;
+        AIReviewerRationale: string | null;
+        AIReviewerConfidence: number | null;
+    }>(
+        ctx,
+        `SELECT ${QuoteIdent(ctx, 'AIReviewerDecision')}, ${QuoteIdent(ctx, 'AIReviewerRationale')}, ${QuoteIdent(ctx, 'AIReviewerConfidence')} ` +
+            `FROM ${QuoteTable(ctx, 'AIAgentLearningCycleProposal')} WHERE ${QuoteIdent(ctx, 'ID')} = '${EscapeSQLString(blindRecorded.ProposalID)}'`,
+    );
+    AssertEqual(rawLedgerBefore.length, 1, 'Finding 786: raw DB ledger row must exist before settlement');
+    AssertEqual(rawLedgerBefore[0].AIReviewerDecision, null, 'Finding 786: raw DB ledger AIReviewerDecision must be NULL before settlement');
+    AssertEqual(rawLedgerBefore[0].AIReviewerRationale, null, 'Finding 786: raw DB ledger AIReviewerRationale must be NULL before settlement');
+    AssertEqual(rawLedgerBefore[0].AIReviewerConfidence, null, 'Finding 786: raw DB ledger AIReviewerConfidence must be NULL before settlement');
+
+    const rawBlindBefore = await ExecDialectSQL<{
+        ID: string;
+        AIReviewerDecision: string | null;
+        RevealedAt: Date | string | null;
+    }>(
+        ctx,
+        `SELECT ${QuoteIdent(ctx, 'ID')}, ${QuoteIdent(ctx, 'AIReviewerDecision')}, ${QuoteIdent(ctx, 'RevealedAt')} ` +
+            `FROM ${QuoteTable(ctx, 'AIAgentProposalBlindReview')} WHERE ${QuoteIdent(ctx, 'ProposalID')} = '${EscapeSQLString(blindRecorded.ProposalID)}'`,
+    );
+    AssertEqual(rawBlindBefore.length, 1, 'Decision A50: blind vault table must contain 1 row before settlement');
+    AssertEqual(rawBlindBefore[0].AIReviewerDecision, 'Approve', 'Decision A50: blind vault row must hold hidden AIReviewerDecision');
+    AssertEqual(rawBlindBefore[0].RevealedAt, null, 'Decision A50: blind vault row RevealedAt must be NULL before settlement');
+
+    // Findings 771 & 786: prove EVERY non-system read path on MJ: AI Agent Proposal Blind Reviews is refused
+    // for BOTH steward AND a human Owner caller with the exact Decision A50 / server-only refusal reason!
+    const ownerProbe = await CreateWave5User(ctx, lookups.UIRoleID, 'UI', 'W5P1 OwnerProbe', suffix, tracker);
+    ownerProbe.Type = 'Owner';
     const rv = RunView.FromMetadataProvider(ctx.Provider);
-    // Non-system caller MUST be refused reading server-only MJ: AI Agent Proposal Blind Reviews!
-    let stewardBlindBlocked = false;
-    try {
-        const stewardBlindRv = await rv.RunView<Pick<MJAIAgentProposalBlindReviewEntity, 'ID' | 'AIReviewerDecision'>>(
+    const blindEntity = ctx.Provider.EntityByName(PROPOSAL_BLIND_REVIEW_ENTITY);
+    Assert(Boolean(blindEntity), 'Decision A50: MJ: AI Agent Proposal Blind Reviews entity metadata must exist');
+
+    for (const [label, probeUser] of [
+        ['steward', steward],
+        ['owner', ownerProbe],
+    ] as const) {
+        // Path 1: Direct RunView returns clean Success: false with Decision A50 refusal message (Finding 792)
+        const blindRv = await rv.RunView<Pick<CanonProposalBlindReviewRecord, 'ID' | 'AIReviewerDecision'>>(
             {
                 EntityName: PROPOSAL_BLIND_REVIEW_ENTITY,
                 Fields: ['ID', 'AIReviewerDecision'],
@@ -602,29 +639,141 @@ async function verifyW5P1BlindWithholdingAndBatchRunner(
                 ResultType: 'simple',
                 BypassCache: true,
             },
-            steward,
+            probeUser,
         );
-        stewardBlindBlocked = !stewardBlindRv.Success || stewardBlindRv.Results.length === 0;
-    } catch (err: unknown) {
-        stewardBlindBlocked = String(err).includes('Decision A50') || String(err).includes('Access denied');
+        Assert(
+            !blindRv.Success &&
+                blindRv.Results.length === 0 &&
+                Boolean(
+                    blindRv.ErrorMessage?.includes('Decision A50') ||
+                        blindRv.ErrorMessage?.includes('does not have read permissions'),
+                ),
+            `Finding 771/786 (${label}): RunView on blind review store must fail with explicit refusal, got Success=${String(blindRv.Success)} Error='${blindRv.ErrorMessage}'`,
+        );
+
+        // Path 2: Direct InnerLoad on entity object returns false
+        const blindObj = await ctx.Provider.GetEntityObject<BaseEntity>(PROPOSAL_BLIND_REVIEW_ENTITY, probeUser);
+        AssertEqual(
+            await blindObj.InnerLoad(CompositeKey.FromID(rawBlindBefore[0].ID)), // first-pk-ok: MJ: AI Agent Proposal Blind Reviews single PK ID
+            false,
+            `Finding 771 (${label}): InnerLoad on blind review store must return false`,
+        );
+
+        // Path 3: Subquery on vwAIAgentProposalBlindReviews & AIAgentProposalBlindReview via ClientClauseScreen
+        // (the API/GraphQL client-clause entry gate on GenericDatabaseProvider)
+        const clauseScreener = ctx.Provider as unknown as {
+            ScreenClientClause?: (
+                clause: string | null | undefined,
+                label: string,
+                contextUser?: UserInfo,
+                entityInfo?: unknown,
+            ) => void;
+        };
+        Assert(
+            typeof clauseScreener.ScreenClientClause === 'function',
+            `Finding 771 (${label}): provider must expose ScreenClientClause`,
+        );
+        const graphsEntity = ctx.Provider.EntityByName('MJ: Graphs');
+        for (const [clauseLabel, clauseSql] of [
+            [
+                'ExtraFilter(view)',
+                `[ID] = '${EscapeSQLString(graphA.ID)}' AND EXISTS (SELECT 1 FROM ${QuoteTable(ctx, 'vwAIAgentProposalBlindReviews')} WHERE ${QuoteIdent(ctx, 'ProposalID')} = '${EscapeSQLString(blindRecorded.ProposalID)}')`,
+            ],
+            [
+                'ExtraFilter(table)',
+                `[ID] = '${EscapeSQLString(graphA.ID)}' AND EXISTS (SELECT 1 FROM ${QuoteTable(ctx, 'AIAgentProposalBlindReview')} WHERE ${QuoteIdent(ctx, 'ProposalID')} = '${EscapeSQLString(blindRecorded.ProposalID)}')`,
+            ],
+            [
+                'OrderBy(view)',
+                `(SELECT MAX(${QuoteIdent(ctx, 'AIReviewerDecision')}) FROM ${QuoteTable(ctx, 'vwAIAgentProposalBlindReviews')})`,
+            ],
+        ] as const) {
+            let screenErr = '';
+            try {
+                clauseScreener.ScreenClientClause!(clauseSql, clauseLabel, probeUser, graphsEntity);
+            } catch (e) {
+                screenErr = e instanceof Error ? e.message : String(e);
+            }
+            Assert(
+                Boolean(
+                    screenErr.includes('server-only') ||
+                        screenErr.includes('Decision A50') ||
+                        screenErr.includes('entity base view') ||
+                        screenErr.includes('not readable'),
+                ),
+                `Finding 771 (${label}): ScreenClientClause ${clauseLabel} on blind store must throw refusal, got '${screenErr}'`,
+            );
+        }
+
+        // Path 4: MJ: Record Changes count_only + ChangesJSON probe targeting blindEntity.ID
+        let rcBlockedByThrow = false;
+        let rcCountRv: Awaited<ReturnType<typeof rv.RunView>> | null = null;
+        try {
+            rcCountRv = await rv.RunView(
+                {
+                    EntityName: 'MJ: Record Changes',
+                    ExtraFilter: `[EntityID] = '${EscapeSQLString(blindEntity!.ID)}'`,
+                    ResultType: 'count_only',
+                    BypassCache: true,
+                },
+                probeUser,
+            );
+        } catch (e) {
+            const msg = e instanceof Error ? e.message : String(e);
+            rcBlockedByThrow = msg.includes('Decision A50') || msg.includes('server-only');
+            if (!rcBlockedByThrow) {
+                throw e;
+            }
+        }
+        Assert(
+            rcBlockedByThrow ||
+                (rcCountRv !== null &&
+                    ((!rcCountRv.Success && Boolean(rcCountRv.ErrorMessage?.includes('Decision A50'))) ||
+                        rcCountRv.TotalRowCount === 0)),
+            `Finding 771 (${label}): Record Changes count_only probe on blind review EntityID must be refused or return 0`,
+        );
+
+        // Path 5: Saved / Ad-hoc SQL query validation (GenericDatabaseProvider.ValidateQueryForExecution)
+        const queryValidator = ctx.Provider as unknown as {
+            ValidateQueryForExecution?: (
+                query: {
+                    ID?: string;
+                    Name?: string;
+                    Status?: string;
+                    SQL?: string;
+                    GetPlatformSQL?: (platform: string) => string;
+                },
+                user: UserInfo,
+            ) => Promise<void>;
+        };
+        if (typeof queryValidator.ValidateQueryForExecution === 'function') {
+            const blindQuerySql = `SELECT ${QuoteIdent(ctx, 'ID')}, ${QuoteIdent(ctx, 'AIReviewerDecision')} FROM ${QuoteTable(ctx, 'vwAIAgentProposalBlindReviews')}`;
+            let qErr = '';
+            try {
+                await queryValidator.ValidateQueryForExecution(
+                    {
+                        ID: `blind-probe-${label}`,
+                        Name: `BlindProbe_${label}`,
+                        Status: 'Approved',
+                        SQL: blindQuerySql,
+                        GetPlatformSQL: () => blindQuerySql,
+                    },
+                    probeUser,
+                );
+            } catch (e) {
+                qErr = e instanceof Error ? e.message : String(e);
+            }
+            Assert(
+                Boolean(
+                    qErr.includes('Decision A50') ||
+                        qErr.includes('server-only') ||
+                        qErr.includes('not permitted') ||
+                        qErr.includes('does not exist or you do not have permission'),
+                ),
+                `Finding 771 (${label}): Approved RunQuery against vwAIAgentProposalBlindReviews must throw refusal even for Owner, got '${qErr}'`,
+            );
+        }
     }
-    Assert(
-        stewardBlindBlocked,
-        'Decision A50: non-system caller MUST NOT read server-only MJ: AI Agent Proposal Blind Reviews',
-    );
-    const sysBlindRv = await rv.RunView<Pick<MJAIAgentProposalBlindReviewEntity, 'ID' | 'AIReviewerDecision' | 'RevealedAt'>>(
-        {
-            EntityName: PROPOSAL_BLIND_REVIEW_ENTITY,
-            Fields: ['ID', 'AIReviewerDecision', 'RevealedAt'],
-            ExtraFilter: `[ProposalID] = '${EscapeSQLString(blindRecorded.ProposalID)}'`,
-            ResultType: 'simple',
-            BypassCache: true,
-        },
-        ctx.User,
-    );
-    Assert(sysBlindRv.Success && sysBlindRv.Results.length === 1, 'Decision A50: system user must find stored blind review vault row');
-    AssertEqual(sysBlindRv.Results[0].AIReviewerDecision, 'Approve', 'Decision A50: blind vault row must hold hidden AIReviewerDecision');
-    AssertEqual(sysBlindRv.Results[0].RevealedAt, null, 'Decision A50: blind vault row RevealedAt must be NULL before settlement');
 
     // Settle blind proposal as Approved (agreeing) via real MJ: AI Agent Requests save with normal Response text ->
     // Decision A50 reveals secret verdict atomically inside settlement tx, and Finding 596 MUST NOT stamp HumanOverruleReason!
@@ -644,17 +793,15 @@ async function verifyW5P1BlindWithholdingAndBatchRunner(
     AssertEqual(postSettle.HumanOverruleReason, null, 'Finding 596: agreement MUST NOT stamp HumanOverruleReason from request.Response');
     const postBrief = JSON.parse(postSettle.ReviewBrief ?? '{}') as Record<string, unknown>;
     Assert(postBrief['Recommendation'] != null, 'Decision A50: settlement must splice revealed Recommendation into ReviewBrief');
-    const postBlindRv = await rv.RunView<Pick<MJAIAgentProposalBlindReviewEntity, 'ID' | 'RevealedAt'>>(
-        {
-            EntityName: PROPOSAL_BLIND_REVIEW_ENTITY,
-            Fields: ['ID', 'RevealedAt'],
-            ExtraFilter: `[ProposalID] = '${EscapeSQLString(blindRecorded.ProposalID)}'`,
-            ResultType: 'simple',
-            BypassCache: true,
-        },
-        ctx.User,
+    const rawBlindAfter = await ExecDialectSQL<{ ID: string; RevealedAt: Date | string | null }>(
+        ctx,
+        `SELECT ${QuoteIdent(ctx, 'ID')}, ${QuoteIdent(ctx, 'RevealedAt')} ` +
+            `FROM ${QuoteTable(ctx, 'AIAgentProposalBlindReview')} WHERE ${QuoteIdent(ctx, 'ProposalID')} = '${EscapeSQLString(blindRecorded.ProposalID)}'`,
     );
-    Assert(postBlindRv.Success && postBlindRv.Results.length === 1 && postBlindRv.Results[0].RevealedAt != null, 'Decision A50: blind vault row must stamp RevealedAt on settlement');
+    Assert(
+        rawBlindAfter.length === 1 && rawBlindAfter[0].RevealedAt != null,
+        'Decision A50: blind vault row must stamp RevealedAt on settlement',
+    );
 
     // 2. Findings 633, 728, 742 & 744: exercise the REAL production `Review Canon Proposals` action
     // through `ActionEngineServer.Instance.RunAction` on the scan path (NO ProposalID, NO ReviewerModelID,
@@ -857,9 +1004,12 @@ async function verifyW5P1ProductionReviewActionAndExpiry(
 
     const tempEntities: Array<{ Delete(): Promise<boolean> }> = [];
     const origExecutePrompt = AIPromptRunner.prototype.ExecutePrompt;
+    let primaryError: unknown = null;
     try {
         const reviewAction = await ensureW5P1ActionAndReviewerConfig(ctx, lookups, tempEntities);
+        let observedBlindRedactionFlag: boolean | undefined;
         AIPromptRunner.prototype.ExecutePrompt = async function <T>(promptParams: AIPromptParams): Promise<AIPromptRunResult<T>> {
+            observedBlindRedactionFlag = promptParams.OmitResultAndMessagesInRunLog;
             const chosenModelId = promptParams.override?.modelId ?? lookups.ModelBID;
             return {
                 success: true,
@@ -910,19 +1060,19 @@ async function verifyW5P1ProductionReviewActionAndExpiry(
         Assert(Array.isArray(parsedBrief.Dependents) && parsedBrief.Dependents.length >= 1, 'Finding 765: ReviewBrief must include non-empty Dependents');
         Assert(Array.isArray(parsedBrief.CaseFor) && parsedBrief.CaseFor.length >= 1, 'Finding 744: ReviewBrief must include CaseFor');
         Assert(Array.isArray(parsedBrief.CaseAgainst) && parsedBrief.CaseAgainst.length >= 1, 'Finding 744: ReviewBrief must include CaseAgainst');
+        AssertEqual(
+            observedBlindRedactionFlag,
+            parsedBrief.IsRecommendationHidden === true,
+            'Finding 772: AIPromptParams.OmitResultAndMessagesInRunLog must match blind-sample flag',
+        );
         if (parsedBrief.IsRecommendationHidden) {
             AssertEqual(parsedBrief.Recommendation, null, 'Decision A50: blind-sampled ledger ReviewBrief must keep Recommendation=null until settlement');
-            const vaultRes = await RunView.FromMetadataProvider(ctx.Provider).RunView<Pick<MJAIAgentProposalBlindReviewEntity, 'ID' | 'AIReviewerDecision'>>(
-                {
-                    EntityName: PROPOSAL_BLIND_REVIEW_ENTITY,
-                    Fields: ['ID', 'AIReviewerDecision'],
-                    ExtraFilter: `[ProposalID] = '${EscapeSQLString(batchRecorded.ProposalID)}'`,
-                    ResultType: 'simple',
-                    BypassCache: true,
-                },
-                ctx.User,
+            const vaultRows = await ExecDialectSQL<{ ID: string; AIReviewerDecision: string | null }>(
+                ctx,
+                `SELECT ${QuoteIdent(ctx, 'ID')}, ${QuoteIdent(ctx, 'AIReviewerDecision')} ` +
+                    `FROM ${QuoteTable(ctx, 'AIAgentProposalBlindReview')} WHERE ${QuoteIdent(ctx, 'ProposalID')} = '${EscapeSQLString(batchRecorded.ProposalID)}'`,
             );
-            Assert(vaultRes.Success && vaultRes.Results.length === 1, 'Decision A50: blind-sampled scanned proposal must persist secret verdict in blind review vault');
+            AssertEqual(vaultRows.length, 1, 'Decision A50: blind-sampled scanned proposal must persist secret verdict in blind review vault');
         } else {
             Assert(parsedBrief.Recommendation != null, 'Finding 744: non-blind ReviewBrief must include Recommendation');
         }
@@ -968,6 +1118,9 @@ async function verifyW5P1ProductionReviewActionAndExpiry(
         const retiredConcept = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
         Assert(await retiredConcept.InnerLoad(CompositeKey.FromID(expiredConcept.ID)), 'Finding 742: retired concept must load'); // first-pk-ok: MJ: Graph Concepts single PK ID
         AssertEqual(retiredConcept.Status, 'Deprecated', 'Finding 742: rejecting an expired Provisional ratification must retire the concept to Deprecated');
+    } catch (err: unknown) {
+        primaryError = err;
+        throw err;
     } finally {
         AIPromptRunner.prototype.ExecutePrompt = origExecutePrompt;
         const cleanupErrors: string[] = [];
@@ -981,9 +1134,14 @@ async function verifyW5P1ProductionReviewActionAndExpiry(
                 cleanupErrors.push(`temp entity #${i}: ${cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr)}`);
             }
         }
-        await ActionEngineServer.Instance.Config(true, ctx.User, ctx.Provider);
-        await AIEngine.Instance.Config(true, ctx.User, ctx.Provider);
-        if (cleanupErrors.length > 0) {
+        try {
+            await ActionEngineServer.Instance.Config(true, ctx.User, ctx.Provider);
+            await AIEngine.Instance.Config(true, ctx.User, ctx.Provider);
+        } catch (reloadErr: unknown) {
+            cleanupErrors.push(`engine reload: ${reloadErr instanceof Error ? reloadErr.message : String(reloadErr)}`);
+        }
+        // Finding 794: never mask a primary failure with cleanup errors.
+        if (cleanupErrors.length > 0 && !primaryError) {
             throw new Error(`Finding 765: W5P1 temp entity cleanup failed: ${cleanupErrors.join('; ')}`);
         }
     }

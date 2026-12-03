@@ -415,15 +415,22 @@ describe('Wave 5 Slice 5.4: Stewards Review Queue, D41 Fleet View & D43 Delete W
 
         it('computes D41 counts-only Fleet View rows using unbiased blind-sample agreement (Finding 739) and D43 sole-source concept warnings', () => {
             // Visible-only proposals MUST NOT inflate AgreementRate or trigger AutonomySuggestion!
+            const visibleReqIds = new Set(Array.from({ length: 51 }, (_, i) => makeUuid('76000000', i + 1)));
             const visibleOnly = Array.from({ length: 51 }, (_, i) => ({
                 ProposalType: 'Add Synonym' as const,
                 Status: i < 50 ? ('Applied' as const) : ('Rejected' as const),
                 AIReviewerDecision: 'Approve' as const,
                 PromotionRoute: 'Human' as const,
+                ApprovalRequestID: makeUuid('76000000', i + 1),
                 HumanOverruleReason: i < 50 ? null : 'Duplicate synonym already exists',
                 ReviewBrief: JSON.stringify({ IsRecommendationHidden: false }),
             }));
-            const visibleRows = BuildFleetRowsForReadableGraph({ ID: GRAPH_A, Name: 'Core Canon', CanApprove: true }, [], visibleOnly);
+            const visibleRows = BuildFleetRowsForReadableGraph(
+                { ID: GRAPH_A, Name: 'Core Canon', CanApprove: true },
+                [],
+                visibleOnly,
+                { HumanSettledRequestIds: visibleReqIds },
+            );
             expect(visibleRows[0].BlindDecisionCount).toBe(0);
             expect(visibleRows[0].AgreementRate).toBeNull();
             expect(visibleRows[0].OverallAgreementRate).toBeCloseTo(50 / 51, 5);
@@ -431,6 +438,7 @@ describe('Wave 5 Slice 5.4: Stewards Review Queue, D41 Fleet View & D43 Delete W
 
             // Blind-sampled proposals drive unbiased AgreementRate and AutonomySuggestion;
             // Finding 753: auto-promoted rows (PromotionRoute='Approved by Policy', no human request) MUST be excluded!
+            const blindReqIds = new Set(Array.from({ length: 51 }, (_, i) => makeUuid('77000000', i + 1)));
             const blindSettled = [
                 ...Array.from({ length: 51 }, (_, i) => ({
                     ProposalType: 'Add Synonym' as const,
@@ -451,7 +459,12 @@ describe('Wave 5 Slice 5.4: Stewards Review Queue, D41 Fleet View & D43 Delete W
                     ReviewBrief: JSON.stringify({ IsRecommendationHidden: true }),
                 },
             ];
-            const rows = BuildFleetRowsForReadableGraph({ ID: GRAPH_A, Name: 'Core Canon', CanApprove: true }, [], blindSettled);
+            const rows = BuildFleetRowsForReadableGraph(
+                { ID: GRAPH_A, Name: 'Core Canon', CanApprove: true },
+                [],
+                blindSettled,
+                { HumanSettledRequestIds: blindReqIds },
+            );
             expect(rows).toHaveLength(1);
             expect(rows[0].Mode).toBe('Review');
             expect(rows[0].DecisionCount).toBe(51);
@@ -472,10 +485,12 @@ describe('Wave 5 Slice 5.4: Stewards Review Queue, D41 Fleet View & D43 Delete W
                         Status: 'Applied',
                         AIReviewerDecision: 'Approve',
                         PromotionRoute: 'Human',
+                        ApprovalRequestID: makeUuid('78000000', 1),
                         HumanOverruleReason: null,
                         ReviewBrief: JSON.stringify({ IsRecommendationHidden: true }),
                     },
                 ],
+                { HumanSettledRequestIds: new Set([makeUuid('78000000', 1)]) },
             );
             expect(typedRows[0].DecisionClass).toBe('Create Canon Concept:Policy');
 
@@ -548,6 +563,76 @@ describe('Wave 5 Slice 5.4: Stewards Review Queue, D41 Fleet View & D43 Delete W
             expect(provider.SavedRecords.slice(1).every((r) => r.Status === 'Approved')).toBe(true);
             expect(comp.VisibleItems).toHaveLength(0);
         });
+
+        it('Findings 782 & 785: surfaces AIReviewState failure label, resets failed review, and requires/sends extensionReason separately on Ratify Provisional Item', async () => {
+            vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockResolvedValue(true);
+
+            const ratReqId = makeUuid('10000002', 1);
+            const ratPropId = makeUuid('20000002', 1);
+            const provider = new MockDashboardProvider(makeUser(USER_STEWARD), (params) => {
+                if (params.EntityName === AGENT_REQUESTS_ENTITY) {
+                    return makeOkResult([
+                        { ID: ratReqId, Status: 'Requested', Request: 'Ratify', RequestTypeID: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID, Priority: 60, RequestedAt: new Date('2026-12-01T00:00:00Z'), ResponseSchema: null },
+                    ]);
+                }
+                if (params.EntityName === 'MJ: AI Agent Learning Cycle Proposals') {
+                    return makeOkResult([
+                        {
+                            ID: ratPropId,
+                            ApprovalRequestID: ratReqId,
+                            PrimaryScopeRecordID: GRAPH_A,
+                            Title: 'Ratify Provisional Term',
+                            Claim: 'Expired provisional term',
+                            Rationale: 'Window elapsed',
+                            ProposalType: 'Ratify Provisional Item',
+                            ImpactLevel: 'Medium',
+                            ConfidenceScore: 0.7,
+                            PromotionRoute: 'Provisional',
+                            ReviewByDate: new Date('2026-11-30T00:00:00Z'),
+                            ReviewBrief: null,
+                            AIReviewerDecision: null,
+                            AIReviewerRationale: null,
+                            AIReviewerConfidence: null,
+                            AIReviewerModelID: null,
+                            AIReviewState: 'Failed',
+                            AIReviewAttemptCount: 3,
+                            AIReviewLastError: 'Reviewer model timeout',
+                            Status: 'Awaiting Approval',
+                        },
+                    ]);
+                }
+                return makeOkResult([]);
+            });
+
+            const comp = new CanonReviewQueueComponent();
+            comp.Provider = provider.AsMetadataProvider();
+            const resetSpy = vi.fn().mockResolvedValue({ Success: true, Message: 'Reset OK' });
+            comp.ResetAIReviewHandler = resetSpy;
+            await comp.ngOnInit();
+
+            expect(comp.VisibleItems).toHaveLength(1);
+            const item = comp.VisibleItems[0];
+            expect(comp.FormatAIReviewStatus(item)).toContain('AI Review Failed (3 attempts)');
+            expect(comp.IsRatificationProposal(item)).toBe(true);
+
+            // Finding 782: ResetFailedAIReview triggers ResetAIReviewHandler with ProposalID
+            await comp.ResetFailedAIReview(item);
+            expect(resetSpy).toHaveBeenCalledWith(ratPropId, expect.any(String));
+
+            // Finding 785: extending Provisional ratification without ExtensionReasonInput is blocked
+            await comp.SettleSingleItem(item, 'Provisional');
+            expect(comp.LoadError).toContain('Extension Reason');
+            expect(provider.SavedRecords).toHaveLength(0);
+
+            // Providing ExtensionReasonInput sends extensionReason separately (no humanOverruleReason)
+            comp.ExtensionReasonInput = 'Waiting for legal sign-off in Q1';
+            await comp.SettleSingleItem(item, 'Provisional');
+            expect(provider.SavedRecords).toHaveLength(1);
+            const parsedPayload = JSON.parse(provider.SavedRecords[0].ResponseData ?? '{}') as Record<string, string>;
+            expect(parsedPayload['decision']).toBe('provisional');
+            expect(parsedPayload['extensionReason']).toBe('Waiting for legal sign-off in Q1');
+            expect(parsedPayload['humanOverruleReason']).toBeUndefined();
+        });
     });
 
     describe('CanonFleetViewComponent (D41)', () => {
@@ -606,6 +691,35 @@ describe('Wave 5 Slice 5.4: Stewards Review Queue, D41 Fleet View & D43 Delete W
             await fleet.OnModeChanged(readOnlyRow, 'Auto');
             expect(fleet.LoadError).toContain('requires Approve permission');
             expect(provider.SavedRecords).toHaveLength(1);
+        });
+
+        it('Findings 787 & 793: fails closed on MJ: AI Agent Requests read error instead of showing zero', async () => {
+            vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockResolvedValue(true);
+            vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockResolvedValue(true);
+
+            const failProvider = new MockDashboardProvider(makeUser(USER_STEWARD), (params) => {
+                if (params.EntityName === 'MJ: Graphs') {
+                    return makeOkResult([{ ID: GRAPH_A, Name: 'Core Canon', GraphType: 'Canon', Status: 'Active' }]);
+                }
+                if (params.EntityName === 'MJ: Graph Decision Classes') {
+                    return makeOkResult([]);
+                }
+                if (params.EntityName === 'MJ: AI Agent Learning Cycle Proposals') {
+                    return makeOkResult([
+                        { PrimaryScopeRecordID: GRAPH_A, ProposalType: 'Add Synonym', Status: 'Applied', AIReviewerDecision: 'Approve', ApprovalRequestID: makeUuid('71000001', 1), PromotionRoute: 'Human', AppliedGraphConceptID: null, HumanOverruleReason: null },
+                    ]);
+                }
+                if (params.EntityName === AGENT_REQUESTS_ENTITY) {
+                    return { ...makeOkResult([]), Success: false, ErrorMessage: 'request store offline' };
+                }
+                return makeOkResult([]);
+            });
+
+            const fleet = new CanonFleetViewComponent();
+            fleet.Provider = failProvider.AsMetadataProvider();
+            await fleet.ngOnInit();
+            expect(fleet.LoadError).toContain('request store offline');
+            expect(fleet.GraphGroups).toHaveLength(0);
         });
     });
 

@@ -293,6 +293,9 @@ export class AIPromptRunner extends BaseModelRunner {
    * runner with a copy of the params (see {@link ShareNativeRerender}).
    */
   private static readonly _nativeRerenderers = new WeakMap<AIPromptParams, (data: Record<string, unknown>) => Promise<string>>();
+  /** Tracks prompt runs whose input messages and output results must be redacted in `MJ: AI Prompt Runs` (Finding 772). */
+  private static readonly _redactedRunLogs = new WeakSet<MJAIPromptRunEntityExtended>();
+  private static readonly REDACTED_BLIND_LOG_MARKER = '[redacted: blind calibration sample]';
   /** Per result: the prompt run's `Messages`, when the attempt sent a prompt rendered again for its own path. */
   private static readonly _rerenderedMessages = new WeakMap<ChatResult, string>();
   /** Per result: media attachments stripped because the executed driver did not support their MIME type. */
@@ -624,10 +627,11 @@ export class AIPromptRunner extends BaseModelRunner {
 
       // Update prompt run with error if it was created
       if (promptRun) {
+        const isRedactedLog = AIPromptRunner._redactedRunLogs.has(promptRun);
         promptRun.CompletedAt = endTime;
         promptRun.ExecutionTimeMS = executionTimeMS;
         promptRun.Success = false;
-        promptRun.Result = `ERROR: ${error.message}`;
+        promptRun.Result = isRedactedLog ? AIPromptRunner.REDACTED_BLIND_LOG_MARKER : `ERROR: ${error.message}`;
         
         // Set Status and Cancelled based on error type
         if (error.message.includes('cancelled')) {
@@ -636,7 +640,7 @@ export class AIPromptRunner extends BaseModelRunner {
           promptRun.CancellationReason = 'user_requested';
         } else {
           promptRun.Status = 'Failed';
-          promptRun.ErrorDetails = error.message;
+          promptRun.ErrorDetails = isRedactedLog ? AIPromptRunner.REDACTED_BLIND_LOG_MARKER : error.message;
         }
         
         const saveResult = await promptRun.Save({ SaveReturnMode: 'datestamps_only' });
@@ -4595,9 +4599,16 @@ export class AIPromptRunner extends BaseModelRunner {
     // (data, templateData) that the run's template-data capture mode allows.
     // Also capture callers that supply conversationMessages directly (e.g. templateMessageRole='none',
     // no rendered system prompt) — otherwise their assembled prompt would never be persisted.
-    const storedMessages = this.storedMessagesJSON(prompt, params, model, systemPromptText, vendorId);
-    if (storedMessages) {
-      promptRun.Messages = storedMessages;
+    // Finding 772: when OmitResultAndMessagesInRunLog is set (e.g., D41 blind-sampled Canon review),
+    // record this promptRun in _redactedRunLogs and store only a fixed redaction marker in Messages.
+    if (params.OmitResultAndMessagesInRunLog === true) {
+      AIPromptRunner._redactedRunLogs.add(promptRun);
+      promptRun.Messages = JSON.stringify([{ role: 'system', content: AIPromptRunner.REDACTED_BLIND_LOG_MARKER }]);
+    } else {
+      const storedMessages = this.storedMessagesJSON(prompt, params, model, systemPromptText, vendorId);
+      if (storedMessages) {
+        promptRun.Messages = storedMessages;
+      }
     }
 
     // Populate new retry tracking columns with initial values
@@ -4766,9 +4777,11 @@ export class AIPromptRunner extends BaseModelRunner {
         // happened, which is the honest value.
         run.ToolCallingMode = GetToolCallingMode(modelResult) ?? null;
         // The prompt this attempt actually sent, when it was rendered again for its own path.
-        const rerenderedMessages = AIPromptRunner._rerenderedMessages.get(modelResult);
-        if (rerenderedMessages) {
-          run.Messages = rerenderedMessages;
+        if (!AIPromptRunner._redactedRunLogs.has(run)) {
+          const rerenderedMessages = AIPromptRunner._rerenderedMessages.get(modelResult);
+          if (rerenderedMessages) {
+            run.Messages = rerenderedMessages;
+          }
         }
         this.applyChatResultFields(run, prompt, modelResult, parsedResult, endTime, executionTimeMS, validationAttempts, cumulativeTokens);
       }
@@ -4828,7 +4841,11 @@ export class AIPromptRunner extends BaseModelRunner {
       resultToSave = JSON.stringify(parsedResult.result);
     }
     
-    promptRun.Result = resultToSave;
+    const isRedactedLog = AIPromptRunner._redactedRunLogs.has(promptRun);
+    promptRun.Result = isRedactedLog ? AIPromptRunner.REDACTED_BLIND_LOG_MARKER : resultToSave;
+    if (isRedactedLog && promptRun.ErrorMessage) {
+      promptRun.ErrorMessage = AIPromptRunner.REDACTED_BLIND_LOG_MARKER;
+    }
 
     // Extract token usage and cost - use cumulative if retries occurred
     if (cumulativeTokens && validationAttempts && validationAttempts.length > 1) {
@@ -4926,11 +4943,11 @@ export class AIPromptRunner extends BaseModelRunner {
         }
       }
       
-      // Store detailed attempts in JSON columns
+      // Store detailed attempts in JSON columns (redacted when OmitResultAndMessagesInRunLog is set, Finding 772)
       promptRun.ValidationAttempts = JSON.stringify(validationAttempts.map(a => ({
         attemptNumber: a.attemptNumber,
         success: a.success,
-        errorMessage: a.errorMessage,
+        errorMessage: isRedactedLog ? AIPromptRunner.REDACTED_BLIND_LOG_MARKER : a.errorMessage,
         validationErrorCount: a.validationErrors?.length || 0,
         timestamp: a.timestamp.toISOString(),
         outputLength: a.rawOutput?.length || 0

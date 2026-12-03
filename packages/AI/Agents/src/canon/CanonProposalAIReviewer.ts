@@ -29,6 +29,7 @@ import {
     ApplyAutomaticProposalPromotion,
     ClassifyReviewBriefBlindSample,
     EvaluateHumanAIAgreement,
+    FormatDecisionClassKey,
     GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
     type AutomaticProposalPromotionResult,
     type MJAIAgentLearningCycleProposalEntity,
@@ -38,6 +39,7 @@ import { AIEngine } from '@memberjunction/aiengine';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
 import { CleanAndParseJSON, EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
+    LoadConceptTypesById,
     LoadHumanSettledRequestIds,
     PersistCanonAIReviewStampAtomically,
     ReadCanonKnowledgeHubNumericSetting,
@@ -46,6 +48,7 @@ import {
     BuildCanonReviewBrief,
     DEFAULT_BLIND_RECOMMENDATION_SAMPLE_RATE,
     RenderCanonReviewBriefMarkdown,
+    ShouldHideRecommendationForBlindSample,
     type CanonAIReviewerDecisionValue,
     type CanonReviewBrief,
     type CanonReviewBriefDependent,
@@ -140,6 +143,8 @@ export interface CanonAIReviewModelInput {
     readonly Dependents: readonly CanonReviewBriefDependent[];
     readonly ReviewerModelID: string;
     readonly OverruleFewShotExamples: readonly CanonOverruleFewShotExample[];
+    /** True when this proposal is a D41 blind calibration sample; suppresses plaintext result/messages in `MJ: AI Prompt Runs` (Finding 772). */
+    readonly IsBlindSample?: boolean;
     readonly ContextUser: UserInfo;
 }
 
@@ -208,6 +213,7 @@ export interface ReviewCanonProposalWithAIResult {
 interface LocalProposalHistoryRow {
     ID: string;
     ProposalType: CanonReviewProposalType;
+    AppliedGraphConceptID?: string | null;
     Title: string | null;
     Claim: string | null;
     AIReviewerDecision: MJAIAgentLearningCycleProposalEntity['AIReviewerDecision'];
@@ -220,6 +226,8 @@ interface LocalProposalHistoryRow {
 
 interface CrossGraphProposalCountRow {
     ID: string;
+    ProposalType?: CanonReviewProposalType;
+    AppliedGraphConceptID?: string | null;
     AIReviewerDecision: MJAIAgentLearningCycleProposalEntity['AIReviewerDecision'];
     Status: CanonProposalLedgerStatus;
     ApprovalRequestID?: string | null;
@@ -403,9 +411,29 @@ export function SummarizeBlindSampleAgreement(
     return summarizeAgreementRows(blindRows, humanSettledRequestIds);
 }
 
+function parseDecisionClassKey(decisionClass: string | null): {
+    readonly ProposalType: string | null;
+    readonly ConceptType: string | null;
+    readonly HasConceptTypeSuffix: boolean;
+} {
+    if (!decisionClass) return { ProposalType: null, ConceptType: null, HasConceptTypeSuffix: false };
+    const sepIdx = decisionClass.indexOf(':');
+    if (sepIdx <= 0) {
+        return { ProposalType: decisionClass.trim() || null, ConceptType: null, HasConceptTypeSuffix: false };
+    }
+    const proposalType = decisionClass.slice(0, sepIdx).trim() || null;
+    const conceptType = decisionClass.slice(sepIdx + 1).trim() || null;
+    return {
+        ProposalType: proposalType,
+        ConceptType: conceptType,
+        HasConceptTypeSuffix: Boolean(conceptType),
+    };
+}
+
 /**
- * Loads D41 overrule calibration context for a proposal's target graph (Findings 595, 596, 739, 753 & 768):
- * - Counts ONLY human-settled rows via canonical {@link EvaluateHumanAIAgreement} (excluding Policy / AI Reviewer auto-promotions).
+ * Loads D41 overrule calibration context for a proposal's target graph (Findings 595, 596, 739, 753, 768, 787 & 788):
+ * - Keys decision classes with the single canonical {@link FormatDecisionClassKey} shared by Fleet View & Batch Advisor.
+ * - Counts ONLY human-settled rows via canonical {@link EvaluateHumanAIAgreement} (excluding Policy / AI Reviewer auto-promotions and system user).
  * - Cross-graph calibration queries ONLY non-text columns (counts-only) with zero proposal text leak.
  */
 export async function LoadOverruleCalibrationContext(
@@ -460,12 +488,13 @@ export async function LoadOverruleCalibrationContext(
     const maxFewShot = Math.max(0, Math.min(MAX_OVERRULE_FEW_SHOT_EXAMPLES_LIMIT, Math.floor(configuredMaxFewShot)));
     const maxHistoryRows = Math.max(1, Math.floor(configuredMaxHistory));
 
+    const parsedClass = parseDecisionClassKey(normalizedClass);
     const graphsEntityId = resolvedProvider.EntityByName?.(GRAPHS_ENTITY)?.ID ?? null;
     const scopeEntityClause = graphsEntityId
         ? `[PrimaryScopeEntityID] = '${EscapeSQLString(graphsEntityId)}' AND `
         : '';
-    const decisionClassClause = normalizedClass
-        ? ` AND [ProposalType] = '${EscapeSQLString(normalizedClass)}'`
+    const decisionClassClause = parsedClass.ProposalType
+        ? ` AND [ProposalType] = '${EscapeSQLString(parsedClass.ProposalType)}'`
         : '';
     const escapedGraphId = EscapeSQLString(trimmedGraphId);
     const settledClause = `[AIReviewerDecision] IS NOT NULL AND [Status] IN ('Approved', 'Applied', 'Rejected')`;
@@ -486,6 +515,7 @@ export async function LoadOverruleCalibrationContext(
                         Fields: [
                             'ID',
                             'ProposalType',
+                            'AppliedGraphConceptID',
                             'Title',
                             'Claim',
                             'AIReviewerDecision',
@@ -503,7 +533,7 @@ export async function LoadOverruleCalibrationContext(
                     {
                         // D41 privacy boundary: cross-graph query requests ONLY non-text columns (counts-only).
                         EntityName: PROPOSAL_LEDGER_ENTITY,
-                        Fields: ['ID', 'AIReviewerDecision', 'Status', 'ApprovalRequestID', 'PromotionRoute'],
+                        Fields: ['ID', 'ProposalType', 'AppliedGraphConceptID', 'AIReviewerDecision', 'Status', 'ApprovalRequestID', 'PromotionRoute'],
                         ExtraFilter: `${scopeEntityClause}[PrimaryScopeRecordID] IS NOT NULL AND [PrimaryScopeRecordID] <> '${escapedGraphId}' AND ${settledClause}${decisionClassClause}`,
                         OrderBy: '__mj_UpdatedAt DESC',
                         MaxRows: maxHistoryRows,
@@ -525,11 +555,34 @@ export async function LoadOverruleCalibrationContext(
         );
     }
 
-    const localRows = localRes.Success ? (localRes.Results as LocalProposalHistoryRow[]) : [];
-    const crossRows = crossRes.Success ? (crossRes.Results as CrossGraphProposalCountRow[]) : [];
+    let localRows = localRes.Success ? (localRes.Results as LocalProposalHistoryRow[]) : [];
+    let crossRows = crossRes.Success ? (crossRes.Results as CrossGraphProposalCountRow[]) : [];
 
-    // Finding 753: identify human-settled requests (ResponseByUserID IS NOT NULL) so auto-promoted
-    // proposals NEVER count toward human-AI agreement in calibration.
+    // Finding 788: filter by canonical FormatDecisionClassKey(ProposalType, ConceptType) when a decision class is specified.
+    if (normalizedClass && parsedClass.HasConceptTypeSuffix && parsedClass.ProposalType) {
+        const conceptIds = Array.from(
+            new UUIDSet(
+                [...localRows, ...crossRows]
+                    .map((r) => r.AppliedGraphConceptID)
+                    .filter((id): id is string => typeof id === 'string' && id.trim().length > 0),
+            ),
+        );
+        const conceptTypeById = await LoadConceptTypesById(conceptIds, contextUser, resolvedProvider);
+        const normalizedTarget = FormatDecisionClassKey(
+            parsedClass.ProposalType as CanonReviewProposalType,
+            parsedClass.ConceptType,
+        ).toLowerCase();
+        const matchesClass = (row: { ProposalType?: CanonReviewProposalType; AppliedGraphConceptID?: string | null }): boolean => {
+            const pType = row.ProposalType ?? (parsedClass.ProposalType as CanonReviewProposalType);
+            const cType = row.AppliedGraphConceptID ? (conceptTypeById.Get(row.AppliedGraphConceptID) ?? null) : null;
+            return FormatDecisionClassKey(pType, cType).toLowerCase() === normalizedTarget;
+        };
+        localRows = localRows.filter(matchesClass);
+        crossRows = crossRows.filter(matchesClass);
+    }
+
+    // Findings 753 & 787: identify genuine human-settled requests (excluding auto-promotions & system user).
+    // Throws on read failure — never falls back to PromotionRoute label alone.
     const allRequestIds = Array.from(
         new UUIDSet(
             [...localRows, ...crossRows]
@@ -663,6 +716,8 @@ export class ManagedPromptCanonAIReviewerModel implements ICanonAIReviewerModel 
         if (reviewerConfig?.ID) {
             promptParams.configurationId = reviewerConfig.ID;
         }
+        // Finding 772: never persist plaintext AI reviewer decision/rationale/messages in MJ: AI Prompt Runs for blind samples.
+        promptParams.OmitResultAndMessagesInRunLog = input.IsBlindSample === true;
         promptParams.override = { modelId: input.ReviewerModelID };
         promptParams.data = {
             ProposalID: input.ProposalID,
@@ -791,14 +846,36 @@ export async function ReviewCanonProposalWithAI(
     const proposingModelId = proposal.ProposingModelID;
     AssertDistinctReviewerModel(proposingModelId, params.ReviewerModelID);
 
+    let resolvedDecisionClass = params.DecisionClass;
+    if (resolvedDecisionClass === undefined) {
+        let conceptType: string | null = null;
+        if (proposal.AppliedGraphConceptID && params.Provider) {
+            const cMap = await LoadConceptTypesById([proposal.AppliedGraphConceptID], params.ContextUser, params.Provider);
+            conceptType = cMap.Get(proposal.AppliedGraphConceptID) ?? null;
+        }
+        resolvedDecisionClass = FormatDecisionClassKey(proposal.ProposalType, conceptType);
+    }
+
     const calibrationContext =
         params.CalibrationContext ??
         (await LoadOverruleCalibrationContext(
             params.GraphID,
-            params.DecisionClass !== undefined ? params.DecisionClass : proposal.ProposalType,
+            resolvedDecisionClass,
             params.ContextUser,
             params.Provider,
         ));
+
+    // Finding 772: decide blind-sample status BEFORE running the LLM prompt so blind prompt runs redact Messages & Result.
+    const blindSampleRate =
+        params.BlindSampleRate !== undefined
+            ? params.BlindSampleRate
+            : await ReadBlindRecommendationSampleRate(params.ContextUser, params.Provider);
+    const isBlindSample =
+        params.ForceHideRecommendation === true
+            ? true
+            : params.ForceHideRecommendation === false
+              ? false
+              : ShouldHideRecommendationForBlindSample(proposal.ID, blindSampleRate);
 
     const reviewerModel = params.ReviewerModel ?? new ManagedPromptCanonAIReviewerModel();
     const modelOutput = await reviewerModel.Review({
@@ -814,6 +891,7 @@ export async function ReviewCanonProposalWithAI(
         Dependents: params.Dependents ?? [],
         ReviewerModelID: params.ReviewerModelID,
         OverruleFewShotExamples: calibrationContext.FewShotExamples,
+        IsBlindSample: isBlindSample,
         ContextUser: params.ContextUser,
     });
 
@@ -848,11 +926,6 @@ export async function ReviewCanonProposalWithAI(
             : undefined,
     );
 
-    const blindSampleRate =
-        params.BlindSampleRate !== undefined
-            ? params.BlindSampleRate
-            : await ReadBlindRecommendationSampleRate(params.ContextUser, params.Provider);
-
     const effectiveReviewerModelId = modelOutput.ActualModelID.trim();
     const brief = BuildCanonReviewBrief({
         ProposalID: proposal.ID,
@@ -878,7 +951,7 @@ export async function ReviewCanonProposalWithAI(
             CalibratedConfidence: calibratedConfidence,
         },
         BlindSampleRate: blindSampleRate,
-        ForceHideRecommendation: params.ForceHideRecommendation,
+        ForceHideRecommendation: isBlindSample,
     });
 
     if (params.SaveProposal !== false) {

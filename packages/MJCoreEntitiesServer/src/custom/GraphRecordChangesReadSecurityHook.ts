@@ -607,11 +607,19 @@ export const GraphRecordChangesPreRunViewHook: PreRunViewHook = async (
     if (!entityName || !EntityNamesMatch(entityName, RECORD_CHANGES_ENTITY_NAME, provider)) {
         return params;
     }
-    // Decision A50 (Finding 752): block any Record Changes query explicitly targeting the server-only blind review entity.
+    // Decision A50 (Findings 752 & 771): block any Record Changes query explicitly targeting the
+    // server-only blind review entity, AND unconditionally exclude blind-review rows in SQL for
+    // EVERY non-system caller (including Owner and count_only / ChangesJSON probes!).
     const blindEntity = provider.EntityByName(PROPOSAL_BLIND_REVIEW_ENTITY);
     const filteredEntityId = ExtractSingleUuidFieldFromFilter(params.ExtraFilter, 'EntityID');
     if (blindEntity && filteredEntityId && UUIDsEqual(filteredEntityId, blindEntity.ID)) {
         throw new Error(BLIND_REVIEW_ACCESS_DENIED_MESSAGE);
+    }
+    if (blindEntity) {
+        const entityIdCol = QuoteSqlColumnForProvider(provider, 'EntityID');
+        const excludeBlindClause = `(${entityIdCol} <> '${EscapeSQLString(blindEntity.ID)}')`;
+        const existingFilter = typeof params.ExtraFilter === 'string' ? params.ExtraFilter.trim() : '';
+        params.ExtraFilter = existingFilter.length > 0 ? `(${existingFilter}) AND ${excludeBlindClause}` : excludeBlindClause;
     }
     if (!Array.isArray(params.Fields) || params.Fields.length === 0 || params.ResultType === 'count_only') {
         return params;

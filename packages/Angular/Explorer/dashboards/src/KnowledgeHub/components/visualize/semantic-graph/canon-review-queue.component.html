@@ -138,6 +138,9 @@
                 @if (item.Brief.IsRecommendationHidden) {
                   <span class="blind-chip"><i class="fa-solid fa-eye-slash"></i> Blind sample</span>
                 }
+                @if (FormatAIReviewStatus(item); as aiStatusLabel) {
+                  <span class="ai-status-chip" [attr.data-ai-state]="item.AIReviewState">{{ aiStatusLabel }}</span>
+                }
               </div>
             </button>
           }
@@ -157,6 +160,9 @@
               }
               <span class="proposal-type-chip">{{ active.ProposalType }}</span>
               <span class="confidence-chip">Confidence {{ FormatConfidencePercent(active.ConfidenceScore) }}</span>
+              @if (FormatAIReviewStatus(active); as activeAiStatusLabel) {
+                <span class="ai-status-chip" [attr.data-ai-state]="active.AIReviewState">{{ activeAiStatusLabel }}</span>
+              }
             </div>
             <h4 class="brief-title">{{ active.Title }}</h4>
             <div class="brief-submeta">
@@ -167,6 +173,29 @@
               }
             </div>
           </div>
+
+          @if (active.AIReviewState === 'Failed' || active.AIReviewState === 'Retrying') {
+            <div class="queue-banner queue-banner--error" role="status">
+              <i class="fa-solid fa-circle-exclamation"></i>
+              <div class="ai-review-error-body">
+                <div><strong>{{ FormatAIReviewStatus(active) }}</strong></div>
+                @if (active.AIReviewLastError) {
+                  <div class="ai-review-error-detail">{{ active.AIReviewLastError }}</div>
+                }
+              </div>
+              @if (active.AIReviewState === 'Failed') {
+                <button
+                  mjButton
+                  variant="outline"
+                  size="sm"
+                  [disabled]="IsResettingAIReview || IsSettling"
+                  (click)="ResetFailedAIReview(active)">
+                  <i class="fa-solid fa-rotate-left"></i>
+                  Reset AI Review
+                </button>
+              }
+            </div>
+          }
 
           <div class="brief-section">
             <div class="brief-section-label">What Is Proposed</div>
@@ -266,8 +295,21 @@
             </div>
           }
 
-          <!-- Steward Decision & Human Overrule Reason Capture -->
+          <!-- Steward Decision & Human Overrule / Extension Reason Capture -->
           <div class="decision-footer">
+            @if (IsRatificationProposal(active)) {
+              <label class="overrule-label" for="canon-extension-reason">
+                Provisional Extension Reason
+                <span class="overrule-hint">(required when extending Provisional status)</span>
+              </label>
+              <textarea
+                id="canon-extension-reason"
+                class="overrule-textarea"
+                rows="2"
+                [(ngModel)]="ExtensionReasonInput"
+                placeholder="Explain why this Provisional item needs an extended review window..."></textarea>
+            }
+
             <label class="overrule-label" for="canon-overrule-reason">
               Steward Notes / Human Overrule Reason
               @if (!active.Brief.IsRecommendationHidden && active.Brief.DisplayedRecommendation) {
@@ -288,7 +330,7 @@
               </button>
               <button mjButton variant="outline" size="sm" [disabled]="IsSettling" (click)="SettleSingleItem(active, 'Provisional')">
                 <i class="fa-solid fa-clock"></i>
-                Mark Provisional
+                {{ IsRatificationProposal(active) ? 'Extend Provisional' : 'Mark Provisional' }}
               </button>
               <button mjButton variant="danger" size="sm" [disabled]="IsSettling" (click)="SettleSingleItem(active, 'Rejected')">
                 <i class="fa-solid fa-xmark"></i>

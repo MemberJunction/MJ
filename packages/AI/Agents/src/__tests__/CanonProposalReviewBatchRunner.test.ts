@@ -14,7 +14,10 @@ import {
     type ICanonAIReviewerModel,
 } from '../canon/CanonProposalAIReviewer';
 import { ResetFailedCanonProposalReview, RunCanonProposalReviewBatch } from '../canon/CanonProposalReviewBatchRunner';
-import { LoadProposalEvidenceLinksForReview } from '../canon/CanonProposalReviewBatchHelpers';
+import {
+    LoadProposalDependentsForReview,
+    LoadProposalEvidenceLinksForReview,
+} from '../canon/CanonProposalReviewBatchHelpers';
 
 const USER = { ID: '11111111-1111-4111-8111-111111111111', Name: 'Steward', Type: 'User', UserRoles: [] } as unknown as UserInfo;
 const OWNER = { ID: '11111111-1111-4111-8111-111111111112', Name: 'Admin Owner', Type: 'Owner', UserRoles: [] } as unknown as UserInfo;
@@ -147,6 +150,11 @@ describe('RunCanonProposalReviewBatch (Findings 633, 728–735, 739, 743 & 749)'
         };
 
         const provider = {
+            SupportsEntityTransactions: true,
+            BeginEntityTransaction: vi.fn().mockResolvedValue({
+                Commit: vi.fn().mockResolvedValue(undefined),
+                Rollback: vi.fn().mockResolvedValue(undefined),
+            }),
             EntityByName: (name: string) =>
                 name === 'MJ: Graphs' ? { ID: GRAPHS_ENTITY_ID, Name: name } : undefined,
             Entities: [{ ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs' }],
@@ -253,6 +261,7 @@ describe('RunCanonProposalReviewBatch (Findings 633, 728–735, 739, 743 & 749)'
             EntityByName: (name: string) => {
                 if (name === 'MJ: Graphs') return { ID: GRAPHS_ENTITY_ID, Name: name };
                 if (name === 'MJ: Graph Decision Classes') return { ID: 'ent-dc', Name: name };
+                if (name === 'MJ: AI Agent Requests') return { ID: 'ent-req', Name: name };
                 return undefined;
             },
             Entities: [{ ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs' }],
@@ -374,13 +383,16 @@ describe('RunCanonProposalReviewBatch (Findings 633, 728–735, 739, 743 & 749)'
         expect(failedProp.Save).toHaveBeenCalledTimes(1);
     });
 
-    it('Finding 759: omits source excerpt text when content item belongs to another graph or unreadable note', async () => {
+    it('Findings 759 & 779: enforces real ContentSource.GraphID override, GraphOverlay.TargetGraphs, and proposer graph read permission', async () => {
+        vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockResolvedValue(true);
         const chunkEntityId = 'eeeeeeee-0000-4000-8000-000000000001';
         const provider = {
             EntityByName: (name: string) =>
                 name === 'MJ: Content Item Chunks'
                     ? { ID: chunkEntityId, Name: name }
-                    : { ID: `ent-${name}`, Name: name },
+                    : name === 'MJ: Users' || name === 'MJ: User Roles'
+                      ? undefined
+                      : { ID: `ent-${name}`, Name: name },
             Entities: [{ ID: chunkEntityId, Name: 'MJ: Content Item Chunks' }],
         } as unknown as IMetadataProvider;
 
@@ -390,30 +402,48 @@ describe('RunCanonProposalReviewBatch (Findings 633, 728–735, 739, 743 & 749)'
                     return {
                         Success: true,
                         Results: [
-                            { ID: 'src-1', SourceEntityID: chunkEntityId, SourceRecordID: 'chunk-other-graph', SourceGraphConceptID: null, SourceGraphEdgeID: null, SourceNoteID: null, SourceExcerpt: null },
-                            { ID: 'src-2', SourceEntityID: null, SourceRecordID: null, SourceGraphConceptID: 'concept-other-graph', SourceGraphEdgeID: null, SourceNoteID: null, SourceExcerpt: null },
-                            { ID: 'src-3', SourceEntityID: null, SourceRecordID: null, SourceGraphConceptID: null, SourceGraphEdgeID: null, SourceNoteID: 'note-other-user', SourceExcerpt: null },
+                            { ID: 'src-1', SourceEntityID: chunkEntityId, SourceRecordID: 'chunk-override-b', SourceGraphConceptID: null, SourceGraphEdgeID: null, SourceNoteID: null },
+                            { ID: 'src-2', SourceEntityID: chunkEntityId, SourceRecordID: 'chunk-target-graphs', SourceGraphConceptID: null, SourceGraphEdgeID: null, SourceNoteID: null },
+                            { ID: 'src-3', SourceEntityID: null, SourceRecordID: null, SourceGraphConceptID: 'concept-other-graph', SourceGraphEdgeID: null, SourceNoteID: null },
+                            { ID: 'src-4', SourceEntityID: null, SourceRecordID: null, SourceGraphConceptID: null, SourceGraphEdgeID: null, SourceNoteID: 'note-other-user' },
                         ],
-                        TotalRowCount: 3,
+                        TotalRowCount: 4,
                     };
                 }
                 if (p.EntityName === 'MJ: Content Item Chunks') {
-                    return { Success: true, Results: [{ ID: 'chunk-other-graph', ContentItemID: 'item-other', Text: 'SECRET_OTHER_GRAPH_CHUNK' }] };
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: 'chunk-override-b', ContentItemID: 'item-override-b', Text: 'SECRET_OVERRIDDEN_BY_COLUMN_B' },
+                            { ID: 'chunk-target-graphs', ContentItemID: 'item-tg', Text: 'ALLOWED_TARGET_GRAPHS_TEXT' },
+                        ],
+                    };
                 }
                 if (p.EntityName === 'MJ: Content Items') {
-                    return { Success: true, Results: [{ ID: 'item-other', ContentSourceID: 'cs-other' }] };
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: 'item-override-b', ContentSourceID: 'cs-override-b' },
+                            { ID: 'item-tg', ContentSourceID: 'cs-tg' },
+                        ],
+                    };
                 }
                 if (p.EntityName === 'MJ: Content Sources') {
                     return {
                         Success: true,
-                        Results: [{ ID: 'cs-other', Configuration: JSON.stringify({ GraphOverlay: { GraphID: GRAPH_B } }) }],
+                        Results: [
+                            // Finding 779: ContentSource.GraphID column = GRAPH_B overrides stale JSON GraphOverlay.GraphID = GRAPH_A!
+                            { ID: 'cs-override-b', GraphID: GRAPH_B, Configuration: JSON.stringify({ GraphOverlay: { GraphID: GRAPH_A } }) },
+                            // Finding 779: real TargetGraphs: [{ GraphID: GRAPH_A }] shape IS allowed!
+                            { ID: 'cs-tg', GraphID: null, Configuration: JSON.stringify({ GraphOverlay: { TargetGraphs: [{ GraphID: GRAPH_A }] } }) },
+                        ],
                     };
                 }
                 if (p.EntityName === 'MJ: Graph Concepts') {
                     return { Success: true, Results: [{ ID: 'concept-other-graph', GraphID: GRAPH_B, Name: 'SECRET_CONCEPT', Description: 'SECRET_DESC' }] };
                 }
                 if (p.EntityName === 'MJ: AI Agent Notes') {
-                    return { Success: true, Results: [{ ID: 'note-other-user', Type: 'User', UserID: '99999999-9999-4999-8999-999999999999', Note: 'SECRET_PRIVATE_NOTE' }] };
+                    return { Success: true, Results: [{ ID: 'note-other-user', Status: 'Active', IsCanonical: false, UserID: '99999999-9999-4999-8999-999999999999', Note: 'SECRET_PRIVATE_NOTE' }] };
                 }
                 return { Success: true, Results: [] };
             }),
@@ -423,11 +453,132 @@ describe('RunCanonProposalReviewBatch (Findings 633, 728–735, 739, 743 & 749)'
             TargetGraphID: GRAPH_A,
             ProposerUserID: USER.ID,
         });
-        expect(result.Links).toHaveLength(3);
+        expect(result.Links).toHaveLength(4);
         const serialized = JSON.stringify(result.Links);
-        expect(serialized).not.toContain('SECRET_OTHER_GRAPH_CHUNK');
+        expect(serialized).not.toContain('SECRET_OVERRIDDEN_BY_COLUMN_B');
+        expect(serialized).toContain('ALLOWED_TARGET_GRAPHS_TEXT');
         expect(serialized).not.toContain('SECRET_CONCEPT');
         expect(serialized).not.toContain('SECRET_PRIVATE_NOTE');
+
+        // Finding 779: when proposer lacks Read permission on TargetGraphID, ALL excerpts are withheld!
+        vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockResolvedValue(false);
+        const deniedRes = await LoadProposalEvidenceLinksForReview('p-1', 25, USER, provider, {
+            TargetGraphID: GRAPH_A,
+            ProposerUserID: '88888888-8888-4888-8888-888888888888',
+        });
+        expect(JSON.stringify(deniedRes.Links)).not.toContain('ALLOWED_TARGET_GRAPHS_TEXT');
+    });
+
+    it('Findings 780, 783, 786 & 789: filters dependents strictly to proposal graph, drains HasMore expiry pages, surfaces attempt Save()=false, and throws on failed diagnostic counts', async () => {
+        // 1. Finding 780: LoadProposalDependentsForReview filters referenced payload concept IDs by [GraphID] = targetGraphId
+        const depFilters: string[] = [];
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn().mockImplementation(async (p: { EntityName: string; ExtraFilter?: string }) => {
+                depFilters.push(p.ExtraFilter ?? '');
+                return { Success: true, Results: [{ ID: 'c-in-a', Name: 'SameGraphConcept', ConceptType: 'Term' }] };
+            }),
+        } as unknown as RunView);
+        const depProp = makeProposal({
+            AppliedGraphConceptID: null,
+            PrimaryScopeRecordID: GRAPH_A,
+            ProposedPayload: JSON.stringify({ parentId: 'c-in-a', targetRecordId: 'c-in-b' }),
+        });
+        const depRes = await LoadProposalDependentsForReview(depProp, 10, USER, {} as IMetadataProvider, GRAPH_A);
+        expect(depFilters.length).toBe(1);
+        expect(depFilters[0]).toContain(`[GraphID] = '${GRAPH_A}'`);
+        expect(depRes.Dependents.map((d) => d.Name)).toEqual(['SameGraphConcept']);
+
+        // 2. Finding 786: failed-attempt Save() returning false surfaces save error in item outcome
+        const unsavableProposal = makeProposal({
+            ID: 'p-save-false',
+            Save: vi.fn().mockResolvedValue(false),
+            LatestResult: { CompleteMessage: 'disk full' } as MJAIAgentLearningCycleProposalEntity['LatestResult'],
+        });
+        const baseProvider = {
+            EntityByName: (name: string) => (name === 'MJ: Graphs' ? { ID: GRAPHS_ENTITY_ID, Name: name } : undefined),
+            Entities: [{ ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs' }],
+            GetEntityObject: vi.fn().mockResolvedValue(unsavableProposal),
+        } as unknown as IMetadataProvider;
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn().mockImplementation(async (p: { EntityName: string }) => {
+                if (p.EntityName === PROPOSAL_LEDGER_ENTITY) return { Success: true, Results: [unsavableProposal], TotalRowCount: 1 };
+                if (p.EntityName === PROPOSAL_SOURCE_ENTITY) return { Success: false, ErrorMessage: 'source error' };
+                return { Success: true, Results: [] };
+            }),
+            RunViews: vi.fn().mockResolvedValue([
+                { Success: true, Results: [], TotalRowCount: 0 },
+                { Success: true, Results: [], TotalRowCount: 0 },
+            ]),
+        } as unknown as RunView);
+        const saveFailRes = await RunCanonProposalReviewBatch({
+            GraphIDs: [GRAPH_A],
+            AutoPromote: false,
+            RunProvisionalExpiry: false,
+            ContextUser: USER,
+            Provider: baseProvider,
+        });
+        expect(saveFailRes.FailedCount).toBe(1);
+        expect(saveFailRes.Items[0].ErrorMessage).toContain('attempt state save failed: disk full');
+
+        // 3. Finding 789: countExcludedUnreviewedProposals throws on query failure (never silently returns 0)
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn().mockResolvedValue({ Success: true, Results: [], TotalRowCount: 0 }),
+            RunViews: vi.fn().mockResolvedValue([
+                { Success: false, Results: [], ErrorMessage: 'count query denied' },
+                { Success: true, Results: [], TotalRowCount: 0 },
+            ]),
+        } as unknown as RunView);
+        await expect(
+            RunCanonProposalReviewBatch({
+                GraphIDs: [GRAPH_A],
+                AutoPromote: false,
+                RunProvisionalExpiry: false,
+                ContextUser: USER,
+                Provider: baseProvider,
+            }),
+        ).rejects.toThrow(/count query denied/i);
+
+        // 4. Finding 783: executeProvisionalExpiryStage follows HasMore across multiple pages
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn().mockResolvedValue({ Success: true, Results: [], TotalRowCount: 0 }),
+            RunViews: vi.fn().mockResolvedValue([
+                { Success: true, Results: [], TotalRowCount: 0 },
+                { Success: true, Results: [], TotalRowCount: 0 },
+            ]),
+        } as unknown as RunView);
+        const expirySpy = vi.spyOn(ExpiryModule, 'ProcessExpiredProvisionalProposals')
+            .mockResolvedValueOnce({
+                GraphID: GRAPH_A,
+                CheckedCount: 2,
+                ExpiredCount: 1,
+                RaisedProposalIDs: ['rat-1'],
+                RaisedApprovalRequestIDs: ['req-1'],
+                SkippedAlreadyOpenCount: 0,
+                HasMore: true,
+                NextStartRow: 2,
+                MaxRowsCap: 2,
+            })
+            .mockResolvedValueOnce({
+                GraphID: GRAPH_A,
+                CheckedCount: 1,
+                ExpiredCount: 1,
+                RaisedProposalIDs: ['rat-2'],
+                RaisedApprovalRequestIDs: ['req-2'],
+                SkippedAlreadyOpenCount: 0,
+                HasMore: false,
+                NextStartRow: 3,
+                MaxRowsCap: 2,
+            });
+        const pagedExpiry = await RunCanonProposalReviewBatch({
+            GraphIDs: [GRAPH_A],
+            RunAIReview: false,
+            RunProvisionalExpiry: true,
+            ContextUser: USER,
+            Provider: baseProvider,
+        });
+        expect(expirySpy).toHaveBeenCalledTimes(2);
+        expect(pagedExpiry.ExpiredProvisionalResults[0].RaisedProposalIDs).toEqual(['rat-1', 'rat-2']);
+        expect(pagedExpiry.ExpiredProvisionalResults[0].HasMore).toBe(false);
     });
 
     it('Finding 769: isolates post-review auto-promotion error so stamped review still counts as ReviewedCount=1', async () => {

@@ -47,10 +47,9 @@ import {
 } from '@memberjunction/core';
 import {
     GRAPH_PROPOSAL_BLIND_REVIEW_OPERATION,
-    MJAIAgentProposalBlindReviewEntity,
     PROPOSAL_BLIND_REVIEW_ENTITY,
 } from '@memberjunction/core-entities';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { GetGlobalObjectStore, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { EntityNamesMatch, ResolveTargetEntityNameAsync } from './ArtifactSecurityHookHelpers';
 import { ReadRecordChangeRowField } from './GraphRecordChangePayloadHelpers';
 import { IsProtectedHookSystemUser } from './ProtectedEntityReadHookHelper';
@@ -76,10 +75,11 @@ export function IsAuthorizedForBlindReviewStore(contextUser: UserInfo | undefine
     return HasActiveServerBlindReviewAccessScope();
 }
 
-function isBlindReviewEntityName(entityName: string | null | undefined, provider: IMetadataProvider): boolean {
+function isBlindReviewEntityName(entityName: string | null | undefined, provider: IMetadataProvider | null | undefined): boolean {
     if (!entityName) return false;
     const lower = entityName.trim().toLowerCase();
     if (lower === PROPOSAL_BLIND_REVIEW_ENTITY.toLowerCase()) return true;
+    if (!provider) return false;
     try {
         return EntityNamesMatch(entityName, PROPOSAL_BLIND_REVIEW_ENTITY, provider);
     } catch {
@@ -88,10 +88,22 @@ function isBlindReviewEntityName(entityName: string | null | undefined, provider
     }
 }
 
+function getBlindBlockedParamsSet(): WeakSet<RunViewParams> {
+    const store = GetGlobalObjectStore();
+    let set = store['___MJ_BLIND_REVIEW_BLOCKED_PARAMS'] as WeakSet<RunViewParams> | undefined;
+    if (!set) {
+        set = new WeakSet<RunViewParams>();
+        store['___MJ_BLIND_REVIEW_BLOCKED_PARAMS'] = set;
+    }
+    return set;
+}
+
 /**
- * `PreRunView` hook blocking EVERY `RunView` query (filters, sorts, aggregates, saved views,
+ * `PreRunView` hook neutralizing EVERY `RunView` query (filters, sorts, aggregates, saved views,
  * narrow `Fields`, `count_only`) on `MJ: AI Agent Proposal Blind Reviews` from non-system callers
- * (including `Owner` stewards, Decision A50).
+ * (including `Owner` stewards, Decision A50 / Finding 792). Fails closed when no provider resolves
+ * for an unresolved/blind target, rewriting `ExtraFilter` to `1 = 0` so SQL reads zero rows and
+ * letting `PostRunView` return a clean failed `RunViewResult` instead of throwing out of `RunView`.
  */
 export const CanonProposalBlindReviewPreRunViewHook: PreRunViewHook = async (
     params: RunViewParams,
@@ -101,8 +113,18 @@ export const CanonProposalBlindReviewPreRunViewHook: PreRunViewHook = async (
     if (!params) {
         return params;
     }
+    const rawEntityName = typeof params.EntityName === 'string' ? params.EntityName.trim() : '';
     const provider = hookProvider ?? contextUser?.OwningProvider ?? Metadata.Provider;
-    if (!provider || provider.ProviderType !== 'Database') {
+    if (!provider) {
+        // Finding 792: fail closed when no provider resolves and target is blind reviews or an unresolved view.
+        if ((!rawEntityName || isBlindReviewEntityName(rawEntityName, null)) && !IsAuthorizedForBlindReviewStore(contextUser)) {
+            const blocked: RunViewParams = { ...params, ExtraFilter: '1 = 0', MaxRows: 0, BypassCache: true };
+            getBlindBlockedParamsSet().add(blocked);
+            return blocked;
+        }
+        return params;
+    }
+    if (provider.ProviderType !== 'Database') {
         return params;
     }
     const entityName = await ResolveTargetEntityNameAsync(params, provider, contextUser);
@@ -112,12 +134,15 @@ export const CanonProposalBlindReviewPreRunViewHook: PreRunViewHook = async (
     if (IsAuthorizedForBlindReviewStore(contextUser)) {
         return params;
     }
-    throw new Error(BLIND_REVIEW_ACCESS_DENIED_MESSAGE);
+    const blocked: RunViewParams = { ...params, ExtraFilter: '1 = 0', MaxRows: 0, BypassCache: true };
+    getBlindBlockedParamsSet().add(blocked);
+    return blocked;
 };
 
 /**
- * `PostRunView` fail-closed hook returning 0 rows on `MJ: AI Agent Proposal Blind Reviews` for
- * any non-system caller outside server-engine scope (Decision A50).
+ * `PostRunView` fail-closed hook returning a clean failed `RunViewResult` with 0 rows on
+ * `MJ: AI Agent Proposal Blind Reviews` for any non-system caller outside server-engine scope
+ * (Decision A50 / Finding 792).
  */
 export const CanonProposalBlindReviewPostRunViewHook: PostRunViewHook = async (
     params: RunViewParams,
@@ -125,11 +150,39 @@ export const CanonProposalBlindReviewPostRunViewHook: PostRunViewHook = async (
     contextUser: UserInfo | undefined,
     hookProvider?: IMetadataProvider,
 ): Promise<RunViewResult<unknown>> => {
+    const wasPreBlocked = Boolean(params && getBlindBlockedParamsSet().has(params));
+    if (wasPreBlocked) {
+        getBlindBlockedParamsSet().delete(params);
+        LogError('CanonProposalBlindReviewPostRunViewHook: unauthorized read blocked (Decision A50).');
+        return {
+            ...result,
+            Success: false,
+            ErrorMessage: BLIND_REVIEW_ACCESS_DENIED_MESSAGE,
+            Results: [],
+            RowCount: 0,
+            TotalRowCount: 0,
+        };
+    }
     if (!result?.Success) {
         return result;
     }
+    const rawEntityName = typeof params?.EntityName === 'string' ? params.EntityName.trim() : '';
     const provider = hookProvider ?? contextUser?.OwningProvider ?? Metadata.Provider;
-    if (!provider || provider.ProviderType !== 'Database') {
+    if (!provider) {
+        if ((!rawEntityName || isBlindReviewEntityName(rawEntityName, null)) && !IsAuthorizedForBlindReviewStore(contextUser)) {
+            LogError('CanonProposalBlindReviewPostRunViewHook: no provider resolved for blind/unresolved read; failing closed (Decision A50 / Finding 792).');
+            return {
+                ...result,
+                Success: false,
+                ErrorMessage: BLIND_REVIEW_ACCESS_DENIED_MESSAGE,
+                Results: [],
+                RowCount: 0,
+                TotalRowCount: 0,
+            };
+        }
+        return result;
+    }
+    if (provider.ProviderType !== 'Database') {
         return result;
     }
     const entityName = await ResolveTargetEntityNameAsync(params, provider, contextUser);
@@ -140,7 +193,14 @@ export const CanonProposalBlindReviewPostRunViewHook: PostRunViewHook = async (
         return result;
     }
     LogError('CanonProposalBlindReviewPostRunViewHook: unauthorized read blocked (Decision A50).');
-    return { ...result, Results: [], RowCount: 0, TotalRowCount: 0 };
+    return {
+        ...result,
+        Success: false,
+        ErrorMessage: BLIND_REVIEW_ACCESS_DENIED_MESSAGE,
+        Results: [],
+        RowCount: 0,
+        TotalRowCount: 0,
+    };
 };
 
 /** Single-record GraphQL read checker denying every non-system caller (Decision A50). */
@@ -184,7 +244,7 @@ export function FilterBlindReviewRecordChangeRows(
 }
 
 @RegisterClass(BaseEntity, PROPOSAL_BLIND_REVIEW_ENTITY)
-export class MJAIAgentProposalBlindReviewEntityServer extends MJAIAgentProposalBlindReviewEntity {
+export class MJAIAgentProposalBlindReviewEntityServer extends BaseEntity {
     public override get DefaultSkipAsyncValidation(): boolean {
         return false;
     }
@@ -206,7 +266,7 @@ export class MJAIAgentProposalBlindReviewEntityServer extends MJAIAgentProposalB
                 new ValidationErrorInfo(
                     'ProposalID',
                     BLIND_REVIEW_ACCESS_DENIED_MESSAGE,
-                    this.ProposalID,
+                    null,
                     ValidationErrorType.Failure,
                 ),
             );
@@ -235,7 +295,7 @@ export class MJAIAgentProposalBlindReviewEntityServer extends MJAIAgentProposalB
         res.Type = type;
         res.Message = BLIND_REVIEW_ACCESS_DENIED_MESSAGE;
         res.Errors.push(
-            new ValidationErrorInfo('ProposalID', BLIND_REVIEW_ACCESS_DENIED_MESSAGE, this.ProposalID, ValidationErrorType.Failure),
+            new ValidationErrorInfo('ProposalID', BLIND_REVIEW_ACCESS_DENIED_MESSAGE, null, ValidationErrorType.Failure),
         );
         this.ResultHistory.push(res);
         return false;

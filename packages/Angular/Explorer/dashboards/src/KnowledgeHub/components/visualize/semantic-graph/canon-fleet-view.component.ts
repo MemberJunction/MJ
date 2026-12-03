@@ -17,7 +17,7 @@ import {
     Output,
     inject,
 } from '@angular/core';
-import { CompositeKey, IMetadataProvider, RunView } from '@memberjunction/core';
+import { CompositeKey, IMetadataProvider, RunView, WellKnownUserSource } from '@memberjunction/core';
 import {
     AGENT_REQUESTS_ENTITY,
     GraphEngine,
@@ -29,7 +29,7 @@ import {
     PROPOSAL_LEDGER_ENTITY,
 } from '@memberjunction/core-entities';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { EscapeSQLString, UUIDMap, UUIDSet } from '@memberjunction/global';
+import { EscapeSQLString, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     BuildFleetRowsForReadableGraph,
     FleetDecisionClassMatrixRow,
@@ -39,6 +39,8 @@ import {
 const GRAPH_ENTITY_NAME = 'MJ: Graphs';
 const GRAPH_CONCEPTS_ENTITY = 'MJ: Graph Concepts';
 const GRAPH_DECISION_CLASSES_ENTITY = 'MJ: Graph Decision Classes';
+const MAX_FLEET_PROPOSAL_HISTORY_ROWS = 500; // Bounds Fleet View settled-proposal scan (Finding 793)
+const SQL_IN_CHUNK_SIZE = 100; // Bounds SQL IN clause width for request & concept lookups (Finding 793)
 
 type GraphSummaryRow = Pick<MJGraphEntity, 'ID' | 'Name' | 'GraphType' | 'Status'>;
 type DecisionClassConfigRow = Pick<
@@ -80,6 +82,8 @@ export class CanonFleetViewComponent extends BaseAngularComponent implements OnI
     public SavingRowKey: string | null = null;
     public LoadError: string | null = null;
     public StatusMessage: string | null = null;
+    /** True when settled proposal history exceeded `MAX_FLEET_PROPOSAL_HISTORY_ROWS` (Finding 793). */
+    public HistoryTruncated = false;
     public GraphGroups: FleetGraphGroup[] = [];
     public AllRows: FleetDecisionClassMatrixRow[] = [];
 
@@ -148,8 +152,7 @@ export class CanonFleetViewComponent extends BaseAngularComponent implements OnI
                 rv.RunView<ProposalStatRow>(
                     {
                         EntityName: PROPOSAL_LEDGER_ENTITY,
-                        // D41 / Finding 753: counts-only metrics + ApprovalRequestID/PromotionRoute/AppliedGraphConceptID
-                        // so Fleet View filters strictly to human-settled proposals and keys classes via FormatDecisionClassKey.
+                        // D41 / Findings 753 & 793: bounded most-recent window so Fleet View never pulls unbounded ReviewBrief blobs.
                         Fields: [
                             'PrimaryScopeRecordID',
                             'ProposalType',
@@ -164,8 +167,9 @@ export class CanonFleetViewComponent extends BaseAngularComponent implements OnI
                         ExtraFilter:
                             `${scopeFilter}[PrimaryScopeRecordID] IN (${graphInClause}) ` +
                             `AND [Status] IN ('Approved', 'Applied', 'Rejected')`,
+                        OrderBy: '__mj_UpdatedAt DESC',
+                        MaxRows: MAX_FLEET_PROPOSAL_HISTORY_ROWS + 1,
                         ResultType: 'simple',
-                        IgnoreMaxRows: true,
                     },
                     user,
                 ),
@@ -178,7 +182,11 @@ export class CanonFleetViewComponent extends BaseAngularComponent implements OnI
                 throw new Error(proposalsRes.ErrorMessage || 'Failed loading settled proposal statistics.');
             }
 
-            const settledProposals = proposalsRes.Results ?? [];
+            const rawSettledProposals = proposalsRes.Results ?? [];
+            this.HistoryTruncated =
+                rawSettledProposals.length > MAX_FLEET_PROPOSAL_HISTORY_ROWS ||
+                (typeof proposalsRes.TotalRowCount === 'number' && proposalsRes.TotalRowCount > MAX_FLEET_PROPOSAL_HISTORY_ROWS);
+            const settledProposals = rawSettledProposals.slice(0, MAX_FLEET_PROPOSAL_HISTORY_ROWS);
             const requestIds = Array.from(
                 new UUIDSet(settledProposals.map((p) => p.ApprovalRequestID).filter((id): id is string => Boolean(id))),
             );
@@ -188,39 +196,53 @@ export class CanonFleetViewComponent extends BaseAngularComponent implements OnI
             const humanSettledRequestIds = new UUIDSet();
             const conceptTypeById = new UUIDMap<string>();
 
-            const [reqRes, conceptRes] = await Promise.all([
-                requestIds.length > 0
-                    ? rv.RunView<Pick<MJAIAgentRequestEntity, 'ID' | 'ResponseByUserID'>>(
-                          {
-                              EntityName: AGENT_REQUESTS_ENTITY,
-                              Fields: ['ID', 'ResponseByUserID'],
-                              ExtraFilter: `[ID] IN (${requestIds.map((id) => `'${EscapeSQLString(id)}'`).join(',')}) AND [ResponseByUserID] IS NOT NULL`,
-                              ResultType: 'simple',
-                              IgnoreMaxRows: true,
-                          },
-                          user,
-                      )
-                    : Promise.resolve({ Success: true, Results: [] as Pick<MJAIAgentRequestEntity, 'ID' | 'ResponseByUserID'>[] }),
-                conceptIds.length > 0
-                    ? rv.RunView<Pick<MJGraphConceptEntity, 'ID' | 'ConceptType'>>(
-                          {
-                              EntityName: GRAPH_CONCEPTS_ENTITY,
-                              Fields: ['ID', 'ConceptType'],
-                              ExtraFilter: `[ID] IN (${conceptIds.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
-                              ResultType: 'simple',
-                              IgnoreMaxRows: true,
-                          },
-                          user,
-                      )
-                    : Promise.resolve({ Success: true, Results: [] as Pick<MJGraphConceptEntity, 'ID' | 'ConceptType'>[] }),
-            ]);
+            let systemUserId: string | null = null;
+            try {
+                const sysUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
+                systemUserId = sysUser?.ID ?? null;
+            } catch {
+                systemUserId = null;
+            }
 
-            if (reqRes.Success) {
+            // Findings 787 & 793: chunk IN (...) lookups and fail closed (throw) on any failed read;
+            // exclude system-user responses from human-settled counts.
+            for (let offset = 0; offset < requestIds.length; offset += SQL_IN_CHUNK_SIZE) {
+                const chunk = requestIds.slice(offset, offset + SQL_IN_CHUNK_SIZE);
+                const reqRes = await rv.RunView<Pick<MJAIAgentRequestEntity, 'ID' | 'ResponseByUserID'>>(
+                    {
+                        EntityName: AGENT_REQUESTS_ENTITY,
+                        Fields: ['ID', 'ResponseByUserID'],
+                        ExtraFilter: `[ID] IN (${chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',')}) AND [ResponseByUserID] IS NOT NULL`,
+                        MaxRows: chunk.length,
+                        ResultType: 'simple',
+                    },
+                    user,
+                );
+                if (!reqRes.Success) {
+                    throw new Error(reqRes.ErrorMessage || 'Failed loading human settlement flags for Fleet View.');
+                }
                 for (const r of reqRes.Results ?? []) {
-                    if (r.ID && r.ResponseByUserID) humanSettledRequestIds.Add(r.ID);
+                    if (!r.ID || !r.ResponseByUserID?.trim()) continue;
+                    if (systemUserId && UUIDsEqual(r.ResponseByUserID, systemUserId)) continue;
+                    humanSettledRequestIds.Add(r.ID);
                 }
             }
-            if (conceptRes.Success) {
+
+            for (let offset = 0; offset < conceptIds.length; offset += SQL_IN_CHUNK_SIZE) {
+                const chunk = conceptIds.slice(offset, offset + SQL_IN_CHUNK_SIZE);
+                const conceptRes = await rv.RunView<Pick<MJGraphConceptEntity, 'ID' | 'ConceptType'>>(
+                    {
+                        EntityName: GRAPH_CONCEPTS_ENTITY,
+                        Fields: ['ID', 'ConceptType'],
+                        ExtraFilter: `[ID] IN (${chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
+                        MaxRows: chunk.length,
+                        ResultType: 'simple',
+                    },
+                    user,
+                );
+                if (!conceptRes.Success) {
+                    throw new Error(conceptRes.ErrorMessage || 'Failed loading concept types for Fleet View.');
+                }
                 for (const c of conceptRes.Results ?? []) {
                     if (c.ID && c.ConceptType) conceptTypeById.Set(c.ID, c.ConceptType);
                 }

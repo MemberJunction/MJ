@@ -7167,7 +7167,16 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         'mj: search scope graphs',
         'mj: ai agent learning cycle proposals',
         'mj: ai agent learning cycle proposal sources',
+        'mj: ai agent proposal blind reviews',
         'mj: ai agent context items',
+    ]);
+
+    /**
+     * Entities that are strictly system-user-only across EVERY SQL/query path — even `Owner`
+     * callers are refused regardless of entity permissions or query approval status (Decision A50 / Finding 771).
+     */
+    private static readonly SYSTEM_ONLY_POST_RUN_VIEW_ENTITIES = new Set<string>([
+        'mj: ai agent proposal blind reviews',
     ]);
 
     private static readonly RECORD_CHANGES_ENTITY_LOWER = 'mj: record changes';
@@ -7301,6 +7310,74 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * AST relation extraction AND alternate base views on the main path, and failing closed when SQL
      * cannot be parsed and names a restricted protected base view, base table, or alternate base view).
      */
+    private findSystemOnlyEntitiesInRenderedSQL(sql: string, queryName: string): string[] {
+        const found: string[] = [];
+        const seen = new Set<string>();
+        const add = (name: string): void => {
+            const key = name.trim().toLowerCase();
+            if (GenericDatabaseProvider.SYSTEM_ONLY_POST_RUN_VIEW_ENTITIES.has(key) && !seen.has(key)) {
+                seen.add(key);
+                found.push(name);
+            }
+        };
+        if (typeof sql !== 'string' || sql.trim().length === 0) {
+            return found;
+        }
+        const relations = FieldSecuritySQLGate.RelationEntities(sql, this.Entities, this.PlatformKey);
+        if (relations !== null) {
+            for (const ent of relations) {
+                add(ent.Name);
+            }
+        }
+        const sqlLower = sql.toLowerCase();
+        for (const ent of this.Entities) {
+            if (!GenericDatabaseProvider.SYSTEM_ONLY_POST_RUN_VIEW_ENTITIES.has(ent.Name.trim().toLowerCase())) {
+                continue;
+            }
+            const candidates: string[] = [];
+            if (ent.BaseView) candidates.push(ent.BaseView);
+            if (ent.BaseTable) candidates.push(ent.BaseTable);
+            for (const abv of ent.AlternateBaseViews ?? []) {
+                if (abv.ViewName) candidates.push(abv.ViewName);
+            }
+            if (candidates.some((rawName) => GenericDatabaseProvider.sqlMentionsIdentifier(sqlLower, rawName))) {
+                add(ent.Name);
+            }
+        }
+        // Fail closed when SQL is unparseable and mentions a system-only entity name directly.
+        if (relations === null && queryName) {
+            for (const sysName of GenericDatabaseProvider.SYSTEM_ONLY_POST_RUN_VIEW_ENTITIES) {
+                if (sqlLower.includes(sysName)) add(sysName);
+            }
+        }
+        return found;
+    }
+
+    private findSystemOnlyEntitiesInQuery(query: MJQueryEntityExtended, sqlToInspect?: string): string[] {
+        const found: string[] = [];
+        const seen = new Set<string>();
+        const add = (name: string | null | undefined): void => {
+            if (!name) return;
+            const key = name.trim().toLowerCase();
+            if (GenericDatabaseProvider.SYSTEM_ONLY_POST_RUN_VIEW_ENTITIES.has(key) && !seen.has(key)) {
+                seen.add(key);
+                found.push(name.trim());
+            }
+        };
+        const entitiesById = IndexByUUID(this.Entities);
+        for (const qe of query.QueryEntities ?? []) {
+            const meta = qe.EntityID ? entitiesById.Get(qe.EntityID) : undefined;
+            add(meta?.Name ?? qe.Entity);
+        }
+        const sql =
+            sqlToInspect ??
+            (typeof query.GetPlatformSQL === 'function' ? query.GetPlatformSQL(this.PlatformKey) : (query.SQL ?? ''));
+        for (const name of this.findSystemOnlyEntitiesInRenderedSQL(sql, query.Name)) {
+            add(name);
+        }
+        return found;
+    }
+
     private findPostRunViewProtectedEntitiesInQuery(
         query: MJQueryEntityExtended,
         sqlToInspect?: string,
@@ -7324,7 +7401,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             addProtected(meta?.Name ?? qe.Entity);
         }
 
-        const sql = sqlToInspect ?? query.GetPlatformSQL(this.PlatformKey);
+        const sql =
+            sqlToInspect ??
+            (typeof query.GetPlatformSQL === 'function' ? query.GetPlatformSQL(this.PlatformKey) : (query.SQL ?? ''));
         if (typeof sql === 'string' && sql.trim().length > 0) {
             const sqlLower = sql.toLowerCase();
             const relations = FieldSecuritySQLGate.RelationEntities(sql, this.Entities, this.PlatformKey);
@@ -7385,7 +7464,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 return true;
             }
         }
-        const sql = sqlToInspect ?? query.GetPlatformSQL(this.PlatformKey);
+        const sql =
+            sqlToInspect ??
+            (typeof query.GetPlatformSQL === 'function' ? query.GetPlatformSQL(this.PlatformKey) : (query.SQL ?? ''));
         if (typeof sql !== 'string' || sql.trim().length === 0) {
             return false;
         }
@@ -7449,6 +7530,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             if (GenericDatabaseProvider.isMagicLinkRestrictedArtifactQuery(query, user)) {
                 this.logQueryRunRefusal(query, user, { deniedEntities: ['MJ: Artifacts', 'MJ: Conversations'] });
                 throw new Error(this.queryRunRefusalMessage(requestedLabel));
+            }
+            if (!WellKnownUserSource.Instance.IsSystemUser(user)) {
+                const systemOnlyEntities = this.findSystemOnlyEntitiesInQuery(query);
+                if (systemOnlyEntities.length > 0) {
+                    this.logQueryRunRefusal(query, user, { deniedEntities: systemOnlyEntities });
+                    throw new Error(this.queryRunRefusalMessage(requestedLabel));
+                }
             }
             if (!GenericDatabaseProvider.isSystemOrOwnerUser(user)) {
                 const protectedEntities = this.findPostRunViewProtectedEntitiesInQuery(query);
@@ -7732,6 +7820,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         // self-scoped set — require an explicit MJ: Query Permissions role list.
         const isAllowedBuiltIn =
             query.Status === 'Approved' && GenericDatabaseProvider.isSelfScopedProtectedQuery(query);
+        if (!WellKnownUserSource.Instance.IsSystemUser(user)) {
+            const systemOnlyInSql = this.findSystemOnlyEntitiesInRenderedSQL(renderedSQL, query.Name);
+            if (systemOnlyInSql.length > 0) {
+                const names = systemOnlyInSql.map((n) => `'${n}'`).join(', ');
+                return `query '${query.Name}' reads server-only entity ${names} which cannot be queried by non-system callers (Decision A50)`;
+            }
+        }
         if (!isAllowedBuiltIn && !WellKnownUserSource.Instance.IsSystemUser(user)) {
             let protectedEntities: EntityInfo[];
             try {
@@ -7747,10 +7842,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
             const isOwner = GenericDatabaseProvider.isSystemOrOwnerUser(user);
             const blockedProtected = protectedEntities.filter((e) => {
+                const normName = e.Name.trim().toLowerCase();
+                if (GenericDatabaseProvider.SYSTEM_ONLY_POST_RUN_VIEW_ENTITIES.has(normName)) {
+                    return true;
+                }
                 if (query.Status !== 'Approved') {
                     return true;
                 }
-                const normName = e.Name.trim().toLowerCase();
                 if (
                     normName === GenericDatabaseProvider.RECORD_CHANGES_ENTITY_LOWER &&
                     GetRecordChangeQueryRowFilter() !== null

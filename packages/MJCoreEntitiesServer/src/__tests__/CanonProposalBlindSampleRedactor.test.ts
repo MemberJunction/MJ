@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import {
+    DatabaseProviderBase,
     RunView,
     ServerOperationScopeManager,
     WellKnownUserSource,
@@ -38,26 +39,30 @@ const BLIND_ENTITY_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
 const PROPOSAL_ENTITY_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
 const PROPOSAL_OPEN_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 
-const mockProvider = {
-    ProviderType: 'Database',
-    EntityByName: (name: string) => {
-        if (name === PROPOSAL_BLIND_REVIEW_ENTITY) {
-            return { ID: BLIND_ENTITY_ID, Name: PROPOSAL_BLIND_REVIEW_ENTITY, PrimaryKeys: [{ Name: 'ID' }] };
-        }
-        if (name === PROPOSAL_LEDGER_ENTITY) {
-            return { ID: PROPOSAL_ENTITY_ID, Name: PROPOSAL_LEDGER_ENTITY, PrimaryKeys: [{ Name: 'ID' }] };
-        }
-        if (name === 'MJ: Record Changes') {
-            return { ID: 'ent-rc', Name: 'MJ: Record Changes', PrimaryKeys: [{ Name: 'ID' }] };
-        }
-        return undefined;
+const mockProvider = Object.setPrototypeOf(
+    {
+        ProviderType: 'Database',
+        QuoteIdentifier: (col: string) => `[${col}]`,
+        EntityByName: (name: string) => {
+            if (name === PROPOSAL_BLIND_REVIEW_ENTITY) {
+                return { ID: BLIND_ENTITY_ID, Name: PROPOSAL_BLIND_REVIEW_ENTITY, PrimaryKeys: [{ Name: 'ID' }] };
+            }
+            if (name === PROPOSAL_LEDGER_ENTITY) {
+                return { ID: PROPOSAL_ENTITY_ID, Name: PROPOSAL_LEDGER_ENTITY, PrimaryKeys: [{ Name: 'ID' }] };
+            }
+            if (name === 'MJ: Record Changes') {
+                return { ID: 'ent-rc', Name: 'MJ: Record Changes', PrimaryKeys: [{ Name: 'ID' }] };
+            }
+            return undefined;
+        },
+        Entities: [
+            { ID: BLIND_ENTITY_ID, Name: PROPOSAL_BLIND_REVIEW_ENTITY },
+            { ID: PROPOSAL_ENTITY_ID, Name: PROPOSAL_LEDGER_ENTITY },
+            { ID: 'ent-rc', Name: 'MJ: Record Changes' },
+        ],
     },
-    Entities: [
-        { ID: BLIND_ENTITY_ID, Name: PROPOSAL_BLIND_REVIEW_ENTITY },
-        { ID: PROPOSAL_ENTITY_ID, Name: PROPOSAL_LEDGER_ENTITY },
-        { ID: 'ent-rc', Name: 'MJ: Record Changes' },
-    ],
-} as unknown as IMetadataProvider;
+    DatabaseProviderBase.prototype,
+) as unknown as IMetadataProvider;
 
 describe('Decision A50 Blind Review Server-Only Isolation & Guards (Findings 728, 752, 754 & 761)', () => {
     beforeEach(() => {
@@ -68,21 +73,42 @@ describe('Decision A50 Blind Review Server-Only Isolation & Guards (Findings 728
         vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(SYSTEM_USER);
     });
 
-    it('Decision A50 (Finding 752): blocks PreRunView, PostRunView, and SingleRecordRead on MJ: AI Agent Proposal Blind Reviews for Owner, steward, and undefined user', async () => {
+    it('Decision A50 (Findings 752 & 792): PreRunView neutralizes to 1=0, PostRunView returns clean failed RunViewResult, SingleRecordRead refuses, and missing provider fails closed', async () => {
         expect(IsAuthorizedForBlindReviewStore(OWNER_USER)).toBe(false);
         expect(IsAuthorizedForBlindReviewStore(STEWARD_USER)).toBe(false);
         expect(IsAuthorizedForBlindReviewStore(undefined)).toBe(false);
         expect(IsAuthorizedForBlindReviewStore(SYSTEM_USER)).toBe(true);
 
-        // PreRunView throws for Owner, steward, and undefined user (blocking filters, sorts, aggregates, saved views, field-casing tricks)
+        const rawRes: RunViewResult<Record<string, unknown>> = {
+            Success: true,
+            Results: [{ ID: 'br-1', ProposalID: PROPOSAL_OPEN_ID, AIReviewerDecision: 'Approve' }],
+            UserViewObject: null,
+            RowCount: 1,
+            TotalRowCount: 1,
+            ExecutionTime: 1,
+            ErrorMessage: '',
+        };
+
+        // Finding 792: PreRunView neutralizes to 1=0 / MaxRows=0 instead of throwing; PostRunView returns a clean failed RunViewResult
         for (const caller of [OWNER_USER, STEWARD_USER, undefined]) {
-            await expect(
-                CanonProposalBlindReviewPreRunViewHook(
-                    { EntityName: PROPOSAL_BLIND_REVIEW_ENTITY, Fields: ['id', 'aireviewerdecision'], ResultType: 'simple' },
-                    caller,
-                    mockProvider,
-                ),
-            ).rejects.toThrow(/server-only D41 blind-sample holdout store/i);
+            const preParams = await CanonProposalBlindReviewPreRunViewHook(
+                { EntityName: PROPOSAL_BLIND_REVIEW_ENTITY, Fields: ['id', 'aireviewerdecision'], ResultType: 'simple' },
+                caller,
+                mockProvider,
+            );
+            expect(preParams.ExtraFilter).toBe('1 = 0');
+            expect(preParams.MaxRows).toBe(0);
+
+            const postRes = await CanonProposalBlindReviewPostRunViewHook(
+                preParams,
+                { ...rawRes, Results: [], RowCount: 0, TotalRowCount: 0 },
+                caller,
+                mockProvider,
+            );
+            expect(postRes.Success).toBe(false);
+            expect(postRes.ErrorMessage).toMatch(/Decision A50/i);
+            expect(postRes.Results).toEqual([]);
+            expect(postRes.RowCount).toBe(0);
 
             expect(
                 await CheckSingleBlindReviewRecordForUser(mockProvider, caller, PROPOSAL_BLIND_REVIEW_ENTITY, {
@@ -93,33 +119,41 @@ describe('Decision A50 Blind Review Server-Only Isolation & Guards (Findings 728
             ).toBe(false);
         }
 
-        // PostRunView fails closed to 0 rows for non-system callers
-        const rawRes: RunViewResult<Record<string, unknown>> = {
-            Success: true,
-            Results: [{ ID: 'br-1', ProposalID: PROPOSAL_OPEN_ID, AIReviewerDecision: 'Approve' }],
-            UserViewObject: null,
-            RowCount: 1,
-            TotalRowCount: 1,
-            ExecutionTime: 1,
-            ErrorMessage: '',
-        };
+        // Direct PostRunView call without PreRunView also fails closed to Success: false + 0 rows
         const ownerPost = await CanonProposalBlindReviewPostRunViewHook(
             { EntityName: PROPOSAL_BLIND_REVIEW_ENTITY, ResultType: 'simple' },
             rawRes,
             OWNER_USER,
             mockProvider,
         );
+        expect(ownerPost.Success).toBe(false);
+        expect(ownerPost.ErrorMessage).toMatch(/Decision A50/i);
         expect(ownerPost.Results).toEqual([]);
         expect(ownerPost.RowCount).toBe(0);
 
+        // Finding 792: missing provider MUST fail closed (never pass through!)
+        const noProvPre = await CanonProposalBlindReviewPreRunViewHook(
+            { EntityName: PROPOSAL_BLIND_REVIEW_ENTITY, ResultType: 'simple' },
+            OWNER_USER,
+            undefined,
+        );
+        expect(noProvPre.ExtraFilter).toBe('1 = 0');
+        const noProvPost = await CanonProposalBlindReviewPostRunViewHook(
+            noProvPre,
+            rawRes,
+            OWNER_USER,
+            undefined,
+        );
+        expect(noProvPost.Success).toBe(false);
+        expect(noProvPost.Results).toEqual([]);
+
         // System user and active ServerEngine GRAPH_PROPOSAL_BLIND_REVIEW_OPERATION scope ARE allowed
-        await expect(
-            CanonProposalBlindReviewPreRunViewHook(
-                { EntityName: PROPOSAL_BLIND_REVIEW_ENTITY, ResultType: 'simple' },
-                SYSTEM_USER,
-                mockProvider,
-            ),
-        ).resolves.toBeDefined();
+        const sysPre = await CanonProposalBlindReviewPreRunViewHook(
+            { EntityName: PROPOSAL_BLIND_REVIEW_ENTITY, ResultType: 'simple' },
+            SYSTEM_USER,
+            mockProvider,
+        );
+        expect(sysPre.ExtraFilter).toBeUndefined();
 
         const scopedAllowed = await ServerOperationScopeManager.Instance.RunWithAuthority(
             {
@@ -133,7 +167,7 @@ describe('Decision A50 Blind Review Server-Only Isolation & Guards (Findings 728
         expect(scopedAllowed).toBe(true);
     });
 
-    it('Decision A50 (Finding 752): blocks and strips MJ: Record Changes rows for MJ: AI Agent Proposal Blind Reviews even for Owner', async () => {
+    it('Decision A50 (Findings 752 & 771): injects SQL exclusion on MJ: Record Changes even for Owner & count_only, and strips blind review rows', async () => {
         // Explicit Record Changes filter targeting blind review EntityID is refused in PreRunView
         await expect(
             GraphRecordChangesPreRunViewHook(
@@ -146,6 +180,18 @@ describe('Decision A50 Blind Review Server-Only Isolation & Guards (Findings 728
                 mockProvider,
             ),
         ).rejects.toThrow(/server-only D41 blind-sample holdout store/i);
+
+        // Finding 771: even count_only query as Owner gets SQL predicate excluding blindEntity.ID!
+        const ownerCountPre = await GraphRecordChangesPreRunViewHook(
+            {
+                EntityName: 'MJ: Record Changes',
+                ExtraFilter: `[ChangesJSON] LIKE '%Approve%'`,
+                ResultType: 'count_only',
+            },
+            OWNER_USER,
+            mockProvider,
+        );
+        expect(ownerCountPre.ExtraFilter).toContain(`<> '${BLIND_ENTITY_ID}'`);
 
         const rcResult: RunViewResult<Record<string, unknown>> = {
             Success: true,

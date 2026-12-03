@@ -18,6 +18,8 @@ import {
     inject,
 } from '@angular/core';
 import { CompositeKey, IMetadataProvider, RunView } from '@memberjunction/core';
+import { ActionParam } from '@memberjunction/actions-base';
+import { GraphQLActionClient, GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import {
     AGENT_REQUESTS_ENTITY,
     CANON_SOURCE_RETRACTION_REQUEST_TYPE_ID,
@@ -27,6 +29,7 @@ import {
     MJAIAgentRequestEntity,
     PROPOSAL_LEDGER_ENTITY,
     ProposalSettlementDecision,
+    RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE,
 } from '@memberjunction/core-entities';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { EscapeSQLString, NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
@@ -34,6 +37,7 @@ import {
     BuildSimilarRequestBatchGroups,
     CanonReviewQueueBatchGroup,
     CanonReviewQueueViewItem,
+    FormatAIReviewStatusLabel,
     IsDecisionOverrulingAI,
     ParseCanonReviewBrief,
     SortReviewQueueByImpact,
@@ -101,12 +105,18 @@ export class CanonReviewQueueComponent extends BaseAngularComponent implements O
     }
 
     @Input() GraphNameByID: ReadonlyMap<string, string> | null = null;
+    /** Optional override handler for triggering `Review Canon Proposals` reset in unit tests / custom hosts (Finding 782). */
+    @Input() ResetAIReviewHandler:
+        | ((proposalId: string, graphName: string) => Promise<{ Success: boolean; Message?: string }>)
+        | null = null;
 
     @Output() OpenRecordRequested = new EventEmitter<{ EntityName: string; RecordID: string }>();
     @Output() QueueSettled = new EventEmitter<CanonReviewSettlementEvent>();
+    @Output() ResetAIReviewRequested = new EventEmitter<{ ProposalID: string; GraphName: string }>();
 
     public IsLoading = false;
     public IsSettling = false;
+    public IsResettingAIReview = false;
     public LoadError: string | null = null;
     public StatusBanner: string | null = null;
     public FilterBySelectedGraph = false;
@@ -117,6 +127,8 @@ export class CanonReviewQueueComponent extends BaseAngularComponent implements O
     public BatchGroups: CanonReviewQueueBatchGroup[] = [];
     public SelectedItem: CanonReviewQueueViewItem | null = null;
     public HumanOverruleReasonInput = '';
+    /** Written reason required when extending a D28 `Ratify Provisional Item` window (Finding 785). */
+    public ExtensionReasonInput = '';
     public ExpandedGroupIDs = new Set<string>();
 
     async ngOnInit(): Promise<void> {
@@ -280,6 +292,7 @@ export class CanonReviewQueueComponent extends BaseAngularComponent implements O
     public SelectItem(item: CanonReviewQueueViewItem): void {
         this.SelectedItem = item;
         this.HumanOverruleReasonInput = '';
+        this.ExtensionReasonInput = '';
         this.cdr.detectChanges();
     }
 
@@ -292,6 +305,76 @@ export class CanonReviewQueueComponent extends BaseAngularComponent implements O
         this.cdr.detectChanges();
     }
 
+    public FormatAIReviewStatus(item: CanonReviewQueueViewItem): string | null {
+        return FormatAIReviewStatusLabel(item.AIReviewState, item.AIReviewAttemptCount);
+    }
+
+    public IsRatificationProposal(item: CanonReviewQueueViewItem): boolean {
+        return item.ProposalType === RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE;
+    }
+
+    /**
+     * Resets a `'Failed'` AI review state back to `'Pending'` via the `Review Canon Proposals`
+     * action (`ResetProposalID`, `RunAIReview: false`, `RunProvisionalExpiry: false`, Finding 782).
+     */
+    public async ResetFailedAIReview(item: CanonReviewQueueViewItem): Promise<void> {
+        if (this.IsResettingAIReview || item.AIReviewState !== 'Failed') {
+            return;
+        }
+        this.IsResettingAIReview = true;
+        this.LoadError = null;
+        this.StatusBanner = null;
+        this.cdr.detectChanges();
+
+        try {
+            this.ResetAIReviewRequested.emit({ ProposalID: item.ProposalID, GraphName: item.GraphName });
+            let result: { Success: boolean; Message?: string };
+            if (this.ResetAIReviewHandler) {
+                result = await this.ResetAIReviewHandler(item.ProposalID, item.GraphName);
+            } else {
+                const provider = this.ProviderToUse;
+                const rv = RunView.FromMetadataProvider(provider);
+                const actionRes = await rv.RunView<{ ID: string }>(
+                    {
+                        EntityName: 'MJ: Actions',
+                        Fields: ['ID'],
+                        ExtraFilter: `[Name] = 'Review Canon Proposals'`,
+                        MaxRows: 1,
+                        ResultType: 'simple',
+                    },
+                    provider.CurrentUser,
+                );
+                const actionId = actionRes.Success ? actionRes.Results?.[0]?.ID : undefined;
+                if (!actionId) {
+                    throw new Error(`Action 'Review Canon Proposals' could not be resolved to reset AI review.`);
+                }
+                const params: ActionParam[] = [
+                    { Name: 'ResetProposalID', Value: item.ProposalID, Type: 'Input' },
+                    { Name: 'RunAIReview', Value: 'false', Type: 'Input' },
+                    { Name: 'RunProvisionalExpiry', Value: 'false', Type: 'Input' },
+                ];
+                if (item.GraphName && item.GraphName !== 'Unscoped') {
+                    params.push({ Name: 'GraphName', Value: item.GraphName, Type: 'Input' });
+                }
+                const actionClient = new GraphQLActionClient(provider as GraphQLDataProvider);
+                const actionResult = await actionClient.RunAction(actionId, params);
+                result = { Success: actionResult.Success, Message: actionResult.Message };
+            }
+
+            if (!result.Success) {
+                this.LoadError = result.Message || 'Failed to reset AI review state.';
+                return;
+            }
+            this.StatusBanner = `Reset AI review state for "${item.Title}" to Pending.`;
+            await this.LoadQueue();
+        } catch (err) {
+            this.LoadError = err instanceof Error ? err.message : String(err);
+        } finally {
+            this.IsResettingAIReview = false;
+            this.cdr.detectChanges();
+        }
+    }
+
     public WillOverruleAI(item: CanonReviewQueueViewItem, decision: ProposalSettlementDecision): boolean {
         return IsDecisionOverrulingAI(item.Brief, decision);
     }
@@ -302,7 +385,7 @@ export class CanonReviewQueueComponent extends BaseAngularComponent implements O
         }
     }
 
-    /** Settles a single review request via `MJ: AI Agent Requests` save, capturing `HumanOverruleReason` when supplied. */
+    /** Settles a single review request via `MJ: AI Agent Requests` save, capturing `HumanOverruleReason` and D28 `extensionReason` separately (Findings 596 & 785). */
     public async SettleSingleItem(
         item: CanonReviewQueueViewItem,
         decision: ProposalSettlementDecision,
@@ -313,7 +396,18 @@ export class CanonReviewQueueComponent extends BaseAngularComponent implements O
             this.cdr.detectChanges();
             return;
         }
-        await this.persistRequestSettlements([item.RequestID], decision, overrule || null);
+        const extensionReason = this.ExtensionReasonInput.trim();
+        if (this.IsRatificationProposal(item) && decision === 'Provisional' && extensionReason.length === 0) {
+            this.LoadError = 'Please provide a written Extension Reason when extending a Provisional ratification window (D28).';
+            this.cdr.detectChanges();
+            return;
+        }
+        await this.persistRequestSettlements(
+            [item.RequestID],
+            decision,
+            overrule || null,
+            this.IsRatificationProposal(item) && decision === 'Provisional' ? extensionReason : null,
+        );
     }
 
     /**
@@ -341,6 +435,7 @@ export class CanonReviewQueueComponent extends BaseAngularComponent implements O
             group.Items.map((i) => i.RequestID),
             decision,
             overrulesAnyItem ? overrule : null,
+            null,
         );
     }
 
@@ -348,6 +443,7 @@ export class CanonReviewQueueComponent extends BaseAngularComponent implements O
         requestIds: readonly string[],
         decision: ProposalSettlementDecision,
         overruleReason: string | null,
+        extensionReason: string | null,
     ): Promise<void> {
         this.IsSettling = true;
         this.LoadError = null;
@@ -383,12 +479,15 @@ export class CanonReviewQueueComponent extends BaseAngularComponent implements O
                 if (overruleReason && overruleReason.length > 0) {
                     payload['humanOverruleReason'] = overruleReason;
                 }
+                if (extensionReason && extensionReason.length > 0) {
+                    payload['extensionReason'] = extensionReason;
+                }
 
                 request.Status = targetStatus;
                 request.ResponseByUserID = user.ID;
                 request.RespondedAt = new Date();
                 request.ResponseSource = 'Dashboard';
-                request.Response = overruleReason || `Steward ${decision.toLowerCase()} in Graph Explorer`;
+                request.Response = overruleReason || extensionReason || `Steward ${decision.toLowerCase()} in Graph Explorer`;
                 request.ResponseData = JSON.stringify(payload);
 
                 const saved = await request.Save();
@@ -404,6 +503,7 @@ export class CanonReviewQueueComponent extends BaseAngularComponent implements O
                 const settledSet = new UUIDSet(settledIds);
                 this.AllItems = this.AllItems.filter((item) => !settledSet.Has(item.RequestID));
                 this.HumanOverruleReasonInput = '';
+                this.ExtensionReasonInput = '';
                 this.applyFiltersAndGrouping();
                 this.QueueSettled.emit({
                     SettledRequestIDs: settledIds,

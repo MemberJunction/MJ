@@ -87,6 +87,31 @@ describe('CanonProposalOverrule canonical D41 semantics (Findings 741 & 753)', (
         expect(autoPromoted.IsHumanSettled).toBe(false);
         expect(autoPromoted.AgreedWithAI).toBeNull();
 
+        // Finding 787: without HumanSettledRequestIds or ResponseByUserID, PromotionRoute label alone NEVER proves human settlement
+        const unlabeledProof = EvaluateHumanAIAgreement({
+            Status: 'Applied',
+            AIReviewerDecision: 'Approve',
+            PromotionRoute: 'Human',
+            ApprovalRequestID: 'req-unverified',
+            ReviewBrief: JSON.stringify({ IsRecommendationHidden: true }),
+        });
+        expect(unlabeledProof.IsHumanSettled).toBe(false);
+        expect(unlabeledProof.AgreedWithAI).toBeNull();
+
+        // Finding 787: system user ResponseByUserID is excluded from human settlement
+        const systemUserId = '55555555-5555-4555-8555-555555555555';
+        const sysSettled = EvaluateHumanAIAgreement(
+            {
+                Status: 'Applied',
+                AIReviewerDecision: 'Approve',
+                PromotionRoute: 'Human',
+                ApprovalRequestID: 'req-sys',
+                ReviewBrief: JSON.stringify({ IsRecommendationHidden: true }),
+            },
+            { ResponseByUserID: systemUserId, SystemUserID: systemUserId },
+        );
+        expect(sysSettled.IsHumanSettled).toBe(false);
+
         const humanSettled = EvaluateHumanAIAgreement(
             {
                 Status: 'Applied',
@@ -154,7 +179,7 @@ describe('CanonProvisionalExpiry (Findings 609, 742, 746, 760–765 & 770)', () 
         expect(await ReadProvisionalReviewWindowDays(TEST_USER, makeProvider())).toBe(MAX_PROVISIONAL_REVIEW_WINDOW_DAYS);
     });
 
-    it('Findings 760, 761, 763, 764, 765 & 770: pages past non-expired Provisional items, skips non-Provisional targets in SQL, resolves role approver, uses Ratify Provisional Item + Provisional Expiry + plain-words warning, and clamps MaxRows > 1000', async () => {
+    it('Findings 760, 761, 763, 764, 765, 770, 783, 790 & 794: pushes ReviewByDate <= now into SQL, pages role members past 50, checks Provisional status in SQL, uses Ratify Provisional Item + Provisional Expiry + plain-words warning, and clamps MaxRows > 1000', async () => {
         vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValue(true);
         let factCall = 0;
         vi.spyOn(ScoringResolverModule, 'ResolveAuthoritativeProposalFacts').mockImplementation(async () => {
@@ -164,7 +189,6 @@ describe('CanonProvisionalExpiry (Findings 609, 742, 746, 760–765 & 770)', () 
                 DerivedSourceTrustCeiling: 'Approved Canon',
                 DistinctUserCount: 1,
                 SourcesVerifiedFromDb: true,
-                // First item has user approver; second item has role approver only!
                 SourceApproverUserID: factCall === 1 ? APPROVER_USER_ID : null,
                 SourceApproverRoleID: factCall === 1 ? null : APPROVER_ROLE_ID,
                 TargetConceptStatus: 'Provisional',
@@ -184,29 +208,41 @@ describe('CanonProvisionalExpiry (Findings 609, 742, 746, 760–765 & 770)', () 
         });
 
         const now = new Date('2026-12-03T12:00:00Z');
+        const seenDueFilters: string[] = [];
         const seenConceptFilters: string[] = [];
         const seenEdgeFilters: string[] = [];
         const rvMock = vi.fn().mockImplementation(async (params: { EntityName: string; ExtraFilter?: string; StartRow?: number }) => {
             if (params.EntityName === 'MJ: Applications') return { Success: true, Results: [{ ID: 'app-kh' }] };
             if (params.EntityName === 'MJ: Application Settings') return { Success: true, Results: [] };
-            if (params.EntityName === 'MJ: User Roles') return { Success: true, Results: [{ UserID: ROLE_MEMBER_USER_ID }] };
-            if (params.EntityName === 'MJ: Users') return { Success: true, Results: [{ ID: ROLE_MEMBER_USER_ID, IsActive: true }] };
-            if (params.EntityName === 'MJ: Graph Concepts') {
-                seenConceptFilters.push(params.ExtraFilter ?? '');
-                // Page 0 has ONLY non-expired future concepts (would have starved before Finding 760!), Page 1 has expired concept!
+            if (params.EntityName === 'MJ: User Roles') {
+                // Finding 790: first 50 members are inactive; 51st member on page 2 is active!
                 if ((params.StartRow ?? 0) === 0) {
                     return {
                         Success: true,
-                        Results: [{ ID: CONCEPT_FUTURE_ID }, { ID: CONCEPT_ALREADY_OPEN_ID }, { ID: CONCEPT_EXPIRED_ID }],
+                        Results: Array.from({ length: 50 }, (_, i) => ({
+                            UserID: `66666666-6666-4666-8666-${String(i).padStart(12, '0')}`,
+                        })),
                     };
                 }
-                return { Success: true, Results: [{ ID: CONCEPT_PAGE2_EXPIRED_ID }] };
+                return { Success: true, Results: [{ UserID: ROLE_MEMBER_USER_ID }] };
+            }
+            if (params.EntityName === 'MJ: Users') {
+                if (params.ExtraFilter?.includes(ROLE_MEMBER_USER_ID)) {
+                    return { Success: true, Results: [{ ID: ROLE_MEMBER_USER_ID, IsActive: true }] };
+                }
+                return { Success: true, Results: [] };
+            }
+            if (params.EntityName === 'MJ: Graph Concepts') {
+                seenConceptFilters.push(params.ExtraFilter ?? '');
+                const results = [];
+                if (params.ExtraFilter?.includes(CONCEPT_FUTURE_ID)) results.push({ ID: CONCEPT_FUTURE_ID });
+                if (params.ExtraFilter?.includes(CONCEPT_ALREADY_OPEN_ID)) results.push({ ID: CONCEPT_ALREADY_OPEN_ID });
+                if (params.ExtraFilter?.includes(CONCEPT_PAGE2_EXPIRED_ID)) results.push({ ID: CONCEPT_PAGE2_EXPIRED_ID });
+                return { Success: true, Results: results };
             }
             if (params.EntityName === 'MJ: Graph Edges') {
                 seenEdgeFilters.push(params.ExtraFilter ?? '');
-                if ((params.StartRow ?? 0) === 0) {
-                    return { Success: true, Results: [{ ID: EDGE_EXPIRED_ID }] };
-                }
+                if (params.ExtraFilter?.includes(EDGE_EXPIRED_ID)) return { Success: true, Results: [{ ID: EDGE_EXPIRED_ID }] };
                 return { Success: true, Results: [] };
             }
             if (params.EntityName === LedgerModule.PROPOSAL_LEDGER_ENTITY) {
@@ -216,28 +252,30 @@ describe('CanonProvisionalExpiry (Findings 609, 742, 746, 760–765 & 770)', () 
                         Results: [{ ProblemKey: `canon:provisional-expiry:concept:${CONCEPT_ALREADY_OPEN_ID}` }],
                     };
                 }
-                if (params.ExtraFilter?.includes(CONCEPT_PAGE2_EXPIRED_ID)) {
-                    return {
-                        Success: true,
-                        Results: [
-                            { ID: 'p-c-p2', Title: 'Page2 Expired Concept', Claim: 'C4', ReviewByDate: new Date('2026-12-01T00:00:00Z'), AppliedGraphConceptID: CONCEPT_PAGE2_EXPIRED_ID, AppliedGraphEdgeID: null },
-                        ],
-                    };
+                if (params.ExtraFilter?.includes('[ReviewByDate] >')) {
+                    // CONCEPT_FUTURE_ID was extended with a newer future ReviewByDate -> must be excluded!
+                    if (params.ExtraFilter?.includes(CONCEPT_FUTURE_ID)) {
+                        return { Success: true, Results: [{ AppliedGraphConceptID: CONCEPT_FUTURE_ID }] };
+                    }
+                    return { Success: true, Results: [] };
                 }
-                if (params.ExtraFilter?.includes('[AppliedGraphConceptID]')) {
-                    return {
-                        Success: true,
-                        Results: [
-                            { ID: 'p-c-fut-new', Title: 'Extended Concept', Claim: 'C2', ReviewByDate: new Date('2026-12-10T00:00:00Z'), AppliedGraphConceptID: CONCEPT_FUTURE_ID, AppliedGraphEdgeID: null },
-                            { ID: 'p-c-open', Title: 'Already Open', Claim: 'C3', ReviewByDate: new Date('2026-12-01T00:00:00Z'), AppliedGraphConceptID: CONCEPT_ALREADY_OPEN_ID, AppliedGraphEdgeID: null },
-                        ],
-                    };
-                }
-                if (params.ExtraFilter?.includes('[AppliedGraphEdgeID]')) {
+                if (params.ExtraFilter?.includes('[ReviewByDate] <=')) {
+                    seenDueFilters.push(params.ExtraFilter ?? '');
+                    if ((params.StartRow ?? 0) === 0) {
+                        return {
+                            Success: true,
+                            Results: [
+                                { ID: 'p-c-fut-old', Title: 'Extended Concept', Claim: 'C2', ReviewByDate: new Date('2026-11-20T00:00:00Z'), AppliedGraphConceptID: CONCEPT_FUTURE_ID, AppliedGraphEdgeID: null },
+                                { ID: 'p-c-open', Title: 'Already Open', Claim: 'C3', ReviewByDate: new Date('2026-12-01T00:00:00Z'), AppliedGraphConceptID: CONCEPT_ALREADY_OPEN_ID, AppliedGraphEdgeID: null },
+                                { ID: 'p-e-exp', Title: 'Expired Edge', Claim: 'E1', ReviewByDate: new Date('2026-12-02T00:00:00Z'), AppliedGraphConceptID: null, AppliedGraphEdgeID: EDGE_EXPIRED_ID },
+                            ],
+                        };
+                    }
                     return {
                         Success: true,
                         Results: [
                             { ID: 'p-e-exp', Title: 'Expired Edge', Claim: 'E1', ReviewByDate: new Date('2026-12-02T00:00:00Z'), AppliedGraphConceptID: null, AppliedGraphEdgeID: EDGE_EXPIRED_ID },
+                            { ID: 'p-c-p2', Title: 'Page2 Expired Concept', Claim: 'C4', ReviewByDate: new Date('2026-12-01T00:00:00Z'), AppliedGraphConceptID: CONCEPT_PAGE2_EXPIRED_ID, AppliedGraphEdgeID: null },
                         ],
                     };
                 }
@@ -246,29 +284,95 @@ describe('CanonProvisionalExpiry (Findings 609, 742, 746, 760–765 & 770)', () 
         });
         vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: rvMock } as unknown as RunView);
 
-        // MaxRows: 2 -> page 0 yields 2 expired candidates? Page 0 has 1 open + 1 edge -> needs page 1 to check page2!
         const res = await ProcessExpiredProvisionalProposals(GRAPH_ID, TEST_USER, makeProvider(), { Now: now, MaxRows: 2 });
 
-        // Finding 765: assert SQL strictly filters [Status] = 'Provisional' so non-Provisional targets are skipped!
+        // Findings 783 & 794: non-empty length guards before .every(...) + SQL ReviewByDate <= now & Status = 'Provisional'!
+        expect(seenDueFilters.length).toBeGreaterThan(0);
+        expect(seenDueFilters.every((f) => f.includes(`[ReviewByDate] <= '${now.toISOString()}'`))).toBe(true);
+        expect(seenConceptFilters.length).toBeGreaterThan(0);
         expect(seenConceptFilters.every((f) => f.includes("[Status] = 'Provisional'"))).toBe(true);
+        expect(seenEdgeFilters.length).toBeGreaterThan(0);
         expect(seenEdgeFilters.every((f) => f.includes("[Status] = 'Provisional'"))).toBe(true);
-        // Finding 760: paged to page 1 and discovered CONCEPT_PAGE2_EXPIRED_ID too!
         expect(recordedInputs).toHaveLength(2);
+        expect(res.SkippedAlreadyOpenCount).toBe(1);
+        expect(res.CheckedCount).toBe(4);
         for (const rec of recordedInputs) {
             expect(rec.ProposalType).toBe(RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE);
             expect(rec.SamplerStrategy).toBe(PROVISIONAL_EXPIRY_SAMPLER_STRATEGY);
-            // Finding 764: plain-words Reject & Provisional warning in request text
             expect(rec.ReviewRequest?.RequestText).toMatch(/Rejecting this request will retire the provisional item/i);
             expect(rec.ReviewRequest?.RequestText).toMatch(/requires a written reason/i);
             expect((rec.ProposedPayload as Record<string, unknown>)['proposalKind']).toBe(PROVISIONAL_EXPIRY_RATIFICATION_PROPOSAL_KIND);
         }
-        // First addressed to D61 user approver, second resolved from D61 role approver (Finding 763)!
+        // First addressed to D61 user approver, second resolved from 51st member on page 2 of D61 role approver (Findings 763 & 790)!
         expect(recordedInputs[0].ReviewRequest?.RequestForUserID).toBe(APPROVER_USER_ID);
         expect(recordedInputs[1].ReviewRequest?.RequestForUserID).toBe(ROLE_MEMBER_USER_ID);
 
         // Finding 770: caller MaxRows > 1000 clamps to 1000 (not 100!)
         const clampRes = await ProcessExpiredProvisionalProposals(GRAPH_ID, TEST_USER, makeProvider(), { Now: now, MaxRows: 5000 });
         expect(clampRes.MaxRowsCap).toBe(1000);
+    });
+
+    it('Finding 786 (restored expiry coverage): refuses without Use permission, throws on failed reads, and reports HasMore + CheckedCount + NextStartRow', async () => {
+        // 1. Caller lacking Use permission -> REFUSED (A36)
+        vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValue(false);
+        await expect(ProcessExpiredProvisionalProposals(GRAPH_ID, TEST_USER, makeProvider())).rejects.toThrow(/lacks Use permission/i);
+
+        // 2. Failed DB read throws (never silently returns 0)
+        vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValue(true);
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn().mockImplementation(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Applications') return { Success: true, Results: [{ ID: 'app-kh' }] };
+                if (params.EntityName === 'MJ: Application Settings') return { Success: true, Results: [] };
+                return { Success: false, ErrorMessage: 'db unavailable' };
+            }),
+        } as unknown as RunView);
+        await expect(ProcessExpiredProvisionalProposals(GRAPH_ID, TEST_USER, makeProvider())).rejects.toThrow(/db unavailable/i);
+
+        // 3. HasMore + CheckedCount + NextStartRow when more due items remain than MaxRows
+        vi.spyOn(ScoringResolverModule, 'ResolveAuthoritativeProposalFacts').mockResolvedValue({
+            SourceKind: 'ReferenceDocumentation',
+            DerivedSourceTrustCeiling: 'Verified Active',
+            DistinctUserCount: 1,
+            SourcesVerifiedFromDb: true,
+            SourceApproverUserID: null,
+            SourceApproverRoleID: null,
+            TargetConceptStatus: 'Provisional',
+            TargetEdgeStatus: null,
+        } as unknown as Awaited<ReturnType<typeof ScoringResolverModule.ResolveAuthoritativeProposalFacts>>);
+        vi.spyOn(LedgerModule, 'RecordCanonProposal').mockResolvedValue({
+            ProposalID: 'rat-paged-1',
+            ApprovalRequestID: 'req-paged-1',
+            ClaimHash: 'h1',
+            Status: 'Awaiting Approval',
+        } as unknown as Awaited<ReturnType<typeof LedgerModule.RecordCanonProposal>>);
+
+        const now = new Date('2026-12-03T12:00:00Z');
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn().mockImplementation(async (params: { EntityName: string; ExtraFilter?: string }) => {
+                if (params.EntityName === 'MJ: Applications') return { Success: true, Results: [{ ID: 'app-kh' }] };
+                if (params.EntityName === 'MJ: Application Settings') return { Success: true, Results: [] };
+                if (params.EntityName === LedgerModule.PROPOSAL_LEDGER_ENTITY && params.ExtraFilter?.includes('[ReviewByDate] <=')) {
+                    // MaxRows=1 asks for MaxRows+1=2 rows -> returning 2 sets HasMore=true!
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: 'p-due-1', Title: 'Due 1', Claim: 'C1', ReviewByDate: new Date('2026-12-01T00:00:00Z'), AppliedGraphConceptID: CONCEPT_EXPIRED_ID, AppliedGraphEdgeID: null },
+                            { ID: 'p-due-2', Title: 'Due 2', Claim: 'C2', ReviewByDate: new Date('2026-12-02T00:00:00Z'), AppliedGraphConceptID: CONCEPT_PAGE2_EXPIRED_ID, AppliedGraphEdgeID: null },
+                        ],
+                    };
+                }
+                if (params.EntityName === 'MJ: Graph Concepts') {
+                    return { Success: true, Results: [{ ID: CONCEPT_EXPIRED_ID }] };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as RunView);
+
+        const paged = await ProcessExpiredProvisionalProposals(GRAPH_ID, TEST_USER, makeProvider(), { Now: now, MaxRows: 1 });
+        expect(paged.CheckedCount).toBe(1);
+        expect(paged.HasMore).toBe(true);
+        expect(paged.NextStartRow).toBe(1);
+        expect(paged.RaisedProposalIDs).toEqual(['rat-paged-1']);
     });
 
     it('Findings 761, 762, 764 & 765: settles Ratify Provisional Item (Approve, Extend with/without reason, Reject, non-Provisional refusal, spoofed Revise Concept, Needs Revision without reason)', async () => {
@@ -413,7 +517,7 @@ describe('CanonProvisionalExpiry (Findings 609, 742, 746, 760–765 & 770)', () 
         });
         expect(approvedEdge.targetObj.Status).toBe('Approved');
 
-        // 3. Extend Ratify Provisional Item WITHOUT reason -> REFUSED (Finding 764)
+        // 3. Extend Ratify Provisional Item WITHOUT extensionReason -> REFUSED (Findings 764 & 785)
         await expect(
             runSettlementTest({
                 proposalType: 'Ratify Provisional Item',
@@ -422,9 +526,9 @@ describe('CanonProvisionalExpiry (Findings 609, 742, 746, 760–765 & 770)', () 
                 decision: 'Provisional',
                 extensionReason: null,
             }),
-        ).rejects.toThrow(/requires a non-empty written reason/i);
+        ).rejects.toThrow(/requires a non-empty written 'extensionReason'/i);
 
-        // 4. Extend Ratify Provisional Item WITH reason -> stays Provisional, stores ReviewByDate & reason (Finding 764)
+        // 4. Extend Ratify Provisional Item (concept + edge) WITH extensionReason -> stays Provisional, stores in ReviewBrief.ProvisionalExtensions, NEVER mixes into HumanOverruleReason (Findings 785 & 786)
         const extended = await runSettlementTest({
             proposalType: 'Ratify Provisional Item',
             targetKind: 'concept',
@@ -434,7 +538,39 @@ describe('CanonProvisionalExpiry (Findings 609, 742, 746, 760–765 & 770)', () 
         });
         expect(extended.targetObj.Status).toBe('Provisional');
         expect(extended.proposalObj.ReviewByDate).toBeInstanceOf(Date);
-        expect(extended.proposalObj.HumanOverruleReason).toBe('Awaiting Q4 audit committee sign-off');
+        expect(extended.proposalObj.HumanOverruleReason).toBeNull();
+        expect(extended.proposalObj.ReviewBrief).toContain('Awaiting Q4 audit committee sign-off');
+
+        const extendedEdge = await runSettlementTest({
+            proposalType: 'Ratify Provisional Item',
+            targetKind: 'edge',
+            initialTargetStatus: 'Provisional',
+            decision: 'Provisional',
+            extensionReason: 'Pending upstream contract confirmation',
+        });
+        expect(extendedEdge.targetObj.Status).toBe('Provisional');
+        expect(extendedEdge.proposalObj.ReviewByDate).toBeInstanceOf(Date);
+        expect(extendedEdge.proposalObj.HumanOverruleReason).toBeNull();
+        expect(extendedEdge.proposalObj.ReviewBrief).toContain('Pending upstream contract confirmation');
+
+        // 4b. Finding 786: Rejecting Ratify Provisional Item retires Provisional concept -> Deprecated and edge -> Rejected
+        const retiredConcept = await runSettlementTest({
+            proposalType: 'Ratify Provisional Item',
+            targetKind: 'concept',
+            initialTargetStatus: 'Provisional',
+            decision: 'Rejected',
+        });
+        expect(retiredConcept.targetObj.Status).toBe('Deprecated');
+        expect(retiredConcept.proposalObj.Status).toBe('Rejected');
+
+        const retiredEdge = await runSettlementTest({
+            proposalType: 'Ratify Provisional Item',
+            targetKind: 'edge',
+            initialTargetStatus: 'Provisional',
+            decision: 'Rejected',
+        });
+        expect(retiredEdge.targetObj.Status).toBe('Rejected');
+        expect(retiredEdge.proposalObj.Status).toBe('Rejected');
 
         // 5. Finding 762: Ratify Provisional Item MUST REFUSE when edge is Rejected (NO resurrection!) or concept is Approved
         await expect(
