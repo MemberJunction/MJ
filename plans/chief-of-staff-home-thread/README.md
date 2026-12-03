@@ -94,20 +94,22 @@ The trust model is the same as today's app-layer RLS: the database trusts MJAPI 
 
 ### 4.3 The design
 
-**One generic layer, a driver per database.** The generic layer lives in `@memberjunction/sql-parser` (analysis) and CodeGenLib (generation); runtime identity stamping lives in the data providers. Each database provider ships a driver implementing one interface:
+**As much as possible in the base class; subclasses simple and dumb.** This is the rule for everything this epic builds (ruled by Amith, 2026-12-03). A decision, a branch, a safety rule or a piece of orchestration is written once, in the highest class that can hold it: `ProviderBase`, `DatabaseProviderBase`, `GenericDatabaseProvider`, or a generic engine. A database provider or driver supplies only what differs between databases: SQL text, a capability answer, a limit. If two subclasses contain the same `if`, it belongs in the base. A reviewer treats a decision made in a subclass as a defect.
+
+**One generic layer, a driver per database.** The generic layer lives in `@memberjunction/sql-parser` (analysis), CodeGenLib (generation) and `GenericDatabaseProvider` (runtime stamping). The generic layer owns classification, the rules for combining roles, the rollout switch, regeneration triggers and the parity harness. A driver answers questions about its database and emits DDL, nothing else:
 
 ```ts
 interface IRowLevelSecurityEnforcementDriver {
-  /** Which layer this platform can enforce this filter in, and why. Pure, no database access. */
-  Classify(filter: RowLevelSecurityFilterInfo, entity: EntityInfo, context: RlsAnalysisContext): RlsClassification;
-  /** DDL for the native layer (predicate function + policy) for one entity and its permission rows. */
+  /** What this platform's native layer can express (self-reference, view columns, bindable functions…). Data, not logic. */
+  readonly Capabilities: RlsPlatformCapabilities;
+  /** DDL for the native layer (predicate function + policy) for one entity, from rules the generic layer already combined. */
   GenerateNativeEnforcement(entity: EntityInfo, rules: RlsEntityRules): string;
   /** DDL for the view-layer wrapper for one entity. */
   GenerateViewWrapper(entity: EntityInfo, rules: RlsEntityRules): string;
-  /** SQL that stamps the session identity, sent in the same batch or client as the statement. */
-  BuildIdentityStamp(identity: RlsSessionIdentity): StampedStatementParts;
 }
 ```
+
+Classification is generic: it parses the filter, resolves what it reads, and compares that against `Capabilities`. A driver does not classify.
 
 **Classification (by parsing, never by an LLM).** Each filter's text is parsed with MJ's lossless SQL reader (`SqlDocument` in `@memberjunction/sql-parser`) and the column and object references are resolved against the entity's base table and view metadata. The driver returns one of:
 
@@ -134,7 +136,18 @@ CodeGen re-classifies every filter on each run, and a filter save re-classifies 
 3. **Roles not stored in `__mj.UserRole`** (magic-link and anonymous sessions, impersonation): the server stamps the effective role IDs as well as the user ID (`mj.role_ids`), and the predicate reads the stamped list when present.
 4. **Session scope** (`{{ScopeResourceID}}`) and API-key acting context: stamped keys of their own.
 
-**Stamping.** The provider stamps every statement, in the same batch (SQL Server, `executeSQLCore`) or on the same client inside a transaction (PostgreSQL, `ExecuteObservedQuery`, `BeginPhysicalTransaction`, `ExecuteSQLBatch`), and always overwrites the previous value, because pooled connections keep it. The identity comes from the `contextUser` argument, with a request-scoped AsyncLocalStorage fallback for internal calls that pass none, and an explicit system stamp for background work.
+**Stamping.** Every statement is stamped, and the previous value is always overwritten, because pooled connections keep it. The identity comes from the `contextUser` argument (an explicit user always wins), with a request-scoped AsyncLocalStorage fallback for internal calls that pass none, and an explicit System stamp for background work and shared caches.
+
+`GenericDatabaseProvider` owns one template that every statement, batch and describe goes through. It holds, with no database-specific code: resolving the stamp and reporting an unstamped caller; the skip modes for transaction control and DDL, which can only narrow access; the choice between joining the caller's transaction, an own connection, a caller-supplied connection and a batch; the rule that a failed stamp or statement rolls back or discards the connection; the per-key length check; and passing the switch to per-request and read-only providers. A provider implements only these:
+
+| Abstract member | Returns |
+|---|---|
+| `BuildRLSSessionStampSQL(stamp)` | The statement text and parameters that set the eight keys. Clearing is the same call with the empty stamp. |
+| `RLSStampAttachment` | `'same-batch'` (SQL Server) or `'transaction-local'` (PostgreSQL). The template does the wrapping. |
+| `ClassifyStatementForRLSStamp(sql)` | Transaction control, DDL that cannot be wrapped, or normal. |
+| `MaxRLSSessionValueLength` | The per-key limit (4,000 characters on SQL Server). |
+
+After wave 2b, `set_config` and `sp_set_session_context` appear only in the two providers' stamp builders, and a third database needs only these members and a driver.
 
 **Unstamped means nothing.** A protected table read without a stamped identity returns no rows. MJ's service login is never exempt. CodeGen, migrations and MetadataSync run under logins in a dedicated bypass role (`BYPASSRLS` on PostgreSQL; a role the predicate checks with `IS_MEMBER` on SQL Server). Scheduled jobs and post-commit work stamp the system user, which is exempt through its roles.
 
@@ -147,6 +160,20 @@ CodeGen re-classifies every filter on each run, and a filter save re-classifies 
 **Indexes.** From the parsed filter, CodeGen knows which columns each predicate filters and joins on and emits indexes where missing; the next run reads them into `MJ: Entity Indexes`.
 
 **Documentation.** The RLS guide states what turning on RLS does: the rule is enforced by the database where it can be, by a view wrapper where it cannot, and the badge says which. The cost of evaluating predicates on every query is accepted, measured and optimized, not traded away.
+
+### 4.4 Wave 2a results, and what wave 2b must include
+
+Wave 2a (MJ #7170) proved every row of the section 4.2 risk table on SQL Server 2022 and PostgreSQL 16; the measurements are in `wave-2a-proof-slice-results.md` beside this file. The cost on PostgreSQL is three round trips for a standalone statement against one (about +6.5 ms at 2 ms network latency, about +0.6 ms per query inside a batch). That follows from PostgreSQL's protocol and is accepted; SQL Server adds under 1 ms.
+
+Review of 2a left seven items for the 2b pull request:
+
+1. **Census as a gate.** A mode that runs the whole deterministic integration suite with stamping on and fails on any unstamped statement, in CI on both databases.
+2. **An explicit user always wins in `Save` and `Delete`**, also when a different user is ambient, with tests for System inside a user's request and the reverse.
+3. **Roll back when the stamp fails** after the transaction has opened (one place, once item 7 is done).
+4. **Engines that cache sensitive entities.** Shared engines load as System. List every server-side engine config that touches an entity in the `sensitive` set, and remove it or give it scope-filtered accessors only, before wave 3.
+5. **Cold boot.** `Users` and `User Roles` cannot be put under enforcement unless the bootstrap read of the System user is covered.
+6. **PostgreSQL cost documented** in `guides/NATIVE_RLS_GUIDE.md`, with the advice to keep MJAPI and the database in one zone and to batch reads.
+7. **The stamping template moves into `GenericDatabaseProvider`** as section 4.3 describes, with unit tests against a fake provider that implements only the abstract members. The proof-slice suite passes unchanged, with the same round-trip counts.
 
 ## 5. Security phases
 
@@ -263,7 +290,7 @@ The factory executes a spec; it does not make design decisions. Everything it ne
 |---|---|---|---|
 | 1 | MJ | **Phase 1a** on its own branch from `next`, its own pull request into `next` | Every Phase 1a test passes on both databases |
 | 2a | MJ | **Proof slice** (section 4.2): one shared login, a real pool, interleaved requests from two users, the stamp on every statement, caller SQL refused when it tries to change identity, a save that reads its row back, the PostgreSQL cost measured, on SQL Server and PostgreSQL. Results recorded in this plan before 2b starts | Every row of the section 4.2 risk table has a measured result |
-| 2b | MJ | Section 4: the analysis layer, `EnforcementAnalysis` columns, classifier, drivers, stamping, bypass role, caller-SQL blocks, parity harness, UI badges; switched `off` | Every filter in MJ and the Open Apps classified; tests 2 to 6 pass on both databases with the setting `sensitive` |
+| 2b | MJ | Section 4: the analysis layer, `EnforcementAnalysis` columns, classifier, drivers, the generic stamping template, bypass role, caller-SQL blocks, parity harness, UI badges; the seven items in section 4.4; switched `off` | Every filter in MJ and the Open Apps classified; tests 2 to 6 pass on both databases with the setting `sensitive`; the section 4.4 items done |
 | 3 | MJ | Phase 1b: `sensitive` set on, with the frozen tests | Test 1 passes for every entity in section 5.2 |
 | 4 | MJ | Workstream A (sections 6.1, 6.2, 6.4, 6.5) and section 7 | The section 6 acceptance minus inbound channels; suggestion actions and groups work |
 | 5 | MJ | Section 6.3, inbound channels: ingress route, subscriptions, normalization, the generic router (with the existing email path moved onto it), sender verification, `SMSChannelMode`, the governed reply action, STOP and HELP | The section 6.3 acceptance |
@@ -274,6 +301,7 @@ Rules:
 
 - Schema goes first in each wave, so CodeGen produces the typed properties before code uses them. Each migration ships its PostgreSQL counterpart through the `pg-migrate-v2` skill.
 - Every new behaviour ships switched off.
+- Logic goes in the highest class that can hold it; subclasses and drivers stay simple (section 4.3). This applies to every wave, not only RLS.
 - Each wave lands on `next` with changesets.
 - A builder, a reviewer and a validator from different model families.
 - Diffs touching `migrations/`, `metadata/`, `.github/`, `package.json`, the lockfile or an auth or security folder need the sponsor's sign-off, unless a time-limited policy exception for this project says otherwise.
@@ -282,3 +310,4 @@ Rules:
 
 - 2026-12-02: plan drafted (Claude Docs); Phase 0 completed; decisions D1 to D9 ruled; plan moved here.
 - 2026-12-02: section 4.2 added, on how native RLS works with MJ's one shared login (raised by Robert Kihm), with the risks still to prove; Wave 2 split into a proof slice (2a) and the build (2b).
+- 2026-12-03: wave 2a reviewed clean; section 4.4 added with its results and the seven items wave 2b must include. Section 4.3 revised: the base-class rule (Amith), the driver reduced to capabilities and DDL, and the stamping template moved to `GenericDatabaseProvider` with four abstract members per provider.
