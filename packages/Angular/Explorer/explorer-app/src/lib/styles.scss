@@ -12,8 +12,8 @@
  * complete MJ Explorer experience.
  */
 
-// Explicit CSS cascade layer order ensuring Explorer resets never collide with @layer primitives
-@layer reset, tokens, primitives, components, utilities;
+// Explicit CSS cascade layer order ensuring Explorer resets and @layer foundation tokens stay beneath @layer primitives
+@layer reset, foundation, tokens, primitives, components, utilities;
 
 // Design tokens (must be first - provides CSS custom properties)
 @import '@memberjunction/ng-shared-generic/dist/lib/tokens';

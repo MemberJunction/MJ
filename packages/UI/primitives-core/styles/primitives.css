@@ -380,7 +380,7 @@
   }
 
   .mj-badge-solid {
-    color: var(--mj-brand-on-primary);
+    color: var(--mj-text-inverse);
     background: var(--_mj-visual-role-bg, var(--_mj-tone-text, var(--mj-badge-text, var(--mj-text-secondary))));
     border-color: var(--_mj-visual-role-border, var(--_mj-tone-text, var(--mj-badge-text, var(--mj-text-secondary))));
   }

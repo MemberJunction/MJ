@@ -2722,6 +2722,13 @@
     },
     {
       "component": null,
+      "description": "Inverse text color on contrasting solid fills",
+      "fallsBackTo": null,
+      "name": "--mj-text-inverse",
+      "tier": "role"
+    },
+    {
+      "component": null,
       "description": "Large font size (18px)",
       "fallsBackTo": null,
       "name": "--mj-text-lg",
