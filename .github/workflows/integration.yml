@@ -830,6 +830,8 @@ jobs:
           MJ_REST_API_ENABLED: 'true'
           # Opt this integration MJAPI into Frozen artifact guest sharing so IT171 DSLC5/DSLC6 exercise it (while DSLC13 asserts default-off refusal).
           MJ_ARTIFACT_GUEST_SHARING_ENABLED: 'true'
+          # Arm per-statement RLS session stamping + unstamped-caller telemetry across the full deterministic run.
+          MJ_RLS_STAMPING_CENSUS: '1'
         # Without a ready MJAPI the 19 client-transport members would skip, so a failed boot fails here.
         run: |
           (cd packages/MJAPI && exec node dist/index.js > /tmp/mjapi.log 2>&1) &
@@ -870,6 +872,8 @@ jobs:
           # disables). This lane has no LLM credentials, so pin it off explicitly —
           # tiers.ts's own doc comment assumes CI does this, and nothing did.
           RUN_AGENT_TESTS: '0'
+          # Run the entire deterministic server suite with RLS session stamping on and fail on any unstamped caller label.
+          MJ_RLS_STAMPING_CENSUS: '1'
         run: |
           set -uo pipefail
           SUITE_NAME="Integration Tests — Deterministic"
@@ -966,6 +970,17 @@ jobs:
       # fixture check above: fail loudly when any of their checks skipped or none ran.
       - name: Verify the over-the-wire FLS bundles ran (IT92, IT134)
         run: node .github/scripts/check-fls-wire-bundles-ran.mjs /tmp/integration.log
+
+      # Verify MJAPI itself observed zero unstamped SQL caller labels during the full deterministic run.
+      - name: Verify MJAPI RLS unstamped-caller census (SQL Server)
+        run: |
+          UNSTAMPED=$(grep '\[RLS_STAMPING_CENSUS_UNSTAMPED\]' /tmp/mjapi.log || true)
+          if [ -n "${UNSTAMPED}" ]; then
+            echo "::error::MJAPI observed unstamped SQL statement(s) during the SQL Server deterministic integration run:"
+            echo "${UNSTAMPED}" | sort -u
+            exit 1
+          fi
+          echo "RLS Stamping Census (SQL Server MJAPI): 0 unstamped SQL statements observed."
 
       # Surface the suite's own pass/fail/skip accounting in the job summary so a run
       # where coverage silently shrank (skips) is one click away from being noticed.
@@ -1255,6 +1270,7 @@ jobs:
           MJ_DISABLE_TASK_GRAPH_DISPATCHER: '1'
           MJ_REST_API_ENABLED: 'true'
           MJ_ARTIFACT_GUEST_SHARING_ENABLED: 'true'
+          MJ_RLS_STAMPING_CENSUS: '1'
         run: |
           (cd packages/MJAPI && exec node dist/index.js > /tmp/pg-mjapi.log 2>&1) &
           .github/scripts/wait-for-mjapi.sh http://localhost:4000 /tmp/pg-mjapi.log 36 5 "$!"
@@ -1267,6 +1283,7 @@ jobs:
           GRAPHQL_PORT: '4000'
           SQLPIPE_MATRIX_SCOPE: ${{ github.event_name == 'pull_request' && 'pr' || 'full' }}
           RUN_AGENT_TESTS: '0'
+          MJ_RLS_STAMPING_CENSUS: '1'
         run: |
           set -uo pipefail
           SUITE_NAME="Integration Tests — Deterministic"
@@ -1312,6 +1329,17 @@ jobs:
           else
             echo "::notice::The suite passed the ratchet, but metadata was left out for the parity gap, so this run is not recorded as a full pass."
           fi
+
+      # Verify MJAPI itself observed zero unstamped SQL caller labels during the full PostgreSQL deterministic run.
+      - name: Verify MJAPI RLS unstamped-caller census (PostgreSQL)
+        run: |
+          UNSTAMPED=$(grep '\[RLS_STAMPING_CENSUS_UNSTAMPED\]' /tmp/pg-mjapi.log || true)
+          if [ -n "${UNSTAMPED}" ]; then
+            echo "::error::MJAPI observed unstamped SQL statement(s) during the PostgreSQL deterministic integration run:"
+            echo "${UNSTAMPED}" | sort -u
+            exit 1
+          fi
+          echo "RLS Stamping Census (PostgreSQL MJAPI): 0 unstamped SQL statements observed."
 
       - name: MJAPI log on failure
         if: failure()

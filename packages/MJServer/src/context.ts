@@ -1046,9 +1046,7 @@ export const ContextFunction =
 function inheritRLSSessionStampingConfig(provider: DatabaseProviderBase): void {
   const globalProvider = Metadata.Provider; // global-provider-ok: per-request providers inherit process-wide RLS stamping configuration
   if (globalProvider instanceof GenericDatabaseProvider && provider instanceof GenericDatabaseProvider) {
-    provider.EnableRLSSessionStamping = globalProvider.EnableRLSSessionStamping;
-    provider.LogUnstampedRLSStatements = globalProvider.LogUnstampedRLSStatements;
-    provider.OnUnstampedRLSStatement = globalProvider.OnUnstampedRLSStatement;
+    provider.CopyRLSSessionStampingConfigFrom(globalProvider);
   }
 }
 

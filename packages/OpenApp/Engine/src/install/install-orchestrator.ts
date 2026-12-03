@@ -2629,7 +2629,12 @@ async function PersistCanonicalSchemaName(manifest: MJAppManifest, context: Orch
       `UPDATE ${table} SET ${dialect.QuoteIdentifier('CanonicalSchemaName')} = ${canonicalLiteral} ` +
       `WHERE LOWER(${dialect.QuoteIdentifier('SchemaName')}) = LOWER(${physicalLiteral})`;
 
-    await context.DatabaseProvider.ExecuteSQL(sql);
+    await context.DatabaseProvider.ExecuteSQL(
+      sql,
+      undefined,
+      { isMutation: true, description: `OpenApp persist CanonicalSchemaName ${canonicalName}` },
+      context.ContextUser ?? context.DatabaseProvider.CurrentUser,
+    );
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
     context.Callbacks?.OnWarn?.(
@@ -2853,7 +2858,12 @@ async function RunTeardownScripts(manifest: MJAppManifest, context: Orchestrator
     for (const file of files) {
       const sql = readFileSync(join(scripts.TempDir, file), 'utf-8').split('${mjSchema}').join(mjSchema);
       if (sql.trim()) {
-        await context.DatabaseProvider.ExecuteSQL(sql);
+        await context.DatabaseProvider.ExecuteSQL(
+          sql,
+          undefined,
+          { isMutation: true, description: `OpenApp teardown script ${file}` },
+          context.ContextUser ?? context.DatabaseProvider.CurrentUser,
+        );
       }
     }
     await context.DatabaseProvider.CommitTransaction();

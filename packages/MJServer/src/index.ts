@@ -652,6 +652,43 @@ const setupComplete$ = new ReplaySubject(1);
   await LocalCacheManager.Instance.Initialize(effectiveStorageProvider, cacheManagerConfig);
   const warmupLeaseMs = WarmupLeaseMsFromSettings(configInfo.cacheSettings);
 
+/**
+ * Applies `mj.config.cjs` `rlsEnforcement` rollout settings onto the global server provider,
+ * enables session stamping when enforcement is active, and runs startup validation warnings (B2/S5).
+ */
+function configureRLSEnforcementOnServerProvider(provider: GenericDatabaseProvider): void {
+  const rlsCfg = configInfo.rlsEnforcement;
+  if (rlsCfg) {
+    provider.RLSEnforcementRolloutConfig = {
+      Mode: rlsCfg.mode,
+      EntityOverrides: rlsCfg.entityOverrides,
+      AllowBootstrapEntities: rlsCfg.allowBootstrapEntities,
+    };
+    const hasEnabledOverride = Object.values(rlsCfg.entityOverrides ?? {}).some(v => v === 'on');
+    if (rlsCfg.mode !== 'off' || hasEnabledOverride) {
+      provider.EnableRLSSessionStamping = true;
+    }
+    provider.ValidateRLSEnforcementRolloutAtStartup();
+  }
+}
+
+/**
+ * Arms per-statement RLS session stamping + unstamped-caller telemetry on the server's
+ * global provider when `MJ_RLS_STAMPING_CENSUS=1` is set (CI census gate).
+ */
+function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider): void {
+  const raw = process.env.MJ_RLS_STAMPING_CENSUS?.trim().toLowerCase();
+  if (raw !== '1' && raw !== 'true') {
+    return;
+  }
+  provider.EnableRLSSessionStamping = true;
+  const prev = provider.OnUnstampedRLSStatement;
+  provider.OnUnstampedRLSStatement = (callerLabel: string) => {
+    console.error(`[RLS_STAMPING_CENSUS_UNSTAMPED] ${callerLabel}`);
+    prev?.(callerLabel);
+  };
+}
+
   if (dbType === 'postgresql') {
     // ─── PostgreSQL Path ───────────────────────────────────────────
     startupLog.BeginPhase('Connecting to database');
@@ -743,6 +780,8 @@ const setupComplete$ = new ReplaySubject(1);
     if (!(await provider.ConfigWithSharedPool(pgConfigData, pgPool))) {
       throw new Error('PostgreSQL provider configuration failed; see the error logged above.');
     }
+    configureRLSEnforcementOnServerProvider(provider);
+    armRLSStampingCensusOnServerProvider(provider);
     SetProvider(provider);
 
     // Warm the user cache — dialect-neutral, same call the SQL Server path makes
@@ -977,6 +1016,11 @@ const setupComplete$ = new ReplaySubject(1);
     // MJ_STARTUP_MODE / mj.config.cjs startup.mode can override per the shared precedence chain
     const startupMode = ResolveStartupMode({ configValue: configInfo.startup?.mode, defaultMode: 'full' });
     await setupSQLServerClient(config, { mode: startupMode.mode, cacheManagerConfig, warmupLeaseMs });
+    const installedSqlServerProvider = Metadata.Provider; // global-provider-ok: bootstrap arms optional CI RLS stamping census on the single installed global provider
+    if (installedSqlServerProvider instanceof GenericDatabaseProvider) {
+      configureRLSEnforcementOnServerProvider(installedSqlServerProvider);
+      armRLSStampingCensusOnServerProvider(installedSqlServerProvider);
+    }
 
     // See the note on the PostgreSQL path above: this is the first point at which both the
     // config/env providers and the metadata catalog have been registered.

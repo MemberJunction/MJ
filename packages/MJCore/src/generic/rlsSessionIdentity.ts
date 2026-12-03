@@ -11,6 +11,150 @@ import { WellKnownUserSource } from './wellKnownUserSource';
 export type RLSEnforcementMode = 'off' | 'sensitive' | 'all';
 
 /**
+ * Enforcement layer classification produced by the deterministic SQL parser for a
+ * Row-Level Security filter on a given database platform.
+ */
+export type RLSEnforcementLayer = 'Native' | 'View' | 'Application';
+
+/**
+ * How a database provider attaches an {@link RLSSessionStamp} to a SQL execution:
+ * - `'same-batch'`: prepended as parameterized statements in the same SQL batch (SQL Server).
+ * - `'transaction-local'`: applied via transaction-local session variables inside `BEGIN ... COMMIT` (PostgreSQL).
+ */
+export type RLSStampAttachment = 'same-batch' | 'transaction-local';
+
+/**
+ * Classification of an outgoing SQL statement for RLS stamping:
+ * - `'normal'`: standard query/DML/routine call that must be stamped normally.
+ * - `'tx-control'`: strict transaction/savepoint control (`SAVE TRANSACTION`, `ROLLBACK TRANSACTION`, `SAVEPOINT`, etc.).
+ * - `'non-wrappable-ddl'`: statement that cannot share a batch/transaction with a session stamp
+ *   (SQL Server batch-first DDL / `SET SHOWPLAN_*`, or PostgreSQL `VACUUM` / `CONCURRENTLY` / `CREATE DATABASE` / `ALTER SYSTEM` / `DISCARD`).
+ */
+export type RLSStatementClassification = 'normal' | 'tx-control' | 'non-wrappable-ddl';
+
+/**
+ * Scope at which a provider builds its SQL stamp snippet.
+ */
+export type RLSStampScope = 'statement' | 'transaction-local';
+
+/**
+ * Named parameter binding for a same-batch RLS stamp prefix.
+ */
+export interface RLSStampSQLParameter {
+    readonly Name: string;
+    readonly Value: string | null;
+}
+
+/**
+ * SQL-only stamp payload returned by a concrete database provider's `BuildRLSSessionStampSQL`.
+ * Generic orchestration owns resolution, validation, skip narrowing, transaction wrapping, and rollback;
+ * each concrete provider returns only its dialect SQL.
+ */
+export interface RLSStampSQLParts {
+    /** Same-batch prefix prepended before the caller query (e.g. SQL Server `EXEC sp_set_session_context`). */
+    readonly PrefixSQL?: string;
+    /** Parameter bindings accompanying `PrefixSQL` (each bound at `MaxRLSSessionValueLength` when set). */
+    readonly Parameters?: ReadonlyArray<RLSStampSQLParameter>;
+    /** Standalone parameterized SQL to stamp an already-open transaction client (e.g. PostgreSQL `SELECT set_config(...)`). */
+    readonly StandaloneSQL?: string;
+    /** Positional parameters accompanying `StandaloneSQL`. */
+    readonly StandaloneParams?: ReadonlyArray<string | boolean>;
+    /**
+     * Optional folded single-round-trip `BEGIN + optional timeout + stamp` SQL builder for
+     * transaction-local providers whose client exposes `escapeLiteral` (keeps PG standalone queries at 3 RTTs).
+     */
+    readonly FoldedBeginAndStampSQL?: (
+        escapeLiteral: (str: string) => string,
+        options?: { ReadOnly?: boolean; TimeoutMs?: number }
+    ) => string;
+}
+
+/**
+ * Minimal client interface required by `GenericDatabaseProvider`'s transaction-local stamping template.
+ */
+export interface RLSTransactionLocalClient {
+    query(sql: string, params?: Array<string | boolean>): Promise<unknown>;
+    escapeLiteral?: (str: string) => string;
+}
+
+/**
+ * Core bootstrap entities that `UserCache` and `DatabaseWellKnownUserSource` read during cold boot
+ * before the System user's assigned roles are loaded. Neither entity may be switched into database
+ * RLS enforcement unless the deployment explicitly covers the bootstrap read (dedicated bypass
+ * login for bootstrap or a policy keyed on the System user ID).
+ */
+export const RLS_PROTECTED_BOOTSTRAP_ENTITIES: ReadonlySet<string> = new Set([
+    'MJ: Users',
+    'MJ: User Roles',
+]);
+
+/**
+ * Rollout configuration governing which entities receive database-level RLS enforcement.
+ */
+export interface RLSEnforcementRolloutConfig {
+    /** Rollout mode (`'off'` by default). */
+    readonly Mode: RLSEnforcementMode;
+    /** Optional per-entity overrides (`'on'` or `'off'`) keyed by entity name (e.g. `'MJ: Conversations'`). */
+    readonly EntityOverrides?: Readonly<Record<string, 'on' | 'off'>>;
+    /**
+     * Must be explicitly set to `true` before `MJ: Users` or `MJ: User Roles` can be enabled for
+     * database RLS enforcement, confirming the deployment's cold-boot user lookup is covered by
+     * either a bypass login or a System-user-ID predicate rule.
+     */
+    readonly AllowBootstrapEntities?: boolean;
+}
+
+/**
+ * Validates that enabling database RLS enforcement on `entityName` cannot lock the server out of
+ * its own cold-boot `UserCache` / `DatabaseWellKnownUserSource` reads.
+ */
+export function AssertEntityEligibleForRLSEnforcement(
+    entityName: string,
+    config?: Pick<RLSEnforcementRolloutConfig, 'AllowBootstrapEntities'>
+): void {
+    const normalized = entityName.trim();
+    if (RLS_PROTECTED_BOOTSTRAP_ENTITIES.has(normalized) && config?.AllowBootstrapEntities !== true) {
+        throw new Error(
+            `Cannot enable database RLS enforcement on bootstrap entity '${normalized}' without ` +
+            `explicitly covering cold-boot user/role reads (bypass login or System-user-ID rule) ` +
+            `and setting AllowBootstrapEntities: true.`
+        );
+    }
+}
+
+/**
+ * Validates that every non-null string value in `stamp` fits within `maxChars` (for example,
+ * SQL Server's 4,000-character `sql_variant` ceiling, ~108 UUID roles). Fails closed with an
+ * error naming the exact user (`userId`, `email`) rather than silently truncating role membership.
+ */
+export function ValidateRLSSessionStampLengths(
+    stamp: RLSSessionStamp,
+    maxChars: number,
+    limitDescription = 'provider'
+): void {
+    const entries: ReadonlyArray<[RLSSessionKeyName, string | null]> = [
+        [RLS_SESSION_KEYS.UserID, stamp.UserID],
+        [RLS_SESSION_KEYS.RoleIDs, stamp.RoleIDsCSV],
+        [RLS_SESSION_KEYS.UserEmail, stamp.UserEmail],
+        [RLS_SESSION_KEYS.ScopeResourceID, stamp.ScopeResourceID],
+        [RLS_SESSION_KEYS.ScopeResourceType, stamp.ScopeResourceType],
+        [RLS_SESSION_KEYS.ActingOrganizationID, stamp.ActingOrganizationID],
+        [RLS_SESSION_KEYS.ActingPersonID, stamp.ActingPersonID],
+        [RLS_SESSION_KEYS.ActingScopeID, stamp.ActingScopeID],
+    ];
+    for (const [key, value] of entries) {
+        if (value !== null && value.length > maxChars) {
+            const userDesc = `userId=${stamp.UserID ?? 'unknown'}, email=${stamp.UserEmail ?? 'unknown'}`;
+            const roleHint = maxChars === 4000 ? ', ~108 UUID roles' : ''; // 4000-char SQL Server sql_variant limit fits ~108 36-char UUIDs + commas
+            throw new Error(
+                `RLS session context value for key '${key}' (${userDesc}) exceeds ${limitDescription} limit ` +
+                `(${value.length} > ${maxChars} characters${roleHint}). Refusing to truncate.`
+            );
+        }
+    }
+}
+
+/**
  * Origin of the identity stamped into a database session for native RLS evaluation.
  */
 export type RLSSessionStampSource =
