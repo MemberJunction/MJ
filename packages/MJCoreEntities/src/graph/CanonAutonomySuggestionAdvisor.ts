@@ -9,13 +9,10 @@
  * @module @memberjunction/core-entities
  */
 
-import { LogError, RunView, WellKnownUserSource, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
-import { EscapeSQLString } from '@memberjunction/global';
-import type { MJApplicationEntity, MJApplicationSettingEntity, MJGraphDecisionClassEntity } from '../generated/entity_subclasses';
+import { LogError, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import type { MJGraphDecisionClassEntity } from '../generated/entity_subclasses';
+import { ReadKnowledgeHubSettingsWithSystemAuthority } from './CanonKnowledgeHubSettings';
 
-const APPLICATION_SETTINGS_ENTITY = 'MJ: Application Settings';
-const APPLICATIONS_ENTITY = 'MJ: Applications';
-const KNOWLEDGE_HUB_APP_NAME = 'Knowledge Hub';
 const EXTERNAL_AUDIENCE_DECISION_CLASS_LOWER = 'graph:externalaudience';
 const INTERNALLY_BLOCKED_DECISION_CLASS_SUBSTRINGS = [
     ':policy',
@@ -176,39 +173,12 @@ export function ComputeDecisionClassAutonomySuggestion(
     });
 }
 
-async function resolveKnowledgeHubApplicationId(
-    contextUser: UserInfo,
-    provider: IMetadataProvider,
-): Promise<string | null> {
-    if (!provider.EntityByName?.(APPLICATIONS_ENTITY)) {
-        return null;
-    }
-    const rv = RunView.FromMetadataProvider(provider);
-    const appRes = await rv.RunView<Pick<MJApplicationEntity, 'ID'>>(
-        {
-            EntityName: APPLICATIONS_ENTITY,
-            Fields: ['ID'],
-            ExtraFilter: `[Name] = '${EscapeSQLString(KNOWLEDGE_HUB_APP_NAME)}'`,
-            MaxRows: 1,
-            ResultType: 'simple',
-            BypassCache: true,
-        },
-        contextUser,
-    );
-    if (!appRes.Success) {
-        LogError(
-            `CanonAutonomySuggestionAdvisor: failed resolving ApplicationID for '${KNOWLEDGE_HUB_APP_NAME}': ${appRes.ErrorMessage ?? 'unknown error'}`,
-        );
-        return null;
-    }
-    return appRes.Results?.[0]?.ID?.trim() || null;
-}
-
 /**
  * Reads D41 autonomy-suggestion thresholds (`AUTONOMY_SUGGESTION_SETTING_KEYS`) scoped to the
- * `Knowledge Hub` application in `MJ: Application Settings`, logging any read error or out-of-range
- * value and falling back to operational defaults (`50` decisions, `0.95` agreement rate)
- * (Findings 610, 644 & 664).
+ * `Knowledge Hub` application in `MJ: Application Settings` using the single canonical
+ * {@link ReadKnowledgeHubSettingsWithSystemAuthority} helper, logging any read error or
+ * out-of-range value and falling back to operational defaults (`50` decisions, `0.95` agreement
+ * rate) (Findings 610, 644, 664, 981 & 1056).
  */
 export async function ReadAutonomySuggestionThresholds(
     contextUser: UserInfo,
@@ -218,71 +188,43 @@ export async function ReadAutonomySuggestionThresholds(
         MinDecisionCount: MIN_DECISION_COUNT_FOR_AUTONOMY_SUGGESTION,
         MinAgreementRate: MIN_AGREEMENT_RATE_FOR_AUTONOMY_SUGGESTION,
     };
-    if (!provider || !provider.EntityByName?.(APPLICATION_SETTINGS_ENTITY)) {
-        return defaults;
-    }
-    try {
-        // Finding 981: read Knowledge Hub operational settings under server system-user authority so two
-        // viewers with different permissions never observe divergent thresholds.
-        const sysUser = await WellKnownUserSource.Instance.GetSystemUser(provider).catch(() => null);
-        const readUser = sysUser ?? contextUser;
-        const appId = await resolveKnowledgeHubApplicationId(readUser, provider);
-        if (!appId) {
-            // Findings 687 & 704: never silently fall back to an unscoped settings query when
-            // MJ: Applications metadata or the Knowledge Hub application row is missing.
+    const settings = await ReadKnowledgeHubSettingsWithSystemAuthority(
+        [
+            AUTONOMY_SUGGESTION_SETTING_KEYS.MinDecisionCount,
+            AUTONOMY_SUGGESTION_SETTING_KEYS.MinAgreementRate,
+        ],
+        contextUser,
+        provider,
+        'CanonAutonomySuggestionAdvisor.ReadAutonomySuggestionThresholds',
+    );
+    let minCount = defaults.MinDecisionCount;
+    let minRate = defaults.MinAgreementRate;
+
+    const rawCount = settings.get(AUTONOMY_SUGGESTION_SETTING_KEYS.MinDecisionCount);
+    if (rawCount !== undefined) {
+        const parsed = Number(rawCount);
+        if (Number.isFinite(parsed) && parsed > 0) {
+            minCount = Math.floor(parsed);
+        } else {
             LogError(
-                `CanonAutonomySuggestionAdvisor.ReadAutonomySuggestionThresholds: '${KNOWLEDGE_HUB_APP_NAME}' application could not be resolved; using defaults.`,
+                `CanonAutonomySuggestionAdvisor: ignoring out-of-range '${AUTONOMY_SUGGESTION_SETTING_KEYS.MinDecisionCount}' value '${rawCount}' (must be > 0); using default ${defaults.MinDecisionCount}.`,
             );
-            return defaults;
         }
-        const rv = RunView.FromMetadataProvider(provider);
-        const countKey = EscapeSQLString(AUTONOMY_SUGGESTION_SETTING_KEYS.MinDecisionCount);
-        const rateKey = EscapeSQLString(AUTONOMY_SUGGESTION_SETTING_KEYS.MinAgreementRate);
-        const appClause = ` AND [ApplicationID] = '${EscapeSQLString(appId)}'`;
-        const res = await rv.RunView<Pick<MJApplicationSettingEntity, 'Name' | 'Value'>>(
-            {
-                EntityName: APPLICATION_SETTINGS_ENTITY,
-                Fields: ['Name', 'Value'],
-                ExtraFilter: `[Name] IN ('${countKey}', '${rateKey}')${appClause}`,
-                ResultType: 'simple',
-                BypassCache: true,
-            },
-            readUser,
-        );
-        if (!res.Success || !res.Results) {
-            LogError(
-                `CanonAutonomySuggestionAdvisor.ReadAutonomySuggestionThresholds: failed reading '${APPLICATION_SETTINGS_ENTITY}'; using defaults: ${res.ErrorMessage ?? 'unknown error'}`,
-            );
-            return defaults;
-        }
-        let minCount = defaults.MinDecisionCount;
-        let minRate = defaults.MinAgreementRate;
-        for (const row of res.Results) {
-            const parsed = Number(row.Value);
-            if (row.Name === AUTONOMY_SUGGESTION_SETTING_KEYS.MinDecisionCount) {
-                if (Number.isFinite(parsed) && parsed > 0) {
-                    minCount = Math.floor(parsed);
-                } else {
-                    LogError(
-                        `CanonAutonomySuggestionAdvisor: ignoring out-of-range '${row.Name}' value '${String(row.Value)}' (must be > 0); using default ${defaults.MinDecisionCount}.`,
-                    );
-                }
-            } else if (row.Name === AUTONOMY_SUGGESTION_SETTING_KEYS.MinAgreementRate) {
-                if (Number.isFinite(parsed) && parsed > 0 && parsed < 1) {
-                    minRate = parsed;
-                } else {
-                    LogError(
-                        `CanonAutonomySuggestionAdvisor: ignoring out-of-range '${row.Name}' value '${String(row.Value)}' (must be in (0, 1)); using default ${defaults.MinAgreementRate}.`,
-                    );
-                }
-            }
-        }
-        return { MinDecisionCount: minCount, MinAgreementRate: minRate };
-    } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        LogError(`CanonAutonomySuggestionAdvisor.ReadAutonomySuggestionThresholds failed; using defaults: ${msg}`);
-        return defaults;
     }
+
+    const rawRate = settings.get(AUTONOMY_SUGGESTION_SETTING_KEYS.MinAgreementRate);
+    if (rawRate !== undefined) {
+        const parsed = Number(rawRate);
+        if (Number.isFinite(parsed) && parsed > 0 && parsed < 1) {
+            minRate = parsed;
+        } else {
+            LogError(
+                `CanonAutonomySuggestionAdvisor: ignoring out-of-range '${AUTONOMY_SUGGESTION_SETTING_KEYS.MinAgreementRate}' value '${rawRate}' (must be in (0, 1)); using default ${defaults.MinAgreementRate}.`,
+            );
+        }
+    }
+
+    return { MinDecisionCount: minCount, MinAgreementRate: minRate };
 }
 
 /**

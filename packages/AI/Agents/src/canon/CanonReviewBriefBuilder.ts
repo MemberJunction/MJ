@@ -350,39 +350,41 @@ export function RenderCanonReviewBriefMarkdown(
         sections.push('## Dependents\n- No downstream dependents identified.');
     }
 
-    sections.push(
-        brief.CaseFor.length > 0
-            ? ['## Case For', ...brief.CaseFor.map((item) => `- ${item}`)].join('\n')
-            : '## Case For\n- None noted.',
-    );
-
-    sections.push(
-        brief.CaseAgainst.length > 0
-            ? ['## Case Against', ...brief.CaseAgainst.map((item) => `- ${item}`)].join('\n')
-            : '## Case Against\n- None noted.',
-    );
-
     if (brief.IsRecommendationHidden) {
         sections.push(
             [
                 '## AI Reviewer Recommendation',
-                '> **Blind Review Sample (D41):** The AI reviewer recommendation is intentionally hidden on this review to calibrate reviewer independence.',
-            ].join('\n'),
-        );
-    } else if (brief.DisplayedRecommendation) {
-        const rec = brief.DisplayedRecommendation;
-        sections.push(
-            [
-                '## AI Reviewer Recommendation',
-                `- **Decision**: ${rec.Decision}`,
-                `- **Calibrated Confidence**: ${formatScorePercent(rec.CalibratedConfidence)}`,
-                `- **Raw Confidence**: ${formatScorePercent(rec.Confidence)}`,
-                `- **Reviewer Model ID**: \`${rec.ReviewerModelID}\``,
-                `- **Rationale**: ${rec.Rationale || 'None provided'}`,
+                '> **Blind Review Sample (D41):** The AI reviewer recommendation, Case For, and Case Against are withheld until settlement to calibrate reviewer independence (Finding 773).',
             ].join('\n'),
         );
     } else {
-        sections.push('## AI Reviewer Recommendation\n- No AI reviewer recommendation available.');
+        sections.push(
+            brief.CaseFor.length > 0
+                ? ['## Case For', ...brief.CaseFor.map((item) => `- ${item}`)].join('\n')
+                : '## Case For\n- None noted.',
+        );
+
+        sections.push(
+            brief.CaseAgainst.length > 0
+                ? ['## Case Against', ...brief.CaseAgainst.map((item) => `- ${item}`)].join('\n')
+                : '## Case Against\n- None noted.',
+        );
+
+        if (brief.DisplayedRecommendation) {
+            const rec = brief.DisplayedRecommendation;
+            sections.push(
+                [
+                    '## AI Reviewer Recommendation',
+                    `- **Decision**: ${rec.Decision}`,
+                    `- **Calibrated Confidence**: ${formatScorePercent(rec.CalibratedConfidence)}`,
+                    `- **Raw Confidence**: ${formatScorePercent(rec.Confidence)}`,
+                    `- **Reviewer Model ID**: \`${rec.ReviewerModelID}\``,
+                    `- **Rationale**: ${rec.Rationale || 'None provided'}`,
+                ].join('\n'),
+            );
+        } else {
+            sections.push('## AI Reviewer Recommendation\n- No AI reviewer recommendation available.');
+        }
     }
 
     return sections.join('\n\n');

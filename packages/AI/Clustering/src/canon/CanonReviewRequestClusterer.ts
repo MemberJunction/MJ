@@ -9,6 +9,7 @@
 
 import {
     IMetadataProvider,
+    LogWarning,
     Metadata,
     RunView,
     ServerOperationScopeManager,
@@ -19,7 +20,9 @@ import {
     BuildCaseInsensitiveUUIDInValues,
     CANON_SOURCE_RETRACTION_REQUEST_TYPE_ID,
     ClassifyReviewBriefBlindSample,
+    CountStoredProvisionalExtensions,
     FormatDecisionClassKey,
+    FormatProvisionalExtensionCapError,
     GraphEngine,
     IsDecisionClassBlockedFromAutonomySuggestion,
     LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID,
@@ -29,14 +32,19 @@ import {
     MJGraphEntity,
     PROPOSAL_LEDGER_ENTITY,
     ProposalSettlementDecision,
+    RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE,
+    ReadProvisionalMaxExtensions,
+    RedactUnsettledBlindReviewBrief,
     ResolveProposalConceptTypeName,
 } from '@memberjunction/core-entities';
 import {
     EscapeSQLString,
     IsValidUUID,
     NormalizeUUID,
+    SafeJSONParse,
     UUIDMap,
     UUIDSet,
+    UUIDsEqual,
 } from '@memberjunction/global';
 import { ClusteringEngine } from '../ClusteringEngine';
 import { InMemoryVectorSource } from '../adapters/InMemoryVectorSource';
@@ -50,8 +58,10 @@ import {
 import {
     BuildReviewRequestInputVectors,
     CANON_REVIEW_CLUSTER_SETTING_KEYS,
+    ComputeOverruleRequiredDecisions,
     DEFAULT_CANON_CLUSTER_EPSILON,
     DEFAULT_CANON_CLUSTER_MIN_POINTS,
+    DoesDecisionOverruleVisibleAI,
     LoadProposalsForSettlement,
     MapDecisionToRequestStatus,
     MapDecisionToResponseDataValue,
@@ -100,6 +110,8 @@ export interface CanonReviewQueueItem {
     readonly AIReviewState?: MJAIAgentLearningCycleProposalEntity['AIReviewState'];
     readonly AIReviewAttemptCount?: number | null;
     readonly AIReviewLastError?: string | null;
+    /** Server-computed settlement decisions that overrule a visible AI recommendation and require a written reason (Finding 1081). */
+    readonly OverruleRequiredForDecisions?: ProposalSettlementDecision[];
     readonly CanApprove?: boolean;
     readonly Vector?: readonly number[] | null;
 }
@@ -181,6 +193,7 @@ type OpenReviewRequestRow = Pick<MJAIAgentRequestEntity, 'ID' | 'RequestedAt' | 
 type OpenLinkedProposalRow = Pick<
     MJAIAgentLearningCycleProposalEntity,
     | 'ID'
+    | 'UserID'
     | 'ApprovalRequestID'
     | 'PrimaryScopeRecordID'
     | 'Title'
@@ -367,7 +380,7 @@ async function loadFilteredAwaitingProposals(
         {
             EntityName: PROPOSAL_LEDGER_ENTITY,
             Fields: [
-                'ID', 'ApprovalRequestID', 'PrimaryScopeRecordID', 'Title', 'Claim', 'Rationale',
+                'ID', 'UserID', 'ApprovalRequestID', 'PrimaryScopeRecordID', 'Title', 'Claim', 'Rationale',
                 'ProposalType', 'AppliedGraphConceptID', 'ProposedPayload', 'ImpactLevel',
                 'ConfidenceScore', 'PromotionRoute', 'ReviewByDate', 'ReviewBrief',
                 'AIReviewerDecision', 'AIReviewerRationale', 'AIReviewerConfidence',
@@ -453,6 +466,10 @@ async function assembleReadableQueueItems(
             }
             canApprove = cachedApprove;
         }
+        // Finding 1087: match LearningCycleProposalMaterializer's proposer self-approval rule (no Owner exemption).
+        if (canApprove && isViewerProposerOfProposal(prop, viewerUser.ID)) {
+            canApprove = false;
+        }
         const conceptTypeName = ResolveProposalConceptTypeName(prop, conceptTypeById);
         const blindKind = ClassifyReviewBriefBlindSample(prop.ReviewBrief);
         const isBlind = blindKind === 'blind' || blindKind === 'invalid';
@@ -474,7 +491,8 @@ async function assembleReadableQueueItems(
             ReviewByDate: prop.ReviewByDate,
             RequestedAt: req.RequestedAt,
             IsBlindSample: isBlind,
-            ReviewBrief: prop.ReviewBrief,
+            // Finding 773: withhold CaseFor, CaseAgainst, and Recommendation server-side until settled.
+            ReviewBrief: isBlind ? RedactUnsettledBlindReviewBrief(prop.ReviewBrief) : prop.ReviewBrief,
             AIReviewerDecision: isBlind ? null : prop.AIReviewerDecision,
             AIReviewerRationale: isBlind ? null : prop.AIReviewerRationale,
             AIReviewerConfidence: isBlind ? null : prop.AIReviewerConfidence,
@@ -482,10 +500,26 @@ async function assembleReadableQueueItems(
             AIReviewState: prop.AIReviewState ?? null,
             AIReviewAttemptCount: prop.AIReviewAttemptCount ?? 0,
             AIReviewLastError: prop.AIReviewLastError ?? null,
+            OverruleRequiredForDecisions: isBlind ? [] : ComputeOverruleRequiredDecisions(prop),
             CanApprove: canApprove,
         });
     }
     return items;
+}
+
+function isViewerProposerOfProposal(
+    prop: Pick<OpenLinkedProposalRow, 'UserID' | 'ProposedPayload'>,
+    viewerUserId: string,
+): boolean {
+    if (prop.UserID && UUIDsEqual(prop.UserID, viewerUserId)) {
+        return true;
+    }
+    if (!prop.ProposedPayload) {
+        return false;
+    }
+    const parsed = SafeJSONParse<Record<string, unknown>>(prop.ProposedPayload);
+    const payloadProposerId = typeof parsed?.['proposedByUserId'] === 'string' ? parsed['proposedByUserId'] : null;
+    return Boolean(payloadProposerId && UUIDsEqual(payloadProposerId, viewerUserId));
 }
 
 async function loadGraphNamesById(
@@ -518,6 +552,11 @@ function isItemBatchEligible(
     if (item.IsBlindSample === true || ClassifyReviewBriefBlindSample(item.ReviewBrief) === 'blind') return false;
     const decisionClass = item.DecisionClass || FormatDecisionClassKey(item.ProposalType, item.ConceptTypeName ?? null);
     if (IsDecisionClassBlockedFromAutonomySuggestion(decisionClass)) return false;
+    // Finding 1082: groups containing any item where Approve overrules a visible AI recommendation
+    // must be settled individually with an item-specific written overrule reason (never Approve All).
+    if (DoesDecisionOverruleVisibleAI({ AIReviewerDecision: item.AIReviewerDecision ?? null, ReviewBrief: item.ReviewBrief ?? null }, 'Approved')) {
+        return false;
+    }
     return true;
 }
 
@@ -637,6 +676,13 @@ export async function BatchSettleReviewRequests(
     const maxBatchSize = await ReadCanonMaxBatchSettleSize(stewardUser, md);
     const { ValidIds, InvalidResults } = partitionValidUUIDs(requestIds);
     const batchSizeLimitReached = ValidIds.length > maxBatchSize;
+    if (batchSizeLimitReached) {
+        // Finding 1062: log whenever a batch settlement hits the configured size cap.
+        LogWarning(
+            `BatchSettleReviewRequests: batch size cap (${maxBatchSize}) reached for steward '${stewardUser.ID}' ` +
+                `(${ValidIds.length} valid request IDs submitted; refusing ${ValidIds.length - maxBatchSize} overflow items).`,
+        );
+    }
     const withinCapIds = ValidIds.slice(0, maxBatchSize);
     const overflowResults: BatchReviewRequestSettlementItem[] = ValidIds.slice(maxBatchSize).map((id) => ({
         RequestID: id,
@@ -646,11 +692,21 @@ export async function BatchSettleReviewRequests(
     }));
 
     const isBatchMulti = ValidIds.length > 1;
-    const hasExtensionField = Boolean(
+    const rawAdditionalExt = options?.AdditionalResponseData?.['extensionReason'];
+    const extensionReason =
         options?.ExtensionReason?.trim() ||
-            (options?.AdditionalResponseData && 'extensionReason' in options.AdditionalResponseData),
-    );
+        (typeof rawAdditionalExt === 'string' ? rawAdditionalExt.trim() : '') ||
+        null;
     const { ProposalByRequestId, ConceptTypeById } = await LoadProposalsForSettlement(withinCapIds, stewardUser, md);
+    const hasProvisionalRatification =
+        decision === 'Provisional' &&
+        withinCapIds.some(
+            (id) => ProposalByRequestId.Get(id)?.ProposalType === RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE,
+        );
+    const maxProvisionalExtensions = hasProvisionalRatification
+        ? await ReadProvisionalMaxExtensions(stewardUser, md)
+        : null;
+    const inBatchExtensionsByTarget = new Map<string, number>();
 
     const targetStatus = MapDecisionToRequestStatus(decision);
     const responseDecisionValue = MapDecisionToResponseDataValue(decision);
@@ -663,9 +719,52 @@ export async function BatchSettleReviewRequests(
     for (const requestId of withinCapIds) {
         const proposal = ProposalByRequestId.Get(requestId);
         if (isBatchMulti) {
-            const refusal = ValidateBatchItemEligibility(requestId, proposal, ConceptTypeById, decision, hasExtensionField);
+            const refusal = ValidateBatchItemEligibility(requestId, proposal, ConceptTypeById, decision);
             if (refusal) {
                 results.push({ RequestID: requestId, Succeeded: false, ErrorMessage: refusal, RecordedStatus: null });
+                continue;
+            }
+        }
+        const isProvisionalExtension =
+            decision === 'Provisional' && proposal?.ProposalType === RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE;
+        let extensionTargetKey: string | null = null;
+        if (isProvisionalExtension && proposal) {
+            if (!extensionReason) {
+                results.push({
+                    RequestID: requestId,
+                    Succeeded: false,
+                    ErrorMessage: `Extending Provisional ratification proposal '${proposal.ID}' requires a non-empty written 'extensionReason' (Findings 764 & 785).`,
+                    RecordedStatus: null,
+                });
+                continue;
+            }
+            const conceptId = proposal.AppliedGraphConceptID?.trim() || null;
+            const edgeId = proposal.AppliedGraphEdgeID?.trim() || null;
+            extensionTargetKey = conceptId
+                ? `c:${NormalizeUUID(conceptId)}`
+                : edgeId
+                  ? `e:${NormalizeUUID(edgeId)}`
+                  : null;
+            // Finding 841: check per-item extension count strictly from stored DB rows (+ earlier items in this batch).
+            const storedPrior = await CountStoredProvisionalExtensions(
+                {
+                    AppliedGraphConceptID: conceptId,
+                    AppliedGraphEdgeID: edgeId,
+                    ExcludeProposalID: proposal.ID,
+                },
+                stewardUser,
+                md,
+            );
+            const inBatchPrior = extensionTargetKey ? (inBatchExtensionsByTarget.get(extensionTargetKey) ?? 0) : 0;
+            const totalPrior = storedPrior + inBatchPrior;
+            const cap = maxProvisionalExtensions ?? 2;
+            if (totalPrior >= cap) {
+                results.push({
+                    RequestID: requestId,
+                    Succeeded: false,
+                    ErrorMessage: FormatProvisionalExtensionCapError(proposal.ID, totalPrior, cap),
+                    RecordedStatus: null,
+                });
                 continue;
             }
         }
@@ -680,13 +779,21 @@ export async function BatchSettleReviewRequests(
             ResponseDecisionValue: responseDecisionValue,
             ResponseText: explicitResponseText,
             OverruleReason: overruleCheck.OverruleReason,
-            ExtensionReason: !isBatchMulti ? (options?.ExtensionReason?.trim() || null) : null,
+            ExtensionReason: isProvisionalExtension ? extensionReason : null,
             ResponseSource: responseSource,
             AdditionalData: options?.AdditionalResponseData,
             StewardUser: stewardUser,
             Provider: md,
         });
-        if (outcome.Succeeded) succeededCount++;
+        if (outcome.Succeeded) {
+            succeededCount++;
+            if (isProvisionalExtension && extensionTargetKey) {
+                inBatchExtensionsByTarget.set(
+                    extensionTargetKey,
+                    (inBatchExtensionsByTarget.get(extensionTargetKey) ?? 0) + 1,
+                );
+            }
+        }
         results.push(outcome);
     }
 

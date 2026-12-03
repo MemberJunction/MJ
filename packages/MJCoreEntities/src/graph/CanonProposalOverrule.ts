@@ -319,28 +319,93 @@ export function EvaluateHumanAIAgreement(
 }
 
 /**
- * Splices a revealed blind-sample `Recommendation` JSON object back into a proposal's `ReviewBrief`
- * JSON inside the settlement transaction (Decision A50 / Finding 752), preserving
- * `IsRecommendationHidden: true` and `DisplayedRecommendation: null` so audit analytics retain
- * that the human reviewed blind while revealing the stored AI recommendation after settlement.
+ * Builds the server-only holdout JSON persisted in `AIAgentProposalBlindReview.RecommendationJSON`
+ * (Decision A50 / Findings 752 & 773), withholding `Recommendation`, `CaseFor`, and `CaseAgainst`
+ * together until the steward settles the blind-sampled proposal.
+ */
+export function BuildBlindReviewHoldoutJSON(
+    recommendation: unknown,
+    caseFor?: readonly string[] | null,
+    caseAgainst?: readonly string[] | null,
+): string {
+    return JSON.stringify({
+        Recommendation: recommendation ?? null,
+        CaseFor: Array.isArray(caseFor) ? [...caseFor] : [],
+        CaseAgainst: Array.isArray(caseAgainst) ? [...caseAgainst] : [],
+    });
+}
+
+/**
+ * Redacts an unsettled blind-sample `ReviewBrief` JSON string server-side (Findings 752 & 773)
+ * so `CaseFor`, `CaseAgainst`, `Recommendation`, and `DisplayedRecommendation` are completely
+ * absent from any payload sent to stewards before settlement.
+ * Fails closed on malformed JSON (`'invalid'`), returning a minimal hidden marker.
+ */
+export function RedactUnsettledBlindReviewBrief(
+    reviewBriefJson: string | null | undefined,
+): string | null {
+    if (reviewBriefJson == null) {
+        return null;
+    }
+    const kind = ClassifyReviewBriefBlindSample(reviewBriefJson);
+    if (kind === 'none' || kind === 'visible') {
+        return reviewBriefJson;
+    }
+    if (kind === 'invalid') {
+        return JSON.stringify({ IsRecommendationHidden: true, DisplayedRecommendation: null });
+    }
+    const parsed = SafeJSONParse<Record<string, unknown>>(reviewBriefJson);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return JSON.stringify({ IsRecommendationHidden: true, DisplayedRecommendation: null });
+    }
+    const sanitized: Record<string, unknown> = { ...parsed };
+    delete sanitized['CaseFor'];
+    delete sanitized['CaseAgainst'];
+    sanitized['IsRecommendationHidden'] = true;
+    sanitized['Recommendation'] = null;
+    sanitized['DisplayedRecommendation'] = null;
+    return JSON.stringify(sanitized);
+}
+
+/**
+ * Splices a revealed blind-sample holdout payload back into a proposal's `ReviewBrief` JSON inside
+ * the settlement transaction (Decision A50 / Findings 752 & 773), preserving `IsRecommendationHidden: true`
+ * and `DisplayedRecommendation: null` so audit analytics retain that the human reviewed blind while
+ * restoring `Recommendation`, `CaseFor`, and `CaseAgainst` after settlement.
+ * Supports both the Finding 773 envelope `{ Recommendation, CaseFor, CaseAgainst }` and legacy bare
+ * recommendation objects.
  */
 export function SpliceBlindRecommendationIntoReviewBrief(
     reviewBriefJson: string | null | undefined,
     recommendationJson: string,
 ): string {
-    const parsedRec = SafeJSONParse<Record<string, unknown>>(recommendationJson);
+    const parsedHoldout = SafeJSONParse<Record<string, unknown>>(recommendationJson);
+    const isEnvelope =
+        parsedHoldout !== null &&
+        typeof parsedHoldout === 'object' &&
+        !Array.isArray(parsedHoldout) &&
+        'Recommendation' in parsedHoldout &&
+        ('CaseFor' in parsedHoldout || 'CaseAgainst' in parsedHoldout);
+
+    const revealedRecommendation = isEnvelope ? (parsedHoldout['Recommendation'] ?? null) : (parsedHoldout ?? null);
+    const revealedCaseFor =
+        isEnvelope && Array.isArray(parsedHoldout['CaseFor'])
+            ? parsedHoldout['CaseFor'].filter((s): s is string => typeof s === 'string')
+            : undefined;
+    const revealedCaseAgainst =
+        isEnvelope && Array.isArray(parsedHoldout['CaseAgainst'])
+            ? parsedHoldout['CaseAgainst'].filter((s): s is string => typeof s === 'string')
+            : undefined;
+
     const parsedBrief = reviewBriefJson ? SafeJSONParse<Record<string, unknown>>(reviewBriefJson) : null;
-    if (parsedBrief && typeof parsedBrief === 'object' && !Array.isArray(parsedBrief)) {
-        return JSON.stringify({
-            ...parsedBrief,
-            IsRecommendationHidden: true,
-            Recommendation: parsedRec ?? null,
-            DisplayedRecommendation: null,
-        });
-    }
+    const baseBrief: Record<string, unknown> =
+        parsedBrief && typeof parsedBrief === 'object' && !Array.isArray(parsedBrief) ? { ...parsedBrief } : {};
     return JSON.stringify({
+        ...baseBrief,
+        ...(revealedCaseFor !== undefined ? { CaseFor: revealedCaseFor } : {}),
+        ...(revealedCaseAgainst !== undefined ? { CaseAgainst: revealedCaseAgainst } : {}),
         IsRecommendationHidden: true,
-        Recommendation: parsedRec ?? null,
+        Recommendation: revealedRecommendation,
         DisplayedRecommendation: null,
     });
 }

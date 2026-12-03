@@ -1,16 +1,19 @@
 /**
  * @fileoverview Server-authoritative Canon D41 counts-only Fleet View and D43 interactive
- * pre-delete sole-source warning (Wave 5 Slice 5.4, Findings 599, 600, 979, 980, 981, 984, 987).
+ * pre-delete sole-source warning (Wave 5 Slice 5.4, Findings 599, 600, 979, 980, 981, 984, 987,
+ * 1054, 1056, 1057).
  *
- * Delegates canonical human-settlement verification, concept-type resolution, Knowledge Hub
- * server-authority settings reads, and per-graph agreement aggregation to `@memberjunction/core-entities`
- * (`CanonAgreementStats`) so Fleet View and the AI review batch advisor always agree.
+ * Delegates canonical settled-history loading, human-settlement verification, concept-type
+ * resolution, Knowledge Hub server-authority settings reads, and per-graph agreement aggregation
+ * to `@memberjunction/core-entities` (`CanonAgreementStats`) so Fleet View and the AI review
+ * batch advisor always read identical history, caps, and thresholds.
  *
  * @module @memberjunction/clustering-engine
  */
 
 import {
     IMetadataProvider,
+    LogError,
     Metadata,
     RunView,
     UserInfo,
@@ -18,24 +21,18 @@ import {
 } from '@memberjunction/core';
 import {
     AggregatePerGraphDecisionClassAgreement,
-    BuildCaseInsensitiveUUIDInValues,
-    CANONICAL_AGREEMENT_PROPOSAL_FIELDS,
     DEFAULT_CANON_FLEET_HISTORY_CAP_PER_GRAPH,
     GraphEngine,
-    LoadConceptTypesById,
-    LoadHumanSettledRequestIds,
+    LoadCanonSettledAgreementHistory,
+    MIN_AGREEMENT_RATE_FOR_AUTONOMY_SUGGESTION,
+    MIN_DECISION_COUNT_FOR_AUTONOMY_SUGGESTION,
     MJGraphConceptEntity,
     MJGraphDecisionClassEntity,
     MJGraphEdgeEntity,
     MJGraphEntity,
-    PROPOSAL_LEDGER_ENTITY,
-    ReadCanonFleetHistoryCapPerGraph,
-    type CanonicalAgreementProposalRow,
-    type CanonicalDecisionClassConfigRow,
 } from '@memberjunction/core-entities';
 import {
     EscapeSQLString,
-    NormalizeUUID,
     UUIDMap,
     UUIDSet,
 } from '@memberjunction/global';
@@ -49,7 +46,6 @@ import {
 const GRAPH_ENTITY_NAME = 'MJ: Graphs';
 const GRAPH_CONCEPTS_ENTITY_NAME = 'MJ: Graph Concepts';
 const GRAPH_EDGES_ENTITY_NAME = 'MJ: Graph Edges';
-const GRAPH_DECISION_CLASSES_ENTITY_NAME = 'MJ: Graph Decision Classes';
 const SOURCED_FROM_EDGE_TYPE = 'SourcedFrom';
 
 /** Counts-only overrule reason bucket in the D41 Fleet View (never contains raw proposal text). */
@@ -96,6 +92,12 @@ export interface CanonFleetGraphSummary {
     readonly Classes: CanonFleetDecisionClassRow[];
 }
 
+/** Active D41 autonomy-suggestion thresholds returned in the Fleet View payload (Finding 1056). */
+export interface CanonFleetAutonomyThresholds {
+    readonly MinDecisionCount: number;
+    readonly MinAgreementRate: number;
+}
+
 /** Full D41 Fleet View payload: readable graphs only, counts-only, strictly read-only. */
 export interface CanonFleetViewResult {
     readonly ViewerUserID: string;
@@ -103,6 +105,7 @@ export interface CanonFleetViewResult {
     readonly HistoryLimitPerGraph: number;
     readonly HistoryTruncated: boolean;
     readonly TruncatedGraphNames: string[];
+    readonly AutonomySuggestionThresholds: CanonFleetAutonomyThresholds;
     readonly Graphs: CanonFleetGraphSummary[];
     readonly Rows: CanonFleetDecisionClassRow[];
 }
@@ -117,7 +120,7 @@ export interface SoleSourceApprovedConceptWarning {
     readonly WarningMessage: string;
 }
 
-/** D43 interactive pre-delete check result for a document/source record (Finding 984). */
+/** D43 interactive pre-delete check result for a document/source record (Findings 984 & 1057). */
 export interface DocumentSoleSourceWarningResult {
     readonly DocumentEntityName: string;
     readonly DocumentRecordID: string;
@@ -139,13 +142,14 @@ type ApprovedConceptRow = Pick<
 type ActiveGraphSummaryRow = Pick<MJGraphEntity, 'ID' | 'Name' | 'GraphType' | 'Status'>;
 
 // ============================================================================
-// 1. D41 Fleet View (Readable Graphs Only, Counts Only, Canonical Aggregator)
+// 1. D41 Fleet View (Readable Graphs Only, Counts Only, Canonical Loader & Aggregator)
 // ============================================================================
 
 /**
  * Builds the canonical D41 Fleet View across every active graph `viewerUser` can read (Findings
- * 600, 979, 980, 981, 987). Delegates per-graph agreement aggregation and history-cap reads to
- * `@memberjunction/core-entities` so Fleet View and the AI review batch advisor always agree.
+ * 600, 979, 980, 981, 987, 1054 & 1056). Delegates settled-history loading, cap/threshold reads,
+ * and per-graph agreement aggregation to `@memberjunction/core-entities` so Fleet View and the AI
+ * review batch advisor always agree.
  */
 export async function BuildCanonFleetView(
     viewerUser: UserInfo | null | undefined,
@@ -153,12 +157,17 @@ export async function BuildCanonFleetView(
 ): Promise<CanonFleetViewResult> {
     const generatedAt = new Date();
     const md = provider ?? Metadata.Provider;
+    const defaultThresholds: CanonFleetAutonomyThresholds = {
+        MinDecisionCount: MIN_DECISION_COUNT_FOR_AUTONOMY_SUGGESTION,
+        MinAgreementRate: MIN_AGREEMENT_RATE_FOR_AUTONOMY_SUGGESTION,
+    };
     const empty: CanonFleetViewResult = {
         ViewerUserID: viewerUser?.ID ?? '',
         GeneratedAt: generatedAt,
         HistoryLimitPerGraph: DEFAULT_CANON_FLEET_HISTORY_CAP_PER_GRAPH,
         HistoryTruncated: false,
         TruncatedGraphNames: [],
+        AutonomySuggestionThresholds: defaultThresholds,
         Graphs: [],
         Rows: [],
     };
@@ -168,24 +177,22 @@ export async function BuildCanonFleetView(
     const readableGraphs = await loadReadableActiveGraphs(rv, viewerUser, md);
     if (readableGraphs.length === 0) return empty;
 
-    const historyLimit = await ReadCanonFleetHistoryCapPerGraph(viewerUser, md);
-    const { ClassesByGraph, ProposalsByGraph, TruncatedGraphIds, AllRequestIds, AllConceptIds } =
-        await loadFleetClassesAndProposals(rv, readableGraphs, historyLimit, viewerUser, md);
-
-    const [humanSettledRequestIds, conceptTypeById] = await Promise.all([
-        LoadHumanSettledRequestIds(AllRequestIds, viewerUser, md),
-        LoadConceptTypesById(AllConceptIds, viewerUser, md),
-    ]);
+    const history = await LoadCanonSettledAgreementHistory({
+        GraphIDs: readableGraphs.map((g) => g.Graph.ID),
+        ContextUser: viewerUser,
+        Provider: md,
+    });
 
     const graphSummaries: CanonFleetGraphSummary[] = [];
     const allRows: CanonFleetDecisionClassRow[] = [];
     for (const entry of readableGraphs) {
         const summaries = await AggregatePerGraphDecisionClassAgreement({
             GraphID: entry.Graph.ID,
-            ConfiguredClasses: ClassesByGraph.Get(entry.Graph.ID) ?? [],
-            SettledProposals: ProposalsByGraph.Get(entry.Graph.ID) ?? [],
-            HumanSettledRequestIds: humanSettledRequestIds,
-            ConceptTypeById: conceptTypeById,
+            ConfiguredClasses: history.ClassesByGraph.Get(entry.Graph.ID) ?? [],
+            SettledProposals: history.ProposalsByGraph.Get(entry.Graph.ID) ?? [],
+            HumanSettledRequestIds: history.HumanSettledRequestIds,
+            ConceptTypeById: history.ConceptTypeById,
+            Thresholds: history.Thresholds,
             ContextUser: viewerUser,
             Provider: md,
         });
@@ -216,20 +223,21 @@ export async function BuildCanonFleetView(
             GraphType: entry.Graph.GraphType ?? 'Custom',
             IsCanon: (entry.Graph.GraphType ?? '').toLowerCase() === 'canon',
             CanApprove: entry.CanApprove,
-            HistoryTruncated: TruncatedGraphIds.Has(entry.Graph.ID),
+            HistoryTruncated: history.TruncatedGraphIds.Has(entry.Graph.ID),
             TotalDecisions: rows.reduce((sum, r) => sum + r.DecisionCount, 0),
             Classes: rows,
         });
         allRows.push(...rows);
     }
 
-    const truncatedNames = readableGraphs.filter((g) => TruncatedGraphIds.Has(g.Graph.ID)).map((g) => g.Graph.Name);
+    const truncatedNames = readableGraphs.filter((g) => history.TruncatedGraphIds.Has(g.Graph.ID)).map((g) => g.Graph.Name);
     return {
         ViewerUserID: viewerUser.ID,
         GeneratedAt: generatedAt,
-        HistoryLimitPerGraph: historyLimit,
+        HistoryLimitPerGraph: history.HistoryLimitPerGraph,
         HistoryTruncated: truncatedNames.length > 0,
         TruncatedGraphNames: truncatedNames,
+        AutonomySuggestionThresholds: history.Thresholds,
         Graphs: graphSummaries,
         Rows: allRows,
     };
@@ -265,113 +273,18 @@ async function loadReadableActiveGraphs(
     return readable;
 }
 
-async function loadFleetClassesAndProposals(
-    rv: RunView,
-    readableGraphs: ReadonlyArray<{ readonly Graph: ActiveGraphSummaryRow; readonly CanApprove: boolean }>,
-    historyLimit: number,
-    viewerUser: UserInfo,
-    provider: IMetadataProvider,
-): Promise<{
-    readonly ClassesByGraph: UUIDMap<CanonicalDecisionClassConfigRow[]>;
-    readonly ProposalsByGraph: UUIDMap<CanonicalAgreementProposalRow[]>;
-    readonly TruncatedGraphIds: UUIDSet;
-    readonly AllRequestIds: string[];
-    readonly AllConceptIds: string[];
-}> {
-    const readableGraphIds = new UUIDSet(readableGraphs.map((g) => g.Graph.ID));
-    const graphInClause = readableGraphs.map((g) => `'${EscapeSQLString(g.Graph.ID)}'`).join(', ');
-    const graphsEntityId = provider.EntityByName?.(GRAPH_ENTITY_NAME)?.ID ?? null;
-    const scopeFilter = graphsEntityId ? `[PrimaryScopeEntityID] = '${EscapeSQLString(graphsEntityId)}' AND ` : '';
-
-    const decisionClassesPromise = rv.RunView<CanonicalDecisionClassConfigRow>(
-        {
-            EntityName: GRAPH_DECISION_CLASSES_ENTITY_NAME,
-            Fields: ['ID', 'GraphID', 'DecisionClass', 'Mode', 'LastChangedByUserID', 'LastChangedByUser', 'LastChangedAt'],
-            ExtraFilter: `[GraphID] IN (${graphInClause})`,
-            OrderBy: 'DecisionClass ASC',
-            ResultType: 'simple',
-            IgnoreMaxRows: true,
-            BypassCache: true,
-        },
-        viewerUser,
-    );
-
-    // Finding 987: SARGable IN (lower, UPPER) preserves B-tree index usage on both SQL Server and PostgreSQL.
-    const perGraphProposalQueries = readableGraphs.map((g) => {
-        const graphValues = BuildCaseInsensitiveUUIDInValues([g.Graph.ID])
-            .map((v) => `'${EscapeSQLString(v)}'`)
-            .join(', ');
-        return {
-            EntityName: PROPOSAL_LEDGER_ENTITY,
-            Fields: CANONICAL_AGREEMENT_PROPOSAL_FIELDS,
-            ExtraFilter:
-                `${scopeFilter}[PrimaryScopeRecordID] IN (${graphValues}) ` +
-                `AND [Status] IN ('Approved', 'Applied', 'Rejected')`,
-            OrderBy: '__mj_UpdatedAt DESC',
-            MaxRows: historyLimit + 1,
-            ResultType: 'simple' as const,
-            BypassCache: true,
-        };
-    });
-
-    const [decisionClassesRes, perGraphResults] = await Promise.all([
-        decisionClassesPromise,
-        rv.RunViews<CanonicalAgreementProposalRow>(perGraphProposalQueries, viewerUser),
-    ]);
-    if (!decisionClassesRes.Success) {
-        throw new Error(`BuildCanonFleetView failed loading decision classes: ${decisionClassesRes.ErrorMessage}`);
-    }
-
-    const classesByGraph = new UUIDMap<CanonicalDecisionClassConfigRow[]>();
-    for (const row of decisionClassesRes.Results ?? []) {
-        if (!readableGraphIds.Has(row.GraphID)) continue;
-        const list = classesByGraph.Get(row.GraphID) ?? [];
-        list.push(row);
-        classesByGraph.Set(row.GraphID, list);
-    }
-
-    const proposalsByGraph = new UUIDMap<CanonicalAgreementProposalRow[]>();
-    const truncatedGraphIds = new UUIDSet();
-    const allRequestIds: string[] = [];
-    const allConceptIds: string[] = [];
-
-    for (let i = 0; i < readableGraphs.length; i++) {
-        const graphId = readableGraphs[i].Graph.ID;
-        const normalizedGraphId = NormalizeUUID(graphId);
-        const res = perGraphResults[i];
-        if (!res?.Success) {
-            throw new Error(`BuildCanonFleetView failed loading settled proposal stats: ${res?.ErrorMessage ?? 'unknown error'}`);
-        }
-        const rawRows = (res.Results ?? []).filter((p) => {
-            const pGraph = p.PrimaryScopeRecordID?.trim() ?? '';
-            return pGraph.length > 0 && NormalizeUUID(pGraph) === normalizedGraphId;
-        });
-        if (rawRows.length > historyLimit) truncatedGraphIds.Add(graphId);
-        const bounded = rawRows.slice(0, historyLimit);
-        proposalsByGraph.Set(graphId, bounded);
-        for (const p of bounded) {
-            if (p.ApprovalRequestID) allRequestIds.push(p.ApprovalRequestID);
-            if (p.AppliedGraphConceptID) allConceptIds.push(p.AppliedGraphConceptID);
-        }
-    }
-    return {
-        ClassesByGraph: classesByGraph,
-        ProposalsByGraph: proposalsByGraph,
-        TruncatedGraphIds: truncatedGraphIds,
-        AllRequestIds: allRequestIds,
-        AllConceptIds: allConceptIds,
-    };
-}
-
 // ============================================================================
-// 2. D43 Interactive Pre-Delete Sole-Source Warning (Findings 599, 984, 987)
+// 2. D43 Interactive Pre-Delete Sole-Source Warning (Findings 599, 984, 987, 1057)
 // ============================================================================
 
 /**
  * Checks whether deleting `(documentEntityName, documentRecordId)` removes the **ONLY** remaining
- * `Approved` `SourcedFrom` source for any `Approved` concept (Findings 599 & 984).
+ * `Approved` `SourcedFrom` source for any `Approved` concept (Findings 599, 984 & 1057).
  * Returns concept details ONLY for graphs `contextUser` can read, plus an integer-only
  * `UnreadableAffectedConceptCount` for sole-source concepts in unreadable graphs (zero names leaked).
+ *
+ * Fails explicitly (throws so callers surface `CheckError`) if the MJ system user cannot be resolved
+ * rather than silently reporting `UnreadableAffectedConceptCount: 0` (Finding 1057).
  */
 export async function CheckDocumentSoleSourceApprovedConcepts(
     documentRecordId: string,
@@ -393,15 +306,28 @@ export async function CheckDocumentSoleSourceApprovedConcepts(
 
     const md = provider ?? Metadata.Provider;
     const rv = RunView.FromMetadataProvider(md);
-    const sysUser = await WellKnownUserSource.Instance.GetSystemUser(md).catch(() => null);
-    const lookupUser = sysUser ?? contextUser;
-    const deletedTargets = await ExpandDocumentDeletionEndpoints(trimmedEntityName, trimmedRecordId, lookupUser, md);
+    // Finding 1057: never swallow GetSystemUser failure and silently report 0 unreadable concepts.
+    let sysUser: UserInfo | null = null;
+    try {
+        sysUser = await WellKnownUserSource.Instance.GetSystemUser(md);
+    } catch (err: unknown) {
+        const msg = `Could not check Canon sole-source provenance fully because MJ system user resolution failed: ${err instanceof Error ? err.message : String(err)}`;
+        LogError(`CheckDocumentSoleSourceApprovedConcepts: ${msg}`);
+        throw new Error(msg);
+    }
+    if (!sysUser) {
+        const msg = 'Could not check Canon sole-source provenance fully because the MJ system user is unavailable.';
+        LogError(`CheckDocumentSoleSourceApprovedConcepts: ${msg}`);
+        throw new Error(msg);
+    }
+
+    const deletedTargets = await ExpandDocumentDeletionEndpoints(trimmedEntityName, trimmedRecordId, sysUser, md);
     const conceptEntityId = md.EntityByName?.(GRAPH_CONCEPTS_ENTITY_NAME)?.ID ?? null;
     const sourceEntityClause = conceptEntityId
         ? ` AND [SourceEntityID] = '${EscapeSQLString(conceptEntityId)}'`
         : ` AND [SourceEntity] = '${EscapeSQLString(GRAPH_CONCEPTS_ENTITY_NAME)}'`;
 
-    const candidateConceptIds = await findCandidateConceptIdsForDeletion(rv, deletedTargets, sourceEntityClause, lookupUser);
+    const candidateConceptIds = await findCandidateConceptIdsForDeletion(rv, deletedTargets, sourceEntityClause, sysUser);
     if (candidateConceptIds.length === 0) return emptyResult;
 
     const [readableConceptRows, allConceptStatuses, allSources] = await Promise.all([
@@ -414,17 +340,15 @@ export async function CheckDocumentSoleSourceApprovedConcepts(
             `[Status] = 'Approved'`,
             contextUser,
         ),
-        sysUser
-            ? RunChunkedInView<Pick<MJGraphConceptEntity, 'ID' | 'GraphID' | 'Status'>>(
-                  rv,
-                  GRAPH_CONCEPTS_ENTITY_NAME,
-                  ['ID', 'GraphID', 'Status'],
-                  'ID',
-                  candidateConceptIds,
-                  `[Status] = 'Approved'`,
-                  sysUser,
-              )
-            : Promise.resolve([] as Pick<MJGraphConceptEntity, 'ID' | 'GraphID' | 'Status'>[]),
+        RunChunkedInView<Pick<MJGraphConceptEntity, 'ID' | 'GraphID' | 'Status'>>(
+            rv,
+            GRAPH_CONCEPTS_ENTITY_NAME,
+            ['ID', 'GraphID', 'Status'],
+            'ID',
+            candidateConceptIds,
+            `[Status] = 'Approved'`,
+            sysUser,
+        ),
         RunChunkedInView<SourcedFromEdgeRow>(
             rv,
             GRAPH_EDGES_ENTITY_NAME,
@@ -432,7 +356,7 @@ export async function CheckDocumentSoleSourceApprovedConcepts(
             'SourceRecordID',
             candidateConceptIds,
             `[EdgeType] = '${SOURCED_FROM_EDGE_TYPE}' AND [Status] = 'Approved'${sourceEntityClause}`,
-            lookupUser,
+            sysUser,
             true,
         ),
     ]);

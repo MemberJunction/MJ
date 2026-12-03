@@ -73,6 +73,11 @@ import {
     ValidateProvisionalReviewByDate,
 } from './CanonProvisionalExpiry';
 import {
+    CountStoredProvisionalExtensions,
+    FormatProvisionalExtensionCapError,
+    ReadProvisionalMaxExtensions,
+} from './CanonProvisionalExtensions';
+import {
     EvaluateD61ProposalPolicy,
     ResolveAuthoritativeProposalFacts,
 } from './CanonProposalScoringInputsResolver';
@@ -1126,8 +1131,9 @@ async function settleApprovedOrProvisional(
     const responseData = options?.ResponseData ?? null;
     const isExpiryRatification = lockedStoredProposal.ProposalType === RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE;
 
-    // Findings 764 & 785: extending a Provisional ratification window requires a dedicated non-empty
-    // `extensionReason`, stored inside `ReviewBrief.ProvisionalExtensions` rather than `HumanOverruleReason`.
+    // Findings 764, 785 & 841: extending a Provisional ratification window requires a dedicated non-empty
+    // `extensionReason`, stored inside `ReviewBrief.ProvisionalExtensions`, and is capped at
+    // `canon.provisional.maxExtensions` (default 2) counted strictly from stored DB rows.
     let ratificationExtensionReason: string | null = null;
     if (isExpiryRatification && decision === 'Provisional') {
         const trimmedReason = (options?.ExtensionReason ?? responseData?.extensionReason ?? '').trim();
@@ -1135,6 +1141,21 @@ async function settleApprovedOrProvisional(
             throw new Error(
                 `Extending Provisional ratification proposal '${proposal.ID}' requires a non-empty written 'extensionReason' (Findings 764 & 785).`,
             );
+        }
+        const [maxExtensions, priorExtensions] = await Promise.all([
+            ReadProvisionalMaxExtensions(contextUser, provider),
+            CountStoredProvisionalExtensions(
+                {
+                    AppliedGraphConceptID: proposal.AppliedGraphConceptID,
+                    AppliedGraphEdgeID: proposal.AppliedGraphEdgeID,
+                    ExcludeProposalID: proposal.ID,
+                },
+                contextUser,
+                provider,
+            ),
+        ]);
+        if (priorExtensions >= maxExtensions) {
+            throw new Error(FormatProvisionalExtensionCapError(proposal.ID, priorExtensions, maxExtensions));
         }
         ratificationExtensionReason = trimmedReason;
     }

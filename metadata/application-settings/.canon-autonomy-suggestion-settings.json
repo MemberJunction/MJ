@@ -174,5 +174,16 @@
     "primaryKey": {
       "ID": "E97A1C42-3D58-4F6B-B102-8C5E3A74D119"
     }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.provisional.maxExtensions",
+      "Value": "2",
+      "Comments": "Maximum number of D28 Provisional review-window extensions allowed per Provisional item before the steward must either ratify (Approve) or retire (Reject) it (Finding 841)."
+    },
+    "primaryKey": {
+      "ID": "7D4F9B82-C1A3-4E56-9B24-6F8E1A3C5D70"
+    }
   }
 ]

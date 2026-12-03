@@ -1,9 +1,12 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { WellKnownUserSource, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import {
+    BuildBlindReviewHoldoutJSON,
     InsertBlindReviewInTx,
     PROPOSAL_BLIND_REVIEW_ENTITY,
+    RedactUnsettledBlindReviewBrief,
     RevealBlindReviewInTx,
+    SpliceBlindRecommendationIntoReviewBrief,
 } from '../../graph/CanonProposalOverrule';
 
 const PROPOSAL_ID = '11111111-1111-4111-8111-111111111111';
@@ -218,5 +221,38 @@ describe('Findings 806, 808 & 868: InsertBlindReviewInTx & RevealBlindReviewInTx
 
         // Unreviewed proposal with null ReviewBrief returns null cleanly
         expect(await RevealBlindReviewInTx(PROPOSAL_ID, null, TEST_USER, emptyProvider, null)).toBeNull();
+    });
+
+    it('Finding 773: withholds CaseFor and CaseAgainst server-side until settlement and restores them on reveal', async () => {
+        const rawBrief = JSON.stringify({
+            WhatIsProposed: { Title: 'Blind concept' },
+            CaseFor: ['Withheld pro point 1'],
+            CaseAgainst: ['Withheld risk point 1'],
+            IsRecommendationHidden: true,
+            Recommendation: { Decision: 'Approve', Confidence: 0.92 },
+            DisplayedRecommendation: null,
+        });
+
+        const redacted = RedactUnsettledBlindReviewBrief(rawBrief);
+        expect(redacted).not.toBeNull();
+        const parsedRedacted = JSON.parse(redacted!) as Record<string, unknown>;
+        expect(parsedRedacted['IsRecommendationHidden']).toBe(true);
+        expect('CaseFor' in parsedRedacted).toBe(false);
+        expect('CaseAgainst' in parsedRedacted).toBe(false);
+        expect(parsedRedacted['Recommendation']).toBeNull();
+        expect(parsedRedacted['DisplayedRecommendation']).toBeNull();
+
+        const holdoutJson = BuildBlindReviewHoldoutJSON(
+            { Decision: 'Approve', Confidence: 0.92 },
+            ['Withheld pro point 1'],
+            ['Withheld risk point 1'],
+        );
+        const spliced = SpliceBlindRecommendationIntoReviewBrief(redacted, holdoutJson);
+        const parsedSpliced = JSON.parse(spliced) as Record<string, unknown>;
+        expect(parsedSpliced['IsRecommendationHidden']).toBe(true);
+        expect(parsedSpliced['DisplayedRecommendation']).toBeNull();
+        expect(parsedSpliced['CaseFor']).toEqual(['Withheld pro point 1']);
+        expect(parsedSpliced['CaseAgainst']).toEqual(['Withheld risk point 1']);
+        expect(parsedSpliced['Recommendation']).toEqual({ Decision: 'Approve', Confidence: 0.92 });
     });
 });

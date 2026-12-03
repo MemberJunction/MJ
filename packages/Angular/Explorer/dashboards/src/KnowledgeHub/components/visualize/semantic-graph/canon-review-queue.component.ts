@@ -201,9 +201,16 @@ export class CanonReviewQueueComponent extends BaseAngularComponent implements O
         return item.ProposalType === RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE;
     }
 
-    /** True only when the group is batch-eligible AND the caller can approve every item in it (Finding 1015). */
+    /**
+     * True only when the group is batch-eligible, the caller can approve every item, and NO item
+     * in the group would overrule a visible AI recommendation on Approve (Findings 1015 & 1082).
+     */
     public CanBatchApproveGroup(group: CanonReviewQueueBatchGroup): boolean {
-        return group.BatchEligible && group.Items.length > 0 && group.Items.every((i) => i.CanApprove === true);
+        return (
+            group.BatchEligible &&
+            group.Items.length > 0 &&
+            group.Items.every((i) => i.CanApprove === true && !this.WillOverruleAI(i, 'Approved'))
+        );
     }
 
     /**
@@ -240,6 +247,13 @@ export class CanonReviewQueueComponent extends BaseAngularComponent implements O
     }
 
     public WillOverruleAI(item: CanonReviewQueueViewItem, decision: ProposalSettlementDecision): boolean {
+        if (item.Brief.IsRecommendationHidden) {
+            return false;
+        }
+        // Finding 1081: prefer the server's authoritative per-item overrule list when present.
+        if (item.OverruleRequiredForDecisions !== undefined) {
+            return item.OverruleRequiredForDecisions.includes(decision);
+        }
         return IsDecisionOverrulingAI(item.Brief, decision);
     }
 
@@ -290,37 +304,31 @@ export class CanonReviewQueueComponent extends BaseAngularComponent implements O
 
     /**
      * Clears an eligible low-impact similar-request batch in one steward action via the server's
-     * `CanonBatchSettleReviewRequests` mutation (Findings 601, 1014 & 1015).
+     * `CanonBatchSettleReviewRequests` mutation (Findings 601, 1014, 1015 & 1082).
+     * Never copies the selected item's textarea into a batch: groups containing any overruling item
+     * must be settled individually so each overrule carries its own written reason.
      */
     public async BatchSettleGroup(
         group: CanonReviewQueueBatchGroup,
         decision: ProposalSettlementDecision,
     ): Promise<void> {
+        const overrulingItems = group.Items.filter((item) => this.WillOverruleAI(item, decision));
+        if (overrulingItems.length > 0) {
+            this.LoadError =
+                'This group contains items where this decision overrules a visible AI reviewer recommendation; settle overruling items individually with a specific reason (D41 / Finding 1082).';
+            this.cdr.detectChanges();
+            return;
+        }
         if (!this.CanBatchApproveGroup(group)) {
             this.LoadError = 'Only batch-eligible low-impact groups where you hold Approve permission may be batch-cleared.';
             this.cdr.detectChanges();
             return;
         }
-        const notes = this.HumanOverruleReasonInput.trim();
-        const overrulingItems = group.Items.filter((item) => this.WillOverruleAI(item, decision));
-        if (overrulingItems.length > 0 && notes.length === 0) {
-            this.LoadError =
-                'Please provide a brief Human Overrule Reason when batch-settling items that overrule a visible AI reviewer recommendation (D41 / Finding 596).';
-            this.cdr.detectChanges();
-            return;
-        }
-
-        // Finding 1014: stamp overrule reason ONLY on the specific items disagreeing with a visible recommendation!
-        const itemOverruleReasons: Record<string, string> = {};
-        for (const item of overrulingItems) {
-            itemOverruleReasons[item.RequestID] = notes;
-        }
 
         await this.executeServerSettlement({
             RequestIDs: group.Items.map((i) => i.RequestID),
             Decision: decision,
-            ItemOverruleReasons: overrulingItems.length > 0 ? itemOverruleReasons : undefined,
-            ResponseText: overrulingItems.length === 0 && notes.length > 0 ? notes : null,
+            ResponseText: null,
         });
     }
 
@@ -470,6 +478,7 @@ export class CanonReviewQueueComponent extends BaseAngularComponent implements O
             AIReviewState: wire.AIReviewState ?? null,
             AIReviewAttemptCount: wire.AIReviewAttemptCount ?? 0,
             AIReviewLastError: wire.AIReviewLastError ?? null,
+            OverruleRequiredForDecisions: brief.IsRecommendationHidden ? [] : wire.OverruleRequiredForDecisions,
             CanApprove: wire.CanApprove ?? false,
             Brief: brief,
         };

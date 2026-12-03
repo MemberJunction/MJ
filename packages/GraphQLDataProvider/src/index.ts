@@ -58,7 +58,10 @@ export type {
     ClusterAnalysisInfo,
     ClusterAnalysisMetrics
 } from './graphQLClusterClient';
-export { GraphQLCanonStewardClient } from './graphQLCanonStewardClient';
+export {
+    CheckCanonDocumentSoleSourceWithLogging,
+    GraphQLCanonStewardClient,
+} from './graphQLCanonStewardClient';
 export type {
     CanonReviewQueueItemWire,
     CanonReviewQueueGroupMemberRefWire,
@@ -66,6 +69,7 @@ export type {
     CanonReviewQueueGroupsClientResult,
     CanonBatchSettleItemWire,
     CanonBatchSettleClientResult,
+    CanonFleetAutonomyThresholdsWire,
     CanonFleetOverruleReasonCountWire,
     CanonFleetDecisionClassRowWire,
     CanonFleetGraphSummaryWire,

@@ -52,15 +52,30 @@ describe('GraphQLCanonStewardClient (Finding 1046)', () => {
         expect(queueRes.EffectiveEpsilon).toBe(0.16);
         expect(queueRes.Items).toHaveLength(1);
         expect(queueRes.Groups).toHaveLength(1);
+        // Finding 1117: assert exact outbound GraphQL variables sent by the client
+        expect(executeGQL).toHaveBeenNthCalledWith(1, expect.stringContaining('CanonReviewQueueGroups'), {
+            input: { GraphID: 'g-1', ImpactFilter: 'Low' },
+        });
 
         const settleRes = await client.BatchSettleReviewRequests({
             RequestIDs: ['r-1'],
             Decision: 'Approved',
             ItemOverruleReasons: { 'r-1': 'Confirmed' },
+            ExtensionReason: 'More evidence needed',
         });
         expect(settleRes.Success).toBe(true);
         expect(settleRes.MaxBatchSize).toBe(50);
         expect(settleRes.Results[0].RecordedStatus).toBe('Approved');
+        expect(executeGQL).toHaveBeenNthCalledWith(2, expect.stringContaining('CanonBatchSettleReviewRequests'), {
+            input: {
+                RequestIDs: ['r-1'],
+                Decision: 'Approved',
+                HumanOverruleReason: undefined,
+                ItemOverruleReasonsJSON: JSON.stringify({ 'r-1': 'Confirmed' }),
+                ExtensionReason: 'More evidence needed',
+                ResponseText: undefined,
+            },
+        });
 
         const fleetRes = await client.GetCanonFleetView();
         expect(fleetRes.Success).toBe(true);
@@ -70,6 +85,11 @@ describe('GraphQLCanonStewardClient (Finding 1046)', () => {
         expect(d43Res.Success).toBe(true);
         expect(d43Res.HasWarnings).toBe(true);
         expect(d43Res.UnreadableAffectedConceptCount).toBe(1);
+        expect(executeGQL).toHaveBeenNthCalledWith(
+            4,
+            expect.stringContaining('CanonCheckDocumentSoleSourceApprovedConcepts'),
+            { documentEntityName: 'MJ: Content Items', documentRecordId: 'item-1' },
+        );
     });
 
     it('returns structured failure payloads on transport exceptions without throwing', async () => {

@@ -33,6 +33,7 @@ import {
     GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
     LoadConceptTypesById,
     LoadHumanSettledRequestIds,
+    ResolveProposalConceptTypeName,
     type AutomaticProposalPromotionResult,
     type MJAIAgentLearningCycleProposalEntity,
 } from '@memberjunction/core-entities';
@@ -219,6 +220,7 @@ interface LocalProposalHistoryRow {
     ID: string;
     ProposalType: CanonReviewProposalType;
     AppliedGraphConceptID?: string | null;
+    ProposedPayload?: string | null;
     Title: string | null;
     Claim: string | null;
     AIReviewerDecision: MJAIAgentLearningCycleProposalEntity['AIReviewerDecision'];
@@ -233,6 +235,7 @@ interface CrossGraphProposalCountRow {
     ID: string;
     ProposalType?: CanonReviewProposalType;
     AppliedGraphConceptID?: string | null;
+    ProposedPayload?: string | null;
     AIReviewerDecision: MJAIAgentLearningCycleProposalEntity['AIReviewerDecision'];
     Status: CanonProposalLedgerStatus;
     ApprovalRequestID?: string | null;
@@ -470,7 +473,7 @@ async function loadCalibrationHistoryRows(input: {
                 [
                     {
                         EntityName: PROPOSAL_LEDGER_ENTITY,
-                        Fields: ['ID', 'ProposalType', 'AppliedGraphConceptID', 'Title', 'Claim', 'AIReviewerDecision', 'Status', 'HumanOverruleReason', 'ReviewBrief', 'ApprovalRequestID', 'PromotionRoute'],
+                        Fields: ['ID', 'ProposalType', 'AppliedGraphConceptID', 'ProposedPayload', 'Title', 'Claim', 'AIReviewerDecision', 'Status', 'HumanOverruleReason', 'ReviewBrief', 'ApprovalRequestID', 'PromotionRoute'],
                         ExtraFilter: `${scopeEntityClause}[PrimaryScopeRecordID] = '${escapedGraphId}' AND ${settledClause}${decisionClassClause}`,
                         OrderBy: '__mj_UpdatedAt DESC',
                         MaxRows: input.MaxHistoryRows,
@@ -478,6 +481,7 @@ async function loadCalibrationHistoryRows(input: {
                     },
                     {
                         EntityName: PROPOSAL_LEDGER_ENTITY,
+                        // Finding 1055 / Decision A7: cross-graph query MUST NOT read ProposedPayload or any free-text column (zero cross-graph text leak).
                         Fields: ['ID', 'ProposalType', 'AppliedGraphConceptID', 'AIReviewerDecision', 'Status', 'ApprovalRequestID', 'PromotionRoute'],
                         ExtraFilter: `${scopeEntityClause}[PrimaryScopeRecordID] IS NOT NULL AND [PrimaryScopeRecordID] <> '${escapedGraphId}' AND ${settledClause}${decisionClassClause}`,
                         OrderBy: '__mj_UpdatedAt DESC',
@@ -554,9 +558,16 @@ export async function LoadOverruleCalibrationContext(
         );
         const conceptTypeById = await LoadConceptTypesById(conceptIds, contextUser, resolvedProvider);
         const normalizedTarget = FormatDecisionClassKey(parsedClass.ProposalType as CanonReviewProposalType, parsedClass.ConceptType).toLowerCase();
-        const matchesClass = (row: { ProposalType?: CanonReviewProposalType; AppliedGraphConceptID?: string | null }): boolean => {
+        const matchesClass = (row: {
+            ProposalType?: CanonReviewProposalType;
+            AppliedGraphConceptID?: string | null;
+            ProposedPayload?: string | null;
+        }): boolean => {
             const pType = row.ProposalType ?? (parsedClass.ProposalType as CanonReviewProposalType);
-            const cType = row.AppliedGraphConceptID ? (conceptTypeById.Get(row.AppliedGraphConceptID) ?? null) : null;
+            const cType = ResolveProposalConceptTypeName(
+                { AppliedGraphConceptID: row.AppliedGraphConceptID ?? null, ProposedPayload: row.ProposedPayload ?? null },
+                conceptTypeById,
+            );
             return FormatDecisionClassKey(pType, cType).toLowerCase() === normalizedTarget;
         };
         localRows = localRows.filter(matchesClass);

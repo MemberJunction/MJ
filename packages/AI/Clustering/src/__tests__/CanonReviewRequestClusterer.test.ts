@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import * as CoreModule from '@memberjunction/core';
 import {
-    LogError,
     ProviderBase,
     ServerOperationScopeManager,
     UserInfo,
@@ -13,8 +13,11 @@ import {
 } from '@memberjunction/core';
 import {
     AGENT_REQUESTS_ENTITY,
+    AggregatePerGraphDecisionClassAgreement,
     CategorizeOverruleReason,
     GraphEngine,
+    LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID,
+    LoadCanonSettledAgreementHistory,
     PROPOSAL_LEDGER_ENTITY,
     type MJAIAgentRequestEntity,
     type MJGraphDecisionClassEntity,
@@ -25,6 +28,7 @@ import {
     BatchSettleReviewRequests,
     GetImpactLevelSortRank,
     GroupSimilarReviewRequests,
+    LoadAndGroupCanonReviewQueue,
     OrderReviewQueueByImpact,
     type CanonReviewQueueItem,
 } from '../canon/CanonReviewRequestClusterer';
@@ -391,12 +395,320 @@ describe('CanonReviewRequestClusterer & CanonStewardGovernance (Wave 5 Slice 5.4
                 humanOverruleReason: 'Verified against Q4 glossary',
             });
         });
+
+        it('Findings 1062, 1081, 1082, 1087 & 1117: refuses blank overrule reason (including Needs Revision + Provisional), logs batch cap hit, excludes overruling groups, and sets CanApprove=false for proposer', async () => {
+            const warnSpy = vi.spyOn(CoreModule, 'LogWarning').mockImplementation(() => undefined);
+            const steward = makeUser(STEWARD_USER_ID);
+            const reqNeedsRev = makeUuid('88000001', 1);
+            const reqAgree1 = makeUuid('88000001', 2);
+            const reqAgree2 = makeUuid('88000001', 3);
+
+            const requestStore = new Map<string, MockRequestRow>([
+                [reqNeedsRev, { ID: reqNeedsRev, Status: 'Requested' }],
+                [reqAgree1, { ID: reqAgree1, Status: 'Requested' }],
+                [reqAgree2, { ID: reqAgree2, Status: 'Requested' }],
+            ]);
+            const savedCaptures: SavedRequestCapture[] = [];
+            const provider = new MockCanonMetadataProvider(
+                (params) => {
+                    if (params.EntityName === 'MJ: Applications') return makeOkResult([{ ID: 'APP-KH-1' }]);
+                    if (params.EntityName === 'MJ: Application Settings') {
+                        return makeOkResult([{ Name: 'canon.reviewQueue.maxBatchSettleSize', Value: '1' }]);
+                    }
+                    if (params.EntityName === PROPOSAL_LEDGER_ENTITY) {
+                        return makeOkResult([
+                            {
+                                ID: makeUuid('89000001', 1),
+                                UserID: STEWARD_USER_ID, // steward IS proposer -> CanApprove must be false (Finding 1087!)
+                                ApprovalRequestID: reqNeedsRev,
+                                PrimaryScopeRecordID: GRAPH_READABLE_A,
+                                Title: 'Invoice alias',
+                                Claim: 'Alias claim',
+                                Rationale: 'Alias rationale',
+                                ProposalType: 'Add Synonym',
+                                AppliedGraphConceptID: CONCEPT_TERM_ID,
+                                ProposedPayload: null,
+                                ImpactLevel: 'Low',
+                                ConfidenceScore: 0.9,
+                                PromotionRoute: 'Human',
+                                ReviewByDate: null,
+                                AIReviewerDecision: 'Needs Revision',
+                                ReviewBrief: JSON.stringify({ IsRecommendationHidden: false }),
+                            },
+                            {
+                                ID: makeUuid('89000001', 2),
+                                UserID: makeUuid('11111111', 99),
+                                ApprovalRequestID: reqAgree1,
+                                PrimaryScopeRecordID: GRAPH_READABLE_A,
+                                Title: 'Invoice alias',
+                                Claim: 'Alias claim',
+                                Rationale: 'Alias rationale',
+                                ProposalType: 'Add Synonym',
+                                AppliedGraphConceptID: CONCEPT_TERM_ID,
+                                ProposedPayload: null,
+                                ImpactLevel: 'Low',
+                                ConfidenceScore: 0.9,
+                                PromotionRoute: 'Human',
+                                ReviewByDate: null,
+                                AIReviewerDecision: 'Approve',
+                                ReviewBrief: JSON.stringify({ IsRecommendationHidden: false }),
+                            },
+                            {
+                                ID: makeUuid('89000001', 3),
+                                UserID: makeUuid('11111111', 99),
+                                ApprovalRequestID: reqAgree2,
+                                PrimaryScopeRecordID: GRAPH_READABLE_A,
+                                Title: 'Invoice alias',
+                                Claim: 'Alias claim',
+                                Rationale: 'Alias rationale',
+                                ProposalType: 'Add Synonym',
+                                AppliedGraphConceptID: CONCEPT_TERM_ID,
+                                ProposedPayload: null,
+                                ImpactLevel: 'Low',
+                                ConfidenceScore: 0.9,
+                                PromotionRoute: 'Human',
+                                ReviewByDate: null,
+                                AIReviewerDecision: 'Approve',
+                                ReviewBrief: JSON.stringify({ IsRecommendationHidden: false }),
+                            },
+                        ]);
+                    }
+                    if (params.EntityName === AGENT_REQUESTS_ENTITY) {
+                        return makeOkResult([
+                            { ID: reqNeedsRev, RequestedAt: new Date('2026-12-01T00:00:00Z'), RequestTypeID: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID, Status: 'Requested' },
+                            { ID: reqAgree1, RequestedAt: new Date('2026-12-01T00:01:00Z'), RequestTypeID: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID, Status: 'Requested' },
+                            { ID: reqAgree2, RequestedAt: new Date('2026-12-01T00:02:00Z'), RequestTypeID: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID, Status: 'Requested' },
+                        ]);
+                    }
+                    if (params.EntityName === 'MJ: Graph Concepts') return makeOkResult([{ ID: CONCEPT_TERM_ID, ConceptType: 'Term' }]);
+                    if (params.EntityName === 'MJ: Graphs') return makeOkResult([{ ID: GRAPH_READABLE_A, Name: 'Core Canon' }]);
+                    return makeOkResult([]);
+                },
+                requestStore,
+                savedCaptures,
+            );
+
+            // Finding 1087 & 1081 & 1082: proposer with Approve gets CanApprove=false; Needs Revision item reports
+            // OverruleRequiredForDecisions=['Approved','Provisional'] and marks its cluster BatchEligible=false!
+            vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockResolvedValue(true);
+            vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockResolvedValue(true);
+            const queueRes = await LoadAndGroupCanonReviewQueue(steward, provider as IMetadataProvider);
+            const proposerItem = queueRes.Items.find((i) => UUIDsEqual(i.RequestID, reqNeedsRev))!;
+            expect(proposerItem.CanApprove).toBe(false);
+            expect(proposerItem.OverruleRequiredForDecisions).toEqual(['Approved', 'Provisional']);
+            const otherItem = queueRes.Items.find((i) => UUIDsEqual(i.RequestID, reqAgree1))!;
+            expect(otherItem.CanApprove).toBe(true);
+            expect(otherItem.OverruleRequiredForDecisions).toEqual(['Rejected']);
+            expect(queueRes.Groups).toHaveLength(1);
+            expect(queueRes.Groups[0].BatchEligible).toBe(false);
+
+            // Finding 1081 & 1117: Needs Revision + Provisional refused when no overrule reason supplied
+            const refusedRes = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+                BatchSettleReviewRequests([reqNeedsRev], 'Provisional', steward, provider as IMetadataProvider),
+            );
+            expect(refusedRes.SucceededCount).toBe(0);
+            expect(refusedRes.FailedCount).toBe(1);
+            expect(refusedRes.Results[0].ErrorMessage).toContain('requires a per-item Human Overrule Reason');
+
+            // Finding 1081: Needs Revision + Provisional WITH reason persists humanOverruleReason!
+            const acceptedRes = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+                BatchSettleReviewRequests([reqNeedsRev], 'Provisional', steward, provider as IMetadataProvider, {
+                    ItemOverruleReasons: { [reqNeedsRev]: 'Provisional pending vendor docs' },
+                }),
+            );
+            expect(acceptedRes.SucceededCount).toBe(1);
+            expect(JSON.parse(savedCaptures[0].ResponseData ?? '{}')).toEqual({
+                decision: 'provisional',
+                humanOverruleReason: 'Provisional pending vendor docs',
+            });
+
+            // Finding 1062: hitting maxBatchSettleSize=1 logs a warning via LogWarning
+            const capRes = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+                BatchSettleReviewRequests([reqAgree1, reqAgree2], 'Approved', steward, provider as IMetadataProvider),
+            );
+            expect(capRes.BatchSizeLimitReached).toBe(true);
+            expect(capRes.MaxBatchSize).toBe(1);
+            expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('batch size cap (1) reached'));
+            warnSpy.mockRestore();
+        });
+
+        it('Finding 773 & Finding 841: strips CaseFor/CaseAgainst from unsettled blind queue items, allows group Provisional extension up to canon.provisional.maxExtensions from stored rows, and refuses at-cap items per item', async () => {
+            const steward = makeUser(STEWARD_USER_ID);
+            const reqBlind = makeUuid('91000001', 1);
+            const reqVisible = makeUuid('91000001', 2);
+            const reqExtUnderCap = makeUuid('91000001', 3);
+            const reqExtAtCap = makeUuid('91000001', 4);
+            const conceptUnderCap = makeUuid('92000001', 1);
+            const conceptAtCap = makeUuid('92000001', 2);
+
+            const requestStore = new Map<string, MockRequestRow>([
+                [reqBlind, { ID: reqBlind, Status: 'Requested' }],
+                [reqVisible, { ID: reqVisible, Status: 'Requested' }],
+                [reqExtUnderCap, { ID: reqExtUnderCap, Status: 'Requested' }],
+                [reqExtAtCap, { ID: reqExtAtCap, Status: 'Requested' }],
+            ]);
+            const savedCaptures: SavedRequestCapture[] = [];
+            const provider = new MockCanonMetadataProvider(
+                (params) => {
+                    if (params.EntityName === 'MJ: Applications') return makeOkResult([{ ID: 'APP-KH-1' }]);
+                    if (params.EntityName === 'MJ: Application Settings') {
+                        return makeOkResult([{ Name: 'canon.provisional.maxExtensions', Value: '2' }]);
+                    }
+                    if (params.EntityName === PROPOSAL_LEDGER_ENTITY) {
+                        const filter = params.ExtraFilter ?? '';
+                        // Stored extension count query (Finding 841)
+                        if (filter.includes("ProposalType] = 'Ratify Provisional Item'") && filter.includes("Status] = 'Applied'")) {
+                            if (filter.includes(conceptAtCap)) {
+                                return makeOkResult([{ ID: makeUuid('93000001', 1) }, { ID: makeUuid('93000001', 2) }]);
+                            }
+                            if (filter.includes(conceptUnderCap)) {
+                                return makeOkResult([{ ID: makeUuid('93000001', 3) }]);
+                            }
+                            return makeOkResult([]);
+                        }
+                        return makeOkResult([
+                            {
+                                ID: makeUuid('94000001', 1),
+                                UserID: makeUuid('11111111', 99),
+                                ApprovalRequestID: reqBlind,
+                                PrimaryScopeRecordID: GRAPH_READABLE_A,
+                                Title: 'Blind proposal',
+                                Claim: 'Blind claim',
+                                Rationale: 'Blind rationale',
+                                ProposalType: 'Create Canon Concept',
+                                AppliedGraphConceptID: CONCEPT_TERM_ID,
+                                AppliedGraphEdgeID: null,
+                                ProposedPayload: null,
+                                ImpactLevel: 'Low',
+                                ConfidenceScore: 0.9,
+                                PromotionRoute: 'Human',
+                                ReviewByDate: null,
+                                AIReviewerDecision: 'Approve',
+                                ReviewBrief: JSON.stringify({
+                                    IsRecommendationHidden: true,
+                                    CaseFor: ['Withheld pro argument'],
+                                    CaseAgainst: ['Withheld con argument'],
+                                    Recommendation: { Decision: 'Approve' },
+                                }),
+                            },
+                            {
+                                ID: makeUuid('94000001', 2),
+                                UserID: makeUuid('11111111', 99),
+                                ApprovalRequestID: reqVisible,
+                                PrimaryScopeRecordID: GRAPH_READABLE_A,
+                                Title: 'Visible proposal',
+                                Claim: 'Visible claim',
+                                Rationale: 'Visible rationale',
+                                ProposalType: 'Create Canon Concept',
+                                AppliedGraphConceptID: CONCEPT_TERM_ID,
+                                AppliedGraphEdgeID: null,
+                                ProposedPayload: null,
+                                ImpactLevel: 'Low',
+                                ConfidenceScore: 0.9,
+                                PromotionRoute: 'Human',
+                                ReviewByDate: null,
+                                AIReviewerDecision: 'Approve',
+                                ReviewBrief: JSON.stringify({
+                                    IsRecommendationHidden: false,
+                                    CaseFor: ['Visible pro argument'],
+                                    CaseAgainst: ['Visible con argument'],
+                                }),
+                            },
+                            {
+                                ID: makeUuid('94000001', 3),
+                                UserID: makeUuid('11111111', 99),
+                                ApprovalRequestID: reqExtUnderCap,
+                                PrimaryScopeRecordID: GRAPH_READABLE_A,
+                                Title: 'Ratify under-cap item',
+                                Claim: 'Ratify claim',
+                                Rationale: 'Ratify rationale',
+                                ProposalType: 'Ratify Provisional Item',
+                                AppliedGraphConceptID: conceptUnderCap,
+                                AppliedGraphEdgeID: null,
+                                ProposedPayload: null,
+                                ImpactLevel: null,
+                                ConfidenceScore: 0.85,
+                                PromotionRoute: 'Provisional',
+                                ReviewByDate: null,
+                                AIReviewerDecision: null,
+                                ReviewBrief: null,
+                            },
+                            {
+                                ID: makeUuid('94000001', 4),
+                                UserID: makeUuid('11111111', 99),
+                                ApprovalRequestID: reqExtAtCap,
+                                PrimaryScopeRecordID: GRAPH_READABLE_A,
+                                Title: 'Ratify at-cap item',
+                                Claim: 'Ratify claim',
+                                Rationale: 'Ratify rationale',
+                                ProposalType: 'Ratify Provisional Item',
+                                AppliedGraphConceptID: conceptAtCap,
+                                AppliedGraphEdgeID: null,
+                                ProposedPayload: null,
+                                ImpactLevel: null,
+                                ConfidenceScore: 0.85,
+                                PromotionRoute: 'Provisional',
+                                ReviewByDate: null,
+                                AIReviewerDecision: null,
+                                ReviewBrief: null,
+                            },
+                        ]);
+                    }
+                    if (params.EntityName === AGENT_REQUESTS_ENTITY) {
+                        return makeOkResult([
+                            { ID: reqBlind, RequestedAt: new Date('2026-12-01T00:00:00Z'), RequestTypeID: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID, Status: 'Requested' },
+                            { ID: reqVisible, RequestedAt: new Date('2026-12-01T00:01:00Z'), RequestTypeID: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID, Status: 'Requested' },
+                        ]);
+                    }
+                    if (params.EntityName === 'MJ: Graph Concepts') return makeOkResult([{ ID: CONCEPT_TERM_ID, ConceptType: 'Term' }]);
+                    if (params.EntityName === 'MJ: Graphs') return makeOkResult([{ ID: GRAPH_READABLE_A, Name: 'Core Canon' }]);
+                    return makeOkResult([]);
+                },
+                requestStore,
+                savedCaptures,
+            );
+
+            // Finding 773: blind queue item has CaseFor & CaseAgainst ABSENT; visible item retains them!
+            vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockResolvedValue(true);
+            vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockResolvedValue(true);
+            const queueRes = await LoadAndGroupCanonReviewQueue(steward, provider as IMetadataProvider);
+            const blindItem = queueRes.Items.find((i) => UUIDsEqual(i.RequestID, reqBlind))!;
+            const blindBrief = JSON.parse(blindItem.ReviewBrief ?? '{}') as Record<string, unknown>;
+            expect('CaseFor' in blindBrief).toBe(false);
+            expect('CaseAgainst' in blindBrief).toBe(false);
+            expect(blindItem.ReviewBrief ?? '').not.toContain('Withheld pro argument');
+            expect(blindItem.ReviewBrief ?? '').not.toContain('Withheld con argument');
+            const visibleItem = queueRes.Items.find((i) => UUIDsEqual(i.RequestID, reqVisible))!;
+            const visibleBrief = JSON.parse(visibleItem.ReviewBrief ?? '{}') as Record<string, unknown>;
+            expect(visibleBrief['CaseFor']).toEqual(['Visible pro argument']);
+            expect(visibleBrief['CaseAgainst']).toEqual(['Visible con argument']);
+
+            // Finding 841 (amending A54): multi-item group settlement extends under-cap Provisional item (1/2 -> 2/2)
+            // and refuses at-cap Provisional item (2/2) with per-item cap reason!
+            const extBatch = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+                BatchSettleReviewRequests([reqExtUnderCap, reqExtAtCap], 'Provisional', steward, provider as IMetadataProvider, {
+                    ExtensionReason: 'Awaiting Q4 compliance review',
+                }),
+            );
+            expect(extBatch.SucceededCount).toBe(1);
+            expect(extBatch.FailedCount).toBe(1);
+            const underCapRes = extBatch.Results.find((r) => UUIDsEqual(r.RequestID, reqExtUnderCap));
+            const atCapRes = extBatch.Results.find((r) => UUIDsEqual(r.RequestID, reqExtAtCap));
+            expect(underCapRes?.Succeeded).toBe(true);
+            expect(atCapRes?.Succeeded).toBe(false);
+            expect(atCapRes?.ErrorMessage).toContain('reaching the maximum of 2 extensions');
+            expect(atCapRes?.ErrorMessage).toContain('canon.provisional.maxExtensions');
+            expect(JSON.parse(savedCaptures[0].ResponseData ?? '{}')).toEqual({
+                decision: 'provisional',
+                extensionReason: 'Awaiting Q4 compliance review',
+            });
+        });
     });
 
-    describe('D41 BuildCanonFleetView (Findings 600, 979, 980, 981, 1047)', () => {
-        it('handles rejected ProposedPayload fallback, excludes visible & auto-promoted & system-settled rows, respects history cap/truncation, and logs invalid settings', async () => {
+    describe('D41 BuildCanonFleetView (Findings 600, 979, 980, 981, 1047, 1054, 1056, 1116)', () => {
+        it('matches canonical batch-runner agreement numbers on identical data, returns thresholds, handles rejected ProposedPayload, respects history cap/truncation, and asserts LogError on invalid settings', async () => {
             const viewer = makeUser(STEWARD_USER_ID);
-            const logSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+            const logSpy = vi.spyOn(CoreModule, 'LogError').mockImplementation(() => undefined);
             vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockImplementation(async (_u, graphId) =>
                 UUIDsEqual(graphId, GRAPH_READABLE_A) || UUIDsEqual(graphId, GRAPH_READABLE_B),
             );
@@ -502,6 +814,7 @@ describe('CanonReviewRequestClusterer & CanonStewardGovernance (Wave 5 Slice 5.4
                 if (params.EntityName === 'MJ: Application Settings') {
                     return makeOkResult([
                         { Name: 'canon.aiReview.maxAutonomyHistoryRows', Value: '16' },
+                        { Name: 'canon.autonomySuggestion.minDecisionCount', Value: 'invalid-threshold' },
                     ]);
                 }
                 if (params.EntityName === 'MJ: Graphs') {
@@ -543,6 +856,10 @@ describe('CanonReviewRequestClusterer & CanonStewardGovernance (Wave 5 Slice 5.4
             const fleet = await BuildCanonFleetView(viewer, provider as IMetadataProvider);
 
             expect(settingsQueriedAsSystemUser).toBe(true);
+            // Finding 1116: actually assert LogError was invoked for the invalid threshold setting
+            expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('minDecisionCount'));
+            // Finding 1056: Fleet View returns the active autonomy-suggestion thresholds used
+            expect(fleet.AutonomySuggestionThresholds).toEqual({ MinDecisionCount: 50, MinAgreementRate: 0.95 });
             expect(fleet.HistoryLimitPerGraph).toBe(16);
             expect(fleet.HistoryTruncated).toBe(true);
             expect(fleet.TruncatedGraphNames).toEqual(['Ops Graph']);
@@ -558,6 +875,29 @@ describe('CanonReviewRequestClusterer & CanonStewardGovernance (Wave 5 Slice 5.4
             expect(rowA?.OverallAgreedWithAICount).toBe(13);
             expect(rowA?.OverruleReasonCounts).toEqual([{ Category: 'Insufficient Evidence', Count: 1 }]);
 
+            // Finding 1054: running the batch runner's canonical loader + aggregator on the EXACT same data
+            // produces identical per-graph decision-class counts, blind rates, and suggestions as BuildCanonFleetView!
+            const sharedHistory = await LoadCanonSettledAgreementHistory({
+                GraphIDs: [GRAPH_READABLE_A, GRAPH_READABLE_B],
+                ContextUser: viewer,
+                Provider: provider as IMetadataProvider,
+            });
+            const runnerSummariesA = await AggregatePerGraphDecisionClassAgreement({
+                GraphID: GRAPH_READABLE_A,
+                ConfiguredClasses: sharedHistory.ClassesByGraph.Get(GRAPH_READABLE_A) ?? [],
+                SettledProposals: sharedHistory.ProposalsByGraph.Get(GRAPH_READABLE_A) ?? [],
+                HumanSettledRequestIds: sharedHistory.HumanSettledRequestIds,
+                ConceptTypeById: sharedHistory.ConceptTypeById,
+                Thresholds: sharedHistory.Thresholds,
+                ContextUser: viewer,
+                Provider: provider as IMetadataProvider,
+            });
+            expect(runnerSummariesA[0].DecisionCount).toBe(rowA?.DecisionCount);
+            expect(runnerSummariesA[0].BlindDecisionCount).toBe(rowA?.BlindDecisionCount);
+            expect(runnerSummariesA[0].BlindAgreedCount).toBe(rowA?.AgreedWithAICount);
+            expect(runnerSummariesA[0].BlindOverruledCount).toBe(rowA?.OverruledAICount);
+            expect(runnerSummariesA[0].Suggestion.ShouldSuggest).toBe(rowA?.AutonomySuggestion);
+
             // Graph B: Policy class D32-blocked -> AutonomySuggestion false even with 100% agreement
             const rowB = fleet.Rows.find((r) => UUIDsEqual(r.GraphID, GRAPH_READABLE_B));
             expect(rowB?.DecisionClass).toBe('Create Canon Concept:Policy');
@@ -568,6 +908,7 @@ describe('CanonReviewRequestClusterer & CanonStewardGovernance (Wave 5 Slice 5.4
 
         it('Finding 1047: fails closed on failed MJ: AI Agent Requests read and when system user is unresolved', async () => {
             const viewer = makeUser(STEWARD_USER_ID);
+            const logSpy = vi.spyOn(CoreModule, 'LogError').mockImplementation(() => undefined);
             vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockResolvedValue(true);
             vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockResolvedValue(true);
 
@@ -607,7 +948,8 @@ describe('CanonReviewRequestClusterer & CanonStewardGovernance (Wave 5 Slice 5.4
             await expect(BuildCanonFleetView(viewer, makeFleetProvider(false) as IMetadataProvider)).rejects.toThrow(
                 /failed resolving MJ system user/i,
             );
-            expect(typeof LogError).toBe('function');
+            expect(logSpy).toHaveBeenCalled();
+            logSpy.mockRestore();
         });
     });
 
@@ -671,6 +1013,23 @@ describe('CanonReviewRequestClusterer & CanonStewardGovernance (Wave 5 Slice 5.4
             expect(warning.UnreadableAffectedConceptCount).toBe(1);
             expect(JSON.stringify(warning)).not.toContain(CONCEPT_UNREADABLE_ID);
             expect(warning.SummaryMessage).toContain('1 additional concept is in graphs you do not have access to view');
+        });
+
+        it('Finding 1057: logs and throws when MJ system user is unavailable instead of silently reporting 0 unreadable concepts', async () => {
+            const logSpy = vi.spyOn(CoreModule, 'LogError').mockImplementation(() => undefined);
+            vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(null);
+            const provider = new MockCanonMetadataProvider(() => makeOkResult([]));
+
+            await expect(
+                CheckDocumentSoleSourceApprovedConcepts(
+                    SOURCE_SOLE_ID,
+                    'MJ: Content Sources',
+                    makeUser(STEWARD_USER_ID),
+                    provider as IMetadataProvider,
+                ),
+            ).rejects.toThrow(/Could not check Canon sole-source provenance fully/i);
+            expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('MJ system user is unavailable'));
+            logSpy.mockRestore();
         });
     });
 });

@@ -20,8 +20,7 @@ import {
 } from '@angular/core';
 import { IMetadataProvider } from '@memberjunction/core';
 import {
-    GraphQLCanonStewardClient,
-    GraphQLDataProvider,
+    CheckCanonDocumentSoleSourceWithLogging,
     type CanonSoleSourceWarningClientResult,
 } from '@memberjunction/graphql-dataprovider';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
@@ -169,26 +168,16 @@ export class CanonDeleteWarningComponent extends BaseAngularComponent implements
         }
     }
 
-    private async invokeServerSoleSourceCheck(
+    private invokeServerSoleSourceCheck(
         entityName: string,
         recordId: string,
     ): Promise<CanonSoleSourceWarningClientResult> {
-        if (this.CheckSoleSourceHandler) {
-            return this.CheckSoleSourceHandler(entityName, recordId);
-        }
-        const provider = this.ProviderToUse;
-        if (!provider || typeof (provider as Partial<GraphQLDataProvider>).ExecuteGQL !== 'function') {
-            return {
-                Success: false,
-                ErrorMessage: 'GraphQL provider is required to run the server D43 sole-source check.',
-                HasWarnings: false,
-                UnreadableAffectedConceptCount: 0,
-                SummaryMessage: null,
-                AffectedConcepts: [],
-            };
-        }
-        const client = new GraphQLCanonStewardClient(provider as GraphQLDataProvider);
-        return client.CheckDocumentSoleSourceApprovedConcepts(entityName, recordId);
+        return CheckCanonDocumentSoleSourceWithLogging({
+            EntityName: entityName,
+            RecordID: recordId,
+            Provider: this.ProviderToUse,
+            CheckHandler: this.CheckSoleSourceHandler,
+        });
     }
 
     public OnConfirmDelete(): void {

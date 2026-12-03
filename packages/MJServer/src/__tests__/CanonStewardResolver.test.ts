@@ -30,7 +30,7 @@ describe('CanonStewardResolver (Wave 5 Slice 5.4, Findings 977, 984, 985)', () =
         vi.restoreAllMocks();
     });
 
-    it('Finding 977: refuses API-key callers on CanonBatchSettleReviewRequests (Frozen Test 12) and runs CheckAPIKeyScopeAuthorization on all read operations', async () => {
+    it('Findings 977 & 1061: refuses API-key callers on CanonBatchSettleReviewRequests (Frozen Test 9) and checks all read scopes', async () => {
         const resolver = new CanonStewardResolver();
         vi.spyOn(resolver, 'GetUserFromPayload').mockReturnValue(MOCK_USER);
         const scopeSpy = vi
@@ -45,9 +45,10 @@ describe('CanonStewardResolver (Wave 5 Slice 5.4, Findings 977, 984, 985)', () =
         );
         expect(apiKeyRes.Success).toBe(false);
         expect(apiKeyRes.ErrorMessage).toContain('API key callers are refused');
+        expect(apiKeyRes.ErrorMessage).toContain('Frozen Test 9');
         expect(batchSpy).not.toHaveBeenCalled();
 
-        // Read operations invoke CheckAPIKeyScopeAuthorization('view:run', ...)
+        // Read operations invoke CheckAPIKeyScopeAuthorization('view:run', ...) for every queried entity
         vi.spyOn(ClusteringModule, 'LoadAndGroupCanonReviewQueue').mockResolvedValue({
             Items: [],
             Groups: [],
@@ -64,6 +65,7 @@ describe('CanonStewardResolver (Wave 5 Slice 5.4, Findings 977, 984, 985)', () =
             HistoryLimitPerGraph: 500,
             HistoryTruncated: false,
             TruncatedGraphNames: [],
+            AutonomySuggestionThresholds: { MinDecisionCount: 50, MinAgreementRate: 0.95 },
             Graphs: [],
             Rows: [],
         });
@@ -77,13 +79,59 @@ describe('CanonStewardResolver (Wave 5 Slice 5.4, Findings 977, 984, 985)', () =
         });
 
         await resolver.CanonReviewQueueGroups({ ImpactFilter: 'Low' }, makeContext('sha256-read-key'));
-        await resolver.CanonFleetView(makeContext('sha256-read-key'));
-        await resolver.CanonCheckDocumentSoleSourceApprovedConcepts('MJ: Content Sources', 'src-1', makeContext('sha256-read-key'));
-
         expect(scopeSpy).toHaveBeenCalledWith('view:run', 'MJ: AI Agent Requests', expect.anything());
         expect(scopeSpy).toHaveBeenCalledWith('view:run', 'MJ: AI Agent Learning Cycle Proposals', expect.anything());
         expect(scopeSpy).toHaveBeenCalledWith('view:run', 'MJ: Graphs', expect.anything());
+        expect(scopeSpy).toHaveBeenCalledWith('view:run', 'MJ: Graph Concepts', expect.anything());
+
+        // Finding 773: CanonReviewQueueGroups redacts CaseFor and CaseAgainst from ItemsJSON on blind items
+        vi.spyOn(ClusteringModule, 'LoadAndGroupCanonReviewQueue').mockResolvedValueOnce({
+            Items: [
+                {
+                    RequestID: '11111111-1111-4111-8111-111111111199',
+                    ProposalID: '22222222-2222-4222-8222-222222222299',
+                    GraphID: '33333333-3333-4333-8333-333333333399',
+                    Title: 'Blind item',
+                    ProposalType: 'Create Canon Concept',
+                    ImpactLevel: 'Low',
+                    ConfidenceScore: 0.9,
+                    RequestedAt: '2026-12-03T00:00:00Z',
+                    IsBlindSample: true,
+                    ReviewBrief: JSON.stringify({
+                        IsRecommendationHidden: true,
+                        CaseFor: ['Leaked pro'],
+                        CaseAgainst: ['Leaked con'],
+                        Recommendation: { Decision: 'Approve' },
+                    }),
+                },
+            ],
+            Groups: [],
+            UngroupedItems: [],
+            ClusterResult: { Clusters: [], Points: [], Metrics: { ClusterCount: 0, RecordCount: 0, OutlierCount: 0, SilhouetteScore: 0, ComputationTimeMs: 1 } },
+            EffectiveEpsilon: 0.16,
+            EffectiveMinPoints: 2,
+            GroupingBasis: 'wording',
+            IsSuggestionOnly: true,
+        });
+        const blindQueueRes = await resolver.CanonReviewQueueGroups({ ImpactFilter: 'All' }, makeContext());
+        expect(blindQueueRes.Success).toBe(true);
+        expect(blindQueueRes.ItemsJSON).not.toContain('Leaked pro');
+        expect(blindQueueRes.ItemsJSON).not.toContain('Leaked con');
+        const parsedWireItems = JSON.parse(blindQueueRes.ItemsJSON) as Array<{ ReviewBrief: string }>;
+        const parsedWireBrief = JSON.parse(parsedWireItems[0].ReviewBrief) as Record<string, unknown>;
+        expect('CaseFor' in parsedWireBrief).toBe(false);
+        expect('CaseAgainst' in parsedWireBrief).toBe(false);
+
+        scopeSpy.mockClear();
+        await resolver.CanonFleetView(makeContext('sha256-read-key'));
+        expect(scopeSpy).toHaveBeenCalledWith('view:run', 'MJ: Graphs', expect.anything());
         expect(scopeSpy).toHaveBeenCalledWith('view:run', 'MJ: Graph Decision Classes', expect.anything());
+        expect(scopeSpy).toHaveBeenCalledWith('view:run', 'MJ: AI Agent Learning Cycle Proposals', expect.anything());
+        expect(scopeSpy).toHaveBeenCalledWith('view:run', 'MJ: AI Agent Requests', expect.anything());
+        expect(scopeSpy).toHaveBeenCalledWith('view:run', 'MJ: Graph Concepts', expect.anything());
+
+        scopeSpy.mockClear();
+        await resolver.CanonCheckDocumentSoleSourceApprovedConcepts('MJ: Content Sources', 'src-1', makeContext('sha256-read-key'));
         expect(scopeSpy).toHaveBeenCalledWith('view:run', 'MJ: Graph Concepts', expect.anything());
         expect(scopeSpy).toHaveBeenCalledWith('view:run', 'MJ: Graph Edges', expect.anything());
         expect(scopeSpy).toHaveBeenCalledWith('view:run', 'MJ: Content Sources', expect.anything());

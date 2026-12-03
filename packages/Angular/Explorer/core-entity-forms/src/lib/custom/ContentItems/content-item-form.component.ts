@@ -1,9 +1,13 @@
 /**
  * @fileoverview Custom form extension for `MJ: Content Items` adding the Canon D43 interactive
- * pre-delete sole-source warning (Wave 5 Slice 5.4, Findings 599, 1011, 1012, 1017).
+ * pre-delete sole-source warning in `OnDeleteRequested()` (Wave 5 Slice 5.4, Findings 599, 1011, 1012, 1084, 1086).
+ *
+ * Note on dialog order (Finding 1084 / 1017): `FormToolbarComponent` presents its generic delete
+ * confirmation before emitting `DeleteRequested` to `OnDeleteRequested()`. Reordering the D43
+ * warning ahead of the generic confirm requires a pre-delete hook in `@memberjunction/ng-base-forms`.
  */
 
-import { Component, Input, inject } from '@angular/core';
+import { Component, inject } from '@angular/core';
 import { MJContentItemEntity } from '@memberjunction/core-entities';
 import type { CanonSoleSourceWarningClientResult } from '@memberjunction/graphql-dataprovider';
 import { RegisterClass } from '@memberjunction/global';
@@ -21,8 +25,8 @@ import { ConfirmCanonSoleSourceDeleteOnForm } from './canon-delete-warning-form.
 export class MJContentItemFormComponentExtended extends MJContentItemFormComponent {
     private readonly confirmService = inject(MJConfirmService);
     public override record!: MJContentItemEntity;
-    /** Optional test/host override for the server D43 sole-source check. */
-    @Input() CheckSoleSourceHandler:
+    /** Protected seam for subclass/unit-test verification (not a public @Input, Finding 1086). */
+    protected checkSoleSourceHandler:
         | ((entityName: string, recordId: string) => Promise<CanonSoleSourceWarningClientResult>)
         | null = null;
 
@@ -34,7 +38,7 @@ export class MJContentItemFormComponentExtended extends MJContentItemFormCompone
             RecordID: this.record.ID,
             Provider: this.record.ProviderToUse,
             ConfirmService: this.confirmService,
-            CheckHandler: this.CheckSoleSourceHandler,
+            CheckHandler: this.checkSoleSourceHandler,
         });
         if (!proceed) return;
         await super.OnDeleteRequested();

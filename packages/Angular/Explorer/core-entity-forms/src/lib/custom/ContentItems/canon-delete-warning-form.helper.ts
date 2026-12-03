@@ -6,17 +6,17 @@
  * and logs + visibly discloses to the user when the D43 check itself could not run (Finding 1012).
  */
 
-import { IEntityDataProvider, LogError } from '@memberjunction/core';
+import { IEntityDataProvider } from '@memberjunction/core';
 import {
-    GraphQLCanonStewardClient,
-    GraphQLDataProvider,
+    CheckCanonDocumentSoleSourceWithLogging,
     type CanonSoleSourceWarningClientResult,
 } from '@memberjunction/graphql-dataprovider';
 import { MJConfirmService } from '@memberjunction/ng-ui-components';
 
 /**
- * Runs the server D43 sole-source check for a Content Item or Content Source record and, if
- * approved concepts are affected OR if the check fails, presents a non-blocking confirmation dialog.
+ * Runs the server D43 sole-source check via the single shared
+ * {@link CheckCanonDocumentSoleSourceWithLogging} wrapper and, if approved concepts are affected
+ * OR if the check fails, presents a non-blocking confirmation dialog (Findings 599, 984, 1012, 1085).
  * Returns `true` when deletion should proceed and `false` when the user cancels.
  */
 export async function ConfirmCanonSoleSourceDeleteOnForm(params: {
@@ -27,42 +27,17 @@ export async function ConfirmCanonSoleSourceDeleteOnForm(params: {
     readonly ConfirmService: MJConfirmService;
     readonly CheckHandler?: ((entityName: string, recordId: string) => Promise<CanonSoleSourceWarningClientResult>) | null;
 }): Promise<boolean> {
-    let result: CanonSoleSourceWarningClientResult;
-    try {
-        if (params.CheckHandler) {
-            result = await params.CheckHandler(params.EntityName, params.RecordID);
-        } else {
-            const provider = params.Provider;
-            if (!provider || typeof (provider as Partial<GraphQLDataProvider>).ExecuteGQL !== 'function') {
-                result = {
-                    Success: false,
-                    ErrorMessage: 'GraphQL provider is unavailable to run the Canon sole-source provenance check.',
-                    HasWarnings: false,
-                    UnreadableAffectedConceptCount: 0,
-                    SummaryMessage: null,
-                    AffectedConcepts: [],
-                };
-            } else {
-                const client = new GraphQLCanonStewardClient(provider as GraphQLDataProvider);
-                result = await client.CheckDocumentSoleSourceApprovedConcepts(params.EntityName, params.RecordID);
-            }
-        }
-    } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        result = {
-            Success: false,
-            ErrorMessage: msg,
-            HasWarnings: false,
-            UnreadableAffectedConceptCount: 0,
-            SummaryMessage: null,
-            AffectedConcepts: [],
-        };
-    }
+    const result = await CheckCanonDocumentSoleSourceWithLogging({
+        EntityName: params.EntityName,
+        RecordID: params.RecordID,
+        Provider: params.Provider,
+        CheckHandler: params.CheckHandler,
+    });
 
-    // Finding 1012: never silently swallow a failed D43 check — log it and inform the user while permitting deletion.
+    // Finding 1012: never silently swallow a failed D43 check — CheckCanonDocumentSoleSourceWithLogging
+    // already logged it; visibly inform the user while permitting deletion.
     if (!result.Success) {
         const errorText = result.ErrorMessage || 'Unknown error running Canon sole-source check.';
-        LogError(`D43 pre-delete check failed for ${params.EntityName} (${params.RecordID}): ${errorText}`);
         return params.ConfirmService.ConfirmDelete({
             title: 'Canon Provenance Check Unavailable (D43)',
             message:

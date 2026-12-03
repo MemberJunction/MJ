@@ -13,6 +13,7 @@ import {
     type MJAIAgentLearningCycleProposalEntity,
     type MJGraphConceptEntity,
     type MJGraphDecisionClassEntity,
+    type ProposalSettlementDecision,
 } from '@memberjunction/core-entities';
 import { NormalizeUUID, SafeJSONParse } from '@memberjunction/global';
 
@@ -82,7 +83,9 @@ export interface CanonReviewQueueViewItem {
     readonly AIReviewState?: MJAIAgentLearningCycleProposalEntity['AIReviewState'];
     readonly AIReviewAttemptCount?: number;
     readonly AIReviewLastError?: string | null;
-    /** True when the signed-in user holds `Approve` on the proposal's graph (or is Owner) — gates Reset AI Review (Finding 842). */
+    /** Server-computed settlement decisions requiring a written overrule reason (Finding 1081). */
+    readonly OverruleRequiredForDecisions?: readonly ProposalSettlementDecision[];
+    /** True when the signed-in user holds `Approve` on the proposal's graph (or is Owner) and is not the proposer (Findings 842 & 1087). */
     readonly CanApprove?: boolean;
     readonly Brief: ParsedCanonReviewBrief;
 }
@@ -284,8 +287,8 @@ export function ParseCanonReviewBrief(
                 Name: d.Name ?? d.ID ?? 'Dependent',
                 Relationship: d.Relationship ?? 'DependsOn',
             })),
-            CaseFor: (parsed.CaseFor ?? []).filter((s) => typeof s === 'string' && s.trim().length > 0),
-            CaseAgainst: (parsed.CaseAgainst ?? []).filter((s) => typeof s === 'string' && s.trim().length > 0),
+            CaseFor: isHidden ? [] : (parsed.CaseFor ?? []).filter((s) => typeof s === 'string' && s.trim().length > 0),
+            CaseAgainst: isHidden ? [] : (parsed.CaseAgainst ?? []).filter((s) => typeof s === 'string' && s.trim().length > 0),
             IsRecommendationHidden: isHidden,
             DisplayedRecommendation: displayedRec,
             RawMarkdownFallback: null,

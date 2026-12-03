@@ -47,6 +47,7 @@ export interface CanonReviewQueueItemWire {
     readonly AIReviewState?: MJAIAgentLearningCycleProposalEntity['AIReviewState'];
     readonly AIReviewAttemptCount?: number | null;
     readonly AIReviewLastError?: string | null;
+    readonly OverruleRequiredForDecisions?: ProposalSettlementDecision[];
     readonly CanApprove?: boolean;
 }
 
@@ -133,12 +134,18 @@ export interface CanonFleetGraphSummaryWire {
     readonly Classes: CanonFleetDecisionClassRowWire[];
 }
 
+export interface CanonFleetAutonomyThresholdsWire {
+    readonly MinDecisionCount: number;
+    readonly MinAgreementRate: number;
+}
+
 export interface CanonFleetViewPayloadWire {
     readonly ViewerUserID: string;
     readonly GeneratedAt: string | Date;
     readonly HistoryLimitPerGraph: number;
     readonly HistoryTruncated: boolean;
     readonly TruncatedGraphNames: string[];
+    readonly AutonomySuggestionThresholds?: CanonFleetAutonomyThresholdsWire;
     readonly Graphs: CanonFleetGraphSummaryWire[];
     readonly Rows: CanonFleetDecisionClassRowWire[];
 }
@@ -428,4 +435,64 @@ export class GraphQLCanonStewardClient {
             Results: [],
         };
     }
+}
+
+/**
+ * Single canonical client wrapper for invoking the server D43 interactive pre-delete sole-source
+ * check across entity forms, source management tabs, and `<app-kh-canon-delete-warning>`
+ * (Findings 599, 984, 1012 & 1085). Logs every transport/provider/server failure via `LogError`
+ * and returns a structured `{ Success: false, ErrorMessage }` result so UI callers always disclose
+ * unavailability rather than swallowing errors.
+ */
+export async function CheckCanonDocumentSoleSourceWithLogging(params: {
+    readonly EntityName: string;
+    readonly RecordID: string;
+    readonly Provider: unknown;
+    readonly CheckHandler?: ((entityName: string, recordId: string) => Promise<CanonSoleSourceWarningClientResult>) | null;
+}): Promise<CanonSoleSourceWarningClientResult> {
+    let result: CanonSoleSourceWarningClientResult;
+    try {
+        if (params.CheckHandler) {
+            result = await params.CheckHandler(params.EntityName, params.RecordID);
+        } else {
+            const candidate = params.Provider as Partial<GraphQLDataProvider> | null | undefined;
+            if (!candidate || typeof candidate.ExecuteGQL !== 'function') {
+                result = {
+                    Success: false,
+                    ErrorMessage: 'GraphQL provider is unavailable to run the Canon sole-source provenance check.',
+                    HasWarnings: false,
+                    UnreadableAffectedConceptCount: 0,
+                    SummaryMessage: null,
+                    AffectedConcepts: [],
+                };
+            } else {
+                const client = new GraphQLCanonStewardClient(candidate as GraphQLDataProvider);
+                result = await client.CheckDocumentSoleSourceApprovedConcepts(params.EntityName, params.RecordID);
+            }
+        }
+    } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        result = {
+            Success: false,
+            ErrorMessage: msg,
+            HasWarnings: false,
+            UnreadableAffectedConceptCount: 0,
+            SummaryMessage: null,
+            AffectedConcepts: [],
+        };
+    }
+
+    if (!result.Success) {
+        const errorText = result.ErrorMessage || 'Unknown error running Canon sole-source check.';
+        LogError(`D43 pre-delete check failed for ${params.EntityName} (${params.RecordID}): ${errorText}`);
+        return {
+            Success: false,
+            ErrorMessage: errorText,
+            HasWarnings: false,
+            UnreadableAffectedConceptCount: 0,
+            SummaryMessage: null,
+            AffectedConcepts: [],
+        };
+    }
+    return result;
 }

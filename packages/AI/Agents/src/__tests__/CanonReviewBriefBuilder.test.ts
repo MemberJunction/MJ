@@ -133,6 +133,11 @@ describe('CanonReviewBriefBuilder (Slice 5.2 / D33 / D41)', () => {
             expect(md).not.toContain(REVIEWER_MODEL_ID);
             expect(md).not.toContain('78.5%');
             expect(md).not.toContain('**Decision**: Approve');
+            // Finding 773: CaseFor and CaseAgainst arguments must also be withheld on blind samples
+            expect(md).not.toContain('Backed by Board Policy handbook');
+            expect(md).not.toContain('multi-year ramp exclusion');
+            expect(md).not.toContain('## Case For');
+            expect(md).not.toContain('## Case Against');
         });
 
         it('truncates long evidence excerpts cleanly in markdown rendering', () => {

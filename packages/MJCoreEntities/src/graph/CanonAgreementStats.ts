@@ -1,13 +1,11 @@
 /**
  * @fileoverview Single canonical server helpers for Canon decision-class agreement statistics,
- * human-only settlement verification, concept-type resolution, Knowledge Hub settings reads
- * under server authority, and index-friendly case-insensitive UUID predicates
- * (Wave 5 Findings 600, 601, 753, 787, 839, 979, 980, 981, 987).
+ * settled proposal history loading, human-only settlement verification, and concept-type
+ * resolution (Wave 5 Findings 600, 601, 753, 787, 839, 979, 980, 981, 987, 1054, 1056, 1058).
  *
- * Shared by both `@memberjunction/clustering-engine` (`BuildCanonFleetView`,
- * `LoadAndGroupCanonReviewQueue`, `CheckDocumentSoleSourceApprovedConcepts`) and
+ * Shared by both `@memberjunction/clustering-engine` (`BuildCanonFleetView`) and
  * `@memberjunction/ai-agents` (`CanonProposalReviewBatchRunner`, `CanonProposalAIReviewer`)
- * so Fleet View and the AI review batch advisor always agree.
+ * so Fleet View and the AI review batch advisor always read identical history, caps, and thresholds.
  *
  * @module @memberjunction/core-entities
  */
@@ -16,12 +14,13 @@ import {
     IMetadataProvider,
     LogError,
     RunView,
+    ServerOperationScopeManager,
     UserInfo,
     WellKnownUserSource,
 } from '@memberjunction/core';
 import {
     EscapeSQLString,
-    IsValidUUID,
+    NormalizeUUID,
     SafeJSONParse,
     UUIDMap,
     UUIDSet,
@@ -30,167 +29,45 @@ import {
 import type {
     MJAIAgentLearningCycleProposalEntity,
     MJAIAgentRequestEntity,
-    MJApplicationEntity,
-    MJApplicationSettingEntity,
     MJGraphConceptEntity,
     MJGraphDecisionClassEntity,
 } from '../generated/entity_subclasses';
 import {
-    ComputeDecisionClassAutonomySuggestionsFromSettings,
+    ComputeDecisionClassAutonomySuggestion,
+    ReadAutonomySuggestionThresholds,
+    type AutonomySuggestionThresholds,
     type DecisionClassAgreementRecord,
     type DecisionClassAutonomySuggestion,
 } from './CanonAutonomySuggestionAdvisor';
+import {
+    BuildCaseInsensitiveUUIDInValues,
+    ReadKnowledgeHubSettingsWithSystemAuthority,
+} from './CanonKnowledgeHubSettings';
 import { AGENT_REQUESTS_ENTITY, PROPOSAL_LEDGER_ENTITY } from './CanonProposalLedger';
 import { EvaluateHumanAIAgreement } from './CanonProposalOverrule';
+import { GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION } from './CanonProposalScorer';
 import { FormatDecisionClassKey } from './CanonPromotionRouter';
 
-const APPLICATIONS_ENTITY = 'MJ: Applications';
-const APPLICATION_SETTINGS_ENTITY = 'MJ: Application Settings';
+const GRAPHS_ENTITY = 'MJ: Graphs';
 const GRAPH_CONCEPTS_ENTITY = 'MJ: Graph Concepts';
-const KNOWLEDGE_HUB_APP_NAME = 'Knowledge Hub';
+const GRAPH_DECISION_CLASSES_ENTITY = 'MJ: Graph Decision Classes';
 const SQL_IN_CHUNK_SIZE = 100; // Keeps SQL IN lists comfortably below SQL Server & PG limits
 const DEFAULT_DECISION_CLASS_MODE: MJGraphDecisionClassEntity['Mode'] = 'Review';
 
-/** Canonical Knowledge Hub `MJ: Application Settings` key for per-graph Fleet View & autonomy-advisor history cap (Finding 980). */
+/** Canonical Knowledge Hub `MJ: Application Settings` key for per-graph Fleet View & autonomy-advisor history cap (Findings 980 & 1054). */
 export const CANON_FLEET_HISTORY_CAP_SETTING_KEY = 'canon.aiReview.maxAutonomyHistoryRows';
 /** Legacy alias checked only if `canon.aiReview.maxAutonomyHistoryRows` is unset. */
 export const CANON_FLEET_HISTORY_CAP_LEGACY_KEY = 'canon.fleet.maxProposalHistoryRowsPerGraph';
 /** Default per-graph settled proposal scan cap (overridable via `canon.aiReview.maxAutonomyHistoryRows`). */
 export const DEFAULT_CANON_FLEET_HISTORY_CAP_PER_GRAPH = 500;
-/** Minimum allowed value for per-graph autonomy/fleet history cap. */
+/** Minimum allowed value for per-graph autonomy/fleet history cap (no artificial upper cutoff, Finding 1058). */
 export const MIN_CANON_FLEET_HISTORY_CAP = 10;
-/** Maximum allowed value for per-graph autonomy/fleet history cap. */
-export const MAX_CANON_FLEET_HISTORY_CAP = 5000;
-
-/**
- * Expands valid UUIDs into both lowercase and uppercase canonical forms so SQL `IN (...)`
- * predicates against `VARCHAR`/`NVARCHAR` polymorphic record-ID columns (`PrimaryScopeRecordID`,
- * `TargetRecordID`, `SourceRecordID`) stay SARGable (index-friendly) while matching case-insensitively
- * on PostgreSQL (Finding 987).
- */
-export function BuildCaseInsensitiveUUIDInValues(ids: readonly string[]): string[] {
-    const out: string[] = [];
-    const seen = new Set<string>();
-    for (const raw of ids) {
-        const trimmed = raw?.trim() ?? '';
-        if (trimmed.length === 0) continue;
-        if (IsValidUUID(trimmed)) {
-            const lower = trimmed.toLowerCase();
-            const upper = trimmed.toUpperCase();
-            if (!seen.has(lower)) {
-                seen.add(lower);
-                out.push(lower);
-            }
-            if (!seen.has(upper)) {
-                seen.add(upper);
-                out.push(upper);
-            }
-        } else if (!seen.has(trimmed)) {
-            seen.add(trimmed);
-            out.push(trimmed);
-        }
-    }
-    return out;
-}
-
-/**
- * Reads `Knowledge Hub` `MJ: Application Settings` entries using server system-user authority
- * (`WellKnownUserSource.Instance.GetSystemUser`) so two callers with different read permissions
- * never observe divergent operational settings (Finding 981). Logs every missing entity/app or
- * read failure rather than falling back silently.
- */
-export async function ReadKnowledgeHubSettingsWithSystemAuthority(
-    settingNames: readonly string[],
-    fallbackUser: UserInfo | null | undefined,
-    provider: IMetadataProvider,
-    callerLabel: string,
-): Promise<Map<string, string>> {
-    const out = new Map<string, string>();
-    if (settingNames.length === 0) return out;
-    if (!provider.EntityByName?.(APPLICATIONS_ENTITY) || !provider.EntityByName?.(APPLICATION_SETTINGS_ENTITY)) {
-        LogError(
-            `${callerLabel}: '${APPLICATIONS_ENTITY}' or '${APPLICATION_SETTINGS_ENTITY}' metadata unavailable; using operational defaults.`,
-        );
-        return out;
-    }
-
-    let readUser: UserInfo | null = null;
-    try {
-        readUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
-    } catch (err: unknown) {
-        LogError(
-            `${callerLabel}: failed resolving MJ system user for settings read: ${err instanceof Error ? err.message : String(err)}`,
-        );
-    }
-    if (!readUser) {
-        if (!fallbackUser) {
-            LogError(`${callerLabel}: neither system user nor fallback user available for settings read; using operational defaults.`);
-            return out;
-        }
-        LogError(`${callerLabel}: MJ system user unavailable for Knowledge Hub settings read; falling back to caller user context.`);
-        readUser = fallbackUser;
-    }
-
-    try {
-        const rv = RunView.FromMetadataProvider(provider);
-        const appRes = await rv.RunView<Pick<MJApplicationEntity, 'ID'>>(
-            {
-                EntityName: APPLICATIONS_ENTITY,
-                Fields: ['ID'],
-                ExtraFilter: `[Name] = '${EscapeSQLString(KNOWLEDGE_HUB_APP_NAME)}'`,
-                MaxRows: 1,
-                ResultType: 'simple',
-                BypassCache: true,
-            },
-            readUser,
-        );
-        if (!appRes.Success) {
-            LogError(
-                `${callerLabel}: failed resolving '${KNOWLEDGE_HUB_APP_NAME}' application for settings read; using defaults: ${appRes.ErrorMessage ?? 'unknown error'}`,
-            );
-            return out;
-        }
-        const appId = appRes.Results?.[0]?.ID?.trim() || null;
-        if (!appId) {
-            LogError(`${callerLabel}: '${KNOWLEDGE_HUB_APP_NAME}' application row not found; using operational defaults.`);
-            return out;
-        }
-
-        const nameIn = settingNames.map((n) => `'${EscapeSQLString(n)}'`).join(', ');
-        const settingRes = await rv.RunView<Pick<MJApplicationSettingEntity, 'Name' | 'Value'>>(
-            {
-                EntityName: APPLICATION_SETTINGS_ENTITY,
-                Fields: ['Name', 'Value'],
-                ExtraFilter: `[ApplicationID] = '${EscapeSQLString(appId)}' AND [Name] IN (${nameIn})`,
-                ResultType: 'simple',
-                BypassCache: true,
-            },
-            readUser,
-        );
-        if (!settingRes.Success) {
-            LogError(
-                `${callerLabel}: failed reading Knowledge Hub settings (${settingNames.join(', ')}); using defaults: ${settingRes.ErrorMessage ?? 'unknown error'}`,
-            );
-            return out;
-        }
-        for (const row of settingRes.Results ?? []) {
-            if (row.Name && row.Value != null) {
-                out.set(row.Name, String(row.Value));
-            }
-        }
-    } catch (err: unknown) {
-        LogError(
-            `${callerLabel}: unexpected error reading Knowledge Hub settings; using defaults: ${err instanceof Error ? err.message : String(err)}`,
-        );
-    }
-    return out;
-}
 
 /**
  * Reads the shared per-graph autonomy/fleet history cap (`canon.aiReview.maxAutonomyHistoryRows`,
  * falling back to `canon.fleet.maxProposalHistoryRowsPerGraph` if unset) scoped to Knowledge Hub
- * with server authority, logging any non-numeric or out-of-range value instead of falling back
- * silently (Findings 980 & 981).
+ * under server system-user authority. Honors any finite integer `>= 10` configured by an admin
+ * without silently cutting large configured values (Findings 980, 981, 1054 & 1058).
  */
 export async function ReadCanonFleetHistoryCapPerGraph(
     fallbackUser: UserInfo | null | undefined,
@@ -210,19 +87,19 @@ export async function ReadCanonFleetHistoryCapPerGraph(
         return DEFAULT_CANON_FLEET_HISTORY_CAP_PER_GRAPH;
     }
     const parsed = Number(rawStr);
-    if (Number.isFinite(parsed) && parsed >= MIN_CANON_FLEET_HISTORY_CAP && parsed <= MAX_CANON_FLEET_HISTORY_CAP) {
+    if (Number.isFinite(parsed) && parsed >= MIN_CANON_FLEET_HISTORY_CAP) {
         return Math.floor(parsed);
     }
     LogError(
-        `ReadCanonFleetHistoryCapPerGraph: ignoring out-of-range '${activeKey}' value '${rawStr}' ` +
-            `(expected [${MIN_CANON_FLEET_HISTORY_CAP}, ${MAX_CANON_FLEET_HISTORY_CAP}]); using default ${DEFAULT_CANON_FLEET_HISTORY_CAP_PER_GRAPH}.`,
+        `ReadCanonFleetHistoryCapPerGraph: ignoring invalid '${activeKey}' value '${rawStr}' ` +
+            `(expected finite number >= ${MIN_CANON_FLEET_HISTORY_CAP}); using default ${DEFAULT_CANON_FLEET_HISTORY_CAP_PER_GRAPH}.`,
     );
     return DEFAULT_CANON_FLEET_HISTORY_CAP_PER_GRAPH;
 }
 
 /**
  * Extracts an optional `conceptType` / `conceptTypeName` hint from a proposal's `ProposedPayload` JSON.
- * Single canonical fallback shared by Review Queue, Fleet View, and Batch Autonomy Advisor (Finding 979).
+ * Single canonical fallback shared by Review Queue, Fleet View, AI Reviewer calibration, and Batch Advisor (Findings 979 & 1055).
  */
 export function ExtractConceptTypeFromPayload(proposedPayload: string | null | undefined): string | null {
     if (!proposedPayload || proposedPayload.trim().length === 0) return null;
@@ -237,7 +114,7 @@ export function ExtractConceptTypeFromPayload(proposedPayload: string | null | u
     return null;
 }
 
-/** Resolves a proposal's canonical concept-type label from `AppliedGraphConceptID` with `ProposedPayload` fallback (Finding 979). */
+/** Resolves a proposal's canonical concept-type label from `AppliedGraphConceptID` with `ProposedPayload` fallback (Findings 979 & 1055). */
 export function ResolveProposalConceptTypeName(
     proposal: Pick<MJAIAgentLearningCycleProposalEntity, 'AppliedGraphConceptID' | 'ProposedPayload'>,
     conceptTypeById: UUIDMap<string>,
@@ -383,7 +260,7 @@ export interface CanonicalOverruleCategoryCount {
     readonly Count: number;
 }
 
-/** Single canonical per-graph decision-class agreement + autonomy-suggestion row (Finding 980). */
+/** Single canonical per-graph decision-class agreement + autonomy-suggestion row (Findings 980 & 1054). */
 export interface CanonicalDecisionClassAgreementSummary {
     readonly GraphID: string;
     readonly DecisionClassID: string | null;
@@ -404,6 +281,17 @@ export interface CanonicalDecisionClassAgreementSummary {
     readonly Suggestion: DecisionClassAutonomySuggestion;
 }
 
+/** Unified history payload returned by {@link LoadCanonSettledAgreementHistory} (Finding 1054). */
+export interface LoadedCanonSettledAgreementHistory {
+    readonly HistoryLimitPerGraph: number;
+    readonly ClassesByGraph: UUIDMap<CanonicalDecisionClassConfigRow[]>;
+    readonly ProposalsByGraph: UUIDMap<CanonicalAgreementProposalRow[]>;
+    readonly TruncatedGraphIds: UUIDSet;
+    readonly HumanSettledRequestIds: UUIDSet;
+    readonly ConceptTypeById: UUIDMap<string>;
+    readonly Thresholds: Required<AutonomySuggestionThresholds>;
+}
+
 interface AgreementStatsBucket {
     DisplayName: string;
     DecisionCount: number;
@@ -416,10 +304,164 @@ interface AgreementStatsBucket {
 }
 
 /**
+ * Single canonical loader of decision-class configs, per-graph settled proposals, human-settlement
+ * request IDs, concept types, and autonomy thresholds shared by BOTH `BuildCanonFleetView` and
+ * `CanonProposalReviewBatchRunner.computeReadOnlyAutonomySuggestions` (Finding 1054).
+ *
+ * Callers MUST authorize `graphIds` before invoking this loader (Fleet View checks `CanUserReadGraph`;
+ * Batch Runner checks `CanUserApproveGraph` / `Owner`). Both callers execute the exact same query
+ * under `RunWithAuthority`, the exact same status filter (all settled proposals), no artificial cap
+ * on `MJ: Graph Decision Classes`, and the exact same per-graph `ReadCanonFleetHistoryCapPerGraph`.
+ */
+export async function LoadCanonSettledAgreementHistory(params: {
+    readonly GraphIDs: readonly string[];
+    readonly ContextUser: UserInfo;
+    readonly Provider: IMetadataProvider;
+    readonly HistoryLimitPerGraph?: number;
+}): Promise<LoadedCanonSettledAgreementHistory> {
+    const uniqueGraphIds = Array.from(new UUIDSet(params.GraphIDs.filter((id) => id.trim().length > 0)));
+    const historyLimit =
+        params.HistoryLimitPerGraph ?? (await ReadCanonFleetHistoryCapPerGraph(params.ContextUser, params.Provider));
+    const thresholds = await ReadAutonomySuggestionThresholds(params.ContextUser, params.Provider);
+
+    if (uniqueGraphIds.length === 0) {
+        return {
+            HistoryLimitPerGraph: historyLimit,
+            ClassesByGraph: new UUIDMap(),
+            ProposalsByGraph: new UUIDMap(),
+            TruncatedGraphIds: new UUIDSet(),
+            HumanSettledRequestIds: new UUIDSet(),
+            ConceptTypeById: new UUIDMap(),
+            Thresholds: thresholds,
+        };
+    }
+
+    const rv = RunView.FromMetadataProvider(params.Provider);
+    const graphsEntityId = params.Provider.EntityByName?.(GRAPHS_ENTITY)?.ID ?? null;
+    const scopeClause = graphsEntityId ? `[PrimaryScopeEntityID] = '${EscapeSQLString(graphsEntityId)}' AND ` : '';
+    const hasDecisionClassEntity = Boolean(params.Provider.EntityByName?.(GRAPH_DECISION_CLASSES_ENTITY));
+    const graphInClause = uniqueGraphIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+
+    const perGraphProposalQueries = uniqueGraphIds.map((gid) => {
+        const gidValues = BuildCaseInsensitiveUUIDInValues([gid])
+            .map((v) => `'${EscapeSQLString(v)}'`)
+            .join(', ');
+        return {
+            EntityName: PROPOSAL_LEDGER_ENTITY,
+            Fields: CANONICAL_AGREEMENT_PROPOSAL_FIELDS,
+            ExtraFilter: `${scopeClause}[PrimaryScopeRecordID] IN (${gidValues}) AND [Status] IN ('Approved', 'Applied', 'Rejected')`,
+            OrderBy: '__mj_UpdatedAt DESC',
+            MaxRows: historyLimit + 1,
+            ResultType: 'simple' as const,
+            BypassCache: true,
+        };
+    });
+
+    const [classRes, perGraphPropResults] = await ServerOperationScopeManager.Instance.RunWithAuthority(
+        {
+            operationKey: GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
+            source: 'ServerEngine',
+            allowedEntities: [PROPOSAL_LEDGER_ENTITY, GRAPH_DECISION_CLASSES_ENTITY],
+            userId: params.ContextUser.ID,
+        },
+        async () => {
+            const views = [
+                ...(hasDecisionClassEntity
+                    ? [
+                          {
+                              EntityName: GRAPH_DECISION_CLASSES_ENTITY,
+                              Fields: ['ID', 'GraphID', 'DecisionClass', 'Mode', 'LastChangedByUserID', 'LastChangedByUser', 'LastChangedAt'],
+                              ExtraFilter: `[GraphID] IN (${graphInClause})`,
+                              OrderBy: 'DecisionClass ASC',
+                              IgnoreMaxRows: true,
+                              ResultType: 'simple' as const,
+                              BypassCache: true,
+                          },
+                      ]
+                    : []),
+                ...perGraphProposalQueries,
+            ];
+            const results = await rv.RunViews(views, params.ContextUser);
+            return hasDecisionClassEntity
+                ? [results[0], results.slice(1)]
+                : [{ Success: true, Results: [], TotalRowCount: 0, ErrorMessage: '' }, results];
+        },
+    );
+
+    if (!classRes.Success) {
+        throw new Error(`LoadCanonSettledAgreementHistory failed loading decision classes: ${classRes.ErrorMessage ?? 'unknown error'}`);
+    }
+
+    const allowedGraphSet = new UUIDSet(uniqueGraphIds);
+    const classesByGraph = new UUIDMap<CanonicalDecisionClassConfigRow[]>();
+    for (const c of (classRes.Results ?? []) as CanonicalDecisionClassConfigRow[]) {
+        if (!allowedGraphSet.Has(c.GraphID)) continue;
+        const list = classesByGraph.Get(c.GraphID) ?? [];
+        list.push(c);
+        classesByGraph.Set(c.GraphID, list);
+    }
+
+    const proposalsByGraph = new UUIDMap<CanonicalAgreementProposalRow[]>();
+    const truncatedGraphIds = new UUIDSet();
+    const allRequestIds: string[] = [];
+    const allConceptIds: string[] = [];
+
+    for (let i = 0; i < uniqueGraphIds.length; i++) {
+        const graphId = uniqueGraphIds[i];
+        const normalizedGraphId = NormalizeUUID(graphId);
+        const res = perGraphPropResults[i];
+        if (!res?.Success) {
+            throw new Error(
+                `LoadCanonSettledAgreementHistory failed loading settled proposals: ${res?.ErrorMessage ?? 'unknown error'}`,
+            );
+        }
+        const rawRows = ((res.Results ?? []) as CanonicalAgreementProposalRow[]).filter((p) => {
+            const pGraph = p.PrimaryScopeRecordID?.trim() ?? '';
+            return pGraph.length > 0 && NormalizeUUID(pGraph) === normalizedGraphId;
+        });
+        if (rawRows.length > historyLimit) truncatedGraphIds.Add(graphId);
+        const bounded = rawRows.slice(0, historyLimit);
+        proposalsByGraph.Set(graphId, bounded);
+        for (const p of bounded) {
+            if (p.ApprovalRequestID) allRequestIds.push(p.ApprovalRequestID);
+            if (p.AppliedGraphConceptID) allConceptIds.push(p.AppliedGraphConceptID);
+        }
+    }
+
+    const [humanSettledRequestIds, conceptTypeById] = await Promise.all([
+        LoadHumanSettledRequestIds(allRequestIds, params.ContextUser, params.Provider),
+        LoadConceptTypesById(allConceptIds, params.ContextUser, params.Provider),
+    ]);
+
+    return {
+        HistoryLimitPerGraph: historyLimit,
+        ClassesByGraph: classesByGraph,
+        ProposalsByGraph: proposalsByGraph,
+        TruncatedGraphIds: truncatedGraphIds,
+        HumanSettledRequestIds: humanSettledRequestIds,
+        ConceptTypeById: conceptTypeById,
+        Thresholds: thresholds,
+    };
+}
+
+function createEmptyBucket(displayName: string): AgreementStatsBucket {
+    return {
+        DisplayName: displayName,
+        DecisionCount: 0,
+        BlindDecisionCount: 0,
+        BlindAgreedCount: 0,
+        BlindOverruledCount: 0,
+        OverallAgreedCount: 0,
+        OverallOverruledCount: 0,
+        OverruleCategories: new Map(),
+    };
+}
+
+/**
  * Single canonical per-graph human-AI agreement & D41 autonomy-suggestion aggregator shared by
  * BOTH `BuildCanonFleetView` (`@memberjunction/clustering-engine`) and
  * `CanonProposalReviewBatchRunner.computeReadOnlyAutonomySuggestions` (`@memberjunction/ai-agents`)
- * (Findings 600, 979 & 980).
+ * (Findings 600, 979, 980 & 1054).
  */
 export async function AggregatePerGraphDecisionClassAgreement(params: {
     readonly GraphID: string;
@@ -429,6 +471,7 @@ export async function AggregatePerGraphDecisionClassAgreement(params: {
     readonly ConceptTypeById: UUIDMap<string>;
     readonly ContextUser: UserInfo;
     readonly Provider: IMetadataProvider;
+    readonly Thresholds?: Required<AutonomySuggestionThresholds>;
 }): Promise<CanonicalDecisionClassAgreementSummary[]> {
     const configByKey = new Map<string, CanonicalDecisionClassConfigRow>();
     const statsByKey = new Map<string, AgreementStatsBucket>();
@@ -436,16 +479,7 @@ export async function AggregatePerGraphDecisionClassAgreement(params: {
     for (const dc of params.ConfiguredClasses) {
         const key = dc.DecisionClass.trim().toLowerCase();
         configByKey.set(key, dc);
-        statsByKey.set(key, {
-            DisplayName: dc.DecisionClass.trim(),
-            DecisionCount: 0,
-            BlindDecisionCount: 0,
-            BlindAgreedCount: 0,
-            BlindOverruledCount: 0,
-            OverallAgreedCount: 0,
-            OverallOverruledCount: 0,
-            OverruleCategories: new Map(),
-        });
+        statsByKey.set(key, createEmptyBucket(dc.DecisionClass.trim()));
     }
 
     for (const proposal of params.SettledProposals) {
@@ -459,16 +493,7 @@ export async function AggregatePerGraphDecisionClassAgreement(params: {
         const key = displayName.toLowerCase();
         let bucket = statsByKey.get(key);
         if (!bucket) {
-            bucket = {
-                DisplayName: displayName,
-                DecisionCount: 0,
-                BlindDecisionCount: 0,
-                BlindAgreedCount: 0,
-                BlindOverruledCount: 0,
-                OverallAgreedCount: 0,
-                OverallOverruledCount: 0,
-                OverruleCategories: new Map(),
-            };
+            bucket = createEmptyBucket(displayName);
             statsByKey.set(key, bucket);
         }
         bucket.DecisionCount++;
@@ -494,6 +519,7 @@ export async function AggregatePerGraphDecisionClassAgreement(params: {
     );
     if (sortedKeys.length === 0) return [];
 
+    const thresholds = params.Thresholds ?? (await ReadAutonomySuggestionThresholds(params.ContextUser, params.Provider));
     const advisorInputs: DecisionClassAgreementRecord[] = sortedKeys.map((key) => {
         const cfg = configByKey.get(key);
         const st = statsByKey.get(key)!;
@@ -505,11 +531,7 @@ export async function AggregatePerGraphDecisionClassAgreement(params: {
             AgreementCount: st.BlindAgreedCount,
         };
     });
-    const suggestions = await ComputeDecisionClassAutonomySuggestionsFromSettings(
-        advisorInputs,
-        params.ContextUser,
-        params.Provider,
-    );
+    const suggestions = ComputeDecisionClassAutonomySuggestion(advisorInputs, thresholds);
 
     return sortedKeys.map((key, idx) => {
         const cfg = configByKey.get(key);

@@ -909,7 +909,8 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
                 }),
             } as unknown as IMetadataProvider;
             expect(await ReadAutonomySuggestionThresholds(OWNER_USER, outOfRangeProvider)).toEqual({ MinDecisionCount: 50, MinAgreementRate: 0.95 });
-            expect(errSpy).toHaveBeenCalledTimes(2);
+            expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('canon.autonomySuggestion.minDecisionCount'));
+            expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('canon.autonomySuggestion.minAgreementRate'));
 
             errSpy.mockClear();
             const missingKhRunView = vi.fn().mockResolvedValue({ Success: true, Results: [] });

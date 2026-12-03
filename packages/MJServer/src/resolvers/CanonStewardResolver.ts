@@ -1,11 +1,11 @@
 /**
  * @fileoverview GraphQL resolver exposing server-authoritative Canon Steward Review Queue
- * loading & grouping (D67 / A53), direct-human-session single-row batch settlement (D67 / A54 / FT12),
+ * loading & grouping (D67 / A53), direct-human-session single-row batch settlement (D67 / A54 / Frozen Test 9),
  * D41 counts-only Fleet View, and D43 interactive pre-delete sole-source checks
- * (Wave 5 Slice 5.4, Findings 598–601, 977, 984, 985, 1013, 1014).
+ * (Wave 5 Slice 5.4, Findings 598–601, 977, 984, 985, 1013, 1014, 1061, 1081).
  *
  * Why a bespoke GraphQL resolver instead of `BaseRemotableOperation` (`guides/REMOTE_OPERATIONS_GUIDE.md`):
- * `CanonBatchSettleReviewRequests` must explicitly reject API-key authenticated callers (Frozen Test 12)
+ * `CanonBatchSettleReviewRequests` must explicitly reject API-key authenticated callers (Frozen Test 9)
  * and wrap execution in `ServerOperationScopeManager.Instance.RunInClientCrudBoundary(...)` so each
  * single-row `MJ: AI Agent Requests` save satisfies `MJAIAgentRequestEntityServer`'s direct human
  * client boundary — semantics `ExecuteRemoteOperationResolver` does not provide. All read operations
@@ -17,9 +17,10 @@
 import { Resolver, Query, Mutation, Arg, Ctx, ObjectType, InputType, Field, Int, Float } from 'type-graphql';
 import { AppContext } from '../types.js';
 import { LogError, ServerOperationScopeManager } from '@memberjunction/core';
-import type {
-    MJAIAgentLearningCycleProposalEntity,
-    ProposalSettlementDecision,
+import {
+    RedactUnsettledBlindReviewBrief,
+    type MJAIAgentLearningCycleProposalEntity,
+    type ProposalSettlementDecision,
 } from '@memberjunction/core-entities';
 import {
     BatchSettleReviewRequests,
@@ -184,7 +185,8 @@ function projectQueueItemForClient(item: CanonReviewQueueItem): Record<string, u
         ReviewByDate: item.ReviewByDate ?? null,
         RequestedAt: item.RequestedAt,
         IsBlindSample: item.IsBlindSample ?? false,
-        ReviewBrief: item.ReviewBrief ?? null,
+        // Finding 773: ensure CaseFor, CaseAgainst, and Recommendation are absent from queue payload for unsettled blind items.
+        ReviewBrief: item.IsBlindSample ? RedactUnsettledBlindReviewBrief(item.ReviewBrief) : (item.ReviewBrief ?? null),
         AIReviewerDecision: item.IsBlindSample ? null : (item.AIReviewerDecision ?? null),
         AIReviewerRationale: item.IsBlindSample ? null : (item.AIReviewerRationale ?? null),
         AIReviewerConfidence: item.IsBlindSample ? null : (item.AIReviewerConfidence ?? null),
@@ -192,6 +194,7 @@ function projectQueueItemForClient(item: CanonReviewQueueItem): Record<string, u
         AIReviewState: item.AIReviewState ?? null,
         AIReviewAttemptCount: item.AIReviewAttemptCount ?? 0,
         AIReviewLastError: item.AIReviewLastError ?? null,
+        OverruleRequiredForDecisions: item.IsBlindSample ? [] : (item.OverruleRequiredForDecisions ?? []),
         CanApprove: item.CanApprove ?? false,
     };
 }
@@ -223,9 +226,11 @@ export class CanonStewardResolver extends ResolverBase {
             if (!currentUser) {
                 return this.emptyQueueError('Unable to determine current user');
             }
-            // Finding 977: enforce API-key view:run scope checks matching RunViewResolver.
+            // Findings 977 & 1061: enforce API-key view:run scope checks on every entity read by the queue query.
             await this.CheckAPIKeyScopeAuthorization('view:run', 'MJ: AI Agent Requests', context.userPayload);
             await this.CheckAPIKeyScopeAuthorization('view:run', 'MJ: AI Agent Learning Cycle Proposals', context.userPayload);
+            await this.CheckAPIKeyScopeAuthorization('view:run', 'MJ: Graphs', context.userPayload);
+            await this.CheckAPIKeyScopeAuthorization('view:run', 'MJ: Graph Concepts', context.userPayload);
 
             const rawImpact = input?.ImpactFilter?.trim() || 'All';
             if (!VALID_IMPACT_FILTERS.has(rawImpact as NonNullable<MJAIAgentLearningCycleProposalEntity['ImpactLevel']> | 'All')) {
@@ -272,8 +277,8 @@ export class CanonStewardResolver extends ResolverBase {
     }
 
     /**
-     * Direct-human-session single-row settlement of 1 or N Canon review requests (A54 / Findings 601, 977, 1014).
-     * Explicitly refuses API-key authenticated callers (Frozen Test 12) before entering `RunInClientCrudBoundary`.
+     * Direct-human-session single-row settlement of 1 or N Canon review requests (A54 / Findings 601, 977, 1014, 1061).
+     * Explicitly refuses API-key authenticated callers (Frozen Test 9) before entering `RunInClientCrudBoundary`.
      */
     @Mutation(() => CanonBatchSettleReviewRequestsResult)
     async CanonBatchSettleReviewRequests(
@@ -286,14 +291,13 @@ export class CanonStewardResolver extends ResolverBase {
             if (!currentUser) {
                 return this.emptyBatchError('Unable to determine current user', reqCount);
             }
-            // Finding 977 (Frozen Test 12): direct human steward settlement refuses API-key callers outright.
+            // Findings 977 & 1061 (Frozen Test 9): direct human steward settlement refuses API-key callers outright.
             if (context.userPayload?.apiKeyHash) {
                 return this.emptyBatchError(
-                    'CanonBatchSettleReviewRequests requires an interactive human session; API key callers are refused (Frozen Test 12).',
+                    'CanonBatchSettleReviewRequests requires an interactive human session; API key callers are refused (Frozen Test 9).',
                     reqCount,
                 );
             }
-            await this.CheckAPIKeyScopeAuthorization('entity:update', 'MJ: AI Agent Requests', context.userPayload);
 
             const decision = input.Decision as ProposalSettlementDecision;
             if (!VALID_SETTLEMENT_DECISIONS.has(decision)) {
@@ -347,6 +351,8 @@ export class CanonStewardResolver extends ResolverBase {
             await this.CheckAPIKeyScopeAuthorization('view:run', 'MJ: Graphs', context.userPayload);
             await this.CheckAPIKeyScopeAuthorization('view:run', 'MJ: Graph Decision Classes', context.userPayload);
             await this.CheckAPIKeyScopeAuthorization('view:run', 'MJ: AI Agent Learning Cycle Proposals', context.userPayload);
+            await this.CheckAPIKeyScopeAuthorization('view:run', 'MJ: AI Agent Requests', context.userPayload);
+            await this.CheckAPIKeyScopeAuthorization('view:run', 'MJ: Graph Concepts', context.userPayload);
 
             const provider = GetReadWriteProvider(context.providers);
             const fleet = await BuildCanonFleetView(currentUser, provider);

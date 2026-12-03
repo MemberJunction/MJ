@@ -11,16 +11,14 @@ import {
 } from '@memberjunction/core';
 import {
     AggregatePerGraphDecisionClassAgreement, ApplyAutomaticProposalPromotion,
-    BuildCaseInsensitiveUUIDInValues, CANONICAL_AGREEMENT_PROPOSAL_FIELDS,
     GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION, GRAPH_PROPOSAL_REVIEW_RESET_OPERATION,
-    GraphEngine, LoadConceptTypesById, LoadHumanSettledRequestIds,
+    GraphEngine, LoadCanonSettledAgreementHistory,
     LockAndReadProposalRowInTx, ProcessExpiredProvisionalProposals, PROPOSAL_LEDGER_ENTITY,
     RunWithInMemoryProposalLock, type AutomaticProposalPromotionResult,
-    type CanonicalAgreementProposalRow, type CanonicalDecisionClassConfigRow,
     type DecisionClassAutonomySuggestion, type ExpiredProvisionalProcessingResult,
     type MJAIAgentLearningCycleProposalEntity,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     BLIND_SAMPLE_REVIEW_FAILURE_MESSAGE, BlindCalibrationReviewError,
     GetConfiguredCanonReviewerModelIDs, ResolveIndependentReviewerModelID, ReviewCanonProposalWithAI,
@@ -32,7 +30,6 @@ import {
 } from './CanonProposalReviewBatchHelpers';
 
 const GRAPHS_ENTITY = 'MJ: Graphs';
-const GRAPH_DECISION_CLASSES_ENTITY = 'MJ: Graph Decision Classes';
 
 type TransactableProvider = Parameters<typeof RunInEntityTransaction>[0];
 
@@ -847,105 +844,25 @@ async function computeReadOnlyAutonomySuggestions(
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<{ readonly Suggestions: DecisionClassAutonomySuggestion[]; readonly Truncated: boolean }> {
-    const rv = RunView.FromMetadataProvider(provider);
-    const graphList = graphIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
-    const graphsEntityId = provider.EntityByName?.(GRAPHS_ENTITY)?.ID ?? null;
-    const scopeClause = graphsEntityId ? `[PrimaryScopeEntityID] = '${EscapeSQLString(graphsEntityId)}' AND ` : '';
-    const hasDecisionClassEntity = Boolean(provider.EntityByName?.(GRAPH_DECISION_CLASSES_ENTITY));
-
-    // Findings 979 & 980: use the same per-graph bounded history scan and canonical
-    // AggregatePerGraphDecisionClassAgreement helper as BuildCanonFleetView so Fleet View and
-    // the batch runner never disagree (including ProposedPayload fallback for rejected proposals).
-    const perGraphProposalQueries = graphIds.map((gid) => {
-        const gidValues = BuildCaseInsensitiveUUIDInValues([gid]).map((v) => `'${EscapeSQLString(v)}'`).join(',');
-        return {
-            EntityName: PROPOSAL_LEDGER_ENTITY,
-            Fields: CANONICAL_AGREEMENT_PROPOSAL_FIELDS,
-            ExtraFilter:
-                `${scopeClause}[PrimaryScopeRecordID] IN (${gidValues}) ` +
-                `AND [AIReviewerDecision] IS NOT NULL AND [Status] IN ('Approved', 'Applied', 'Rejected')`,
-            OrderBy: '__mj_UpdatedAt DESC',
-            MaxRows: maxHistoryRows + 1,
-            ResultType: 'simple' as const,
-            BypassCache: true,
-        };
+    // Findings 979, 980 & 1054: delegate to the single canonical LoadCanonSettledAgreementHistory
+    // + AggregatePerGraphDecisionClassAgreement in @memberjunction/core-entities so Fleet View
+    // and the AI review batch advisor always read identical history, authority, caps, and thresholds.
+    const history = await LoadCanonSettledAgreementHistory({
+        GraphIDs: graphIds,
+        HistoryLimitPerGraph: maxHistoryRows,
+        ContextUser: contextUser,
+        Provider: provider,
     });
-
-    const [classRes, perGraphPropResults] = await ServerOperationScopeManager.Instance.RunWithAuthority(
-        {
-            operationKey: GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
-            source: 'ServerEngine',
-            allowedEntities: [PROPOSAL_LEDGER_ENTITY, GRAPH_DECISION_CLASSES_ENTITY],
-            userId: contextUser.ID,
-        },
-        async () => {
-            const views = [
-                ...(hasDecisionClassEntity
-                    ? [
-                          {
-                              EntityName: GRAPH_DECISION_CLASSES_ENTITY,
-                              Fields: ['ID', 'GraphID', 'DecisionClass', 'Mode', 'LastChangedByUserID', 'LastChangedByUser', 'LastChangedAt'],
-                              ExtraFilter: `[GraphID] IN (${graphList})`,
-                              MaxRows: maxHistoryRows + 1,
-                              ResultType: 'simple' as const,
-                              BypassCache: true,
-                          },
-                      ]
-                    : []),
-                ...perGraphProposalQueries,
-            ];
-            const results = await rv.RunViews(views, contextUser);
-            return hasDecisionClassEntity
-                ? [results[0], results.slice(1)]
-                : [{ Success: true, Results: [], TotalRowCount: 0, ErrorMessage: '' }, results];
-        },
-    );
-
-    if (!classRes.Success) {
-        throw new Error(`RunCanonProposalReviewBatch failed loading decision classes: ${classRes.ErrorMessage ?? 'unknown error'}`);
-    }
-    const rawClasses = (classRes.Results ?? []) as CanonicalDecisionClassConfigRow[];
-    let truncated = rawClasses.length > maxHistoryRows;
-    const classesByGraph = new UUIDMap<CanonicalDecisionClassConfigRow[]>();
-    for (const c of rawClasses.slice(0, maxHistoryRows)) {
-        const list = classesByGraph.Get(c.GraphID) ?? [];
-        list.push(c);
-        classesByGraph.Set(c.GraphID, list);
-    }
-
-    const proposalsByGraph = new UUIDMap<CanonicalAgreementProposalRow[]>();
-    const allRequestIds: string[] = [];
-    const allConceptIds: string[] = [];
-    for (let i = 0; i < graphIds.length; i++) {
-        const res = perGraphPropResults[i];
-        if (!res?.Success) {
-            throw new Error(
-                `RunCanonProposalReviewBatch failed loading settled proposals for autonomy advisor: ${res?.ErrorMessage ?? 'unknown error'}`,
-            );
-        }
-        const rows = (res.Results ?? []) as CanonicalAgreementProposalRow[];
-        if (rows.length > maxHistoryRows) truncated = true;
-        const bounded = rows.slice(0, maxHistoryRows);
-        proposalsByGraph.Set(graphIds[i], bounded);
-        for (const p of bounded) {
-            if (p.ApprovalRequestID) allRequestIds.push(p.ApprovalRequestID);
-            if (p.AppliedGraphConceptID) allConceptIds.push(p.AppliedGraphConceptID);
-        }
-    }
-
-    const [humanRequestIds, conceptTypeById] = await Promise.all([
-        LoadHumanSettledRequestIds(allRequestIds, contextUser, provider),
-        LoadConceptTypesById(allConceptIds, contextUser, provider),
-    ]);
 
     const suggestions: DecisionClassAutonomySuggestion[] = [];
     for (const gid of graphIds) {
         const summaries = await AggregatePerGraphDecisionClassAgreement({
             GraphID: gid,
-            ConfiguredClasses: classesByGraph.Get(gid) ?? [],
-            SettledProposals: proposalsByGraph.Get(gid) ?? [],
-            HumanSettledRequestIds: humanRequestIds,
-            ConceptTypeById: conceptTypeById,
+            ConfiguredClasses: history.ClassesByGraph.Get(gid) ?? [],
+            SettledProposals: history.ProposalsByGraph.Get(gid) ?? [],
+            HumanSettledRequestIds: history.HumanSettledRequestIds,
+            ConceptTypeById: history.ConceptTypeById,
+            Thresholds: history.Thresholds,
             ContextUser: contextUser,
             Provider: provider,
         });
@@ -953,5 +870,5 @@ async function computeReadOnlyAutonomySuggestions(
             suggestions.push(s.Suggestion);
         }
     }
-    return { Suggestions: suggestions, Truncated: truncated };
+    return { Suggestions: suggestions, Truncated: history.TruncatedGraphIds.Size > 0 };
 }

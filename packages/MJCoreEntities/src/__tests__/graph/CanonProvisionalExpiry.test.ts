@@ -14,6 +14,12 @@ import {
     ValidateProvisionalReviewByDate,
 } from '../../graph/CanonProvisionalExpiry';
 import {
+    CountStoredProvisionalExtensions,
+    DEFAULT_MAX_PROVISIONAL_EXTENSIONS,
+    PROVISIONAL_MAX_EXTENSIONS_SETTING_KEY,
+    ReadProvisionalMaxExtensions,
+} from '../../graph/CanonProvisionalExtensions';
+import {
     ClassifyReviewBriefBlindSample,
     DidAIReviewerAgreeWithDecision,
     EvaluateHumanAIAgreement,
@@ -665,5 +671,145 @@ describe('CanonProvisionalExpiry (Findings 609, 742, 746, 760–765 & 770)', () 
                 humanOverruleReason: null,
             }),
         ).rejects.toThrow(/humanOverruleReason is required/i);
+    });
+
+    it('Finding 841: caps Provisional extensions at canon.provisional.maxExtensions (default 2) counted strictly from stored rows', async () => {
+        vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockResolvedValue(true);
+        vi.spyOn(ScoringResolverModule, 'ResolveAuthoritativeProposalFacts').mockResolvedValue({
+            SourceKind: 'Document',
+            DerivedSourceTrustCeiling: 'Verified Active',
+            DistinctUserCount: 1,
+            SourcesVerifiedFromDb: true,
+            SourceApproverUserID: null,
+            SourceApproverRoleID: null,
+            TargetConceptStatus: 'Provisional',
+            TargetEdgeStatus: null,
+        } as unknown as Awaited<ReturnType<typeof ScoringResolverModule.ResolveAuthoritativeProposalFacts>>);
+
+        // 1. ReadProvisionalMaxExtensions reads named setting & defaults to 2 on invalid value
+        const readMaxMock = vi.fn().mockImplementation(async (params: { EntityName: string }) => {
+            if (params.EntityName === 'MJ: Applications') return { Success: true, Results: [{ ID: 'app-kh' }] };
+            if (params.EntityName === 'MJ: Application Settings') {
+                return { Success: true, Results: [{ Name: PROVISIONAL_MAX_EXTENSIONS_SETTING_KEY, Value: '2' }] };
+            }
+            return { Success: true, Results: [] };
+        });
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: readMaxMock } as unknown as RunView);
+        expect(await ReadProvisionalMaxExtensions(TEST_USER, makeProvider())).toBe(DEFAULT_MAX_PROVISIONAL_EXTENSIONS);
+
+        // 2. CountStoredProvisionalExtensions counts ONLY Applied Ratify Provisional Item rows with non-null ReviewByDate and fails closed on DB error
+        const countFilters: string[] = [];
+        const countMock = vi.fn().mockImplementation(async (params: { EntityName: string; ExtraFilter?: string }) => {
+            countFilters.push(params.ExtraFilter ?? '');
+            return { Success: true, Results: [{ ID: 'ext-1' }, { ID: 'ext-2' }] };
+        });
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: countMock } as unknown as RunView);
+        const count = await CountStoredProvisionalExtensions(
+            { AppliedGraphConceptID: CONCEPT_EXPIRED_ID, ExcludeProposalID: 'prop-current' },
+            TEST_USER,
+            makeProvider(),
+        );
+        expect(count).toBe(2);
+        expect(countFilters[0]).toContain(`[ProposalType] = '${RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE}'`);
+        expect(countFilters[0]).toContain(`[Status] = 'Applied'`);
+        expect(countFilters[0]).toContain(`[ReviewByDate] IS NOT NULL`);
+        expect(countFilters[0]).toContain(`[AppliedGraphConceptID] = '${CONCEPT_EXPIRED_ID}'`);
+
+        // 3. SettleCanonProposal allows 2nd extension (1 prior row) and REFUSES 3rd extension (2 prior rows), while still allowing Approve!
+        const runCapSettlement = async (priorRowCount: number, decision: 'Provisional' | 'Approved') => {
+            const conceptObj = {
+                ID: CONCEPT_EXPIRED_ID,
+                GraphID: GRAPH_ID,
+                Status: 'Provisional',
+                LatestResult: { CompleteMessage: '' },
+                InnerLoad: vi.fn().mockResolvedValue(true),
+                Save: vi.fn().mockResolvedValue(true),
+            };
+            const proposalObj = {
+                ID: 'prop-cap-test',
+                ProposalType: RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE,
+                SamplerStrategy: PROVISIONAL_EXPIRY_SAMPLER_STRATEGY,
+                Status: 'Awaiting Approval',
+                UserID: PROPOSER_USER_ID,
+                PrimaryScopeEntityID: 'ent:MJ: Graphs',
+                PrimaryScopeRecordID: GRAPH_ID,
+                ProposedPayload: JSON.stringify({ proposalKind: PROVISIONAL_EXPIRY_RATIFICATION_PROPOSAL_KIND }),
+                AppliedGraphConceptID: CONCEPT_EXPIRED_ID,
+                AppliedGraphEdgeID: null,
+                AIReviewerDecision: null,
+                AIReviewedAt: null,
+                ReviewBrief: null,
+                ApprovalRequestID: null,
+                ReviewByDate: null,
+                HumanOverruleReason: null,
+                LatestResult: { CompleteMessage: '' },
+                InnerLoad: vi.fn().mockResolvedValue(true),
+                Save: vi.fn().mockResolvedValue(true),
+            };
+            vi.spyOn(LedgerModule, 'LockAndReadProposalRowInTx').mockResolvedValue({
+                ID: proposalObj.ID,
+                Status: 'Awaiting Approval',
+                ProposalType: RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE,
+                SamplerStrategy: PROVISIONAL_EXPIRY_SAMPLER_STRATEGY,
+                UserID: PROPOSER_USER_ID,
+                PrimaryScopeEntityID: 'ent:MJ: Graphs',
+                PrimaryScopeRecordID: GRAPH_ID,
+                ProposedPayload: proposalObj.ProposedPayload,
+                SourceTrustCeiling: 'Verified Active',
+                DistinctUserCount: 1,
+                ProposingModelID: null,
+                AIReviewerModelID: null,
+                AIReviewerDecision: null,
+                AIReviewedAt: null,
+                AIReviewAttemptCount: 0,
+                AIReviewState: null,
+                ReviewBrief: null,
+                AppliedGraphConceptID: CONCEPT_EXPIRED_ID,
+                AppliedGraphEdgeID: null,
+                ApprovalRequestID: null,
+            });
+            vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+                RunView: vi.fn().mockImplementation(async (params: { EntityName: string }) => {
+                    if (params.EntityName === 'MJ: Applications') return { Success: true, Results: [{ ID: 'app-kh' }] };
+                    if (params.EntityName === 'MJ: Application Settings') {
+                        return { Success: true, Results: [{ Name: PROVISIONAL_MAX_EXTENSIONS_SETTING_KEY, Value: '2' }] };
+                    }
+                    if (params.EntityName === LedgerModule.PROPOSAL_LEDGER_ENTITY) {
+                        return {
+                            Success: true,
+                            Results: Array.from({ length: priorRowCount }, (_, i) => ({ ID: `prior-ext-${i + 1}` })),
+                        };
+                    }
+                    return { Success: true, Results: [] };
+                }),
+            } as unknown as RunView);
+            const provider = {
+                SupportsEntityTransactions: true,
+                BeginEntityTransaction: vi.fn().mockResolvedValue({
+                    Commit: vi.fn().mockResolvedValue(undefined),
+                    Rollback: vi.fn().mockResolvedValue(undefined),
+                }),
+                EntityByName: (name: string) => ({ ID: `ent:${name}`, Name: name }),
+                GetEntityObject: vi.fn().mockImplementation(async (name: string) =>
+                    name === LedgerModule.PROPOSAL_LEDGER_ENTITY ? proposalObj : conceptObj,
+                ),
+            } as unknown as IMetadataProvider;
+            return ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+                SettleCanonProposal(
+                    proposalObj as unknown as Parameters<typeof SettleCanonProposal>[0],
+                    decision,
+                    TEST_USER,
+                    provider,
+                    { ExtensionReason: decision === 'Provisional' ? 'Pending external audit' : undefined },
+                ),
+            );
+        };
+
+        const secondExt = await runCapSettlement(1, 'Provisional');
+        expect(secondExt.Settled).toBe(true);
+        await expect(runCapSettlement(2, 'Provisional')).rejects.toThrow(/reaching the maximum of 2 extensions/i);
+        const ratifyAtCap = await runCapSettlement(2, 'Approved');
+        expect(ratifyAtCap.Settled).toBe(true);
+        expect(ratifyAtCap.TargetStatus).toBe('Approved');
     });
 });

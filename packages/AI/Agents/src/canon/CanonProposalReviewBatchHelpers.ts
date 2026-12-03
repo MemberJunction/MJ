@@ -15,17 +15,19 @@ import {
     type UserInfo,
 } from '@memberjunction/core';
 import {
+    BuildBlindReviewHoldoutJSON,
     GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
     InsertBlindReviewInTx,
     LockAndReadProposalRowInTx,
     PROPOSAL_BLIND_REVIEW_ENTITY,
     PROPOSAL_LEDGER_ENTITY,
     PROPOSAL_SOURCE_ENTITY,
+    ReadCanonFleetHistoryCapPerGraph,
+    ReadKnowledgeHubSettingsWithSystemAuthority,
+    RedactUnsettledBlindReviewBrief,
     RunWithInMemoryProposalLock,
     type MJAIAgentLearningCycleProposalEntity,
     type MJAIAgentLearningCycleProposalSourceEntity,
-    type MJApplicationEntity,
-    type MJApplicationSettingEntity,
     type MJGraphConceptEntity,
     type MJGraphEdgeEntity,
 } from '@memberjunction/core-entities';
@@ -38,9 +40,6 @@ import {
 } from './CanonReviewBriefBuilder';
 import { HydrateCanonProposalEvidenceExcerpts } from './CanonProposalEvidenceHydrator';
 
-const APPLICATION_SETTINGS_ENTITY = 'MJ: Application Settings';
-const APPLICATIONS_ENTITY = 'MJ: Applications';
-const KNOWLEDGE_HUB_APP_NAME = 'Knowledge Hub';
 const GRAPH_CONCEPTS_ENTITY = 'MJ: Graph Concepts';
 const GRAPH_EDGES_ENTITY = 'MJ: Graph Edges';
 const CONTENT_ITEM_CHUNKS_ENTITY = 'MJ: Content Item Chunks';
@@ -64,7 +63,6 @@ const DEFAULT_MAX_BATCH_SIZE = 100; // Default batch ceiling; overridable via ca
 const DEFAULT_MAX_EVIDENCE_LINKS = 50; // Default evidence cap; overridable via canon.aiReview.maxEvidenceLinks
 const DEFAULT_MAX_DEPENDENTS = 25; // Default dependents cap; overridable via canon.aiReview.maxDependents
 const DEFAULT_MAX_REVIEW_ATTEMPTS = 3; // Default retry ceiling before marking ReviewState=Failed
-const DEFAULT_MAX_AUTONOMY_HISTORY_ROWS = 500; // Default settled proposal history cap
 const DEFAULT_MAX_EXPIRY_PAGES_PER_GRAPH = 100; // Default D28 provisional expiry page cap (Findings 833 & 945, matches metadata seed)
 
 /** Resolved operational caps applied to a batch invocation (Findings 733 & 833). */
@@ -80,7 +78,8 @@ export interface CanonProposalReviewBatchCaps {
 }
 
 /**
- * Shared Knowledge Hub numeric setting reader with logged fallback (Findings 595, 733 & 750).
+ * Shared Knowledge Hub numeric setting reader under server system-user authority with logged
+ * fallback (Findings 595, 733, 750, 981 & 1054).
  */
 export async function ReadCanonKnowledgeHubNumericSetting(
     settingKey: string,
@@ -92,155 +91,70 @@ export async function ReadCanonKnowledgeHubNumericSetting(
     provider?: IMetadataProvider,
 ): Promise<number> {
     const resolvedProvider = provider ?? contextUser?.OwningProvider;
-    if (
-        !resolvedProvider ||
-        !resolvedProvider.EntityByName?.(APPLICATION_SETTINGS_ENTITY) ||
-        !resolvedProvider.EntityByName?.(APPLICATIONS_ENTITY)
-    ) {
-        LogWarning(
-            `CanonProposalAIReviewer: '${APPLICATION_SETTINGS_ENTITY}'/'${APPLICATIONS_ENTITY}' metadata unavailable while reading '${settingKey}'; using default ${defaultValue}.`,
-        );
+    const map = await ReadKnowledgeHubSettingsWithSystemAuthority(
+        [settingKey],
+        contextUser,
+        resolvedProvider,
+        `CanonProposalAIReviewer(${settingKey})`,
+    );
+    const raw = map.get(settingKey);
+    if (raw === undefined) {
         return defaultValue;
     }
-    try {
-        const rv = RunView.FromMetadataProvider(resolvedProvider);
-        const appRes = await rv.RunView<Pick<MJApplicationEntity, 'ID'>>(
-            {
-                EntityName: APPLICATIONS_ENTITY,
-                Fields: ['ID'],
-                ExtraFilter: `[Name] = '${EscapeSQLString(KNOWLEDGE_HUB_APP_NAME)}'`,
-                MaxRows: 1,
-                ResultType: 'simple',
-                BypassCache: true,
-            },
-            contextUser,
-        );
-        const appId = appRes.Success ? appRes.Results?.[0]?.ID?.trim() || null : null;
-        if (!appId) {
-            LogWarning(
-                `CanonProposalAIReviewer: '${KNOWLEDGE_HUB_APP_NAME}' application not found while reading '${settingKey}'; using default ${defaultValue}.`,
-            );
-            return defaultValue;
-        }
-        const res = await rv.RunView<Pick<MJApplicationSettingEntity, 'Name' | 'Value'>>(
-            {
-                EntityName: APPLICATION_SETTINGS_ENTITY,
-                Fields: ['Name', 'Value'],
-                ExtraFilter: `[Name] = '${EscapeSQLString(settingKey)}' AND [ApplicationID] = '${EscapeSQLString(appId)}'`,
-                MaxRows: 1,
-                ResultType: 'simple',
-                BypassCache: true,
-            },
-            contextUser,
-        );
-        if (!res.Success) {
-            LogWarning(
-                `CanonProposalAIReviewer: failed reading setting '${settingKey}' (${res.ErrorMessage ?? 'unknown error'}); using default ${defaultValue}.`,
-            );
-            return defaultValue;
-        }
-        if (!res.Results || res.Results.length === 0) {
-            LogWarning(
-                `CanonProposalAIReviewer: setting '${settingKey}' not found for '${KNOWLEDGE_HUB_APP_NAME}'; using default ${defaultValue}.`,
-            );
-            return defaultValue;
-        }
-        const parsed = Number(res.Results[0].Value);
-        if (Number.isFinite(parsed) && parsed >= minValue && parsed <= maxValue) {
-            return isInteger ? Math.floor(parsed) : parsed;
-        }
-        LogError(
-            `CanonProposalAIReviewer: ignoring out-of-range '${settingKey}' value '${String(res.Results[0].Value)}' (must be in [${minValue}, ${maxValue}]); using default ${defaultValue}.`,
-        );
-        return defaultValue;
-    } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        LogError(`CanonProposalAIReviewer: error reading '${settingKey}'; using default ${defaultValue}: ${msg}`);
-        return defaultValue;
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed >= minValue && parsed <= maxValue) {
+        return isInteger ? Math.floor(parsed) : parsed;
     }
+    LogError(
+        `CanonProposalAIReviewer: ignoring out-of-range '${settingKey}' value '${raw}' (must be in [${minValue}, ${maxValue}]); using default ${defaultValue}.`,
+    );
+    return defaultValue;
 }
 
-/** Reads all AI-review batch caps from `MJ: Application Settings` (`Knowledge Hub`, Findings 731 & 733). */
+/**
+ * Reads all AI-review batch caps from `MJ: Application Settings` (`Knowledge Hub`) under server
+ * system-user authority, delegating `MaxAutonomyHistoryRows` to the single canonical
+ * {@link ReadCanonFleetHistoryCapPerGraph} so Fleet View and the batch runner never disagree
+ * (Findings 731, 733, 981 & 1054).
+ */
 export async function ReadCanonReviewBatchCaps(
     requestedMaxProposals: number | undefined,
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<CanonProposalReviewBatchCaps> {
-    let defaultBatch = DEFAULT_BATCH_SIZE;
-    let maxBatch = DEFAULT_MAX_BATCH_SIZE;
-    let maxEvidence = DEFAULT_MAX_EVIDENCE_LINKS;
-    let maxDependents = DEFAULT_MAX_DEPENDENTS;
-    let maxAttempts = DEFAULT_MAX_REVIEW_ATTEMPTS;
-    let maxAutonomyHistory = DEFAULT_MAX_AUTONOMY_HISTORY_ROWS;
-    let maxExpiryPages = DEFAULT_MAX_EXPIRY_PAGES_PER_GRAPH;
+    const batchSettingKeys = [
+        CANON_AI_REVIEW_BATCH_SETTING_KEYS.DefaultBatchSize,
+        CANON_AI_REVIEW_BATCH_SETTING_KEYS.MaxBatchSize,
+        CANON_AI_REVIEW_BATCH_SETTING_KEYS.MaxEvidenceLinks,
+        CANON_AI_REVIEW_BATCH_SETTING_KEYS.MaxDependents,
+        CANON_AI_REVIEW_BATCH_SETTING_KEYS.MaxReviewAttempts,
+        CANON_AI_REVIEW_BATCH_SETTING_KEYS.MaxExpiryPagesPerGraph,
+    ];
+    const [settingsMap, maxAutonomyHistory] = await Promise.all([
+        ReadKnowledgeHubSettingsWithSystemAuthority(
+            batchSettingKeys,
+            contextUser,
+            provider,
+            'ReadCanonReviewBatchCaps',
+        ),
+        ReadCanonFleetHistoryCapPerGraph(contextUser, provider),
+    ]);
 
-    if (provider.EntityByName?.(APPLICATION_SETTINGS_ENTITY) && provider.EntityByName?.(APPLICATIONS_ENTITY)) {
-        try {
-            const rv = RunView.FromMetadataProvider(provider);
-            const appRes = await rv.RunView<Pick<MJApplicationEntity, 'ID'>>(
-                {
-                    EntityName: APPLICATIONS_ENTITY,
-                    Fields: ['ID'],
-                    ExtraFilter: `[Name] = '${EscapeSQLString(KNOWLEDGE_HUB_APP_NAME)}'`,
-                    MaxRows: 1,
-                    ResultType: 'simple',
-                    BypassCache: true,
-                },
-                contextUser,
-            );
-            const appId = appRes.Success ? appRes.Results?.[0]?.ID?.trim() || null : null;
-            if (appId) {
-                const keys = Object.values(CANON_AI_REVIEW_BATCH_SETTING_KEYS)
-                    .map((k) => `'${EscapeSQLString(k)}'`)
-                    .join(',');
-                const res = await rv.RunView<Pick<MJApplicationSettingEntity, 'Name' | 'Value'>>(
-                    {
-                        EntityName: APPLICATION_SETTINGS_ENTITY,
-                        Fields: ['Name', 'Value'],
-                        ExtraFilter: `[ApplicationID] = '${EscapeSQLString(appId)}' AND [Name] IN (${keys})`,
-                        ResultType: 'simple',
-                        BypassCache: true,
-                    },
-                    contextUser,
-                );
-                if (res.Success) {
-                    const readInt = (raw: string | null | undefined, min: number, max: number, fallback: number, name: string): number => {
-                        const n = Number(raw);
-                        if (Number.isFinite(n) && n >= min && n <= max) return Math.floor(n);
-                        LogWarning(`RunCanonProposalReviewBatch: ignoring out-of-range setting '${name}'='${String(raw)}'; using ${fallback}.`);
-                        return fallback;
-                    };
-                    for (const row of res.Results ?? []) {
-                        switch (row.Name) {
-                            case CANON_AI_REVIEW_BATCH_SETTING_KEYS.DefaultBatchSize:
-                                defaultBatch = readInt(row.Value, 1, 1000, DEFAULT_BATCH_SIZE, row.Name);
-                                break;
-                            case CANON_AI_REVIEW_BATCH_SETTING_KEYS.MaxBatchSize:
-                                maxBatch = readInt(row.Value, 1, 1000, DEFAULT_MAX_BATCH_SIZE, row.Name);
-                                break;
-                            case CANON_AI_REVIEW_BATCH_SETTING_KEYS.MaxEvidenceLinks:
-                                maxEvidence = readInt(row.Value, 1, 500, DEFAULT_MAX_EVIDENCE_LINKS, row.Name);
-                                break;
-                            case CANON_AI_REVIEW_BATCH_SETTING_KEYS.MaxDependents:
-                                maxDependents = readInt(row.Value, 1, 500, DEFAULT_MAX_DEPENDENTS, row.Name);
-                                break;
-                            case CANON_AI_REVIEW_BATCH_SETTING_KEYS.MaxReviewAttempts:
-                                maxAttempts = readInt(row.Value, 1, 20, DEFAULT_MAX_REVIEW_ATTEMPTS, row.Name);
-                                break;
-                            case CANON_AI_REVIEW_BATCH_SETTING_KEYS.MaxAutonomyHistoryRows:
-                                maxAutonomyHistory = readInt(row.Value, 10, 10000, DEFAULT_MAX_AUTONOMY_HISTORY_ROWS, row.Name);
-                                break;
-                            case CANON_AI_REVIEW_BATCH_SETTING_KEYS.MaxExpiryPagesPerGraph:
-                                maxExpiryPages = readInt(row.Value, 1, 10000, DEFAULT_MAX_EXPIRY_PAGES_PER_GRAPH, row.Name);
-                                break;
-                        }
-                    }
-                }
-            }
-        } catch (err: unknown) {
-            LogWarning(`RunCanonProposalReviewBatch: failed reading cap settings; using defaults: ${err instanceof Error ? err.message : String(err)}`);
-        }
-    }
+    const readPositiveInt = (key: string, min: number, fallback: number): number => {
+        const raw = settingsMap.get(key);
+        if (raw === undefined) return fallback;
+        const n = Number(raw);
+        if (Number.isFinite(n) && n >= min) return Math.floor(n);
+        LogWarning(`RunCanonProposalReviewBatch: ignoring invalid setting '${key}'='${raw}' (expected >= ${min}); using ${fallback}.`);
+        return fallback;
+    };
+
+    const defaultBatch = readPositiveInt(CANON_AI_REVIEW_BATCH_SETTING_KEYS.DefaultBatchSize, 1, DEFAULT_BATCH_SIZE);
+    const maxBatch = readPositiveInt(CANON_AI_REVIEW_BATCH_SETTING_KEYS.MaxBatchSize, 1, DEFAULT_MAX_BATCH_SIZE);
+    const maxEvidence = readPositiveInt(CANON_AI_REVIEW_BATCH_SETTING_KEYS.MaxEvidenceLinks, 1, DEFAULT_MAX_EVIDENCE_LINKS);
+    const maxDependents = readPositiveInt(CANON_AI_REVIEW_BATCH_SETTING_KEYS.MaxDependents, 1, DEFAULT_MAX_DEPENDENTS);
+    const maxAttempts = readPositiveInt(CANON_AI_REVIEW_BATCH_SETTING_KEYS.MaxReviewAttempts, 1, DEFAULT_MAX_REVIEW_ATTEMPTS);
+    const maxExpiryPages = readPositiveInt(CANON_AI_REVIEW_BATCH_SETTING_KEYS.MaxExpiryPagesPerGraph, 1, DEFAULT_MAX_EXPIRY_PAGES_PER_GRAPH);
 
     const effectiveBatchSize = Math.max(1, Math.min(maxBatch, Math.floor(requestedMaxProposals ?? defaultBatch)));
     return {
@@ -504,8 +418,11 @@ export async function PersistCanonAIReviewStampAtomically(params: {
         );
     }
 
+    // Finding 773: withhold CaseFor, CaseAgainst, and Recommendation server-side on blind-sample items
+    // until settlement (stored strictly in AIAgentProposalBlindReview, absent from the ledger ReviewBrief).
     const ledgerBriefJson = isBlind
-        ? JSON.stringify({ ...brief, Recommendation: null, DisplayedRecommendation: null })
+        ? (RedactUnsettledBlindReviewBrief(JSON.stringify(brief)) ??
+              JSON.stringify({ IsRecommendationHidden: true, DisplayedRecommendation: null }))
         : JSON.stringify(brief);
 
     const executeInLock = async (): Promise<void> => {
@@ -545,7 +462,11 @@ export async function PersistCanonAIReviewStampAtomically(params: {
                     AIReviewerDecision: params.Decision,
                     AIReviewerRationale: params.Rationale,
                     AIReviewerConfidence: params.CalibratedConfidence,
-                    RecommendationJSON: JSON.stringify(brief.Recommendation ?? null),
+                    RecommendationJSON: BuildBlindReviewHoldoutJSON(
+                        brief.Recommendation ?? null,
+                        brief.CaseFor,
+                        brief.CaseAgainst,
+                    ),
                     ContextUser: contextUser,
                     Provider: resolvedProvider,
                 });

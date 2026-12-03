@@ -22,6 +22,7 @@ import {
     ClassifyReviewBriefBlindSample,
     FormatDecisionClassKey,
     IsDecisionClassBlockedFromAutonomySuggestion,
+    IsHumanDecisionOverrulingAI,
     LoadConceptTypesById,
     MJAIAgentLearningCycleProposalEntity,
     MJAIAgentRequestEntity,
@@ -65,8 +66,7 @@ export const CANON_REVIEW_CLUSTER_SETTING_KEYS = {
 export const DEFAULT_CANON_CLUSTER_EPSILON = 0.16; // Default DBSCAN epsilon (SimpleVectorService cosine score 1 - 0.16 = 0.84 => raw cosine >= 0.68)
 export const DEFAULT_CANON_CLUSTER_MIN_POINTS = 2; // Default minimum requests to form a D67 batch suggestion
 export const DEFAULT_CANON_MAX_BATCH_SETTLE_SIZE = 50; // Default maximum items allowed in one batch settlement (Decision A54)
-const MIN_BATCH_SETTLE_SIZE = 1; // Lower bound for canon.reviewQueue.maxBatchSettleSize
-const MAX_BATCH_SETTLE_SIZE = 200; // Upper bound for canon.reviewQueue.maxBatchSettleSize
+const MIN_BATCH_SETTLE_SIZE = 1; // Lower bound for canon.reviewQueue.maxBatchSettleSize (no artificial upper cutoff, Finding 1058)
 
 // Named feature weights for 144-dim wording + metadata vectors (Decision A53 / Finding 978).
 // First 16 slots carry structured proposal metadata; slots 16..143 carry hashed TF-weighted wording tokens & bigrams.
@@ -109,13 +109,14 @@ export interface CanonReviewClusterSettings {
     readonly MinPoints: number;
 }
 
-/** Linked proposal metadata loaded on the server during `BatchSettleReviewRequests` (A54 / Finding 1014). */
+/** Linked proposal metadata loaded on the server during `BatchSettleReviewRequests` (A54 / Finding 1014 & 841). */
 export type SettlementLinkedProposalRow = Pick<
     MJAIAgentLearningCycleProposalEntity,
     | 'ID'
     | 'ApprovalRequestID'
     | 'ProposalType'
     | 'AppliedGraphConceptID'
+    | 'AppliedGraphEdgeID'
     | 'ProposedPayload'
     | 'ImpactLevel'
     | 'AIReviewerDecision'
@@ -300,7 +301,8 @@ export async function ReadCanonReviewClusterSettings(
 
 /**
  * Reads `canon.reviewQueue.maxBatchSettleSize` from Knowledge Hub under server system-user authority,
- * logging any invalid/out-of-range fallback (Decision A54 / Finding 981).
+ * honoring any finite integer `>= 1` configured by an admin without silently cutting large values
+ * and logging any invalid fallback (Decision A54 / Findings 981 & 1058).
  */
 export async function ReadCanonMaxBatchSettleSize(
     fallbackUser: UserInfo,
@@ -317,12 +319,12 @@ export async function ReadCanonMaxBatchSettleSize(
         return DEFAULT_CANON_MAX_BATCH_SETTLE_SIZE;
     }
     const parsed = Number(rawStr);
-    if (Number.isFinite(parsed) && parsed >= MIN_BATCH_SETTLE_SIZE && parsed <= MAX_BATCH_SETTLE_SIZE) {
+    if (Number.isFinite(parsed) && parsed >= MIN_BATCH_SETTLE_SIZE) {
         return Math.floor(parsed);
     }
     LogError(
-        `ReadCanonMaxBatchSettleSize: ignoring out-of-range '${CANON_REVIEW_CLUSTER_SETTING_KEYS.MaxBatchSettleSize}' value '${rawStr}' ` +
-            `(expected [${MIN_BATCH_SETTLE_SIZE}, ${MAX_BATCH_SETTLE_SIZE}]); using default ${DEFAULT_CANON_MAX_BATCH_SETTLE_SIZE}.`,
+        `ReadCanonMaxBatchSettleSize: ignoring invalid '${CANON_REVIEW_CLUSTER_SETTING_KEYS.MaxBatchSettleSize}' value '${rawStr}' ` +
+            `(expected finite number >= ${MIN_BATCH_SETTLE_SIZE}); using default ${DEFAULT_CANON_MAX_BATCH_SETTLE_SIZE}.`,
     );
     return DEFAULT_CANON_MAX_BATCH_SETTLE_SIZE;
 }
@@ -484,6 +486,7 @@ export async function LoadProposalsForSettlement(
             'ApprovalRequestID',
             'ProposalType',
             'AppliedGraphConceptID',
+            'AppliedGraphEdgeID',
             'ProposedPayload',
             'ImpactLevel',
             'AIReviewerDecision',
@@ -508,22 +511,32 @@ export async function LoadProposalsForSettlement(
 }
 
 /**
- * Enforces Decision A54 per-item batch eligibility on the server:
- * refuses non-Low impact items, D32 hard-floor decision classes, blind-sampled items (A51),
- * and Provisional ratification extensions in multi-item batches.
+ * Enforces Decision A54 (as amended by Finding 841) per-item batch eligibility on the server:
+ * - Always refuses unlinked requests and blind-sampled items (A51).
+ * - Under Finding 841 (amending A54), group settlement MAY extend `Ratify Provisional Item`
+ *   requests (`decision === 'Provisional'`), subject to per-item `canon.provisional.maxExtensions`
+ *   and `extensionReason` checks enforced in {@link BatchSettleReviewRequests}.
+ * - For all other multi-item settlements, refuses non-Low impact items and D32 hard-floor classes.
  */
 export function ValidateBatchItemEligibility(
     requestId: string,
     proposal: SettlementLinkedProposalRow | undefined,
     conceptTypeById: UUIDMap<string>,
     decision: ProposalSettlementDecision,
-    hasExtensionField: boolean,
 ): string | null {
     if (!proposal) {
         return `Request '${requestId}' is not linked to a readable Canon proposal and cannot be settled in a batch (Decision A54).`;
     }
-    if (hasExtensionField || (decision === 'Provisional' && proposal.ProposalType === RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE)) {
-        return 'Extending a Provisional ratification window is not permitted in group settlement; settle Ratify Provisional Item requests individually.';
+    const blindKind = ClassifyReviewBriefBlindSample(proposal.ReviewBrief);
+    if (blindKind === 'blind' || blindKind === 'invalid') {
+        return `Request '${requestId}' is a blind calibration sample and must be reviewed and settled individually (Decision A51 / A54).`;
+    }
+    // Finding 841 (amends A54): group settlement may extend Provisional ratification windows;
+    // per-item extension cap (`canon.provisional.maxExtensions`) and `extensionReason` are enforced separately.
+    const isProvisionalExtension =
+        decision === 'Provisional' && proposal.ProposalType === RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE;
+    if (isProvisionalExtension) {
+        return null;
     }
     if (proposal.ImpactLevel !== 'Low') {
         return `Request '${requestId}' has impact '${proposal.ImpactLevel ?? 'Unscored'}'; only Low-impact proposals may be batch-settled (Decision A54).`;
@@ -533,14 +546,16 @@ export function ValidateBatchItemEligibility(
     if (IsDecisionClassBlockedFromAutonomySuggestion(decisionClass)) {
         return `Request '${requestId}' belongs to D32 hard-floor class '${decisionClass}' and must be settled individually (Decision A54).`;
     }
-    const blindKind = ClassifyReviewBriefBlindSample(proposal.ReviewBrief);
-    if (blindKind === 'blind' || blindKind === 'invalid') {
-        return `Request '${requestId}' is a blind calibration sample and must be reviewed and settled individually (Decision A51 / A54).`;
-    }
     return null;
 }
 
-/** True when `decision` disagrees with a visible (non-blind) AI reviewer recommendation on `proposal`. */
+const ALL_SETTLEMENT_DECISIONS: readonly ProposalSettlementDecision[] = ['Approved', 'Provisional', 'Rejected'];
+
+/**
+ * True when `decision` disagrees with a visible (non-blind) AI reviewer recommendation on `proposal`.
+ * Delegates strictly to the single canonical {@link IsHumanDecisionOverrulingAI} predicate in
+ * `@memberjunction/core-entities` so server and client always agree (Finding 1081).
+ */
 export function DoesDecisionOverruleVisibleAI(
     proposal: Pick<SettlementLinkedProposalRow, 'AIReviewerDecision' | 'ReviewBrief'> | undefined,
     decision: ProposalSettlementDecision,
@@ -548,10 +563,17 @@ export function DoesDecisionOverruleVisibleAI(
     if (!proposal || !proposal.AIReviewerDecision) return false;
     const blindKind = ClassifyReviewBriefBlindSample(proposal.ReviewBrief);
     if (blindKind === 'blind' || blindKind === 'invalid') return false;
-    if (proposal.AIReviewerDecision === 'Approve') return decision === 'Rejected';
-    if (proposal.AIReviewerDecision === 'Reject') return decision === 'Approved' || decision === 'Provisional';
-    if (proposal.AIReviewerDecision === 'Needs Revision') return decision === 'Approved';
-    return false;
+    return IsHumanDecisionOverrulingAI(proposal.AIReviewerDecision, decision);
+}
+
+/**
+ * Computes the exact list of settlement decisions that require a `HumanOverruleReason` on `proposal`
+ * so the server tells the client per item when a written reason is required (Finding 1081).
+ */
+export function ComputeOverruleRequiredDecisions(
+    proposal: Pick<SettlementLinkedProposalRow, 'AIReviewerDecision' | 'ReviewBrief'> | undefined,
+): ProposalSettlementDecision[] {
+    return ALL_SETTLEMENT_DECISIONS.filter((decision) => DoesDecisionOverruleVisibleAI(proposal, decision));
 }
 
 /**

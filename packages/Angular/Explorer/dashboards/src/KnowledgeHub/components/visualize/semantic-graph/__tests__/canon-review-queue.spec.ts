@@ -242,11 +242,12 @@ describe('Wave 5 Slice 5.4: Thin Stewards Review Queue, D41 Fleet View & D43 Del
         });
     });
 
-    describe('CanonReviewQueueComponent (Findings 980, A53, 1014, 1015, 1016, 1047)', () => {
-        it('loads queue & wording metadata from server, sends per-item overrule reasons ONLY for disagreeing items, gates by CanApprove, and surfaces load errors', async () => {
-            const reqAgree = makeUuid('10000001', 1);
-            const reqOverrule = makeUuid('10000001', 2);
-            const reqReadOnly = makeUuid('10000001', 3);
+    describe('CanonReviewQueueComponent (Findings 980, A53, 1014, 1015, 1016, 1047, 1081, 1082, 1115)', () => {
+        it('loads queue & wording metadata, honors server OverruleRequiredForDecisions, blocks Approve All on overruling groups, removes settled items, and surfaces all failure messages', async () => {
+            const reqAgree1 = makeUuid('10000001', 1);
+            const reqAgree2 = makeUuid('10000001', 2);
+            const reqOverrule = makeUuid('10000001', 3);
+            const reqReadOnly = makeUuid('10000001', 4);
 
             const comp = new CanonReviewQueueComponent();
             comp.ReviewQueueGroupsHandler = async () => ({
@@ -256,9 +257,10 @@ describe('Wave 5 Slice 5.4: Thin Stewards Review Queue, D41 Fleet View & D43 Del
                 EffectiveEpsilon: 0.16,
                 EffectiveMinPoints: 2,
                 Items: [
-                    { RequestID: reqAgree, ProposalID: makeUuid('20000001', 1), GraphID: GRAPH_A, GraphName: 'Core Canon', Title: 'Low Synonym Agree', Claim: 'Alias A', ProposalType: 'Add Synonym', ConceptTypeName: 'Term', ImpactLevel: 'Low', ConfidenceScore: 0.9, RequestedAt: '2026-12-01T00:01:00Z', AIReviewerDecision: 'Approve', CanApprove: true },
-                    { RequestID: reqOverrule, ProposalID: makeUuid('20000001', 2), GraphID: GRAPH_A, GraphName: 'Core Canon', Title: 'Low Synonym Overrule', Claim: 'Alias B', ProposalType: 'Add Synonym', ConceptTypeName: 'Term', ImpactLevel: 'Low', ConfidenceScore: 0.91, RequestedAt: '2026-12-01T00:02:00Z', AIReviewerDecision: 'Reject', CanApprove: true },
-                    { RequestID: reqReadOnly, ProposalID: makeUuid('20000001', 3), GraphID: GRAPH_A, GraphName: 'Core Canon', Title: 'Read-only item', Claim: 'No approve perm', ProposalType: 'Revise Concept', ConceptTypeName: 'Policy', ImpactLevel: 'Critical', ConfidenceScore: 0.7, RequestedAt: '2026-12-01T00:03:00Z', AIReviewerDecision: 'Approve', CanApprove: false },
+                    { RequestID: reqAgree1, ProposalID: makeUuid('20000001', 1), GraphID: GRAPH_A, GraphName: 'Core Canon', Title: 'Low Synonym Agree 1', Claim: 'Alias A1', ProposalType: 'Add Synonym', ConceptTypeName: 'Term', ImpactLevel: 'Low', ConfidenceScore: 0.9, RequestedAt: '2026-12-01T00:01:00Z', AIReviewerDecision: 'Approve', OverruleRequiredForDecisions: ['Rejected'], CanApprove: true },
+                    { RequestID: reqAgree2, ProposalID: makeUuid('20000001', 2), GraphID: GRAPH_A, GraphName: 'Core Canon', Title: 'Low Synonym Agree 2', Claim: 'Alias A2', ProposalType: 'Add Synonym', ConceptTypeName: 'Term', ImpactLevel: 'Low', ConfidenceScore: 0.91, RequestedAt: '2026-12-01T00:02:00Z', AIReviewerDecision: 'Approve', OverruleRequiredForDecisions: ['Rejected'], CanApprove: true },
+                    { RequestID: reqOverrule, ProposalID: makeUuid('20000001', 3), GraphID: GRAPH_A, GraphName: 'Core Canon', Title: 'Needs Revision Item', Claim: 'Alias B', ProposalType: 'Add Synonym', ConceptTypeName: 'Term', ImpactLevel: 'Low', ConfidenceScore: 0.85, RequestedAt: '2026-12-01T00:03:00Z', AIReviewerDecision: 'Needs Revision', OverruleRequiredForDecisions: ['Approved', 'Provisional'], CanApprove: true },
+                    { RequestID: reqReadOnly, ProposalID: makeUuid('20000001', 4), GraphID: GRAPH_A, GraphName: 'Core Canon', Title: 'Read-only item', Claim: 'No approve perm', ProposalType: 'Revise Concept', ConceptTypeName: 'Policy', ImpactLevel: 'Critical', ConfidenceScore: 0.7, RequestedAt: '2026-12-01T00:04:00Z', AIReviewerDecision: 'Approve', OverruleRequiredForDecisions: ['Rejected'], CanApprove: false },
                 ],
                 Groups: [
                     {
@@ -269,7 +271,17 @@ describe('Wave 5 Slice 5.4: Thin Stewards Review Queue, D41 Fleet View & D43 Del
                         ProposalTypeSummary: 'Add Synonym',
                         HighestImpactLevel: 'Low',
                         BatchEligible: true,
-                        Items: [{ RequestID: reqAgree, ConceptTypeName: 'Term' }, { RequestID: reqOverrule, ConceptTypeName: 'Term' }],
+                        Items: [{ RequestID: reqAgree1, ConceptTypeName: 'Term' }, { RequestID: reqAgree2, ConceptTypeName: 'Term' }],
+                    },
+                    {
+                        GroupID: 'canon-review-group-1',
+                        ClusterIndex: 1,
+                        Label: 'Mixed Overrule Group (2 requests)',
+                        Color: 'var(--mj-brand-primary)',
+                        ProposalTypeSummary: 'Add Synonym',
+                        HighestImpactLevel: 'Low',
+                        BatchEligible: true,
+                        Items: [{ RequestID: reqAgree1, ConceptTypeName: 'Term' }, { RequestID: reqOverrule, ConceptTypeName: 'Term' }],
                     },
                 ],
             });
@@ -278,39 +290,59 @@ describe('Wave 5 Slice 5.4: Thin Stewards Review Queue, D41 Fleet View & D43 Del
             expect(comp.GroupingBasis).toBe('wording');
             expect(comp.EffectiveEpsilon).toBe(0.16);
             expect(comp.EffectiveMinPoints).toBe(2);
-            expect(comp.BatchGroups).toHaveLength(1);
+            expect(comp.BatchGroups).toHaveLength(2);
             expect(comp.CanBatchApproveGroup(comp.BatchGroups[0])).toBe(true);
+            // Finding 1082: group containing any item where Approve overrules visible AI is excluded from Approve All
+            expect(comp.CanBatchApproveGroup(comp.BatchGroups[1])).toBe(false);
+
+            // Finding 1082: BatchSettleGroup refuses overruling group even if selected item has text in HumanOverruleReasonInput
+            const batchSpy = vi.fn();
+            comp.BatchSettleHandler = batchSpy;
+            comp.HumanOverruleReasonInput = 'Selected item note that must never leak to batch';
+            await comp.BatchSettleGroup(comp.BatchGroups[1], 'Approved');
+            expect(comp.LoadError).toContain('overrules a visible AI reviewer recommendation');
+            expect(batchSpy).not.toHaveBeenCalled();
 
             // Finding 1015: non-approver cannot settle single item
             const readOnlyItem = comp.VisibleItems.find((i) => i.RequestID === reqReadOnly)!;
             await comp.SettleSingleItem(readOnlyItem, 'Approved');
             expect(comp.LoadError).toContain('do not have Approve permission');
 
-            // Finding 1047: single-item overrule requires non-empty HumanOverruleReason
+            // Finding 1081: server OverruleRequiredForDecisions flags Needs Revision + Provisional as overrule
             const overruleItem = comp.VisibleItems.find((i) => i.RequestID === reqOverrule)!;
+            expect(comp.WillOverruleAI(overruleItem, 'Provisional')).toBe(true);
             comp.HumanOverruleReasonInput = '';
-            await comp.SettleSingleItem(overruleItem, 'Approved');
+            await comp.SettleSingleItem(overruleItem, 'Provisional');
             expect(comp.LoadError).toContain('Human Overrule Reason');
 
-            // Finding 1014: batch settle with 1 agreeing + 1 overruling sends ItemOverruleReasons ONLY for reqOverrule!
+            // Finding 1115: partial batch settlement removes settled items from VisibleItems & BatchGroups AND surfaces EVERY failure message
             let capturedBatchPayload: { ItemOverruleReasons?: Readonly<Record<string, string>>; ResponseText?: string | null } | undefined;
             comp.BatchSettleHandler = async (input) => {
                 capturedBatchPayload = { ItemOverruleReasons: input.ItemOverruleReasons, ResponseText: input.ResponseText };
                 return {
-                    Success: true,
+                    Success: false,
                     TotalRequested: input.RequestIDs.length,
-                    SucceededCount: input.RequestIDs.length,
-                    FailedCount: 0,
+                    SucceededCount: 1,
+                    FailedCount: 2,
                     MaxBatchSize: 50,
                     BatchSizeLimitReached: false,
-                    Results: input.RequestIDs.map((id) => ({ RequestID: id, Succeeded: true, ErrorMessage: null, RecordedStatus: 'Approved' })),
+                    Results: [
+                        { RequestID: reqAgree1, Succeeded: true, ErrorMessage: null, RecordedStatus: 'Approved' },
+                        { RequestID: reqAgree2, Succeeded: false, ErrorMessage: 'Failure detail alpha', RecordedStatus: null },
+                        { RequestID: makeUuid('10000099', 9), Succeeded: false, ErrorMessage: 'Failure detail beta', RecordedStatus: null },
+                    ],
                 };
             };
-            comp.HumanOverruleReasonInput = 'Verified billing alias in ledger';
             await comp.BatchSettleGroup(comp.BatchGroups[0], 'Approved');
-            expect(capturedBatchPayload?.ItemOverruleReasons).toEqual({ [reqOverrule]: 'Verified billing alias in ledger' });
-            expect(capturedBatchPayload?.ItemOverruleReasons?.[reqAgree]).toBeUndefined();
+            expect(capturedBatchPayload?.ItemOverruleReasons).toBeUndefined();
             expect(capturedBatchPayload?.ResponseText).toBeNull();
+            // Settled item removed from VisibleItems and group with <2 remaining items removed from BatchGroups
+            expect(comp.VisibleItems.some((i) => i.RequestID === reqAgree1)).toBe(false);
+            expect(comp.VisibleItems.some((i) => i.RequestID === reqAgree2)).toBe(true);
+            expect(comp.BatchGroups.some((g) => g.GroupID === 'canon-review-group-0')).toBe(false);
+            // Every batch failure message is surfaced without truncation
+            expect(comp.LoadError).toContain('Failure detail alpha');
+            expect(comp.LoadError).toContain('Failure detail beta');
 
             // Finding 1016: grouping failure surfaces LoadError instead of silently showing empty groups
             comp.ReviewQueueGroupsHandler = async () => ({
