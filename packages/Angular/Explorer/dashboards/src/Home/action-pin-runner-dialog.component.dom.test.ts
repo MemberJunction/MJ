@@ -96,7 +96,6 @@ describe('ActionPinRunnerDialogComponent (DOM)', () => {
     while (mountedRoots.length > 0) {
       mountedRoots.pop()?.remove();
     }
-    document.body.innerHTML = '';
   });
 
   it('renders nothing when not visible', () => {
@@ -111,18 +110,18 @@ describe('ActionPinRunnerDialogComponent (DOM)', () => {
     expect(Query(fixture, '.mj-dialog-backdrop')).toBeNull();
   });
 
-  it('renders accessible dialog semantics, title from the pin display name, and the hero banner', () => {
+  it('renders accessible dialog semantics, "Run Action" title, and the hero banner with pin identity', () => {
     const fixture = render(true);
     const dialog = Query(fixture, '.mj-dialog-container');
     expect(dialog).not.toBeNull();
     expect(dialog?.getAttribute('role')).toBe('dialog');
     expect(dialog?.getAttribute('aria-modal')).toBe('true');
     expect(dialog?.getAttribute('aria-labelledby')).toBeTruthy();
-    expect(Text(fixture, '.mj-dialog-title')).toBe('Send Welcome Email');
+    expect(Text(fixture, '.mj-dialog-title')).toBe('Run Action');
     expect(Text(fixture, '.apr-hero-title')).toContain('Send Welcome Email');
   });
 
-  it('uses full-screen phone mode on mobile viewports for its 480px desktop width', () => {
+  it('configures PhoneMode="full" and --full class for its 480px desktop width', () => {
     const fixture = render(true);
     const mjDialog = fixture.debugElement.query(By.directive(MJDialogComponent)).componentInstance as MJDialogComponent;
     expect(mjDialog.PhoneMode).toBe('full');

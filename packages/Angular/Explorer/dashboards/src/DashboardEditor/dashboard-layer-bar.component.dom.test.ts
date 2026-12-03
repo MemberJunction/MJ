@@ -121,17 +121,23 @@ describe('DashboardLayerBarComponent (DOM)', () => {
         expect(dialog).not.toBeNull();
         expect(dialog?.getAttribute('role')).toBe('alertdialog');
         expect(dialog?.getAttribute('aria-modal')).toBe('true');
+        expect(dialog?.getAttribute('aria-describedby')).toBe('layer-reset-dialog-desc');
+        expect(Text(fixture, '#layer-reset-dialog-desc')).toContain('customizations');
         expect(Text(fixture, '.mj-dialog-title')).toContain('Role Default (Sales)');
 
         // Save-snapshot checkbox is checked by default
         const checkbox = Query(fixture, '.reset-snapshot-checkbox') as HTMLInputElement;
         expect(checkbox.checked).toBe(true);
 
-        // Confirm button is on the LEFT, Cancel button is on the RIGHT
+        // Confirm button (primary) is on the LEFT, Cancel button (secondary) is on the RIGHT at default size
         const actionBtns = QueryAll(fixture, 'mj-dialog-actions button');
         expect(actionBtns).toHaveLength(2);
         expect(actionBtns[0].classList.contains('layer-reset-confirm-btn')).toBe(true);
+        expect(actionBtns[0].classList.contains('mj-btn--primary')).toBe(true);
+        expect(actionBtns[0].classList.contains('mj-btn--sm')).toBe(false);
         expect(actionBtns[1].classList.contains('layer-reset-cancel-btn')).toBe(true);
+        expect(actionBtns[1].classList.contains('mj-btn--secondary')).toBe(true);
+        expect(actionBtns[1].classList.contains('mj-btn--sm')).toBe(false);
 
         // Type an optional snapshot name and confirm
         const nameInput = Query(fixture, '.reset-snapshot-name-input') as HTMLInputElement;

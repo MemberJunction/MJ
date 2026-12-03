@@ -90,7 +90,6 @@ describe('ActionPinConfigDialogComponent (DOM)', () => {
     while (mountedRoots.length > 0) {
       mountedRoots.pop()?.remove();
     }
-    document.body.innerHTML = '';
   });
 
   it('renders nothing when not visible', () => {
@@ -108,7 +107,7 @@ describe('ActionPinConfigDialogComponent (DOM)', () => {
     expect(Text(fixture, '.apc-action-chip')).toContain('Run Report');
   });
 
-  it('uses full-screen phone mode on mobile viewports for its 640px desktop width', () => {
+  it('configures PhoneMode="full" and --full class for its 640px desktop width', () => {
     const fixture = render();
     const mjDialog = fixture.debugElement.query(By.directive(MJDialogComponent)).componentInstance as MJDialogComponent;
     expect(mjDialog.PhoneMode).toBe('full');

@@ -467,6 +467,7 @@
     [Visible]="ResetDialogOpen"
     [Role]="'alertdialog'"
     [Title]="'Reset layout to ' + BaseDefaultLabel + '?'"
+    [AriaDescribedBy]="'layer-reset-dialog-desc'"
     [Width]="440"
     (Close)="CloseResetDialog()">
     <div class="reset-dialog-body">
@@ -508,7 +509,6 @@
         type="button"
         mjButton
         Variant="primary"
-        Size="sm"
         class="layer-reset-confirm-btn"
         [Disabled]="IsSaving"
         (click)="OnConfirmReset()">
@@ -518,8 +518,7 @@
       <button
         type="button"
         mjButton
-        Variant="outline"
-        Size="sm"
+        Variant="secondary"
         class="layer-reset-cancel-btn"
         (click)="CloseResetDialog()">
         Cancel
