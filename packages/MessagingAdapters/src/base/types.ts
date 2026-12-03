@@ -166,9 +166,10 @@ export interface MessagingAdapterSettings {
 
     /**
      * Pins the adapter to {@link DefaultAgentName}. A message with no thread agent goes to the default
-     * agent, and agent names in the message or the thread never select an agent. A thread follow-up
-     * goes to the agent that last answered in the thread, so after a handoff the agent that took over
-     * continues. Agent bots, which serve one agent, set it to true.
+     * agent, and agent names in the message or the thread never select an agent. When the platform gives
+     * no thread history (Teams), a follow-up goes to the agent that last answered in the conversation,
+     * so after a handoff the agent that took over continues. Agent bots, which serve one agent, set it
+     * to true.
      */
     LockToDefaultAgent?: boolean;
 

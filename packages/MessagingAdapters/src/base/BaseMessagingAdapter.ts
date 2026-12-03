@@ -924,7 +924,7 @@ export abstract class BaseMessagingAdapter {
         rememberedAgentId?: string
     ): Promise<ResolveAgentResult> {
         if (this.settings.LockToDefaultAgent) {
-            return this.resolveLockedAgent(contextUser, rememberedAgentId);
+            return this.resolveRememberedOrDefaultAgent(contextUser, rememberedAgentId);
         }
         const mentionedNames = message.MentionedAgentNames ?? [];
 
@@ -952,20 +952,11 @@ export abstract class BaseMessagingAdapter {
         if (threadOutcome.refusalMessage) {
             return { agent: null, multiAgentNote: null, refusalMessage: threadOutcome.refusalMessage };
         }
-        if (rememberedAgentId) {
-            const rememberedOutcome = await this.resolveRememberedAgent(rememberedAgentId, contextUser);
-            if (rememberedOutcome.agent) {
-                return { agent: rememberedOutcome.agent, multiAgentNote: null };
-            }
-            if (rememberedOutcome.refusalMessage) {
-                return { agent: null, multiAgentNote: null, refusalMessage: rememberedOutcome.refusalMessage };
-            }
-        }
-        return this.authorizeDefaultAgent(contextUser, null);
+        return this.resolveRememberedOrDefaultAgent(contextUser, rememberedAgentId);
     }
 
-    /** The agent of a locked adapter: the thread's remembered agent, else the default agent. */
-    private async resolveLockedAgent(contextUser: UserInfo, rememberedAgentId?: string): Promise<ResolveAgentResult> {
+    /** The thread's remembered agent if `contextUser` may use it, else the default agent. */
+    private async resolveRememberedOrDefaultAgent(contextUser: UserInfo, rememberedAgentId?: string): Promise<ResolveAgentResult> {
         if (rememberedAgentId) {
             const remembered = await this.resolveRememberedAgent(rememberedAgentId, contextUser);
             if (remembered.agent) {
