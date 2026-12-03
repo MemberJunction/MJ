@@ -27,6 +27,8 @@ import {
     BuildConversationReadableSqlPredicate,
     ConversationPostRunViewHook,
     ConversationPreRunViewHook,
+    CountReadableAnchoredMatchesKeyset,
+    GetAnchoredCountMaxKeysetPages,
     GetConversationAnchoredPreResolutionStats,
     GetPendingSplitAnchoredCount,
     GetResolvedSupportComplianceScope,
@@ -37,6 +39,7 @@ import {
     ResetConversationAnchoredPreResolutionStats,
     ResolveSupportComplianceReadScope,
     RunWithConversationReadSecurityCache,
+    SetAnchoredCountMaxKeysetPages,
     SetAnchoredPrecomputeLimit,
     SUPPORT_COMPLIANCE_ROLE_NAME,
 } from '../index';
@@ -776,5 +779,122 @@ describe('Wave 1 Follow-up (Items 1-3, 5, 6): SQL readable-set predicate, count_
             provider
         );
         expect(anchoredPostRes.TotalRowCount).toBe(0);
+    });
+
+    it('Push 3 Fix 1 & 2: keyset count enforces limits-config page ceiling (logs once, returns lower bound) and treats failed pages as lower bound rather than end-of-stream', async () => {
+        ResetAnchoredOverflowLogForTest();
+        ResetConversationAnchoredPreResolutionStats();
+        SetAnchoredPrecomputeLimit(2);
+        SetAnchoredCountMaxKeysetPages(2);
+        try {
+            const readableEntId = 'e3000000-0000-4000-8000-000000000010';
+            const provider = makeProvider('sqlserver');
+            const readableEnt = new EntityInfo({
+                ID: readableEntId,
+                Name: 'ReadableCeilingTarget',
+                SchemaName: '__mj',
+                BaseView: 'vwReadableCeilingTarget',
+                BaseTable: 'ReadableCeilingTarget',
+                AllowCreateAPI: true,
+                AllowUpdateAPI: true,
+                AllowDeleteAPI: true,
+                Fields: [
+                    { ID: 'f-rc-id', EntityID: readableEntId, Sequence: 1, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true },
+                ],
+                Permissions: [
+                    { EntityID: readableEntId, RoleID: ROLE_UI_ID, Type: 'Allow', CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false },
+                ],
+            });
+            provider.Entities.push(readableEnt);
+            const userB = makeUser(USER_B_ID, 'UserB', [{ id: ROLE_UI_ID, name: 'UI' }], 'User', provider);
+
+            // 6 anchored rows -> needs 3 keyset pages of size 2, exceeding maxPages=2 ceiling!
+            const rows = Array.from({ length: 6 }, (_, i) => ({
+                ID: `f2000000-0000-4000-8000-00000000000${i + 1}`,
+                LinkedEntityID: readableEntId,
+                LinkedRecordID: `rec-${i + 1}`,
+                AnchorType: 'Record' as const,
+                AnchorKey: null,
+                AnchorMetadata: null,
+            }));
+
+            let pageCalls = 0;
+            vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+                RunView: vi.fn(async (p: RunViewParams) => {
+                    if (p.EntityName === 'ReadableCeilingTarget') {
+                        return { Success: true, Results: [{ ID: 'ok' }], RowCount: 1, TotalRowCount: 1 };
+                    }
+                    if (p.ResultType === 'count_only') {
+                        return { Success: true, Results: [], RowCount: 0, TotalRowCount: rows.length };
+                    }
+                    pageCalls++;
+                    const afterVal = p.AfterKey?.KeyValuePairs?.[0]?.Value;
+                    const remaining = afterVal ? rows.filter((r) => r.ID > String(afterVal)) : rows;
+                    const page = p.MaxRows ? remaining.slice(0, p.MaxRows) : remaining;
+                    return { Success: true, Results: page, RowCount: page.length, TotalRowCount: rows.length };
+                }),
+            } as unknown as RunView);
+
+            // 1. Page ceiling hit: stops at 2 pages (4 rows <= truth 6), flags IsLowerBound=true
+            const ceilingRes = await CountReadableAnchoredMatchesKeyset(
+                provider,
+                userB,
+                'MJ: Conversations',
+                'family',
+                { EntityName: 'MJ: Conversations', ResultType: 'count_only' },
+                'AnchorType IS NOT NULL',
+                async () => new Map()
+            );
+            expect(pageCalls).toBe(2);
+            expect(ceilingRes).toEqual({ Count: 4, IsLowerBound: true, Reason: 'ceiling' });
+
+            // Through ConversationPostRunViewHook, non-anchored SQL count (10) + anchored lower bound (4) = 14 with TotalRowCountIsLowerBound=true
+            const hooked = await ConversationPreRunViewHook(
+                { EntityName: 'MJ: Conversations', ResultType: 'count_only' },
+                userB,
+                provider
+            );
+            const postCeiling = await ConversationPostRunViewHook(
+                hooked,
+                { Success: true, Results: [], RowCount: 0, TotalRowCount: 10, UserViewObject: null, ExecutionTime: 1, ErrorMessage: '' },
+                userB,
+                provider
+            );
+            expect(postCeiling.TotalRowCount).toBe(14);
+            expect(postCeiling.TotalRowCountIsLowerBound).toBe(true);
+
+            // 2. Failed second page: returns partial count so far (2) with IsLowerBound=true and Reason='page-error'
+            let errPageCalls = 0;
+            vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+                RunView: vi.fn(async (p: RunViewParams) => {
+                    if (p.EntityName === 'ReadableCeilingTarget') {
+                        return { Success: true, Results: [{ ID: 'ok' }], RowCount: 1, TotalRowCount: 1 };
+                    }
+                    errPageCalls++;
+                    if (errPageCalls === 2) {
+                        return { Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ErrorMessage: 'Simulated transient timeout' };
+                    }
+                    return { Success: true, Results: rows.slice(0, 2), RowCount: 2, TotalRowCount: rows.length };
+                }),
+            } as unknown as RunView);
+
+            const errRes = await CountReadableAnchoredMatchesKeyset(
+                provider,
+                userB,
+                'MJ: Conversations',
+                'family',
+                { EntityName: 'MJ: Conversations', ResultType: 'count_only' },
+                'AnchorType IS NOT NULL',
+                async () => new Map()
+            );
+            expect(errRes).toEqual({ Count: 2, IsLowerBound: true, Reason: 'page-error' });
+
+            // Default ceiling comes from LimitsConfigResolver (25) when override is cleared
+            SetAnchoredCountMaxKeysetPages(null);
+            expect(GetAnchoredCountMaxKeysetPages()).toBe(25);
+        } finally {
+            SetAnchoredPrecomputeLimit(null);
+            SetAnchoredCountMaxKeysetPages(null);
+        }
     });
 });

@@ -1,4 +1,5 @@
 ---
+"@memberjunction/core": patch
 "@memberjunction/generic-database-provider": patch
 "@memberjunction/core-entities-server": patch
 "@memberjunction/server": patch

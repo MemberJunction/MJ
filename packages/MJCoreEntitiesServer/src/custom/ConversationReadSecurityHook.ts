@@ -786,7 +786,7 @@ export const ConversationPostRunViewHook: PostRunViewHook = async (
     if (!Array.isArray(results.Results) || results.Results.length === 0) {
         if (pendingSplit && pendingSplit.MainQueryIsNonAnchoredOnly && !supportScope) {
             try {
-                const anchoredCount = await CountReadableAnchoredMatchesKeyset(
+                const anchoredRes = await CountReadableAnchoredMatchesKeyset(
                     resolvedProvider,
                     contextUser,
                     pendingSplit.TargetEntityName,
@@ -799,7 +799,8 @@ export const ConversationPostRunViewHook: PostRunViewHook = async (
                     ...results,
                     Results: [],
                     RowCount: 0,
-                    TotalRowCount: (results.TotalRowCount ?? 0) + anchoredCount,
+                    TotalRowCount: (results.TotalRowCount ?? 0) + anchoredRes.Count,
+                    ...(anchoredRes.IsLowerBound ? { TotalRowCountIsLowerBound: true } : {}),
                 };
             } catch (error) {
                 LogError(
@@ -910,7 +911,7 @@ export const ConversationPostRunViewHook: PostRunViewHook = async (
             const scopedNonAnchored = AttachServerSecurityPredicate(nonAnchoredCountParams, pendingSplit.NonAnchoredSql);
             MarkInternalConversationSecurityQuery(scopedNonAnchored);
             const nonAnchoredRes = await rv.RunView(scopedNonAnchored, contextUser);
-            const anchoredCount = await CountReadableAnchoredMatchesKeyset(
+            const anchoredRes = await CountReadableAnchoredMatchesKeyset(
                 resolvedProvider,
                 contextUser,
                 pendingSplit.TargetEntityName,
@@ -922,7 +923,8 @@ export const ConversationPostRunViewHook: PostRunViewHook = async (
             if (nonAnchoredRes.Success) {
                 return {
                     ...finalFiltered,
-                    TotalRowCount: (nonAnchoredRes.TotalRowCount ?? 0) + anchoredCount,
+                    TotalRowCount: (nonAnchoredRes.TotalRowCount ?? 0) + anchoredRes.Count,
+                    ...(anchoredRes.IsLowerBound ? { TotalRowCountIsLowerBound: true } : {}),
                 };
             }
         }

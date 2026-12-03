@@ -3,6 +3,7 @@ import {
     AttachServerSecurityPredicate,
     CompositeKey,
     IMetadataProvider,
+    LimitsConfigResolver,
     LogError,
     LogStatus,
     RunView,
@@ -63,9 +64,31 @@ const MAX_INLINE_ANCHORED_IDS = 10000;
 
 const ANCHORED_RESOLUTION_CACHE_ALS_KEY = '___MJ_CONVERSATION_ANCHORED_RESOLUTION_ALS___';
 const ANCHORED_OVERFLOW_LOGGED_KEY = '___MJ_CONVERSATION_ANCHORED_OVERFLOW_LOGGED___';
+const ANCHORED_COUNT_CEILING_LOGGED_KEY = '___MJ_CONVERSATION_ANCHORED_COUNT_CEILING_LOGGED___';
 const ANCHORED_PRECOMPUTE_LIMIT_KEY = '___MJ_CONVERSATION_ANCHORED_PRECOMPUTE_LIMIT___';
+const ANCHORED_MAX_KEYSET_PAGES_KEY = '___MJ_CONVERSATION_ANCHORED_MAX_KEYSET_PAGES___';
 const ANCHORED_STATS_KEY = '___MJ_CONVERSATION_ANCHORED_STATS___';
 const PARAMS_ANCHORED_RESOLUTION_SYMBOL = Symbol.for('__MJ_CONVERSATION_ANCHORED_RESOLUTION__');
+
+/** Result returned by {@link CountReadableAnchoredMatchesKeyset}. */
+export interface AnchoredKeysetCountResult {
+    /** Readable anchored rows counted across scanned keyset pages (never above the true count). */
+    readonly Count: number;
+    /** True when the keyset scan hit the configured page ceiling or encountered a failed page. */
+    readonly IsLowerBound: boolean;
+    /** Reason `IsLowerBound` was set, when applicable. */
+    readonly Reason?: 'ceiling' | 'page-error';
+}
+
+interface DirectChildKeysetRow {
+    ID?: string;
+    ConversationID?: string | null;
+}
+
+interface DetailChildKeysetRow {
+    ID?: string;
+    ConversationDetailID?: string | null;
+}
 
 export interface ConversationAnchoredResolutionStats {
     CandidateQueryCount: number;
@@ -192,9 +215,48 @@ export function SetAnchoredPrecomputeLimit(limit: number | null): void {
     store[ANCHORED_PRECOMPUTE_LIMIT_KEY] = Math.floor(limit);
 }
 
-/** Resets the process-wide "overflow already logged" latch (intended for unit/integration tests). */
+/** Resets the process-wide "overflow already logged" latches (intended for unit/integration tests). */
 export function ResetAnchoredOverflowLogForTest(): void {
-    delete getGlobalStore()[ANCHORED_OVERFLOW_LOGGED_KEY];
+    const store = getGlobalStore();
+    delete store[ANCHORED_OVERFLOW_LOGGED_KEY];
+    delete store[ANCHORED_COUNT_CEILING_LOGGED_KEY];
+}
+
+/**
+ * Returns the maximum number of keyset pages scanned during anchored overflow counting / resolution,
+ * sourced from `LimitsConfigResolver` (`Tuning.MaxAnchoredCountKeysetPages`, default 25) unless
+ * explicitly overridden via {@link SetAnchoredCountMaxKeysetPages}.
+ */
+export function GetAnchoredCountMaxKeysetPages(): number {
+    const override = getGlobalStore()[ANCHORED_MAX_KEYSET_PAGES_KEY];
+    if (typeof override === 'number' && Number.isFinite(override) && override >= 1) {
+        return Math.floor(override);
+    }
+    const resolved = LimitsConfigResolver.Instance.Resolve().Limits.Tuning.MaxAnchoredCountKeysetPages;
+    return typeof resolved === 'number' && Number.isFinite(resolved) && resolved >= 1
+        ? Math.floor(resolved)
+        : 25;
+}
+
+/** Overrides the anchored keyset page ceiling (pass `null` to restore `LimitsConfigResolver` value). */
+export function SetAnchoredCountMaxKeysetPages(maxPages: number | null): void {
+    const store = getGlobalStore();
+    if (maxPages === null || !Number.isFinite(maxPages) || maxPages < 1) {
+        delete store[ANCHORED_MAX_KEYSET_PAGES_KEY];
+        return;
+    }
+    store[ANCHORED_MAX_KEYSET_PAGES_KEY] = Math.floor(maxPages);
+}
+
+function logAnchoredCountCeilingOnce(maxPages: number, pageSize: number, countedSoFar: number): void {
+    const store = getGlobalStore();
+    if (store[ANCHORED_COUNT_CEILING_LOGGED_KEY]) {
+        return;
+    }
+    store[ANCHORED_COUNT_CEILING_LOGGED_KEY] = true;
+    LogStatus(
+        `[ConversationReadSecurity] Anchored keyset count reached page ceiling (${maxPages} pages x ${pageSize} rows/page; ${countedSoFar} readable anchored matches counted so far). Returning lower-bound TotalRowCount (TotalRowCountIsLowerBound=true).`
+    );
 }
 
 /**
@@ -562,10 +624,11 @@ async function runAnchoredCandidateResolution(
         stats.OverflowCount++;
         await logAnchoredOverflowOnce(provider, systemUser, limit, candidateExtraFilter);
 
+        const maxKeysetPages = GetAnchoredCountMaxKeysetPages();
         const readableIds: string[] = [];
         let inlineCapExceeded = false;
         let currentPage: AnchoredRowStub[] = res.Results.slice(0, limit);
-        while (currentPage.length > 0) {
+        for (let pageIdx = 0; pageIdx < maxKeysetPages && currentPage.length > 0; pageIdx++) {
             stats.KeysetPagesScanned++;
             const allowed = await FilterAnchoredConversationsForUser(provider, user, currentPage);
             for (const row of allowed) {
@@ -578,6 +641,11 @@ async function runAnchoredCandidateResolution(
                 }
             }
             if (currentPage.length < limit) {
+                break;
+            }
+            if (pageIdx + 1 >= maxKeysetPages) {
+                inlineCapExceeded = true;
+                logAnchoredCountCeilingOnce(maxKeysetPages, limit, readableIds.length);
                 break;
             }
             const lastRow = currentPage[currentPage.length - 1];
@@ -780,8 +848,9 @@ export async function CountReadableAnchoredMatchesKeyset(
     originalParams: RunViewParams,
     anchoredCandidateSql: string,
     hydrateConversations: (conversationIds: readonly string[]) => Promise<Map<string, AnchoredRowStub>>
-): Promise<number> {
+): Promise<AnchoredKeysetCountResult> {
     const limit = GetAnchoredPrecomputeLimit();
+    const maxPages = GetAnchoredCountMaxKeysetPages();
     const stats = getStatsObject();
     const rv = RunView.FromMetadataProvider(provider);
     const targetEntity =
@@ -799,7 +868,7 @@ export async function CountReadableAnchoredMatchesKeyset(
     let totalReadable = 0;
     let afterKey: CompositeKey | undefined;
 
-    while (true) {
+    for (let pageIdx = 0; pageIdx < maxPages; pageIdx++) {
         const pageParams: RunViewParams = {
             EntityName: originalParams.EntityName ?? targetEntityName,
             ViewID: originalParams.ViewID,
@@ -818,31 +887,71 @@ export async function CountReadableAnchoredMatchesKeyset(
         MarkInternalConversationSecurityQuery(scopedPage);
         stats.KeysetPagesScanned++;
 
-        const pageRes = await rv.RunView<Record<string, unknown>>(scopedPage, user);
-        if (!pageRes.Success || !Array.isArray(pageRes.Results) || pageRes.Results.length === 0) {
-            break;
-        }
+        let pageRowCount = 0;
+        let lastPk: string | undefined;
 
-        const rows = pageRes.Results;
         if (kind === 'family') {
-            const allowed = await FilterAnchoredConversationsForUser(provider, user, rows as unknown as AnchoredRowStub[]);
+            const pageRes = await rv.RunView<AnchoredRowStub>(scopedPage, user);
+            if (!pageRes.Success || !Array.isArray(pageRes.Results)) {
+                LogError(
+                    `CountReadableAnchoredMatchesKeyset: page ${pageIdx + 1} failed on ${targetEntityName}: ${
+                        pageRes.ErrorMessage || 'invalid RunView result'
+                    }`
+                );
+                return { Count: totalReadable, IsLowerBound: true, Reason: 'page-error' };
+            }
+            const rows = pageRes.Results;
+            if (rows.length === 0) {
+                return { Count: totalReadable, IsLowerBound: false };
+            }
+            const allowed = await FilterAnchoredConversationsForUser(provider, user, rows);
             totalReadable += allowed.length;
+            pageRowCount = rows.length;
+            lastPk = rows[rows.length - 1]?.ID;
         } else if (kind === 'direct-child') {
+            const pageRes = await rv.RunView<DirectChildKeysetRow>(scopedPage, user);
+            if (!pageRes.Success || !Array.isArray(pageRes.Results)) {
+                LogError(
+                    `CountReadableAnchoredMatchesKeyset: page ${pageIdx + 1} failed on ${targetEntityName}: ${
+                        pageRes.ErrorMessage || 'invalid RunView result'
+                    }`
+                );
+                return { Count: totalReadable, IsLowerBound: true, Reason: 'page-error' };
+            }
+            const rows = pageRes.Results;
+            if (rows.length === 0) {
+                return { Count: totalReadable, IsLowerBound: false };
+            }
             const convIds = rows
-                .map((r) => (typeof r['ConversationID'] === 'string' ? r['ConversationID'].trim() : ''))
+                .map((r) => (typeof r.ConversationID === 'string' ? r.ConversationID.trim() : ''))
                 .filter((id) => IsValidUUID(id));
             const hydrated = await hydrateConversations(convIds);
             const allowed = await FilterAnchoredConversationsForUser(provider, user, [...hydrated.values()]);
             const allowedNorms = new Set(allowed.map((a) => (a.ID ? NormalizeUUID(a.ID) : '')).filter(Boolean));
             for (const row of rows) {
-                const cid = typeof row['ConversationID'] === 'string' ? row['ConversationID'].trim() : '';
+                const cid = typeof row.ConversationID === 'string' ? row.ConversationID.trim() : '';
                 if (cid && IsValidUUID(cid) && allowedNorms.has(NormalizeUUID(cid))) {
                     totalReadable++;
                 }
             }
+            pageRowCount = rows.length;
+            lastPk = rows[rows.length - 1]?.ID;
         } else if (kind === 'detail-child') {
+            const pageRes = await rv.RunView<DetailChildKeysetRow>(scopedPage, user);
+            if (!pageRes.Success || !Array.isArray(pageRes.Results)) {
+                LogError(
+                    `CountReadableAnchoredMatchesKeyset: page ${pageIdx + 1} failed on ${targetEntityName}: ${
+                        pageRes.ErrorMessage || 'invalid RunView result'
+                    }`
+                );
+                return { Count: totalReadable, IsLowerBound: true, Reason: 'page-error' };
+            }
+            const rows = pageRes.Results;
+            if (rows.length === 0) {
+                return { Count: totalReadable, IsLowerBound: false };
+            }
             const detailIds = rows
-                .map((r) => (typeof r['ConversationDetailID'] === 'string' ? r['ConversationDetailID'].trim() : ''))
+                .map((r) => (typeof r.ConversationDetailID === 'string' ? r.ConversationDetailID.trim() : ''))
                 .filter((id) => IsValidUUID(id));
             const detailToConv = await HydrateDetailConversationIds(provider, user, detailIds);
             const convIds = [...new Set(detailToConv.values())];
@@ -850,26 +959,34 @@ export async function CountReadableAnchoredMatchesKeyset(
             const allowed = await FilterAnchoredConversationsForUser(provider, user, [...hydrated.values()]);
             const allowedNorms = new Set(allowed.map((a) => (a.ID ? NormalizeUUID(a.ID) : '')).filter(Boolean));
             for (const row of rows) {
-                const did = typeof row['ConversationDetailID'] === 'string' ? row['ConversationDetailID'].trim() : '';
+                const did = typeof row.ConversationDetailID === 'string' ? row.ConversationDetailID.trim() : '';
                 const cid = did ? detailToConv.get(NormalizeUUID(did)) : undefined;
                 if (cid && allowedNorms.has(NormalizeUUID(cid))) {
                     totalReadable++;
                 }
             }
+            pageRowCount = rows.length;
+            lastPk = rows[rows.length - 1]?.ID;
+        } else {
+            return { Count: totalReadable, IsLowerBound: false };
         }
 
-        if (rows.length < limit) {
-            break;
+        if (pageRowCount < limit) {
+            return { Count: totalReadable, IsLowerBound: false };
         }
-        const lastRow = rows[rows.length - 1];
-        const lastPk = lastRow?.[pkName] ?? lastRow?.['ID'];
+        if (pageIdx + 1 >= maxPages) {
+            logAnchoredCountCeilingOnce(maxPages, limit, totalReadable);
+            return { Count: totalReadable, IsLowerBound: true, Reason: 'ceiling' };
+        }
         if (typeof lastPk !== 'string' || !IsValidUUID(lastPk)) {
-            break;
+            LogError(`CountReadableAnchoredMatchesKeyset: missing valid keyset cursor on ${targetEntityName} at page ${pageIdx + 1}`);
+            return { Count: totalReadable, IsLowerBound: true, Reason: 'page-error' };
         }
         afterKey = buildSinglePkKey(provider, targetEntityName, lastPk);
     }
 
-    return totalReadable;
+    logAnchoredCountCeilingOnce(maxPages, limit, totalReadable);
+    return { Count: totalReadable, IsLowerBound: true, Reason: 'ceiling' };
 }
 
 /**
