@@ -536,7 +536,7 @@ async function teardown(ctx: IntegrationCheckContext): Promise<void> {
     }
     try {
         const provider = sqlProvider(ctx);
-        await provider.ExecuteSQL(PsPredictionServing.TeardownSql(tag, (entityName) => tableOf(provider, entityName)), undefined, { isMutation: true, description: 'IT187: delete its fixtures' }, undefined);
+        await provider.ExecuteSQL(PsPredictionServing.TeardownSql(tag, (entityName) => tableOf(provider, entityName)), undefined, { isMutation: true, description: 'IT187: delete its fixtures' }, ctx.User);
     } catch (e) {
         console.warn(`      ⚠ IT187 teardown (fixtures): ${e instanceof Error ? e.message : String(e)}`);
     }
