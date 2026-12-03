@@ -949,11 +949,11 @@ export const CanonWave3AccessControlChecks: NamedCheck[] = [
                 AssertEqual(savedInServerWork, false, 'Finding 380 / D31: agent run (RunAsServerWork) MUST be refused enabling PublishNonHumanApprovals');
 
                 const aliceGraph = await ctx.Provider.GetEntityObject<MJGraphEntity>('MJ: Graphs', alice.User);
-                if (await aliceGraph.Load(canonGraph.ID)) {
-                    aliceGraph.PublishNonHumanApprovals = true;
-                    const aliceSaved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => aliceGraph.Save());
-                    AssertEqual(aliceSaved, false, 'Finding 380 / D31: non-approver MUST be refused enabling PublishNonHumanApprovals');
-                }
+                const aliceLoadedGraph = await aliceGraph.Load(canonGraph.ID);
+                Assert(aliceLoadedGraph, 'Finding 380 / D31: Alice with Read on canonGraph must be able to load the graph before testing refusal');
+                aliceGraph.PublishNonHumanApprovals = true;
+                const aliceSaved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => aliceGraph.Save());
+                AssertEqual(aliceSaved, false, 'Finding 380 / D31: non-approver MUST be refused enabling PublishNonHumanApprovals');
 
                 // Direct person request from Owner enables PublishNonHumanApprovals cleanly
                 canonGraph.PublishNonHumanApprovals = true;

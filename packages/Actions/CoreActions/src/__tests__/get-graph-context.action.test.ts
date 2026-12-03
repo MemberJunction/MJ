@@ -790,4 +790,57 @@ describe('GetGraphContextAction', () => {
             }
         });
     });
+
+    describe('Wave 4 Review 5: single host flag, BudgetStats, and Use permission (Findings 485, 487, 489)', () => {
+        it('Finding 485: ignores model-controlled UseCanonContextResolver=true when host flag is OFF', async () => {
+            delete process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED;
+            const result = await run([
+                { Name: 'Question', Value: 'Open AR' },
+                { Name: 'UseCanonContextResolver', Value: true },
+            ]);
+            expect(result.Success).toBe(true);
+            expect(result.ResultCode).toBe('SUCCESS');
+            // Routed through legacy ResolveConcepts (NOT CanonContextResolver, so BudgetStats is undefined)
+            expect(resolveSpy).toHaveBeenCalledTimes(1);
+            expect(result.BudgetStats).toBeUndefined();
+        });
+
+        it('Findings 485, 487, 489: host flag ON routes through CanonContextResolver, returns BudgetStats, respects opt-out false, and requires Use permission', async () => {
+            process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED = 'true';
+            try {
+                // 1. User with Read but NOT Use -> ACCESS_DENIED on explicit graph
+                const canUseSpy = vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValue(false);
+                const denied = await run([
+                    { Name: 'GraphName', Value: 'MJ Canon' },
+                    { Name: 'Question', Value: 'Open AR' },
+                ]);
+                expect(denied.Success).toBe(true);
+                expect(denied.ResultCode).toBe('ACCESS_DENIED');
+                expect(denied.NodeCount).toBe(0);
+
+                // 2. Opt-out UseCanonContextResolver=false still falls back to legacy path even when host flag is ON
+                const optedOut = await run([
+                    { Name: 'Question', Value: 'Open AR' },
+                    { Name: 'UseCanonContextResolver', Value: false },
+                ]);
+                expect(optedOut.Success).toBe(true);
+                expect(resolveSpy).toHaveBeenCalledTimes(1);
+                expect(optedOut.BudgetStats).toBeUndefined();
+
+                // 3. Host flag ON with Use permission returns BudgetStats on result and output params
+                canUseSpy.mockResolvedValue(true);
+                const params: ActionParam[] = [{ Name: 'Question', Value: 'Open AR', Type: 'Input' }];
+                const res = await new TestableGetGraphContextAction().RunForTest({
+                    ContextUser: caller,
+                    Params: params,
+                } as unknown as RunActionParams);
+                expect(res.Success).toBe(true);
+                expect(res.BudgetStats).toBeDefined();
+                expect(Array.isArray(res.BudgetStats?.CapsHit)).toBe(true);
+                expect(params.find((p) => p.Name === 'BudgetStats')?.Value).toEqual(res.BudgetStats);
+            } finally {
+                delete process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED;
+            }
+        });
+    });
 });

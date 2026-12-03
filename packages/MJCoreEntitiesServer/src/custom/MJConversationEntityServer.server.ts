@@ -35,6 +35,10 @@ import {
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { CheckAnonymousOwnershipKeyChange, IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
 import {
+    IsSuggestionAcceptInFlight,
+    IsSuggestionDispositionInFlight,
+} from './ConversationAndCommentDrivers';
+import {
     MarkInternalConversationSecurityQuery,
     UserCanReadConversation,
     type ConversationSecurityRow
@@ -572,9 +576,55 @@ async function checkConversationWriteAuthorization(entity: MJConversationEntityS
     if (!user || WellKnownUserSource.Instance.IsSystemUser(user)) {
         return null;
     }
-    if (entity.AnchorType && entity.LinkedEntityID && entity.LinkedRecordID) {
-        return null;
+
+    // Security invariant: previously stamped restrictedFields in AnchorMetadata are strictly
+    // monotonic for all non-system callers (including the thread author).
+    const anchorMetadataField =
+        typeof entity.GetFieldByName === 'function' ? entity.GetFieldByName('AnchorMetadata') : undefined;
+    if (anchorMetadataField?.Dirty) {
+        const oldMeta = ParseConversationAnchorMetadata(
+            anchorMetadataField.OldValue as string | null | undefined
+        );
+        const newMeta = ParseConversationAnchorMetadata(
+            entity.AnchorMetadataObject ?? entity.AnchorMetadata
+        );
+        const oldRestricted = oldMeta?.restrictedFields ?? [];
+        if (oldRestricted.length > 0) {
+            const newRestrictedLower = new Set(
+                (newMeta?.restrictedFields ?? [])
+                    .map((f) => f.trim().toLowerCase())
+                    .filter((f) => f.length > 0)
+            );
+            const removed = oldRestricted.filter(
+                (f) => !newRestrictedLower.has(f.trim().toLowerCase())
+            );
+            if (removed.length > 0) {
+                return `Previously stamped restrictedFields in AnchorMetadata cannot be removed (${removed.join(', ')}).`;
+            }
+        }
     }
+
+    // Legitimate Field Suggestion Accept / Reject / Supersede dispositions update IsResolved /
+    // ResolvedByUserID / ResolvedAt on the parent anchored conversation after target-record write
+    // authorization has succeeded, without altering anchor bindings or AnchorMetadata.
+    if (IsSuggestionAcceptInFlight(entity.ID) || IsSuggestionDispositionInFlight(entity.ID)) {
+        const anchorBindingFields = [
+            'AnchorMetadata',
+            'AnchorType',
+            'AnchorKey',
+            'LinkedEntityID',
+            'LinkedRecordID',
+        ] as const;
+        const anchorMutated = anchorBindingFields.some(
+            (fieldName) =>
+                typeof entity.GetFieldByName === 'function' &&
+                entity.GetFieldByName(fieldName)?.Dirty === true
+        );
+        if (!anchorMutated) {
+            return null;
+        }
+    }
+
     const ownerUserId =
         (typeof entity.GetFieldByName === 'function'
             ? (entity.GetFieldByName('UserID')?.OldValue as string | null | undefined)

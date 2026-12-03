@@ -184,6 +184,50 @@ export async function CreateFixtureGraph(
 
     cleanups.push(async () => {
         const safeGraphId = EscapeSQLString(graph.ID);
+        // Wave 4 (Slice 4.2 / W1B_M4): GraphStage records proposals + review requests referencing
+        // concepts and edges via FK_AIAgentProposal_AppliedConcept / FK_AIAgentProposal_AppliedEdge.
+        // Clean up proposal sources, proposals, and their linked review requests before deleting edges/concepts.
+        if (ctx.Provider.EntityByName('MJ: AI Agent Learning Cycle Proposals')) {
+            const rvCleanup = RunView.FromMetadataProvider(ctx.Provider);
+            const [edgeIdRes, conceptIdRes] = await rvCleanup.RunViews(
+                [
+                    { EntityName: 'MJ: Graph Edges', Fields: ['ID'], ExtraFilter: `GraphID = '${safeGraphId}'`, ResultType: 'simple', IgnoreMaxRows: true },
+                    { EntityName: 'MJ: Graph Concepts', Fields: ['ID'], ExtraFilter: `GraphID = '${safeGraphId}'`, ResultType: 'simple', IgnoreMaxRows: true },
+                ],
+                ctx.User,
+            );
+            const edgeIds = ((edgeIdRes?.Results ?? []) as Array<{ ID: string }>).map((r) => r.ID).filter(Boolean);
+            const conceptIds = ((conceptIdRes?.Results ?? []) as Array<{ ID: string }>).map((r) => r.ID).filter(Boolean);
+            const propClauses: string[] = [`PrimaryScopeRecordID = '${safeGraphId}'`];
+            if (conceptIds.length > 0) {
+                propClauses.push(`AppliedGraphConceptID IN (${conceptIds.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`);
+            }
+            if (edgeIds.length > 0) {
+                propClauses.push(`AppliedGraphEdgeID IN (${edgeIds.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`);
+            }
+            const propRes = await rvCleanup.RunView<{ ID: string; ApprovalRequestID: string | null }>(
+                {
+                    EntityName: 'MJ: AI Agent Learning Cycle Proposals',
+                    Fields: ['ID', 'ApprovalRequestID'],
+                    ExtraFilter: propClauses.join(' OR '),
+                    ResultType: 'simple',
+                    IgnoreMaxRows: true,
+                },
+                ctx.User,
+            );
+            const propRows = propRes.Success ? (propRes.Results ?? []) : [];
+            const propIds = propRows.map((p) => p.ID).filter(Boolean);
+            const reqIds = propRows.map((p) => p.ApprovalRequestID).filter((id): id is string => typeof id === 'string' && id.length > 0);
+            if (propIds.length > 0) {
+                const propIn = propIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+                await DeleteEntitiesByFilter(ctx, 'MJ: AI Agent Learning Cycle Proposal Sources', `ProposalID IN (${propIn})`);
+                await DeleteEntitiesByFilter(ctx, 'MJ: AI Agent Learning Cycle Proposals', `ID IN (${propIn})`);
+            }
+            if (reqIds.length > 0) {
+                const reqIn = reqIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+                await DeleteEntitiesByFilter(ctx, 'MJ: AI Agent Requests', `ID IN (${reqIn})`);
+            }
+        }
         await DeleteEntitiesByFilter(ctx, 'MJ: Graph Permissions', `GraphID = '${safeGraphId}'`);
         await DeleteEntitiesByFilter(ctx, 'MJ: Graph Edges', `GraphID = '${safeGraphId}'`);
         await execSql(
