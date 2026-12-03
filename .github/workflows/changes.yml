@@ -115,8 +115,15 @@ jobs:
           echo "Current version: $CURRENT_VERSION"
           echo "CURRENT_VERSION=$CURRENT_VERSION" >> $GITHUB_OUTPUT
 
+      # Edge-only rule: skipped when the pull request targets a line branch (lts/**). A line
+      # backport keeps next's migration filename and Flyway version byte-identical and ships as
+      # a patch (lts-process §12), so the next-minor naming and the minor-changeset rules cannot
+      # hold there. On a line, the metadata-migration / codegen-repair / security-exception
+      # labels and the review behind them are the gate (lts-process §4). The timestamp,
+      # duplicate-version, content and ID-determinism steps below still run on lts/**.
+      # This workflow triggers on pull_request only, so github.base_ref is always set.
       - name: Check migration filenames
-        if: steps.check_migrations.outputs.has_migrations == 'true'
+        if: steps.check_migrations.outputs.has_migrations == 'true' && !startsWith(github.base_ref, 'lts/')
         run: |
           CURRENT_VERSION="${{ steps.get_version.outputs.CURRENT_VERSION }}"
           IFS='.' read -ra VERSION_PARTS <<< "$CURRENT_VERSION"
@@ -273,8 +280,10 @@ jobs:
           header: migration-id-determinism
           delete: true
 
+      # Edge-only rule, skipped on lts/** for the same reason as "Check migration filenames"
+      # above: line ports ship as patches (lts-process §12), gated by labels and review (§4).
       - name: Check for minor version change
-        if: steps.check_migrations.outputs.has_migrations == 'true'
+        if: steps.check_migrations.outputs.has_migrations == 'true' && !startsWith(github.base_ref, 'lts/')
         run: |
           MIGRATION_FILES=$(git diff --name-only ${{ steps.base.outputs.sha }} ${{ github.sha }} | grep -E '^migrations/.*\.sql$' || true)
           if [ -n "$MIGRATION_FILES" ]; then
