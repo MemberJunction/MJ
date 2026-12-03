@@ -1,7 +1,7 @@
 import type express from 'express';
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 
-const API_KEY_KDF_SALT = randomBytes(16);
+const API_KEY_KDF_SALT = new Uint8Array(randomBytes(16));
 const SCRYPT_DERIVED_BYTES = 32;
 const MAX_API_KEY_LENGTH = 4096;
 const LOOPBACK_ADDRESSES = new Set<string>(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
