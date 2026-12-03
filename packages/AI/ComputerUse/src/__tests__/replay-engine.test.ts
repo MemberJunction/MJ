@@ -437,6 +437,44 @@ describe('ComputerUseEngine.Replay', () => {
         expect(adapter.typed).toEqual([{ selector: '#name', text: 'Co-Acme-2026' }]);
     });
 
+    it('matches a recorded element whose name holds a variable value', async () => {
+        const engine = new ComputerUseEngine();
+        const adapter = new FakeAdapter();
+        adapter.visible.set('#row2', true);
+        adapter.clickNavigates.set('#row2', 'http://localhost:4200/app/users?selected=1');
+        adapter.elements = [
+            Object.assign(new InteractiveElement(), { Index: 0, Role: 'checkbox', Name: 'Select cu-t076@regression.test', Selector: '#row2' }),
+        ];
+        engine.SetBrowserAdapter(adapter);
+
+        const step = clickStep('#row2');
+        step.Action.Target = Object.assign(new TraceTarget(), { Selector: '#row2', Role: 'checkbox', Name: 'Select %authUsername%' });
+        const params = baseParams();
+        params.VariableValues = { authUsername: 'cu-t076@regression.test' };
+
+        const result = await engine.Replay(trace([step]), params);
+
+        expect(result.Replay?.Steps[0].Outcome).toBe('hit');
+        expect(adapter.Url).toBe('http://localhost:4200/app/users?selected=1');
+        expect(step.Action.Target.Name).toBe('Select %authUsername%');
+    });
+
+    it('matches an entry URL that holds a variable value', async () => {
+        const engine = new ComputerUseEngine();
+        const adapter = new FakeAdapter();
+        adapter.Url = 'http://localhost:4200/app/people/Acme-2026';
+        adapter.visible.set('#edit', true);
+        engine.SetBrowserAdapter(adapter);
+
+        const params = baseParams();
+        params.VariableValues = { recordName: 'Acme-2026' };
+        const step = clickStep('#edit', { urlBefore: 'http://localhost:4200/app/people/%recordName%' });
+
+        const result = await engine.Replay(trace([step]), params);
+
+        expect(result.Replay?.Steps[0].Outcome).toBe('hit');
+    });
+
     it('scores Completed only when goal postconditions are met', async () => {
         const engine = new ComputerUseEngine();
         const adapter = new FakeAdapter();

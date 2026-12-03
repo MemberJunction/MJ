@@ -6,7 +6,7 @@
  * App-agnostic: operates only on the generic trace + browser types.
  */
 
-import { TraceStep, StepPrecondition, StepPostcondition, TraceTarget } from '../types/trace.js';
+import { TraceStep, StepPrecondition, StepPostcondition, TraceTarget, ComputerUseTrace, GoalPostcondition } from '../types/trace.js';
 import { ResolveElementByBox, TraceUrlMatches } from './trace.js';
 import {
     BrowserAction,
@@ -36,6 +36,42 @@ export function SubstituteVariables(text: string | undefined, values: Record<str
 /** @deprecated Use {@link SubstituteVariables}. */
 export function substituteVariables(text: string | undefined, values: Record<string, string>): string | undefined {
     return SubstituteVariables(text, values);
+}
+
+/**
+ * A copy of the trace for one replay, with the run's values in every `%name%` placeholder of its
+ * steps and goal postconditions: target names, URLs, guards and typed text. The recorder puts a
+ * placeholder in all of them, so the live page checks need the values back. Step instructions keep
+ * their placeholders, so a value never goes into a heal prompt. The given trace does not change.
+ */
+export function WithVariableValues(trace: ComputerUseTrace, values: Record<string, string>): ComputerUseTrace {
+    if (Object.keys(values).length === 0) {
+        return trace;
+    }
+    const live = Object.assign(new ComputerUseTrace(), trace);
+    live.Steps = trace.Steps.map(step =>
+        Object.assign(new TraceStep(), substituteDeep(step, values), { Instruction: step.Instruction }));
+    live.GoalPostconditions = trace.GoalPostconditions.map(goal =>
+        Object.assign(new GoalPostcondition(), substituteDeep(goal, values)));
+    return live;
+}
+
+/** Copies a recorded value, with the run's values in its `%name%` placeholders. Keeps class prototypes. */
+function substituteDeep(node: unknown, values: Record<string, string>): unknown {
+    if (typeof node === 'string') {
+        return SubstituteVariables(node, values);
+    }
+    if (Array.isArray(node)) {
+        return node.map(item => substituteDeep(item, values));
+    }
+    if (node && typeof node === 'object') {
+        const copy: Record<string, unknown> = Object.create(Object.getPrototypeOf(node));
+        for (const [key, value] of Object.entries(node)) {
+            copy[key] = substituteDeep(value, values);
+        }
+        return copy;
+    }
+    return node;
 }
 
 /**

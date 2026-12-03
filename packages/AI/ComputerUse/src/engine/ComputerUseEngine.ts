@@ -87,6 +87,7 @@ import {
     ReresolveTarget,
     ShouldAcceptHeal,
     IsSelectorHealable,
+    WithVariableValues,
 } from './replay.js';
 import type { GuardResult } from './replay.js';
 import {
@@ -334,7 +335,7 @@ export class ComputerUseEngine {
             await this.startTracingIfRequested(params);
             await this.runGlobalAuthCallback();
             await this.navigateToStartUrl(params, context);
-            result = await this.executeReplayLoop(trace, context, replay);
+            result = await this.executeReplayLoop(WithVariableValues(trace, params.VariableValues ?? {}), context, replay);
             return result;
         } catch (error) {
             if (error instanceof CancellationError) {

@@ -190,6 +190,8 @@ In the repo, a script is externalised to its own file — each test carries `"Re
 
 Recording **tokenizes** variable values rather than storing them. A typed password becomes `%authPassword%` in the script, and replay substitutes a fresh value at execution time.
 
+The placeholder goes into every text of the script, not only typed text: a checkbox named "Select cu-t076@regression.test" is stored as "Select %authUsername%", and a URL guard can hold one too. Replay puts the values back into target names, URLs and guards before it compares them with the live page. Step instructions keep the placeholder, so a value never goes into a heal prompt.
+
 Two consequences, both good: a script is safe to commit, and it stays valid when the value changes.
 
 ---
