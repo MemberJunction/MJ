@@ -39,6 +39,7 @@ export * from './custom/ResourcePermissions/ResourceData';
 export * from './custom/MessagingBots/messaging-bot-rules';
 export * from './custom/MessagingBots/messaging-bot-input';
 export * from './custom/MessagingBots/MJMessagingBotEntityExtended';
+export * from './custom/MessagingBots/teams-publisher-details';
 
 export * from './engines/component-metadata';
 export * from './engines/interactive-forms';
@@ -52,6 +53,7 @@ export * from './engines/RemoteOperationEngineBase';
 export * from './engines/UserInfoEngine';
 export * from './engines/UserRoutineEngine';
 export * from './engines/ApplicationSettingEngine';
+export * from './engines/MessagingBotEngine';
 export * from './engines/UserViewEngine';
 export * from './engines/FileStorageEngine';
 export * from './engines/MCPEngine';
