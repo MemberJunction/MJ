@@ -11,7 +11,28 @@ import { UserCache } from '@memberjunction/generic-database-provider';
 import { EscapeSQLString, IsValidUUID, NormalizeUUID } from '@memberjunction/global';
 
 const INTERNAL_CONVERSATION_SECURITY_SYMBOL = Symbol.for('__MJ_INTERNAL_CONVERSATION_SECURITY_PARAMS__');
+const CONVERSATION_SQL_SCOPED_EXACT_SYMBOL = Symbol.for('__MJ_CONVERSATION_SQL_SCOPED_EXACT__');
+const PENDING_SPLIT_ANCHORED_COUNT_SYMBOL = Symbol.for('__MJ_CONVERSATION_PENDING_SPLIT_ANCHORED_COUNT__');
 const IN_CLAUSE_CHUNK = 100;
+
+/**
+ * Metadata attached by `ConversationPreRunViewHook` when anchored conversation pre-resolution
+ * overflows `GetAnchoredPrecomputeLimit()` on a `count_only` (or extreme-cardinality paged) read.
+ * `ConversationPostRunViewHook` uses this to add the exact keyset-paged anchored readable count
+ * to the exact SQL non-anchored count without ever switching the read to capped counts.
+ */
+export interface PendingSplitAnchoredCount {
+    readonly TargetEntityName: string;
+    readonly Kind: ConversationEntityKind;
+    /** Dialect-quoted SQL predicate selecting only anchored candidate rows for `TargetEntityName`. */
+    readonly AnchoredCandidateSql: string;
+    /** Dialect-quoted SQL predicate selecting only non-anchored readable rows for `TargetEntityName`. */
+    readonly NonAnchoredSql: string;
+    /** Shallow snapshot of the original caller `RunViewParams` (ExtraFilter, Parameters, ViewID/ViewEntity). */
+    readonly OriginalParams: RunViewParams;
+    /** True when the main SQL query executed `NonAnchoredSql` for `count_only`. */
+    readonly MainQueryIsNonAnchoredOnly: boolean;
+}
 
 /** Conversation-family root and IS-A descendant entities. */
 export const CONVERSATION_FAMILY_ENTITIES: readonly string[] = [
@@ -56,6 +77,36 @@ export function IsInternalConversationSecurityQuery(params: object | null | unde
 /** Marks an internal lookup `RunViewParams` so security hooks do not recurse into themselves. */
 export function MarkInternalConversationSecurityQuery(params: object): void {
     (params as Record<symbol, boolean>)[INTERNAL_CONVERSATION_SECURITY_SYMBOL] = true;
+}
+
+/**
+ * Marks `params` as having an exact server-authored SQL readable-set predicate attached via
+ * `AttachServerSecurityPredicate`, so `PostRunView` hooks preserve exact DB `count_only` and
+ * paged `TotalRowCount` whenever zero rows are removed by the post-filter second check.
+ */
+export function MarkConversationSqlScopedExact(params: object): void {
+    (params as Record<symbol, boolean>)[CONVERSATION_SQL_SCOPED_EXACT_SYMBOL] = true;
+}
+
+/** Returns true when `ConversationPreRunViewHook` attached an exact SQL readable-set predicate. */
+export function IsConversationSqlScopedExact(params: object | null | undefined): boolean {
+    if (!params || typeof params !== 'object') {
+        return false;
+    }
+    return Boolean((params as Record<symbol, boolean | undefined>)[CONVERSATION_SQL_SCOPED_EXACT_SYMBOL]);
+}
+
+/** Attaches split anchored-count metadata on `params` via a non-serializable Symbol (never settable by clients). */
+export function SetPendingSplitAnchoredCount(params: object, info: PendingSplitAnchoredCount): void {
+    (params as Record<symbol, PendingSplitAnchoredCount>)[PENDING_SPLIT_ANCHORED_COUNT_SYMBOL] = info;
+}
+
+/** Reads any pending split anchored-count metadata attached by `ConversationPreRunViewHook`. */
+export function GetPendingSplitAnchoredCount(params: object | null | undefined): PendingSplitAnchoredCount | null {
+    if (!params || typeof params !== 'object') {
+        return null;
+    }
+    return (params as Record<symbol, PendingSplitAnchoredCount | undefined>)[PENDING_SPLIT_ANCHORED_COUNT_SYMBOL] ?? null;
 }
 
 export function ClassifyConversationEntity(
@@ -211,7 +262,8 @@ export async function FilterReadableConversationChildren<TRow>(
     entityName: string,
     kind: 'direct-child' | 'detail-child',
     originalFields: string[] | undefined,
-    resolveReadableConversationIds: (conversationIds: readonly string[]) => Promise<Set<string>>
+    resolveReadableConversationIds: (conversationIds: readonly string[]) => Promise<Set<string>>,
+    isSqlScopedExact = false
 ): Promise<RunViewResult> {
     const rawRows: TRow[] = Array.isArray(results.Results) ? (results.Results as TRow[]) : [];
     const rowConvIds: Array<string | null> = new Array<string | null>(rawRows.length).fill(null);
@@ -293,15 +345,19 @@ export async function FilterReadableConversationChildren<TRow>(
 
     const isPaged = (results.TotalRowCount ?? rawRows.length) > rawRows.length;
     const removedCount = rawRows.length - keptRows.length;
-    if (removedCount === 0 && !originalFields && !isPaged) {
+    const preserveExactTotal = isSqlScopedExact && removedCount === 0;
+    if (removedCount === 0 && !originalFields && (!isPaged || preserveExactTotal)) {
         return results;
     }
+    const nextTotalRowCount = preserveExactTotal
+        ? (results.TotalRowCount ?? keptRows.length)
+        : isPaged
+            ? keptRows.length
+            : Math.max(0, (results.TotalRowCount ?? rawRows.length) - removedCount);
     return {
         ...results,
         Results: keptRows,
         RowCount: keptRows.length,
-        TotalRowCount: isPaged
-            ? keptRows.length
-            : Math.max(0, (results.TotalRowCount ?? rawRows.length) - removedCount),
+        TotalRowCount: nextTotalRowCount,
     };
 }
