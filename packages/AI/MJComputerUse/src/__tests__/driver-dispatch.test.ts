@@ -197,6 +197,21 @@ describe('dispatchRun tier selection', () => {
         expect(engine.replayCalls).toBe(0);
         expect(out.tier).toBe('llm');
     });
+
+    it('CU_FORCE_TIER=llm runs the model from the start for a test that has a script', async () => {
+        process.env.CU_FORCE_TIER = 'llm';
+        try {
+            const engine = new StubEngine(result('Completed'), result('Completed'));
+            const out = await driver.dispatch(engine as unknown as MJComputerUseEngine, params(), {}, ctx(fakeTest(scriptJson())));
+
+            expect(engine.replayCalls).toBe(0);
+            expect(engine.runCalls).toBe(1);
+            expect(out.tier).toBe('llm');
+            expect(out.fellBackToLlm).toBe(false);
+        } finally {
+            delete process.env.CU_FORCE_TIER;
+        }
+    });
 });
 
 describe('maybeRecordScript gating', () => {
@@ -243,10 +258,10 @@ describe('maybeRecordScript gating', () => {
         expect(test.ConfigurationObject?.ReplayScript?.Steps[0].Action.Target?.Selector).toBe('#old');
     });
 
-    it('a green fallback lands in the PENDING slot, leaving the promoted script alone', async () => {
+    it('does not record a green fallback, because the model started from what the failed replay left', async () => {
         const test = fakeTest(scriptJson());
         await driver.record(recordArgs(test, { tier: 'llm', fellBackToLlm: true }));
-        expect(test.ConfigurationObject?.PendingReplayScript).toBeDefined();
+        expect(test.ConfigurationObject?.PendingReplayScript).toBeUndefined();
         expect(test.ConfigurationObject?.ReplayScript?.Steps[0].Action.Target?.Selector).toBe('#old');
     });
 

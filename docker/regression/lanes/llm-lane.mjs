@@ -7,6 +7,9 @@
  *   names  --repo <root> --run <id>         prints the names to run (comma-separated)
  *   failed --repo <root> --run <id> --results <file> [--names a,b]
  *                                           prints the names (of the input, or of --names) that did not pass
+ *   clean  --repo <root> --run <id> --results <file> --log <file>
+ *                                           prints the names for the second run: the tests that did not
+ *                                           pass and the tests that passed only after a failed replay
  *   apply  --repo <root> --run <id> --results <file> --export <file> --log <file>
  *          [--retry <file> --retry-export <file> --retry-log <file>]
  *                                           writes the scripts, the not-scriptable list,
@@ -18,7 +21,7 @@ import { parseArgs } from 'node:util';
 import { ReadResults } from './lib/results.mjs';
 import { FailedNames, RunId, SplitTests } from './lib/pool.mjs';
 import { CoverProblem, NotRunByApp, PlanForStack } from './lib/plan.mjs';
-import { BuildScriptPrBody, ClassifyLlmLane, ParseRefusals, UpdateNotScriptable } from './lib/classify.mjs';
+import { BuildScriptPrBody, ClassifyLlmLane, CleanRunNames, ParseRefusals, UpdateNotScriptable } from './lib/classify.mjs';
 import { PickScript, RemoveScriptReference, SameScript, ScriptFileRef, SetScriptReference } from './lib/script-files.mjs';
 import {
     LaneDir, ReadAppVersion, ReadAppsStatus, ReadJsonIfExists, ReadJsonLines, ReadNotScriptable, ReadState, ReadTests, ReadText,
@@ -145,6 +148,11 @@ const commands = {
     plan,
     names: () => console.log(ReadState(values.repo, values.run, 'llm-plan.json').Input.join(',')),
     failed: () => console.log(FailedNames(values.names ? values.names.split(',') : ReadState(values.repo, values.run, 'llm-plan.json').Input, resultsOf(values.results)).join(',')),
+    clean: () => console.log(CleanRunNames(
+        ReadState(values.repo, values.run, 'llm-plan.json').Input,
+        resultsOf(values.results),
+        ParseRefusals(values.log && existsSync(values.log) ? ReadText(values.log) : ''),
+    ).join(',')),
     apply,
 };
 

@@ -9,8 +9,8 @@
 
 import { ComputerUseResult } from '../types/results.js';
 import { StepRecord } from '../types/judge.js';
-import type { ActionExecutionResult, BrowserAction, ClickAction, InteractiveElement } from '../types/browser.js';
-import { BoundingBox } from '../types/browser.js';
+import type { ActionExecutionResult, BrowserAction, ClickAction, InteractiveElement, KeyModifier } from '../types/browser.js';
+import { BoundingBox, ToKeyModifier } from '../types/browser.js';
 import {
     ComputerUseTrace,
     TraceStep,
@@ -273,6 +273,46 @@ const RECORDABLE_METHODS: Record<string, TraceActionMethod> = {
 /** Action types that are legal in a recordable run but produce NO trace step. */
 const DROPPED_TYPES = new Set(['Wait']);
 
+/** Action types that store the modifier keys held while they run. */
+const MODIFIER_CARRYING_TYPES = new Set(['Click', 'ClickElement', 'Keypress']);
+
+/**
+ * Applies a KeyDown / KeyUp of a modifier key to the keys held now. Returns true when
+ * the action was a KeyDown or KeyUp; such an action makes no trace step.
+ */
+function updateHeldModifiers(held: KeyModifier[], action: BrowserAction): boolean {
+    if (action.Type !== 'KeyDown' && action.Type !== 'KeyUp') {
+        return false;
+    }
+    const modifier = ToKeyModifier(action.Key);
+    if (!modifier) {
+        return true;
+    }
+    const at = held.indexOf(modifier);
+    if (action.Type === 'KeyDown' && at < 0) {
+        held.push(modifier);
+    } else if (action.Type === 'KeyUp' && at >= 0) {
+        held.splice(at, 1);
+    }
+    return true;
+}
+
+/** The keys held from earlier KeyDown actions, then the action's own modifiers, each one time. */
+function combineModifiers(held: KeyModifier[], own: KeyModifier[] | undefined): KeyModifier[] {
+    return [...held, ...(own ?? []).filter(m => !held.includes(m))];
+}
+
+/** Why a held-key action or an action made while a key is held cannot be recorded, or undefined when it can. */
+function heldKeyRefusal(stepNumber: number, action: BrowserAction, held: KeyModifier[]): string | undefined {
+    if ((action.Type === 'KeyDown' || action.Type === 'KeyUp') && !ToKeyModifier(action.Key)) {
+        return `step ${stepNumber} held the key "${action.Key}" (a recorded run can hold only Shift, Control, Alt or Meta)`;
+    }
+    if (held.length > 0 && action.Type in RECORDABLE_METHODS && !MODIFIER_CARRYING_TYPES.has(action.Type)) {
+        return `step ${stepNumber} used ${action.Type} while ${held.join('+')} was held (a held key is stored only on a click or a key press)`;
+    }
+    return undefined;
+}
+
 /**
  * Fraction of the union two boxes must share before they are treated as the same
  * element. Generous on purpose: a coordinate click's box and the element's own box
@@ -481,6 +521,7 @@ export function IsRecordableRun(result: ComputerUseResult): { recordable: boolea
     }
     // True while the element that has the keyboard focus is known from an earlier recorded action.
     let focusKnown = false;
+    const held: KeyModifier[] = [];
     for (const step of result.Steps) {
         if (step.Error) {
             return { recordable: false, reason: `step ${step.StepNumber} errored` };
@@ -489,6 +530,14 @@ export function IsRecordableRun(result: ComputerUseResult): { recordable: boolea
             return { recordable: false, reason: `step ${step.StepNumber} used tool calls (not deterministically replayable)` };
         }
         for (const { Action: action, HitSelector: hitSelector } of successfulResults(step)) {
+            const heldRefusal = heldKeyRefusal(step.StepNumber, action, held);
+            if (heldRefusal) {
+                return { recordable: false, reason: heldRefusal };
+            }
+            // A held modifier key keeps the focus where it is and makes no step of its own.
+            if (updateHeldModifiers(held, action)) {
+                continue;
+            }
             if (!DROPPED_TYPES.has(action.Type) && !(action.Type in RECORDABLE_METHODS)) {
                 return { recordable: false, reason: `step ${step.StepNumber} used non-replayable action ${action.Type}` };
             }
@@ -541,9 +590,10 @@ export function RecordTrace(options: RecordTraceOptions): ComputerUseTrace {
     trace.Viewport = viewport;
 
     let pendingCheckpoints: string[] = [];
+    const held: KeyModifier[] = [];
     for (const step of options.result.Steps) {
         pendingCheckpoints.push(...(step.CheckpointsConfirmed ?? []));
-        const distilled = distillStep(step, volatile, appOrigin, options.variableValues);
+        const distilled = distillStep(step, volatile, appOrigin, held, options.variableValues);
         if (distilled.length > 0 && pendingCheckpoints.length > 0) {
             distilled[0].CheckpointsSeen = pendingCheckpoints;
             pendingCheckpoints = [];
@@ -603,11 +653,14 @@ function successfulActions(step: StepRecord): BrowserAction[] {
  * successfully-executed, replayable action. The parent step's instruction +
  * urlBefore ride along; the first emitted step carries the URL precondition and
  * the last carries the navigation postcondition (when the step changed URL).
+ * `held` holds the modifier keys held at the start of the step; the step's
+ * KeyDown / KeyUp actions change it.
  */
 function distillStep(
     step: StepRecord,
     volatile: string[],
     appOrigin: string | undefined,
+    held: KeyModifier[],
     variableValues?: Record<string, string>
 ): TraceStep[] {
     const urlBefore = LocalizeTraceUrl(NormalizeTraceUrl(step.UrlBefore || step.Url, volatile), appOrigin);
@@ -621,14 +674,21 @@ function distillStep(
     const instruction = compactInstruction(tokenize(step.ControllerReasoning, variableValues) ?? '');
     const elementsByIndex = indexElements(step.InteractiveElements);
 
-    const results = successfulResults(step).filter(r => r.Action.Type in RECORDABLE_METHODS);
+    const results: ActionExecutionResult[] = [];
+    const heldDuring: KeyModifier[][] = [];
+    for (const r of successfulResults(step)) {
+        if (!updateHeldModifiers(held, r.Action) && r.Action.Type in RECORDABLE_METHODS) {
+            results.push(r);
+            heldDuring.push([...held]);
+        }
+    }
     const actions = results.map(r => r.Action);
     const out: TraceStep[] = [];
     actions.forEach((action, i) => {
         const traceStep = new TraceStep();
         traceStep.Instruction = instruction;
         traceStep.UrlBefore = urlBefore;
-        traceStep.Action = mapAction(action, elementsByIndex, volatile, variableValues, results[i].HitSelector);
+        traceStep.Action = mapAction(action, elementsByIndex, volatile, heldDuring[i], variableValues, results[i].HitSelector);
 
         const pre = new StepPrecondition();
         pre.WaitForTarget = traceStep.Action.Target !== undefined;
@@ -660,11 +720,20 @@ function indexElements(elements: InteractiveElement[]): Map<number, InteractiveE
     return map;
 }
 
-/** Translate one recordable browser action into a {@link TraceAction}. */
+/** Stores the modifier keys of a click on its trace action; a plain click stores none. */
+function setClickModifiers(ta: TraceAction, held: KeyModifier[], own: KeyModifier[] | undefined): void {
+    const modifiers = combineModifiers(held, own);
+    if (modifiers.length > 0) {
+        ta.Modifiers = modifiers;
+    }
+}
+
+/** Translate one recordable browser action into a {@link TraceAction}. `held` holds the modifier keys held from earlier KeyDown actions. */
 function mapAction(
     action: BrowserAction,
     elementsByIndex: Map<number, InteractiveElement>,
     volatile: string[],
+    held: KeyModifier[],
     variableValues?: Record<string, string>,
     hitSelector?: string
 ): TraceAction {
@@ -675,6 +744,7 @@ function mapAction(
         case 'Click':
             ta.Button = action.Button;
             ta.ClickCount = action.ClickCount;
+            setClickModifiers(ta, held, action.Modifiers);
             // A coordinate click names no element, so recover the one it landed on
             // from its box — that yields the same role/name/selector a ClickElement
             // would have recorded, and so the same replayability and healability.
@@ -686,6 +756,7 @@ function mapAction(
         case 'ClickElement':
             ta.Button = action.Button;
             ta.ClickCount = action.ClickCount;
+            setClickModifiers(ta, held, action.Modifiers);
             ta.Target = targetFromElement(elementsByIndex.get(action.Index));
             break;
         case 'Type':
@@ -702,8 +773,8 @@ function mapAction(
             ta.Target = action.Selector ? targetFromSelectorOrBox(action.Selector) : targetFromElement(elementsByIndex.get(action.Index));
             break;
         case 'Keypress':
-            // Modifiers and key are stored as one chord, for example "ControlOrMeta+a".
-            ta.Key = [...(action.Modifiers ?? []), action.Key].join('+');
+            // Held keys, modifiers and key are stored as one chord, for example "ControlOrMeta+a".
+            ta.Key = [...combineModifiers(held, action.Modifiers), action.Key].join('+');
             break;
         case 'Navigate':
             ta.Url = tokenize(NormalizeTraceUrl(action.Url, volatile), variableValues);

@@ -189,6 +189,10 @@ export function buildAppProfile(config: ComputerUseTestConfig): AppProfile {
  return BuildAppProfile(config);
 }
 
+/** Why a model run that followed a failed replay is not recorded. The regression lanes match its first words. */
+export const AFTER_FAILED_REPLAY_REFUSAL =
+    'the model ran after a failed replay, so it did not start from a clean state; run the test with CU_FORCE_TIER=llm to record a new script';
+
 /**
  * Test driver for Computer Use browser automation tests.
  *
@@ -889,9 +893,12 @@ export class ComputerUseTestDriver extends BaseTestDriver {
     ): Promise<{ result: ComputerUseResult; tier: ReplayTier; replayInfo?: ReplayInfo; fellBackToLlm: boolean }> {
         const trace = LoadScript(context.test);
         const appBuildHash = process.env.APP_BUILD_HASH ?? '';
-        const decision = config.forceTier
-            ? { tier: config.forceTier, reason: 'forced by config.forceTier' }
-            : decideReplayTier({ trace, currentGoal: params.Goal, currentBuildHash: appBuildHash });
+        const runTier = ReadReplayRunOverrides(process.env).ForceTier;
+        const decision = runTier
+            ? { tier: runTier, reason: 'forced for this run by CU_FORCE_TIER' }
+            : config.forceTier
+                ? { tier: config.forceTier, reason: 'forced by config.forceTier' }
+                : decideReplayTier({ trace, currentGoal: params.Goal, currentBuildHash: appBuildHash });
 
         if (decision.tier !== 'llm' && trace) {
             this.logToTestRun(context, 'info', `Tier: ${decision.tier} — ${decision.reason}`);
@@ -915,7 +922,7 @@ export class ComputerUseTestDriver extends BaseTestDriver {
             // performed was already done.
             this.logToTestRun(context, 'warn',
                 `Replay failed (${replayResult.Replay?.Diverged ?? 0} diverged step(s)) — the stored script is stale for this build; ` +
-                `restarting clean on the LLM tier and re-recording it`);
+                `restarting on the LLM tier`);
             onLlmRestart?.();
             const llmResult = await engine.Run(params);
             return { result: llmResult, tier: 'llm', replayInfo: replayResult.Replay, fellBackToLlm: true };
@@ -932,10 +939,12 @@ export class ComputerUseTestDriver extends BaseTestDriver {
      * Overwrite the test row's replay script when a green LLM leg is recordable.
      *
      * Skipped outright when the test sets `recordReplayScript: false`. Otherwise
-     * all four gates are required: the leg was LLM (re-recording a replay would
-     * launder healed selectors in without re-deriving them), status Passed, every
-     * gating oracle green, and the engine's own `isRecordableRun`. A save failure
-     * is logged and swallowed — it costs the next run a re-record.
+     * all five gates are required: the leg was LLM (re-recording a replay would
+     * launder healed selectors in without re-deriving them), the LLM leg did not
+     * follow a failed replay (the replay changed saved settings and data, so the
+     * model did not start from the state a replay starts from), status Passed,
+     * every gating oracle green, and the engine's own `isRecordableRun`. A save
+     * failure is logged and swallowed — it costs the next run a re-record.
      */
     protected async maybeRecordScript(args: {
         result: ComputerUseResult;
@@ -959,6 +968,10 @@ export class ComputerUseTestDriver extends BaseTestDriver {
             return;
         }
         if (gating.length > 0 && !gating.every(r => r.passed)) {
+            return;
+        }
+        if (fellBackToLlm) {
+            this.logToTestRun(context, 'info', `Not recording trace: ${AFTER_FAILED_REPLAY_REFUSAL}`);
             return;
         }
         const recordable = isRecordableRun(result);

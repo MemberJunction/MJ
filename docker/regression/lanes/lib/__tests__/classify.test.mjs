@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { ParseRefusals, ClassifyLlmLane, UpdateNotScriptable, BuildScriptPrBody } from '../classify.mjs';
+import { ParseRefusals, ClassifyLlmLane, CleanRunNames, UpdateNotScriptable, BuildScriptPrBody } from '../classify.mjs';
 
 describe('ParseRefusals', () => {
     it('reads the reason the recorder gave for each test', () => {
@@ -87,6 +87,41 @@ describe('ClassifyLlmLane', () => {
     it('counts an input test with no result as failed', () => {
         const result = ClassifyLlmLane({ ...base, Input: ['T025 - D'], FirstRun: [], RetryRun: [] });
         expect(result.failedTwice).toEqual([{ name: 'T025 - D', reason: 'no result for this test' }]);
+    });
+
+    it('removes the script of a test that passed only after a failed replay when the clean run with the model failed', () => {
+        const result = ClassifyLlmLane({
+            ...base, Input: ['T003 - F'], HadScript: ['T003 - F'], Refusals: { T003: AFTER_REPLAY },
+            FirstRun: [{ Name: 'T003 - F', Passed: true }],
+            RetryRun: [{ Name: 'T003 - F', Passed: false, Reason: 'goal not reached' }],
+        });
+        expect(result.staleScript).toEqual([{
+            name: 'T003 - F',
+            reason: 'the model passed only after the replay failed, and the clean run with the model failed (goal not reached)',
+        }]);
+        expect(result.failedTwice).toEqual([]);
+    });
+});
+
+const AFTER_REPLAY = 'the model ran after a failed replay, so it did not start from a clean state; run the test with CU_FORCE_TIER=llm to record a new script';
+
+describe('CleanRunNames', () => {
+    it('gives the tests that failed and the tests that passed only after a failed replay, in input order', () => {
+        const names = CleanRunNames(
+            ['T001 - A', 'T003 - B', 'T021 - C', 'T036 - D'],
+            [
+                { Name: 'T001 - A', Passed: true },
+                { Name: 'T003 - B', Passed: true },
+                { Name: 'T021 - C', Passed: false, Reason: 'x' },
+                { Name: 'T036 - D', Passed: true },
+            ],
+            { T003: AFTER_REPLAY, T036: 'step 4 matches no page element' },
+        );
+        expect(names).toEqual(['T003 - B', 'T021 - C']);
+    });
+
+    it('counts an input test with no result as failed', () => {
+        expect(CleanRunNames(['T025 - A'], [], {})).toEqual(['T025 - A']);
     });
 });
 

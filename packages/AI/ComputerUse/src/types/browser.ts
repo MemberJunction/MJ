@@ -39,6 +39,23 @@ export type BrowserAction =
  */
 export type KeyModifier = 'Shift' | 'Control' | 'Alt' | 'Meta' | 'ControlOrMeta';
 
+const KEY_MODIFIER_NAMES: Record<string, KeyModifier> = {
+    shift: 'Shift',
+    control: 'Control',
+    ctrl: 'Control',
+    alt: 'Alt',
+    option: 'Alt',
+    meta: 'Meta',
+    cmd: 'Meta',
+    command: 'Meta',
+    controlormeta: 'ControlOrMeta',
+};
+
+/** The modifier a key name stands for (case-insensitive, common aliases accepted), or undefined for any other key. */
+export function ToKeyModifier(name: string): KeyModifier | undefined {
+    return KEY_MODIFIER_NAMES[name.trim().toLowerCase()];
+}
+
 export class ClickAction {
     public readonly Type = 'Click' as const;
     /** X coordinate in viewport pixels */

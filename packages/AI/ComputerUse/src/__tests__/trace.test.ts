@@ -15,7 +15,10 @@ import { ComputerUseResult } from '../types/results.js';
 import { StepRecord, JudgeVerdict } from '../types/judge.js';
 import {
     ActionExecutionResult,
+    ClickAction,
     ClickElementAction,
+    KeyDownAction,
+    KeyUpAction,
     TypeIntoElementAction,
     NavigateAction,
     WaitAction,
@@ -323,6 +326,85 @@ describe('recordTrace (distillation)', () => {
         expect(trace.Steps[0].Precondition.UrlPattern).toBe('http://x/form');
         expect(trace.Steps[1].Action.Method).toBe('keypress');
         expect(trace.Steps[1].Precondition.UrlPattern).toBeUndefined();   // not the first action
+    });
+
+    it('records the modifier keys of a click on a listed element', () => {
+        const step = new StepRecord();
+        step.StepNumber = 1;
+        step.UrlBefore = 'http://x/app/home';
+        step.InteractiveElements = [element(4, 'tab', 'Queries', 'xpath=/nav/a[4]')];
+        step.ActionResults = [ok(Object.assign(clickEl(4), { Modifiers: ['Shift'] }))];
+
+        const trace = RecordTrace({ result: completedResult([step]), testId: 'T1', goal: 'g', recordedAt: RECORDED_AT });
+        expect(trace.Steps[0].Action).toMatchObject({ Method: 'click', Modifiers: ['Shift'] });
+    });
+
+    it('records every modifier of a selector click together with its button and click count', () => {
+        const click = Object.assign(new ClickAction(), { Selector: '#row-2', Button: 'right', ClickCount: 2, Modifiers: ['ControlOrMeta', 'Alt'] });
+        const step = new StepRecord();
+        step.StepNumber = 1;
+        step.UrlBefore = 'http://x/app/grid';
+        step.ActionResults = [ok(click)];
+
+        const trace = RecordTrace({ result: completedResult([step]), testId: 'T1', goal: 'g', recordedAt: RECORDED_AT });
+        expect(trace.Steps[0].Action).toMatchObject({ Method: 'click', Button: 'right', ClickCount: 2, Modifiers: ['ControlOrMeta', 'Alt'] });
+    });
+
+    it('stores a key held with KeyDown on the clicks made while it is held, and no step for the key itself', () => {
+        const step = new StepRecord();
+        step.StepNumber = 1;
+        step.UrlBefore = 'http://x/app/chat';
+        step.InteractiveElements = [element(1, 'option', 'Chat A', '#a'), element(2, 'option', 'Chat B', '#b'), element(3, 'button', 'Done', '#done')];
+        step.ActionResults = [
+            ok(Object.assign(new KeyDownAction(), { Key: 'Control' })),
+            ok(clickEl(1)),
+            ok(Object.assign(clickEl(2), { Modifiers: ['Control', 'Shift'] })),
+            ok(Object.assign(new KeyUpAction(), { Key: 'Control' })),
+            ok(clickEl(3)),
+        ];
+
+        const result = completedResult([step]);
+        expect(IsRecordableRun(result).recordable).toBe(true);
+        const trace = RecordTrace({ result, testId: 'T1', goal: 'g', recordedAt: RECORDED_AT });
+        expect(trace.Steps.map(s => s.Action.Modifiers)).toEqual([['Control'], ['Control', 'Shift'], undefined]);
+    });
+
+    it('keeps a held key across steps until its KeyUp, and adds it to a key press', () => {
+        const hold = new StepRecord();
+        hold.StepNumber = 1;
+        hold.UrlBefore = 'http://x/app/list';
+        hold.ActionResults = [ok(Object.assign(new KeyDownAction(), { Key: 'shift' }))];
+        const pick = new StepRecord();
+        pick.StepNumber = 2;
+        pick.UrlBefore = 'http://x/app/list';
+        pick.InteractiveElements = [element(7, 'row', 'Row 7', '#r7')];
+        pick.ActionResults = [ok(clickEl(7)), ok(Object.assign(new KeypressAction(), { Key: 'ArrowDown' }))];
+        const release = new StepRecord();
+        release.StepNumber = 3;
+        release.UrlBefore = 'http://x/app/list';
+        release.ActionResults = [ok(Object.assign(new KeyUpAction(), { Key: 'Shift' }))];
+
+        const result = completedResult([hold, pick, release]);
+        expect(IsRecordableRun(result).recordable).toBe(true);
+        const trace = RecordTrace({ result, testId: 'T1', goal: 'g', recordedAt: RECORDED_AT });
+        expect(trace.Steps).toHaveLength(2);
+        expect(trace.Steps[0].Action.Modifiers).toEqual(['Shift']);
+        expect(trace.Steps[1].Action.Key).toBe('Shift+ArrowDown');
+    });
+
+    it('refuses a run that types while a modifier key is held', () => {
+        const step = new StepRecord();
+        step.StepNumber = 1;
+        step.UrlBefore = 'http://x/form';
+        step.InteractiveElements = [element(1, 'textbox', 'Name', '#name')];
+        step.ActionResults = [
+            ok(Object.assign(new KeyDownAction(), { Key: 'Shift' })),
+            ok(Object.assign(new TypeIntoElementAction(), { Index: 1, Text: 'abc' })),
+        ];
+
+        const res = IsRecordableRun(completedResult([step]));
+        expect(res.recordable).toBe(false);
+        expect(res.reason).toContain('while Shift was held');
     });
 
     it('records a key press with modifiers as one chord', () => {

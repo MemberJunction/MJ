@@ -173,6 +173,9 @@ services:
       MJ_DEV_AUTH_ENABLED: "${MJ_DEV_AUTH_ENABLED:-true}"
       # Decrypts MoreCheese's shipped credentials (Skip dashboards, Dropbox source). Optional.
       MORECHEESE_SHARED_KEY: "${MORECHEESE_SHARED_KEY:-}"
+      # Model keys for the agents that tests run in Explorer (for example Sage in chat).
+      AI_VENDOR_API_KEY__GeminiLLM: "${AI_VENDOR_API_KEY__GeminiLLM:-}"
+      AI_VENDOR_API_KEY__AnthropicLLM: "${AI_VENDOR_API_KEY__AnthropicLLM:-}"
     ports:
       - "14000:4000"
     # Auto-restart if MJAPI crashes (e.g. OOM under heavy regression load)
@@ -289,11 +292,13 @@ services:
       TEST_NAMES: "${TEST_NAMES:-}"
       # Replay script run switches (all optional). SCRIPTED_LOGIN=true logs in
       # one time with a script. The CU_* switches are read by the Computer Use
-      # test driver: model fallback on/off, selector heal mode, script recording.
+      # test driver: model fallback on/off, selector heal mode, script recording, and
+      # the tier of every test (CU_FORCE_TIER=llm skips the replay).
       SCRIPTED_LOGIN: "${SCRIPTED_LOGIN:-}"
       CU_REPLAY_ALLOW_LLM_FALLBACK: "${CU_REPLAY_ALLOW_LLM_FALLBACK:-}"
       CU_REPLAY_HEAL: "${CU_REPLAY_HEAL:-}"
       CU_RECORD_REPLAY_SCRIPT: "${CU_RECORD_REPLAY_SCRIPT:-}"
+      CU_FORCE_TIER: "${CU_FORCE_TIER:-}"
       EXTRA_METADATA_DIRS: "${EXTRA_METADATA_DIRS:-}"
       # Variable-substitution payload for `{{baseUrl}}`, `{{authUsername}}`,
       # etc. inside test JSONs. Mode A leaves these empty; the entrypoint

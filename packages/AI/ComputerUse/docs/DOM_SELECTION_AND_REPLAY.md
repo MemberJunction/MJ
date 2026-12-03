@@ -71,11 +71,13 @@ A passing run is saved as a script only when each action can be done again from 
 - A click on a position that matches no extracted element. The recorder first looks for an element with the same box. If there is none, it uses the smallest element under the click point, but not one that scrolls and not one with more than 4 times the area of the click box. Before a position click the adapter reads the topmost DOM element at the point, and a listed element is a match only if it is that element or holds it, so an element that a popover covers is not a match. Row checkboxes with no role, expand arrows and clickable `div` cards are the usual cases.
 - A `Drag` action.
 - A `Type` action with no selector when the focus is not known. The focus is known after a click or a type on an element, and stays known through keypresses, waits and scrolls. Such a step is stored as a `type` step with no `Target`, and replay types with the keyboard.
+- A `KeyDown` of a key that is not a modifier, or an action other than a click or a key press while a modifier key is held.
 - A tool call.
+
+**Modifier keys.** A click stores the keys held during it in `Modifiers` (Shift, Control, Alt, Meta, ControlOrMeta), with its button and click count, and replay holds the same keys. The keys come from the click's own `Modifiers` and from a `KeyDown` that has no `KeyUp` yet, also from an earlier step. A `KeyDown` / `KeyUp` makes no step of its own. A `Keypress` stores its modifiers and the held keys as one chord.
 
 **The run is recorded, but the script can diverge:**
 
-- **Click modifiers are not stored.** A `Click` with `Modifiers` (Shift, Control) is stored as a plain click. A `Keypress` keeps its modifiers as one chord.
 - **Actions of one step share one element list.** The list is read at the start of the step. If the first action changes the page, the role, name and selector stored for a later action describe the page before the change.
 - **The entry URL of a step is a precondition.** When the app goes to a new page after a delay, the recorded URL can be the old page, and replay then sees the new one.
 - **Role and name are the repair signal.** A target whose name is its content (a code editor) or that has no stable name (a diagram node) cannot be found again after it changes.
@@ -99,7 +101,7 @@ Which tier a run takes is decided per test, from the script it already has (`eng
 If a replay diverges, the run **falls back to the model within the same attempt**. Three deliberate details:
 
 1. The fallback **restarts clean** rather than inheriting the failed replay's memo. Priming a fresh run with another run's partial progress made the agent behave as though work had been done that its context never performed.
-2. A replay is **never re-recorded** — that would launder healed selectors into storage without re-deriving them.
+2. A replay is **never re-recorded** — that would launder healed selectors into storage without re-deriving them. The fallback run is not recorded either: the failed replay already changed saved settings and data, so the model did not start from the state a replay starts from. To record a new script, run the test with `CU_FORCE_TIER=llm` (or `forceTier: 'llm'`) on a clean database; the regression LLM lane does this in its second run.
 3. A test can refuse the fallback with `AllowLLMFallback: false`, taking the divergence as the result. Default is `true`. Turn it off wherever a silent re-derivation would paper over the very regression the test exists to catch. That governs re-deriving the *whole goal*; to stop a *single step* being repaired during replay, see `replayHeal` in Part 4.
 
 ---

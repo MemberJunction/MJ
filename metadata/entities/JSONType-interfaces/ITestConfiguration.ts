@@ -128,6 +128,8 @@ export interface IReplayScriptAction {
     /** 1 = single click, 2 = double. */
     ClickCount?: number;
     Button?: 'left' | 'right' | 'middle';
+    /** Modifier keys held during the click; absent for a plain click. */
+    Modifiers?: ('Shift' | 'Control' | 'Alt' | 'Meta' | 'ControlOrMeta')[];
     /** Wait duration in ms. */
     DurationMs?: number;
     /** Scroll delta in pixels (scroll); positive is right / down. */

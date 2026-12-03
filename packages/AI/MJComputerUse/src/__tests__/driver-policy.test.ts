@@ -577,6 +577,12 @@ describe('ReadReplayRunOverrides', () => {
         expect(ReadReplayRunOverrides({ CU_RECORD_REPLAY_SCRIPT: 'false' }).RecordReplayScript).toBe(false);
         expect(ReadReplayRunOverrides({ CU_RECORD_REPLAY_SCRIPT: 'maybe' }).RecordReplayScript).toBeUndefined();
     });
+
+    it('reads the forced tier and ignores a value that is not a tier', () => {
+        expect(ReadReplayRunOverrides({ CU_FORCE_TIER: ' LLM ' }).ForceTier).toBe('llm');
+        expect(ReadReplayRunOverrides({ CU_FORCE_TIER: 'replay-with-heal' }).ForceTier).toBe('replay-with-heal');
+        expect(ReadReplayRunOverrides({ CU_FORCE_TIER: 'model' }).ForceTier).toBeUndefined();
+    });
 });
 
 describe('ResolveBrowserSession', () => {

@@ -7,7 +7,7 @@
  */
 import type { JudgeCriterionInput, OracleResult } from '@memberjunction/testing-engine';
 import { ReadJudgeCriteriaList } from '@memberjunction/testing-engine';
-import type { ComputerUseStatus, ComputerUseFailureReason, BrowserDiagnosticEvent, ReplayHealPolicy, ComputerUseTrace } from '@memberjunction/computer-use';
+import type { ComputerUseStatus, ComputerUseFailureReason, BrowserDiagnosticEvent, ReplayHealPolicy, ComputerUseTrace, ReplayTier } from '@memberjunction/computer-use';
 import { ComputerUseTestConfig } from './types';
 
 // ─── Replay-script policy ──────────────────────────────────
@@ -78,9 +78,12 @@ export interface ReplayRunOverrides {
     AllowLLMFallback?: boolean;
     ReplayHeal?: ReplayHealPolicy;
     RecordReplayScript?: boolean;
+    /** The tier every test of the run uses, as `forceTier` does for one test. */
+    ForceTier?: ReplayTier;
 }
 
 const REPLAY_HEAL_POLICIES: readonly ReplayHealPolicy[] = ['llm', 'deterministic', 'off'];
+const REPLAY_TIERS: readonly ReplayTier[] = ['replay', 'replay-with-heal', 'llm'];
 
 function readBooleanSwitch(raw: string | undefined): boolean | undefined {
     const value = raw?.trim().toLowerCase();
@@ -95,7 +98,7 @@ function readBooleanSwitch(raw: string | undefined): boolean | undefined {
 
 /**
  * Reads the run-level replay settings from environment variables:
- * `CU_REPLAY_ALLOW_LLM_FALLBACK`, `CU_REPLAY_HEAL` and `CU_RECORD_REPLAY_SCRIPT`.
+ * `CU_REPLAY_ALLOW_LLM_FALLBACK`, `CU_REPLAY_HEAL`, `CU_RECORD_REPLAY_SCRIPT` and `CU_FORCE_TIER`.
  * A variable that is not set, or holds an unknown value, gives no override.
  */
 export function ReadReplayRunOverrides(env: Record<string, string | undefined>): ReplayRunOverrides {
@@ -111,6 +114,10 @@ export function ReadReplayRunOverrides(env: Record<string, string | undefined>):
     const record = readBooleanSwitch(env.CU_RECORD_REPLAY_SCRIPT);
     if (record !== undefined) {
         overrides.RecordReplayScript = record;
+    }
+    const tier = REPLAY_TIERS.find(t => t === env.CU_FORCE_TIER?.trim().toLowerCase());
+    if (tier) {
+        overrides.ForceTier = tier;
     }
     return overrides;
 }

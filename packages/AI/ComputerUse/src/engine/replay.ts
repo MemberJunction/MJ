@@ -58,6 +58,9 @@ export function PlanReplayActions(step: TraceStep, values: Record<string, string
             click.Selector = sel;
             click.Button = a.Button ?? 'left';
             click.ClickCount = a.ClickCount ?? 1;
+            if (a.Modifiers?.length) {
+                click.Modifiers = [...a.Modifiers];
+            }
             return [click];
         }
         case 'type': {
@@ -203,7 +206,7 @@ export function DescribeReplayedStep(traceStep: TraceStep): string {
     let done: string;
     switch (action.Method) {
         case 'click':
-            done = `clicked${on || ' the recorded element'}`;
+            done = `clicked${on || ' the recorded element'}${action.Modifiers?.length ? ` with ${action.Modifiers.join('+')} held` : ''}`;
             break;
         case 'type':
             done = `typed into${on || ' the recorded field'}`;

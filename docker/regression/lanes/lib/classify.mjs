@@ -26,8 +26,35 @@ export function ParseRefusals(logText) {
     return refusals;
 }
 
-function groupOfPassed(name, input) {
+/** First words of the reason the driver gives when it does not record a model run that followed a failed replay. */
+const AFTER_FAILED_REPLAY = 'the model ran after a failed replay';
+
+function isAfterFailedReplay(reason) {
+    return reason?.startsWith(AFTER_FAILED_REPLAY) === true;
+}
+
+/**
+ * The tests the second run of the LLM lane takes: the tests that did not pass, and the tests
+ * that passed only after a failed replay (no script was recorded for them). In input order.
+ */
+export function CleanRunNames(input, firstRun, refusals) {
+    const first = new Map(firstRun.map((r) => [r.Name, r]));
+    return input.filter((name) => first.get(name)?.Passed !== true || isAfterFailedReplay(refusals[testNumber(name)]));
+}
+
+/**
+ * The recorder's reason for a passed test. A test that passed only after a failed replay gets
+ * the result of its clean run: no reason when that run passed, the failure when it did not.
+ */
+function refusalOf(name, input, retryResult) {
     const refusal = input.Refusals[testNumber(name)];
+    if (!isAfterFailedReplay(refusal)) return refusal;
+    if (retryResult?.Passed === true) return undefined;
+    return `the model passed only after the replay failed, and the clean run with the model failed (${retryResult?.Reason ?? NO_RESULT})`;
+}
+
+function groupOfPassed(name, input, retryResult) {
+    const refusal = refusalOf(name, input, retryResult);
     if (input.ChangedScripts.includes(name)) return { Group: 'newScript', Entry: name };
     if (!input.HadScript.includes(name)) return { Group: 'passedNoScript', Entry: { name, reason: refusal ?? NO_REFUSAL_REASON } };
     return refusal ? { Group: 'staleScript', Entry: { name, reason: refusal } } : { Group: 'scriptKept', Entry: name };
@@ -52,7 +79,7 @@ export function ClassifyLlmLane(input) {
             continue;
         }
         if (!passedFirst) result.passedOnRetry.push(name);
-        const { Group, Entry } = groupOfPassed(name, input);
+        const { Group, Entry } = groupOfPassed(name, input, retry.get(name));
         result[Group].push(Entry);
     }
     return result;

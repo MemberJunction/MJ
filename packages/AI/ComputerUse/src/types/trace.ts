@@ -16,7 +16,7 @@
  * version); Layer 1 only compares it.
  */
 
-import { BoundingBox } from './browser.js';
+import { BoundingBox, KeyModifier } from './browser.js';
 
 // ─── Trace Action ──────────────────────────────────────────
 /**
@@ -90,6 +90,8 @@ export class TraceAction {
     public ClickCount?: number;
     /** Mouse button (click). */
     public Button?: 'left' | 'right' | 'middle';
+    /** Modifier keys held during the click (click); absent for a plain click. */
+    public Modifiers?: KeyModifier[];
     /** Wait duration in ms (wait, no target). */
     public DurationMs?: number;
 }

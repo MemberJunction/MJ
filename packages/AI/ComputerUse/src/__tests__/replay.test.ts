@@ -17,7 +17,7 @@ import {
     DEFAULT_HEAL_CONFIDENCE_THRESHOLD,
 } from '../engine/replay.js';
 import { TraceStep, TraceAction, TraceTarget, StepPrecondition, StepPostcondition } from '../types/trace.js';
-import { InteractiveElement, BoundingBox, TypeAction, KeypressAction } from '../types/browser.js';
+import { InteractiveElement, BoundingBox, TypeAction, KeypressAction, ClickAction } from '../types/browser.js';
 
 // ─── from replay-step ───
 
@@ -52,6 +52,12 @@ describe('planReplayActions', () => {
         expect(a.Type).toBe('Click');
         expect((a as { Selector?: string }).Selector).toBe('#save');
         expect((a as { ClickCount: number }).ClickCount).toBe(2);
+    });
+
+    it('holds the recorded modifier keys during a replayed click', () => {
+        const [a] = PlanReplayActions(withTarget({ Method: 'click', Button: 'left', ClickCount: 1, Modifiers: ['ControlOrMeta', 'Shift'] }, '#queries'));
+        expect(a).toBeInstanceOf(ClickAction);
+        expect((a as ClickAction).Modifiers).toEqual(['ControlOrMeta', 'Shift']);
     });
 
     it('plans a type step that replaces the field content, as the recorded run did', () => {
@@ -558,6 +564,13 @@ describe('DescribeReplayedStep', () => {
         const text = DescribeReplayedStep(s);
         expect(text.startsWith('[replay] DONE: clicked button "Toggle auto-refresh".')).toBe(true);
         expect(text).toContain('First signal the checkpoint');
+    });
+
+    it('names the modifier keys held during a click', () => {
+        const s = withTarget({ Method: 'click', Modifiers: ['Shift'] }, '#t');
+        s.Action.Target!.Role = 'tab';
+        s.Action.Target!.Name = 'Queries';
+        expect(DescribeReplayedStep(s)).toContain('DONE: clicked tab "Queries" with Shift held.');
     });
 
     it('does not put typed text in the description', () => {

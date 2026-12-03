@@ -35,6 +35,7 @@ import {
     DragAction,
 } from '../types/browser.js';
 import type { KeyModifier } from '../types/browser.js';
+import { ToKeyModifier } from '../types/browser.js';
 
 /** Shape of the raw JSON we expect from the controller LLM */
 interface RawControllerResponse {
@@ -371,21 +372,10 @@ export class ResponseParser {
      */
     private static toKeyModifiers(value: unknown): KeyModifier[] | undefined {
         const raw = Array.isArray(value) ? value : (value != null ? [value] : []);
-        const canonical: Record<string, KeyModifier> = {
-            shift: 'Shift',
-            control: 'Control',
-            ctrl: 'Control',
-            alt: 'Alt',
-            option: 'Alt',
-            meta: 'Meta',
-            cmd: 'Meta',
-            command: 'Meta',
-            controlormeta: 'ControlOrMeta',
-        };
         const modifiers: KeyModifier[] = [];
         for (const entry of raw) {
             if (typeof entry === 'string') {
-                const mapped = canonical[entry.trim().toLowerCase()];
+                const mapped = ToKeyModifier(entry);
                 if (mapped && !modifiers.includes(mapped)) {
                     modifiers.push(mapped);
                 }

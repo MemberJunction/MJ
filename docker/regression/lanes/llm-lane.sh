@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # LLM lane: runs tests with the model in control of the browser and with recording on, on a
-# stack that is up. A test that fails runs one more time. New scripts go into the working tree.
+# stack that is up. A test that fails, or passes only after a failed replay, runs one more time on
+# the restored database with the model from the first step. New scripts go into the working tree.
 # Writes test-results/lanes/<run-id>/llm-lane.json and script-pr-body.md.
 #
 # Usage (from the repo root), one of:
@@ -76,18 +77,28 @@ echo "Running $(echo "$NAMES" | tr ',' '\n' | wc -l | tr -d ' ') tests with the 
 RESULTS="$(run_tests "$NAMES" "$LANE_DIR/llm-run1.log")" || { echo "ERROR: the run wrote no result file — see $LANE_DIR/llm-run1.log" >&2; exit 2; }
 export_scripts export1.jsonl || { echo "ERROR: the script export failed — see $LANE_DIR/export.log" >&2; exit 2; }
 
+count() { [ -n "$1" ] && echo "$1" | tr ',' '\n' | wc -l | tr -d ' ' || echo 0; }
+
 RETRY_ARGS=()
 FAILED="$(node "$LANES/llm-lane.mjs" failed --repo "$REPO" --run "$RUN_ID" --results "$RESULTS")" || exit 2
+# The driver records no script for a model run that followed a failed replay, because the replay
+# changed saved settings and data first. These tests run again with the failed ones.
+CLEAN="$(node "$LANES/llm-lane.mjs" clean --repo "$REPO" --run "$RUN_ID" --results "$RESULTS" --log "$LANE_DIR/llm-run1.log")" || exit 2
 FAILED_TWICE=""
-if [ -n "$FAILED" ]; then
-    echo "Running $(echo "$FAILED" | tr ',' '\n' | wc -l | tr -d ' ') failed tests one more time, with a diagnostics session for each..."
+if [ -n "$CLEAN" ]; then
+    echo "Running $(count "$CLEAN") tests one more time on the restored database, with the model from the first step" \
+        "($(count "$FAILED") failed, the others passed only after a failed replay)..."
     bash "$REGRESSION/rerun-from-snapshot.sh" --restore-only > "$LANE_DIR/llm-run2.log" 2>&1 \
         || { echo "ERROR: the restore before the second run failed — see $LANE_DIR/llm-run2.log" >&2; exit 2; }
-    TEST_NAMES="$FAILED" in_stack -e TEST_NAMES /app/docker/regression/scripts/diag-session.cjs start "$IN_STACK_DIR/sessions.json" >> "$LANE_DIR/diag.log" 2>&1
-    RETRY="$(run_tests "$FAILED" "$LANE_DIR/llm-run2.log" --run-only)" || { echo "ERROR: the second run wrote no result file — see $LANE_DIR/llm-run2.log" >&2; exit 2; }
+    if [ -n "$FAILED" ]; then
+        TEST_NAMES="$FAILED" in_stack -e TEST_NAMES /app/docker/regression/scripts/diag-session.cjs start "$IN_STACK_DIR/sessions.json" >> "$LANE_DIR/diag.log" 2>&1
+    fi
+    RETRY="$(CU_FORCE_TIER=llm run_tests "$CLEAN" "$LANE_DIR/llm-run2.log" --run-only)" || { echo "ERROR: the second run wrote no result file — see $LANE_DIR/llm-run2.log" >&2; exit 2; }
     export_scripts export2.jsonl || { echo "ERROR: the script export failed — see $LANE_DIR/export.log" >&2; exit 2; }
-    FAILED_TWICE="$(node "$LANES/llm-lane.mjs" failed --repo "$REPO" --run "$RUN_ID" --results "$RETRY" --names "$FAILED")" || exit 2
-    FAILED_NAMES="$FAILED_TWICE" in_stack -e FAILED_NAMES /app/docker/regression/scripts/diag-session.cjs finish "$IN_STACK_DIR/sessions.json" "$IN_STACK_DIR/failures" >> "$LANE_DIR/diag.log" 2>&1
+    if [ -n "$FAILED" ]; then
+        FAILED_TWICE="$(node "$LANES/llm-lane.mjs" failed --repo "$REPO" --run "$RUN_ID" --results "$RETRY" --names "$FAILED")" || exit 2
+        FAILED_NAMES="$FAILED_TWICE" in_stack -e FAILED_NAMES /app/docker/regression/scripts/diag-session.cjs finish "$IN_STACK_DIR/sessions.json" "$IN_STACK_DIR/failures" >> "$LANE_DIR/diag.log" 2>&1
+    fi
     RETRY_ARGS=(--retry "$RETRY" --retry-export "$LANE_DIR/export2.jsonl" --retry-log "$LANE_DIR/llm-run2.log")
 fi
 

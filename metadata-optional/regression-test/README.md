@@ -224,7 +224,9 @@ Three things worth knowing:
   properties entirely, so those test definitions stay byte-identical.
 - **A re-derived script lands in `PendingReplayScript`, not `ReplayScript`.** Once a test has a
   promoted script, a run that produces a different one parks it in the review slot rather than
-  silently rewriting how the suite drives the app. Use `mj test scripts` to see the drift, then
+  silently rewriting how the suite drives the app. A model run that takes over after a failed
+  replay records nothing, because the replay changed saved settings and data first; run the test
+  with `CU_FORCE_TIER=llm` on a clean database to record it again. Use `mj test scripts` to see the drift, then
   `--promote` or `--discard`. `mj test scripts --format=md --output=drift.md` writes the drift
   report as markdown for a PR body (`--format=json` for scripts).
 - **Pulling without those `externalizeFields` entries inlines every script.** Externalization is
@@ -258,7 +260,6 @@ reason.
 
 | Gap | Examples | What to do |
 |---|---|---|
-| A click with a modifier key | Shift+click to open a new tab, Ctrl+click to select rows | The script stores the click but not the key, so replay does a plain click. Use a path with no modifier key (a menu item, a checkbox with a label). |
 | Two or more actions in one step when the first changes the page | Open a popover and click inside it; clear an editor and type into it; click 'Create' and then a control on the page that opens | Ask for the first action "as the only action of that step" and the second "on the next step". Each step then records the page as it is at that time. |
 | A page whose address changes after a delay | A dialog 'Create' button that goes to the new record a moment later (T050) | No goal wording corrects this at present. The script stores the address at the start of each step, and replay can see a different one. Keep such a flow short, or start the test on a page that already has the record. |
 | A target whose label is its content | A code editor, a text area that shows a template | Empty or set the field in one step and type in the next step. |
