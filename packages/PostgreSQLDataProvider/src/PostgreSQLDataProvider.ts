@@ -22,7 +22,7 @@ import {
 } from '@memberjunction/core';
 
 
-import { GenericDatabaseProvider, SaveCoercedValue, SaveCallBinding, SaveSQLFragment } from '@memberjunction/generic-database-provider';
+import { GenericDatabaseProvider, SaveCoercedValue, SaveCallBinding, SaveSQLFragment, type TransactionMembership } from '@memberjunction/generic-database-provider';
 import type { IColocatedVectorHost } from '@memberjunction/ai-vectordb';
 import { PostgreSQLDialect } from '@memberjunction/sql-dialect';
 import { PGConnectionManager } from './pgConnectionManager.js';
@@ -325,12 +325,22 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         const quotedQuery = this.autoQuoteIdentifiers(query);
         try {
             const timeoutMs = this.effectiveTimeoutMs(options?.timeoutMs);
-            const readOnly = !!options?.readOnlyTransaction && !this._transaction;
-            const timed = timeoutMs !== undefined && !this._transaction;
+            // Both protections are skipped only for a statement that will run inside the caller's own
+            // transaction — the same membership resolveQuerySource routes on. Asking "is any transaction
+            // open on this instance?" instead would strip them from an unrelated caller, whose
+            // statement then runs on the pool with neither (#4786).
+            const joinsCallerTransaction = !options?.ignoreAmbientTransaction && this.IsCallerInAmbientTransaction();
+            const readOnly = !!options?.readOnlyTransaction && !joinsCallerTransaction;
+            const timed = timeoutMs !== undefined && !joinsCallerTransaction;
             if (readOnly || timed) {
                 return await this.executeOnOwnConnection<T>(quotedQuery, processedParams, readOnly, timeoutMs);
             }
-            const source = this._transaction ?? this._connectionManager.Pool;
+            if (options?.ignoreAmbientTransaction) {
+                // A read that does not join the ambient transaction: straight to the pool (#4514).
+                const poolResult = await this._connectionManager.Pool.query(quotedQuery, processedParams);
+                return poolResult.rows as T[];
+            }
+            const source = this.resolveQuerySource();
             const result = await source.query(quotedQuery, processedParams);
             return result.rows as T[];
         } catch (err) {
@@ -417,21 +427,47 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
 
     /**
      * Execute a parameterized statement for a colocated vector provider against this
-     * connection. Uses the active transaction client when one is open (so vector writes
-     * commit/rollback with the entity write), otherwise the shared pool. Placeholders use
-     * PG's native `$1..$n`. Deliberately bypasses {@link ExecuteSQL}'s PascalCase
-     * auto-quoting — the vector provider emits its own correctly-quoted SQL.
+     * connection. Uses the transaction client when the caller is part of the open transaction
+     * (so vector writes commit/rollback with the entity write), otherwise the shared pool — an
+     * unrelated caller on a shared instance must not join it (#4786). Placeholders use PG's
+     * native `$1..$n`. Deliberately bypasses {@link ExecuteSQL}'s PascalCase auto-quoting — the
+     * vector provider emits its own correctly-quoted SQL.
      */
     public async RunColocatedSQL<T = Record<string, unknown>>(sql: string, params?: ReadonlyArray<unknown>): Promise<T[]> {
-        const source = this._transaction ?? this._connectionManager.Pool;
+        const source = this.resolveQuerySource();
         const result = await source.query(sql, params ? [...params] : undefined);
         return result.rows as T[];
+    }
+
+    /**
+     * Where a statement runs: the transaction client when the caller is part of the open transaction,
+     * otherwise the pool — an unrelated caller on a shared instance must not join it (#4786).
+     */
+    private resolveQuerySource(): pg.PoolClient | pg.Pool {
+        if (!this.IsCallerInAmbientTransaction()) {
+            return this._connectionManager.Pool;
+        }
+        return this._transaction ?? this._connectionManager.Pool;
     }
 
     // ─── Transaction Management ──────────────────────────────────────
 
     public override get IsInTransaction(): boolean {
         return this._transaction !== null;
+    }
+
+    /**
+     * A debounced metadata refresh is timer-driven, so it can fire at any point of a caller's
+     * unit of work. Metadata reads are not part of anyone's unit of work, so wait for the
+     * transaction to end before starting one (#4486): a refresh that ran while the transaction
+     * was open would block on its locks (locking READ COMMITTED) or read the pre-commit snapshot
+     * (MVCC / RCSI) and never be re-run once it committed. True from the outermost begin until the
+     * handle is released, COMMIT and ROLLBACK included. The check is instance-wide, so an unrelated
+     * transaction also defers the refresh; one held past MaxMetadataMemberRefreshWaits windows
+     * drops it until the next member write.
+     */
+    protected override get MetadataMemberRefreshMustWait(): boolean {
+        return this._transactionDepth > 0 || this._transaction !== null;
     }
 
     /**
@@ -487,10 +523,18 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
      * across both backends.
      */
     async BeginTransaction(): Promise<void> {
-        return this._withTxLock(async () => this._beginTransactionLocked());
+        // Claimed before the first await (the lock's): see TransactionAffinity.Claim for why (#4786).
+        const membership = this._affinity.Claim();
+        try {
+            await this._withTxLock(async () => this._beginTransactionLocked(membership));
+        } catch (e) {
+            // A no-op for a membership already bound (a member's failed nested begin): see TransactionAffinity.Release.
+            this._affinity.Release(membership);
+            throw e;
+        }
     }
 
-    private async _beginTransactionLocked(): Promise<void> {
+    private async _beginTransactionLocked(membership: TransactionMembership): Promise<void> {
         // Stage state mutations so the catch block can fully revert. Without
         // the mutex protecting concurrent callers, this catch path was the
         // ONLY guard against state drift, but it couldn't help when the race
@@ -511,8 +555,18 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
 
         try {
             if (this._transactionDepth === 1) {
-                this._transaction = await this._connectionManager.AcquireClient();
-                await this._transaction.query('BEGIN');
+                // Published only once BEGIN succeeds: a failed BEGIN releases the client and leaves no
+                // handle behind, or IsInTransaction and MetadataMemberRefreshMustWait stay true forever.
+                const client = await this._connectionManager.AcquireClient();
+                try {
+                    await client.query('BEGIN');
+                } catch (e) {
+                    this.releaseClientAfterFailedBegin(client);
+                    throw e;
+                }
+                this._transaction = client;
+                this._affinity.OpenEpoch();
+                this._affinity.Bind(membership);
             } else {
                 if (!this._transaction) {
                     // Defensive: depth got out of sync with client state. Reset and surface.
@@ -525,6 +579,8 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                 // PG savepoint identifiers are unquoted; we only ever generate
                 // ASCII-only names so quoting isn't required.
                 await this._transaction.query(`SAVEPOINT ${savepointName}`);
+                // Only once the savepoint exists: a begin that failed to join must not route its caller to the client.
+                this._affinity.Bind(membership);
             }
         } catch (e) {
             // Full rollback of staged state — leaving any of these set on
@@ -535,6 +591,15 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             if (bumpedCounter) this._savepointCounter--;
             if (depthIncreased) this._transactionDepth--;
             throw e;
+        }
+    }
+
+    /** Releases a client whose BEGIN failed; a release error is logged so the BEGIN error stays the one thrown. */
+    private releaseClientAfterFailedBegin(client: pg.PoolClient): void {
+        try {
+            client.release();
+        } catch (releaseError) {
+            LogError(releaseError);
         }
     }
 
@@ -566,6 +631,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                 } finally {
                     this._transaction.release();
                     this._transaction = null;
+                    this._affinity.CloseEpoch(); // every membership in the ended transaction is now stale (#4786)
                     this._transactionDepth = 0;
                     this._savepointStack = [];
                     this._savepointCounter = 0;
@@ -587,6 +653,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                 try { await this._transaction.query('ROLLBACK'); } catch { /* swallow — surfacing primary error */ }
                 this._transaction.release();
                 this._transaction = null;
+                this._affinity.CloseEpoch(); // every membership in the ended transaction is now stale (#4786)
                 this._transactionDepth = 0;
                 this._savepointStack = [];
                 this._savepointCounter = 0;
@@ -622,6 +689,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                 } finally {
                     this._transaction.release();
                     this._transaction = null;
+                    this._affinity.CloseEpoch(); // every membership in the ended transaction is now stale (#4786)
                     this._transactionDepth = 0;
                     this._savepointStack = [];
                     this._savepointCounter = 0;
@@ -642,6 +710,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             if (this._transactionDepth === 1 && this._transaction) {
                 this._transaction.release();
                 this._transaction = null;
+                this._affinity.CloseEpoch(); // every membership in the ended transaction is now stale (#4786)
                 this._transactionDepth = 0;
                 this._savepointStack = [];
                 this._savepointCounter = 0;

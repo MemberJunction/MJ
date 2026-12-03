@@ -13,6 +13,7 @@ export {
     useJsonArgShape,
 } from './crudSprocFieldRules.js';
 export { resolveDbPlatformFromEnv } from './dbPlatformEnv.js';
+export type { TransactionMembership } from './TransactionAffinity.js';
 export { ClientClauseScreen, IsClientClauseScreeningProvider } from './clientClauseScreen.js';
 export type { ClientClauseText, ClientViewClauseSet, EntityBaseViewAllowList, ClientClauseScreeningProvider, StatementReads, StatementRelation } from './clientClauseScreen.js';
 export { SqlLoggingOptions, SqlLoggingSession } from './types.js';
