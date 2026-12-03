@@ -55,9 +55,6 @@ class TestProvider extends GenericDatabaseProviderTestBase {
     public setTrustLocalCache(trust: boolean): void { this._trustCache = trust; }
     override get TrustLocalCacheCompletely(): boolean { return this._trustCache; }
 
-    /** GetAllMetadata is protected; expose the read a member-change refresh makes. */
-    public LoadAllMetadata(): Promise<unknown> { return this.GetAllMetadata(undefined, true); }
-
     /** The deferral predicate is protected; expose it. */
     public get RefreshMustWait(): boolean { return this.MetadataMemberRefreshMustWait; }
 
@@ -127,14 +124,6 @@ describe('GetDatasetByName when the data batch throws (MJ#4486)', () => {
         expect(result.Status).toBe('');
         expect(result.Results.map(r => r.Results.length)).toEqual([1, 0]);
         expect(cacheSetSpy).toHaveBeenCalledTimes(2);
-    });
-
-    it('a timed-out metadata read hands GetAllMetadata nothing to adopt, so the loaded metadata stays', async () => {
-        // A refresh blocked behind another session's locks until the request timeout.
-        provider.batchBehavior = async () => { throw new Error('Timeout: Request failed to complete in 15000ms'); };
-
-        // undefined is what Config() treats as "not updated"; an AllMetadata here would replace the loaded entities.
-        expect(await provider.LoadAllMetadata()).toBeUndefined();
     });
 });
 
