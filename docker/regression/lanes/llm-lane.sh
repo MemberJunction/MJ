@@ -9,8 +9,9 @@
 #   bash docker/regression/lanes/llm-lane.sh --all
 #   bash docker/regression/lanes/llm-lane.sh --tests T025,T036
 #
-# A test that has a script is replayed first, with the repair mode of the script lane. When the
-# replay fails, the model runs the test and records a complete new script.
+# With --all or --tests, a test that has a script is replayed first, with the repair mode of the
+# script lane. When the replay fails, the model runs the test, and the second run records its new
+# script from a clean start. With --from, every test starts with the model.
 #
 # Environment:
 #   COMPOSE_PROJECT_NAME, COMPOSE_OVERLAYS   as for rerun-from-snapshot.sh
@@ -73,8 +74,13 @@ diag_report() {
 NAMES="$(node "$LANES/llm-lane.mjs" names --repo "$REPO" --run "$RUN_ID")" || exit 2
 [ -n "$NAMES" ] || { echo "No test to run."; exit 0; }
 
+# A test from a script lane run has no script, or its replay failed two times there, so the first
+# run starts with the model and records from a clean start.
+FIRST_TIER=""
+case " $* " in *" --from "*) FIRST_TIER=llm ;; esac
+
 echo "Running $(echo "$NAMES" | tr ',' '\n' | wc -l | tr -d ' ') tests with the model..."
-RESULTS="$(run_tests "$NAMES" "$LANE_DIR/llm-run1.log")" || { echo "ERROR: the run wrote no result file — see $LANE_DIR/llm-run1.log" >&2; exit 2; }
+RESULTS="$(CU_FORCE_TIER="$FIRST_TIER" run_tests "$NAMES" "$LANE_DIR/llm-run1.log")" || { echo "ERROR: the run wrote no result file — see $LANE_DIR/llm-run1.log" >&2; exit 2; }
 export_scripts export1.jsonl || { echo "ERROR: the script export failed — see $LANE_DIR/export.log" >&2; exit 2; }
 
 count() { [ -n "$1" ] && echo "$1" | tr ',' '\n' | wc -l | tr -d ' ' || echo 0; }
