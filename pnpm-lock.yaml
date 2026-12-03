@@ -14652,6 +14652,9 @@ importers:
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.2
         version: link:../MJCoreEntities
+      '@memberjunction/credentials':
+        specifier: 6.3.0-edge.2
+        version: link:../Credentials/Engine
       '@memberjunction/document-parsing':
         specifier: 6.3.0-edge.2
         version: link:../DocumentParsing
