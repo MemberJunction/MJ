@@ -4,29 +4,26 @@
  * Tests extension initialization, shutdown, health check, route registration,
  * and webhook handling via CloudAdapter.process().
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Application } from 'express';
 
 // ─── Mock botbuilder ─────────────────────────────────────────────────────────
 
-const mocks = vi.hoisted(() => {
-    const cloudAdapterProcess = vi.fn();
-    return { cloudAdapterProcess };
-});
-
-vi.mock('botbuilder', () => {
-    return {
-        CloudAdapter: class MockCloudAdapter {
-            process = mocks.cloudAdapterProcess;
-            onTurnError: ((context: unknown, error: Error) => Promise<void>) | null = null;
-        },
-        ConfigurationBotFrameworkAuthentication: class MockAuth {
-            constructor(_config: Record<string, unknown>) {}
-        },
-        TurnContext: { getConversationReference: vi.fn().mockReturnValue({}) },
-        ActivityTypes: { Typing: 'typing', Message: 'message', Invoke: 'invoke', InvokeResponse: 'invokeResponse', InstallationUpdate: 'installationUpdate' },
-    };
-});
+const mocks = vi.hoisted(() => ({ cloudAdapterProcess: vi.fn(), authConfigs: [] as Record<string, unknown>[] }));
+vi.mock('botbuilder', () => ({
+    CloudAdapter: class MockCloudAdapter {
+        process = mocks.cloudAdapterProcess;
+        onTurnError: unknown = null;
+        constructor(public readonly Auth: unknown) {}
+    },
+    ConfigurationBotFrameworkAuthentication: class MockAuth {
+        constructor(public readonly Config: Record<string, unknown>) {
+            mocks.authConfigs.push(Config);
+        }
+    },
+    TurnContext: { getConversationReference: vi.fn().mockReturnValue({}) },
+    ActivityTypes: { Typing: 'typing', Message: 'message', Invoke: 'invoke', InvokeResponse: 'invokeResponse', InstallationUpdate: 'installationUpdate' },
+}));
 
 // Mock external MJ dependencies
 vi.mock('@memberjunction/core', async (importOriginal) => {
@@ -46,6 +43,7 @@ vi.mock('@memberjunction/generic-database-provider', () => {
         UserByEmail(email: string) {
             return this._users.find((u) => u.Email.toLowerCase() === email.trim().toLowerCase());
         }
+        GetSystemUser = vi.fn(() => ({ ID: 'system-user', Email: 'system@company.com' }));
         static get Instance(): MockUserCache {
             if (!store.instance) store.instance = new MockUserCache();
             return store.instance;
@@ -94,6 +92,12 @@ import { TeamsMessagingExtension } from '../teams/TeamsMessagingExtension.js';
 import { TeamsAdapter } from '../teams/TeamsAdapter.js';
 import { TeamsJobAlerts } from '../teams/TeamsJobAlerts.js';
 import { ServerExtensionConfig } from '@memberjunction/server-extensions-core';
+import { TeamsNotificationSender } from '../teams/TeamsNotificationSender.js';
+import { FakeTeamsBotSources, SAGE_APP_ID, SageBotRecord, MainBotRecord, TENANT_ID } from './fakes/teams-bot-fakes.js';
+import type { UserInfo } from '@memberjunction/core';
+import type { MessagingNotification } from '@memberjunction/notifications';
+import type { Activity } from 'botbuilder';
+import type { TeamsBotSources } from '../teams/TeamsBotHost.js';
 
 // ─── Test helpers ────────────────────────────────────────────────────────────
 
@@ -124,6 +128,16 @@ function createConfig(overrides: Partial<ServerExtensionConfig['Settings']> = {}
     } as ServerExtensionConfig;
 }
 
+/** The extension with in-memory bot sources. */
+class TestTeamsExtension extends TeamsMessagingExtension {
+    constructor(public readonly Sources: FakeTeamsBotSources) {
+        super();
+    }
+    protected override async CreateTeamsBotSources(): Promise<TeamsBotSources> {
+        return this.Sources;
+    }
+}
+
 // ─── Tests ───────────────────────────────────────────────────────────────────
 
 describe('TeamsMessagingExtension', () => {
@@ -140,7 +154,7 @@ describe('TeamsMessagingExtension', () => {
             })
         }) as ReturnType<typeof vi.fn>);
 
-        extension = new TeamsMessagingExtension();
+        extension = new TestTeamsExtension(new FakeTeamsBotSources());
     });
 
     describe('Initialize', () => {
@@ -152,7 +166,7 @@ describe('TeamsMessagingExtension', () => {
 
             expect(result.Success).toBe(true);
             expect(result.Message).toContain('Teams messaging extension loaded');
-            expect(result.RegisteredRoutes).toEqual(['POST /webhook/teams']);
+            expect(result.RegisteredRoutes).toEqual(['POST /webhook/teams', 'POST /webhook/teams/:bot']);
         });
 
         it('should register a POST route on the configured path', async () => {
@@ -168,7 +182,7 @@ describe('TeamsMessagingExtension', () => {
             );
         });
 
-        it('should return failure when adapter initialization throws', async () => {
+        it('should report the bot as failed when adapter initialization throws', async () => {
             const { RunView } = await import('@memberjunction/core');
             vi.mocked(RunView).mockImplementation(() => ({
                 RunView: vi.fn().mockResolvedValue({ Success: false, Results: [] })
@@ -178,25 +192,24 @@ describe('TeamsMessagingExtension', () => {
             const config = createConfig();
 
             const result = await extension.Initialize(app, config);
+            const health = await extension.HealthCheck();
 
-            expect(result.Success).toBe(false);
-            expect(result.Message).toContain('Failed to initialize Teams extension');
+            expect(result.Success).toBe(true);
+            expect(health.Details!.bots).toEqual([expect.objectContaining({ Name: 'MJ Bot', State: 'Failed' })]);
         });
 
         it('should use env variables when settings not provided', async () => {
-            const origId = process.env.MICROSOFT_APP_ID;
-            const origPw = process.env.MICROSOFT_APP_PASSWORD;
-            process.env.MICROSOFT_APP_ID = 'env-id';
-            process.env.MICROSOFT_APP_PASSWORD = 'env-pw';
+            vi.stubEnv('MICROSOFT_APP_ID', 'env-id');
+            vi.stubEnv('MICROSOFT_APP_PASSWORD', 'env-pw');
+            try {
+                const app = createMockApp();
+                const config = createConfig({ MicrosoftAppId: undefined, MicrosoftAppPassword: undefined });
 
-            const app = createMockApp();
-            const config = createConfig({ MicrosoftAppId: undefined, MicrosoftAppPassword: undefined });
-
-            const result = await extension.Initialize(app, config);
-            expect(result.Success).toBe(true);
-
-            process.env.MICROSOFT_APP_ID = origId;
-            process.env.MICROSOFT_APP_PASSWORD = origPw;
+                const result = await extension.Initialize(app, config);
+                expect(result.Success).toBe(true);
+            } finally {
+                vi.unstubAllEnvs();
+            }
         });
     });
 
@@ -212,39 +225,31 @@ describe('TeamsMessagingExtension', () => {
             expect(result.Message).toContain('ContextUserEmail');
         });
 
-        it('should skip when MicrosoftAppId is missing (no env fallback)', async () => {
-            const origId = process.env.MICROSOFT_APP_ID;
-            delete process.env.MICROSOFT_APP_ID;
+        it.each([
+            ['MicrosoftAppId', { MicrosoftAppId: undefined }],
+            ['MicrosoftAppPassword', { MicrosoftAppPassword: undefined }],
+        ])('starts with no bots when %s is missing (no env fallback)', async (_name, overrides) => {
+            vi.stubEnv('MICROSOFT_APP_ID', '');
+            vi.stubEnv('MICROSOFT_APP_PASSWORD', '');
+            try {
+                const app = createMockApp();
+                const res = { status: vi.fn().mockReturnThis(), send: vi.fn(), headersSent: false };
 
-            const app = createMockApp();
-            const config = createConfig({ MicrosoftAppId: undefined });
+                const result = await extension.Initialize(app, createConfig(overrides));
+                const postCall = vi.mocked(app.post).mock.calls[0];
+                await (postCall[postCall.length - 1] as Function)({ params: {}, body: {} }, res);
 
-            const result = await extension.Initialize(app, config);
-
-            expect(result.Skipped).toBe(true);
-            expect(result.Message).toContain('MicrosoftAppId');
-
-            if (origId !== undefined) process.env.MICROSOFT_APP_ID = origId;
-        });
-
-        it('should skip when MicrosoftAppPassword is missing (no env fallback)', async () => {
-            const origPw = process.env.MICROSOFT_APP_PASSWORD;
-            delete process.env.MICROSOFT_APP_PASSWORD;
-
-            const app = createMockApp();
-            const config = createConfig({ MicrosoftAppPassword: undefined });
-
-            const result = await extension.Initialize(app, config);
-
-            expect(result.Skipped).toBe(true);
-            expect(result.Message).toContain('MicrosoftAppPassword');
-
-            if (origPw !== undefined) process.env.MICROSOFT_APP_PASSWORD = origPw;
+                expect(result.Success).toBe(true);
+                expect(res.status).toHaveBeenCalledWith(404);
+                expect(notificationEngine.RegisterMessagingSender).not.toHaveBeenCalled();
+            } finally {
+                vi.unstubAllEnvs();
+            }
         });
     });
 
     describe('Shutdown', () => {
-        it('should clean up adapter and cloud adapter references', async () => {
+        it('should stop the bots', async () => {
             const app = createMockApp();
             await extension.Initialize(app, createConfig());
 
@@ -252,8 +257,7 @@ describe('TeamsMessagingExtension', () => {
 
             const health = await extension.HealthCheck();
             expect(health.Healthy).toBe(false);
-            expect(health.Details!.adapterInitialized).toBe(false);
-            expect(health.Details!.cloudAdapterInitialized).toBe(false);
+            expect(health.Details!.bots).toEqual([]);
         });
 
         it('should not throw when called before initialization', async () => {
@@ -301,16 +305,14 @@ describe('TeamsMessagingExtension', () => {
 
             expect(health.Healthy).toBe(true);
             expect(health.Name).toBe('TeamsMessagingExtension');
-            expect(health.Details!.adapterInitialized).toBe(true);
-            expect(health.Details!.cloudAdapterInitialized).toBe(true);
+            expect(health.Details!.bots).toEqual([{ Name: 'MJ Bot', Path: null, State: 'Running' }]);
         });
 
         it('should report unhealthy before initialization', async () => {
             const health = await extension.HealthCheck();
 
             expect(health.Healthy).toBe(false);
-            expect(health.Details!.adapterInitialized).toBe(false);
-            expect(health.Details!.cloudAdapterInitialized).toBe(false);
+            expect(health.Details!.bots).toEqual([]);
         });
 
         it('should report unhealthy after shutdown', async () => {
@@ -513,6 +515,115 @@ describe('TeamsMessagingExtension', () => {
             });
 
             expect(forget).toHaveBeenCalledWith(turnContext);
+        });
+    });
+
+    describe('bots', () => {
+        function handlerFor(app: Application, index: number): Function {
+            const call = vi.mocked(app.post).mock.calls[index];
+            return call[call.length - 1] as Function;
+        }
+
+        function response() {
+            return { status: vi.fn().mockReturnThis(), send: vi.fn(), headersSent: false };
+        }
+
+        beforeEach(() => {
+            vi.clearAllMocks();
+            vi.spyOn(TeamsAdapter.prototype, 'Initialize').mockResolvedValue(undefined);
+        });
+
+        afterEach(() => {
+            vi.unstubAllEnvs();
+        });
+
+        it('registers the main bot route and the agent bot route', async () => {
+            const app = createMockApp();
+            await new TestTeamsExtension(new FakeTeamsBotSources().WithMainAndSage()).Initialize(app, createConfig());
+            expect(app.post).toHaveBeenCalledWith('/webhook/teams', expect.any(Function), expect.any(Function));
+            expect(app.post).toHaveBeenCalledWith('/webhook/teams/:bot', expect.any(Function), expect.any(Function));
+        });
+
+        it('sends an agent bot path to that bot only', async () => {
+            const app = createMockApp();
+            await new TestTeamsExtension(new FakeTeamsBotSources().WithMainAndSage()).Initialize(app, createConfig());
+            mocks.cloudAdapterProcess.mockResolvedValueOnce(undefined);
+
+            await handlerFor(app, 1)({ params: { bot: 'sage' }, body: {} }, response());
+
+            const used = mocks.cloudAdapterProcess.mock.contexts[0] as { Auth: { Config: Record<string, unknown> } };
+            expect(used.Auth.Config.MicrosoftAppId).toBe(SAGE_APP_ID);
+        });
+
+        it('returns 404 for an unknown path', async () => {
+            const app = createMockApp();
+            await new TestTeamsExtension(new FakeTeamsBotSources().WithMainAndSage()).Initialize(app, createConfig());
+            const res = response();
+
+            await handlerFor(app, 1)({ params: { bot: 'nope' }, body: {} }, res);
+
+            expect(res.status).toHaveBeenCalledWith(404);
+            expect(mocks.cloudAdapterProcess).not.toHaveBeenCalled();
+        });
+
+        it('registers the notification sender and starts job alerts for the main bot only', async () => {
+            vi.mocked(TeamsAdapter.prototype.Initialize).mockRestore();
+            const start = vi.spyOn(TeamsJobAlerts.prototype, 'Start');
+            const dmAdapters: TeamsAdapter[] = [];
+            vi.spyOn(TeamsAdapter.prototype, 'SendDirectMessage').mockImplementation(async function (this: TeamsAdapter) {
+                dmAdapters.push(this);
+                return true;
+            });
+            await new TestTeamsExtension(new FakeTeamsBotSources().WithMainAndSage()).Initialize(createMockApp(), createConfig());
+            expect(notificationEngine.RegisterMessagingSender).toHaveBeenCalledTimes(1);
+            expect(start).toHaveBeenCalledTimes(1);
+
+            const sender = vi.mocked(notificationEngine.RegisterMessagingSender).mock.calls[0][0] as TeamsNotificationSender;
+            await sender.SendNotification({ ID: 'user-1', IsActive: true } as UserInfo, { Title: 'Hi', Message: 'Body' } as MessagingNotification);
+            const mainTenantActivity = { channelId: 'msteams', conversation: { tenantId: TENANT_ID } } as Partial<Activity>;
+            expect(dmAdapters[0].IsFromRefusedTenant(mainTenantActivity)).toBe(false);
+        });
+
+        it('registers the sender again when the main bot changes', async () => {
+            const sources = new FakeTeamsBotSources().WithMainAndSage();
+            const stop = vi.spyOn(TeamsJobAlerts.prototype, 'Stop');
+            await new TestTeamsExtension(sources).Initialize(createMockApp(), createConfig());
+
+            sources.Records[0] = MainBotRecord({ Name: 'MJ Bot 2' });
+            sources.Changes.next({ Kind: 'bots' });
+
+            await vi.waitFor(() => expect(notificationEngine.RegisterMessagingSender).toHaveBeenCalledTimes(2));
+            expect(notificationEngine.UnregisterMessagingSender).toHaveBeenCalledWith('Teams');
+            expect(stop).toHaveBeenCalled();
+        });
+
+        it('starts with no bots, answers 404 and sends nothing', async () => {
+            vi.stubEnv('MICROSOFT_APP_ID', '');
+            vi.stubEnv('MICROSOFT_APP_PASSWORD', '');
+            const app = createMockApp();
+            const result = await new TestTeamsExtension(new FakeTeamsBotSources()).Initialize(app, createConfig({ MicrosoftAppId: undefined, MicrosoftAppPassword: undefined }));
+            const res = response();
+
+            await handlerFor(app, 0)({ params: {}, body: {} }, res);
+
+            expect(result.Success).toBe(true);
+            expect(res.status).toHaveBeenCalledWith(404);
+            expect(notificationEngine.RegisterMessagingSender).not.toHaveBeenCalled();
+        });
+
+        it('lists each bot and its state in the health check', async () => {
+            const sources = new FakeTeamsBotSources().WithMainAndSage();
+            sources.Records.push(SageBotRecord({ ID: 'B0000000-0000-0000-0000-000000000003', Name: 'Off', Path: 'off', Status: 'Disabled' }));
+            const extension = new TestTeamsExtension(sources);
+            await extension.Initialize(createMockApp(), createConfig());
+
+            const health = await extension.HealthCheck();
+
+            expect(health.Details).toEqual({ bots: [
+                { Name: 'MJ Bot', Path: null, State: 'Running' },
+                { Name: 'Sage', Path: 'sage', State: 'Running' },
+                { Name: 'Off', Path: 'off', State: 'Disabled' },
+            ] });
         });
     });
 });

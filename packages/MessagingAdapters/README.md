@@ -68,6 +68,18 @@ module.exports = {
 };
 ```
 
+#### Teams bots
+
+The Teams logins live in the `MJ: Messaging Bots` table, not in `mj.config.cjs`. Each bot record has an Azure Service Principal credential.
+
+- The main bot (no agent) answers at `RootPath` (`/webhook/teams`). It sends the DM notifications and the job alerts.
+- An agent bot answers at `RootPath/<path>` (for example `/webhook/teams/sage`) and always runs its own agent.
+- On the first start, when no main bot record exists, MJAPI saves one from `MicrosoftAppId`, `MicrosoftAppPassword` and `MicrosoftAppTenantId`. After that, MJAPI reads only the records. You can then remove these settings.
+- MJAPI rebuilds a bot when its record or credential changes. No restart is needed.
+- Add and edit bots in Explorer > Communication > Chat Apps, or with the Publish to Teams button on an AI Agent form.
+- A bot record holds only a client-secret login (single-tenant or multi-tenant). `UserAssignedMsi` is not supported. A main bot that used it needs a client secret.
+- A multi-tenant bot (tenant `botframework.com`) accepts Teams messages only from the tenants in `AllowedTenantIDs`. Set that list for a multi-tenant bot.
+
 ### Tree-Shaking Prevention
 
 Ensure the `@RegisterClass` decorators fire at module load time:
@@ -145,10 +157,10 @@ LoadMessagingAdapters();
 | `StreamingUpdateIntervalMs` | `number` | `1000` | Min interval between streaming updates (ms) |
 | `ExplorerBaseURL` | `string` | — | MJ Explorer URL for "View in Explorer" buttons |
 | `SlashCommands` | `Record<string, string>` | — | Slash command → agent name mapping (Slack only) |
-| `MicrosoftAppId` | `string` | — | Azure Bot Service App ID (Teams only) |
-| `MicrosoftAppPassword` | `string` | — | Azure Bot Service App Password (Teams only) |
-| `MicrosoftAppTenantId` | `string` | — | Azure AD Tenant ID for Single Tenant (Teams only) |
-| `MicrosoftAppType` | `string` | auto | `'SingleTenant'`, `'MultiTenant'`, or `'UserAssignedMsi'` |
+| `MicrosoftAppId` | `string` | — | Azure Bot App ID. Read once, to save the main bot record on the first start (Teams only) |
+| `MicrosoftAppPassword` | `string` | — | Azure Bot client secret. Read once, to save the main bot record on the first start (Teams only) |
+| `MicrosoftAppTenantId` | `string` | — | Azure tenant ID of a single-tenant main bot. Read once, with the two settings above (Teams only) |
+| `MicrosoftAppType` | `string` | auto | `'SingleTenant'` or `'MultiTenant'` of the main bot. Read once, with the settings above (Teams only) |
 | `ReportPreviewImages` | `'Off' \| 'DirectMessages' \| 'AllChats'` | `'Off'` | Post a picture of a report after the reply. The picture is made on the server in a headless Chromium browser with the sender's data permissions. Everyone in the chat can see it, and the platform keeps it with the message. Needs a Playwright Chromium on the server (`npx playwright install chromium`) |
 
 ## Exported Utilities

@@ -133,6 +133,10 @@ export {
 } from './teams/teams-card-builder.js';
 export type { BuildRichCardOptions } from './teams/teams-card-builder.js';
 export { BuildDataTableMarkdown as BuildTeamsDataTableMarkdown } from './teams/teams-data-table.js';
+export * from './teams/teams-bot-settings.js';
+export * from './teams/TeamsBotHost.js';
+export * from './teams/teams-bot-import.js';
+export * from './teams/teams-bot-sources.js';
 
 // Email utility mailbox adapter
 export {
