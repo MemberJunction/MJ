@@ -252,6 +252,31 @@
         }
     </mj-collapsible-panel>
 
+    <!-- Communication Subscriptions Section -->
+    <mj-collapsible-panel
+        SectionKey="mJCommunicationSubscriptions"
+        SectionName="Communication Subscriptions"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJCommunicationSubscriptions')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Communication Subscriptions','BaseMessageTypeID')"
+                [NewRecordValues]="NewRecordValues('MJ: Communication Subscriptions','BaseMessageTypeID')"
+                [AllowLoad]="IsSectionExpanded('mJCommunicationSubscriptions')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJCommunicationSubscriptions', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <mj-form-panel-slot Entity="{{record.EntityInfo.Name}}" Slot="after-related" [Record]="record" [FormComponent]="this" [FormContext]="formContext"></mj-form-panel-slot>
 </mj-record-form-container>
         

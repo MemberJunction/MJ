@@ -173,6 +173,7 @@ import { MJCommunicationSenderFormComponent } from "./Entities/MJCommunicationSe
 import { MJCommunicationSenderPermissionFormComponent } from "./Entities/MJCommunicationSenderPermission/mjcommunicationsenderpermission.form.component";
 import { MJCommunicationSenderTypeFormComponent } from "./Entities/MJCommunicationSenderType/mjcommunicationsendertype.form.component";
 import { MJCommunicationSendingDomainFormComponent } from "./Entities/MJCommunicationSendingDomain/mjcommunicationsendingdomain.form.component";
+import { MJCommunicationSubscriptionFormComponent } from "./Entities/MJCommunicationSubscription/mjcommunicationsubscription.form.component";
 import { MJCommunicationSuppressionFormComponent } from "./Entities/MJCommunicationSuppression/mjcommunicationsuppression.form.component";
 import { MJCommunicationSuppressionPolicyFormComponent } from "./Entities/MJCommunicationSuppressionPolicy/mjcommunicationsuppressionpolicy.form.component";
 import { MJCompanyFormComponent } from "./Entities/MJCompany/mjcompany.form.component";
@@ -366,6 +367,7 @@ import { MJMaterializedResultFormComponent } from "./Entities/MJMaterializedResu
 import { MJMaterializedResultQueryFormComponent } from "./Entities/MJMaterializedResultQuery/mjmaterializedresultquery.form.component";
 import { MJMeetingFormComponent } from "./Entities/MJMeeting/mjmeeting.form.component";
 import { MJMeetingParticipantFormComponent } from "./Entities/MJMeetingParticipant/mjmeetingparticipant.form.component";
+import { MJNotetakerSessionFormComponent } from "./Entities/MJNotetakerSession/mjnotetakersession.form.component";
 import { MJNumberPoolFormComponent } from "./Entities/MJNumberPool/mjnumberpool.form.component";
 import { MJOAuthAuthServerMetadataCacheFormComponent } from "./Entities/MJOAuthAuthServerMetadataCache/mjoauthauthservermetadatacache.form.component";
 import { MJOAuthAuthorizationStateFormComponent } from "./Entities/MJOAuthAuthorizationState/mjoauthauthorizationstate.form.component";
@@ -1166,6 +1168,7 @@ declarations: [
     MJAISkillSearchScopeFormComponent,
     MJArtifactGuestShareLinkFormComponent,
     MJCommunicationActivityFormComponent,
+    MJCommunicationSubscriptionFormComponent,
     MJCompanyIntegrationRunDetailFormComponent,
     MJConversationArtifactFormComponent,
     MJEntityIndexFormComponent,
@@ -1451,6 +1454,7 @@ declarations: [
     MJEnvironmentFormComponent,
     MJListDetailFormComponent,
     MJMeetingFormComponent,
+    MJNotetakerSessionFormComponent,
     MJPhoneNumberFormComponent,
     MJPublicLinkFormComponent,
     MJRecordMergeDeletionLogFormComponent,

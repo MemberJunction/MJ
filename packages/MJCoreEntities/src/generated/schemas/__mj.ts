@@ -5454,6 +5454,52 @@ export const MJAIAgentUserPolicySchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    HomeConversationID: z.string().nullable().describe(`
+        * * Field Name: HomeConversationID
+        * * Display Name: Home Conversation ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Conversations (vwConversations.ID)
+        * * Description: Pointer to the user's designated home conversation with this agent where chats, routines, wakes, and inbound messages land.`),
+    SMSChannelMode: z.union([z.literal('Disabled'), z.literal('Receive Only'), z.literal('Reply Autonomous'), z.literal('Reply With Approval')]).describe(`
+        * * Field Name: SMSChannelMode
+        * * Display Name: SMS Channel Mode
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Disabled
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Disabled
+    *   * Receive Only
+    *   * Reply Autonomous
+    *   * Reply With Approval
+        * * Description: Controls how this agent handles inbound and outbound SMS via MJ Comms: Disabled (default), Receive Only, Reply With Approval, or Reply Autonomous.`),
+    AutoApplyOwnTaskSuggestions: z.boolean().describe(`
+        * * Field Name: AutoApplyOwnTaskSuggestions
+        * * Display Name: Auto Apply Own Task Suggestions
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When enabled (1), allows the agent to automatically apply high-confidence field suggestions to the user's own tasks; defaults to 0 (ask first).`),
+    AutoApplyConfidenceThreshold: z.number().nullable().describe(`
+        * * Field Name: AutoApplyConfidenceThreshold
+        * * Display Name: Auto Apply Confidence Threshold
+        * * SQL Data Type: decimal(5, 4)
+        * * Description: Minimum confidence score (0.0000 to 1.0000) required before a field suggestion may be auto-applied under AutoApplyOwnTaskSuggestions.`),
+    AutoApplyAllowedChangeTypes: z.string().nullable().describe(`
+        * * Field Name: AutoApplyAllowedChangeTypes
+        * * Display Name: Auto Apply Allowed Change Types
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON array of allowed change types (e.g. Status, DueDate, Complete, Assignee) eligible for automatic application on the user's own tasks.`),
+    MonitorOwnMailbox: z.boolean().describe(`
+        * * Field Name: MonitorOwnMailbox
+        * * Display Name: Monitor Own Mailbox
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When enabled (1), permits the agent to monitor the user's own connected mailbox for task suggestions and wakes; defaults to 0 (off).`),
+    MonitorAgentMailbox: z.boolean().describe(`
+        * * Field Name: MonitorAgentMailbox
+        * * Display Name: Monitor Agent Mailbox
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When enabled (1), permits the agent to monitor its dedicated Chief of Staff mailbox for inbound wakes and task suggestions; defaults to 0 (off).`),
     Agent: z.string().nullable().describe(`
         * * Field Name: Agent
         * * Display Name: Agent Name
@@ -5466,6 +5512,10 @@ export const MJAIAgentUserPolicySchema = z.object({
         * * Field Name: PreferredPersona
         * * Display Name: Preferred Persona Name
         * * SQL Data Type: nvarchar(100)`),
+    HomeConversation: z.string().nullable().describe(`
+        * * Field Name: HomeConversation
+        * * Display Name: Home Conversation
+        * * SQL Data Type: nvarchar(255)`),
 });
 
 export type MJAIAgentUserPolicyEntityType = z.infer<typeof MJAIAgentUserPolicySchema>;
@@ -14870,6 +14920,38 @@ export const MJCommunicationEndpointPrincipalSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    IsVerified: z.boolean().describe(`
+        * * Field Name: IsVerified
+        * * Display Name: Is Verified
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Indicates whether this principal has proven ownership of the linked communication endpoint (e.g. via one-time SMS or email verification code).`),
+    VerifiedAt: z.date().nullable().describe(`
+        * * Field Name: VerifiedAt
+        * * Display Name: Verified At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when ownership of this endpoint was verified for this principal.`),
+    VerificationCodeHash: z.string().nullable().describe(`
+        * * Field Name: VerificationCodeHash
+        * * Display Name: Verification Code Hash
+        * * SQL Data Type: nvarchar(128)
+        * * Description: SHA-256 hash of a pending one-time verification code sent to this endpoint; cleared once verified or expired.`),
+    VerificationCodeExpiresAt: z.date().nullable().describe(`
+        * * Field Name: VerificationCodeExpiresAt
+        * * Display Name: Verification Code Expires At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC expiration timestamp for the pending verification code stored in VerificationCodeHash.`),
+    VerificationMethod: z.union([z.literal('Admin'), z.literal('Email Code'), z.literal('SMS Code'), z.literal('SSO')]).nullable().describe(`
+        * * Field Name: VerificationMethod
+        * * Display Name: Verification Method
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Admin
+    *   * Email Code
+    *   * SMS Code
+    *   * SSO
+        * * Description: Method used to verify ownership of this endpoint (SMS Code, Email Code, SSO, or Admin).`),
     Entity: z.string().nullable().describe(`
         * * Field Name: Entity
         * * Display Name: Entity
@@ -15121,6 +15203,16 @@ export const MJCommunicationLogSchema = z.object({
         * * Display Name: Deferred Payload
         * * SQL Data Type: nvarchar(MAX)
         * * Description: JSON of the rendered message (subject and bodies) for a send deferred to a later time. Written when the log is created Pending, read by the scheduled sweep, and cleared once the message is dispatched so the body is not kept.`),
+    SenderAddress: z.string().nullable().describe(`
+        * * Field Name: SenderAddress
+        * * Display Name: Sender Address
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Normalized sender address or phone number for inbound (Direction = Receiving) communication log entries.`),
+    ExternalThreadKey: z.string().nullable().describe(`
+        * * Field Name: ExternalThreadKey
+        * * Display Name: External Thread Key
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Provider-level thread or conversation correlation key (e.g. email References/In-Reply-To thread ID or messaging thread key) for reply continuity.`),
     CommunicationProvider: z.string().nullable().describe(`
         * * Field Name: CommunicationProvider
         * * Display Name: Communication Provider
@@ -16240,6 +16332,115 @@ export const MJCommunicationSendingDomainSchema = z.object({
 });
 
 export type MJCommunicationSendingDomainEntityType = z.infer<typeof MJCommunicationSendingDomainSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Communication Subscriptions
+ */
+export const MJCommunicationSubscriptionSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    CommunicationProviderID: z.string().describe(`
+        * * Field Name: CommunicationProviderID
+        * * Display Name: Communication Provider ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Communication Providers (vwCommunicationProviders.ID)`),
+    CredentialID: z.string().nullable().describe(`
+        * * Field Name: CredentialID
+        * * Display Name: Credential ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Credentials (vwCredentials.ID)`),
+    BaseMessageTypeID: z.string().describe(`
+        * * Field Name: BaseMessageTypeID
+        * * Display Name: Base Message Type ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Communication Base Message Types (vwCommunicationBaseMessageTypes.ID)`),
+    AddressOrMailbox: z.string().describe(`
+        * * Field Name: AddressOrMailbox
+        * * Display Name: Address Or Mailbox
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Normalized inbound address, phone number, or mailbox resource path being subscribed to.`),
+    ProviderSubscriptionID: z.string().nullable().describe(`
+        * * Field Name: ProviderSubscriptionID
+        * * Display Name: Provider Subscription ID
+        * * SQL Data Type: nvarchar(500)
+        * * Description: External subscription or webhook identifier returned by the communication provider.`),
+    WebhookCallbackURL: z.string().nullable().describe(`
+        * * Field Name: WebhookCallbackURL
+        * * Display Name: Webhook Callback URL
+        * * SQL Data Type: nvarchar(1000)
+        * * Description: Callback URL registered with the provider for inbound webhook delivery.`),
+    ClientStateHash: z.string().nullable().describe(`
+        * * Field Name: ClientStateHash
+        * * Display Name: Client State Hash
+        * * SQL Data Type: nvarchar(128)
+        * * Description: Hashed client-state or shared verification token checked on inbound notifications before queuing.`),
+    ExpiresAt: z.date().nullable().describe(`
+        * * Field Name: ExpiresAt
+        * * Display Name: Expires At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when this provider subscription expires and must be renewed.`),
+    LastRenewedAt: z.date().nullable().describe(`
+        * * Field Name: LastRenewedAt
+        * * Display Name: Last Renewed At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp of the most recent successful subscription creation or renewal with the provider.`),
+    LastNotificationAt: z.date().nullable().describe(`
+        * * Field Name: LastNotificationAt
+        * * Display Name: Last Notification At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp of the most recent authenticated inbound notification received on this subscription.`),
+    Status: z.union([z.literal('Active'), z.literal('Disabled'), z.literal('Error'), z.literal('Expired'), z.literal('Expiring'), z.literal('Pending')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Pending
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Disabled
+    *   * Error
+    *   * Expired
+    *   * Expiring
+    *   * Pending
+        * * Description: Lifecycle status of the inbound subscription (Pending, Active, Expiring, Expired, Error, or Disabled).`),
+    LastError: z.string().nullable().describe(`
+        * * Field Name: LastError
+        * * Display Name: Last Error
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Most recent error message encountered when creating, renewing, or processing this subscription.`),
+    Configuration: z.string().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional JSON object containing provider-specific subscription parameters or cursor state (e.g. Gmail historyId, Graph resource path).`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    CommunicationProvider: z.string().nullable().describe(`
+        * * Field Name: CommunicationProvider
+        * * Display Name: Communication Provider
+        * * SQL Data Type: nvarchar(255)`),
+    Credential: z.string().nullable().describe(`
+        * * Field Name: Credential
+        * * Display Name: Credential
+        * * SQL Data Type: nvarchar(200)`),
+    BaseMessageType: z.string().nullable().describe(`
+        * * Field Name: BaseMessageType
+        * * Display Name: Base Message Type
+        * * SQL Data Type: nvarchar(100)`),
+});
+
+export type MJCommunicationSubscriptionEntityType = z.infer<typeof MJCommunicationSubscriptionSchema>;
 
 /**
  * zod schema definition for the entity MJ: Communication Suppression Policies
@@ -20523,6 +20724,37 @@ export const MJConversationDetailSchema = z.object({
         * * Display Name: Replaced At
         * * SQL Data Type: datetimeoffset
         * * Description: When a rerun of this message's turn replaced it (Regenerate or Save and resend while forking is off). A replaced row is kept for audit, is hidden from the user and is never sent to an agent. NULL means the row is live.`),
+    SourceType: z.union([z.literal('Agent Channel'), z.literal('Chat'), z.literal('Email'), z.literal('Inter Agent'), z.literal('Phone'), z.literal('Routine'), z.literal('SMS'), z.literal('Slack'), z.literal('System'), z.literal('Teams'), z.literal('Wake'), z.literal('Webhook'), z.literal('WhatsApp')]).nullable().describe(`
+        * * Field Name: SourceType
+        * * Display Name: Source Type
+        * * SQL Data Type: nvarchar(50)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Agent Channel
+    *   * Chat
+    *   * Email
+    *   * Inter Agent
+    *   * Phone
+    *   * Routine
+    *   * SMS
+    *   * Slack
+    *   * System
+    *   * Teams
+    *   * Wake
+    *   * Webhook
+    *   * WhatsApp
+        * * Description: Originating channel or trigger for this conversation turn (Chat, Routine, Wake, Email, SMS, Phone, Agent Channel, Inter Agent, Slack, Teams, WhatsApp, Webhook, or System).`),
+    SourceEntityID: z.string().nullable().describe(`
+        * * Field Name: SourceEntityID
+        * * Display Name: Source Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Optional foreign key to Entity identifying the record type referenced by SourceRecordID.`),
+    SourceRecordID: z.string().nullable().describe(`
+        * * Field Name: SourceRecordID
+        * * Display Name: Source Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Identifier of the originating record (e.g. CommunicationLog ID, ScheduledJobRun ID, or AIAgentRun ID) that produced this conversation turn.`),
     Conversation: z.string().nullable().describe(`
         * * Field Name: Conversation
         * * Display Name: Conversation
@@ -20554,6 +20786,10 @@ export const MJConversationDetailSchema = z.object({
     Branch: z.string().nullable().describe(`
         * * Field Name: Branch
         * * Display Name: Branch
+        * * SQL Data Type: nvarchar(255)`),
+    SourceEntity: z.string().nullable().describe(`
+        * * Field Name: SourceEntity
+        * * Display Name: Source Entity
         * * SQL Data Type: nvarchar(255)`),
     RootParentID: z.string().nullable().describe(`
         * * Field Name: RootParentID
@@ -28131,7 +28367,7 @@ export const MJFieldSuggestionSchema = z.object({
         * * Display Name: Confidence
         * * SQL Data Type: decimal(5, 4)
         * * Description: Optional confidence score between 0.0000 and 1.0000 reported by the model, agent, or integration that proposed the value.`),
-    Source: z.union([z.literal('Agent'), z.literal('Integration'), z.literal('LLM'), z.literal('Person')]).describe(`
+    Source: z.union([z.literal('Agent'), z.literal('Integration'), z.literal('LLM'), z.literal('Person'), z.literal('System')]).describe(`
         * * Field Name: Source
         * * Display Name: Source
         * * SQL Data Type: nvarchar(20)
@@ -28142,16 +28378,19 @@ export const MJFieldSuggestionSchema = z.object({
     *   * Integration
     *   * LLM
     *   * Person
+    *   * System
         * * Description: Origin category of the suggestion: LLM (prompt inference), Integration (external system sync), Agent (autonomous AI agent), or Person (human collaborator).`),
-    Outcome: z.union([z.literal('Accepted'), z.literal('Rejected'), z.literal('Superseded')]).nullable().describe(`
+    Outcome: z.union([z.literal('Accepted'), z.literal('Auto Applied'), z.literal('Rejected'), z.literal('Superseded'), z.literal('Undone')]).nullable().describe(`
         * * Field Name: Outcome
         * * Display Name: Outcome
         * * SQL Data Type: nvarchar(20)
     * * Value List Type: List
     * * Possible Values 
     *   * Accepted
+    *   * Auto Applied
     *   * Rejected
     *   * Superseded
+    *   * Undone
         * * Description: Terminal disposition of the suggestion: NULL while pending review, Accepted when applied to the record, Rejected when declined by a user, or Superseded when replaced by a newer suggestion or direct field edit. Who closed it and when live on Conversation.ResolvedByUserID and Conversation.ResolvedAt.`),
     AIPromptRunID: z.string().nullable().describe(`
         * * Field Name: AIPromptRunID
@@ -28169,6 +28408,54 @@ export const MJFieldSuggestionSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    SuggestionGroupID: z.string().nullable().describe(`
+        * * Field Name: SuggestionGroupID
+        * * Display Name: Suggestion Group ID
+        * * SQL Data Type: uniqueidentifier
+        * * Description: Server-stamped immutable UUID grouping multiple field suggestions targeting the same record so they can be accepted or rejected atomically.`),
+    EvidenceEntityID: z.string().nullable().describe(`
+        * * Field Name: EvidenceEntityID
+        * * Display Name: Evidence Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Polymorphic foreign key to Entity identifying the source record (e.g. Meeting, CommunicationLog, ConversationDetail) referenced as supporting evidence.`),
+    EvidenceRecordID: z.string().nullable().describe(`
+        * * Field Name: EvidenceRecordID
+        * * Display Name: Evidence Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Primary key of the evidence record in EvidenceEntityID; checked against the viewer's read permissions before rendering any supporting passage.`),
+    EvidencePassageRef: z.string().nullable().describe(`
+        * * Field Name: EvidencePassageRef
+        * * Display Name: Evidence Passage Ref
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Opaque passage locator (e.g. transcript segment ID or timestamp range) pointing into the evidence record without copying restricted source text.`),
+    PreviousValue: z.string().nullable().describe(`
+        * * Field Name: PreviousValue
+        * * Display Name: Previous Value
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Serialized value of the target field captured immediately prior to applying this suggestion so applied changes can be undone cleanly.`),
+    AppliedAt: z.date().nullable().describe(`
+        * * Field Name: AppliedAt
+        * * Display Name: Applied At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when this suggestion was applied (either accepted manually or auto-applied).`),
+    AppliedByUserID: z.string().nullable().describe(`
+        * * Field Name: AppliedByUserID
+        * * Display Name: Applied By User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: User who accepted or whose auto-apply policy authorized applying this suggestion.`),
+    UndoneAt: z.date().nullable().describe(`
+        * * Field Name: UndoneAt
+        * * Display Name: Undone At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when a previously applied suggestion was undone and the previous field value restored.`),
+    UndoneByUserID: z.string().nullable().describe(`
+        * * Field Name: UndoneByUserID
+        * * Display Name: Undone By User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: User who initiated undoing this previously applied suggestion.`),
     CommentTypeID: z.string().describe(`
         * * Field Name: CommentTypeID
         * * Display Name: Comment Type
@@ -28307,6 +28594,18 @@ export const MJFieldSuggestionSchema = z.object({
         * * Field Name: AIPromptRun
         * * Display Name: AI Prompt Run Details
         * * SQL Data Type: nvarchar(255)`),
+    EvidenceEntity: z.string().nullable().describe(`
+        * * Field Name: EvidenceEntity
+        * * Display Name: Evidence Entity
+        * * SQL Data Type: nvarchar(255)`),
+    AppliedByUser: z.string().nullable().describe(`
+        * * Field Name: AppliedByUser
+        * * Display Name: Applied By User
+        * * SQL Data Type: nvarchar(100)`),
+    UndoneByUser: z.string().nullable().describe(`
+        * * Field Name: UndoneByUser
+        * * Display Name: Undone By User
+        * * SQL Data Type: nvarchar(100)`),
 });
 
 export type MJFieldSuggestionEntityType = z.infer<typeof MJFieldSuggestionSchema>;
@@ -35207,6 +35506,172 @@ export const MJMeetingSchema = z.object({
 });
 
 export type MJMeetingEntityType = z.infer<typeof MJMeetingSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Notetaker Sessions
+ */
+export const MJNotetakerSessionSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    UserID: z.string().describe(`
+        * * Field Name: UserID
+        * * Display Name: User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)`),
+    Title: z.string().nullable().describe(`
+        * * Field Name: Title
+        * * Display Name: Title
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Optional human-readable title for the captured session or meeting.`),
+    CaptureSurface: z.union([z.literal('Desktop'), z.literal('Mobile'), z.literal('Web')]).describe(`
+        * * Field Name: CaptureSurface
+        * * Display Name: Capture Surface
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Desktop
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Desktop
+    *   * Mobile
+    *   * Web
+        * * Description: Client surface that captured audio for this session (Desktop, Mobile, or Web).`),
+    Status: z.union([z.literal('Cancelled'), z.literal('Completed'), z.literal('Failed'), z.literal('Recording'), z.literal('Transcribing'), z.literal('Uploading')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Recording
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Cancelled
+    *   * Completed
+    *   * Failed
+    *   * Recording
+    *   * Transcribing
+    *   * Uploading
+        * * Description: Processing lifecycle status of the capture session (Recording, Uploading, Transcribing, Completed, Failed, or Cancelled).`),
+    LinkedEntityID: z.string().nullable().describe(`
+        * * Field Name: LinkedEntityID
+        * * Display Name: Linked Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)`),
+    LinkedRecordID: z.string().nullable().describe(`
+        * * Field Name: LinkedRecordID
+        * * Display Name: Linked Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Primary key of the linked record (e.g. a Tasks Meeting ID) in LinkedEntityID to which this transcript attaches.`),
+    StartedAt: z.date().describe(`
+        * * Field Name: StartedAt
+        * * Display Name: Started At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()
+        * * Description: UTC timestamp when audio capture started.`),
+    EndedAt: z.date().nullable().describe(`
+        * * Field Name: EndedAt
+        * * Display Name: Ended At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when audio capture ended.`),
+    DurationSeconds: z.number().nullable().describe(`
+        * * Field Name: DurationSeconds
+        * * Display Name: Duration Seconds
+        * * SQL Data Type: int
+        * * Description: Total captured audio duration in whole seconds.`),
+    DisclosureNoticeText: z.string().nullable().describe(`
+        * * Field Name: DisclosureNoticeText
+        * * Display Name: Disclosure Notice Text
+        * * SQL Data Type: nvarchar(1000)
+        * * Description: Exact recording disclosure notice posted or displayed to meeting participants.`),
+    DisclosurePostedAt: z.date().describe(`
+        * * Field Name: DisclosurePostedAt
+        * * Display Name: Disclosure Posted At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Mandatory UTC timestamp proving the participant recording disclosure notice was shown/posted before capture proceeded.`),
+    AudioRetentionMode: z.union([z.literal('Delete After Transcription'), z.literal('Retain Indefinitely'), z.literal('Retain Temporarily')]).describe(`
+        * * Field Name: AudioRetentionMode
+        * * Display Name: Audio Retention Mode
+        * * SQL Data Type: nvarchar(40)
+        * * Default Value: Delete After Transcription
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Delete After Transcription
+    *   * Retain Indefinitely
+    *   * Retain Temporarily
+        * * Description: Audio retention policy for this session: Delete After Transcription (default), Retain Temporarily, or Retain Indefinitely.`),
+    AudioFileID: z.string().nullable().describe(`
+        * * Field Name: AudioFileID
+        * * Display Name: Audio File ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Files (vwFiles.ID)`),
+    AudioDeleteAfterAt: z.date().nullable().describe(`
+        * * Field Name: AudioDeleteAfterAt
+        * * Display Name: Audio Delete After At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Scheduled UTC timestamp after which retained audio stored in AudioFileID must be deleted.`),
+    AudioDeletedAt: z.date().nullable().describe(`
+        * * Field Name: AudioDeletedAt
+        * * Display Name: Audio Deleted At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when raw audio was purged from storage (either immediately after transcription or upon retention expiry).`),
+    TranscriptionModelID: z.string().nullable().describe(`
+        * * Field Name: TranscriptionModelID
+        * * Display Name: Transcription Model ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Models (vwAIModels.ID)`),
+    TranscriptionMode: z.union([z.literal('Cloud'), z.literal('Local')]).describe(`
+        * * Field Name: TranscriptionMode
+        * * Display Name: Transcription Mode
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Cloud
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Cloud
+    *   * Local
+        * * Description: Execution mode used to transcribe this session (Cloud or Local).`),
+    TranscriptText: z.string().nullable().describe(`
+        * * Field Name: TranscriptText
+        * * Display Name: Transcript Text
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Full plain-text transcript produced from the captured audio.`),
+    TranscriptSegmentsJSON: z.string().nullable().describe(`
+        * * Field Name: TranscriptSegmentsJSON
+        * * Display Name: Transcript Segments JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON array of speaker-diarized transcript segments with speaker labels, start/end timestamps, and text.`),
+    ErrorMessage: z.string().nullable().describe(`
+        * * Field Name: ErrorMessage
+        * * Display Name: Error Message
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Error details if capture upload or transcription failed.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    User: z.string().nullable().describe(`
+        * * Field Name: User
+        * * Display Name: User
+        * * SQL Data Type: nvarchar(100)`),
+    LinkedEntity: z.string().nullable().describe(`
+        * * Field Name: LinkedEntity
+        * * Display Name: Linked Entity
+        * * SQL Data Type: nvarchar(255)`),
+    AudioFile: z.string().nullable().describe(`
+        * * Field Name: AudioFile
+        * * Display Name: Audio File
+        * * SQL Data Type: nvarchar(500)`),
+    TranscriptionModel: z.string().nullable().describe(`
+        * * Field Name: TranscriptionModel
+        * * Display Name: Transcription Model
+        * * SQL Data Type: nvarchar(50)`),
+});
+
+export type MJNotetakerSessionEntityType = z.infer<typeof MJNotetakerSessionSchema>;
 
 /**
  * zod schema definition for the entity MJ: Number Pools

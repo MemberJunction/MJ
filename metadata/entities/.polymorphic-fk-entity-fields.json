@@ -1653,11 +1653,77 @@
             "lastModified": "2026-11-10T23:41:06.195Z",
             "checksum": "ed09979be2c6bff484c8d45bb4c8fd4412cb093fc21c5f7f9ca8f1b8adca8769"
           }
+        },
+        {
+          "fields": {
+            "EntityIDFieldName": "EvidenceEntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Field Suggestions&Name=EvidenceRecordID"
+          },
+          "sync": {
+            "lastModified": "2026-12-03T16:12:46.885Z",
+            "checksum": "9530d2ffa1c0eb13f8e45e367bf944ec38a78fdbbebface03474dff207084918"
+          }
         }
       ]
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Field Suggestions"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration(s) on MJ: Conversation Details: SourceRecordID pairs with SourceEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Conversation Details"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "SourceEntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Details&Name=SourceRecordID"
+          },
+          "sync": {
+            "lastModified": "2026-12-03T16:12:46.900Z",
+            "checksum": "c84b370f28697b2edb7fa5864197b85dd1da7de383ec1512f99c8268aadb081a"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Conversation Details"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration(s) on MJ: Notetaker Sessions: LinkedRecordID pairs with LinkedEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Notetaker Sessions"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "LinkedEntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Notetaker Sessions&Name=LinkedRecordID"
+          },
+          "sync": {
+            "lastModified": "2026-12-03T16:12:46.916Z",
+            "checksum": "ed09979be2c6bff484c8d45bb4c8fd4412cb093fc21c5f7f9ca8f1b8adca8769"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Notetaker Sessions"
     }
   },
   {
