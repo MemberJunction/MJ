@@ -1,5 +1,5 @@
 /**
- * @module @memberjunction/messaging-adapters
+ * @module @memberjunction/teams-app-manifest
  * @description Chat commands for agents. The Teams command menu lists one command per agent.
  */
 

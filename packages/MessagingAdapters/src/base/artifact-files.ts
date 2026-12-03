@@ -32,7 +32,7 @@ interface ArtifactExport {
 export async function ListArtifactFileTypes(artifactId: string, contextUser: UserInfo): Promise<ArtifactFileType[]> {
     try {
         const found = await findArtifactExport(artifactId, contextUser);
-        return found ? found.Exporter.FileTypes(found.Source) : [];
+        return found ? await found.Exporter.FileTypes(found.Source, contextUser) : [];
     } catch (error) {
         LogError(`Could not list the file types of artifact ${artifactId}`, undefined, error);
         return [];
@@ -47,7 +47,8 @@ export async function ListArtifactFileTypes(artifactId: string, contextUser: Use
 export async function BuildArtifactFile(artifactId: string, fileTypeKey: string, contextUser: UserInfo): Promise<ArtifactFile | null> {
     try {
         const found = await findArtifactExport(artifactId, contextUser);
-        const fileType = found?.Exporter.FileTypes(found.Source).find((type) => type.Key === fileTypeKey);
+        const fileTypes = found ? await found.Exporter.FileTypes(found.Source, contextUser) : [];
+        const fileType = fileTypes.find((type) => type.Key === fileTypeKey);
         if (!found || !fileType) {
             return null;
         }

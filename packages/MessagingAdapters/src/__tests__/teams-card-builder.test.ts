@@ -15,7 +15,7 @@ import {
     BuildResponseFormElements,
     BuildUnopenableResourceNotes,
 } from '../teams/teams-card-builder.js';
-import type { DataPreview } from '../base/types.js';
+import type { ArtifactPreview, DataPreview } from '../base/types.js';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -864,12 +864,12 @@ describe('data preview', () => {
         };
     }
 
-    function buildCard(preview: DataPreview): CardElement {
+    function buildCard(preview: ArtifactPreview): CardElement {
         return BuildRichAdaptiveCard(
             createMockResult() as never,
             createMockAgent() as never,
             'Identified 361 actions that have more than 7 parameters.',
-            { explorerBaseURL: 'https://explorer.example.com', artifactId: 'art-1', dataPreview: preview }
+            { explorerBaseURL: 'https://explorer.example.com', artifactId: 'art-1', preview }
         );
     }
 
@@ -888,5 +888,91 @@ describe('data preview', () => {
             type: 'Action.OpenUrl',
             url: 'https://explorer.example.com/resource/artifact/art-1',
         }));
+    });
+
+    describe('text previews', () => {
+        it('shows code in a Teams CodeBlock with its language, and a monospace fallback for mobile', () => {
+            const card = buildCard({
+                Kind: 'text', Title: 'Active users query', Format: 'code', Language: 'sql',
+                Text: 'SELECT Name\nFROM Users', Note: 'First 2 of 40 lines.',
+            });
+
+            expect(JSON.stringify(card.body)).toContain('💻 Active users query');
+            const [codeBlock] = findAll(card.body, 'CodeBlock');
+            expect(codeBlock).toMatchObject({ codeSnippet: 'SELECT Name\nFROM Users', language: 'SQL', startLineNumber: 1 });
+            expect(codeBlock.fallback).toMatchObject({ type: 'TextBlock', fontType: 'Monospace', wrap: true });
+            expect(JSON.stringify(codeBlock.fallback)).toContain('SELECT Name');
+            const note = findAll(card.body, 'TextBlock').find((block) => block.text === 'First 2 of 40 lines.');
+            expect(note).toMatchObject({ isSubtle: true, size: 'Small' });
+        });
+
+        it('shows code in a language Teams does not know as plain text', () => {
+            const card = buildCard({ Kind: 'text', Title: 'Script', Format: 'code', Language: 'Fortran', Text: 'PRINT *', Note: null });
+
+            expect(findAll(card.body, 'CodeBlock')[0].language).toBe('PlainText');
+        });
+
+        it('maps language names to the Teams names without regard to case', () => {
+            const languageOf = (language: string | null): unknown =>
+                findAll(buildCard({ Kind: 'text', Title: 'Code', Format: 'code', Language: language, Text: 'x', Note: null }).body, 'CodeBlock')[0].language;
+
+            expect(languageOf('typescript')).toBe('TypeScript');
+            expect(languageOf('C#')).toBe('C#');
+            expect(languageOf('visual basic')).toBe('Visual Basic');
+            expect(languageOf(null)).toBe('PlainText');
+        });
+
+        it('shows a Markdown document as formatted text under its title', () => {
+            const card = buildCard({ Kind: 'text', Title: 'Quarterly memo', Format: 'markdown', Language: null, Text: '# Results\n\nSales went **up**.', Note: null });
+            const texts = findAll(card.body, 'TextBlock').map((block) => block.text);
+
+            expect(texts).toContain('📄 Quarterly memo');
+            expect(texts).toContain('Results');
+            expect(texts).toContain('Sales went **up**.');
+        });
+
+        it('shows plain text with its Markdown characters escaped, so it shows as written', () => {
+            const card = buildCard({ Kind: 'text', Title: 'Notes', Format: 'plain', Language: null, Text: 'Use *stars* and [links](x)', Note: null });
+            const texts = findAll(card.body, 'TextBlock').map((block) => block.text);
+
+            expect(texts).toContain('Use \\*stars\\* and \\[links\\]\\(x\\)');
+        });
+    });
+
+    describe('summary previews', () => {
+        it('shows the title, the facts on one line, the items as a list and the note', () => {
+            const card = buildCard({
+                Kind: 'summary', Title: 'Board deck', Facts: ['12 slides', '2 MB'],
+                Items: ['Welcome', 'Q3 *results*'], Note: '10 more slides.',
+            });
+            const texts = findAll(card.body, 'TextBlock').map((block) => block.text);
+
+            expect(texts).toContain('📎 Board deck');
+            expect(texts).toContain('12 slides · 2 MB');
+            expect(texts).toContain('- Welcome\n- Q3 \\*results\\*');
+            expect(texts).toContain('10 more slides.');
+        });
+
+        it('leaves out the list when there are no items', () => {
+            const card = buildCard({ Kind: 'summary', Title: 'Report', Facts: ['8 pages'], Items: [], Note: null });
+            const texts = findAll(card.body, 'TextBlock').map((block) => block.text);
+
+            expect(texts).toEqual(expect.arrayContaining(['📎 Report', '8 pages']));
+            expect(texts.some((text) => typeof text === 'string' && text.startsWith('- '))).toBe(false);
+        });
+    });
+
+    describe('picture previews', () => {
+        it('shows the title and the facts; the picture itself follows in its own message', () => {
+            const card = buildCard({
+                Kind: 'picture', Title: 'Logo', Facts: ['PNG image', '240 KB'],
+                Picture: { Format: 'image', MimeType: 'image/png', Data: 'iVBORw0KGgo=' },
+            });
+            const texts = findAll(card.body, 'TextBlock').map((block) => block.text);
+
+            expect(texts).toContain('🖼️ Logo');
+            expect(texts).toContain('PNG image · 240 KB');
+            expect(JSON.stringify(card)).not.toContain('iVBORw0KGgo=');
+        });
     });
 });

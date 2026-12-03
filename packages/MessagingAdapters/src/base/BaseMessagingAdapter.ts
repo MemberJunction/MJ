@@ -11,7 +11,7 @@
 
 import { AgentRunner, ResolveHandoffTarget } from '@memberjunction/ai-agents';
 import { ChatMessage, parseBase64DataUrl } from '@memberjunction/ai';
-import { ExecuteAgentParams, ExecuteAgentResult, FileOutputRef, MAX_HANDOFF_HOPS, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
+import { AgentExecutionProgressCallback, ExecuteAgentParams, ExecuteAgentResult, FileOutputRef, MAX_HANDOFF_HOPS, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIAgentPermissionHelper, AIEngineBase } from '@memberjunction/ai-engine-base';
 import { Metadata, RunView, UserInfo, LogError, LogStatus } from '@memberjunction/core';
 import { MJArtifactEntity, MJConversationDetailEntity } from '@memberjunction/core-entities';
@@ -20,9 +20,11 @@ import { UserCache } from '@memberjunction/generic-database-provider';
 import type { ComponentSpec } from '@memberjunction/interactive-component-types';
 import { LoadReportArtifact as ReadReportArtifact, ReportArtifact } from './report-artifact.js';
 import { LoadArtifactPreview as ReadArtifactPreview } from './artifact-preview.js';
-import type { ArtifactFileType } from './artifact-file-exporter.js';
+import { ArtifactFileBaseName, type ArtifactFileType } from './artifact-file-exporter.js';
 import { ReportImageRenderer } from './report-image-renderer.js';
-import { AgentCommandName } from './agent-commands.js';
+import { ReadImageSize } from './image-size.js';
+import { StreamingMessageUpdater } from './streaming-message-updater.js';
+import { AgentCommandName } from '@memberjunction/teams-app-manifest';
 import {
     MessagingAdapterSettings,
     IncomingMessage,
@@ -31,7 +33,21 @@ import {
     AgentResponseMetadata,
     ArtifactPreview,
     DataPreview,
+    PicturePreview,
 } from './types.js';
+
+/** Image types a chat shows inline as they are. Other types are posted as a drawn copy. */
+const INLINE_IMAGE_TYPES: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/gif': 'gif' };
+
+/** Teams shows inline images up to 1024 x 1024 pixels. A larger image is posted as a smaller copy. */
+const MAX_INLINE_IMAGE_PIXELS = 1024;
+
+/** A picture to post, before it gets a file name. */
+interface PictureFile {
+    MimeType: string;
+    Extension: string;
+    Data: string;
+}
 
 /** The report, data preview and file types of the artifact a reply names. */
 interface ReplyArtifact {
@@ -1275,7 +1291,14 @@ export abstract class BaseMessagingAdapter {
         if (result.handoff && !this.settings.DisableDelegation) {
             const runner = new AgentRunner();
             let activeProgressMessageId: string | null | undefined = progressMessageId;
-            const updateInterval = this.settings.StreamingUpdateIntervalMs ?? 1000;
+            let activeProgress: StreamingMessageUpdater | null = null;
+            /** Stops the status updates of the current hop, and waits for the update that is being sent. */
+            const closeActiveProgress = async (): Promise<void> => {
+                if (activeProgress) {
+                    activeProgressMessageId = await activeProgress.Close();
+                    activeProgress = null;
+                }
+            };
 
             const outcomes = await runner.FollowHandoffs({
                 params: { ...agentResult.params, conversationMessages },
@@ -1285,6 +1308,7 @@ export abstract class BaseMessagingAdapter {
                 createArtifacts: true,
                 hooks: {
                     OnHopStart: async (hopInfo, source) => {
+                        await closeActiveProgress();
                         const sourceName = hopInfo.sourceAgent.Name ?? 'Agent';
                         const targetName = hopInfo.targetAgent.Name ?? 'Agent';
                         const presetDisplay = hopInfo.preset
@@ -1312,57 +1336,24 @@ export abstract class BaseMessagingAdapter {
                             await this.sendFinalMessage(message, formattedTransfer);
                         }
 
-                        const thinkingText = `_${targetName} is thinking..._`;
-                        let hopProgressMessageId: string | null = await this.sendOrUpdateStreamingMessage(
-                            message,
-                            thinkingText,
-                            null,
-                            hopInfo.targetAgent
-                        );
-                        activeProgressMessageId = hopProgressMessageId;
+                        const hopProgress = await this.startProgressMessage(message, hopInfo.targetAgent, targetName);
+                        activeProgress = hopProgress;
+                        activeProgressMessageId = hopProgress.MessageId;
                         let hopStreamBuffer = '';
-                        let hopLastUpdateTime = Date.now();
 
                         return {
-                            onProgress: (progress) => {
-                                if (progress.displayMode === 'historical') return;
-                                const stepCount = (progress.metadata?.stepCount as number) ?? undefined;
-                                const stepNumber = (progress.metadata?.stepNumber as number) ?? undefined;
-                                const stepSuffix = stepNumber != null && stepCount != null
-                                    ? ` (Step ${stepNumber} of ${stepCount})`
-                                    : '';
-                                const progressLabel = `_${progress.message}${stepSuffix}_`;
-                                if (!hopStreamBuffer) {
-                                    const now = Date.now();
-                                    if (now - hopLastUpdateTime >= updateInterval) {
-                                        hopLastUpdateTime = now;
-                                        this.sendOrUpdateStreamingMessage(
-                                            message, progressLabel, hopProgressMessageId, hopInfo.targetAgent
-                                        ).then(msgId => {
-                                            hopProgressMessageId = msgId;
-                                            activeProgressMessageId = msgId;
-                                        }).catch((err) => {
-                                            LogError('Progress update failed:', undefined, err);
-                                        });
-                                    }
+                            onProgress: (update) => {
+                                const label = this.progressLabel(update);
+                                // A status is shown only until the answer starts to stream.
+                                if (label && !hopStreamBuffer) {
+                                    hopProgress.Update(label);
                                 }
                             },
                             onStreaming: (chunk) => {
                                 // Only the answer is shown. Other chunks are raw model output, such as a loop agent's JSON.
                                 if (chunk.kind !== 'final-response') return;
                                 hopStreamBuffer += chunk.content;
-                                const now = Date.now();
-                                if (now - hopLastUpdateTime >= updateInterval) {
-                                    hopLastUpdateTime = now;
-                                    this.sendOrUpdateStreamingMessage(
-                                        message, hopStreamBuffer, hopProgressMessageId, hopInfo.targetAgent
-                                    ).then(msgId => {
-                                        hopProgressMessageId = msgId;
-                                        activeProgressMessageId = msgId;
-                                    }).catch((err) => {
-                                        LogError('Streaming update failed:', undefined, err);
-                                    });
-                                }
+                                hopProgress.Update(hopStreamBuffer);
                             },
                         };
                     },
@@ -1372,6 +1363,7 @@ export abstract class BaseMessagingAdapter {
                             // until the next hop starts (or is refused after the loop).
                             return;
                         }
+                        await closeActiveProgress();
                         if (outcome.agentResult) {
                             const candidateArtifactId = outcome.artifactInfo?.artifactId;
                             const hopArtifactId = candidateArtifactId
@@ -1407,6 +1399,7 @@ export abstract class BaseMessagingAdapter {
                 },
             });
 
+            await closeActiveProgress();
             if (outcomes.length === 0) {
                 // Hop 0 target was refused before OnHopStart ran; deliver the source result.
                 const metadata: AgentResponseMetadata = { ArtifactId: artifactId, ConversationId: conversationId };
@@ -1480,17 +1473,9 @@ export abstract class BaseMessagingAdapter {
         conversationId?: string
     ): Promise<ConversationAgentResult> {
         const runner = new AgentRunner();
-        let streamBuffer = '';
-        let lastUpdateTime = 0;
-        const updateInterval = this.settings.StreamingUpdateIntervalMs ?? 1000;
         const agentName = agent.Name ?? 'Agent';
-
-        // Send initial "thinking" message with agent name
-        const thinkingText = `_${agentName} is thinking..._`;
-        let progressMessageId: string | null = await this.sendOrUpdateStreamingMessage(
-            message, thinkingText, null, agent
-        );
-        lastUpdateTime = Date.now();
+        const progress = await this.startProgressMessage(message, agent, agentName);
+        let streamBuffer = '';
 
         // When AllowedAgentIDs is configured, propagate it through ALL_AVAILABLE_AGENTS so
         // downstream BaseAgent decision discovery, task graph validation, and FollowHandoffs
@@ -1512,45 +1497,18 @@ export abstract class BaseMessagingAdapter {
             payload: {}, // Provide empty starting payload so loop agents can apply payloadChangeRequests
             ...(hostAllowedData ? { data: hostAllowedData } : {}),
             handoffChain: this.settings.DisableDelegation ? undefined : [],
-            onProgress: (progress) => {
-                if (progress.displayMode === 'historical') return;
-
-                const stepCount = (progress.metadata?.stepCount as number) ?? undefined;
-                const stepNumber = (progress.metadata?.stepNumber as number) ?? undefined;
-                const stepSuffix = stepNumber != null && stepCount != null
-                    ? ` (Step ${stepNumber} of ${stepCount})`
-                    : '';
-                const progressLabel = `_${progress.message}${stepSuffix}_`;
-
-                if (!streamBuffer) {
-                    const now = Date.now();
-                    if (now - lastUpdateTime >= updateInterval) {
-                        lastUpdateTime = now;
-                        this.sendOrUpdateStreamingMessage(
-                            message, progressLabel, progressMessageId, agent
-                        ).then(msgId => {
-                            progressMessageId = msgId;
-                        }).catch((err) => {
-                            LogError('Progress update failed:', undefined, err);
-                        });
-                    }
+            onProgress: (update) => {
+                const label = this.progressLabel(update);
+                // A status is shown only until the answer starts to stream.
+                if (label && !streamBuffer) {
+                    progress.Update(label);
                 }
             },
             onStreaming: (chunk) => {
                 // Only the answer is shown. Other chunks are raw model output, such as a loop agent's JSON.
                 if (chunk.kind !== 'final-response') return;
                 streamBuffer += chunk.content;
-                const now = Date.now();
-                if (now - lastUpdateTime >= updateInterval) {
-                    lastUpdateTime = now;
-                    this.sendOrUpdateStreamingMessage(
-                        message, streamBuffer, progressMessageId, agent
-                    ).then(msgId => {
-                        progressMessageId = msgId;
-                    }).catch((err) => {
-                        LogError('Streaming update failed:', undefined, err);
-                    });
-                }
+                progress.Update(streamBuffer);
             }
         };
 
@@ -1564,6 +1522,7 @@ export abstract class BaseMessagingAdapter {
                 createArtifacts: true,
                 conversationName: `${this.PlatformName}: ${userMessageText.substring(0, 80)}`,
             });
+            const progressMessageId = await progress.Close();
 
             // Only link an artifact the user is meant to see. MJ marks an artifact
             // `Visibility = 'System Only'` when the agent's ArtifactCreationMode says so — the
@@ -1590,6 +1549,7 @@ export abstract class BaseMessagingAdapter {
             // Send error message using the progress message if available
             const errorMessage = "I'm sorry, I encountered an error processing your request. Please try again.";
             const errorFormatted = await this.formatResponse(null, agent, errorMessage);
+            const progressMessageId = await progress.Close();
             if (progressMessageId) {
                 await this.updateFinalMessage(message, progressMessageId, errorFormatted);
             } else {
@@ -1597,6 +1557,42 @@ export abstract class BaseMessagingAdapter {
             }
             throw error;
         }
+    }
+
+    /**
+     * Sends the "thinking" message of an agent run, and gives the updater that changes it.
+     *
+     * @param message - The user's message that the run answers.
+     * @param agent - The agent that runs.
+     * @param agentName - The agent name shown in the message.
+     */
+    private async startProgressMessage(
+        message: IncomingMessage,
+        agent: MJAIAgentEntityExtended,
+        agentName: string
+    ): Promise<StreamingMessageUpdater> {
+        const messageId = await this.sendOrUpdateStreamingMessage(message, `_${agentName} is thinking..._`, null, agent);
+        return new StreamingMessageUpdater({
+            IntervalMs: this.settings.StreamingUpdateIntervalMs ?? 1000,
+            MessageId: messageId,
+            LastUpdateTime: Date.now(),
+            Send: (content, existingMessageId) => this.sendOrUpdateStreamingMessage(message, content, existingMessageId, agent),
+        });
+    }
+
+    /**
+     * The status text of a progress update, in italics, with the step number when it is known.
+     *
+     * @returns The text, or `null` for an update that only replays an earlier step.
+     */
+    private progressLabel(update: Parameters<AgentExecutionProgressCallback>[0]): string | null {
+        if (update.displayMode === 'historical') {
+            return null;
+        }
+        const stepCount = update.metadata?.stepCount as number | undefined;
+        const stepNumber = update.metadata?.stepNumber as number | undefined;
+        const stepSuffix = stepNumber != null && stepCount != null ? ` (Step ${stepNumber} of ${stepCount})` : '';
+        return `_${update.message}${stepSuffix}_`;
     }
 
     /**
@@ -1895,6 +1891,9 @@ export abstract class BaseMessagingAdapter {
         if (report) {
             await this.sendReportPicture(message, report, contextUser);
         }
+        if (preview?.Kind === 'picture') {
+            await this.sendArtifactPicture(message, preview);
+        }
     }
 
     /** Loads the report, data preview and file types of the reply's artifact, with the user's permissions. */
@@ -1986,8 +1985,21 @@ export abstract class BaseMessagingAdapter {
     }
 
     /**
-     * Posts the report picture in the conversation. By default it is uploaded as a file through
-     * `uploadMediaOutputs`. A platform without file uploads posts nothing unless it overrides this.
+     * Draws a smaller copy of an image, as a JPEG that fits in a chat. The page has no scripts and
+     * no network access.
+     *
+     * @param mimeType - The image MIME type, for example `image/svg+xml`.
+     * @param base64 - The image file as base64.
+     * @returns The JPEG as base64, or `null` when no copy can be made.
+     */
+    protected async RenderPreviewImage(mimeType: string, base64: string): Promise<string | null> {
+        this.reportImageRenderer ??= new ReportImageRenderer();
+        return this.reportImageRenderer.RenderImage(mimeType, base64);
+    }
+
+    /**
+     * Posts a report or artifact picture in the conversation. By default it is uploaded as a file
+     * through `uploadMediaOutputs`. A platform without file uploads posts nothing unless it overrides this.
      */
     protected async SendReportImage(message: IncomingMessage, image: UploadableFile): Promise<void> {
         await this.uploadMediaOutputs?.(message, [image]);
@@ -2023,7 +2035,61 @@ export abstract class BaseMessagingAdapter {
         }
     }
 
-    /** True when `ReportPreviewImages` allows a report picture in this chat. */
+    /**
+     * Posts the picture of a picture preview when `ReportPreviewImages` allows it in this chat.
+     * Errors are logged, because the text reply has already posted.
+     */
+    private async sendArtifactPicture(message: IncomingMessage, preview: PicturePreview): Promise<void> {
+        if (!this.reportPictureAllowed(message)) {
+            return;
+        }
+        try {
+            const picture = await this.drawArtifactPicture(preview);
+            if (!picture) {
+                return;
+            }
+            await this.SendReportImage(message, {
+                modality: 'image',
+                mimeType: picture.MimeType,
+                data: picture.Data,
+                fileName: `${ArtifactFileBaseName(preview.Title)}.${picture.Extension}`,
+                label: preview.Title,
+            });
+        } catch (error) {
+            LogError('Failed to post the artifact picture (the text reply already posted):', undefined, error);
+        }
+    }
+
+    /**
+     * The picture of a preview: an HTML page drawn as a PNG, an image a chat shows inline as it is,
+     * or a smaller JPEG copy of any other image. `null` when no picture can be made.
+     */
+    private async drawArtifactPicture(preview: PicturePreview): Promise<PictureFile | null> {
+        const picture = preview.Picture;
+        if (picture.Format === 'html') {
+            const png = await this.RenderMockupImage(picture.Html);
+            return png ? { MimeType: 'image/png', Extension: 'png', Data: png } : null;
+        }
+        const mimeType = picture.MimeType.toLowerCase();
+        const extension = INLINE_IMAGE_TYPES[mimeType];
+        if (extension && this.fitsInline(mimeType, picture.Data)) {
+            return { MimeType: mimeType === 'image/jpg' ? 'image/jpeg' : mimeType, Extension: extension, Data: picture.Data };
+        }
+        const jpeg = await this.RenderPreviewImage(picture.MimeType, picture.Data);
+        return jpeg ? { MimeType: 'image/jpeg', Extension: 'jpg', Data: jpeg } : null;
+    }
+
+    /** True when the image is at most 1 MB and 1024 x 1024 pixels, so a chat shows it inline as it is. */
+    private fitsInline(mimeType: string, base64: string): boolean {
+        const bytes = Buffer.from(base64, 'base64');
+        if (bytes.length > ReportImageRenderer.MAX_IMAGE_BYTES) {
+            return false;
+        }
+        const size = ReadImageSize(bytes, mimeType);
+        return !!size && size.Width <= MAX_INLINE_IMAGE_PIXELS && size.Height <= MAX_INLINE_IMAGE_PIXELS;
+    }
+
+    /** True when `ReportPreviewImages` allows a report or artifact picture in this chat. */
     private reportPictureAllowed(message: IncomingMessage): boolean {
         const mode = this.settings.ReportPreviewImages ?? 'Off';
         return mode === 'AllChats' || (mode === 'DirectMessages' && message.IsDirectMessage);

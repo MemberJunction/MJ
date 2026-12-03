@@ -1,5 +1,5 @@
 /**
- * Unit tests for artifact-preview.ts — the short preview of an artifact that a chat reply shows.
+ * Unit tests for artifact-preview.ts — the short preview of a data artifact that a chat reply shows.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { RunView, UserInfo } from '@memberjunction/core';
@@ -17,14 +17,18 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
     return { ...orig, RunView: vi.fn(), LogError: vi.fn(), LogStatus: vi.fn() };
 });
 
-vi.mock('@memberjunction/core-entities', () => ({
-    ArtifactMetadataEngine: {
-        Instance: {
-            Config: vi.fn(async () => undefined),
-            FindArtifactTypeByID: (id: string) => state.types.find((t) => t.ID === id),
+vi.mock('@memberjunction/core-entities', async (importOriginal) => {
+    const orig = await importOriginal<typeof import('@memberjunction/core-entities')>();
+    return {
+        ...orig,
+        ArtifactMetadataEngine: {
+            Instance: {
+                Config: async () => undefined,
+                FindArtifactTypeByID: (id: string) => state.types.find((t) => t.ID === id),
+            },
         },
-    },
-}));
+    };
+});
 
 const sender = { ID: 'user-alice', Email: 'alice@example.com' } as UserInfo;
 
@@ -48,7 +52,6 @@ function queryBuilderContent(sampleRows: number): Record<string, unknown> {
 beforeEach(() => {
     state.types = [
         { ID: 'type-data', ParentID: null, DriverClass: 'DataArtifactViewerPlugin' },
-        { ID: 'type-pdf', ParentID: null, DriverClass: 'PdfArtifactViewerPlugin' },
     ];
     state.artifact = { ID: 'art-1', Name: 'Artifact name', Description: null, TypeID: 'type-data' };
     state.version = { ID: 'ver-1', VersionNumber: 1, Name: null, Description: null, Content: JSON.stringify(queryBuilderContent(30)) };
@@ -64,7 +67,7 @@ beforeEach(() => {
     }) as unknown as RunView);
 });
 
-describe('LoadArtifactPreview', () => {
+describe('LoadArtifactPreview for query data', () => {
     it('previews a data artifact: title, total rows, SQL, column names and the first 25 rows', async () => {
         const preview = await LoadArtifactPreview('art-1', sender);
 
@@ -134,9 +137,4 @@ describe('LoadArtifactPreview', () => {
         expect(preview).toMatchObject({ Title: 'Sales', Columns: ['Region'], Rows: [['West']], SQL: null, MoreTableCount: 2 });
     });
 
-    it('returns null for an artifact that MJ Explorer does not show as data', async () => {
-        state.artifact!.TypeID = 'type-pdf';
-
-        expect(await LoadArtifactPreview('art-1', sender)).toBeNull();
-    });
 });

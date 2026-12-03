@@ -21,8 +21,10 @@ const harness = vi.hoisted(() => ({
     executions: [] as Array<Record<string, unknown>>,
     run: (async () => ({ success: true, errors: [] })) as (options: Record<string, unknown>) => Promise<unknown>,
     /** What the renderer did on each page: the HTML it loaded, the element it measured, the area it captured. */
-    pages: [] as Array<{ content?: string; measured?: string; clip?: Box }>,
+    pages: [] as Array<{ content?: string; measured?: string; clip?: Box; type?: string; quality?: number }>,
     mockupBox: { x: 0, y: 0, width: 400, height: 300 } as Box,
+    /** The bytes each page screenshot returns. */
+    screenshotBytes: Buffer.from('mockup-png'),
 }));
 
 vi.mock('@memberjunction/react-test-harness', () => {
@@ -33,14 +35,19 @@ vi.mock('@memberjunction/react-test-harness', () => {
         }
         async Initialize(): Promise<void> {}
         async GetPage(): Promise<unknown> {
-            const record: { content?: string; measured?: string; clip?: Box } = {};
+            const record: { content?: string; measured?: string; clip?: Box; type?: string; quality?: number } = {};
             harness.pages.push(record);
             return {
                 setContent: async (html: string) => { record.content = html; },
                 locator: (selector: string) => ({
                     boundingBox: async () => { record.measured = selector; return harness.mockupBox; },
                 }),
-                screenshot: async (options: { clip: Box }) => { record.clip = options.clip; return Buffer.from('mockup-png'); },
+                screenshot: async (options: { clip: Box; type?: string; quality?: number }) => {
+                    record.clip = options.clip;
+                    record.type = options.type;
+                    record.quality = options.quality;
+                    return harness.screenshotBytes;
+                },
             };
         }
         async Close(): Promise<void> {
@@ -90,6 +97,7 @@ beforeEach(() => {
     embedded.calls = [];
     embedded.result = null;
     harness.mockupBox = { x: 0, y: 0, width: 400, height: 300 };
+    harness.screenshotBytes = Buffer.from('mockup-png');
     returns({ success: true, codeExecutionSuccess: true, screenshot: Buffer.from('png-bytes'), errors: [] });
 });
 
@@ -169,6 +177,43 @@ describe('ReportImageRenderer', () => {
             await new ReportImageRenderer().RenderMockup('<div>Tall mockup</div>');
 
             expect(harness.pages[0].clip).toEqual({ x: 0, y: 0, width: 1024, height: 768 });
+        });
+    });
+
+    describe('RenderImage', () => {
+        const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>').toString('base64');
+
+        it('draws the image scaled to fit the window, with scripts and network turned off, as a JPEG', async () => {
+            harness.screenshotBytes = Buffer.from('image-jpeg');
+
+            const image = await new ReportImageRenderer().RenderImage('image/svg+xml', svg);
+
+            expect(image).toBe(Buffer.from('image-jpeg').toString('base64'));
+            const page = harness.pages[0];
+            expect(page.content).toContain(`<meta http-equiv="Content-Security-Policy" content="default-src 'none'`);
+            expect(page.content).toContain(`<img id="mj-image" src="data:image/svg+xml;base64,${svg}"`);
+            expect(page.content).toContain('max-width: 1024px');
+            expect(page.content).toContain('max-height: 768px');
+            expect(page.measured).toBe('#mj-image');
+            expect(page.clip).toEqual(harness.mockupBox);
+            expect(page.type).toBe('jpeg');
+            expect(page.quality).toBe(80);
+            expect(harness.managers[0].closed).toBe(true);
+        });
+
+        it('returns null when the copy is larger than Teams accepts (1 MB)', async () => {
+            harness.screenshotBytes = Buffer.alloc(TOO_LARGE_BYTES);
+
+            expect(await new ReportImageRenderer().RenderImage('image/png', 'iVBORw0KGgo=')).toBeNull();
+        });
+
+        it('returns null without opening a browser for a MIME type or data that could break out of the page', async () => {
+            const renderer = new ReportImageRenderer();
+
+            expect(await renderer.RenderImage('image/png" onerror="x', 'iVBORw0KGgo=')).toBeNull();
+            expect(await renderer.RenderImage('text/html', 'PGgxPg==')).toBeNull();
+            expect(await renderer.RenderImage('image/png', 'abc"><script>')).toBeNull();
+            expect(harness.managers).toHaveLength(0);
         });
     });
 });

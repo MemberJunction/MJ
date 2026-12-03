@@ -35,7 +35,7 @@ export abstract class TextArtifactFileExporter extends BaseArtifactFileExporter 
     /** The file type of the artifact's text. */
     protected abstract TextFileTypeOf(source: ArtifactFileSource): TextFileType;
 
-    public FileTypes(source: ArtifactFileSource): ArtifactFileType[] {
+    public async FileTypes(source: ArtifactFileSource): Promise<ArtifactFileType[]> {
         const type = this.TextFileTypeOf(source);
         return ArtifactText(source) ? [{ Key: type.Extension, Name: type.Name }] : [];
     }

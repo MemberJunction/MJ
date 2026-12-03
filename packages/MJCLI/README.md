@@ -1248,6 +1248,36 @@ mj sync file-reset --dir="ai-prompts" --sections="dependencies,references" --dry
 
 ---
 
+### mj teams
+
+Microsoft Teams bot utilities.
+
+#### mj teams manifest
+
+Make the Teams app package for the MJ Teams bot: `manifest.json`, the two icons, and the zip to upload in Teams. The bot gets one command per agent it can run (active, directly discoverable, and in `AllowedAgentIDs` of the `TeamsMessagingExtension` settings when set), after the `agents` and `new` commands. Teams allows at most 34 agent commands; the command fails when there are more, so leave agents out with `--exclude-agent`. The bot ID comes from `--bot-id`, else `MicrosoftAppId` in the Teams settings, else `MICROSOFT_APP_ID`.
+
+```bash
+mj teams manifest --app-version 1.0.0 --developer-name "Example Org" \
+  --website-url https://example.org --privacy-url https://example.org/privacy --terms-url https://example.org/terms \
+  --valid-domain mj.example.org --exclude-agent "Demo Loop Agent"
+```
+
+| Flag | Description |
+|------|-------------|
+| `--app-version <x.y.z>` | App version (required). Raise it for each update of an installed app |
+| `-o, --output <dir>` | Output folder (default `./teams-app`) |
+| `--bot-id <guid>` / `--app-id <guid>` | Azure Bot app ID / Teams app ID (default: the bot ID) |
+| `--short-name`, `--full-name`, `--short-description`, `--full-description` | App name and description |
+| `--developer-name`, `--website-url`, `--privacy-url`, `--terms-url` | Publisher details (required) |
+| `--accent-color <#RRGGBB>` | Icon background color (default `#264FAF`) |
+| `--valid-domain <domain>` | Domain the app may open (repeatable) |
+| `--scope <personal\|team\|groupChat>` | Bot scopes (repeatable; default `personal`, `team`) |
+| `--exclude-agent <name>` | Agent to leave out (repeatable) |
+| `--file-upload-permission` | Ask for `File.ReadWriteSelected.User` (off by default; Teams refuses it before 15 January 2027) |
+| `--color-icon <png>` / `--outline-icon <png>` | 192x192 color icon / 32x32 outline icon (default: the MemberJunction icons) |
+
+---
+
 ### mj test
 
 Execute, compare, validate, and manage MemberJunction tests, suites, replay scripts, rubric criteria, and Docker-based Explorer regression runs (`mj test` prints domain help; delegates to `@memberjunction/testing-cli`).

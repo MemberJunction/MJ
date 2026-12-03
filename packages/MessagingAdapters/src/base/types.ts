@@ -235,9 +235,11 @@ export interface MessagingAdapterSettings {
     ForwardNotificationsToDM?: boolean;
 
     /**
-     * Where the bot posts a picture of a report (a Component or Report artifact) after its reply.
-     * The picture is made on the server in a headless Chromium browser, with the sender's data
-     * permissions. Everyone in the chat can see it, and the platform keeps it with the message.
+     * Where the bot posts a picture of a report (a Component or Report artifact) or of an HTML, SVG
+     * or image artifact after its reply. A report picture is made on the server in a headless
+     * Chromium browser, with the sender's data permissions. HTML and SVG artifacts, and images too
+     * large for a chat, are drawn in the same browser on a page with no scripts and no network
+     * access. Everyone in the chat can see the picture, and the platform keeps it with the message.
      * - `'Off'`: no picture.
      * - `'DirectMessages'`: only in direct messages with the bot.
      * - `'AllChats'`: also in group chats and channels.
@@ -382,8 +384,8 @@ export interface ReportSummary {
 }
 
 /**
- * A preview of a data artifact (query results): the first table's column names and first rows,
- * as one-line display text.
+ * A preview of a table: query results, a CSV file or a spreadsheet. It holds the first table's column
+ * names and first rows, as one-line display text.
  */
 export interface DataPreview {
     Kind: 'data';
@@ -399,10 +401,58 @@ export interface DataPreview {
     Rows: string[][];
     /** Number of tables in the artifact after the first. The preview shows only the first table. */
     MoreTableCount: number;
+    /** What a table is called in notes, for example "2 more sheets not shown". Unset means "table". */
+    TableNoun?: 'table' | 'sheet';
+}
+
+/** A preview of a text artifact: the start of a document, of code, or of plain text. */
+export interface TextPreview {
+    Kind: 'text';
+    /** Artifact title. */
+    Title: string;
+    /** How the text shows: as formatted Markdown, as code in a code block, or as plain text. */
+    Format: 'markdown' | 'code' | 'plain';
+    /** The language of code with the name MJ gives its artifact type, for example "SQL". `null` for other formats. */
+    Language: string | null;
+    /** The start of the content. */
+    Text: string;
+    /** What the preview leaves out, for example "First 20 of 140 lines.", or `null` when it shows all of it. */
+    Note: string | null;
+}
+
+/** A preview that describes an artifact in a few facts and a short list, for example a presentation's slide titles. */
+export interface SummaryPreview {
+    Kind: 'summary';
+    /** Artifact title. */
+    Title: string;
+    /** Short facts, for example "12 slides" or "8 pages". */
+    Facts: string[];
+    /** Short list items, for example slide titles. Can be empty. */
+    Items: string[];
+    /** What the list leaves out, for example "4 more slides.", or `null` when the list is complete. */
+    Note: string | null;
+}
+
+/** What a picture preview draws: an HTML page, or an image file as base64. */
+export type PreviewPicture =
+    | { Format: 'html'; Html: string }
+    | { Format: 'image'; MimeType: string; Data: string };
+
+/**
+ * A preview that shows the artifact as a picture. The reply names the artifact and gives its facts;
+ * the picture follows in its own message when the chat allows pictures.
+ */
+export interface PicturePreview {
+    Kind: 'picture';
+    /** Artifact title. */
+    Title: string;
+    /** Short facts, for example "PNG image" and "240 KB". */
+    Facts: string[];
+    Picture: PreviewPicture;
 }
 
 /** A short preview of an artifact for a chat reply. The full artifact opens in MJ Explorer. */
-export type ArtifactPreview = DataPreview;
+export type ArtifactPreview = DataPreview | TextPreview | SummaryPreview | PicturePreview;
 
 /**
  * Section parsed from Markdown content for platform-specific formatting.

@@ -93,6 +93,11 @@ function registryOf(spec: ComponentSpec): string | null {
     return spec.location === 'registry' && spec.registry ? spec.registry : null;
 }
 
+/** True when the spec points to a component in a component registry instead of holding its code. */
+export function IsRegistryReference(spec: ComponentSpec): boolean {
+    return registryOf(spec) !== null;
+}
+
 /** The namespace MJ Explorer uses when a reference has none. */
 function namespaceOf(spec: ComponentSpec): string {
     return spec.namespace || 'Global';

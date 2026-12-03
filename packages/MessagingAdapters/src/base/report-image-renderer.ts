@@ -1,7 +1,7 @@
 /**
  * @module @memberjunction/messaging-adapters
- * @description Makes a PNG picture of a report in a headless browser: it runs the report
- * component, or draws the report's HTML mockup.
+ * @description Makes a picture of a report in a headless browser: it runs the report component,
+ * or draws the report's HTML mockup. It also draws a smaller copy of an image.
  */
 
 import { LogError, LogStatus, UserInfo } from '@memberjunction/core';
@@ -12,11 +12,38 @@ import { EmbedRegistryComponents } from './registry-components.js';
 
 type PageArea = { x: number; y: number; width: number; height: number };
 
+/** The file type of a screenshot, and the JPEG quality (0 to 100) when it is a JPEG. */
+type PictureFormat = { type: 'png' } | { type: 'jpeg'; quality: number };
+
 /** The element that holds a mockup on its page. */
 const MOCKUP_ELEMENT_ID = 'mj-mockup';
 
 /** Allows inline styles and `data:` images and fonts only: no scripts, frames or network requests. */
 const MOCKUP_CONTENT_SECURITY_POLICY = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:";
+
+/** The element that holds an image on its page. */
+const IMAGE_ELEMENT_ID = 'mj-image';
+
+/** An image MIME type that is safe to put in a `data:` URL attribute. */
+const SAFE_IMAGE_MIME_TYPE = /^image\/[a-z0-9.+-]+$/i;
+
+/** Base64 data that is safe to put in a `data:` URL attribute. */
+const SAFE_BASE64 = /^[A-Za-z0-9+/=\s]*$/;
+
+/**
+ * JPEG quality of an image copy. Photos and charts stay sharp at 80, and a full 1024 x 768 copy
+ * is usually 100 to 300 KB, well below the 1 MB inline image limit.
+ */
+const IMAGE_COPY_JPEG_QUALITY = 80;
+
+/** A page that shows only the image, scaled down to fit the window, on a white background. */
+function imageDocument(mimeType: string, base64: string, viewport: { width: number; height: number }): string {
+    return '<!doctype html><html><head><meta charset="utf-8">'
+        + `<meta http-equiv="Content-Security-Policy" content="${MOCKUP_CONTENT_SECURITY_POLICY}">`
+        + '<style>body { margin: 0; background: #fff; } '
+        + `#${IMAGE_ELEMENT_ID} { display: block; max-width: ${viewport.width}px; max-height: ${viewport.height}px; object-fit: contain; }</style>`
+        + `</head><body><img id="${IMAGE_ELEMENT_ID}" src="data:${mimeType};base64,${base64}" alt=""></body></html>`;
+}
 
 /** A page that shows only the mockup, with the content security policy before the mockup. */
 function mockupDocument(mockupHtml: string): string {
@@ -70,6 +97,26 @@ export class ReportImageRenderer {
         return this.enqueue(() => this.renderMockupOnce(mockupHtml));
     }
 
+    /**
+     * Draws a smaller copy of an image as a JPEG that fits the 1024 x 768 window. The image comes
+     * from an artifact, so its page runs no scripts and makes no network requests. SVG, WebP and
+     * other types a chat cannot show inline come out as a JPEG too.
+     *
+     * @param mimeType - The image MIME type, for example `image/svg+xml`.
+     * @param base64 - The image file as base64.
+     * @returns The JPEG as base64, or `null` when the image cannot be drawn or the copy is larger
+     * than {@link MAX_IMAGE_BYTES}.
+     */
+    public RenderImage(mimeType: string, base64: string): Promise<string | null> {
+        if (!SAFE_IMAGE_MIME_TYPE.test(mimeType) || !SAFE_BASE64.test(base64)) {
+            LogStatus(`No copy of the image: "${mimeType}" is not an image type, or the data is not base64`);
+            return Promise.resolve(null);
+        }
+        const html = imageDocument(mimeType, base64, ReportImageRenderer.VIEWPORT);
+        const format: PictureFormat = { type: 'jpeg', quality: IMAGE_COPY_JPEG_QUALITY };
+        return this.enqueue(() => this.drawPageOnce(html, IMAGE_ELEMENT_ID, format, 'the image'));
+    }
+
     private enqueue(render: () => Promise<string | null>): Promise<string | null> {
         const next = this.queue.then(render);
         this.queue = next;
@@ -100,32 +147,37 @@ export class ReportImageRenderer {
         }
     }
 
-    private async renderMockupOnce(mockupHtml: string): Promise<string | null> {
+    private renderMockupOnce(mockupHtml: string): Promise<string | null> {
+        return this.drawPageOnce(mockupDocument(mockupHtml), MOCKUP_ELEMENT_ID, { type: 'png' }, 'the mockup');
+    }
+
+    /** Opens a new browser, loads the page, and takes a picture of one element on it. */
+    private async drawPageOnce(html: string, elementId: string, format: PictureFormat, subject: string): Promise<string | null> {
         let browser: BrowserManager | null = null;
         try {
             const harness = await LoadTestHarness();
             browser = new harness.BrowserManager({ viewport: ReportImageRenderer.VIEWPORT });
             await browser.Initialize();
             const page = await browser.GetPage();
-            await page.setContent(mockupDocument(mockupHtml), { waitUntil: 'load', timeout: ReportImageRenderer.RENDER_TIMEOUT_MS });
-            return await this.captureMockup(page);
+            await page.setContent(html, { waitUntil: 'load', timeout: ReportImageRenderer.RENDER_TIMEOUT_MS });
+            return await this.captureElement(page, elementId, format, subject);
         } catch (error) {
-            LogError('Could not make a picture of the mockup', undefined, error);
+            LogError(`Could not make a picture of ${subject}`, undefined, error);
             return null;
         } finally {
             await this.closeBrowser(browser);
         }
     }
 
-    /** Takes a picture of the mockup element, cropped to the first screen. */
-    private async captureMockup(page: HarnessPage): Promise<string | null> {
-        const box = await page.locator(`#${MOCKUP_ELEMENT_ID}`).boundingBox({ timeout: ReportImageRenderer.RENDER_TIMEOUT_MS });
+    /** Takes a picture of an element, cropped to the first screen. */
+    private async captureElement(page: HarnessPage, elementId: string, format: PictureFormat, subject: string): Promise<string | null> {
+        const box = await page.locator(`#${elementId}`).boundingBox({ timeout: ReportImageRenderer.RENDER_TIMEOUT_MS });
         if (!box) {
-            LogStatus('No picture of the mockup: it has no visible content');
+            LogStatus(`No picture of ${subject}: it has no visible content`);
             return null;
         }
-        const screenshot = await page.screenshot({ type: 'png', clip: this.firstScreenOf(box) });
-        return this.withinSizeLimit(screenshot, 'the mockup');
+        const screenshot = await page.screenshot({ ...format, clip: this.firstScreenOf(box) });
+        return this.withinSizeLimit(screenshot, subject);
     }
 
     /** The part of an area that is inside the browser window. */

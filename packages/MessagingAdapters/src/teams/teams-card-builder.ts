@@ -16,7 +16,7 @@
 import { ExecuteAgentResult, MJAIAgentEntityExtended, ActionableCommand, OpenResourceCommand, ComposeEmailCommand, AutomaticCommand, MediaOutput, AgentResponseForm, FormQuestion } from '@memberjunction/ai-core-plus';
 import { BuildExplorerDeepLink, IsOpenableURI, RemoveLinkedArtifactCommands, SplitMarkdownIntoSections } from '../base/message-formatter.js';
 import { TrimTrailingSlashes } from '@memberjunction/global';
-import { DataPreview, ReportSummary } from '../base/types.js';
+import { ArtifactPreview, DataPreview, PicturePreview, ReportSummary, SummaryPreview, TextPreview } from '../base/types.js';
 import { DescribeRowCount } from '../base/artifact-preview.js';
 import type { ArtifactFileType } from '../base/artifact-file-exporter.js';
 import { BuildFileButtons } from './teams-file-consent.js';
@@ -42,6 +42,18 @@ const DATA_PREVIEW_MAX_SQL_CHARS = 4_000;
 /** ID of the hidden container that holds a data preview's SQL. */
 const DATA_PREVIEW_SQL_ID = 'mj-data-preview-sql';
 
+/** Characters of text a text preview shows, so the text cannot fill the card size limit. */
+const TEXT_PREVIEW_MAX_CHARS = 4_000;
+
+/** The `language` values the Teams CodeBlock element supports. */
+const CODE_BLOCK_LANGUAGES = [
+    'Bash', 'C', 'C++', 'C#', 'CSS', 'DOS', 'Go', 'GraphQL', 'HTML', 'Java', 'JavaScript', 'JSON', 'Objective-C',
+    'Perl', 'PHP', 'PlainText', 'PowerShell', 'Python', 'SQL', 'TypeScript', 'Visual Basic', 'Verilog', 'VHDL', 'XML',
+];
+
+/** The CodeBlock languages, by lower-case name. */
+const CODE_BLOCK_LANGUAGE_BY_NAME = new Map(CODE_BLOCK_LANGUAGES.map((language) => [language.toLowerCase(), language]));
+
 // ─── Types ───────────────────────────────────────────────────────────────────
 
 /**
@@ -56,8 +68,11 @@ export interface BuildRichCardOptions {
     conversationId?: string;
     /** Set when the artifact is a report: the card names it and the button opens it. */
     report?: ReportSummary;
-    /** Set when the artifact is data: the card names it and shows its SQL. The rows go in a separate message. */
-    dataPreview?: DataPreview;
+    /**
+     * Set when the artifact has a preview. For data, the card names it and shows its SQL, and the rows
+     * go in a separate message. For a picture, the card names it, and the picture goes in a separate message.
+     */
+    preview?: ArtifactPreview;
     /** The file types of the artifact: the card has a button for each, after "View in MJ Explorer". */
     fileTypes?: ArtifactFileType[];
 }
@@ -111,9 +126,8 @@ export function BuildRichAdaptiveCard(
         body.push(BuildReportSummary(options.report));
     }
 
-    // Data preview: title, row count and SQL
-    if (options?.dataPreview) {
-        body.push(BuildDataPreview(options.dataPreview));
+    if (options?.preview) {
+        body.push(BuildArtifactPreview(options.preview));
     }
 
     // Media images
@@ -457,6 +471,97 @@ export function BuildDataPreview(preview: DataPreview): Record<string, unknown> 
         items.push(...buildSqlToggle(preview.SQL));
     }
     return { type: 'Container', spacing: 'Medium', items };
+}
+
+/** Build the card section for an artifact preview of any kind. */
+export function BuildArtifactPreview(preview: ArtifactPreview): Record<string, unknown> {
+    switch (preview.Kind) {
+        case 'data':
+            return BuildDataPreview(preview);
+        case 'text':
+            return BuildTextPreview(preview);
+        case 'summary':
+            return BuildSummaryPreview(preview);
+        case 'picture':
+            return BuildPicturePreview(preview);
+    }
+}
+
+/**
+ * Build a text preview: the title, then the text as formatted Markdown, as code in a Teams
+ * CodeBlock, or as plain text, then the note on what the preview leaves out.
+ */
+export function BuildTextPreview(preview: TextPreview): Record<string, unknown> {
+    const icon = preview.Format === 'code' ? '💻' : '📄';
+    const text = preview.Text.length > TEXT_PREVIEW_MAX_CHARS ? `${preview.Text.slice(0, TEXT_PREVIEW_MAX_CHARS)}\n…` : preview.Text;
+    return {
+        type: 'Container',
+        spacing: 'Medium',
+        items: [previewTitle(icon, preview.Title), ...textPreviewBody(preview, text), ...previewNote(preview.Note)],
+    };
+}
+
+/** Build a summary preview: the title, the facts on one line, the items as a list, then the note. */
+export function BuildSummaryPreview(preview: SummaryPreview): Record<string, unknown> {
+    const items = [previewTitle('📎', preview.Title), ...previewFacts(preview.Facts)];
+    if (preview.Items.length > 0) {
+        items.push({ type: 'TextBlock', text: preview.Items.map((item) => `- ${escapeCardMarkdown(item)}`).join('\n'), wrap: true, spacing: 'Small' });
+    }
+    items.push(...previewNote(preview.Note));
+    return { type: 'Container', spacing: 'Medium', items };
+}
+
+/** Build a picture preview: the title and the facts. The picture itself goes in a separate message. */
+export function BuildPicturePreview(preview: PicturePreview): Record<string, unknown> {
+    return { type: 'Container', spacing: 'Medium', items: [previewTitle('🖼️', preview.Title), ...previewFacts(preview.Facts)] };
+}
+
+/** The bold title line of a preview. */
+function previewTitle(icon: string, title: string): Record<string, unknown> {
+    return { type: 'TextBlock', text: `${icon} ${escapeCardMarkdown(title)}`, weight: 'Bolder', wrap: true };
+}
+
+/** The facts of a preview on one subtle line, or nothing when there are no facts. */
+function previewFacts(facts: string[]): Record<string, unknown>[] {
+    return facts.length > 0
+        ? [{ type: 'TextBlock', text: facts.map(escapeCardMarkdown).join(' · '), wrap: true, isSubtle: true, spacing: 'Small' }]
+        : [];
+}
+
+/** The note on what a preview leaves out, as a small subtle line, or nothing. */
+function previewNote(note: string | null): Record<string, unknown>[] {
+    return note ? [{ type: 'TextBlock', text: escapeCardMarkdown(note), wrap: true, isSubtle: true, size: 'Small', spacing: 'Small' }] : [];
+}
+
+/** The elements that show the text of a text preview in its format. */
+function textPreviewBody(preview: TextPreview, text: string): Record<string, unknown>[] {
+    switch (preview.Format) {
+        case 'markdown':
+            return BuildTextBody(text);
+        case 'code':
+            return [buildCodeBlock(text, preview.Language)];
+        case 'plain':
+            return [{ type: 'TextBlock', text: escapeCardMarkdown(text), wrap: true }];
+    }
+}
+
+/**
+ * A Teams CodeBlock. Teams shows it only in the desktop and web clients; other clients show the
+ * fallback, the code in a monospace text block.
+ */
+function buildCodeBlock(code: string, language: string | null): Record<string, unknown> {
+    return {
+        type: 'CodeBlock',
+        codeSnippet: code,
+        language: codeBlockLanguage(language),
+        startLineNumber: 1,
+        fallback: { type: 'TextBlock', text: '```\n' + code + '\n```', fontType: 'Monospace', wrap: true },
+    };
+}
+
+/** The CodeBlock language with the same name, in any case, or `PlainText`. */
+function codeBlockLanguage(language: string | null): string {
+    return (language && CODE_BLOCK_LANGUAGE_BY_NAME.get(language.trim().toLowerCase())) || 'PlainText';
 }
 
 /** A "Show SQL" button and the hidden container it shows. */

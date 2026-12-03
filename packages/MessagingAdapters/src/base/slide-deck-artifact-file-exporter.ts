@@ -29,7 +29,7 @@ const LIVE_BLOCK_NOTE = 'Open the presentation in MJ Explorer to see live data.'
  */
 @RegisterClass(BaseArtifactFileExporter, SLIDE_DECK_VIEWER_DRIVER_CLASS)
 export class SlideDeckArtifactFileExporter extends BaseArtifactFileExporter {
-    public FileTypes(source: ArtifactFileSource): ArtifactFileType[] {
+    public async FileTypes(source: ArtifactFileSource): Promise<ArtifactFileType[]> {
         return ArtifactText(source) ? [POWERPOINT_FILE_TYPE, PDF_FILE_TYPE] : [];
     }
 

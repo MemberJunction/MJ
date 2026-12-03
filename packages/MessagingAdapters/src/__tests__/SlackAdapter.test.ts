@@ -477,6 +477,25 @@ describe('SlackAdapter', () => {
             expect(blocks).toContain('"type":"table"');
             expect(blocks).toContain('Action 1');
         });
+
+        it('shows a summary preview with its items', async () => {
+            const adapter = Object.create(SlackAdapter.prototype) as SlackAdapter;
+            (adapter as unknown as { settings: Partial<MessagingAdapterSettings> }).settings = { ExplorerBaseURL: 'https://explorer.example.com' };
+            const format = (adapter as unknown as {
+                formatResponse(result: unknown, agent: unknown, text: string, metadata: AgentResponseMetadata): Promise<{ RichPayload: Record<string, unknown> }>
+            }).formatResponse.bind(adapter);
+
+            const response = await format(
+                { success: true },
+                { Name: 'Deck Builder', LogoURL: null },
+                'Here is the deck.',
+                { ArtifactId: 'art-1', Preview: { Kind: 'summary', Title: 'Board deck', Facts: ['12 slides'], Items: ['Welcome'], Note: null } }
+            );
+
+            const blocks = JSON.stringify(response.RichPayload.blocks);
+            expect(blocks).toContain(':paperclip: *Board deck*');
+            expect(blocks).toContain('• Welcome');
+        });
     });
 
     describe('uploadMediaOutputs', () => {

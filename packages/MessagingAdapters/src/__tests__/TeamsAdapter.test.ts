@@ -738,6 +738,22 @@ describe('TeamsAdapter', () => {
             expect(body).not.toContain('"type":"Table"');
         });
 
+        it('shows a code preview in a Teams CodeBlock', async () => {
+            const adapter = await createInitializedAdapter({ ExplorerBaseURL: 'https://explorer.example.com' });
+            const formatResp = (adapter as unknown as {
+                formatResponse(result: unknown, agent: unknown, text: string, metadata: AgentResponseMetadata): Promise<{ RichPayload: Record<string, unknown> }>
+            }).formatResponse.bind(adapter);
+
+            const response = await formatResp(
+                { success: true },
+                { Name: 'Query Builder', LogoURL: null },
+                'Here is the query.',
+                { ArtifactId: 'art-1', Preview: { Kind: 'text', Title: 'Active users', Format: 'code', Language: 'SQL', Text: 'SELECT 1', Note: null } }
+            );
+
+            expect(JSON.stringify(response.RichPayload.body)).toContain('"type":"CodeBlock","codeSnippet":"SELECT 1","language":"SQL"');
+        });
+
         it('sends the rows as a Markdown table, which Teams lets the reader scroll sideways', async () => {
             const adapter = await createInitializedAdapter();
             const sendTable = (adapter as unknown as {

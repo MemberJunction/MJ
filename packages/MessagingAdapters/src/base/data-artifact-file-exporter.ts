@@ -38,7 +38,7 @@ const DATA_FILE_MAX_ROWS = 100_000;
  */
 @RegisterClass(BaseArtifactFileExporter, DATA_VIEWER_DRIVER_CLASS)
 export class DataArtifactFileExporter extends BaseArtifactFileExporter {
-    public FileTypes(source: ArtifactFileSource): ArtifactFileType[] {
+    public async FileTypes(source: ArtifactFileSource): Promise<ArtifactFileType[]> {
         return ReadDataArtifactContent(source.Latest) ? DATA_FILE_TYPES.map(({ Key, Name }) => ({ Key, Name })) : [];
     }
 

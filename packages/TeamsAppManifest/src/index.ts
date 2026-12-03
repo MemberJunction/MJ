@@ -1,0 +1,11 @@
+/**
+ * @fileoverview Public API for the Teams app manifest builder.
+ * @module @memberjunction/teams-app-manifest
+ */
+
+export * from './agent-command-name.js';
+export * from './manifest-types.js';
+export * from './manifest-validation.js';
+export * from './build-manifest.js';
+export * from './zip.js';
+export * from './app-package.js';

@@ -597,8 +597,8 @@ export class TeamsAdapter extends BaseMessagingAdapter {
     }
 
     /**
-     * Post the report picture as an inline image. Teams shows inline images in every chat type,
-     * with no Graph permission and no file upload. The caption is plain text, because the report
+     * Post a report or artifact picture as an inline image. Teams shows inline images in every chat
+     * type, with no Graph permission and no file upload. The caption is plain text, because the
      * title comes from the agent.
      */
     protected override async SendReportImage(originalMessage: IncomingMessage, image: UploadableFile): Promise<void> {
@@ -840,7 +840,7 @@ export class TeamsAdapter extends BaseMessagingAdapter {
                 artifactId: metadata?.ArtifactId,
                 conversationId: metadata?.ConversationId,
                 report: metadata?.Report,
-                dataPreview: metadata?.Preview,
+                preview: metadata?.Preview,
                 fileTypes: metadata?.FileTypes,
             })
             : MarkdownToAdaptiveCard(responseText);

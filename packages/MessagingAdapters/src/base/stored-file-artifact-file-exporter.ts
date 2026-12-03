@@ -33,7 +33,7 @@ const BASE64_DATA_URL = /^data:[^,]*;base64,(.*)$/s;
 @RegisterClass(BaseArtifactFileExporter, 'AudioArtifactViewerPlugin')
 @RegisterClass(BaseArtifactFileExporter, 'VideoArtifactViewerPlugin')
 export class StoredFileArtifactFileExporter extends BaseArtifactFileExporter {
-    public FileTypes(source: ArtifactFileSource): ArtifactFileType[] {
+    public async FileTypes(source: ArtifactFileSource): Promise<ArtifactFileType[]> {
         const extension = fileExtension(source);
         if (!extension || !hasStoredFile(source)) {
             return [];

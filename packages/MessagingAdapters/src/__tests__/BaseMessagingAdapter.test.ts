@@ -331,9 +331,20 @@ class TestAdapter extends BaseMessagingAdapter {
 
     /** Each mockup RenderMockupImage was asked to draw. */
     public MockupRenders: string[] = [];
+    /** When true, RenderMockupImage throws, as when no browser can start. */
+    public MockupFails = false;
     protected override async RenderMockupImage(mockupHtml: string): Promise<string | null> {
         this.MockupRenders.push(mockupHtml);
+        if (this.MockupFails) throw new Error('no browser');
         return Buffer.from('mockup-png').toString('base64');
+    }
+
+    /** The copy RenderPreviewImage returns, and each image it was asked to draw. */
+    public MockImageCopy: string | null = Buffer.from('copy-jpeg').toString('base64');
+    public ImageCopies: { mimeType: string; data: string }[] = [];
+    protected override async RenderPreviewImage(mimeType: string, base64: string): Promise<string | null> {
+        this.ImageCopies.push({ mimeType, data: base64 });
+        return this.MockImageCopy;
     }
 
     public get PlatformName(): string { return 'TestPlatform'; }
@@ -972,6 +983,120 @@ describe('BaseMessagingAdapter', () => {
 
             expect(a.FileTypeLoads).toEqual([{ ArtifactId: 'document-artifact-1', UserEmail: 'alice@example.com' }]);
             expect(a.FormatMetadata.at(-1)?.FileTypes).toEqual([{ Key: 'docx', Name: 'Word' }, { Key: 'md', Name: 'Markdown' }]);
+        });
+    });
+
+    describe('picture previews', () => {
+        /** A PNG file header with the given pixel size. */
+        function pngBytes(width: number, height: number, totalBytes = 33): Buffer {
+            const bytes = Buffer.alloc(totalBytes);
+            Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(bytes, 0);
+            bytes.writeUInt32BE(13, 8);
+            bytes.write('IHDR', 12, 'ascii');
+            bytes.writeUInt32BE(width, 16);
+            bytes.writeUInt32BE(height, 20);
+            return bytes;
+        }
+
+        function imagePreview(title: string, mimeType: string, bytes: Buffer): ArtifactPreview {
+            return { Kind: 'picture', Title: title, Facts: [], Picture: { Format: 'image', MimeType: mimeType, Data: bytes.toString('base64') } };
+        }
+
+        async function replyWithPreview(
+            preview: ArtifactPreview,
+            settings: Partial<MessagingAdapterSettings> = { ReportPreviewImages: 'DirectMessages' },
+            message: Partial<IncomingMessage> = { IsDirectMessage: true },
+            configure: (adapter: TestAdapter) => void = () => {}
+        ): Promise<TestAdapter> {
+            const { AgentRunner } = await import('@memberjunction/ai-agents');
+            vi.mocked(AgentRunner).mockImplementation(() => ({
+                RunAgentInConversation: vi.fn().mockResolvedValue({
+                    ...wrapInConversationResult({ success: true, agentRun: { Message: 'Here is the picture.' } }),
+                    artifactInfo: { artifactId: 'picture-artifact-1', versionId: 'version-1', versionNumber: 1 },
+                }),
+            }) as ReturnType<typeof vi.fn>);
+            const a = new TestAdapter({ ...defaultSettings, ...settings });
+            await a.Initialize();
+            a.MockPreview = preview;
+            configure(a);
+            await a.HandleMessage(createMessage(message));
+            return a;
+        }
+
+        it('draws an HTML picture with no scripts and posts it as a PNG named after the artifact', async () => {
+            const a = await replyWithPreview({ Kind: 'picture', Title: 'Org chart', Facts: [], Picture: { Format: 'html', Html: '<div>Org</div>' } });
+
+            expect(a.MockupRenders).toEqual(['<div>Org</div>']);
+            expect(a.Uploads).toEqual([{
+                modality: 'image',
+                mimeType: 'image/png',
+                data: Buffer.from('mockup-png').toString('base64'),
+                fileName: 'Org chart.png',
+                label: 'Org chart',
+            }]);
+        });
+
+        it('names the picture file with the characters a file name can hold', async () => {
+            const a = await replyWithPreview(imagePreview('Q3 / Q4: "Plan"', 'image/png', pngBytes(10, 10)));
+
+            expect(a.Uploads).toEqual([expect.objectContaining({ fileName: 'Q3 - Q4- -Plan-.png', label: 'Q3 / Q4: "Plan"' })]);
+        });
+
+        it('posts a small PNG as it is', async () => {
+            const bytes = pngBytes(800, 600);
+
+            const a = await replyWithPreview(imagePreview('Logo', 'image/png', bytes));
+
+            expect(a.ImageCopies).toEqual([]);
+            expect(a.Uploads).toEqual([expect.objectContaining({ mimeType: 'image/png', data: bytes.toString('base64'), fileName: 'Logo.png', label: 'Logo' })]);
+        });
+
+        it('posts a smaller JPEG copy of an image larger than 1024 x 1024 pixels', async () => {
+            const bytes = pngBytes(2000, 800);
+
+            const a = await replyWithPreview(imagePreview('Banner', 'image/png', bytes));
+
+            expect(a.ImageCopies).toEqual([{ mimeType: 'image/png', data: bytes.toString('base64') }]);
+            expect(a.Uploads).toEqual([expect.objectContaining({
+                mimeType: 'image/jpeg', data: Buffer.from('copy-jpeg').toString('base64'), fileName: 'Banner.jpg', label: 'Banner',
+            })]);
+        });
+
+        it('posts a copy of an image file larger than 1 MB', async () => {
+            const a = await replyWithPreview(imagePreview('Photo', 'image/png', pngBytes(800, 600, 1024 * 1024 + 1)));
+
+            expect(a.ImageCopies).toHaveLength(1);
+            expect(a.Uploads[0].mimeType).toBe('image/jpeg');
+        });
+
+        it('posts a copy of an SVG image, and of an image whose size cannot be read', async () => {
+            const svg = await replyWithPreview(imagePreview('Icon', 'image/svg+xml', Buffer.from('<svg/>')));
+            const broken = await replyWithPreview(imagePreview('Broken', 'image/png', Buffer.from('not a png')));
+
+            expect(svg.ImageCopies[0].mimeType).toBe('image/svg+xml');
+            expect(svg.Uploads[0]).toEqual(expect.objectContaining({ mimeType: 'image/jpeg', fileName: 'Icon.jpg' }));
+            expect(broken.ImageCopies).toHaveLength(1);
+        });
+
+        it('posts no picture when ReportPreviewImages does not allow it in the chat', async () => {
+            const preview = imagePreview('Logo', 'image/png', pngBytes(10, 10));
+
+            const off = await replyWithPreview(preview, {});
+            const sharedChat = await replyWithPreview(preview, { ReportPreviewImages: 'DirectMessages' }, { IsDirectMessage: false, IsBotMention: true });
+
+            expect(off.Uploads).toEqual([]);
+            expect(sharedChat.Uploads).toEqual([]);
+        });
+
+        it('posts nothing when no copy can be made, and the reply stays posted when drawing fails', async () => {
+            const noCopy = await replyWithPreview(imagePreview('Icon', 'image/svg+xml', Buffer.from('<svg/>')), undefined, undefined, (a) => { a.MockImageCopy = null; });
+            const failing = await replyWithPreview(
+                { Kind: 'picture', Title: 'Org chart', Facts: [], Picture: { Format: 'html', Html: '<div/>' } }, undefined, undefined,
+                (a) => { a.MockupFails = true; });
+
+            expect(noCopy.Uploads).toEqual([]);
+            expect(failing.Uploads).toEqual([]);
+            expect(failing.FinalMessages.length + failing.FinalUpdates.length).toBe(1);
         });
     });
 
@@ -2021,6 +2146,125 @@ describe('BaseMessagingAdapter', () => {
             const progressTexts = streamingAdapter.SentMessages.map(m => m.content);
             expect(progressTexts.some(t => t.includes('taskComplete'))).toBe(false);
             expect(progressTexts.some(t => t.includes('Running Query Strategist'))).toBe(true);
+        });
+
+        it('shows the newest status that came too soon after the last update, when the wait ends', async () => {
+            const { AgentRunner } = await import('@memberjunction/ai-agents');
+            vi.mocked(AgentRunner).mockImplementation(() => ({
+                RunAgentInConversation: vi.fn(async (params: {
+                    onProgress: (progress: { step: string; message: string }) => void;
+                }) => {
+                    params.onProgress({ step: 'prompt_execution', message: 'Analyzing your request...' });
+                    params.onProgress({ step: 'prompt_execution', message: 'Starting component generation...' });
+                    // Longer than the update interval, so the wait for the next update ends during the run.
+                    await new Promise(resolve => setTimeout(resolve, 300));
+                    return wrapInConversationResult({ success: true, agentRun: { Message: 'Done.', Steps: [] } });
+                }),
+                FollowHandoffs: vi.fn().mockResolvedValue([]),
+            }) as ReturnType<typeof vi.fn>);
+            const streamingAdapter = new TestAdapter({ ...defaultSettings, StreamingUpdateIntervalMs: 100 });
+            await streamingAdapter.Initialize();
+
+            await streamingAdapter.HandleMessage(createMessage({ Text: 'make a report', IsDirectMessage: true }));
+
+            const progressTexts = streamingAdapter.SentMessages.map(m => m.content);
+            expect(progressTexts).toContain('_Starting component generation..._');
+            expect(progressTexts).not.toContain('_Analyzing your request..._');
+        });
+
+        it('sends the final reply only after the status update that is being sent is done', async () => {
+            const events: string[] = [];
+            let showStatus: () => void = () => undefined;
+            const statusShown = new Promise<void>(resolve => { showStatus = resolve; });
+            class SlowStatusAdapter extends TestAdapter {
+                protected override async sendOrUpdateStreamingMessage(
+                    originalMessage: IncomingMessage,
+                    currentContent: string,
+                    existingMessageId: string | null,
+                    agent?: MJAIAgentEntityExtended
+                ): Promise<string> {
+                    if (currentContent.includes('Working on it')) {
+                        events.push('status started');
+                        await statusShown;
+                        events.push('status shown');
+                    }
+                    return super.sendOrUpdateStreamingMessage(originalMessage, currentContent, existingMessageId, agent);
+                }
+
+                protected override async updateFinalMessage(
+                    originalMessage: IncomingMessage,
+                    messageId: string,
+                    response: FormattedResponse
+                ): Promise<void> {
+                    events.push('final reply');
+                    return super.updateFinalMessage(originalMessage, messageId, response);
+                }
+            }
+            const { AgentRunner } = await import('@memberjunction/ai-agents');
+            vi.mocked(AgentRunner).mockImplementation(() => ({
+                RunAgentInConversation: vi.fn(async (params: {
+                    onProgress: (progress: { step: string; message: string }) => void;
+                }) => {
+                    params.onProgress({ step: 'prompt_execution', message: 'Working on it' });
+                    return wrapInConversationResult({ success: true, agentRun: { Message: 'Done.', Steps: [] } });
+                }),
+                FollowHandoffs: vi.fn().mockResolvedValue([]),
+            }) as ReturnType<typeof vi.fn>);
+            const slowAdapter = new SlowStatusAdapter({ ...defaultSettings, StreamingUpdateIntervalMs: 0 });
+            await slowAdapter.Initialize();
+
+            const handled = slowAdapter.HandleMessage(createMessage({ Text: 'make a report', IsDirectMessage: true }));
+            await vi.waitFor(() => expect(events).toContain('status started'));
+            // Time for the adapter to send the final reply if it does not wait for the status update.
+            await new Promise(resolve => setTimeout(resolve, 50));
+            showStatus();
+            await handled;
+
+            expect(events).toEqual(['status started', 'status shown', 'final reply']);
+        });
+
+        it('shows the newest status of an agent that got a handoff, when the wait ends', async () => {
+            const { AgentRunner } = await import('@memberjunction/ai-agents');
+            const targetAgent = { ID: 'marketing-id', Name: 'Marketing Agent' } as unknown as MJAIAgentEntityExtended;
+            const followHandoffsMock = vi.fn(async (input: {
+                hooks?: {
+                    OnHopStart?: (hopInfo: Record<string, unknown>, source: Record<string, unknown>) => Promise<{
+                        onProgress?: (p: { step: string; message: string }) => void;
+                    } | void>;
+                    OnHopEnd?: (hopInfo: Record<string, unknown>, outcome: Record<string, unknown>) => Promise<void>;
+                };
+                sourceResult: ExecuteAgentResult;
+            }) => {
+                const hopInfo = { hopIndex: 0, sourceAgent: { ID: 'agent-guid-123', Name: 'Default Agent' }, targetAgent };
+                const callbacks = await input.hooks?.OnHopStart?.(hopInfo, { agentResult: input.sourceResult });
+                callbacks?.onProgress?.({ step: 'prompt_execution', message: 'Analyzing your request...' });
+                callbacks?.onProgress?.({ step: 'prompt_execution', message: 'Starting component generation...' });
+                // Longer than the update interval, so the wait for the next update ends during the hop.
+                await new Promise(resolve => setTimeout(resolve, 300));
+                const outcome = {
+                    hopIndex: 0,
+                    targetAgent,
+                    agentResult: { success: true, agentRun: { Message: 'Done.', Steps: [] } } as unknown as ExecuteAgentResult,
+                };
+                await input.hooks?.OnHopEnd?.(hopInfo, outcome);
+                return [outcome];
+            });
+            vi.mocked(AgentRunner).mockImplementation(() => ({
+                RunAgentInConversation: vi.fn().mockResolvedValue(wrapInConversationResult({
+                    success: true,
+                    handoff: { targetAgentId: 'marketing-id', targetAgentName: 'Marketing Agent', handoffChain: ['agent-guid-123'] },
+                    agentRun: { Message: 'Bringing in Marketing Agent.', FinalStep: 'Handoff', Steps: [] },
+                })),
+                FollowHandoffs: followHandoffsMock,
+            }) as ReturnType<typeof vi.fn>);
+            const streamingAdapter = new TestAdapter({ ...defaultSettings, StreamingUpdateIntervalMs: 100 });
+            await streamingAdapter.Initialize();
+
+            await streamingAdapter.HandleMessage(createMessage({ Text: 'write marketing copy', IsDirectMessage: true }));
+
+            const progressTexts = streamingAdapter.SentMessages.map(m => m.content);
+            expect(progressTexts).toContain('_Starting component generation..._');
+            expect(progressTexts).not.toContain('_Analyzing your request..._');
         });
     });
 

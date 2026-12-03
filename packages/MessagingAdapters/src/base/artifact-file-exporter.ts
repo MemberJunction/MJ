@@ -49,8 +49,11 @@ const FILE_NAME_FORBIDDEN_CHARACTERS = /[\\/:*?"<>|\u0000-\u001f]/g;
  */
 @RequiresSubclass()
 export abstract class BaseArtifactFileExporter {
-    /** The file types of the artifact. Empty when the artifact has nothing to export. */
-    public abstract FileTypes(source: ArtifactFileSource): ArtifactFileType[];
+    /**
+     * The file types of the artifact, reading stored files with the user's permissions when the types
+     * depend on the content. Empty when the artifact has nothing to export.
+     */
+    public abstract FileTypes(source: ArtifactFileSource, contextUser: UserInfo): Promise<ArtifactFileType[]>;
 
     /**
      * Makes the file of one of the artifact's file types, reading data with the user's permissions.

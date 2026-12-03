@@ -12,7 +12,7 @@ export type ArtifactRow = Pick<MJArtifactEntity, 'ID' | 'Name' | 'Description' |
 
 /** The artifact version fields a chat reply uses. */
 export type ArtifactVersionRow = Pick<MJArtifactVersionEntity,
-    'ID' | 'VersionNumber' | 'Name' | 'Description' | 'Content' | 'Configuration' | 'ContentMode' | 'FileID' | 'FileName' | 'MimeType'>;
+    'ID' | 'VersionNumber' | 'Name' | 'Description' | 'Content' | 'Configuration' | 'ContentMode' | 'FileID' | 'FileName' | 'MimeType' | 'ContentSizeBytes'>;
 
 /** An artifact and its latest version. */
 export interface LatestArtifact {
@@ -39,7 +39,7 @@ export async function LoadLatestArtifact(artifactId: string, contextUser: UserIn
             EntityName: 'MJ: Artifact Versions',
             ExtraFilter: `ArtifactID='${id}'`,
             OrderBy: 'VersionNumber DESC',
-            Fields: ['ID', 'VersionNumber', 'Name', 'Description', 'Content', 'Configuration', 'ContentMode', 'FileID', 'FileName', 'MimeType'],
+            Fields: ['ID', 'VersionNumber', 'Name', 'Description', 'Content', 'Configuration', 'ContentMode', 'FileID', 'FileName', 'MimeType', 'ContentSizeBytes'],
             ResultType: 'simple',
             MaxRows: 1,
         },

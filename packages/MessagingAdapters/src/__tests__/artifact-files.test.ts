@@ -282,6 +282,16 @@ describe('Markdown documents', () => {
         ]);
     });
 
+    it('offers only an HTML file of a document that is a whole HTML page, as MJ Explorer does for HTML', async () => {
+        useArtifact('type-md', '<!DOCTYPE html>\\n<html>\\n<body><table border=\\"1\\"><tr><td>Monday</td></tr></table></body>\\n</html>', 'Weekly Meeting Schedule');
+
+        expect(await ListArtifactFileTypes('art-1', sender)).toEqual([{ Key: 'html', Name: 'HTML' }]);
+        const file = await BuildArtifactFile('art-1', 'html', sender);
+        expect(file?.FileName).toBe('Weekly Meeting Schedule.html');
+        expect(fileText(file!.Data)).toBe('<!DOCTYPE html><html><body><table border="1"><tr><td>Monday</td></tr></table></body></html>');
+        expect(await BuildArtifactFile('art-1', 'docx', sender)).toBeNull();
+    });
+
     it('prints a portrait PDF, with record links as their labels and a note where live data would be', async () => {
         const file = await BuildArtifactFile('art-1', 'pdf', sender);
 
@@ -389,6 +399,22 @@ describe('stored files', () => {
 
 describe('spreadsheets', () => {
     const engine = SpreadsheetEngine.Instance;
+    let workbook: WorkbookSpec;
+
+    /** The ID of the workbook's sheet with this name. */
+    function sheetId(name: string): string {
+        return workbook.Worksheets.find((sheet) => sheet.Name === name)!.SheetID;
+    }
+
+    /** A workbook with an empty active sheet, and the given sheets, each with one value in A1. */
+    function workbookWithSheets(names: string[]): WorkbookSpec {
+        const result = engine.CreateEmptyWorkbook('Q3 Sales', ['Sheet 1', ...names], 3, 3);
+        for (const sheet of result.Worksheets.slice(1)) {
+            engine.SetCell(result, sheet.SheetID, 'A1', { Value: `${sheet.Name} value` }, false);
+        }
+        result.ActiveSheetID = result.Worksheets[0].SheetID;
+        return result;
+    }
 
     /** A workbook with a formula on its active sheet and a second sheet. */
     function salesWorkbook(): WorkbookSpec {
@@ -425,7 +451,8 @@ describe('spreadsheets', () => {
             ImportFromXlsxBytes: async (bytes, configuration, options) => inWorker(() => engine.ImportFromXlsxBytes(bytes, configuration, options)),
             PatchXlsxBytes: async (bytes, workbook) => inWorker(() => engine.PatchXlsxBytes(bytes, workbook)),
         });
-        useArtifact('type-sheet', JSON.stringify(salesWorkbook()), 'Q3 Sales');
+        workbook = salesWorkbook();
+        useArtifact('type-sheet', JSON.stringify(workbook), 'Q3 Sales');
     });
 
     afterEach(() => {
@@ -433,12 +460,38 @@ describe('spreadsheets', () => {
         RegisterSpreadsheetWorkerRunner(null);
     });
 
-    it('offers Excel and CSV, in the order of the MJ Explorer Export menu', async () => {
+    it('offers Excel, then a CSV file for each sheet with data, in tab order', async () => {
         expect(await ListArtifactFileTypes('art-1', sender)).toEqual([
             { Key: 'xlsx', Name: 'Excel' },
-            { Key: 'csv', Name: 'CSV' },
+            { Key: `csv:${sheetId('Totals')}`, Name: 'Totals CSV' },
+            { Key: `csv:${sheetId('Notes')}`, Name: 'Notes CSV' },
         ]);
         expect(state.versionFields).toEqual(expect.arrayContaining(['Configuration']));
+    });
+
+    it('offers one CSV file of the only sheet with data, also when the active sheet is empty', async () => {
+        workbook = workbookWithSheets(['Top 10 AI Uses']);
+        useArtifact('type-sheet', JSON.stringify(workbook), 'Q3 Sales');
+
+        expect(await ListArtifactFileTypes('art-1', sender)).toEqual([{ Key: 'xlsx', Name: 'Excel' }, { Key: 'csv', Name: 'CSV' }]);
+        const file = await BuildArtifactFile('art-1', 'csv', sender);
+        expect(file?.FileName).toBe('Q3 Sales.csv');
+        expect(fileText(file!.Data).trim()).toBe('Top 10 AI Uses value');
+    });
+
+    it('offers CSV files for the first four sheets with data only', async () => {
+        workbook = workbookWithSheets(['A', 'B', 'C', 'D', 'E']);
+        useArtifact('type-sheet', JSON.stringify(workbook), 'Q3 Sales');
+
+        const names = (await ListArtifactFileTypes('art-1', sender)).map((type) => type.Name);
+        expect(names).toEqual(['Excel', 'A CSV', 'B CSV', 'C CSV', 'D CSV']);
+    });
+
+    it('offers only Excel when no sheet has data', async () => {
+        workbook = engine.CreateEmptyWorkbook('Q3 Sales', ['Sheet 1'], 3, 3);
+        useArtifact('type-sheet', JSON.stringify(workbook), 'Q3 Sales');
+
+        expect(await ListArtifactFileTypes('art-1', sender)).toEqual([{ Key: 'xlsx', Name: 'Excel' }]);
     });
 
     it('builds an Excel workbook with every sheet and its formulas', async () => {
@@ -451,11 +504,14 @@ describe('spreadsheets', () => {
         expect(zipEntryText(file!.Data, 'xl/worksheets/sheet1.xml')).toContain('<f>B2*2</f>');
     });
 
-    it('builds a CSV file of the active sheet with the computed values', async () => {
-        const file = await BuildArtifactFile('art-1', 'csv', sender);
+    it('builds the CSV file of the chosen sheet with the computed values, named after the sheet', async () => {
+        const totals = await BuildArtifactFile('art-1', `csv:${sheetId('Totals')}`, sender);
+        const notes = await BuildArtifactFile('art-1', `csv:${sheetId('Notes')}`, sender);
 
-        expect(file?.FileName).toBe('Q3 Sales.csv');
-        expect(fileText(file!.Data).split(/\r?\n/).filter((line) => line !== '')).toEqual(['Region,Sales', 'East,100', 'West,200']);
+        expect(totals?.FileName).toBe('Q3 Sales - Totals.csv');
+        expect(fileText(totals!.Data).split(/\r?\n/).filter((line) => line !== '')).toEqual(['Region,Sales', 'East,100', 'West,200']);
+        expect(notes?.FileName).toBe('Q3 Sales - Notes.csv');
+        expect(fileText(notes!.Data).trim()).toBe('Draft');
     });
 
     it('reads a workbook kept as an Excel file in MJ storage as the user', async () => {
@@ -466,8 +522,9 @@ describe('spreadsheets', () => {
             MimeType: XLSX_MIME,
         });
 
-        const file = await BuildArtifactFile('art-1', 'csv', sender);
-        expect(state.downloads).toEqual([{ FileID: 'file-2', User: sender }]);
+        const totalsCsv = (await ListArtifactFileTypes('art-1', sender)).find((type) => type.Name === 'Totals CSV');
+        const file = await BuildArtifactFile('art-1', totalsCsv!.Key, sender);
+        expect(state.downloads[0]).toEqual({ FileID: 'file-2', User: sender });
         expect(fileText(file!.Data)).toContain('West,200');
     });
 });
@@ -518,6 +575,22 @@ describe('reports', () => {
     });
 
     it('offers a PDF, as the MJ Explorer Export menu does', async () => {
+        expect(await ListArtifactFileTypes('art-1', sender)).toEqual([{ Key: 'pdf', Name: 'PDF' }]);
+    });
+
+    it('offers no file for a report that has only its requirements and mockup, because it has no code to run', async () => {
+        const mockupOnly = { name: 'SalesByRegion', title: 'Sales by Region', functionalRequirements: '## Mockup\n<div>Sales</div>' };
+        useArtifact('type-component', JSON.stringify(mockupOnly), 'v1');
+
+        expect(await ListArtifactFileTypes('art-1', sender)).toEqual([]);
+        expect(await BuildArtifactFile('art-1', 'pdf', sender)).toBeNull();
+        expect(state.printedReports).toEqual([]);
+    });
+
+    it('offers a PDF for a report kept in a component registry', async () => {
+        const reference = { name: 'SalesByRegion', title: 'Sales by Region', location: 'registry', registry: 'Skip', namespace: 'skip/reports' };
+        useArtifact('type-component', JSON.stringify(reference), 'v1');
+
         expect(await ListArtifactFileTypes('art-1', sender)).toEqual([{ Key: 'pdf', Name: 'PDF' }]);
     });
 
