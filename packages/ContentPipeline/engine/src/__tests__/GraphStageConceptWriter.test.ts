@@ -231,16 +231,23 @@ describe('GraphStageConceptWriter (Findings 456 & 461)', () => {
         expect(upsertEdgesSpy.mock.calls[1][2]).toHaveLength(2);
     });
 
-    it('Finding 716: PersistSectionResults stamps section ContentItemID and derived ChunkID onto edges passed to Store.UpsertEdges', async () => {
+    it('Finding 716 / 723 / 725 / 594: PersistSectionResults stamps section ContentItemID, distinct Citation ChunkID (or MediaChunkRange fallback), and ProposingModelID onto concepts and edges', async () => {
         const SECTION_ITEM_ID = '66666666-6666-4666-8666-666666666716';
+        const SECTION_ID = '22222222-2222-4222-8222-222222222700';
+        const CITATION_CHUNK_ID = '22222222-2222-4222-8222-222222222715';
         const MEDIA_CHUNK_ID = '22222222-2222-4222-8222-222222222716';
+        const PROPOSING_MODEL_ID = '99999999-9999-4999-8999-999999999594';
         let seq = 1;
+        const capturedConcepts: SynthesizedGraphConcept[] = [];
         const capturedEdges: SynthesizedGraphEdge[] = [];
 
         const store: IGraphOverlayStore = {
             LoadRejectedConceptIDs: async () => new UUIDSet(),
             LookupRejectedConceptsByNameOrSynonym: async () => [],
-            UpsertConcept: async () => `55555555-5555-4555-8555-00000000716${seq++}`,
+            UpsertConcept: async (_graphID, concept) => {
+                capturedConcepts.push(concept);
+                return `55555555-5555-4555-8555-00000000716${seq++}`;
+            },
             UpsertEdges: async (_graphID, _anchorId, batch) => {
                 capturedEdges.push(...batch);
                 return batch.length;
@@ -252,8 +259,9 @@ describe('GraphStageConceptWriter (Findings 456 & 461)', () => {
             Citations: [
                 {
                     ContentItemID: SECTION_ITEM_ID,
-                    ChunkID: CHUNK_1,
-                    Quote: 'Cited metric definition.',
+                    ChunkID: CITATION_CHUNK_ID,
+                    AuthorityTier: null,
+                    Excerpt: 'Cited metric definition.',
                 },
             ],
         };
@@ -287,17 +295,17 @@ describe('GraphStageConceptWriter (Findings 456 & 461)', () => {
             {
                 GraphID: GRAPH_ID,
                 Section: {
-                    SectionID: CHUNK_1,
+                    SectionID: SECTION_ID,
                     ContentItemID: SECTION_ITEM_ID,
                     ContentSourceID: '77777777-7777-4777-8777-777777777777',
                     Text: 'Metrics section text',
+                    Hints: { Title: 'Metrics', HeadingPath: null, Tags: [], URL: null, FileType: null, AuthorityTier: null },
                     ContentHash: 'h716',
-                    HeadingPath: null,
-                    Tags: [],
-                    AuthorityTier: null,
-                    MediaChunkRanges: [{ ChunkID: MEDIA_CHUNK_ID, StartOffset: 0, EndOffset: 20 }],
+                    Sequence: 0,
+                    MediaChunkRanges: [{ ChunkID: MEDIA_CHUNK_ID, Sequence: 0, StartMs: 0, EndMs: 20_000 }],
                 },
                 PromptRunID: null,
+                ProposingModelID: PROPOSING_MODEL_ID,
                 TaxonomyMode: 'auto-grow',
                 MaxNewConceptsPerRun: null,
                 BoundConceptsByID: new Map(),
@@ -311,12 +319,16 @@ describe('GraphStageConceptWriter (Findings 456 & 461)', () => {
         );
 
         expect(res).toEqual({ ConceptCount: 3, EdgeCount: 2 });
+        expect(capturedConcepts.every((c) => c.ProposingModelID === PROPOSING_MODEL_ID)).toBe(true);
         expect(capturedEdges).toHaveLength(2);
         const citedPairEdge = capturedEdges.find((e) => e.Description === 'Cited metric relates to uncited metric');
         const fallbackPairEdge = capturedEdges.find((e) => e.Description === 'Uncited pair falls back to section media chunk');
         expect(citedPairEdge?.SourceContentItemID).toBe(SECTION_ITEM_ID);
-        expect(citedPairEdge?.SourceChunkID).toBe(CHUNK_1);
+        expect(citedPairEdge?.SourceChunkID).toBe(CITATION_CHUNK_ID);
+        expect(citedPairEdge?.SourceChunkID).not.toBe(SECTION_ID);
+        expect(citedPairEdge?.ProposingModelID).toBe(PROPOSING_MODEL_ID);
         expect(fallbackPairEdge?.SourceContentItemID).toBe(SECTION_ITEM_ID);
         expect(fallbackPairEdge?.SourceChunkID).toBe(MEDIA_CHUNK_ID);
+        expect(fallbackPairEdge?.ProposingModelID).toBe(PROPOSING_MODEL_ID);
     });
 });

@@ -61,6 +61,10 @@ import {
     LEARNING_CYCLE_PROPOSALS_ENTITY,
 } from './CanonProposalAndContextReadSecurityHooks';
 import {
+    RedactBlindSampledProposalEntity,
+    ShouldWithholdBlindSampledProposal,
+} from './CanonProposalBlindSampleRedactor';
+import {
     CheckRequiredRelationalConceptTarget,
     CheckServerOnlyProposalTxVars,
     ComputeAndStampServerScoreAsync,
@@ -194,7 +198,15 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
             return false;
         }
         const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
-        return EnforceProposalDirectLoadVisibility(this, this.ContextCurrentUser, provider);
+        const visible = await EnforceProposalDirectLoadVisibility(this, this.ContextCurrentUser, provider);
+        if (!visible) {
+            return false;
+        }
+        // Finding 595: server-side D41 blind-sample withholding on direct InnerLoad until settled.
+        if (ShouldWithholdBlindSampledProposal(this.Status, this.ReviewBrief, this.ContextCurrentUser)) {
+            RedactBlindSampledProposalEntity(this);
+        }
+        return true;
     }
 
     public override async ValidateAsync(): Promise<ValidationResult> {

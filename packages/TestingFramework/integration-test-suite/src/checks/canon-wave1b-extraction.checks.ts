@@ -615,6 +615,7 @@ async function verifyInterConceptEdgeReviewRequest(
         { EntityName: 'MJ: Graph Edges', ExtraFilter: `GraphID = '${EscapeSQLString(fixture.Graph.ID)}'`, ResultType: 'simple', BypassCache: true },
         ctx.User,
     );
+    Assert(edges.Success, `Finding 724: RunView MJ: Graph Edges failed: ${edges.ErrorMessage ?? 'unknown error'}`);
     const relatedEdges = edges.Results.filter((e) => e.EdgeType !== 'SourcedFrom');
     AssertEqual(relatedEdges.length, 1, 'Finding 716: expected 1 persisted non-SourcedFrom RelatedTo edge');
     AssertEqual(relatedEdges[0].Status, 'Proposed', 'Finding 716: RelatedTo edge must persist as Proposed');

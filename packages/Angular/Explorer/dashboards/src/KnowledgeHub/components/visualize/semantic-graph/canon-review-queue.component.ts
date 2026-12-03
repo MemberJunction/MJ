@@ -320,10 +320,18 @@ export class CanonReviewQueueComponent extends BaseAngularComponent implements O
             this.cdr.detectChanges();
             return;
         }
+        const overrule = this.HumanOverruleReasonInput.trim();
+        const overrulesAnyItem = group.Items.some((item) => this.WillOverruleAI(item, decision));
+        if (overrulesAnyItem && overrule.length === 0) {
+            this.LoadError =
+                'Please provide a brief Human Overrule Reason when batch-settling items that overrule the AI reviewer recommendation (D41 / Finding 596).';
+            this.cdr.detectChanges();
+            return;
+        }
         await this.persistRequestSettlements(
             group.Items.map((i) => i.RequestID),
             decision,
-            null,
+            overrulesAnyItem ? overrule : null,
         );
     }
 

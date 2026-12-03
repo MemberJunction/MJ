@@ -8,13 +8,13 @@
       "Status": "Active",
       "ResponseFormat": "JSON",
       "SelectionStrategy": "Specific",
-      "RequireSpecificModels": false,
+      "RequireSpecificModels": true,
       "PowerPreference": "Balanced",
       "ParallelizationMode": "None",
       "MaxRetries": 2,
       "RetryDelayMS": 1000,
       "RetryStrategy": "Fixed",
-      "PromptRole": "System",
+      "PromptRole": "User",
       "PromptPosition": "First",
       "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System"
     },
@@ -23,14 +23,53 @@
         {
           "fields": {
             "PromptID": "@parent:ID",
-            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Neon",
-            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
-            "Priority": 10,
-            "EffortLevel": 80,
+            "ModelID": "@lookup:MJ: AI Models.Name=Claude Opus 4.6",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Anthropic",
+            "ConfigurationID": "@lookup:MJ: AI Configurations.Name=Canon Proposal Reviewer",
+            "Priority": 20,
             "Status": "Active"
           },
           "primaryKey": {
-            "ID": "4D7B2E91-9A54-4C32-B6E8-1F90C5E2A314"
+            "ID": "175C4ADD-C77C-4566-BE39-688225B112E8"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=GPT-6.2 Sol",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "ConfigurationID": "@lookup:MJ: AI Configurations.Name=Canon Proposal Reviewer",
+            "Priority": 15,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "8446FED9-1CB3-4AB0-8923-A780A95AD2B5"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Claude Haiku 4.5",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Anthropic",
+            "ConfigurationID": "@lookup:MJ: AI Configurations.Name=Canon Proposal Reviewer",
+            "Priority": 10,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "1464B0BA-BC77-4F12-AF38-163B772ACFFA"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=GPT 4o-mini",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "ConfigurationID": "@lookup:MJ: AI Configurations.Name=Canon Proposal Reviewer",
+            "Priority": 5,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "30838A00-7F82-4F68-9F11-FA157658B92D"
           }
         }
       ]

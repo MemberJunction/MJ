@@ -18,6 +18,7 @@
  */
 
 import {
+    LogError,
     LogWarning,
     Metadata,
     RunView,
@@ -31,11 +32,13 @@ import {
     GRAPH_PROPOSAL_OVERRULE_STAMP_OPERATION,
     type AutomaticProposalPromotionResult,
     type MJAIAgentLearningCycleProposalEntity,
+    type MJApplicationEntity,
+    type MJApplicationSettingEntity,
 } from '@memberjunction/core-entities';
 import { AIPromptParams } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
-import { CleanAndParseJSON, EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { CleanAndParseJSON, EscapeSQLString, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import {
     BuildCanonReviewBrief,
     DEFAULT_BLIND_RECOMMENDATION_SAMPLE_RATE,
@@ -50,9 +53,16 @@ import {
 
 /** Managed prompt name executed by {@link ManagedPromptCanonAIReviewerModel}. */
 export const CANON_PROPOSAL_AI_REVIEW_PROMPT_NAME = 'Canon Proposal AI Review';
+/** Dedicated cross-vendor AI Configuration name for independent Canon AI reviews (Finding 594). */
+export const CANON_PROPOSAL_REVIEWER_CONFIG_NAME = 'Canon Proposal Reviewer';
+/** Host setting key in `MJ: Application Settings` (Knowledge Hub) for D41 blind-sample rate (Finding 595). */
+export const CANON_BLIND_SAMPLE_RATE_SETTING_KEY = 'canon.aiReview.blindSampleRate';
 
 const PROPOSAL_LEDGER_ENTITY = 'MJ: AI Agent Learning Cycle Proposals';
 const GRAPHS_ENTITY = 'MJ: Graphs';
+const APPLICATION_SETTINGS_ENTITY = 'MJ: Application Settings';
+const APPLICATIONS_ENTITY = 'MJ: Applications';
+const KNOWLEDGE_HUB_APP_NAME = 'Knowledge Hub';
 
 /** Default maximum per-graph overrule few-shot examples passed to the AI reviewer prompt (D41). */
 export const DEFAULT_MAX_OVERRULE_FEW_SHOT_EXAMPLES = 8; // Caps per-graph overrule few-shot prompt context size
@@ -98,6 +108,8 @@ export interface CanonOverruleCalibrationContext {
     readonly FewShotExamples: readonly CanonOverruleFewShotExample[];
     /** Local agreement stats for `GraphID`. */
     readonly GraphStats: CanonAgreementStats;
+    /** Local agreement stats measured strictly on D41 blind-sampled proposals (`IsRecommendationHidden === true`, Finding 595). */
+    readonly BlindSampleStats: CanonAgreementStats;
     /** Counts-only agreement stats from OTHER graphs (zero proposal text ever fetched or stored). */
     readonly CrossGraphStats: CanonAgreementStats;
 }
@@ -149,14 +161,12 @@ export interface ReviewCanonProposalWithAIParams {
     readonly GraphID: string;
     /** Optional decision class filter (e.g., `ProposalType`) for overrule history scoping. */
     readonly DecisionClass?: string | null;
-    /** Explicit independent reviewer model ID — MUST NOT equal `ProposingModelID`. */
+    /** Explicit independent reviewer model ID — MUST NOT equal stored `Proposal.ProposingModelID` (Finding 594). */
     readonly ReviewerModelID: string;
-    /** Optional override of proposing model ID (defaults to `Proposal.ProposingModelID`). */
-    readonly ProposingModelID?: string | null;
     readonly TargetSummary: string;
     readonly EvidenceLinks?: readonly CanonReviewBriefEvidenceLink[];
     readonly Dependents?: readonly CanonReviewBriefDependent[];
-    /** Optional blind-recommendation sample rate in `[0, 1]` (default `0.10`). */
+    /** Optional blind-recommendation sample rate in `[0, 1]` (when omitted, reads host setting `canon.aiReview.blindSampleRate` defaulting to `0.10`, Finding 595). */
     readonly BlindSampleRate?: number;
     /** Optional explicit blind-sample override. */
     readonly ForceHideRecommendation?: boolean;
@@ -202,6 +212,7 @@ interface LocalProposalHistoryRow {
     AIReviewerDecision: MJAIAgentLearningCycleProposalEntity['AIReviewerDecision'];
     Status: CanonProposalLedgerStatus;
     HumanOverruleReason: string | null;
+    ReviewBrief?: string | null;
 }
 
 interface CrossGraphProposalCountRow {
@@ -302,9 +313,136 @@ function summarizeAgreementRows(
 }
 
 /**
+ * Reads the host-configured D41 blind-recommendation sample rate (`canon.aiReview.blindSampleRate`)
+ * scoped strictly to `Knowledge Hub` in `MJ: Application Settings`, falling back to `0.10`
+ * (Finding 595).
+ */
+export async function ReadBlindRecommendationSampleRate(
+    contextUser: UserInfo,
+    provider?: IMetadataProvider,
+): Promise<number> {
+    const resolvedProvider = provider ?? Metadata.Provider;
+    if (
+        !resolvedProvider ||
+        !resolvedProvider.EntityByName?.(APPLICATION_SETTINGS_ENTITY) ||
+        !resolvedProvider.EntityByName?.(APPLICATIONS_ENTITY)
+    ) {
+        return DEFAULT_BLIND_RECOMMENDATION_SAMPLE_RATE;
+    }
+    try {
+        const rv = RunView.FromMetadataProvider(resolvedProvider);
+        const appRes = await rv.RunView<Pick<MJApplicationEntity, 'ID'>>(
+            {
+                EntityName: APPLICATIONS_ENTITY,
+                Fields: ['ID'],
+                ExtraFilter: `[Name] = '${EscapeSQLString(KNOWLEDGE_HUB_APP_NAME)}'`,
+                MaxRows: 1,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            contextUser,
+        );
+        const appId = appRes.Success ? appRes.Results?.[0]?.ID?.trim() || null : null;
+        if (!appId) {
+            return DEFAULT_BLIND_RECOMMENDATION_SAMPLE_RATE;
+        }
+        const res = await rv.RunView<Pick<MJApplicationSettingEntity, 'Name' | 'Value'>>(
+            {
+                EntityName: APPLICATION_SETTINGS_ENTITY,
+                Fields: ['Name', 'Value'],
+                ExtraFilter: `[Name] = '${EscapeSQLString(CANON_BLIND_SAMPLE_RATE_SETTING_KEY)}' AND [ApplicationID] = '${EscapeSQLString(appId)}'`,
+                MaxRows: 1,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            contextUser,
+        );
+        if (!res.Success || !res.Results || res.Results.length === 0) {
+            return DEFAULT_BLIND_RECOMMENDATION_SAMPLE_RATE;
+        }
+        const parsed = Number(res.Results[0].Value);
+        if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 1) {
+            return parsed;
+        }
+        LogError(
+            `CanonProposalAIReviewer: ignoring out-of-range '${CANON_BLIND_SAMPLE_RATE_SETTING_KEY}' value '${String(res.Results[0].Value)}' (must be in [0, 1]); using default ${DEFAULT_BLIND_RECOMMENDATION_SAMPLE_RATE}.`,
+        );
+        return DEFAULT_BLIND_RECOMMENDATION_SAMPLE_RATE;
+    } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        LogError(`CanonProposalAIReviewer.ReadBlindRecommendationSampleRate failed; using default: ${msg}`);
+        return DEFAULT_BLIND_RECOMMENDATION_SAMPLE_RATE;
+    }
+}
+
+/**
+ * Resolves the highest-priority active model bound to the `'Canon Proposal AI Review'` prompt
+ * under the `'Canon Proposal Reviewer'` AI configuration that is strictly distinct from
+ * `proposingModelId` (Finding 594 / D33 / A7). Throws if none is available — NEVER falls back
+ * to `proposingModelId`.
+ */
+export async function ResolveIndependentReviewerModelID(
+    proposingModelId: string | null | undefined,
+    contextUser: UserInfo,
+    options?: { readonly PromptName?: string; readonly ConfigurationName?: string },
+): Promise<string> {
+    const proposer = proposingModelId?.trim() ?? '';
+    if (proposer.length === 0) {
+        throw new Error(
+            'ResolveIndependentReviewerModelID: ProposingModelID is required to select an independent reviewer model (D33/A7).',
+        );
+    }
+    if (!AIEngine.Instance.Loaded) {
+        await AIEngine.Instance.Config(false, contextUser);
+    }
+    const promptName = (options?.PromptName?.trim() || CANON_PROPOSAL_AI_REVIEW_PROMPT_NAME).toLowerCase();
+    const configName = (options?.ConfigurationName?.trim() || CANON_PROPOSAL_REVIEWER_CONFIG_NAME).toLowerCase();
+    const prompt = (AIEngine.Instance.Prompts ?? []).find(
+        (p) => (p.Name ?? '').trim().toLowerCase() === promptName,
+    );
+    if (!prompt) {
+        throw new Error(`ResolveIndependentReviewerModelID: prompt '${options?.PromptName ?? CANON_PROPOSAL_AI_REVIEW_PROMPT_NAME}' not found in AIEngine.`);
+    }
+    const config = (AIEngine.Instance.Configurations ?? []).find(
+        (c) => (c.Name ?? '').trim().toLowerCase() === configName,
+    );
+    const promptModels = (AIEngine.Instance.PromptModels ?? [])
+        .filter((pm) => {
+            if (!UUIDsEqual(pm.PromptID, prompt.ID) || pm.Status !== 'Active') {
+                return false;
+            }
+            if (config && pm.ConfigurationID && !UUIDsEqual(pm.ConfigurationID, config.ID)) {
+                return false;
+            }
+            return Boolean(pm.ModelID && !UUIDsEqual(pm.ModelID, proposer));
+        })
+        .sort((a, b) => (b.Priority ?? 0) - (a.Priority ?? 0));
+
+    if (promptModels.length === 0) {
+        throw new Error(
+            `ResolveIndependentReviewerModelID: no active independent reviewer model configured on '${prompt.Name}' (config '${options?.ConfigurationName ?? CANON_PROPOSAL_REVIEWER_CONFIG_NAME}') distinct from ProposingModelID '${proposer}'.`,
+        );
+    }
+    return promptModels[0].ModelID;
+}
+
+/** Summarizes human-AI agreement strictly across settled proposals flagged as D41 blind samples (`IsRecommendationHidden === true`, Finding 595). */
+export function SummarizeBlindSampleAgreement(
+    rows: readonly Pick<LocalProposalHistoryRow, 'AIReviewerDecision' | 'Status' | 'ReviewBrief'>[],
+): CanonAgreementStats {
+    const blindRows = rows.filter((row) => {
+        if (!row.ReviewBrief) return false;
+        const parsed = SafeJSONParse<{ IsRecommendationHidden?: boolean }>(row.ReviewBrief);
+        return parsed?.IsRecommendationHidden === true;
+    });
+    return summarizeAgreementRows(blindRows);
+}
+
+/**
  * Loads D41 overrule calibration context for a proposal's target graph:
- * - Queries prior settled proposals on `graphId` with non-empty `HumanOverruleReason` as
- *   bounded few-shot examples, plus local `GraphStats`.
+ * - Queries prior settled proposals on `graphId` with non-empty `HumanOverruleReason` (and genuine
+ *   AI-human disagreement, Finding 596) as bounded few-shot examples, plus local `GraphStats` and
+ *   `BlindSampleStats` (Finding 595).
  * - Queries cross-graph **counts-only** agreement statistics (`ID`, `AIReviewerDecision`, `Status`
  *   ONLY — NEVER reads or returns proposal text, titles, claims, or overrule reasons from other graphs).
  */
@@ -323,6 +461,7 @@ export async function LoadOverruleCalibrationContext(
             DecisionClass: normalizedClass,
             FewShotExamples: [],
             GraphStats: { TotalDecided: 0, AgreedCount: 0, OverruledCount: 0 },
+            BlindSampleStats: { TotalDecided: 0, AgreedCount: 0, OverruledCount: 0 },
             CrossGraphStats: { TotalDecided: 0, AgreedCount: 0, OverruledCount: 0 },
         };
     }
@@ -363,6 +502,7 @@ export async function LoadOverruleCalibrationContext(
                     'AIReviewerDecision',
                     'Status',
                     'HumanOverruleReason',
+                    'ReviewBrief',
                 ],
                 ExtraFilter: `${scopeEntityClause}[PrimaryScopeRecordID] = '${escapedGraphId}' AND ${settledClause}${decisionClassClause}`,
                 OrderBy: '__mj_UpdatedAt DESC',
@@ -403,7 +543,8 @@ export async function LoadOverruleCalibrationContext(
         }
         const reason = row.HumanOverruleReason?.trim() ?? '';
         const outcome = classifySettledOutcome(row.Status);
-        if (!reason || !outcome || !row.AIReviewerDecision) {
+        // Finding 596: only genuine AI-human disagreements with an explicit overrule reason enter few-shot memory.
+        if (!reason || !outcome || !row.AIReviewerDecision || didAIReviewerAgreeWithOutcome(row.AIReviewerDecision, outcome)) {
             continue;
         }
         fewShotExamples.push({
@@ -422,6 +563,7 @@ export async function LoadOverruleCalibrationContext(
         DecisionClass: normalizedClass,
         FewShotExamples: fewShotExamples,
         GraphStats: summarizeAgreementRows(localRows),
+        BlindSampleStats: SummarizeBlindSampleAgreement(localRows),
         CrossGraphStats: summarizeAgreementRows(crossRows),
     };
 }
@@ -509,9 +651,15 @@ export class ManagedPromptCanonAIReviewerModel implements ICanonAIReviewerModel 
             );
         }
 
+        const reviewerConfig = (AIEngine.Instance.Configurations ?? []).find(
+            (c) => (c.Name ?? '').trim().toLowerCase() === CANON_PROPOSAL_REVIEWER_CONFIG_NAME.toLowerCase(),
+        );
         const promptParams = new AIPromptParams();
         promptParams.prompt = prompt;
         promptParams.contextUser = input.ContextUser;
+        if (reviewerConfig?.ID) {
+            promptParams.configurationId = reviewerConfig.ID;
+        }
         promptParams.override = { modelId: input.ReviewerModelID };
         promptParams.data = {
             ProposalID: input.ProposalID,
@@ -547,10 +695,13 @@ export class ManagedPromptCanonAIReviewerModel implements ICanonAIReviewerModel 
 
         const decision = parseReviewerDecision(rawPayload.Decision ?? rawPayload.decision);
         const rawConfidence = rawPayload.Confidence ?? rawPayload.confidence;
-        const confidence =
-            typeof rawConfidence === 'number' && Number.isFinite(rawConfidence)
-                ? Math.max(0, Math.min(1, rawConfidence))
-                : 0;
+        // Finding 614: refuse non-numeric or out-of-range Confidence instead of silently coercing to 0.
+        if (typeof rawConfidence !== 'number' || !Number.isFinite(rawConfidence) || rawConfidence < 0 || rawConfidence > 1) {
+            throw new Error(
+                `ManagedPromptCanonAIReviewerModel: prompt '${this.promptName}' returned invalid Confidence '${String(rawConfidence)}' (must be a finite number in [0, 1]).`,
+            );
+        }
+        const confidence = rawConfidence;
         const rationale = (rawPayload.Rationale ?? rawPayload.rationale ?? '').trim();
         const caseFor = Array.isArray(rawPayload.CaseFor)
             ? rawPayload.CaseFor
@@ -569,26 +720,34 @@ export class ManagedPromptCanonAIReviewerModel implements ICanonAIReviewerModel 
             Confidence: confidence,
             CaseFor: caseFor.map((s) => String(s).trim()).filter((s) => s.length > 0),
             CaseAgainst: caseAgainst.map((s) => String(s).trim()).filter((s) => s.length > 0),
-            ActualModelID: runResult.modelInfo?.modelId,
+            ActualModelID: runResult.modelInfo?.modelId ?? runResult.promptRun?.ModelID ?? undefined,
         };
     }
 }
 
 /**
  * Executes an independent AI review of a Canon learning-cycle proposal (Slice 5.2 / D33 / D41 / A7):
- * 1. Validates strict model separation (`ReviewerModelID !== ProposingModelID`).
- * 2. Loads local graph overrule few-shot examples and counts-only cross-graph agreement stats.
- * 3. Invokes the reviewer model and re-verifies any reported `ActualModelID` against `ProposingModelID`.
- * 4. Calibrates reviewer confidence via Bayesian shrinkage.
- * 5. Builds the D33/D41 {@link CanonReviewBrief} (with deterministic blind-recommendation guard).
- * 6. Stamps `AIReviewerModelID`, `AIReviewerDecision`, `AIReviewerRationale`,
- *    `AIReviewerConfidence`, `AIReviewedAt`, and `ReviewBrief` onto the proposal row and saves.
+ * 1. Verifies proposal status is `'Awaiting Approval'` (Finding 614 — never re-stamps settled proposals).
+ * 2. Validates strict model separation against stored `Proposal.ProposingModelID` (Finding 594).
+ * 3. Loads local graph overrule few-shot examples, blind-sample stats, and counts-only cross-graph stats.
+ * 4. Invokes the reviewer model and REFUSES unless `ActualModelID` is reported and distinct (Finding 594).
+ * 5. Calibrates reviewer confidence via Bayesian shrinkage.
+ * 6. Builds the D33/D41 {@link CanonReviewBrief} using host setting `canon.aiReview.blindSampleRate` (Finding 595).
+ * 7. Stamps `AIReviewer*` & `ReviewBrief` onto the proposal row, and when `AutoPromoteAfterReview` is true,
+ *    invokes `ApplyAutomaticProposalPromotion` (Slice 5.3 / Finding 633).
  */
 export async function ReviewCanonProposalWithAI(
     params: ReviewCanonProposalWithAIParams,
 ): Promise<ReviewCanonProposalWithAIResult> {
     const proposal = params.Proposal;
-    const proposingModelId = params.ProposingModelID ?? proposal.ProposingModelID;
+    // Finding 614: refuse reviewing proposals that are already settled or still Draft.
+    if (proposal.Status !== 'Awaiting Approval') {
+        throw new Error(
+            `CanonProposalAIReviewer: proposal '${proposal.ID}' has status '${proposal.Status}' and cannot be AI-reviewed (only 'Awaiting Approval' proposals may be reviewed).`,
+        );
+    }
+    // Finding 594: read ProposingModelID strictly from the stored proposal row (no caller override).
+    const proposingModelId = proposal.ProposingModelID;
     AssertDistinctReviewerModel(proposingModelId, params.ReviewerModelID);
 
     const calibrationContext =
@@ -617,10 +776,13 @@ export async function ReviewCanonProposalWithAI(
         ContextUser: params.ContextUser,
     });
 
-    // Defense-in-depth: refuse if the runner ever failed over to the proposing model.
-    if (modelOutput.ActualModelID) {
-        AssertDistinctReviewerModel(proposingModelId, modelOutput.ActualModelID);
+    // Finding 594: refuse whenever the runner omits ActualModelID or matches ProposingModelID.
+    if (!modelOutput.ActualModelID?.trim()) {
+        throw new Error(
+            `CanonProposalAIReviewer: reviewer model runner did not report ActualModelID for proposal '${proposal.ID}'; refusing to stamp review without verified model separation (D33/A7).`,
+        );
     }
+    AssertDistinctReviewerModel(proposingModelId, modelOutput.ActualModelID);
 
     const rawConfidence = Number.isFinite(modelOutput.Confidence)
         ? Math.max(0, Math.min(1, modelOutput.Confidence))
@@ -634,7 +796,12 @@ export async function ReviewCanonProposalWithAI(
             : undefined,
     );
 
-    const effectiveReviewerModelId = modelOutput.ActualModelID?.trim() || params.ReviewerModelID.trim();
+    const blindSampleRate =
+        params.BlindSampleRate !== undefined
+            ? params.BlindSampleRate
+            : await ReadBlindRecommendationSampleRate(params.ContextUser, params.Provider);
+
+    const effectiveReviewerModelId = modelOutput.ActualModelID.trim();
     const brief = BuildCanonReviewBrief({
         ProposalID: proposal.ID,
         ProposalType: proposal.ProposalType,
@@ -654,7 +821,7 @@ export async function ReviewCanonProposalWithAI(
             ReviewerModelID: effectiveReviewerModelId,
             CalibratedConfidence: calibratedConfidence,
         },
-        BlindSampleRate: params.BlindSampleRate ?? DEFAULT_BLIND_RECOMMENDATION_SAMPLE_RATE,
+        BlindSampleRate: blindSampleRate,
         ForceHideRecommendation: params.ForceHideRecommendation,
     });
 

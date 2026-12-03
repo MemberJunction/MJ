@@ -15,6 +15,7 @@ export * from './CanonProposalScorer';
 export * from './CanonProposalSourceFactsResolver';
 export * from './CanonProposalScoringInputsResolver';
 export * from './CanonAutonomySuggestionAdvisor';
+export * from './CanonProvisionalExpiry';
 export * from './CanonPromotionRouter';
 export * from './LearningCycleProposalMaterializer';
 export * from './AgentConstraintConflictDetector';

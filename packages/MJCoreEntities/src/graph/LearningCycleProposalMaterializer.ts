@@ -58,6 +58,7 @@ import {
 import { EvaluateAuthorizationChecks } from '../custom/operations/EvaluateAuthorizationChecks';
 import { AI_AGENT_NOTE_CANON_PROMOTION_OPERATION } from './canon-members/CoreCanonMemberAdapters';
 import { CanUserActAsDesignatedSourceApprover, ComputeProvisionalReviewByDate } from './CanonPromotionRouter';
+import { ReadProvisionalReviewWindowDays, ValidateProvisionalReviewByDate } from './CanonProvisionalExpiry';
 import {
     EvaluateD61ProposalPolicy,
     ResolveAuthoritativeProposalFacts,
@@ -404,11 +405,9 @@ async function resolveAuthoritativeAgentRequestAnswerInTx(
             `Linked approval request '${requestID}' for proposal '${proposal.ID}' resolved stored decision '${storedDecision}', which disagrees with caller-supplied decision '${callerCtx.CallerDecision}'; refusing settlement.`,
         );
     }
-    const storedOverruleReason =
-        storedResponseData?.humanOverruleReason?.trim() ||
-        stored.Response?.trim() ||
-        stored.Comments?.trim() ||
-        null;
+    // Finding 596: NEVER fall back to stored.Response or stored.Comments — only an explicit
+    // responseData.humanOverruleReason counts as an overrule reason.
+    const storedOverruleReason = storedResponseData?.humanOverruleReason?.trim() || null;
     return {
         Decision: storedDecision,
         Options: {
@@ -416,6 +415,44 @@ async function resolveAuthoritativeAgentRequestAnswerInTx(
             HumanOverruleReason: storedOverruleReason,
         },
     };
+}
+
+/**
+ * Evaluates D41 overrule rules on settlement (Findings 595 & 596):
+ * - If the proposal has no `AIReviewerDecision`, or the human `decision` agrees with `AIReviewerDecision`,
+ *   returns `null` (agreements are NEVER stamped with `HumanOverruleReason`).
+ * - If the human `decision` disagrees with `AIReviewerDecision`:
+ *   - For D41 blind-sampled proposals (`ReviewBrief.IsRecommendationHidden === true`), the human did not
+ *     see the AI recommendation, so an overrule reason is NOT required (avoids leaking the hidden decision).
+ *   - For visible recommendations, an explicit non-empty `humanOverruleReason` is REQUIRED by the server.
+ */
+function resolveAuthoritativeOverruleReason(
+    proposal: MJAIAgentLearningCycleProposalEntity,
+    humanDecision: ProposalSettlementDecision,
+    explicitOverruleReason: string | null | undefined,
+): string | null {
+    const aiDecision = proposal.AIReviewerDecision;
+    if (!aiDecision) {
+        return null;
+    }
+    const isOverrule =
+        humanDecision === 'Rejected'
+            ? aiDecision === 'Approve'
+            : aiDecision === 'Reject' || aiDecision === 'Needs Revision';
+    if (!isOverrule) {
+        return null;
+    }
+    const trimmed = explicitOverruleReason?.trim() || '';
+    if (trimmed.length > 0) {
+        return trimmed;
+    }
+    const brief = proposal.ReviewBrief ? SafeJSONParse<{ IsRecommendationHidden?: boolean }>(proposal.ReviewBrief) : null;
+    if (brief?.IsRecommendationHidden === true) {
+        return null;
+    }
+    throw new Error(
+        `Settling proposal '${proposal.ID}' as '${humanDecision}' overrules AI recommendation '${aiDecision}'; an explicit non-empty humanOverruleReason is required (D41 / Finding 596).`,
+    );
 }
 
 /**
@@ -791,12 +828,16 @@ async function settleRejected(
         targetStatus = 'Approved';
     }
 
-    const overruleReason = options?.HumanOverruleReason ?? options?.ResponseData?.humanOverruleReason ?? null;
+    const overruleReason = resolveAuthoritativeOverruleReason(
+        proposal,
+        'Rejected',
+        options?.HumanOverruleReason ?? options?.ResponseData?.humanOverruleReason ?? null,
+    );
     await persistLedgerSettlement(
         proposal,
         {
             Status: 'Rejected',
-            ...(overruleReason && overruleReason.trim().length > 0 ? { HumanOverruleReason: overruleReason.trim() } : {}),
+            ...(overruleReason ? { HumanOverruleReason: overruleReason } : {}),
         },
         contextUser,
         provider,
@@ -973,24 +1014,31 @@ async function settleApprovedOrProvisional(
         }
     }
 
-    const overruleReason = options?.HumanOverruleReason ?? responseData?.humanOverruleReason ?? null;
+    const overruleReason = resolveAuthoritativeOverruleReason(
+        proposal,
+        decision,
+        options?.HumanOverruleReason ?? responseData?.humanOverruleReason ?? null,
+    );
+    const now = new Date();
     const parsedResponseReviewBy =
-        typeof responseData?.reviewByDate === 'string' && !Number.isNaN(Date.parse(responseData.reviewByDate))
-            ? new Date(responseData.reviewByDate)
+        typeof responseData?.reviewByDate === 'string' && responseData.reviewByDate.trim().length > 0
+            ? ValidateProvisionalReviewByDate(responseData.reviewByDate, now)
             : null;
     const provisionalReviewByDate =
         decision === 'Provisional'
-            ? (proposal.ReviewByDate ?? parsedResponseReviewBy ?? ComputeProvisionalReviewByDate())
+            ? (proposal.ReviewByDate ??
+                  parsedResponseReviewBy ??
+                  ComputeProvisionalReviewByDate(now, await ReadProvisionalReviewWindowDays(contextUser, provider)))
             : undefined;
     await persistLedgerSettlement(
         proposal,
         {
             Status: 'Applied',
-            AppliedAt: new Date(),
+            AppliedAt: now,
             AppliedGraphConceptID: appliedConceptID,
             AppliedGraphEdgeID: appliedEdgeID,
             ...(provisionalReviewByDate !== undefined ? { ReviewByDate: provisionalReviewByDate } : {}),
-            ...(overruleReason && overruleReason.trim().length > 0 ? { HumanOverruleReason: overruleReason.trim() } : {}),
+            ...(overruleReason ? { HumanOverruleReason: overruleReason } : {}),
         },
         contextUser,
         provider,

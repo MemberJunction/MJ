@@ -8,10 +8,18 @@ You are an independent Canon Governance AI Reviewer evaluating a proposed change
 ## Proposal Under Review
 - **Proposal ID**: {{ ProposalID }}
 - **Proposal Type**: {{ ProposalType }}
-- **Title**: {{ Title }}
-- **Target**: {{ TargetSummary }}
 - **Impact Level**: {{ ImpactLevel }}
 - **Evidence Confidence Score**: {{ ConfidenceScore }}
+
+### Title
+<<<BEGIN_UNTRUSTED_TITLE>>>
+{{ Title }}
+<<<END_UNTRUSTED_TITLE>>>
+
+### Target Summary
+<<<BEGIN_UNTRUSTED_TARGET_SUMMARY>>>
+{{ TargetSummary }}
+<<<END_UNTRUSTED_TARGET_SUMMARY>>>
 
 ### Claim
 <<<BEGIN_UNTRUSTED_CLAIM>>>

@@ -57,6 +57,7 @@ import {
     type ProtectedRowDecision,
     ReadProtectedRowStringField,
 } from './ProtectedEntityReadHookHelper';
+import { EnsureCanonProposalBlindSampleHooksRegistered } from './CanonProposalBlindSampleRedactor';
 
 export const LEARNING_CYCLE_PROPOSALS_ENTITY = 'MJ: AI Agent Learning Cycle Proposals';
 export const LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY = 'MJ: AI Agent Learning Cycle Proposal Sources';
@@ -1311,6 +1312,7 @@ export function EnsureCanonProposalAndContextReadHooksRegistered(): void {
     proposalHooks.EnsureRegistered();
     proposalSourceHooks.EnsureRegistered();
     contextItemHooks.EnsureRegistered();
+    EnsureCanonProposalBlindSampleHooksRegistered();
 }
 
 EnsureCanonProposalAndContextReadHooksRegistered();

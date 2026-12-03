@@ -20,5 +20,27 @@
     "primaryKey": {
       "ID": "3AE24257-8011-4B25-912A-C4008C8A1CA6"
     }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.aiReview.blindSampleRate",
+      "Value": "0.10",
+      "Comments": "D41 AI Reviewer blind-recommendation sample rate in [0, 1] (Finding 595): fraction of reviewed proposals whose AI recommendation is withheld server-side until answered."
+    },
+    "primaryKey": {
+      "ID": "DC14C800-133C-45B3-B191-877E6F5BB76D"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.provisional.reviewWindowDays",
+      "Value": "30",
+      "Comments": "D28/D61 Provisional proposal ratification review window in days (1..365, Finding 609) stamped onto ReviewByDate when a Provisional item is created or settled without an explicit reviewByDate."
+    },
+    "primaryKey": {
+      "ID": "A8DFECC0-CB57-478D-B12F-3942757ACCF9"
+    }
   }
 ]

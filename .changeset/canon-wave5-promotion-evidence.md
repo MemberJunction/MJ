@@ -1,6 +1,7 @@
 ---
 "@memberjunction/core-entities": minor
 "@memberjunction/core-entities-server": minor
+"@memberjunction/content-pipeline-base": minor
 "@memberjunction/content-pipeline": minor
 "@memberjunction/ai-agents": minor
 "@memberjunction/core-actions": minor

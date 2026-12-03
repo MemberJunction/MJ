@@ -3380,11 +3380,32 @@ describe('LearningCycleProposalMaterializer', () => {
         expect(env.proposals.get(recorded.ProposalID)!.Status).toBe('Awaiting Approval');
         expect(env.concepts.get(CONCEPT_ID)!.Status).toBe('Proposed');
 
-        // 3. Matching decision uses stored ResponseData/Response/Comments strictly (ignoring caller's spoofed Response & ResponseData)!
+        // 3. Findings 577 & 596: overrule reason comes STRICTLY from stored ResponseData.humanOverruleReason
+        // (NEVER stored.Response / stored.Comments or caller's spoofed copy), and is REQUIRED on visible AI disagreement!
+        env.proposals.get(recorded.ProposalID)!.AIReviewerDecision = 'Approve';
         env.requests.get(reqID)!.Status = 'Rejected';
         env.requests.get(reqID)!.ResponseData = null;
-        env.requests.get(reqID)!.Response = null;
-        env.requests.get(reqID)!.Comments = 'Authoritative stored steward comment';
+        env.requests.get(reqID)!.Response = 'Ordinary response text must not satisfy overrule reason';
+        env.requests.get(reqID)!.Comments = 'Ordinary comment must not satisfy overrule reason';
+        await expect(
+            asAgentRequestSaveSettlement(reqID, APPROVE_STEWARD, () =>
+                SettleProposalFromAgentRequest(
+                    {
+                        ID: reqID,
+                        Status: 'Rejected',
+                        Response: 'Caller spoofed response text',
+                        ResponseSchema: null,
+                        ResponseData: JSON.stringify({ humanOverruleReason: 'Caller spoofed reason' }),
+                    },
+                    APPROVE_STEWARD,
+                    env.provider,
+                ),
+            ),
+        ).rejects.toThrow(/humanOverruleReason is required/i);
+
+        env.requests.get(reqID)!.ResponseData = JSON.stringify({
+            humanOverruleReason: 'Authoritative stored overrule reason',
+        });
         const settled = await asAgentRequestSaveSettlement(reqID, APPROVE_STEWARD, () =>
             SettleProposalFromAgentRequest(
                 {
@@ -3401,7 +3422,7 @@ describe('LearningCycleProposalMaterializer', () => {
         expect(settled.Settled).toBe(true);
         expect(settled.Decision).toBe('Rejected');
         expect(env.proposals.get(recorded.ProposalID)!.Status).toBe('Rejected');
-        expect(env.proposals.get(recorded.ProposalID)!.HumanOverruleReason).toBe('Authoritative stored steward comment');
+        expect(env.proposals.get(recorded.ProposalID)!.HumanOverruleReason).toBe('Authoritative stored overrule reason');
         expect(env.concepts.get(CONCEPT_ID)!.Status).toBe('Rejected');
 
         // 4. SQL provider path for LockAndReadAgentRequestAnswerInTx locks and selects all 5 columns on both SQL Server and PostgreSQL

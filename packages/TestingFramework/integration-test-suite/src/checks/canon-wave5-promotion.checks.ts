@@ -57,6 +57,7 @@ import {
     LoadOverruleCalibrationContext,
     RecordHumanOverrule,
     ReviewCanonProposalWithAI,
+    RunCanonProposalReviewBatch,
     VerifyProposalByReplay,
     type CanonReplayVerificationEvidence,
     type CanonReviewBrief,
@@ -375,6 +376,20 @@ async function verifyW5P1OverruleAndCalibration(
     suffix: string,
     tracker: Wave5TeardownTracker,
 ): Promise<void> {
+    // Finding 596: server MUST refuse visible overrule without explicit humanOverruleReason!
+    let missingReasonRefused = false;
+    try {
+        await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+            SettleCanonProposal(proposalA, 'Rejected', steward, ctx.Provider),
+        );
+    } catch (err: unknown) {
+        missingReasonRefused = String(err).includes('humanOverruleReason is required');
+    }
+    Assert(
+        missingReasonRefused,
+        'Finding 596: server MUST refuse overruling a visible AI Approve recommendation without an explicit humanOverruleReason',
+    );
+
     const localOverruleReason = `W5P1 local overrule requires CFO sign-off ${suffix}`;
     const overruleRes = await RecordHumanOverrule(proposalA, 'Reject', localOverruleReason, steward);
     AssertEqual(overruleRes.IsOverrule, true, 'D41: rejecting an AI Approve recommendation must be flagged as an overrule');
@@ -383,6 +398,10 @@ async function verifyW5P1OverruleAndCalibration(
     await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
         SettleCanonProposal(proposalA, 'Rejected', steward, ctx.Provider, { HumanOverruleReason: localOverruleReason }),
     );
+
+    // Findings 595, 596 & 633: prove server-side blind-sample withholding until settled + agreement
+    // never stamps HumanOverruleReason + production RunCanonProposalReviewBatch end-to-end.
+    await verifyW5P1BlindWithholdingAndBatchRunner(ctx, lookups, graphA, trustedSource, proposer, steward, suffix, tracker);
 
     const secretGraphBToken = `SECRET_GRAPHB_TEXT_${suffix}`;
     const conceptB = await CreateWave5Concept(
@@ -441,6 +460,135 @@ async function verifyW5P1OverruleAndCalibration(
         !JSON.stringify(calibration).includes(secretGraphBToken),
         'D41 zero-text-leak: LoadOverruleCalibrationContext MUST NOT include any proposal text from other graphs',
     );
+    Assert(
+        calibration.BlindSampleStats.TotalDecided >= 1,
+        'Finding 595: LoadOverruleCalibrationContext.BlindSampleStats must track settled blind-sampled proposals',
+    );
+}
+
+async function verifyW5P1BlindWithholdingAndBatchRunner(
+    ctx: IntegrationCheckContext,
+    lookups: Wave5Lookups,
+    graphA: MJGraphEntity,
+    trustedSource: W5P2SharedControlSource,
+    proposer: UserInfo,
+    steward: UserInfo,
+    suffix: string,
+    tracker: Wave5TeardownTracker,
+): Promise<void> {
+    // 1. Finding 595: persisted blind-sampled proposal MUST withhold AI recommendation on the server
+    // for human callers (including Owner) while unsettled, then reveal after settlement.
+    const blindConcept = await CreateWave5Concept(
+        ctx,
+        lookups,
+        {
+            GraphID: graphA.ID,
+            ConceptTypeID: lookups.TermConceptTypeID,
+            Name: `W5P1 Blind Sample Term ${suffix}`,
+            Description: 'Verifies server-side D41 blind-sample withholding until settled.',
+            Status: 'Proposed',
+            Origin: 'Declared',
+        },
+        tracker,
+    );
+    const blindRecorded = await RecordConceptProposalWithRequest(ctx, {
+        GraphID: graphA.ID,
+        ConceptID: blindConcept.ID,
+        Title: blindConcept.Name,
+        Claim: 'Blind sample claim for Finding 595.',
+        ProblemKey: `w5p1:blind595:${suffix}`,
+        ProposingModelID: lookups.ModelAID,
+        Sources: [trustedSource.SourceInput],
+        ProposerUser: proposer,
+    });
+    const blindProp = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, ctx.User);
+    Assert(await blindProp.InnerLoad(CompositeKey.FromID(blindRecorded.ProposalID)), 'Finding 595: blind proposal must load'); // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
+    await ReviewCanonProposalWithAI({
+        Proposal: blindProp,
+        GraphID: graphA.ID,
+        ReviewerModelID: lookups.ModelBID,
+        TargetSummary: `${graphA.Name} -> ${blindConcept.Name}`,
+        ReviewerModel: CreateDeterministicReviewerModel(lookups.ModelBID, `Hidden blind rationale ${suffix}`),
+        BlindSampleRate: 1.0,
+        ContextUser: ctx.User,
+        Provider: ctx.Provider,
+    });
+
+    // Reload as steward via BOTH InnerLoad and RunView while unsettled — server MUST withhold AI recommendation!
+    const stewardLoaded = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, steward);
+    Assert(await stewardLoaded.InnerLoad(CompositeKey.FromID(blindRecorded.ProposalID)), 'Finding 595: steward InnerLoad must succeed'); // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
+    AssertEqual(stewardLoaded.AIReviewerDecision, null, 'Finding 595: server MUST withhold AIReviewerDecision on unsettled blind sample (InnerLoad)');
+    AssertEqual(stewardLoaded.AIReviewerRationale, null, 'Finding 595: server MUST withhold AIReviewerRationale on unsettled blind sample (InnerLoad)');
+    const redactedBrief = JSON.parse(stewardLoaded.ReviewBrief ?? '{}') as Record<string, unknown>;
+    AssertEqual(redactedBrief['IsRecommendationHidden'], true, 'Finding 595: ReviewBrief must keep IsRecommendationHidden=true');
+    AssertEqual(redactedBrief['Recommendation'], null, 'Finding 595: server MUST strip ReviewBrief.Recommendation while unsettled');
+
+    const rv = RunView.FromMetadataProvider(ctx.Provider);
+    const rvRes = await rv.RunView<Pick<MJAIAgentLearningCycleProposalEntity, 'ID' | 'AIReviewerDecision' | 'AIReviewerRationale'>>(
+        {
+            EntityName: PROPOSAL_LEDGER_ENTITY,
+            Fields: ['ID', 'AIReviewerDecision', 'AIReviewerRationale'],
+            ExtraFilter: `[ID] = '${EscapeSQLString(blindRecorded.ProposalID)}'`,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        steward,
+    );
+    Assert(rvRes.Success && rvRes.Results.length === 1, 'Finding 595: steward RunView must return blind proposal');
+    AssertEqual(rvRes.Results[0].AIReviewerDecision, null, 'Finding 595: server MUST withhold AIReviewerDecision on narrow RunView while unsettled');
+
+    // Settle blind proposal as Approved (agreeing) via real MJ: AI Agent Requests save with normal Response text ->
+    // Finding 596: MUST NOT stamp HumanOverruleReason on agreement!
+    const blindReq = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', steward);
+    Assert(await blindReq.InnerLoad(CompositeKey.FromID(blindRecorded.ApprovalRequestID!)), 'Finding 595/596: blind request must load'); // first-pk-ok: MJ: AI Agent Requests single PK ID
+    blindReq.Status = 'Approved';
+    blindReq.Response = 'Steward approved in Graph Explorer';
+    blindReq.ResponseData = JSON.stringify({ decision: 'approved' });
+    Assert(
+        await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => blindReq.Save()),
+        `Finding 595/596: settling blind request failed: ${blindReq.LatestResult?.CompleteMessage ?? ''}`,
+    );
+
+    const postSettle = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, steward);
+    Assert(await postSettle.InnerLoad(CompositeKey.FromID(blindRecorded.ProposalID)), 'Finding 595: settled blind proposal must load'); // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
+    AssertEqual(postSettle.AIReviewerDecision, 'Approve', 'Finding 595: settled blind proposal must reveal AIReviewerDecision for audit');
+    AssertEqual(postSettle.HumanOverruleReason, null, 'Finding 596: agreement MUST NOT stamp HumanOverruleReason from request.Response');
+
+    // 2. Finding 633: exercise production RunCanonProposalReviewBatch on a real unreviewed proposal on graphA.
+    const batchConcept = await CreateWave5Concept(
+        ctx,
+        lookups,
+        {
+            GraphID: graphA.ID,
+            ConceptTypeID: lookups.TermConceptTypeID,
+            Name: `W5P1 Batch Reviewed Term ${suffix}`,
+            Description: 'Verifies production RunCanonProposalReviewBatch wiring.',
+            Status: 'Proposed',
+            Origin: 'Declared',
+        },
+        tracker,
+    );
+    const batchRecorded = await RecordConceptProposalWithRequest(ctx, {
+        GraphID: graphA.ID,
+        ConceptID: batchConcept.ID,
+        Title: batchConcept.Name,
+        Claim: 'Production batch review claim for Finding 633.',
+        ProblemKey: `w5p1:batch633:${suffix}`,
+        ProposingModelID: lookups.ModelAID,
+        Sources: [trustedSource.SourceInput],
+        ProposerUser: proposer,
+    });
+    const batchResult = await RunCanonProposalReviewBatch({
+        GraphIDs: [graphA.ID],
+        ProposalID: batchRecorded.ProposalID,
+        ReviewerModelID: lookups.ModelBID,
+        ReviewerModel: CreateDeterministicReviewerModel(lookups.ModelBID, `Batch runner rationale ${suffix}`),
+        AutoPromote: false,
+        ContextUser: proposer,
+        Provider: ctx.Provider,
+    });
+    AssertEqual(batchResult.ReviewedCount, 1, 'Finding 633: RunCanonProposalReviewBatch must review 1 proposal');
+    AssertEqual(batchResult.FailedCount, 0, 'Finding 633: RunCanonProposalReviewBatch must have 0 failures');
 }
 
 /**

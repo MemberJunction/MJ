@@ -100,6 +100,7 @@ export async function RecordPipelineConceptProposal(
             Rationale: `Extracted from source content into graph '${graphID}' as a Proposed concept awaiting review.`,
             ProblemKey: `canon:extract-concept:${NormalizeUUID(graphID)}:${entity.Name.trim().toLowerCase()}`,
             SourceTrustCeiling: 'Untrusted External',
+            ProposingModelID: concept.ProposingModelID?.trim() || null,
             AppliedGraphConceptID: entity.ID,
             ProposedPayload: {
                 proposalKind: 'CreateCanonConcept',
@@ -170,6 +171,7 @@ export async function RecordPipelineEdgeProposal(
             Rationale: `Synthesized ${edge.EdgeTypeName} edge awaiting governance review.`,
             ProblemKey: `canon:extract-edge:${NormalizeUUID(graphID)}:${edge.EdgeTypeName.trim().toLowerCase()}:${NormalizeUUID(edgeEntity.SourceRecordID)}:${NormalizeUUID(edgeEntity.TargetRecordID)}`,
             SourceTrustCeiling: 'Untrusted External',
+            ProposingModelID: edge.ProposingModelID?.trim() || null,
             AppliedGraphEdgeID: edgeEntity.ID,
             ProposedPayload: {
                 proposalKind: proposalType === 'Resolve Graph Contradiction' ? 'ResolveGraphContradiction' : 'CreateGraphEdge',
@@ -238,6 +240,7 @@ export async function RecordPipelineEdgeProposal(
                 Rationale: 'Semantic matcher bound a novel surface name to an existing concept (D15/D56).',
                 ProblemKey: `canon:add-synonym:${NormalizeUUID(graphID)}:${NormalizeUUID(targetConceptID)}:${synonym.toLowerCase()}`,
                 SourceTrustCeiling: 'Untrusted External',
+                ProposingModelID: edge.ProposingModelID?.trim() || null,
                 AppliedGraphConceptID: targetConceptID,
                 AppliedGraphEdgeID: edgeEntity.ID,
                 ProposedPayload: {
@@ -331,33 +334,42 @@ function buildExtractingDocumentSource(
 ): CanonProposalSourceInput[] {
     const chunksEntityID = provider.EntityByName(CHUNKS_ENTITY)?.ID;
     const itemsEntityID = provider.EntityByName(ITEMS_ENTITY)?.ID;
-    if (chunksEntityID && edge.SourceChunkID?.trim()) {
+    const chunkID = edge.SourceChunkID?.trim() || '';
+    const itemID = edge.SourceContentItemID?.trim() || '';
+    if (chunksEntityID && chunkID) {
         return [
             {
                 Kind: 'Record',
                 EntityID: chunksEntityID,
-                RecordID: edge.SourceChunkID.trim(),
+                RecordID: chunkID,
                 Role: 'Other',
                 TrustTier: 'Untrusted External',
             },
         ];
     }
-    if (itemsEntityID && edge.SourceContentItemID?.trim()) {
+    if (itemsEntityID && itemID) {
         return [
             {
                 Kind: 'Record',
                 EntityID: itemsEntityID,
-                RecordID: edge.SourceContentItemID.trim(),
+                RecordID: itemID,
                 Role: 'Other',
                 TrustTier: 'Untrusted External',
             },
         ];
     }
     if (NormalizeGraphEdgeTypeName(edge.EdgeTypeName) !== 'sourcedfrom') {
-        LogStatus(
-            `EntityGraphProposalBridge: no SourceChunkID or SourceContentItemID on '${edge.EdgeTypeName}' edge ` +
-                `(${edge.SourceRecordID} -> ${edge.TargetRecordID}); proposal will omit extracting-document provenance and may be held in Draft.`,
-        );
+        if (chunkID || itemID) {
+            LogStatus(
+                `EntityGraphProposalBridge: missing entity metadata ('${CHUNKS_ENTITY}' / '${ITEMS_ENTITY}') for '${edge.EdgeTypeName}' edge ` +
+                    `(${edge.SourceRecordID} -> ${edge.TargetRecordID}) despite extracting-document ID being present; proposal may be held in Draft.`,
+            );
+        } else {
+            LogStatus(
+                `EntityGraphProposalBridge: no SourceChunkID or SourceContentItemID on '${edge.EdgeTypeName}' edge ` +
+                    `(${edge.SourceRecordID} -> ${edge.TargetRecordID}); proposal will omit extracting-document provenance and may be held in Draft.`,
+            );
+        }
     }
     return [];
 }

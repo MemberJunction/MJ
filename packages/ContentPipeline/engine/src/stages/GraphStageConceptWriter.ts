@@ -34,6 +34,8 @@ export interface SectionWriteContext {
     readonly GraphID: string;
     readonly Section: GraphExtractionSectionInput;
     readonly PromptRunID: string | null;
+    /** Model ID (`MJ: AI Models.ID`) that extracted this section's concepts/edges (Finding 594). */
+    readonly ProposingModelID?: string | null;
     readonly TaxonomyMode: ResolvedGraphOverlayConfig['ConceptTaxonomyMode'];
     readonly MaxNewConceptsPerRun: number | null;
     /** The existing concepts the model could bind to for this section (offered and readable), by lowercased concept ID. */
@@ -158,7 +160,11 @@ export async function PersistSectionResults(
         }
         const parentKey = concept.ParentConceptName ? nameKey(concept.ParentConceptName) : null;
         const parentID = !concept.ExistingConceptID && parentKey ? (resolvedConceptIDByName.get(parentKey) ?? offeredIDByName.get(parentKey) ?? null) : null;
-        const toWrite: SynthesizedGraphConcept = concept.ExistingConceptID || parentID ? concept : { ...concept, ParentConceptName: null };
+        const baseWrite: SynthesizedGraphConcept = concept.ExistingConceptID || parentID ? concept : { ...concept, ParentConceptName: null };
+        const conceptProposingModelID = baseWrite.ProposingModelID?.trim() || ctx.ProposingModelID?.trim() || null;
+        const toWrite: SynthesizedGraphConcept = conceptProposingModelID
+            ? { ...baseWrite, ProposingModelID: conceptProposingModelID }
+            : baseWrite;
         let conceptID = concept.ExistingConceptID ?? `ephemeral-concept:${ctx.GraphID}:${concept.Name.toLowerCase().replace(/\s+/g, '-')}`;
         if (!ctx.Context.IsTest && ctx.Store) {
             if (concept.ExistingConceptID && verifiedExistingIDs.Has(concept.ExistingConceptID)) {
@@ -270,6 +276,7 @@ function resolveEdgesWithDocumentProvenance(
                 TargetRecordID: targetRecordID,
                 SourceContentItemID: edge.SourceContentItemID?.trim() || ctx.Section.ContentItemID || null,
                 SourceChunkID: derivedChunkID,
+                ProposingModelID: edge.ProposingModelID?.trim() || ctx.ProposingModelID?.trim() || null,
             };
         })
         .filter((edge) => !edge.SourceRecordID.startsWith('concept:') && !edge.TargetRecordID.startsWith('concept:'));

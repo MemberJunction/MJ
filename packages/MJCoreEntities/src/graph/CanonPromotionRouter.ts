@@ -38,6 +38,7 @@ import {
     ResolveSystemReadUserOrThrow,
     type AuthoritativeProposalFacts,
 } from './CanonProposalScoringInputsResolver';
+import { ReadProvisionalReviewWindowDays } from './CanonProvisionalExpiry';
 import { GRAPH_PROPOSAL_SETTLEMENT_OPERATION, GraphEngine } from './GraphEngine';
 import type { CanonSourceKind, GraphOverlaySourcePolicy } from './GraphOverlayConfig';
 
@@ -135,6 +136,8 @@ export interface EvaluatePromotionRouteInput extends D32AutoApprovalCheckInput {
     readonly PreferredNonHumanApprovalMode?: CanonNonHumanApprovalMode;
     /** Optional clock override for deterministic `ReviewByDate` calculation. */
     readonly Now?: Date;
+    /** Optional configured D28 Provisional review window in days (Finding 609; defaults to 30). */
+    readonly ProvisionalReviewWindowDays?: number;
 }
 
 /** Deterministic routing verdict returned by {@link EvaluatePromotionRoute}. */
@@ -474,7 +477,7 @@ export function EvaluatePromotionRoute(input: EvaluatePromotionRouteInput): Prom
     const approvalMode: CanonNonHumanApprovalMode = input.PreferredNonHumanApprovalMode ?? 'AI Reviewer';
 
     if (sourceKind === 'ProcessDocumentation') {
-        const reviewByDate = ComputeProvisionalReviewByDate(input.Now);
+        const reviewByDate = ComputeProvisionalReviewByDate(input.Now, input.ProvisionalReviewWindowDays);
         reasons.push(
             'D61 ProcessDocumentation is eligible for Provisional promotion with ReviewByDate until the process owner confirms.',
         );
@@ -615,6 +618,7 @@ async function evaluateLockedProposalPromotionRouteInTx(
     const mode = facts.GraphID
         ? await ResolveGraphDecisionClassMode(facts.GraphID, stored.ProposalType, facts.ConceptTypeName, writerUser, provider)
         : 'Review';
+    const provisionalWindowDays = await ReadProvisionalReviewWindowDays(writerUser, provider);
     const route = EvaluatePromotionRoute({
         ProposalType: stored.ProposalType,
         ConceptTypeName: facts.ConceptTypeName,
@@ -636,6 +640,7 @@ async function evaluateLockedProposalPromotionRouteInTx(
         AIReviewerDecision: stored.AIReviewerDecision,
         PreferredNonHumanApprovalMode: params.PreferredNonHumanApprovalMode,
         Now: params.Now,
+        ProvisionalReviewWindowDays: provisionalWindowDays,
     });
     const targetEntityName: 'MJ: Graph Concepts' | 'MJ: Graph Edges' | null = stored.AppliedGraphConceptID
         ? GRAPH_CONCEPTS_ENTITY

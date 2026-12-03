@@ -6,11 +6,16 @@ import type { AIPromptRunner } from '@memberjunction/ai-prompts';
 import {
     AssertDistinctReviewerModel,
     CalibrateAIReviewerConfidence,
+    CANON_BLIND_SAMPLE_RATE_SETTING_KEY,
     CANON_PROPOSAL_AI_REVIEW_PROMPT_NAME,
+    CANON_PROPOSAL_REVIEWER_CONFIG_NAME,
     LoadOverruleCalibrationContext,
     ManagedPromptCanonAIReviewerModel,
+    ReadBlindRecommendationSampleRate,
     RecordHumanOverrule,
+    ResolveIndependentReviewerModelID,
     ReviewCanonProposalWithAI,
+    SummarizeBlindSampleAgreement,
     type CanonAgreementStats,
     type CanonAIReviewModelInput,
     type ICanonAIReviewerModel,
@@ -140,7 +145,8 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
                                 Claim: 'Claim that human approved',
                                 AIReviewerDecision: 'Approve',
                                 Status: 'Applied',
-                                HumanOverruleReason: null,
+                                HumanOverruleReason: 'Steward approved in Graph Explorer', // Finding 596: agreement MUST NOT enter FewShotExamples!
+                                ReviewBrief: JSON.stringify({ IsRecommendationHidden: true }),
                             },
                             {
                                 ID: 'p-local-3',
@@ -150,6 +156,7 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
                                 AIReviewerDecision: 'Reject',
                                 Status: 'Approved',
                                 HumanOverruleReason: 'Acceptable exception for regional taxonomy',
+                                ReviewBrief: JSON.stringify({ IsRecommendationHidden: true }),
                             },
                         ],
                     },
@@ -197,8 +204,11 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
 
             // Local graph stats: 3 decided, 1 agreed, 2 overruled
             expect(ctx.GraphStats).toEqual({ TotalDecided: 3, AgreedCount: 1, OverruledCount: 2 });
+            // Finding 595: BlindSampleStats measures agreement strictly on blind-sampled rows (p-local-2 agreed, p-local-3 overruled)
+            expect(ctx.BlindSampleStats).toEqual({ TotalDecided: 2, AgreedCount: 1, OverruledCount: 1 });
             // Cross-graph stats: 4 decided, 3 agreed, 1 overruled
             expect(ctx.CrossGraphStats).toEqual({ TotalDecided: 4, AgreedCount: 3, OverruledCount: 1 });
+            expect(ctx.FewShotExamples.every((ex) => ex.ProposalID !== 'p-local-2')).toBe(true);
         });
     });
 
@@ -292,6 +302,7 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
                         },
                     ],
                     GraphStats: { TotalDecided: 10, AgreedCount: 6, OverruledCount: 4 },
+                    BlindSampleStats: { TotalDecided: 2, AgreedCount: 1, OverruledCount: 1 },
                     CrossGraphStats: { TotalDecided: 100, AgreedCount: 90, OverruledCount: 10 },
                 },
                 BlindSampleRate: 1, // Force blind sample to verify hiding in ReviewBrief
@@ -341,6 +352,7 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
                         DecisionClass: 'Create Canon Concept',
                         FewShotExamples: [],
                         GraphStats: { TotalDecided: 0, AgreedCount: 0, OverruledCount: 0 },
+                        BlindSampleStats: { TotalDecided: 0, AgreedCount: 0, OverruledCount: 0 },
                         CrossGraphStats: { TotalDecided: 0, AgreedCount: 0, OverruledCount: 0 },
                     },
                     ContextUser: TEST_USER,
@@ -374,6 +386,114 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
             });
             expect(proposal.HumanOverruleReason).toBe('Contradicts Q4 revenue recognition guidance.');
             expect(proposal.Save).toHaveBeenCalledTimes(1);
+        });
+
+        it('Findings 594 & 614: refuses missing ActualModelID, non-Awaiting-Approval status, and non-numeric Confidence; resolves Canon Proposal Reviewer config model', async () => {
+            const proposal = makeMockProposal();
+            const noModelIdReviewer: ICanonAIReviewerModel = {
+                Review: async () => ({
+                    Decision: 'Approve',
+                    Rationale: 'Missing model info',
+                    Confidence: 0.85,
+                    CaseFor: ['Good'],
+                    CaseAgainst: [],
+                }),
+            };
+            await expect(
+                ReviewCanonProposalWithAI({
+                    Proposal: proposal,
+                    GraphID: GRAPH_A_ID,
+                    ReviewerModelID: REVIEWER_MODEL_ID,
+                    TargetSummary: 'Sales Canon',
+                    ReviewerModel: noModelIdReviewer,
+                    CalibrationContext: {
+                        GraphID: GRAPH_A_ID,
+                        DecisionClass: 'Create Canon Concept',
+                        FewShotExamples: [],
+                        GraphStats: { TotalDecided: 0, AgreedCount: 0, OverruledCount: 0 },
+                        BlindSampleStats: { TotalDecided: 0, AgreedCount: 0, OverruledCount: 0 },
+                        CrossGraphStats: { TotalDecided: 0, AgreedCount: 0, OverruledCount: 0 },
+                    },
+                    ContextUser: TEST_USER,
+                }),
+            ).rejects.toThrow(/did not report ActualModelID/i);
+
+            const settledProposal = makeMockProposal({ Status: 'Applied' });
+            await expect(
+                ReviewCanonProposalWithAI({
+                    Proposal: settledProposal,
+                    GraphID: GRAPH_A_ID,
+                    ReviewerModelID: REVIEWER_MODEL_ID,
+                    TargetSummary: 'Sales Canon',
+                    ReviewerModel: noModelIdReviewer,
+                    ContextUser: TEST_USER,
+                }),
+            ).rejects.toThrow(/only 'Awaiting Approval' proposals may be reviewed/i);
+
+            vi.spyOn(AIEngine, 'Instance', 'get').mockReturnValue({
+                Loaded: true,
+                Prompts: [{ ID: 'prompt-1', Name: CANON_PROPOSAL_AI_REVIEW_PROMPT_NAME }],
+                Configurations: [{ ID: 'cfg-rev', Name: CANON_PROPOSAL_REVIEWER_CONFIG_NAME }],
+                PromptModels: [
+                    { PromptID: 'prompt-1', ConfigurationID: 'cfg-rev', ModelID: PROPOSING_MODEL_ID, Priority: 30, Status: 'Active' },
+                    { PromptID: 'prompt-1', ConfigurationID: 'cfg-rev', ModelID: REVIEWER_MODEL_ID, Priority: 20, Status: 'Active' },
+                ],
+            } as unknown as AIEngine);
+
+            const resolvedId = await ResolveIndependentReviewerModelID(PROPOSING_MODEL_ID, TEST_USER);
+            expect(resolvedId).toBe(REVIEWER_MODEL_ID);
+
+            const badConfidenceRunner = vi.fn().mockResolvedValue({
+                success: true,
+                result: JSON.stringify({ Decision: 'Approve', Confidence: 'not-a-number', Rationale: 'Oops' }),
+                modelInfo: { modelId: REVIEWER_MODEL_ID },
+            });
+            const managed = new ManagedPromptCanonAIReviewerModel({
+                RunnerFactory: () => ({ ExecutePrompt: badConfidenceRunner }) as unknown as AIPromptRunner,
+            });
+            await expect(
+                managed.Review({
+                    ProposalID: PROPOSAL_ID,
+                    ProposalType: 'Create Canon Concept',
+                    Title: 'T',
+                    Claim: 'C',
+                    TargetSummary: 'S',
+                    ProposedPayload: '{}',
+                    ImpactLevel: 'Low',
+                    ConfidenceScore: 0.8,
+                    EvidenceLinks: [],
+                    Dependents: [],
+                    ReviewerModelID: REVIEWER_MODEL_ID,
+                    OverruleFewShotExamples: [],
+                    ContextUser: TEST_USER,
+                }),
+            ).rejects.toThrow(/invalid Confidence/i);
+        });
+
+        it('Finding 595: reads canon.aiReview.blindSampleRate from Knowledge Hub settings and summarizes blind agreement', async () => {
+            const mockRunView = vi
+                .fn()
+                .mockResolvedValueOnce({ Success: true, Results: [{ ID: 'app-kh' }] })
+                .mockResolvedValueOnce({
+                    Success: true,
+                    Results: [{ Name: CANON_BLIND_SAMPLE_RATE_SETTING_KEY, Value: '0.25' }],
+                });
+            vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+                RunView: mockRunView,
+            } as unknown as RunView);
+            const provider = {
+                EntityByName: (name: string) =>
+                    name === 'MJ: Application Settings' || name === 'MJ: Applications' ? { ID: `ent:${name}` } : undefined,
+            } as unknown as IMetadataProvider;
+            const rate = await ReadBlindRecommendationSampleRate(TEST_USER, provider);
+            expect(rate).toBe(0.25);
+
+            const blindStats = SummarizeBlindSampleAgreement([
+                { AIReviewerDecision: 'Approve', Status: 'Applied', ReviewBrief: JSON.stringify({ IsRecommendationHidden: true }) },
+                { AIReviewerDecision: 'Approve', Status: 'Rejected', ReviewBrief: JSON.stringify({ IsRecommendationHidden: true }) },
+                { AIReviewerDecision: 'Approve', Status: 'Applied', ReviewBrief: JSON.stringify({ IsRecommendationHidden: false }) },
+            ]);
+            expect(blindStats).toEqual({ TotalDecided: 2, AgreedCount: 1, OverruledCount: 1 });
         });
     });
 });

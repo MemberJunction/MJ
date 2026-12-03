@@ -58,6 +58,8 @@ export interface SynthesizedGraphConcept {
     readonly AuthorityTierID?: string | null;
     readonly Confidence: number;
     readonly Citations: readonly ConceptChunkCitation[];
+    /** Model ID (`MJ: AI Models.ID`) that extracted/proposed this concept, propagated to `ProposingModelID` for D33/A7 model separation (Finding 594). */
+    readonly ProposingModelID?: string | null;
 }
 
 /**
@@ -102,6 +104,8 @@ export interface SynthesizedGraphEdge {
      * attribution. Preferred over `SourceContentItemID` when present for D61 document provenance (Findings 707 & 720).
      */
     readonly SourceChunkID?: string | null;
+    /** Model ID (`MJ: AI Models.ID`) that extracted/proposed this edge, propagated to `ProposingModelID` for D33/A7 model separation (Finding 594). */
+    readonly ProposingModelID?: string | null;
 }
 
 /** Weak contextual hints supplied to the model extractor (never promoted directly into synonyms or concepts). */
@@ -197,6 +201,8 @@ export interface ExtractSectionConceptsResult {
     readonly Concepts: readonly SynthesizedGraphConcept[];
     readonly Edges: readonly SynthesizedGraphEdge[];
     readonly PromptRunID?: string | null;
+    /** Model ID (`MJ: AI Models.ID`) that executed the extraction call, stamped onto created proposals for D33/A7 model separation (Finding 594). */
+    readonly ProposingModelID?: string | null;
     /**
      * Spend in USD for this section's prompt call (finding 86).
      * - a number: the call's recorded cost;

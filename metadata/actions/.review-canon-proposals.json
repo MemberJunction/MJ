@@ -1,0 +1,134 @@
+[
+  {
+    "fields": {
+      "Name": "Review Canon Proposals",
+      "Description": "Runs the independent Canon Proposal AI Reviewer (Wave 5 Slice 5.2 / D33 / D41 / A7) across open Awaiting Approval proposals using the cross-vendor Canon Proposal Reviewer model configuration (strictly distinct from ProposingModelID), evaluates governed automatic promotion (Slice 5.3 / D31 / D32), raises ratification review requests for expired Provisional items (D28), and returns read-only D41 autonomy suggestions.",
+      "DriverClass": "Review Canon Proposals",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-scale-balanced",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GraphName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional name or ID of an active graph to review. When omitted, reviews across all active Canon graphs the caller has Use permission on.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "2F734A1F-972E-45B5-80E4-86AC4B43D0D7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ProposalID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional single proposal ID to review.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "0B9DF577-138D-450D-AED7-C9AA8F8BF0FB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxProposals",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Maximum number of unreviewed Awaiting Approval proposals to process in one run (1..100, default 20).",
+            "IsRequired": false,
+            "DefaultValue": "20"
+          },
+          "primaryKey": {
+            "ID": "F39D6090-AC9E-4C10-8BD6-A19F88670E36"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AutoPromote",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true (default), evaluates governed automatic promotion (ApplyAutomaticProposalPromotion) after an AI Reviewer Approve verdict.",
+            "IsRequired": false,
+            "DefaultValue": "true"
+          },
+          "primaryKey": {
+            "ID": "3886DCE3-92B6-41EB-9190-B3E8F5BF25A9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ReviewerModelID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional explicit AI Model ID to override the default Canon Proposal Reviewer configuration selection (must differ from ProposingModelID).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "98A24EA5-963F-4F1A-8C33-4D867874A345"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ReviewedCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of proposals reviewed by the AI Reviewer in this run.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "4DD2B2F9-AC65-4FE2-A6BF-B8F0744F123E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AutoPromotedCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of reviewed proposals promoted automatically under governed decision-class rules.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "83C06220-6B00-4780-9946-710B5FE81A5E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ExpiredProvisionalRaisedCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of D28 ratification review requests raised for expired Provisional items.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "6330E547-0620-4D2D-9CA8-6B3496DC72AF"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "F119B40B-46BF-43A0-84EE-790D2C2D8461"
+    }
+  }
+]
