@@ -9,8 +9,9 @@
  *
  * ZERO persistent database migrations are required.
  */
+import net from 'node:net';
 import sql from 'mssql';
-import { UserInfo } from '@memberjunction/core';
+import { MarkInternalRLSSessionStampSkip, UserInfo } from '@memberjunction/core';
 import { type GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
 import { NormalizeUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
@@ -250,6 +251,95 @@ export function EvaluateProofPolicyInApp(rows: ReadonlyArray<ProofRow>, user: Us
     return visible.sort();
 }
 
+export interface DelayedTCPProxy {
+    readonly Port: number;
+    Close(): Promise<void>;
+}
+
+/**
+ * In-process TCP proxy adding a fixed one-way delay on both client->server and server->client
+ * streams (strict FIFO chunk ordering) to measure realistic ~2ms LAN RTT overhead without root
+ * or `tc netem`.
+ */
+export async function CreateDelayedTCPProxy(
+    targetHost: string,
+    targetPort: number,
+    oneWayDelayMs: number
+): Promise<DelayedTCPProxy> {
+    const sockets = new Set<net.Socket>();
+    const server = net.createServer((downstream) => {
+        sockets.add(downstream);
+        const upstream = net.createConnection({ host: targetHost, port: targetPort });
+        sockets.add(upstream);
+
+        const pipeWithDelay = (src: net.Socket, dst: net.Socket): void => {
+            const queue: Array<{ Chunk: Buffer; ReleaseAt: number }> = [];
+            let timer: ReturnType<typeof setTimeout> | null = null;
+
+            const flush = (): void => {
+                timer = null;
+                const now = Date.now();
+                while (queue.length > 0 && queue[0].ReleaseAt <= now) {
+                    const next = queue.shift()!;
+                    if (!dst.destroyed && dst.writable) {
+                        dst.write(next.Chunk);
+                    }
+                }
+                if (queue.length > 0) {
+                    timer = setTimeout(flush, Math.max(1, queue[0].ReleaseAt - Date.now()));
+                }
+            };
+
+            src.on('data', (chunk: Buffer) => {
+                queue.push({ Chunk: chunk, ReleaseAt: Date.now() + oneWayDelayMs });
+                if (!timer) {
+                    timer = setTimeout(flush, oneWayDelayMs);
+                }
+            });
+            src.on('end', () => {
+                const endWait = queue.length > 0 ? Math.max(1, queue[queue.length - 1].ReleaseAt - Date.now()) + 1 : 0;
+                setTimeout(() => {
+                    if (!dst.destroyed) dst.end();
+                }, endWait);
+            });
+            src.on('error', () => {
+                if (timer) clearTimeout(timer);
+                if (!dst.destroyed) dst.destroy();
+            });
+            src.on('close', () => {
+                if (timer) clearTimeout(timer);
+                sockets.delete(src);
+            });
+        };
+
+        pipeWithDelay(downstream, upstream);
+        pipeWithDelay(upstream, downstream);
+    });
+
+    await new Promise<void>((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', () => resolve());
+    });
+    const addr = server.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+
+    return {
+        Port: port,
+        Close: async () => {
+            for (const s of sockets) {
+                s.destroy();
+            }
+            sockets.clear();
+            await new Promise<void>((resolve) => server.close(() => resolve()));
+        },
+    };
+}
+
+export interface BenchmarkPoolHandle {
+    readonly Provider: GenericDatabaseProvider;
+    Close(): Promise<void>;
+}
+
 export interface NativeRLSProofHarness {
     readonly EngineLabel: 'SQL Server' | 'PostgreSQL';
     readonly SchemaName: string;
@@ -257,9 +347,12 @@ export interface NativeRLSProofHarness {
     readonly BypassProvider: GenericDatabaseProvider;
     readonly ServiceLoginName: string;
     readonly BypassLoginName: string;
+    readonly TargetHost: string;
+    readonly TargetPort: number;
     SelectViewSQL(): string;
     SelectBaseTableSQL(): string;
     SelectSessionUserIdSQL(): string;
+    CreateBenchmarkPoolProvider(maxConnections: number, overrideHost?: string, overridePort?: number): Promise<BenchmarkPoolHandle>;
     CreateItemViaSproc(row: ProofRow, user: UserInfo | undefined): Promise<ProofRow[]>;
     UpdateItemTitleViaSproc(id: string, newTitle: string, newOwnerId: string, user: UserInfo | undefined): Promise<ProofRow[]>;
     DeleteItemViaSproc(id: string, user: UserInfo | undefined): Promise<void>;
@@ -305,7 +398,11 @@ async function createSQLServerProofHarness(
     const password = `RlsProof#2026!${tag}`;
 
     const execAdmin = async (stmt: string): Promise<void> => {
-        await adminProvider.ExecuteSQL(stmt, null, { ignoreLogging: true, skipRLSSessionStamp: true });
+        await adminProvider.ExecuteSQL(
+            stmt,
+            null,
+            MarkInternalRLSSessionStampSkip({ ignoreLogging: true }, 'ddl-or-non-tx')
+        );
     };
 
     const seedInsertSQL = SEED_ROWS.map(
@@ -488,9 +585,32 @@ async function createSQLServerProofHarness(
         BypassProvider: bypassProvider,
         ServiceLoginName: svcLogin,
         BypassLoginName: bypassLogin,
+        TargetHost: baseCfg.server ?? '127.0.0.1',
+        TargetPort: baseCfg.port ?? 1433,
         SelectViewSQL: () => `SELECT ID, OwnerUserID, TenantCode, SharedRoleID, ScopeResourceID, Title, SecretPayload FROM [${schema}].[vwProofItem]`,
         SelectBaseTableSQL: () => `SELECT ID, OwnerUserID, TenantCode, SharedRoleID, ScopeResourceID, Title, SecretPayload FROM [${schema}].[ProofItem]`,
         SelectSessionUserIdSQL: () => `SELECT CAST(SESSION_CONTEXT(N'mj.user_id') AS NVARCHAR(100)) AS StampedUserID`,
+        CreateBenchmarkPoolProvider: async (maxConnections, overrideHost, overridePort) => {
+            const benchPool = await new sql.ConnectionPool({
+                ...baseCfg,
+                server: overrideHost ?? baseCfg.server,
+                port: overridePort ?? baseCfg.port,
+                user: svcLogin,
+                password,
+                pool: { max: maxConnections, min: Math.min(2, maxConnections), idleTimeoutMillis: 15000 },
+            }).connect();
+            const benchProvider = new SQLServerDataProvider();
+            await benchProvider.Config(
+                new SQLServerProviderConfigData(benchPool, adminProvider.ConfigData.MJCoreSchemaName, 0, undefined, undefined, false),
+                adminProvider
+            );
+            return {
+                Provider: benchProvider,
+                Close: async () => {
+                    await benchPool.close().catch(() => undefined);
+                },
+            };
+        },
         CreateItemViaSproc: async (row, user) => {
             const rows = (await svcProvider.ExecuteSQL(
                 `EXEC [${schema}].[spCreateProofItem] @ID = @ID, @OwnerUserID = @OwnerUserID, @TenantCode = @TenantCode, @SharedRoleID = @SharedRoleID, @ScopeResourceID = @ScopeResourceID, @Title = @Title, @SecretPayload = @SecretPayload`,
@@ -537,7 +657,7 @@ async function createSQLServerProofHarness(
             const res = (await svcProvider.ExecuteSQL(
                 `SELECT IS_ROLEMEMBER(N${sqlLit(bypassRole)}) AS IsBypass`,
                 null,
-                { ignoreLogging: true, skipRLSSessionStamp: true }
+                MarkInternalRLSSessionStampSkip({ ignoreLogging: true }, 'clear-only')
             )) as Array<{ IsBypass: number }>;
             return res[0]?.IsBypass === 0;
         },
@@ -555,12 +675,10 @@ async function createSQLServerProofHarness(
             }
         },
         TestReadOnlySessionMutationContainment: async (userA, userB) => {
-            // Even if a rogue query attempts to overwrite SESSION_CONTEXT via EXEC, the very next
-            // stamped statement on the same pooled connection unconditionally overwrites all 8 keys.
-            await svcProvider.ExecuteSQL(
-                `EXEC sys.sp_set_session_context @key = N'mj.user_id', @value = N${sqlLit(userB.ID)}, @read_only = 0;`,
-                null,
-                { description: 'NRP5 rogue session pollution attempt', ignoreLogging: true, skipRLSSessionStamp: true }
+            // Even if a rogue query attempts to overwrite SESSION_CONTEXT directly on the pool,
+            // the very next stamped statement unconditionally overwrites all 8 keys.
+            await svcPool.request().query(
+                `EXEC sys.sp_set_session_context @key = N'mj.user_id', @value = N${sqlLit(userB.ID)}, @read_only = 0;`
             );
             const afterRows = (await svcProvider.ExecuteSQL(
                 `SELECT CAST(SESSION_CONTEXT(N'mj.user_id') AS NVARCHAR(100)) AS StampedUserID`,
@@ -810,9 +928,40 @@ async function createPostgreSQLProofHarness(
         BypassProvider: bypassProvider,
         ServiceLoginName: svcRole,
         BypassLoginName: bypassRole,
+        TargetHost: baseConn.Host,
+        TargetPort: baseConn.Port ?? 5432,
         SelectViewSQL: () => `SELECT "ID", "OwnerUserID", "TenantCode", "SharedRoleID", "ScopeResourceID", "Title", "SecretPayload" FROM ${schema}."vwProofItem"`,
         SelectBaseTableSQL: () => `SELECT "ID", "OwnerUserID", "TenantCode", "SharedRoleID", "ScopeResourceID", "Title", "SecretPayload" FROM ${schema}."ProofItem"`,
         SelectSessionUserIdSQL: () => `SELECT NULLIF(current_setting('mj.user_id', true), '') AS "StampedUserID"`,
+        CreateBenchmarkPoolProvider: async (maxConnections, overrideHost, overridePort) => {
+            const benchProvider = new PostgreSQLDataProvider();
+            await benchProvider.Config(
+                new PostgreSQLProviderConfigData(
+                    {
+                        Host: overrideHost ?? baseConn.Host,
+                        Port: overridePort ?? baseConn.Port,
+                        Database: baseConn.Database,
+                        User: svcRole,
+                        Password: password,
+                        SSL: baseConn.SSL,
+                        MaxConnections: maxConnections,
+                        MinConnections: Math.min(2, maxConnections),
+                    },
+                    adminProvider.ConfigData.MJCoreSchemaName,
+                    0,
+                    undefined,
+                    undefined,
+                    false
+                ),
+                adminProvider
+            );
+            return {
+                Provider: benchProvider,
+                Close: async () => {
+                    await benchProvider.Dispose().catch(() => undefined);
+                },
+            };
+        },
         CreateItemViaSproc: async (row, user) => {
             return await svcProvider.ExecuteSQL<ProofRow>(
                 `SELECT * FROM ${schema}."spCreateProofItem"($1::uuid, $2::uuid, $3::varchar, $4::uuid, $5::varchar, $6::varchar, $7::varchar)`,
@@ -851,7 +1000,7 @@ async function createPostgreSQLProofHarness(
                  JOIN pg_namespace n ON n.oid = c.relnamespace
                  WHERE n.nspname = $1 AND c.relname = 'ProofItem'`,
                 [schema],
-                { ignoreLogging: true, skipRLSSessionStamp: true }
+                MarkInternalRLSSessionStampSkip({ ignoreLogging: true }, 'clear-only')
             );
             const r = rows[0];
             return Boolean(r && r.relrowsecurity && r.relforcerowsecurity && r.owner === svcRole);

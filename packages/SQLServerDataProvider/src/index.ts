@@ -12,8 +12,10 @@ export {
   SQLServerRLSSessionStampBatch,
   StripLeadingTSQLTrivia,
   IsSQLServerBatchFirstDDL,
+  IsSQLServerTransactionControlSQL,
   BuildSQLServerSessionStampPrefix,
   ApplySQLServerSessionStamp,
+  ApplySQLServerSessionStampForSkipMode,
 } from "./rlsSessionStamping";
 
 /**

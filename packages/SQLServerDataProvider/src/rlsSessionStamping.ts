@@ -1,11 +1,17 @@
 import sql from 'mssql';
-import { RLS_SESSION_KEYS, RLSSessionStamp } from '@memberjunction/core';
+import {
+  EMPTY_RLS_SESSION_STAMP,
+  type InternalRLSSkipMode,
+  RLS_SESSION_KEYS,
+  type RLSSessionStamp,
+} from '@memberjunction/core';
 
 /**
  * SQL Server `SESSION_CONTEXT` stores values as `sql_variant` (maximum 8,000 bytes = 4,000 UTF-16
  * code units in `NVARCHAR(4000)`). Passing `NVARCHAR(MAX)` raises a `sql_variant` type-clash error.
+ * For `mj.role_ids` (36-char UUIDs + commas), this supports up to ~108 roles per user.
  */
-export const MAX_SQLSERVER_SESSION_CONTEXT_CHARS = 4000; // SQL Server sql_variant 8000-byte ceiling (4000 NVARCHAR chars)
+export const MAX_SQLSERVER_SESSION_CONTEXT_CHARS = 4000; // SQL Server sql_variant 8000-byte ceiling (4000 NVARCHAR chars, ~108 UUID roles)
 
 /**
  * Reserved T-SQL parameter names bound alongside every stamped batch.
@@ -37,6 +43,10 @@ export interface SQLServerRLSSessionStampBatch {
 // be abused to bypass session stamping.
 const BATCH_FIRST_DDL_REGEX =
   /^(?:(?:CREATE(?:\s+OR\s+ALTER)?|ALTER)\s+(?:VIEW|PROC|PROCEDURE|FUNCTION|TRIGGER|SCHEMA|SECURITY\s+POLICY)\b|SET\s+(?:SHOWPLAN_TEXT|SHOWPLAN_ALL|SHOWPLAN_XML)\b)/i;
+
+// Pure SQL Server transaction/savepoint control statements that cannot read or return table rows.
+const TX_CONTROL_SQL_REGEX =
+  /^(?:SAVE\s+TRAN(?:SACTION)?\s+[\w[\]]+\s*;?|ROLLBACK\s+TRAN(?:SACTION)?(?:\s+[\w[\]]+)?\s*;?|BEGIN\s+TRAN(?:SACTION)?(?:\s+[\w[\]]+)?\s*;?|COMMIT\s+TRAN(?:SACTION)?(?:\s+[\w[\]]+)?\s*;?)$/i;
 
 const RESERVED_RLS_PARAM_PREFIX_REGEX = /^__mj_rls_/i;
 
@@ -94,14 +104,31 @@ export function IsSQLServerBatchFirstDDL(query: string): boolean {
   return BATCH_FIRST_DDL_REGEX.test(leading);
 }
 
-function validateSessionContextValue(key: string, value: string | null): string | null {
+/**
+ * Returns `true` when `query` is strictly a single SQL Server savepoint/transaction control
+ * statement (`SAVE TRANSACTION`, `ROLLBACK TRANSACTION`, etc.) that cannot read rows.
+ */
+export function IsSQLServerTransactionControlSQL(query: string): boolean {
+  if (!query || query.trim().length === 0) {
+    return false;
+  }
+  const leading = StripLeadingTSQLTrivia(query).trim();
+  return TX_CONTROL_SQL_REGEX.test(leading);
+}
+
+function validateSessionContextValue(
+  key: string,
+  value: string | null,
+  stamp: RLSSessionStamp
+): string | null {
   if (value === null) {
     return null;
   }
   if (value.length > MAX_SQLSERVER_SESSION_CONTEXT_CHARS) {
+    const userDesc = `userId=${stamp.UserID ?? 'unknown'}, email=${stamp.UserEmail ?? 'unknown'}`;
     throw new Error(
-      `RLS session context value for key '${key}' exceeds SQL Server sql_variant limit ` +
-      `(${value.length} > ${MAX_SQLSERVER_SESSION_CONTEXT_CHARS} characters). Refusing to truncate.`
+      `RLS session context value for key '${key}' (${userDesc}) exceeds SQL Server sql_variant limit ` +
+      `(${value.length} > ${MAX_SQLSERVER_SESSION_CONTEXT_CHARS} characters, ~108 UUID roles). Refusing to truncate.`
     );
   }
   return value;
@@ -117,42 +144,42 @@ export function BuildSQLServerSessionStampPrefix(stamp: RLSSessionStamp): SQLSer
     {
       Name: SQLSERVER_RLS_PARAM_NAMES.UserID,
       Key: RLS_SESSION_KEYS.UserID,
-      Value: validateSessionContextValue(RLS_SESSION_KEYS.UserID, stamp.UserID),
+      Value: validateSessionContextValue(RLS_SESSION_KEYS.UserID, stamp.UserID, stamp),
     },
     {
       Name: SQLSERVER_RLS_PARAM_NAMES.RoleIDs,
       Key: RLS_SESSION_KEYS.RoleIDs,
-      Value: validateSessionContextValue(RLS_SESSION_KEYS.RoleIDs, stamp.RoleIDsCSV),
+      Value: validateSessionContextValue(RLS_SESSION_KEYS.RoleIDs, stamp.RoleIDsCSV, stamp),
     },
     {
       Name: SQLSERVER_RLS_PARAM_NAMES.UserEmail,
       Key: RLS_SESSION_KEYS.UserEmail,
-      Value: validateSessionContextValue(RLS_SESSION_KEYS.UserEmail, stamp.UserEmail),
+      Value: validateSessionContextValue(RLS_SESSION_KEYS.UserEmail, stamp.UserEmail, stamp),
     },
     {
       Name: SQLSERVER_RLS_PARAM_NAMES.ScopeResourceID,
       Key: RLS_SESSION_KEYS.ScopeResourceID,
-      Value: validateSessionContextValue(RLS_SESSION_KEYS.ScopeResourceID, stamp.ScopeResourceID),
+      Value: validateSessionContextValue(RLS_SESSION_KEYS.ScopeResourceID, stamp.ScopeResourceID, stamp),
     },
     {
       Name: SQLSERVER_RLS_PARAM_NAMES.ScopeResourceType,
       Key: RLS_SESSION_KEYS.ScopeResourceType,
-      Value: validateSessionContextValue(RLS_SESSION_KEYS.ScopeResourceType, stamp.ScopeResourceType),
+      Value: validateSessionContextValue(RLS_SESSION_KEYS.ScopeResourceType, stamp.ScopeResourceType, stamp),
     },
     {
       Name: SQLSERVER_RLS_PARAM_NAMES.ActingOrganizationID,
       Key: RLS_SESSION_KEYS.ActingOrganizationID,
-      Value: validateSessionContextValue(RLS_SESSION_KEYS.ActingOrganizationID, stamp.ActingOrganizationID),
+      Value: validateSessionContextValue(RLS_SESSION_KEYS.ActingOrganizationID, stamp.ActingOrganizationID, stamp),
     },
     {
       Name: SQLSERVER_RLS_PARAM_NAMES.ActingPersonID,
       Key: RLS_SESSION_KEYS.ActingPersonID,
-      Value: validateSessionContextValue(RLS_SESSION_KEYS.ActingPersonID, stamp.ActingPersonID),
+      Value: validateSessionContextValue(RLS_SESSION_KEYS.ActingPersonID, stamp.ActingPersonID, stamp),
     },
     {
       Name: SQLSERVER_RLS_PARAM_NAMES.ActingScopeID,
       Key: RLS_SESSION_KEYS.ActingScopeID,
-      Value: validateSessionContextValue(RLS_SESSION_KEYS.ActingScopeID, stamp.ActingScopeID),
+      Value: validateSessionContextValue(RLS_SESSION_KEYS.ActingScopeID, stamp.ActingScopeID, stamp),
     },
   ];
 
@@ -174,8 +201,8 @@ export function BuildSQLServerSessionStampPrefix(stamp: RLSSessionStamp): SQLSer
  * network round-trips).
  *
  * Fails closed (throws) for T-SQL batch-first DDL/SHOWPLAN statements (maintenance/DDL callers
- * must pass `{ skipRLSSessionStamp: true }` explicitly) and for case-insensitive parameter-name
- * collisions against the reserved `@__mj_rls_*` prefix.
+ * must mark via `MarkInternalRLSSessionStampSkip(..., 'ddl-or-non-tx')`) and for case-insensitive
+ * parameter-name collisions against the reserved `@__mj_rls_*` prefix.
  */
 export function ApplySQLServerSessionStamp(
   request: sql.Request,
@@ -185,7 +212,7 @@ export function ApplySQLServerSessionStamp(
   if (IsSQLServerBatchFirstDDL(processedQuery)) {
     throw new Error(
       'Cannot apply native RLS session stamping to a SQL Server batch-first DDL or SHOWPLAN statement. ' +
-      'Maintenance and DDL callers must pass { skipRLSSessionStamp: true } explicitly.'
+      'Maintenance and DDL callers must mark options with MarkInternalRLSSessionStampSkip(..., "ddl-or-non-tx").'
     );
   }
   const existingParams = Object.keys(request.parameters ?? {});
@@ -200,4 +227,25 @@ export function ApplySQLServerSessionStamp(
     request.input(param.Name, sql.NVarChar(MAX_SQLSERVER_SESSION_CONTEXT_CHARS), param.Value);
   }
   return `${PrefixSQL}${processedQuery}`;
+}
+
+/**
+ * Handles an internally skip-marked SQL Server statement safely:
+ * - `'tx-control'` on a strict savepoint/transaction statement: leaves active transaction keys intact.
+ * - `'ddl-or-non-tx'` on true batch-first DDL (`CREATE VIEW`, etc.): skips prefix (cannot read rows).
+ * - Everything else (including any skipped `SELECT` or DML): STILL stamps `EMPTY_RLS_SESSION_STAMP`
+ *   so all 8 `SESSION_CONTEXT` keys are explicitly cleared and prior pooled identity can NEVER leak!
+ */
+export function ApplySQLServerSessionStampForSkipMode(
+  request: sql.Request,
+  processedQuery: string,
+  skipMode: InternalRLSSkipMode
+): string {
+  if (skipMode === 'tx-control' && IsSQLServerTransactionControlSQL(processedQuery)) {
+    return processedQuery;
+  }
+  if (skipMode === 'ddl-or-non-tx' && IsSQLServerBatchFirstDDL(processedQuery)) {
+    return processedQuery;
+  }
+  return ApplySQLServerSessionStamp(request, processedQuery, EMPTY_RLS_SESSION_STAMP);
 }

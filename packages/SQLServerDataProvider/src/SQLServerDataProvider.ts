@@ -63,10 +63,12 @@ import {
   EntityDeleteOptions,
   GetDiagnosticContext,
   EMPTY_RLS_SESSION_STAMP,
+  GetInternalRLSSessionStampSkipMode,
+  MarkInternalRLSSessionStampSkip,
   RLSSessionStamp,
 } from '@memberjunction/core';
 import { NodeFileSystemProvider } from './NodeFileSystemProvider';
-import { ApplySQLServerSessionStamp } from './rlsSessionStamping';
+import { ApplySQLServerSessionStamp, ApplySQLServerSessionStampForSkipMode } from './rlsSessionStamping';
 
 import { EntityAIActionParams } from '@memberjunction/aiengine';
 import { QueueManager } from '@memberjunction/queue';
@@ -328,16 +330,18 @@ async function executeSQLCore(
 
   try {
     const { request, processedQuery } = buildRequest(connectionSource, query, parameters);
-    const finalQuery =
-      context.EnableRLSSessionStamping && !options?.skipRLSSessionStamp
-        ? ApplySQLServerSessionStamp(
+    const skipMode = GetInternalRLSSessionStampSkipMode(options);
+    const finalQuery = context.EnableRLSSessionStamping
+      ? skipMode !== null
+        ? ApplySQLServerSessionStampForSkipMode(request, processedQuery, skipMode)
+        : ApplySQLServerSessionStamp(
             request,
             processedQuery,
             context.ResolveRLSSessionStamp
               ? context.ResolveRLSSessionStamp(options?.contextUser, options?.description)
               : EMPTY_RLS_SESSION_STAMP
           )
-        : processedQuery;
+      : processedQuery;
     const queryPromise = options?.timeoutMs
       ? QueryWithTimeout<SQLCoreResult>(request, finalQuery, options.timeoutMs)
       : request.query(finalQuery);
@@ -857,6 +861,14 @@ export class SQLServerDataProvider
       return false;
     }
     this._viewColumnOrderCache = resolvedCache;
+    // Inherit native RLS session-stamping configuration from the process-wide global provider so
+    // per-request GraphQL providers never silently run unstamped on the same shared pool.
+    const globalProvider = Metadata.Provider; // global-provider-ok: ConfigureFromGlobalSync clones global provider configuration without extra I/O
+    if (globalProvider instanceof GenericDatabaseProvider) {
+      this.EnableRLSSessionStamping = globalProvider.EnableRLSSessionStamping;
+      this.LogUnstampedRLSStatements = globalProvider.LogUnstampedRLSStatements;
+      this.OnUnstampedRLSStatement = globalProvider.OnUnstampedRLSStatement;
+    }
     return true;
   }
 
@@ -939,11 +951,17 @@ export class SQLServerDataProvider
                    INNER JOIN sys.schemas s ON o.schema_id = s.schema_id
                  WHERE o.type = 'V'
                  ORDER BY s.name, o.name, c.column_id`;
-    const rows: Array<{ SchemaName: string; ViewName: string; ColumnName: string }> = await this.ExecuteSQL(viewOrderSQL, null, {
-      ignoreLogging: true,
-      skipRLSSessionStamp: true,
-      description: 'load view column order for save-capture @ResultTable alignment',
-    });
+    const rows: Array<{ SchemaName: string; ViewName: string; ColumnName: string }> = await this.ExecuteSQL(
+      viewOrderSQL,
+      null,
+      MarkInternalRLSSessionStampSkip(
+        {
+          ignoreLogging: true,
+          description: 'load view column order for save-capture @ResultTable alignment',
+        },
+        'clear-only'
+      )
+    );
     const cache = new Map<string, string[]>();
     for (const r of rows ?? []) {
       const key = `${r.SchemaName}.${r.ViewName}`.toLowerCase();
@@ -2960,8 +2978,6 @@ export class SQLServerDataProvider
       ignoreAmbientTransaction?: boolean;
       /** Cancel the statement on the server after this many milliseconds (see ExecuteSQLOptions). */
       timeoutMs?: number;
-      /** Skip per-statement native RLS session stamping (low-level bootstrap/DDL only). */
-      skipRLSSessionStamp?: boolean;
     }
   ): Promise<sql.IResult<any>> {
     // Handle the connectionSource parameter for backwards compatibility
@@ -3002,6 +3018,7 @@ export class SQLServerDataProvider
     };
     
     // Convert logging options to internal format
+    const internalSkipMode = GetInternalRLSSessionStampSkipMode(loggingOptions);
     const options: InternalSQLOptions | undefined = loggingOptions ? {
       description: loggingOptions.description,
       ignoreLogging: loggingOptions.ignoreLogging,
@@ -3015,8 +3032,10 @@ export class SQLServerDataProvider
       contextUser: loggingOptions.contextUser,
       // A statement inside a transaction follows the transaction's limits (see ExecuteSQLOptions).
       timeoutMs: transaction ? undefined : loggingOptions.timeoutMs,
-      skipRLSSessionStamp: loggingOptions.skipRLSSessionStamp,
     } : undefined;
+    if (options && internalSkipMode !== null) {
+      MarkInternalRLSSessionStampSkip(options, internalSkipMode);
+    }
     
     // Delegate to instance method
     return this._internalExecuteSQLInstance(query, parameters, context, options);
@@ -3041,7 +3060,7 @@ export class SQLServerDataProvider
     try {
       // Use internal method with logging options
       // Pass connectionSource if provided (used by IS-A chain orchestration for shared transactions)
-      const result = await this._internalExecuteSQL(query, parameters, options?.connectionSource, {
+      const execOpts = {
         description: options?.description,
         ignoreLogging: options?.ignoreLogging,
         isMutation: options?.isMutation,
@@ -3054,8 +3073,12 @@ export class SQLServerDataProvider
         contextUser: contextUser,
         ignoreAmbientTransaction: options?.ignoreAmbientTransaction,
         timeoutMs: options?.timeoutMs,
-        skipRLSSessionStamp: options?.skipRLSSessionStamp,
-      });
+      };
+      const skipMode = GetInternalRLSSessionStampSkipMode(options);
+      if (skipMode !== null) {
+        MarkInternalRLSSessionStampSkip(execOpts, skipMode);
+      }
+      const result = await this._internalExecuteSQL(query, parameters, options?.connectionSource, execOpts);
       
       // Return recordset for consistency with TypeORM behavior
       // If multiple recordsets, return recordsets array
@@ -3122,6 +3145,14 @@ export class SQLServerDataProvider
    */
   public static async ExecuteSQLWithPool(pool: sql.ConnectionPool, query: string, parameters?: any, contextUser?: UserInfo): Promise<any[]> {
     try {
+      // Inherit native RLS session stamping from the process-wide SQLServerDataProvider when active
+      // so legacy static ExecuteSQLWithPool callers never bypass stamping or inherit stale SESSION_CONTEXT.
+      const globalProvider = Metadata.Provider; // global-provider-ok: static ExecuteSQLWithPool reads process-wide RLS stamping configuration
+      const activeSqlProvider =
+        globalProvider instanceof SQLServerDataProvider && globalProvider.EnableRLSSessionStamping
+          ? globalProvider
+          : null;
+
       // Create the execution context for static method
       const context: SQLExecutionContext = {
         pool: pool,
@@ -3129,7 +3160,11 @@ export class SQLServerDataProvider
         logSqlStatement: async (q, p, d, i, m, s, u) => {
           // Use static logging method
           await GenericDatabaseProvider.LogSQLStatement(q, p, d || 'ExecuteSQLWithPool', m || false, s, u);
-        }
+        },
+        EnableRLSSessionStamping: activeSqlProvider !== null,
+        ResolveRLSSessionStamp: activeSqlProvider
+          ? (user?: UserInfo, description?: string) => activeSqlProvider.resolveRLSSessionStamp(user, description)
+          : undefined,
       };
       
       // Create options
@@ -3463,14 +3498,18 @@ export class SQLServerDataProvider
       ResolveRLSSessionStamp: this.EnableRLSSessionStamping ? this.getBoundResolveRLSSessionStamp() : undefined,
     };
 
-    // Execute using instance method (which handles queue for transactions)
-    const result = await this._internalExecuteSQLInstance(batchSQL, batchParameters, context, {
+    const batchExecOpts: InternalSQLOptions = {
       description: options?.description || 'Batch execution',
       ignoreLogging: options?.ignoreLogging || false,
       isMutation: options?.isMutation || false,
       contextUser: contextUser,
-      skipRLSSessionStamp: options?.skipRLSSessionStamp,
-    });
+    };
+    const batchSkipMode = GetInternalRLSSessionStampSkipMode(options);
+    if (batchSkipMode !== null) {
+      MarkInternalRLSSessionStampSkip(batchExecOpts, batchSkipMode);
+    }
+    // Execute using instance method (which handles queue for transactions)
+    const result = await this._internalExecuteSQLInstance(batchSQL, batchParameters, context, batchExecOpts);
 
     // Return array of recordsets - one for each query
     // Handle both single and multiple recordsets
@@ -3546,10 +3585,11 @@ export class SQLServerDataProvider
         SELECT TestDateTime FROM @TestTable;
       `;
 
-      const result = await this.ExecuteSQL(testQuery, null, {
-        description: 'DatetimeOffset handling test',
-        skipRLSSessionStamp: true,
-      });
+      const result = await this.ExecuteSQL(
+        testQuery,
+        null,
+        MarkInternalRLSSessionStampSkip({ description: 'DatetimeOffset handling test' }, 'clear-only')
+      );
       if (result && result.length > 0) {
         const testDate = result[0].TestDateTime;
 

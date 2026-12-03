@@ -115,6 +115,7 @@ import {
     WellKnownUserSource,
     RLSSessionContext,
     RLSSessionStamp,
+    MarkInternalRLSSessionStampSkip,
 } from '@memberjunction/core';
 
 import { BytesToBase64, EscapeSQLString, GroupByUUID, IndexByUUID, IsByteArray, IsValidUUID, MJGlobal, NormalizeUUID, ScanSQLForScreening, SQLExpressionValidator, UnwrapPhraseQuotes, UUIDsEqual, UUIDSet } from '@memberjunction/global';
@@ -203,8 +204,6 @@ export interface ExecuteSQLBatchOptions {
     isMutation?: boolean;
     /** Run on the pool even while an ambient transaction is open — see ExecuteSQLOptions.ignoreAmbientTransaction (#4514). */
     ignoreAmbientTransaction?: boolean;
-    /** Skip per-statement native RLS session identity stamping for this batch (low-level bootstrap/DDL only). */
-    skipRLSSessionStamp?: boolean;
 }
 
 /**
@@ -11090,17 +11089,23 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      *   If the task begins a transaction while another is open on this instance, it joins that one as
      *   a savepoint (logged) — a task that needs its own transaction belongs on an independent instance.
      */
+    private bindTaskToCurrentRLSIdentity(task: PostCommitTask): PostCommitTask {
+        const capturedUser = RLSSessionContext.Instance.GetAmbientUser();
+        return () => RLSSessionContext.Instance.RunWithUser(capturedUser, task);
+    }
+
     public override RunAfterCommit(task: PostCommitTask, description: string = 'post-commit task', token?: PostCommitToken): void {
+        const boundTask = this.bindTaskToCurrentRLSIdentity(task);
         if (token) {
-            this.registerPostCommitTaskWithToken(task, description, token);
+            this.registerPostCommitTaskWithToken(boundTask, description, token);
             return;
         }
         if (!this.IsCallerInAmbientTransaction()) {
             // No transaction open, or not the caller's: either way the task is not tied to one.
-            this.runDetachedTask(task, description);
+            this.runDetachedTask(boundTask, description);
             return;
         }
-        this._postCommitTasks.push({ Task: task, Description: description, Depth: this._transactionDepth });
+        this._postCommitTasks.push({ Task: boundTask, Description: description, Depth: this._transactionDepth });
     }
 
     /**
@@ -11121,16 +11126,17 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             this.RunAfterCommit(task, description, token);
             return;
         }
+        const boundTask = this.bindTaskToCurrentRLSIdentity(task);
         if (token) {
-            this.registerPostCommitTaskWithToken(task, description, token, coalesceKey, mode);
+            this.registerPostCommitTaskWithToken(boundTask, description, token, coalesceKey, mode);
             return;
         }
         if (!this.IsCallerInAmbientTransaction()) {
-            this.EnqueueDetachedCoalescedTask(coalesceKey, task, description, mode);
+            this.EnqueueDetachedCoalescedTask(coalesceKey, boundTask, description, mode);
             return;
         }
         this._postCommitTasks.push({
-            Task: task,
+            Task: boundTask,
             Description: description,
             Depth: this._transactionDepth,
             CoalesceKey: coalesceKey,
@@ -11484,7 +11490,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     /** Savepoint SQL is the provider's own bookkeeping: it must reach the handle whichever scope settles the frame. */
     private async executeTransactionControlSQL(sql: string, description: string): Promise<void> {
         await this._affinity.RunAsMember(() =>
-            this.ExecuteSQL(sql, undefined, { description, ignoreLogging: true, skipRLSSessionStamp: true })
+            this.ExecuteSQL(sql, undefined, MarkInternalRLSSessionStampSkip({ description, ignoreLogging: true }, 'tx-control'))
         );
     }
 

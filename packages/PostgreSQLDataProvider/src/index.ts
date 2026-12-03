@@ -19,6 +19,10 @@ export {
 export {
     PGRLSStampableClient,
     PostgreSQLRLSSessionStampQuery,
+    StripLeadingPostgreSQLTrivia,
+    IsPostgreSQLNonTransactionalDDL,
     BuildPostgreSQLSessionStampQuery,
+    BuildFoldedPostgreSQLBeginAndStampSQL,
     ApplyPostgreSQLSessionStamp,
+    BeginAndApplyPostgreSQLSessionStamp,
 } from './rlsSessionStamping.js';

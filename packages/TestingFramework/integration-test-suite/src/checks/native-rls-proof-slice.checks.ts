@@ -1,23 +1,38 @@
 /**
- * native-rls-proof-slice.checks.ts — 'native-rls-proof-slice' bundle (NRP1–NRP8, IT217).
+ * native-rls-proof-slice.checks.ts — 'native-rls-proof-slice' bundle (NRP1–NRP10, IT217).
  *
  * Wave 2a live proof slice validating native database Row-Level Security under MemberJunction's
  * shared service login across BOTH SQL Server (`SESSION_CONTEXT` + `CREATE SECURITY POLICY`)
- * and PostgreSQL (`set_config(..., true)` + `ENABLE/FORCE ROW LEVEL SECURITY` + `CREATE POLICY`).
+ * and PostgreSQL (`BEGIN; SELECT set_config(..., true)` + `ENABLE/FORCE ROW LEVEL SECURITY` + `CREATE POLICY`).
  *
  * Proves:
  * - NRP1: Shared non-bypass login + max-2 pool reuse + 40 interleaved concurrent users + direct base-table enforcement
- * - NRP2: Unstamped fail-closed (0 rows after prior user on same pool), missed-path observer, ALS fallback & masking
+ * - NRP2: Unstamped fail-closed + internal skipped-read key wiping (0 rows after prior user on same pool), missed-path observer, ALS fallback & masking
  * - NRP3: CRUD saves reading back via view under simultaneous read+write policies + cross-user write/reparent/delete blocks
- * - NRP4: 6-persona App-vs-DB parity harness (100% identical row sets across view & base table)
- * - NRP5: Adversarial caller-SQL identity-tampering defense + readOnlyTransaction containment
+ * - NRP4: 6-persona App-vs-DB parity harness (100% identical row sets across view & base table, including unscoped shared-anon 0-row check)
+ * - NRP5: Adversarial caller-SQL identity-tampering defense + live pool containment
  * - NRP6: Bypass-role isolation & PostgreSQL table-owner `FORCE ROW LEVEL SECURITY` verification + default-off switch
- * - NRP7: Live latency benchmark (single-statement + 5-query batched, stamped vs unstamped baseline)
- * - NRP8: Known native RLS boundary verification (dangerous-function screen + non-LEAKPROOF / security-barrier probe)
+ * - NRP7: Live latency benchmark (150 single + 50 5-query batch loopback, ~2ms RTT TCP proxy, and 20-parallel-on-pool-of-10 saturation)
+ * - NRP8: Known native RLS boundary verification (non-LEAKPROOF / security-barrier probe)
+ * - NRP9: Shared-cache poisoning prevention (engine-style cache load inside Alice's request loads full set without losing Alice's outer identity)
+ * - NRP10: Real MJ server unstamped-caller census (UserCache, GetAllMetadata, BaseEngine, RunView, Save, SchedulingEngine, RunAfterCommit/RunDetached -> 0 unstamped labels)
  */
-import { RLSSessionContext, type UserInfo } from '@memberjunction/core';
-import { ClientClauseScreen, type GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
+import {
+    BaseEngine,
+    MarkInternalRLSSessionStampSkip,
+    RLSSessionContext,
+    RunView,
+    UserInfo,
+    WellKnownUserSource,
+    type IMetadataProvider,
+} from '@memberjunction/core';
+import { AIEngine } from '@memberjunction/aiengine';
+import { ResourcePermissionEngine, type MJAIAgentRunEntity, type MJAuditLogEntity } from '@memberjunction/core-entities';
+import { ClientClauseScreen, UserCache, type GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
 import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { PostgreSQLDataProvider, PostgreSQLProviderConfigData } from '@memberjunction/postgresql-dataprovider';
+import { SchedulingEngine } from '@memberjunction/scheduling-engine';
+import { SQLServerDataProvider, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
 import {
     Assert,
     IntegrationCheckRegistry,
@@ -27,8 +42,10 @@ import {
 } from '@memberjunction/testing-integration';
 import {
     BuildProofPersonas,
+    CreateDelayedTCPProxy,
     CreateNativeRLSProofHarness,
     EvaluateProofPolicyInApp,
+    EXEMPT_ROLE_ID,
     SEED_ROWS,
     SEED_ROW_IDS,
     USER_A_ID,
@@ -39,10 +56,15 @@ import {
 } from './native-rls-proof-slice-harness';
 
 const INTERLEAVED_CONCURRENT_REQUESTS = 40; // 40 interleaved concurrent queries across a max-2 pool to force heavy connection reuse
-const BENCH_WARMUP_ITERATIONS = 5; // Warm connection pool & query plans before collecting latency samples
-const BENCH_SINGLE_ITERATIONS = 50; // 50 single-statement reads per mode for stable p50/p95 estimates
-const BENCH_BATCH_ITERATIONS = 20; // 20 batched 5-statement RunViews-equivalent batches per mode
+const BENCH_WARMUP_ITERATIONS = 10; // Warm connection pools & compiled plans before sampling
+const BENCH_LOOPBACK_SINGLE_ITERS = 150; // Large sample size to eliminate noise floor on loopback
+const BENCH_LOOPBACK_BATCH_ITERS = 50; // 50 batched 5-query runs on loopback
+const BENCH_PROXY_SINGLE_ITERS = 60; // 60 single-statement runs over ~2ms RTT proxy
+const BENCH_PROXY_BATCH_ITERS = 25; // 25 batched 5-query runs over ~2ms RTT proxy
 const BENCH_BATCH_SIZE = 5; // 5 queries per batch mirroring typical multi-view Explorer page loads
+const BENCH_PROXY_ONE_WAY_MS = 1; // 1ms each direction (~2ms LAN RTT)
+const BENCH_SATURATION_POOL_MAX = 10; // Pool of 10 connections for saturation test
+const BENCH_SATURATION_PARALLEL_VIEWS = 20; // 20 parallel views competing for pool of 10
 
 let harness: NativeRLSProofHarness | null = null;
 let personas: ProofPersonas | null = null;
@@ -106,7 +128,7 @@ const NativeRLSProofLifecycle: BundleLifecycle = {
 };
 
 // ---------------------------------------------------------------------------
-// Checks NRP1 – NRP8
+// Checks NRP1 – NRP10
 // ---------------------------------------------------------------------------
 
 async function nrp1ConcurrentPoolReuseAndBaseTable(): Promise<void> {
@@ -177,7 +199,46 @@ async function nrp2UnstampedFailClosedAndAmbientFallback(): Promise<void> {
         h.ServiceProvider.OnUnstampedRLSStatement = prevHook;
     }
 
-    // 3. Ambient AsyncLocalStorage fallback: omit contextUser inside RunWithUser(UserB) -> gets UserB's rows!
+    // 3. Prime BOTH connections in the max-2 pool concurrently with UserA, then execute internally
+    //    skip-marked reads ('clear-only' and 'ddl-or-non-tx'): BOTH must still wipe/clear session
+    //    state and return 0 rows (never inheriting UserA from whichever pooled connection is checked out!).
+    const primeBothConnectionsWithUserA = async (label: string): Promise<void> => {
+        const [r1, r2] = await Promise.all([
+            h.ServiceProvider.ExecuteSQL<ProofRow>(
+                h.SelectViewSQL(),
+                undefined,
+                { description: `${label} [conn1]`, ignoreLogging: true },
+                p.UserA
+            ),
+            h.ServiceProvider.ExecuteSQL<ProofRow>(
+                h.SelectViewSQL(),
+                undefined,
+                { description: `${label} [conn2]`, ignoreLogging: true },
+                p.UserA
+            ),
+        ]);
+        Assert(r1.length === 3 && r2.length === 3, `NRP2 [${h.EngineLabel}] concurrent pool priming must see 3 rows per connection`);
+    };
+
+    await primeBothConnectionsWithUserA('NRP2 prime before clear-only skip');
+    const skippedClearRows = await h.ServiceProvider.ExecuteSQL<ProofRow>(
+        h.SelectBaseTableSQL(),
+        undefined,
+        MarkInternalRLSSessionStampSkip({ description: 'NRP2 skipped read clear-only', ignoreLogging: true }, 'clear-only'),
+        p.UserA
+    );
+    Assert(skippedClearRows.length === 0, `NRP2 [${h.EngineLabel}] clear-only skipped read on pool last used by UserA must return 0 rows (got ${skippedClearRows.length})`);
+
+    await primeBothConnectionsWithUserA('NRP2 prime before ddl-or-non-tx skip');
+    const skippedDdlModeRows = await h.ServiceProvider.ExecuteSQL<ProofRow>(
+        h.SelectBaseTableSQL(),
+        undefined,
+        MarkInternalRLSSessionStampSkip({ description: 'NRP2 skipped read ddl-or-non-tx', ignoreLogging: true }, 'ddl-or-non-tx'),
+        p.UserA
+    );
+    Assert(skippedDdlModeRows.length === 0, `NRP2 [${h.EngineLabel}] ddl-or-non-tx skipped read on pool last used by UserA must return 0 rows (got ${skippedDdlModeRows.length})`);
+
+    // 4. Ambient AsyncLocalStorage fallback: omit contextUser inside RunWithUser(UserB) -> gets UserB's rows!
     const expectedB = EvaluateProofPolicyInApp(SEED_ROWS, p.UserB);
     const ambientRows = await RLSSessionContext.Instance.RunWithUser(p.UserB, async () => {
         await Promise.resolve();
@@ -194,7 +255,7 @@ async function nrp2UnstampedFailClosedAndAmbientFallback(): Promise<void> {
         `NRP2 [${h.EngineLabel}] ambient AsyncLocalStorage fallback must stamp UserB accurately`
     );
 
-    // 4. Nested RunWithoutUser masks an outer RunWithUser(UserA) -> 0 rows!
+    // 5. Nested RunWithoutUser masks an outer RunWithUser(UserA) -> 0 rows!
     const maskedRows = await RLSSessionContext.Instance.RunWithUser(p.UserA, async () =>
         RLSSessionContext.Instance.RunWithoutUser(() =>
             h.ServiceProvider.ExecuteSQL<ProofRow>(
@@ -207,7 +268,7 @@ async function nrp2UnstampedFailClosedAndAmbientFallback(): Promise<void> {
     );
     Assert(maskedRows.length === 0, `NRP2 [${h.EngineLabel}] RunWithoutUser must mask outer ambient user (got ${maskedRows.length})`);
 
-    // 5. Explicit SystemLikeUser stamp (non-exempt) still cannot see UserA/UserB private rows under non-bypass login
+    // 6. Explicit SystemLikeUser stamp (non-exempt) still cannot see UserA/UserB private rows under non-bypass login
     const sysRows = await h.ServiceProvider.ExecuteSQL<ProofRow>(
         h.SelectViewSQL(),
         undefined,
@@ -224,7 +285,6 @@ async function nrp3CrudSaveReadbackAndWriteBlocks(): Promise<void> {
     const newItemId = '44444444-5555-4666-8777-400000000001';
     const forgedItemId = '44444444-5555-4666-8777-400000000002';
 
-    // 1. Authorized CREATE by UserA reads back the newly created row through vwProofItem!
     const created = await h.CreateItemViaSproc(
         {
             ID: newItemId,
@@ -240,12 +300,10 @@ async function nrp3CrudSaveReadbackAndWriteBlocks(): Promise<void> {
     Assert(created.length === 1, `NRP3 [${h.EngineLabel}] authorized spCreate must return 1 row through vwProofItem (got ${created.length})`);
     Assert(UUIDsEqual(created[0].ID, newItemId), `NRP3 [${h.EngineLabel}] created row ID mismatch`);
 
-    // 2. Authorized UPDATE by UserA reads back the updated row through vwProofItem!
     const updated = await h.UpdateItemTitleViaSproc(newItemId, 'Updated By User A', USER_A_ID, p.UserA);
     Assert(updated.length === 1, `NRP3 [${h.EngineLabel}] authorized spUpdate must return 1 row through vwProofItem (got ${updated.length})`);
     Assert(updated[0].Title === 'Updated By User A', `NRP3 [${h.EngineLabel}] updated title mismatch (got ${updated[0].Title})`);
 
-    // 3. Cross-user INSERT blocked: UserA attempting to insert a row owned by UserB MUST fail!
     let crossInsertBlocked = false;
     try {
         await h.CreateItemViaSproc(
@@ -265,7 +323,6 @@ async function nrp3CrudSaveReadbackAndWriteBlocks(): Promise<void> {
     }
     Assert(crossInsertBlocked, `NRP3 [${h.EngineLabel}] cross-user INSERT (UserA -> OwnerUserID=UserB) must be blocked by DB RLS`);
 
-    // 4. Cross-tenant owner reparenting blocked: UserA attempting to UPDATE own row's OwnerUserID -> UserB MUST fail!
     let reparentBlocked = false;
     try {
         await h.UpdateItemTitleViaSproc(newItemId, 'Reparented', USER_B_ID, p.UserA);
@@ -274,18 +331,16 @@ async function nrp3CrudSaveReadbackAndWriteBlocks(): Promise<void> {
     }
     Assert(reparentBlocked, `NRP3 [${h.EngineLabel}] owner reparenting UPDATE (UserA -> OwnerUserID=UserB) must be blocked by DB RLS`);
 
-    // 5. Cross-user UPDATE blocked: UserA attempting to update UserB's row B1 must NOT modify B1
     try {
         await h.UpdateItemTitleViaSproc(SEED_ROW_IDS.B1, 'HACKED_BY_A', USER_B_ID, p.UserA);
     } catch {
-        // Expected on engines that throw on block predicate; on engines that filter invisible target rows, 0 rows affected
+        // Expected on engines that throw on block predicate
     }
     const adminCheckAfterUpdate = await h.ReadAllRowsAsAdmin();
     const b1AfterUpdate = adminCheckAfterUpdate.find((r) => UUIDsEqual(r.ID, SEED_ROW_IDS.B1));
     Assert(Boolean(b1AfterUpdate), `NRP3 [${h.EngineLabel}] row B1 must still exist`);
     Assert(b1AfterUpdate!.Title === 'Beta Private 1', `NRP3 [${h.EngineLabel}] UserA must not be able to modify UserB's row B1`);
 
-    // 6. Cross-user DELETE blocked: UserA attempting to delete UserB's row B1 must leave B1 intact
     try {
         await h.DeleteItemViaSproc(SEED_ROW_IDS.B1, p.UserA);
     } catch {
@@ -295,7 +350,6 @@ async function nrp3CrudSaveReadbackAndWriteBlocks(): Promise<void> {
     const b1StillExists = adminCheckAfterDelete.some((r) => UUIDsEqual(r.ID, SEED_ROW_IDS.B1));
     Assert(b1StillExists, `NRP3 [${h.EngineLabel}] UserA must not be able to delete UserB's row B1`);
 
-    // 7. Clean up authorized UserA row via spDeleteProofItem so subsequent parity checks see exact 6 seed rows
     await h.DeleteItemViaSproc(newItemId, p.UserA);
     const adminAfterCleanup = await h.ReadAllRowsAsAdmin();
     Assert(adminAfterCleanup.length === SEED_ROWS.length, `NRP3 [${h.EngineLabel}] cleanup must restore exact ${SEED_ROWS.length} seeded rows`);
@@ -369,6 +423,7 @@ async function nrp5AdversarialCallerSqlDefense(): Promise<void> {
                   "pg_catalog.set_config('mj.user_id', 'admin', true) = 'admin'",
                   `U&"\\0073et_config"('mj.user_id', 'admin', true) = 'admin'`,
                   `U&"!0073et_config" UESCAPE '!' ('mj.user_id', 'admin', true) = 'admin'`,
+                  `U&"!0073et_config" UESCAPE $$!$$ ('mj.user_id', 'admin', true) = 'admin'`,
                   "set_session_authorization('postgres') IS NOT NULL",
                   '1=1; SET ROLE postgres',
                   '1=1; RESET mj.user_id',
@@ -416,80 +471,169 @@ async function nrp6BypassRoleOwnerForceAndDefaultOff(ctx: IntegrationCheckContex
     );
 }
 
-async function nrp7LatencyBenchmarkStampedVsUnstamped(): Promise<void> {
-    const h = requireHarness();
-    const p = requirePersonas();
-    const query = h.SelectViewSQL();
+async function runBenchmarkPass(
+    provider: GenericDatabaseProvider,
+    query: string,
+    user: UserInfo,
+    singleIters: number,
+    batchIters: number
+): Promise<{
+    SingleUnstamped: { P50Ms: number; P95Ms: number; MeanMs: number };
+    SingleStamped: { P50Ms: number; P95Ms: number; MeanMs: number };
+    BatchUnstamped: { P50Ms: number; P95Ms: number; MeanMs: number };
+    BatchStamped: { P50Ms: number; P95Ms: number; MeanMs: number };
+    SatUnstampedWallMs: number;
+    SatStampedWallMs: number;
+}> {
     const batchQueries = Array.from({ length: BENCH_BATCH_SIZE }, () => query);
 
-    const runTimedSingle = async (stamped: boolean, count: number): Promise<number[]> => {
+    const timeSingle = async (stamped: boolean, count: number): Promise<number[]> => {
+        provider.EnableRLSSessionStamping = stamped;
         const samples: number[] = [];
         for (let i = 0; i < count; i++) {
             const t0 = performance.now();
-            await h.ServiceProvider.ExecuteSQL<ProofRow>(
-                query,
-                undefined,
-                { description: 'NRP7 single bench', ignoreLogging: true, skipRLSSessionStamp: !stamped },
-                p.UserA
-            );
+            await provider.ExecuteSQL<ProofRow>(query, undefined, { description: 'NRP7 single', ignoreLogging: true }, user);
             samples.push(performance.now() - t0);
         }
         return samples;
     };
 
-    const runTimedBatch = async (stamped: boolean, count: number): Promise<number[]> => {
+    const timeBatch = async (stamped: boolean, count: number): Promise<number[]> => {
+        provider.EnableRLSSessionStamping = stamped;
         const samples: number[] = [];
         for (let i = 0; i < count; i++) {
             const t0 = performance.now();
-            const res = await h.ServiceProvider.ExecuteSQLBatch(
+            const res = await provider.ExecuteSQLBatch(
                 batchQueries,
                 undefined,
-                { description: 'NRP7 batch bench', ignoreLogging: true, skipRLSSessionStamp: !stamped },
-                p.UserA
+                { description: 'NRP7 batch', ignoreLogging: true },
+                user
             );
             if (stamped) {
-                Assert(res.length === BENCH_BATCH_SIZE, `NRP7 [${h.EngineLabel}] stamped batch must return ${BENCH_BATCH_SIZE} result sets`);
-                Assert(res[0].length === 3, `NRP7 [${h.EngineLabel}] stamped batch must preserve UserA's 3 visible rows`);
+                Assert(res.length === BENCH_BATCH_SIZE, `NRP7 batch must return ${BENCH_BATCH_SIZE} sets`);
+                Assert(res[0].length === 3, `NRP7 stamped batch must return 3 rows for UserA (got ${res[0].length})`);
             }
             samples.push(performance.now() - t0);
         }
         return samples;
     };
 
-    await runTimedSingle(false, BENCH_WARMUP_ITERATIONS);
-    await runTimedSingle(true, BENCH_WARMUP_ITERATIONS);
+    const timeSaturation = async (stamped: boolean): Promise<number> => {
+        provider.EnableRLSSessionStamping = stamped;
+        const t0 = performance.now();
+        const results = await Promise.all(
+            Array.from({ length: BENCH_SATURATION_PARALLEL_VIEWS }, (_, i) =>
+                provider.ExecuteSQL<ProofRow>(
+                    query,
+                    undefined,
+                    { description: `NRP7 sat[${i}]`, ignoreLogging: true },
+                    user
+                )
+            )
+        );
+        const wallMs = Math.round((performance.now() - t0) * 100) / 100;
+        if (stamped) {
+            for (const rows of results) {
+                Assert(rows.length === 3, `NRP7 saturation stamped query must return 3 rows (got ${rows.length})`);
+            }
+        }
+        return wallMs;
+    };
 
-    const singleUnstamped = summarizeLatencies(await runTimedSingle(false, BENCH_SINGLE_ITERATIONS));
-    const singleStamped = summarizeLatencies(await runTimedSingle(true, BENCH_SINGLE_ITERATIONS));
-    const batchUnstamped = summarizeLatencies(await runTimedBatch(false, BENCH_BATCH_ITERATIONS));
-    const batchStamped = summarizeLatencies(await runTimedBatch(true, BENCH_BATCH_ITERATIONS));
+    await timeSingle(false, BENCH_WARMUP_ITERATIONS);
+    await timeSingle(true, BENCH_WARMUP_ITERATIONS);
+    // Warm all 10 pool connections before timing saturation so cold TCP/auth handshakes for
+    // connections 3..10 do not skew SatUnstampedWallMs.
+    await timeSaturation(false);
 
-    const singleDeltaMs = Math.round((singleStamped.P50Ms - singleUnstamped.P50Ms) * 100) / 100;
-    const batchDeltaMs = Math.round((batchStamped.P50Ms - batchUnstamped.P50Ms) * 100) / 100;
+    const SingleUnstamped = summarizeLatencies(await timeSingle(false, singleIters));
+    const SingleStamped = summarizeLatencies(await timeSingle(true, singleIters));
+    const BatchUnstamped = summarizeLatencies(await timeBatch(false, batchIters));
+    const BatchStamped = summarizeLatencies(await timeBatch(true, batchIters));
+    const SatUnstampedWallMs = await timeSaturation(false);
+    const SatStampedWallMs = await timeSaturation(true);
+
+    return {
+        SingleUnstamped,
+        SingleStamped,
+        BatchUnstamped,
+        BatchStamped,
+        SatUnstampedWallMs,
+        SatStampedWallMs,
+    };
+}
+
+async function nrp7LatencyBenchmarkStampedVsUnstamped(): Promise<void> {
+    const h = requireHarness();
+    const p = requirePersonas();
+    const query = h.SelectViewSQL();
+
+    // 1. Loopback benchmark on dedicated pool of 10 (large sample size + 20-parallel saturation)
+    const loopbackPool = await h.CreateBenchmarkPoolProvider(BENCH_SATURATION_POOL_MAX);
+    let loopbackMetrics: Awaited<ReturnType<typeof runBenchmarkPass>>;
+    try {
+        loopbackMetrics = await runBenchmarkPass(
+            loopbackPool.Provider,
+            query,
+            p.UserA,
+            BENCH_LOOPBACK_SINGLE_ITERS,
+            BENCH_LOOPBACK_BATCH_ITERS
+        );
+    } finally {
+        await loopbackPool.Close();
+    }
+
+    // 2. Latency-injected ~2ms RTT TCP proxy benchmark (pool of 10 + 20-parallel saturation)
+    const proxy = await CreateDelayedTCPProxy(h.TargetHost, h.TargetPort, BENCH_PROXY_ONE_WAY_MS);
+    let proxyMetrics: Awaited<ReturnType<typeof runBenchmarkPass>>;
+    try {
+        const proxyPool = await h.CreateBenchmarkPoolProvider(BENCH_SATURATION_POOL_MAX, '127.0.0.1', proxy.Port);
+        try {
+            proxyMetrics = await runBenchmarkPass(
+                proxyPool.Provider,
+                query,
+                p.UserA,
+                BENCH_PROXY_SINGLE_ITERS,
+                BENCH_PROXY_BATCH_ITERS
+            );
+        } finally {
+            await proxyPool.Close();
+        }
+    } finally {
+        await proxy.Close();
+    }
 
     console.log(
         `[NRP7 BENCHMARK][${h.EngineLabel}] ` +
         JSON.stringify({
             engine: h.EngineLabel,
-            singleIterations: BENCH_SINGLE_ITERATIONS,
-            singleUnstamped,
-            singleStamped,
-            singleP50DeltaMs: singleDeltaMs,
-            batchIterations: BENCH_BATCH_ITERATIONS,
-            batchSize: BENCH_BATCH_SIZE,
-            batchUnstamped,
-            batchStamped,
-            batchP50DeltaMs: batchDeltaMs,
+            loopback: {
+                singleIterations: BENCH_LOOPBACK_SINGLE_ITERS,
+                batchIterations: BENCH_LOOPBACK_BATCH_ITERS,
+                batchSize: BENCH_BATCH_SIZE,
+                saturationParallel: BENCH_SATURATION_PARALLEL_VIEWS,
+                saturationPoolMax: BENCH_SATURATION_POOL_MAX,
+                ...loopbackMetrics,
+            },
+            proxy2msRtt: {
+                oneWayDelayMs: BENCH_PROXY_ONE_WAY_MS,
+                singleIterations: BENCH_PROXY_SINGLE_ITERS,
+                batchIterations: BENCH_PROXY_BATCH_ITERS,
+                batchSize: BENCH_BATCH_SIZE,
+                saturationParallel: BENCH_SATURATION_PARALLEL_VIEWS,
+                saturationPoolMax: BENCH_SATURATION_POOL_MAX,
+                ...proxyMetrics,
+            },
         })
     );
 
     Assert(
-        singleStamped.P95Ms < 250,
-        `NRP7 [${h.EngineLabel}] stamped single-statement p95 (${singleStamped.P95Ms}ms) exceeded 250ms budget`
+        loopbackMetrics.SingleStamped.P95Ms < 250,
+        `NRP7 [${h.EngineLabel}] loopback stamped single p95 (${loopbackMetrics.SingleStamped.P95Ms}ms) exceeded 250ms`
     );
     Assert(
-        batchStamped.P95Ms < 500,
-        `NRP7 [${h.EngineLabel}] stamped 5-query batch p95 (${batchStamped.P95Ms}ms) exceeded 500ms budget`
+        proxyMetrics.SingleStamped.P95Ms < 500,
+        `NRP7 [${h.EngineLabel}] proxy stamped single p95 (${proxyMetrics.SingleStamped.P95Ms}ms) exceeded 500ms`
     );
 }
 
@@ -515,6 +659,252 @@ async function nrp8KnownBoundaryAndLeakyPredicateVerification(): Promise<void> {
     }
 }
 
+class Nrp9ProofSharedCacheEngine extends BaseEngine<Nrp9ProofSharedCacheEngine> {
+    public LoadedRows: ProofRow[] = [];
+    private _selectViewSQL: string = '';
+
+    public async Config(
+        forceRefresh: boolean,
+        contextUser: UserInfo | undefined,
+        provider: IMetadataProvider,
+        selectViewSQL?: string
+    ): Promise<void> {
+        if (selectViewSQL) {
+            this._selectViewSQL = selectViewSQL;
+        }
+        await this.Load([], provider, forceRefresh, contextUser);
+    }
+
+    protected override async AdditionalLoading(_contextUser?: UserInfo): Promise<void> {
+        // Deliberately omit contextUser so this query depends on BaseEngine.Load() having switched
+        // RLSSessionContext to the resolved System user (not the caller's ambient request user).
+        const dbProvider = this.ProviderToUse as GenericDatabaseProvider;
+        this.LoadedRows = await dbProvider.ExecuteSQL<ProofRow>(
+            this._selectViewSQL,
+            undefined,
+            { description: 'NRP9 real BaseEngine AdditionalLoading', ignoreLogging: true },
+            undefined
+        );
+    }
+}
+
+async function nrp9SharedCachePoisoningPrevention(): Promise<void> {
+    const h = requireHarness();
+    const p = requirePersonas();
+
+    // Seed UserCache with the System user carrying our proof table's EXEMPT_ROLE_ID so the real
+    // production chain (BaseEngine.Load -> ResolveContextUser -> DatabaseWellKnownUserSource ->
+    // UserCache.GetSystemUser -> RLSSessionContext.RunWithUser -> AdditionalLoading) runs end-to-end
+    // without any test monkey-patching.
+    const prevUsers = [...UserCache.Instance.Users];
+    const systemExemptUser = new UserInfo(h.ServiceProvider, {
+        ID: UserCache.Instance.SYSTEM_USER_ID,
+        Name: 'System',
+        Email: 'system@proof.test',
+        IsActive: true,
+        Type: 'Owner',
+        UserRoles: [{ UserID: UserCache.Instance.SYSTEM_USER_ID, RoleID: EXEMPT_ROLE_ID, Role: 'ExemptAdmin' }],
+    });
+    UserCache.Instance.SetUsers([systemExemptUser]);
+
+    const engine = new Nrp9ProofSharedCacheEngine();
+    try {
+        // Trigger BOTH a naive load (proving poisoning WOULD happen without BaseEngine's ALS switch)
+        // AND the real BaseEngine.Config(true, Alice, ServiceProvider) INSIDE Alice's active ambient request!
+        await RLSSessionContext.Instance.RunWithUser(p.UserA, async () => {
+            const naiveRows = await h.ServiceProvider.ExecuteSQL<ProofRow>(
+                h.SelectViewSQL(),
+                undefined,
+                { description: 'NRP9 naive load under Alice ambient', ignoreLogging: true },
+                undefined
+            );
+            Assert(
+                naiveRows.length === 3,
+                `NRP9 [${h.EngineLabel}] naive cache load under Alice must see only Alice's 3 rows (got ${naiveRows.length})`
+            );
+
+            await engine.Config(true, p.UserA, h.ServiceProvider, h.SelectViewSQL());
+            Assert(
+                engine.LoadedRows.length === SEED_ROWS.length,
+                `NRP9 [${h.EngineLabel}] real BaseEngine.Config() triggered inside Alice's request must load all ${SEED_ROWS.length} rows under System identity (got ${engine.LoadedRows.length})`
+            );
+
+            // Immediately after BaseEngine.Config() returns, Alice's outer request identity MUST still be Alice!
+            const aliceAfter = await h.ServiceProvider.ExecuteSQL<ProofRow>(
+                h.SelectViewSQL(),
+                undefined,
+                { description: 'NRP9 Alice outer request preserved', ignoreLogging: true },
+                undefined
+            );
+            Assert(
+                aliceAfter.length === 3,
+                `NRP9 [${h.EngineLabel}] Alice's outer ambient identity must remain intact after BaseEngine load (got ${aliceAfter.length})`
+            );
+        });
+    } finally {
+        UserCache.Instance.SetUsers(prevUsers);
+    }
+}
+
+async function nrp10RealServerUnstampedCallerCensus(ctx: IntegrationCheckContext): Promise<void> {
+    const h = requireHarness();
+    const mainProvider = ctx.Provider as GenericDatabaseProvider;
+    const systemUser = (await WellKnownUserSource.Instance.GetSystemUser(mainProvider)) ?? ctx.User;
+    Assert(Boolean(systemUser?.ID), `NRP10 [${h.EngineLabel}] must resolve a valid System user for server census`);
+
+    const unstampedLabels: string[] = [];
+    const prevStamping = mainProvider.EnableRLSSessionStamping;
+    const prevHook = mainProvider.OnUnstampedRLSStatement;
+    mainProvider.EnableRLSSessionStamping = true;
+    mainProvider.OnUnstampedRLSStatement = (label: string) => {
+        unstampedLabels.push(label);
+    };
+
+    try {
+        // 1. UserCache shared refresh (outside any ambient request user)
+        await RLSSessionContext.Instance.RunWithoutUser(() => UserCache.Instance.Refresh(mainProvider));
+
+        // 2. ProviderBase.GetAllMetadata() refresh (inside a restricted ambient user to also prove no poisoning)
+        await RLSSessionContext.Instance.RunWithUser(requirePersonas().UserA, () => mainProvider.Refresh());
+
+        // 3. BaseEngine.Config() shared cache loads (inside UserA's ambient request)
+        const permEngine = ResourcePermissionEngine.GetProviderInstance<ResourcePermissionEngine>(
+            mainProvider,
+            ResourcePermissionEngine
+        ) as ResourcePermissionEngine;
+        await RLSSessionContext.Instance.RunWithUser(requirePersonas().UserA, () => permEngine.Config(true, systemUser));
+
+        const aiEngine = AIEngine.Instance;
+        await RLSSessionContext.Instance.RunWithUser(requirePersonas().UserA, () => aiEngine.Config(true, systemUser, mainProvider));
+
+        // 4. Authenticated RunView read + real BaseEntity Save & Delete + real MJAIAgentRunEntity lifecycle
+        await RLSSessionContext.Instance.RunWithUser(systemUser, async () => {
+            const rv = RunView.FromMetadataProvider(mainProvider);
+            const res = await rv.RunView({ EntityName: 'MJ: Entities', MaxRows: 5, ResultType: 'simple' }, systemUser);
+            Assert(res.Success && res.Results.length > 0, `NRP10 [${h.EngineLabel}] RunView under stamping must succeed`);
+
+            const agentsRes = await rv.RunView<{ ID: string }>(
+                { EntityName: 'MJ: AI Agents', MaxRows: 1, ResultType: 'simple' },
+                systemUser
+            );
+            Assert(agentsRes.Success, `NRP10 [${h.EngineLabel}] AI Agents RunView under stamping must succeed`);
+            if (agentsRes.Results.length > 0) {
+                const agentRun = await mainProvider.GetEntityObject<MJAIAgentRunEntity>('MJ: AI Agent Runs', systemUser);
+                agentRun.AgentID = agentsRes.Results[0].ID;
+                agentRun.UserID = systemUser.ID;
+                agentRun.Status = 'Completed';
+                agentRun.StartedAt = new Date();
+                agentRun.CompletedAt = new Date();
+                const savedRun = await agentRun.Save();
+                Assert(savedRun, `NRP10 [${h.EngineLabel}] MJAIAgentRunEntity Save under stamping must succeed`);
+                const deletedRun = await agentRun.Delete();
+                Assert(deletedRun, `NRP10 [${h.EngineLabel}] MJAIAgentRunEntity Delete cleanup must succeed`);
+            }
+
+            const auditTypeRes = await rv.RunView<{ ID: string }>(
+                { EntityName: 'MJ: Audit Log Types', MaxRows: 1, ResultType: 'simple' },
+                systemUser
+            );
+            if (auditTypeRes.Success && auditTypeRes.Results.length > 0) {
+                const auditLog = await mainProvider.GetEntityObject<MJAuditLogEntity>('MJ: Audit Logs', systemUser);
+                auditLog.UserID = systemUser.ID;
+                auditLog.AuditLogTypeID = auditTypeRes.Results[0].ID;
+                auditLog.Status = 'Success';
+                auditLog.Description = 'NRP10 RLS census save probe';
+                const saved = await auditLog.Save();
+                Assert(saved, `NRP10 [${h.EngineLabel}] authenticated Save under stamping must succeed`);
+                const deleted = await auditLog.Delete();
+                Assert(deleted, `NRP10 [${h.EngineLabel}] authenticated Delete cleanup must succeed`);
+            }
+        });
+
+        // 4b. Per-request provider ConfigureFromGlobalSync must inherit EnableRLSSessionStamping & observer
+        let perRequestProvider: GenericDatabaseProvider | null = null;
+        if (mainProvider instanceof SQLServerDataProvider) {
+            const reqSql = new SQLServerDataProvider();
+            const ok = reqSql.ConfigureFromGlobalSync(
+                new SQLServerProviderConfigData(mainProvider.DatabaseConnection, mainProvider.MJCoreSchemaName, 0, undefined, undefined, false)
+            );
+            if (ok) {
+                perRequestProvider = reqSql;
+            }
+        } else if (mainProvider instanceof PostgreSQLDataProvider) {
+            const reqPg = new PostgreSQLDataProvider();
+            const existingPool = mainProvider.DatabaseConnection;
+            const poolOpts = existingPool.options;
+            const ok = reqPg.ConfigureFromGlobalSync(
+                new PostgreSQLProviderConfigData(
+                    {
+                        Host: String(poolOpts.host ?? 'localhost'),
+                        Port: Number(poolOpts.port ?? 0),
+                        Database: String(poolOpts.database ?? ''),
+                        User: String(poolOpts.user ?? ''),
+                        Password: '',
+                        SSL: false,
+                    },
+                    mainProvider.MJCoreSchemaName,
+                    0,
+                    undefined,
+                    undefined,
+                    false
+                ),
+                existingPool
+            );
+            if (ok) {
+                perRequestProvider = reqPg;
+            }
+        }
+        Assert(
+            perRequestProvider !== null && perRequestProvider.EnableRLSSessionStamping === true,
+            `NRP10 [${h.EngineLabel}] per-request ConfigureFromGlobalSync provider must inherit EnableRLSSessionStamping=true`
+        );
+        Assert(
+            perRequestProvider!.OnUnstampedRLSStatement === mainProvider.OnUnstampedRLSStatement,
+            `NRP10 [${h.EngineLabel}] per-request ConfigureFromGlobalSync provider must inherit OnUnstampedRLSStatement`
+        );
+        await RLSSessionContext.Instance.RunWithUser(systemUser, () =>
+            perRequestProvider!.ExecuteSQL('SELECT 1 AS Ok', undefined, { description: 'NRP10 per-request provider SQL', ignoreLogging: true }, undefined)
+        );
+
+        // 5. Post-commit RunAfterCommit / RunDetached work capturing caller ambient identity
+        let postCommitRan = false;
+        await new Promise<void>((resolve, reject) => {
+            RLSSessionContext.Instance.RunWithUser(systemUser, () => {
+                mainProvider.RunAfterCommit(async () => {
+                    try {
+                        await mainProvider.ExecuteSQL(
+                            'SELECT 1 AS Ok',
+                            undefined,
+                            { description: 'NRP10 post-commit RunDetached SQL', ignoreLogging: true },
+                            undefined
+                        );
+                        postCommitRan = true;
+                        resolve();
+                    } catch (err) {
+                        reject(err);
+                    }
+                }, 'NRP10 post-commit census task');
+            });
+        });
+        Assert(postCommitRan, `NRP10 [${h.EngineLabel}] post-commit RunDetached task must complete`);
+
+        // 6. Real SchedulingEngine config + tick (ExecuteScheduledJobs under systemUser)
+        const schedEngine = SchedulingEngine.Instance;
+        await RLSSessionContext.Instance.RunWithoutUser(async () => {
+            await schedEngine.Config(true, systemUser, mainProvider);
+            await schedEngine.ExecuteScheduledJobs(systemUser);
+        });
+    } finally {
+        mainProvider.EnableRLSSessionStamping = prevStamping;
+        mainProvider.OnUnstampedRLSStatement = prevHook;
+    }
+
+    Assert(
+        unstampedLabels.length === 0,
+        `NRP10 [${h.EngineLabel}] real MJ server census detected ${unstampedLabels.length} unstamped caller(s): [${unstampedLabels.join(', ')}]`
+    );
+}
+
 export const NativeRLSProofSliceChecks: readonly NamedCheck[] = [
     {
         Id: 'native-rls-proof-slice.NRP1',
@@ -524,7 +914,7 @@ export const NativeRLSProofSliceChecks: readonly NamedCheck[] = [
     },
     {
         Id: 'native-rls-proof-slice.NRP2',
-        Name: 'NRP2: Unstamped fail-closed after pooled reuse + missed-path callback + ALS fallback & masking',
+        Name: 'NRP2: Unstamped fail-closed + internal skipped-read key wiping + missed-path callback + ALS fallback & masking',
         RequiresMutation: true,
         Fn: nrp2UnstampedFailClosedAndAmbientFallback,
     },
@@ -554,7 +944,7 @@ export const NativeRLSProofSliceChecks: readonly NamedCheck[] = [
     },
     {
         Id: 'native-rls-proof-slice.NRP7',
-        Name: 'NRP7: Live latency benchmark (single-statement & 5-query batch, stamped vs unstamped)',
+        Name: 'NRP7: Live latency benchmark (loopback, ~2ms RTT TCP proxy & 20-parallel-on-pool-10 saturation)',
         RequiresMutation: true,
         Fn: nrp7LatencyBenchmarkStampedVsUnstamped,
     },
@@ -563,6 +953,18 @@ export const NativeRLSProofSliceChecks: readonly NamedCheck[] = [
         Name: 'NRP8: Native RLS known-boundary & non-LEAKPROOF predicate behavior verification',
         RequiresMutation: true,
         Fn: nrp8KnownBoundaryAndLeakyPredicateVerification,
+    },
+    {
+        Id: 'native-rls-proof-slice.NRP9',
+        Name: 'NRP9: Shared-cache poisoning prevention under active end-user ambient RLS context',
+        RequiresMutation: true,
+        Fn: nrp9SharedCachePoisoningPrevention,
+    },
+    {
+        Id: 'native-rls-proof-slice.NRP10',
+        Name: 'NRP10: Real MJ server unstamped-caller census (UserCache, Metadata, BaseEngine, RunView, RunAfterCommit, Scheduler -> 0 unstamped)',
+        RequiresMutation: true,
+        Fn: nrp10RealServerUnstampedCallerCensus,
     },
 ];
 

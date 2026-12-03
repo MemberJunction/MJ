@@ -8,8 +8,10 @@ import {
 } from '@memberjunction/core';
 import {
   ApplySQLServerSessionStamp,
+  ApplySQLServerSessionStampForSkipMode,
   BuildSQLServerSessionStampPrefix,
   IsSQLServerBatchFirstDDL,
+  IsSQLServerTransactionControlSQL,
   MAX_SQLSERVER_SESSION_CONTEXT_CHARS,
   SQLSERVER_RLS_PARAM_NAMES,
   StripLeadingTSQLTrivia,
@@ -120,14 +122,16 @@ describe('BuildSQLServerSessionStampPrefix', () => {
     }
   });
 
-  it('throws fail-closed error when a value exceeds SQL Server sql_variant 4000-char ceiling', () => {
+  it('throws fail-closed error naming userId and email when a value exceeds SQL Server 4000-char ceiling', () => {
     const hugeRoles = Array.from({ length: 120 }, (_, i) => ({
       RoleID: `00000000-0000-4000-8000-${i.toString(16).padStart(12, '0')}`,
       Role: `R${i}`,
     }));
     const stamp = BuildRLSSessionStamp(makeUser({ UserRoles: hugeRoles }));
     expect(stamp.RoleIDsCSV!.length).toBeGreaterThan(MAX_SQLSERVER_SESSION_CONTEXT_CHARS);
-    expect(() => BuildSQLServerSessionStampPrefix(stamp)).toThrow(/exceeds SQL Server sql_variant limit/);
+    expect(() => BuildSQLServerSessionStampPrefix(stamp)).toThrow(
+      /userId=11111111-2222-3333-4444-555555555555, email=alice@example\.com.*exceeds SQL Server sql_variant limit/
+    );
   });
 });
 
@@ -158,9 +162,41 @@ describe('ApplySQLServerSessionStamp', () => {
     const ddl = 'CREATE VIEW dbo.vwTest AS SELECT 1 AS A';
 
     expect(() => ApplySQLServerSessionStamp(fakeRequest, ddl, BuildRLSSessionStamp(makeUser()))).toThrow(
-      /skipRLSSessionStamp/
+      /MarkInternalRLSSessionStampSkip/
     );
     expect(inputSpy).not.toHaveBeenCalled();
+  });
+
+  it('ApplySQLServerSessionStampForSkipMode skips batch-first DDL and strict tx-control, but clears all 8 keys on skipped SELECT', () => {
+    const ddlReq = { input: vi.fn(), parameters: {} } as unknown as sql.Request;
+    expect(ApplySQLServerSessionStampForSkipMode(ddlReq, 'CREATE VIEW dbo.v AS SELECT 1 AS A', 'ddl-or-non-tx')).toBe(
+      'CREATE VIEW dbo.v AS SELECT 1 AS A'
+    );
+    expect(ddlReq.input).not.toHaveBeenCalled();
+
+    expect(IsSQLServerTransactionControlSQL('SAVE TRANSACTION sp_1')).toBe(true);
+    expect(IsSQLServerTransactionControlSQL('ROLLBACK TRANSACTION sp_1;')).toBe(true);
+    expect(IsSQLServerTransactionControlSQL('SAVE TRANSACTION sp_1; SELECT * FROM dbo.Secret')).toBe(false);
+
+    const txReq = { input: vi.fn(), parameters: {} } as unknown as sql.Request;
+    expect(ApplySQLServerSessionStampForSkipMode(txReq, 'SAVE TRANSACTION sp_1', 'tx-control')).toBe(
+      'SAVE TRANSACTION sp_1'
+    );
+    expect(txReq.input).not.toHaveBeenCalled();
+
+    // Skipped SELECT MUST still wipe all 8 SESSION_CONTEXT keys to NULL so prior pooled user cannot leak!
+    const bound: Array<{ name: string; value: unknown }> = [];
+    const readReq = {
+      input: vi.fn((name: string, _type: unknown, value: unknown) => {
+        bound.push({ name, value });
+        return readReq;
+      }),
+      parameters: {},
+    } as unknown as sql.Request;
+    const stampedSelect = ApplySQLServerSessionStampForSkipMode(readReq, 'SELECT * FROM dbo.Secret', 'ddl-or-non-tx');
+    expect(stampedSelect).toContain("EXEC sys.sp_set_session_context @key = N'mj.user_id'");
+    expect(bound).toHaveLength(8);
+    expect(bound.every((b) => b.value === null)).toBe(true);
   });
 
   it('throws on case-insensitive collision with reserved __mj_rls_ parameter prefix', () => {

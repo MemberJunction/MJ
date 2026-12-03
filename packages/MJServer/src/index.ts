@@ -767,9 +767,18 @@ const setupComplete$ = new ReplaySubject(1);
     ): Promise<unknown[]> {
       const poolAny = pool as unknown as Record<string, unknown>;
       if (poolAny._pgPool) {
-        const thePgPool = poolAny._pgPool as import('pg').Pool;
         // Translate SQL Server bracket syntax to PostgreSQL double-quote syntax
         const pgQuery = TranslateBracketsToPG(query);
+        const globalProvider = Metadata.Provider; // global-provider-ok: static ExecuteSQLWithPool PG bridge delegates to active PG provider when RLS stamping is enabled
+        if (globalProvider instanceof PostgreSQLDataProvider && globalProvider.EnableRLSSessionStamping) {
+          return await globalProvider.ExecuteSQL(
+            pgQuery,
+            parameters,
+            { description: 'ExecuteSQLWithPool(PG)' },
+            contextUser
+          );
+        }
+        const thePgPool = poolAny._pgPool as import('pg').Pool;
         const startTime = performance.now();
         try {
           const result = await thePgPool.query(pgQuery);

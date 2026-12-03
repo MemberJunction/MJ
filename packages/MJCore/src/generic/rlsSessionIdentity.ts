@@ -37,6 +37,47 @@ export const RLS_SESSION_KEYS = Object.freeze({
 export type RLSSessionKeyName = (typeof RLS_SESSION_KEYS)[keyof typeof RLS_SESSION_KEYS];
 
 /**
+ * Internal mode for provider/DDL/transaction-control bypass of normal user RLS stamping.
+ * Carried via a private symbol rather than a public property on `ExecuteSQLOptions` so
+ * untrusted/external callers cannot pass a JSON skip flag.
+ *
+ * - `'clear-only'`: wipes all 8 `mj.*` keys to fail-closed empty without firing missed-path telemetry.
+ * - `'ddl-or-non-tx'`: skips stamping strictly for SQL Server batch-first DDL or PostgreSQL
+ *   non-transactional DDL (`VACUUM`, `CREATE INDEX CONCURRENTLY`, etc.); on SQL Server any
+ *   non-DDL statement marked with this mode STILL wipes all 8 `SESSION_CONTEXT` keys!
+ * - `'tx-control'`: skips stamping strictly for savepoint/transaction control statements
+ *   (`SAVEPOINT`, `RELEASE SAVEPOINT`, `ROLLBACK TO SAVEPOINT`, `SAVE TRANSACTION`, `ROLLBACK TRANSACTION`).
+ */
+export type InternalRLSSkipMode = 'clear-only' | 'ddl-or-non-tx' | 'tx-control';
+
+const INTERNAL_SKIP_RLS_STAMP_SYMBOL = Symbol.for('__MJ_INTERNAL_SKIP_RLS_SESSION_STAMP__');
+
+/**
+ * Marks an options object for internal provider/DDL/transaction-control RLS-stamping bypass.
+ * Uses a Symbol property rather than a public `ExecuteSQLOptions` field.
+ */
+export function MarkInternalRLSSessionStampSkip<T extends object>(
+    options: T,
+    mode: InternalRLSSkipMode = 'ddl-or-non-tx'
+): T {
+    (options as Record<symbol, InternalRLSSkipMode>)[INTERNAL_SKIP_RLS_STAMP_SYMBOL] = mode;
+    return options;
+}
+
+/**
+ * Reads the internal RLS-stamping skip mode attached via {@link MarkInternalRLSSessionStampSkip},
+ * or `null` when not marked.
+ */
+export function GetInternalRLSSessionStampSkipMode(
+    options: object | null | undefined
+): InternalRLSSkipMode | null {
+    if (!options || typeof options !== 'object') {
+        return null;
+    }
+    return (options as Record<symbol, InternalRLSSkipMode | undefined>)[INTERNAL_SKIP_RLS_STAMP_SYMBOL] ?? null;
+}
+
+/**
  * Normalized, immutable per-statement identity payload stamped onto a database connection
  * prior to executing SQL under a shared service login.
  *

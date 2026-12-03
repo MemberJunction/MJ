@@ -25,14 +25,14 @@ Native database RLS closes those gaps at the storage engine boundary: **every** 
 
 ```mermaid
 sequenceDiagram
-    participant Client as HTTP / WebSocket Client
-    participant Server as MJServer (Auth Middleware / graphql-ws)
+    participant Client as HTTP / WebSocket / MCP / A2A Client
+    participant Server as MJServer / MCPServer / A2AServer / SchedulingEngine
     participant ALS as RLSSessionContext (AsyncLocalStorage)
     participant GDP as GenericDatabaseProvider
     participant DB as SQL Server / PostgreSQL (Shared Non-Bypass Pool)
 
-    Client->>Server: Authenticated request / subscription
-    Server->>ALS: RLSSessionContext.Instance.RunWithUser(userPayload.userRecord, next)
+    Client->>Server: Authenticated request / subscription / tool / job tick
+    Server->>ALS: RLSSessionContext.Instance.RunWithUser(user, next)
     Server->>GDP: RunView / Save / ExecuteSQL / ExecuteSQLBatch(sql, params, options, contextUser?)
     GDP->>ALS: ResolveStampForExecution(explicitUser, options)
     ALS-->>GDP: Immutable RLSSessionStamp (8 mj.* keys or EMPTY fail-closed stamp)
@@ -40,7 +40,7 @@ sequenceDiagram
         GDP->>DB: Same batch: 8x EXEC sp_set_session_context (@read_only=0, NVARCHAR(4000)) + SQL
         DB->>DB: Evaluate SCHEMABINDING FILTER & BLOCK predicates via SESSION_CONTEXT()
     else PostgreSQL (EnableRLSSessionStamping = true)
-        GDP->>DB: Checkout PoolClient -> BEGIN -> 1x SELECT set_config(8 keys, is_local=true)
+        GDP->>DB: Checkout PoolClient -> Folded 1-RTT: BEGIN + SELECT set_config(8 keys, true)
         GDP->>DB: Execute statement (or all N statements in ExecuteSQLBatch)
         DB->>DB: Evaluate ENABLE + FORCE RLS policies via NULLIF(current_setting(), '')
         GDP->>DB: COMMIT (or ROLLBACK on error) -> settings auto-cleared -> release PoolClient
@@ -52,9 +52,12 @@ sequenceDiagram
 
 ```mermaid
 flowchart TD
-    A["SQL Statement Enters Provider"] --> B{"EnableRLSSessionStamping and not skipRLSSessionStamp?"}
+    A["SQL Statement Enters Provider"] --> B{"EnableRLSSessionStamping = true?"}
     B -- No --> Z["Legacy Unstamped Execution (Zero Overhead)"]
-    B -- Yes --> C{"Explicit contextUser with non-empty ID?"}
+    B -- Yes --> S{"Internal Symbol Skip Mode Set?"}
+    S -- "tx-control or batch-first DDL" --> SK["Skip Prefix (No User Data Read)"]
+    S -- "clear-only or non-DDL" --> CL["SQL Server: Wipe All 8 Keys via EMPTY_RLS_SESSION_STAMP"]
+    S -- None --> C{"Explicit contextUser with non-empty ID?"}
     C -- Yes --> D["BuildRLSSessionStamp(explicitUser, 'explicit')"]
     C -- No --> E{"Ambient AsyncLocalStorage User Bound?"}
     E -- Yes --> F["BuildRLSSessionStamp(ambientUser, 'ambient-request')"]
@@ -62,15 +65,17 @@ flowchart TD
     D --> H["Stamp All 8 mj.* Keys on Connection"]
     F --> H
     G --> H
+    CL --> H
     H --> I["DB Engine Evaluates Native RLS Policy"]
     G -. "Guaranteed 0 Rows" .-> I
+    CL -. "Guaranteed 0 Rows" .-> I
 ```
 
 ### Database Login & Role Isolation
 
 ```mermaid
 flowchart LR
-    subgraph AppTier["MJAPI / Worker Processes"]
+    subgraph AppTier["MJAPI / MCP / A2A / Worker Processes"]
         Svc["Shared Service Login (Non-Bypass)"]
     end
     subgraph OpsTier["Migrations & CodeGen"]
@@ -103,18 +108,52 @@ Every stamped database execution writes **all 8 canonical keys** defined in `RLS
 | `mj.acting_person_id` | `ActingPersonID` | `user.APIKeyActingContext?.ActingPersonID` | Person scope for scoped API keys |
 | `mj.acting_scope_id` | `ActingScopeID` | `user.APIKeyActingContext?.ActingScopeID` | Additional scope identifier for scoped API keys |
 
+### System User Exemption Rule (Role-Based, Never a Magic Flag)
+
+`RLSSessionStamp.IsSystemUser` is **diagnostic metadata only** — it is **never** stamped into the database session and **never** inspected by native RLS policies.
+
+- **How background / system services read protected rows:** System and background workloads (metadata refresh, `UserCache`, `BaseEngine` shared caches, scheduled jobs) run under the explicit System `UserInfo` (`WellKnownUserSource.Instance.GetSystemUser(...)`). That System user holds the deployment's privileged role(s) (such as `Administrator` / `Developer`), whose `RoleID`s appear in `mj.role_ids`. Entities that exempt those roles via `MJ: Entity Permissions` / `MJ: Row Level Security Filters` grant the System user visibility through the **exact same role-check predicate** as any other role-exempt user.
+- **No silent escalation on non-exempt tables:** If an entity's policy does **not** exempt the System user's roles, stamping the System user under the non-bypass MJAPI service login does **not** bypass RLS (verified live in `NRP2`). True schema/migration operations that require full table access regardless of row-level policies MUST connect with the dedicated maintenance **bypass login** (`BYPASSRLS` on PostgreSQL; bypass DB role on SQL Server).
+
+### Shared-Cache Poisoning Rule
+
+Process-global shared caches (`ProviderBase.GetAllMetadata`, `ProviderBase.ReadRemoteMetadataTimestamps`, `ProviderBase.reloadScopedMetadata`, `UserCache.LoadUsers`/`readDatabaseStamp`, `DatabaseWellKnownUserSource.querySystemUser`, and `BaseEngine.Load`/`LoadSingleConfig`) **MUST NEVER inherit an active end-user's ambient `RLSSessionContext`**.
+
+- If a lazy refresh triggers mid-request while Alice is bound in `AsyncLocalStorage`, inheriting Alice's identity would cause the shared cache to load only Alice's visible rows and serve that truncated set to every subsequent user (or compute skewed staleness counts).
+- All process-global metadata, user-cache, and `BaseEngine` loads therefore explicitly resolve the System user and execute inside `RLSSessionContext.Instance.RunWithUser(systemUser, ...)`, restoring Alice's outer `AsyncLocalStorage` context immediately when the cache load completes (verified live in `NRP9`).
+
+### Internal-Only Stamp Skip (`MarkInternalRLSSessionStampSkip`)
+
+There is **no public `skipRLSSessionStamp` flag** on `ExecuteSQLOptions` or `ExecuteSQLBatchOptions`. Application code cannot bypass session stamping via an option property.
+
+- Internal provider plumbing (savepoint/rollback transaction control, batch-first DDL maintenance calls) marks an options object with a Symbol-keyed helper `MarkInternalRLSSessionStampSkip(options, mode)` where `mode: InternalRLSSkipMode` is `'tx-control' | 'ddl-or-non-tx' | 'clear-only'`.
+- **SQL Server clear-on-skip guarantee (`ApplySQLServerSessionStampForSkipMode`):** Because SQL Server `SESSION_CONTEXT` persists on a pooled connection until overwritten, SQL Server skips prepending ONLY when:
+  1. `mode === 'tx-control'` AND `IsSQLServerTransactionControlSQL(sql)` matches strict `SAVE TRANSACTION` / `ROLLBACK TRANSACTION` syntax, OR
+  2. `mode === 'ddl-or-non-tx'` AND `IsSQLServerBatchFirstDDL(sql)` confirms the batch genuinely starts with batch-first DDL (`CREATE/ALTER VIEW|PROCEDURE|FUNCTION|TRIGGER|SCHEMA|SECURITY POLICY` or `SET SHOWPLAN_*`).
+- For **any other** skipped statement (including `'clear-only'` or any non-DDL `SELECT`/DML), SQL Server **still prepends an explicit 8-key wipe (`EMPTY_RLS_SESSION_STAMP`)** so a pooled connection can never inherit the previous borrower's `SESSION_CONTEXT` (verified live in `NRP2`).
+
 ### Critical Engine-Specific Quirks
 
 1. **PostgreSQL `set_config` NULL Semantics (Verified Live on PG 16):**
    In PostgreSQL, `SELECT set_config('mj.user_id', NULL, true)` resets the custom GUC to the **empty string `''`**, **not** SQL `NULL`. Therefore:
-   - `BuildPostgreSQLSessionStampQuery` explicitly passes `''` for absent keys.
+   - `BuildPostgreSQLSessionStampQuery` and `BuildFoldedPostgreSQLBeginAndStampSQL` explicitly pass `''` for absent keys.
    - **Every PostgreSQL RLS policy MUST read keys through `NULLIF(current_setting('mj.<key>', true), '')`** — never bare `current_setting(...) IS NULL`.
-2. **SQL Server `sql_variant` 8,000-Byte Ceiling:**
-   SQL Server's `sys.sp_set_session_context` stores values as `sql_variant` (maximum 8,000 bytes = 4,000 `NVARCHAR` UTF-16 code units). Passing `NVARCHAR(MAX)` throws a runtime type clash.
+2. **SQL Server `sql_variant` 8,000-Byte / ~108-Role Ceiling:**
+   SQL Server's `sys.sp_set_session_context` stores values as `sql_variant` (maximum 8,000 bytes = **4,000** `NVARCHAR` UTF-16 code units, `MAX_SQLSERVER_SESSION_CONTEXT_CHARS = 4000`). Passing `NVARCHAR(MAX)` throws a runtime type clash.
    - `ApplySQLServerSessionStamp` binds all 8 `@__mj_rls_*` parameters as fixed **`sql.NVarChar(4000)`**, which both respects the `sql_variant` limit and guarantees **100% SQL Server plan-cache reuse** across users (`sp_executesql` parameter signatures never vary by string length).
-   - If a value (such as an extraordinarily large `mj.role_ids` list) exceeds `4000` characters, stamping throws a fail-closed error rather than silently truncating role membership.
+   - **Role-count cap:** Each lowercase UUID is 36 characters plus 1 comma separator = 37 characters (`floor(4000 / 37) = 108` roles; 108 UUIDs = 3,995 characters, 109 UUIDs = 4,032 characters). If a user exceeds `4000` characters on `mj.role_ids` (more than ~108 assigned roles), `ApplySQLServerSessionStamp` **fails closed** with an actionable error naming the exact user (`userId`, `email`), key, character length, and ceiling — never silently truncating role membership. (If a future tenant requires >108 roles per user on SQL Server, Wave 2b+ can promote role membership to a session-scoped table or hashed role-group map.)
 3. **SQL Server Batch-First DDL & Reserved Parameter Prefix:**
-   SQL Server forbids statements before `CREATE/ALTER VIEW | PROCEDURE | FUNCTION | TRIGGER | SCHEMA | SECURITY POLICY` and `SET SHOWPLAN_*`. `IsSQLServerBatchFirstDDL` strips leading whitespace, `--` comments, and nested `/* ... */` comments, and `ApplySQLServerSessionStamp` **fails closed (throws)** rather than silently running unstamped — maintenance/DDL callers must pass `{ skipRLSSessionStamp: true }` explicitly. Non-batch-first `SET` options (`SET NOEXEC`, `SET FMTONLY`) are always stamped normally, and any caller parameter colliding case-insensitively with the reserved `@__mj_rls_*` prefix is rejected.
+   SQL Server forbids statements before `CREATE/ALTER VIEW | PROCEDURE | FUNCTION | TRIGGER | SCHEMA | SECURITY POLICY` and `SET SHOWPLAN_*`. `IsSQLServerBatchFirstDDL` strips leading whitespace, `--` comments, and nested `/* ... */` comments, and `ApplySQLServerSessionStamp` **fails closed (throws)** rather than silently running unstamped. Non-batch-first `SET` options (`SET NOEXEC`, `SET FMTONLY`) are always stamped normally, and any caller parameter colliding case-insensitively with the reserved `@__mj_rls_*` prefix is rejected.
+4. **PostgreSQL Non-Transactional DDL (`IsPostgreSQLNonTransactionalDDL`):**
+   Because PostgreSQL stamping wraps standalone queries in `BEGIN ... COMMIT` (required for `is_local = true` transaction-local GUCs), PostgreSQL rejects statements that cannot run inside a transaction block:
+   - `VACUUM`
+   - `CREATE INDEX CONCURRENTLY` / `DROP INDEX CONCURRENTLY`
+   - `REINDEX ... CONCURRENTLY`
+   - `CREATE DATABASE` / `DROP DATABASE`
+   - `ALTER SYSTEM`
+   - `DISCARD`
+   - `CREATE TABLESPACE` / `DROP TABLESPACE`
+   `PostgreSQLDataProvider.ExecuteSQL` detects these via `IsPostgreSQLNonTransactionalDDL` (stripping leading SQL comments via `StripLeadingPostgreSQLTrivia`) and throws an explicit actionable error directing operators to run maintenance DDL over the dedicated maintenance connection or with `MarkInternalRLSSessionStampSkip(options, 'ddl-or-non-tx')`. **Repo audit:** 0 runtime callers in `MJ` send any of these statements through `PostgreSQLDataProvider.ExecuteSQL` (`MJInstaller/PostgresAdapter` uses its own standalone `pg.Client`; `DBAutoDoc` only generates migration text).
 
 ---
 
@@ -123,15 +162,38 @@ Every stamped database execution writes **all 8 canonical keys** defined in `RLS
 Neither `mssql` (Tedious) nor `pg-pool` automatically resets session-level variables (`SESSION_CONTEXT` / custom GUCs) when returning a connection to the pool. MemberJunction enforces strict pool hygiene on both engines:
 
 - **SQL Server (`packages/SQLServerDataProvider/src/rlsSessionStamping.ts`):**
-  - Prepends 8 semicolon-terminated `EXEC sys.sp_set_session_context @key = N'...', @value = @__mj_rls_..., @read_only = 0;` statements to the **same T-SQL batch** — **zero extra network round-trips**.
+  - Prepends 8 semicolon-terminated `EXEC sys.sp_set_session_context @key = N'...', @value = @__mj_rls_..., @read_only = 0;` statements to the **same T-SQL batch** — **0 extra network round-trips**.
   - Semicolon termination ensures queries starting with `WITH cte AS (...) SELECT ...` compile cleanly.
   - Because `sp_set_session_context` emits no result sets, `result.recordset` and `result.recordsets` are unaffected.
   - Multi-statement batches (`ExecuteSQLBatch`, `ExecuteSQLBatchWithSharedParameters`) stamp **once** at the top of the batch for all statements.
 - **PostgreSQL (`packages/PostgreSQLDataProvider/src/rlsSessionStamping.ts`):**
-  - Outside an ambient transaction: checks out a `PoolClient`, executes `BEGIN`, executes **one** single-round-trip `SELECT set_config(...)` for all 8 keys with `is_local = true`, executes the statement, and runs `COMMIT` (or `ROLLBACK` on error, discarding the client if `ROLLBACK` itself fails). Because `is_local = true` has `SET LOCAL` semantics, PostgreSQL automatically clears every GUC when the transaction ends.
-  - Inside an ambient transaction (`BeginEntityTransaction()`): runs the single 8-key `SELECT set_config(..., true)` on the active transaction client without opening a nested `BEGIN`.
-  - Multi-statement batches (`ExecuteSQLBatch`): amortizes **one** `BEGIN` + **one** 8-key `SELECT set_config(..., true)` + all N statements + **one** `COMMIT` on one checked-out `PoolClient`.
-  - `DescribeStatement` (`SELECT * FROM (<sql>) _q LIMIT 0`) also stamps the active identity inside its `BEGIN READ ONLY ... ROLLBACK` block when `EnableRLSSessionStamping` is enabled.
+  - **Folded 1-RTT `BEGIN` + 8-key `set_config` (`BuildFoldedPostgreSQLBeginAndStampSQL` / `BeginAndApplyPostgreSQLSessionStamp`):** Outside an ambient transaction, PostgreSQL checks out a `PoolClient`, sends `BEGIN [READ ONLY]; [SET LOCAL statement_timeout = ...;] SELECT set_config(...8 keys..., true);` in **one simple-protocol multi-statement round-trip** (using `client.escapeLiteral` with automatic fallback to sequential parameterized `set_config`), runs the caller query (or all N statements in `ExecuteSQLBatch`), and executes `COMMIT` (or `ROLLBACK` on error, discarding the client if `ROLLBACK` fails). That reduces a stamped standalone pool query from **4 RTTs to 3 RTTs** (cutting loopback stamping overhead in half) and amortizes `ExecuteSQLBatch` to `2 + N` RTTs (1 folded `BEGIN; set_config` + N statements + 1 `COMMIT`). Because `is_local = true` has `SET LOCAL` semantics, PostgreSQL automatically clears every GUC when the transaction ends.
+  - Inside an ambient transaction (`BeginEntityTransaction()`): runs the single parameterized 8-key `SELECT set_config(..., true)` on the active transaction client without opening a nested `BEGIN`.
+  - `DescribeStatement` (`SELECT * FROM (<sql>) _q LIMIT 0`) uses the same folded `BEGIN READ ONLY; SELECT set_config(...);` path when `EnableRLSSessionStamping` is enabled.
+
+### Async Entry Points & Post-Commit Context Propagation
+
+Every server entry point binds its resolved user into `RLSSessionContext.Instance.RunWithUser(...)`:
+
+- **MJServer HTTP & GraphQL (`packages/MJServer/src/auth/unifiedAuthMiddleware.ts` & `packages/MJServer/src/context.ts`):** Binds `userPayload.userRecord` across the entire Express / Apollo GraphQL request lifecycle and propagates `EnableRLSSessionStamping`, `LogUnstampedRLSStatements`, and `OnUnstampedRLSStatement` onto all per-request and read-only providers (both `ConfigureFromGlobalSync` and async factories).
+- **MJServer WebSockets / Subscriptions (`packages/MJServer/src/index.ts`):** Binds the authenticated user on `graphql-ws` `onConnect` and per-operation `context` callbacks.
+- **Database `Save`/`Delete` & Post-Commit Tasks (`packages/MJCore/src/generic/databaseProviderBase.ts` & `packages/GenericDatabaseProvider/src/GenericDatabaseProvider.ts`):** `DatabaseProviderBase.Save`/`Delete` bind `user` into `RLSSessionContext` when invoked outside an ambient request scope (pre-auth webhooks, background workers), and `RunAfterCommit`/`ScheduleAfterCommit` capture `RLSSessionContext.Instance.GetAmbientUser()` at registration time so `RunDetached` callbacks never lose caller identity.
+- **AI Agents (`packages/AI/Agents/src/base-agent.ts`):** Wraps `BaseAgent.Execute` inside `RLSSessionContext.Instance.RunWithUser(params.contextUser, ...)` whenever `params.contextUser` is provided.
+- **Scheduled Jobs (`packages/Scheduling/engine/src/ScheduledJobEngine.ts`):** Wraps `StartPolling`, polling ticks, `ExecuteScheduledJobs`, and `ExecuteScheduledJob` inside `RLSSessionContext.Instance.RunWithUser(contextUser, ...)`.
+- **MCP Server (`packages/AI/MCPServer/src/Server.ts`):** Wraps every `registerTool` handler in `RLSSessionContext.Instance.RunWithUser(sessionContext.user ?? null, ...)`.
+- **A2A Server (`packages/AI/A2AServer/src/Server.ts`):** Wraps `authenticateRequest` (`next()`) and `generateAgentCard` inside `RLSSessionContext.Instance.RunWithUser(...)`.
+- **Component Registry Server (`packages/ComponentRegistry/src/Server.ts`):** Binds Express middleware, `loadRegistry`, and all `/api/v1/health` and `/api/v1/components` handlers to the active ambient user (or explicit System user).
+
+### Direct Database Pool Callers Audit
+
+| Location | Usage | RLS Impact & Disposition |
+| --- | --- | --- |
+| `packages/SQLServerDataProvider/src/SQLServerDataProvider.ts` (`ExecuteSQLWithPool`) | Legacy static pool execution helper on SQL Server | **Updated in Wave 2a:** Inherits `EnableRLSSessionStamping` and `resolveRLSSessionStamp` from `Metadata.Provider` when active so static callers stamp `contextUser` (or clear all 8 keys fail-closed). |
+| `packages/MJServer/src/index.ts` (`SQLServerDataProvider.ExecuteSQLWithPool` PG shim) | Compatibility monkey-patch for legacy pool callers under PostgreSQL | **Updated in Wave 2a:** When `EnableRLSSessionStamping` is enabled on the active `PostgreSQLDataProvider`, routes through `pgProvider.ExecuteSQL(..., contextUser)` so every statement is stamped. |
+| `packages/MJServer/src/index.ts` (startup connectivity probes) | `SELECT 1` health check on pool creation | Reads no entity tables; no RLS exposure. |
+| `packages/MJServer/src/pgCompatPool.ts` (`createMSSQLCompatPool`) | Legacy SQL-Server-shaped pool wrapper for PostgreSQL | Only wraps startup/health/legacy compatibility; entity reads/writes flow through `PostgreSQLDataProvider`. |
+| `packages/AI/Vectors/Database-PGVector/src/PgVectorDatabase.ts` | Standalone pgvector database client | Connects to external/dedicated vector store (not `__mj` entity tables); if colocated in the same DB in a future deployment, must use a separate login or respect tenant filtering. |
+| `packages/MJInstaller/src/adapters/PostgresAdapter.ts` | CLI installer bootstrap (`CREATE DATABASE`, schema migrations) | Maintenance/bootstrap CLI running under operator/bypass credentials, outside MJAPI runtime. |
 
 ---
 
@@ -164,7 +226,7 @@ MemberJunction enforces layered defenses across `@memberjunction/sql-dialect`, `
 | **PostgreSQL** | Unicode-escaped identifier smuggling (`U&"\0073et_config"(...)`, `U&"\+000073et_config"(...)`, `U&"!0073et_config" UESCAPE '!' (...)`) | `FindForbiddenFunctionCalls` Unicode escape decoder (`@memberjunction/sql-parser`) |
 | **PostgreSQL** | `SET ROLE`, `SET LOCAL mj.user_id`, `SET SESSION AUTHORIZATION`, `RESET`, CTE smuggling | `IsReadOnlyQuery`, `SqlDocument.HasStackedStatements()`, `ClientClauseScreen` |
 | **PostgreSQL** | `query_to_xml*`, `dblink*`, `ts_stat`, `ts_rewrite`, `pg_read_file`, `lo_*` | `POSTGRESQL_GRAMMAR.CallerSQLForbiddenFunctions` (`FindForbiddenFunctionCalls`) |
-| **PostgreSQL** | Defense-in-depth containment for caller SQL (`readOnlyTransaction: true`) | `BEGIN READ ONLY ... ROLLBACK` + `pg_advisory_unlock_all()` + unconditional next-statement stamp |
+| **PostgreSQL** | Defense-in-depth containment for caller SQL (`readOnlyTransaction: true`) | `BEGIN READ ONLY; SELECT set_config(...); ... ROLLBACK` + `pg_advisory_unlock_all()` + unconditional next-statement stamp |
 
 ### Known Native RLS Boundary: Non-`LEAKPROOF` / Error Side-Channels
 
@@ -179,27 +241,39 @@ Live verification in `IT217` (`NRP8`) confirms an important engine difference wh
 
 ## 7. Live Proof-Slice Verification & Latency Benchmarks (`IT217`)
 
-Wave 2a validates every invariant end-to-end in `IT217 - Native RLS Proof Slice` (`native-rls-proof-slice`, checks `NRP1`–`NRP8`) on both SQL Server 2022 and PostgreSQL 16 using an isolated temporary schema, a real non-bypass shared service login on a `max: 2` connection pool, and a real bypass login:
+Wave 2a validates every invariant end-to-end in `IT217 - Native RLS Proof Slice` (`native-rls-proof-slice`, checks `NRP1`–`NRP10`) on both SQL Server 2022 and PostgreSQL 16 using an isolated temporary schema, a real non-bypass shared service login on a `max: 2` connection pool, and a real bypass login:
 
 | Check | Invariant Verified | SQL Server 2022 | PostgreSQL 16 |
 | --- | --- | --- | --- |
 | `NRP1` | Shared non-bypass login + `max: 2` pool + 40 interleaved concurrent users + direct base-table reads | **PASS** (0 cross-user bleed) | **PASS** (0 cross-user bleed) |
-| `NRP2` | Unstamped fail-closed (`0` rows after prior user on same pool) + `OnUnstampedRLSStatement` caller label + ALS fallback + `RunWithoutUser` masking | **PASS** | **PASS** |
+| `NRP2` | Unstamped fail-closed (`0` rows after prior user on same pool) + internal skipped-read key wiping + `OnUnstampedRLSStatement` caller label + ALS fallback + `RunWithoutUser` masking | **PASS** | **PASS** |
 | `NRP3` | `spCreate` / `spUpdate` view readback under read+write RLS + cross-user INSERT / UPDATE / reparent / DELETE blocked | **PASS** | **PASS** |
 | `NRP4` | 6-persona + unstamped App-vs-DB parity (owner, multi-role OR, exempt role, magic-link guests A/B/unscoped, impersonation) across view & base table | **PASS** (100% parity) | **PASS** (100% parity) |
 | `NRP5` | Adversarial caller-SQL identity-tampering matrix + live pool containment | **PASS** | **PASS** |
 | `NRP6` | Bypass-role isolation + PG table-owner `FORCE ROW LEVEL SECURITY` + default-off `EnableRLSSessionStamping === false` | **PASS** | **PASS** |
-| `NRP7` | Live stamped vs. unstamped latency benchmark (50 single statements + 20 5-query batches) | **PASS** | **PASS** |
+| `NRP7` | Live latency benchmark (150 single + 50 5-query batch loopback, `~2 ms` RTT TCP proxy, and 20-parallel-on-pool-10 saturation) | **PASS** | **PASS** |
 | `NRP8` | Known native boundary / non-`LEAKPROOF` error side-channel probe | **PASS** (`ThrewError=true, Rows=0`) | **PASS** (`ThrewError=false, Rows=3`) |
+| `NRP9` | Shared-cache poisoning prevention (lazy cache load inside Alice's ambient request loads all 7 rows without losing Alice's outer 3-row scope) | **PASS** | **PASS** |
+| `NRP10` | Real MJ server unstamped-caller census (`UserCache`, `ProviderBase.Refresh`, `ResourcePermissionEngine`, `AIEngine`, `RunView`, Save/Delete, `RunAfterCommit`, `SchedulingEngine`) | **PASS** (0 unstamped) | **PASS** (0 unstamped) |
 
-### Measured Local Latency Overhead (`NRP7`, 127.0.0.1 Docker Containers)
+### Measured Latency Overhead (`NRP7` — Loopback & `~2 ms` LAN RTT TCP Proxy, Warmed Pool)
 
-| Engine | Workload | Unstamped p50 | Stamped p50 | p50 Delta | Stamped p95 | Notes |
-| --- | --- | --- | --- | --- | --- | --- |
-| **SQL Server 2022** | Single statement (50 runs) | 1.04 ms | 2.02 ms | **+0.98 ms** | 2.78 ms | Same-batch `sp_set_session_context`, 0 extra round-trips |
-| **SQL Server 2022** | 5-query `ExecuteSQLBatch` (20 runs) | 2.29 ms | 1.51 ms | **<= 0.60 ms** (noise floor) | 2.12 ms | 1 prefix amortized across all 5 statements |
-| **PostgreSQL 16** | Single statement (50 runs) | 0.47 ms | 1.97 ms | **+1.50 ms** | 2.65 ms | `BEGIN` + 1× 8-key `set_config(..., true)` + `COMMIT` |
-| **PostgreSQL 16** | 5-query `ExecuteSQLBatch` (20 runs) | 1.10 ms | 2.12 ms | **+1.02 ms** (~0.20 ms/query) | 2.63 ms | 1× `BEGIN` + 1× `set_config` amortized across all 5 statements |
+| Engine | Network Path | Workload | Unstamped p50 | Stamped p50 | p50 Delta | Stamped p95 | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **SQL Server 2022** | Loopback | Single (150 runs) | 1.63 ms | 1.81 ms | **+0.18 ms** | 2.66 ms | Same-batch `sp_set_session_context`, 0 extra RTTs |
+| **SQL Server 2022** | Loopback | 5-query batch (50 runs) | 2.26 ms | 1.66 ms | **<= 0.50 ms** (noise floor) | 2.44 ms | 1 prefix amortized across 5 statements |
+| **SQL Server 2022** | Loopback | 20-parallel on pool-10 | 6.26 ms (wall) | 7.49 ms (wall) | **+1.23 ms (0 timeouts)** | — | Warmed pool; 20/20 passed |
+| **SQL Server 2022** | `~2 ms` RTT proxy | Single (60 runs) | 7.34 ms | 8.06 ms | **+0.72 ms** | 9.14 ms | Confirms **0 extra RTTs** over real network latency |
+| **SQL Server 2022** | `~2 ms` RTT proxy | 5-query batch (25 runs) | 7.92 ms | 8.13 ms | **+0.21 ms** | 8.63 ms | 0 extra RTTs |
+| **SQL Server 2022** | `~2 ms` RTT proxy | 20-parallel on pool-10 | 19.67 ms (wall) | 22.45 ms (wall) | **+2.78 ms (0 timeouts)** | — | Warmed pool; 20/20 passed |
+| **PostgreSQL 16** | Loopback | Single (150 runs) | 0.54 ms | 1.34 ms | **+0.80 ms** | 1.70 ms | Folded 3-RTT (`BEGIN; set_config` + query + `COMMIT`) |
+| **PostgreSQL 16** | Loopback | 5-query batch (50 runs) | 1.06 ms | 1.86 ms | **+0.80 ms** (~0.16 ms/query) | 2.26 ms | 1 folded `BEGIN; set_config` + 1 `COMMIT` amortized |
+| **PostgreSQL 16** | Loopback | 20-parallel on pool-10 | 1.74 ms (wall) | 3.94 ms (wall) | **+2.20 ms (0 timeouts)** | — | Warmed pool; 20/20 passed |
+| **PostgreSQL 16** | `~2 ms` RTT proxy | Single (60 runs) | 3.21 ms | 9.68 ms | **+6.47 ms** | 10.23 ms | Honest 3 RTT vs 1 RTT over ~2 ms LAN RTT |
+| **PostgreSQL 16** | `~2 ms` RTT proxy | 5-query batch (25 runs) | 6.49 ms | 9.63 ms | **+3.14 ms** (~0.63 ms/query) | 10.38 ms | Batching amortizes the 2 extra RTTs across all 5 queries |
+| **PostgreSQL 16** | `~2 ms` RTT proxy | 20-parallel on pool-10 | 7.58 ms (wall) | 22.67 ms (wall) | **+15.09 ms (0 timeouts)** | — | Warmed pool; honest 3× RTT ratio under full saturation, 20/20 passed |
+
+> **PostgreSQL Latency Guidance:** On single standalone statements over a `~2 ms` LAN RTT, PostgreSQL stamping adds 2 network round-trips (`+6.47 ms` p50, and ~3× wall time under 20-parallel single-statement pool saturation). Multi-query UI page loads should prefer `RunViews` / `ExecuteSQLBatch` (which amortizes the transaction boundary across all queries in the batch to `~0.63 ms`/query at 2 ms RTT).
 
 ---
 
@@ -208,9 +282,10 @@ Wave 2a validates every invariant end-to-end in `IT217 - Native RLS Proof Slice`
 ### When Writing Server Code
 1. **Always pass `contextUser`** into `RunView`, `RunViews`, `GetEntityObject`, `ExecuteSQL`, and `ExecuteSQLBatch`.
 2. **Bind `RLSSessionContext.Instance.RunWithUser(user, fn)`** at every custom entry point (HTTP extensions, webhooks, queue consumers, scheduled jobs) so internal helper calls inherit ambient identity via `AsyncLocalStorage`.
-3. **Never assume unstamped calls fall back to System.** Background jobs that legitimately run as System must explicitly pass or bind the System user (or use the dedicated bypass login for schema/migration work).
-4. **Use `RLSSessionContext.Instance.RunWithoutUser(fn)`** whenever a nested block must explicitly mask an outer user context.
-5. **Enable `LogUnstampedRLSStatements = true` (or attach `OnUnstampedRLSStatement`)** during staging/pre-rollout testing to surface any missed caller path by exact label before enabling enforcement.
+3. **Protect process-global shared caches:** Any singleton cache load that can be triggered lazily during an end-user request MUST wrap its database reads in `RLSSessionContext.Instance.RunWithUser(systemUser, ...)` so it never inherits the caller's restricted identity.
+4. **Never assume unstamped calls fall back to System.** Background jobs that legitimately run as System must explicitly pass or bind the System user (or use the dedicated bypass login for schema/migration work).
+5. **Use `RLSSessionContext.Instance.RunWithoutUser(fn)`** whenever a nested block must explicitly mask an outer user context.
+6. **Enable `LogUnstampedRLSStatements = true` (or attach `OnUnstampedRLSStatement`)** during staging/pre-rollout testing to surface any missed caller path by exact label before enabling enforcement.
 
 ### When Authoring Native RLS Policies (Wave 2b+)
 1. **SQL Server:** Always use inline table-valued functions with `WITH SCHEMABINDING`, exact comma-delimited role matching (`CHARINDEX(',' + LOWER(...) + ',', ',' + LOWER(...) + ',') > 0`), and all four write `BLOCK PREDICATE` clauses (`AFTER INSERT`, `BEFORE UPDATE`, `AFTER UPDATE`, `BEFORE DELETE`).
@@ -224,8 +299,11 @@ Wave 2a validates every invariant end-to-end in `IT217 - Native RLS Proof Slice`
 | Symptom | Root Cause | Fix |
 | --- | --- | --- |
 | Valid user suddenly sees 0 rows when `EnableRLSSessionStamping = true` | Caller omitted `contextUser` outside an `RLSSessionContext.RunWithUser` scope (fail-closed) | Enable `LogUnstampedRLSStatements = true` or hook `OnUnstampedRLSStatement` to identify the exact caller label and pass `contextUser` / wrap in `RunWithUser`. |
+| Shared cache returns partial rows after an end-user request | Lazy cache reload inherited ambient request user instead of binding System user | Wrap the shared cache load in `RLSSessionContext.Instance.RunWithUser(systemUser, ...)`. |
 | PostgreSQL policy returns rows for unstamped sessions | Policy checked `current_setting('mj.user_id', true) IS NULL` instead of `NULLIF(..., '')` | Always wrap in `NULLIF(current_setting('mj.<key>', true), '')`. |
 | PostgreSQL service login sees all rows despite `ENABLE ROW LEVEL SECURITY` | Service login owns the table and `FORCE ROW LEVEL SECURITY` was omitted, OR role has `BYPASSRLS`/`SUPERUSER` | Run `ALTER TABLE ... FORCE ROW LEVEL SECURITY` and verify `rolsuper = false AND rolbypassrls = false` in `pg_roles`. |
+| SQL Server throws `RLS session context value for key 'mj.role_ids' (userId=..., email=...) exceeds SQL Server sql_variant limit (... > 4000 characters, ~108 UUID roles). Refusing to truncate.` | User is assigned more than ~108 roles (each UUID + comma = 37 chars) | Consolidate user role assignments below the ~108-role ceiling (the error names the exact `userId` and `email` so operators can inspect the account). |
 | SQL Server throws `Operand type clash: nvarchar(max) is incompatible with sql_variant` | Custom code bound `sp_set_session_context` value as `NVARCHAR(MAX)` | Always use `ApplySQLServerSessionStamp` (fixed `NVARCHAR(4000)`). |
-| SQL Server throws `Cannot apply native RLS session stamping to a SQL Server batch-first DDL or SHOWPLAN statement` | Batch-first DDL (`CREATE VIEW`, `ALTER PROCEDURE`, `CREATE SECURITY POLICY`, etc.) was executed with stamping enabled | Pass `{ skipRLSSessionStamp: true }` explicitly on maintenance/DDL statements. |
+| SQL Server throws `Cannot apply native RLS session stamping to a SQL Server batch-first DDL or SHOWPLAN statement` | Batch-first DDL (`CREATE VIEW`, `ALTER PROCEDURE`, `CREATE SECURITY POLICY`, etc.) was executed with stamping enabled | Execute DDL over the dedicated maintenance connection or via internal `MarkInternalRLSSessionStampSkip(options, 'ddl-or-non-tx')`. |
+| PostgreSQL throws `Cannot wrap a PostgreSQL non-transactional DDL statement (VACUUM, CREATE/DROP INDEX CONCURRENTLY, CREATE/DROP DATABASE, ALTER SYSTEM, DISCARD) in a native RLS stamping transaction.` | `VACUUM`, `CREATE/DROP INDEX CONCURRENTLY`, `CREATE/DROP DATABASE`, `ALTER SYSTEM`, `DISCARD`, or `TABLESPACE` DDL ran under stamping | Execute maintenance DDL over a dedicated non-RLS maintenance connection or via internal `MarkInternalRLSSessionStampSkip(options, 'ddl-or-non-tx')`. |
 | CRUD `spCreate` / `spUpdate` returns 0 rows after succeeding | Write policy allowed the row, but read policy does not permit the caller to read back what they wrote | Align read and write predicates so any row a caller is allowed to create/update satisfies the read policy. |

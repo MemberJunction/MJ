@@ -40,6 +40,7 @@ import type { RequestHandler, Request, Response, NextFunction } from 'express';
 import { DatabaseProviderBase, UserInfo, GetDiagnosticContext, RLSSessionContext, type IMetadataProvider, type MagicLinkScope, type ReturningVisitorContext, type WidgetGuestContext } from '@memberjunction/core';
 import { SQLServerDataProvider, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
 import { PostgreSQLDataProvider, PostgreSQLProviderConfigData } from '@memberjunction/postgresql-dataprovider';
+import { GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
 import { Metadata, IsValidTimeZone, TIME_ZONE_HEADER } from '@memberjunction/core';
 import { IdentityClaimEngineServer } from '@memberjunction/core-entities-server';
 import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
@@ -1037,11 +1038,26 @@ export const ContextFunction =
     };
   };
 
+/**
+ * Propagates process-wide native RLS session-stamping configuration from `Metadata.Provider`
+ * onto a newly created per-request or read-only provider so per-request GraphQL providers
+ * sharing the same database pool never silently run unstamped when stamping is enabled.
+ */
+function inheritRLSSessionStampingConfig(provider: DatabaseProviderBase): void {
+  const globalProvider = Metadata.Provider; // global-provider-ok: per-request providers inherit process-wide RLS stamping configuration
+  if (globalProvider instanceof GenericDatabaseProvider && provider instanceof GenericDatabaseProvider) {
+    provider.EnableRLSSessionStamping = globalProvider.EnableRLSSessionStamping;
+    provider.LogUnstampedRLSStatements = globalProvider.LogUnstampedRLSStatements;
+    provider.OnUnstampedRLSStatement = globalProvider.OnUnstampedRLSStatement;
+  }
+}
+
 function stampAndTrackMaterializedProvider(
   provider: DatabaseProviderBase,
   sessionId: string | undefined,
   materializedProviders: DatabaseProviderBase[],
 ): DatabaseProviderBase {
+  inheritRLSSessionStampingConfig(provider);
   if (typeof StampProviderOriginSessionId === 'function') {
     StampProviderOriginSessionId(provider, sessionId);
   }
@@ -1281,6 +1297,7 @@ async function createPerRequestProviders(
     p = sqlProvider as unknown as DatabaseProviderBase;
   }
 
+  inheritRLSSessionStampingConfig(p);
   const providers: Array<{ provider: DatabaseProviderBase; type: 'Read-Write' | 'Read-Only' | 'Adhoc-Read-Only' }> = [
     { provider: p, type: 'Read-Write' }
   ];
@@ -1293,6 +1310,7 @@ async function createPerRequestProviders(
   if (isPostgres) {
     const adhocRo = await tryCreatePostgresReadOnlyProvider(PostgreSQLReadOnlyPool.Instance.AdhocPool, 'adhoc-read-only');
     if (adhocRo) {
+      inheritRLSSessionStampingConfig(adhocRo);
       providers.push({ provider: adhocRo, type: 'Adhoc-Read-Only' });
     }
   }
@@ -1306,9 +1324,13 @@ async function createPerRequestProviders(
  * @param dataSources the data sources MJAPI opened at startup
  */
 export async function CreateReadOnlyProvider(dataSources: DataSourceInfo[]): Promise<DatabaseProviderBase | null> {
-  return resolveDbPlatformFromEnv() === 'postgresql'
-    ? tryCreatePostgresReadOnlyProvider(PostgreSQLReadOnlyPool.Instance.Pool, 'read-only')
-    : tryCreateReadOnlyProvider(dataSources);
+  const roProvider = resolveDbPlatformFromEnv() === 'postgresql'
+    ? await tryCreatePostgresReadOnlyProvider(PostgreSQLReadOnlyPool.Instance.Pool, 'read-only')
+    : await tryCreateReadOnlyProvider(dataSources);
+  if (roProvider) {
+    inheritRLSSessionStampingConfig(roProvider);
+  }
+  return roProvider;
 }
 
 /**

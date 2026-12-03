@@ -45,11 +45,6 @@ export interface ExecuteSQLOptions {
    * transaction.
    */
   timeoutMs?: number;
-  /**
-   * When true, skip per-statement native RLS session identity stamping (`sp_set_session_context`).
-   * Reserved for batch-first DDL or low-level bootstrap probes.
-   */
-  skipRLSSessionStamp?: boolean;
 }
 
 /**
@@ -98,8 +93,6 @@ export interface InternalSQLOptions {
   timeoutMs?: number;  // case-violation-ok-legacy-back-compat: matches the lower-case members of this options shape and of ExecuteSQLOptions, which it mirrors
   /** Captured diagnostic context preserved across transaction queues */
   diagnosticContext?: DiagnosticContext;  // case-violation-ok-legacy-back-compat: matches the lower-case members of this options shape
-  /** When true, skip per-statement native RLS session identity stamping for this statement */
-  skipRLSSessionStamp?: boolean;  // case-violation-ok-legacy-back-compat: matches ExecuteSQLOptions which this mirrors
 }
 
 /**
