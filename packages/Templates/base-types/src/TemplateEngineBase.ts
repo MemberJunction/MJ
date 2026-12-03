@@ -20,6 +20,12 @@ export class TemplateEngineBase extends BaseEngine<TemplateEngineBase> {
         Templates: MJTemplateEntityExtended[],
         TemplateContents: MJTemplateContentEntity[],
         TemplateParams: MJTemplateParamEntity[]
+    } = {
+        TemplateContentTypes: [],
+        TemplateCategories: [],
+        Templates: [],
+        TemplateContents: [],
+        TemplateParams: []
     };
 
     public async Config(forceRefresh?: boolean, contextUser?: UserInfo, provider?: IMetadataProvider) {
@@ -28,7 +34,14 @@ export class TemplateEngineBase extends BaseEngine<TemplateEngineBase> {
                 Type: 'dataset',
                 DatasetName: 'Template_Metadata',
                 DatasetResultHandling: "single_property",
-                PropertyName: "_Metadata"
+                PropertyName: "_Metadata",
+                Entities: [
+                    'MJ: Template Content Types',
+                    'MJ: Template Categories',
+                    'MJ: Templates',
+                    'MJ: Template Contents',
+                    'MJ: Template Params'
+                ]
             }
         ]
         await this.Load(c, provider, forceRefresh, contextUser);
@@ -42,21 +55,25 @@ export class TemplateEngineBase extends BaseEngine<TemplateEngineBase> {
         });
     }
 
+    // The getters below return an empty array for a role that cannot read the template entities:
+    // `_Metadata` is one `single_property` dataset, and `AdditionalLoading` reads these getters
+    // during `BaseEngine.Load`, where a throw would stop boot. Callers that must tell "no templates"
+    // from "not readable" check `IsPermissionConstrained` first.
     public get Templates(): MJTemplateEntityExtended[] {
-        return this._Metadata.Templates;
+        return this._Metadata?.Templates ?? [];
     }
 
     public get TemplateContentTypes(): MJTemplateContentTypeEntity[] {
-        return this._Metadata.TemplateContentTypes;
+        return this._Metadata?.TemplateContentTypes ?? [];
     }
     public get TemplateCategories(): MJTemplateCategoryEntity[] {
-        return this._Metadata.TemplateCategories;
+        return this._Metadata?.TemplateCategories ?? [];
     }
     public get TemplateContents(): MJTemplateContentEntity[] {
-        return this._Metadata.TemplateContents;
+        return this._Metadata?.TemplateContents ?? [];
     }
     public get TemplateParams(): MJTemplateParamEntity[] {
-        return this._Metadata.TemplateParams;
+        return this._Metadata?.TemplateParams ?? [];
     }
 
     /**
