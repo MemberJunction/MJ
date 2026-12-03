@@ -248,7 +248,7 @@ import {
     WorkOSProvider,
 } from '@memberjunction/auth-providers';
 
-// @memberjunction/core-entities (534 classes)
+// @memberjunction/core-entities (535 classes)
 import {
     AIAgentPermissionProvider,
     AISkillPermissionProvider,
@@ -624,6 +624,7 @@ import {
     MJMaterializedResultQueryEntity,
     MJMeetingEntity,
     MJMeetingParticipantEntity,
+    MJMessagingBotEntity,
     MJNumberPoolEntity,
     MJOAuthAuthServerMetadataCacheEntity,
     MJOAuthAuthorizationStateEntity,
@@ -2503,6 +2504,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJMaterializedResultQueryEntity,
     MJMeetingEntity,
     MJMeetingParticipantEntity,
+    MJMessagingBotEntity,
     MJNumberPoolEntity,
     MJOAuthAuthServerMetadataCacheEntity,
     MJOAuthAuthorizationStateEntity,
@@ -2651,11 +2653,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJWorkQueueMessageEntity,
     MJWorkQueueSubscriptionEntity,
     MJWorkQueueTopicEntity,
-    MJWorkQueueTransportEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJWorkQueueTransportEntity,
     MJWorkspaceEntity,
     MJWorkspaceItemEntity,
     MJvwLatestFeatureValuesEntity,
@@ -2855,11 +2857,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     OracleExternalDataSourceDriver,
     PostgresExternalDataSourceDriver,
     SnowflakeExternalDataSourceDriver,
-    SQLServerExternalDataSourceDriver,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    SQLServerExternalDataSourceDriver,
     MJFeaturePipelineVersionEntityExtended,
     MJRecordProcessEntityExtended,
     GeocodioGeocodingProvider,
@@ -3059,11 +3061,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     CreateEntityAction,
     DescribeEntityAction,
     ListMyEntitiesAction,
-    ModifyEntityAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    ModifyEntityAction,
     ValidateEntitySchemaAction,
     RecordProcessCancelRunServerOperation,
     RecordProcessGetRunStatusServerOperation,
@@ -3263,11 +3265,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     AgentEvalDriver,
     DecisionEvalDriver,
     PromptEvalDriver,
-    RubricCalibrationTestDriver,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    RubricCalibrationTestDriver,
     ComputerUseAction,
     ComputerUseTestDriver,
     DecisionFeaturePipelineDriver,
@@ -3467,11 +3469,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     RunStoredQueryAction,
     ScheduleNextAgentWakeAction,
     ScheduledGeocodingAction,
-    ScopedSearchAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    ScopedSearchAction,
     SearchAction,
     SearchEntityAction,
     SearchQueryCatalogAction,
@@ -3574,7 +3576,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1484;
+export const CLASS_REGISTRATIONS_COUNT = 1485;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

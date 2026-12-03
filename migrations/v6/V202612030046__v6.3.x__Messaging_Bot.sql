@@ -1320,11 +1320,11 @@ BEGIN
     SELECT * FROM [${flyway:defaultSchema}].[vwMessagingBots] WHERE [ID] = (SELECT [ID] FROM @InsertedRow)
 END
 GO
-GRANT EXECUTE ON [${flyway:defaultSchema}].[spCreateMessagingBot] TO [cdp_Developer], [cdp_Integration];
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spCreateMessagingBot] TO [cdp_Developer];
 
 /* spCreate Permissions for MJ: Messaging Bots */
 
-GRANT EXECUTE ON [${flyway:defaultSchema}].[spCreateMessagingBot] TO [cdp_Developer], [cdp_Integration];
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spCreateMessagingBot] TO [cdp_Developer];
 
 /* spUpdate SQL for MJ: Messaging Bots */
 -----------------------------------------------------------------
@@ -1392,7 +1392,7 @@ BEGIN
 END
 GO
 
-GRANT EXECUTE ON [${flyway:defaultSchema}].[spUpdateMessagingBot] TO [cdp_Developer], [cdp_Integration]
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spUpdateMessagingBot] TO [cdp_Developer]
 GO
 
 ------------------------------------------------------------
@@ -1424,7 +1424,7 @@ GO
 
 /* spUpdate Permissions for MJ: Messaging Bots */
 
-GRANT EXECUTE ON [${flyway:defaultSchema}].[spUpdateMessagingBot] TO [cdp_Developer], [cdp_Integration];
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spUpdateMessagingBot] TO [cdp_Developer];
 
 /* spDelete SQL for MJ: Messaging Bots */
 -----------------------------------------------------------------
@@ -1462,11 +1462,11 @@ BEGIN
         SELECT @ID AS [ID] -- Return the primary key values to indicate we successfully deleted the record
 END
 GO
-GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteMessagingBot] TO [cdp_Developer], [cdp_Integration];
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteMessagingBot] TO [cdp_Developer];
 
 /* spDelete Permissions for MJ: Messaging Bots */
 
-GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteMessagingBot] TO [cdp_Developer], [cdp_Integration];
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteMessagingBot] TO [cdp_Developer];
 
 /* spDelete SQL for MJ: AI Agents */
 -----------------------------------------------------------------
