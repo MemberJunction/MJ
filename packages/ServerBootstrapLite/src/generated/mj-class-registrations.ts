@@ -1302,7 +1302,7 @@ import {
     UserRoutineDispatcherDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (118 classes)
+// @memberjunction/core-entities-server (124 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1339,6 +1339,7 @@ import {
     MJAPIApplicationScopeEntityServer,
     MJAPIKeyScopeEntityServer,
     MJActionEntityServer,
+    MJAgentChannelEntityServer,
     MJApplicationEntityServer,
     MJArtifactEntityServer,
     MJArtifactGuestShareLinkEntityServer,
@@ -1355,9 +1356,14 @@ import {
     MJComponentEntityServer,
     MJContentSourceEntityServer,
     MJContentSourceTypeEntityServer,
+    MJConversationArtifactEntityServer,
+    MJConversationBranchEntityServer,
+    MJConversationDetailArtifactEntityServer,
     MJConversationDetailAttachmentEntityServer,
     MJConversationDetailEntityServer,
+    MJConversationDetailRatingEntityServer,
     MJConversationEntityServer,
+    MJConversationSkillEntityServer,
     MJDashboardEntityServer,
     MJDataContextItemEntityServer,
     MJDuplicateRunEntityServer,
@@ -2781,6 +2787,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJAPIApplicationScopeEntityServer,
     MJAPIKeyScopeEntityServer,
     MJActionEntityServer,
+    MJAgentChannelEntityServer,
     MJApplicationEntityServer,
     MJArtifactEntityServer,
     MJArtifactGuestShareLinkEntityServer,
@@ -2797,9 +2804,14 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJComponentEntityServer,
     MJContentSourceEntityServer,
     MJContentSourceTypeEntityServer,
+    MJConversationArtifactEntityServer,
+    MJConversationBranchEntityServer,
+    MJConversationDetailArtifactEntityServer,
     MJConversationDetailAttachmentEntityServer,
     MJConversationDetailEntityServer,
+    MJConversationDetailRatingEntityServer,
     MJConversationEntityServer,
+    MJConversationSkillEntityServer,
     MJDashboardEntityServer,
     MJDataContextItemEntityServer,
     MJDuplicateRunEntityServer,
@@ -2953,16 +2965,16 @@ const CLASS_REGISTRATIONS_5: any[] = [
     GetListRecordsAction,
     GetMetadataAction,
     GetMyAgentContextAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_6: any[] = [
     GetMyCalendarAndAvailabilityAction,
     GetObjectAction,
     GetRecordAction,
     GetRecordListMembershipAction,
     GetRecordsAction,
     GetRoutineRunResultsAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_6: any[] = [
     GetSignatureStatusAction,
     GetSkillDetailsAction,
     GetStockPriceAction,
@@ -3159,7 +3171,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1379;
+export const CLASS_REGISTRATIONS_COUNT = 1385;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

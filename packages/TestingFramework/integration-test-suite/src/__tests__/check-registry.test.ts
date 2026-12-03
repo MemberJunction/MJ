@@ -160,6 +160,7 @@ import { CanonWave4ProposalLedgerChecks } from '../checks/canon-wave4-proposal-l
 import { CanonWave4ContextResolverChecks } from '../checks/canon-wave4-context-resolver.checks';
 import { CanonWave4InstancePrecedenceChecks } from '../checks/canon-wave4-instance-precedence.checks';
 import { CanonWave5PromotionChecks } from '../checks/canon-wave5-promotion.checks';
+import { ConversationReadHardeningChecks } from '../checks/conversation-read-hardening.checks';
 
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
 
@@ -383,6 +384,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['canon-wave4-proposal-ledger', CanonWave4ProposalLedgerChecks, 3], // W4L1-W4L3 Wave 4 Slice 4.2 proposal ledger, Frozen Test #8, non-waking settlement & D43 source retraction (IT213)
         ['canon-wave4-context-resolver', CanonWave4ContextResolverChecks, 4], // W4C1-W4C4 Wave 4 Slice 4.3 CanonContextResolver, Frozen Test #7, D11/D13/D37/D44/D47/D63/D64 & real BaseAgent route (IT214)
         ['canon-wave4-instance-precedence', CanonWave4InstancePrecedenceChecks, 3], // W4I1-W4I3 Wave 4 Slice 4.5 D62 agent instance instructions, persona precedence & owner-first conflict routing (IT215)
+        ['conversation-read-hardening', ConversationReadHardeningChecks, 9], // CRH1-CRH9 conversation read authorization, child entities, feedback queries, single-record reads, counts, role grants & support audit, mentions, anchored writes, PG caller SQL (IT216)
         ['canon-wave5-promotion', CanonWave5PromotionChecks, 3], // W5P1-W5P3 Wave 5 Slices 5.1-5.6 & Frozen Tests #9-#12: D28/D29/D30/D31/D32/D33/D34/D37/D41/D42/D43/D54/D61/D63/D67 (IT217)
     ];
 
@@ -517,6 +519,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'conversation-authorship-client': 13,
         'conversation-delete-client': 3,
         'conversation-compaction': 23,
+        'conversation-read-hardening': 9,
         'dataset-cache': 4,
         'diagnostics': 4,
         'docs-slides-sheets-library': 10,
@@ -770,7 +773,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(316);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(317);
     });
 });
 
@@ -902,6 +905,14 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'conversation-delete-client.CD1',
         'conversation-delete-client.CD2',
         'conversation-delete-client.CD3',
+        'conversation-read-hardening.CRH1',
+        'conversation-read-hardening.CRH2',
+        'conversation-read-hardening.CRH3',
+        'conversation-read-hardening.CRH4',
+        'conversation-read-hardening.CRH5',
+        'conversation-read-hardening.CRH6',
+        'conversation-read-hardening.CRH7',
+        'conversation-read-hardening.CRH8',
         'docs-semantic-graph.DSG2',
         'docs-semantic-graph.DSG3',
         'docs-semantic-graph.DSG4',
