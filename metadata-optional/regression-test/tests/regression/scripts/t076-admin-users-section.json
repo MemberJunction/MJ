@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "1b9b6f0c",
-  "RecordedAt": "2026-11-22T19:01:16.836Z",
+  "RecordedAt": "2026-12-03T07:51:18.115Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,20 +14,20 @@
   ],
   "Steps": [
     {
-      "Instruction": "Switch to Admin application via application switcher dropdown next to the logo.",
-      "UrlBefore": "http://localhost:4200/",
+      "Instruction": "We are on the Home page. First, open the application switcher dropdown next to the logo to switch to the Admin application.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Switch application \u2014 current: Home",
+          "Name": "Switch application — current: Home",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 62,
             "YMin": 12,
-            "XMax": 168,
+            "XMax": 172,
             "YMax": 48
           }
         }
@@ -35,14 +35,11 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
-      },
-      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/home/Home"
       }
     },
     {
-      "Instruction": "The application switcher dialog is open. I need to click on 'Admin'. Element [28] in the interactive elements list is link 'Admin' (or element [85] button 'Admin'). Let's click index 28.",
+      "Instruction": "The application switcher modal is open. I see 'Admin' at index 26 in the interactive elements list. Clicking it will switch to the Admin application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -51,13 +48,13 @@
         "Target": {
           "Role": "link",
           "Name": "Admin",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[24]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[22]",
           "Scope": "group:All applications",
           "BoundingBox": {
-            "XMin": 788,
-            "YMin": 793,
-            "XMax": 1063,
-            "YMax": 871
+            "XMin": 217,
+            "YMin": 811,
+            "XMax": 492,
+            "YMax": 890
           }
         }
       },
@@ -67,11 +64,11 @@
         "UrlPattern": "http://localhost:4200/app/home/Home"
       },
       "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users"
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access"
       }
     },
     {
-      "Instruction": "We are now on Admin -> Identity & Access -> Users. We need to reach the first checkpoint 'users-bulk-selection'. Let's select one or two user checkboxes (or 'Select All'), verify the contextual bulk-a",
+      "Instruction": "We are on the Admin -> Identity & Access -> Users page. For the first checkpoint (users-bulk-selection), I will select the checkboxes for the first two user rows (Anonymous and %authUsername%) to trig",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users",
       "Action": {
         "Method": "click",
@@ -80,13 +77,13 @@
         "Target": {
           "Role": "checkbox",
           "Name": "Select Anonymous",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-user-management[1]/mj-page-body-interior[1]/div[1]/div[2]/div[1]/div[1]/input[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-user-management[1]/mj-page-body-interior[1]/div[1]/div[2]/div[1]/div[1]/input[1]",
           "Scope": "list:Users list",
           "BoundingBox": {
             "XMin": 301,
-            "YMin": 451,
+            "YMin": 481,
             "XMax": 321,
-            "YMax": 471
+            "YMax": 501
           }
         }
       },
@@ -97,7 +94,32 @@
       }
     },
     {
-      "Instruction": "Checkpoint (1) 'users-bulk-selection' requires: select user checkboxes / Select All to show the contextual bulk-action toolbar (Enable, Disable, Assign Role, Delete, Clear), confirm it appears, then c",
+      "Instruction": "We are on the Admin -> Identity & Access -> Users page. For the first checkpoint (users-bulk-selection), I will select the checkboxes for the first two user rows (Anonymous and %authUsername%) to trig",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "checkbox",
+          "Name": "Select %authUsername%",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-user-management[1]/mj-page-body-interior[1]/div[1]/div[3]/div[1]/div[1]/input[1]",
+          "Scope": "list:Users list",
+          "BoundingBox": {
+            "XMin": 301,
+            "YMin": 583,
+            "XMax": 321,
+            "YMax": 603
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "Two users are selected and the contextual bulk-action toolbar is visible with '2 users selected', Clear, Enable, Disable, Assign Role, and Delete buttons. Setting checkpointReached to 'users-bulk-sele",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users",
       "Action": {
         "Method": "click",
@@ -106,13 +128,13 @@
         "Target": {
           "Role": "button",
           "Name": "Clear selection",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-user-management[1]/div[1]/div[1]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-user-management[1]/div[1]/div[1]/button[1]",
           "Scope": "toolbar:Bulk actions",
           "BoundingBox": {
-            "XMin": 409,
-            "YMin": 352,
-            "XMax": 489,
-            "YMax": 386
+            "XMin": 423,
+            "YMin": 382,
+            "XMax": 504,
+            "YMax": 416
           }
         }
       },
@@ -123,7 +145,7 @@
       }
     },
     {
-      "Instruction": "The bulk toolbar has disappeared after clicking Clear, completing checkpoint (1) users-bulk-selection. Now moving to checkpoint (2) users-filter-popover: click 'Filters' button (element 20) to open th",
+      "Instruction": "The bulk-action toolbar has disappeared after clicking Clear. Now I will click the 'Filters' button (index 21) to open the filter popover for checkpoint (2) users-filter-popover.",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users",
       "Action": {
         "Method": "click",
@@ -132,13 +154,13 @@
         "Target": {
           "Role": "button",
           "Name": "Filters",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-user-management[1]/mj-page-header-interior[1]/div[1]/div[2]/div[1]/mj-filter-popover[1]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-user-management[1]/mj-page-header-interior[1]/div[1]/div[2]/div[1]/mj-filter-popover[1]/button[1]",
           "Scope": "search:Filter users",
           "BoundingBox": {
-            "XMin": 1148,
-            "YMin": 278,
+            "XMin": 1145,
+            "YMin": 308,
             "XMax": 1247,
-            "YMax": 311
+            "YMax": 341
           }
         }
       },
@@ -149,7 +171,7 @@
       }
     },
     {
-      "Instruction": "We are now at checkpoint (2) users-filter-popover. The filter panel is open. I will click 'Inactive' (Index 85) to apply a status filter, verify the count updates, then click 'Reset filters' (Index 87",
+      "Instruction": "The Filters popover is open, showing Status (All, Active, Inactive) and Role dropdown. I will click 'Inactive' (index 85) to apply a Status filter and observe the updated count badge and filtered list",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users",
       "Action": {
         "Method": "click",
@@ -161,10 +183,10 @@
           "Selector": "xpath=/html/body[1]/div[1]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[1]/mj-filter-field[1]/label[1]/div[1]/mj-filter-chip[3]/button[1]",
           "Scope": "dialog:Filters",
           "BoundingBox": {
-            "XMin": 1060,
-            "YMin": 378,
-            "XMax": 1131,
-            "YMax": 407
+            "XMin": 1061,
+            "YMin": 408,
+            "XMax": 1135,
+            "YMax": 437
           }
         }
       },
@@ -175,7 +197,7 @@
       }
     },
     {
-      "Instruction": "The status filter 'Inactive' resulted in 0 of 166 users (narrowed list/valid no-results state), updating the count badge and filter indicator. Now clicking 'Reset filters' to clear the filter and rest",
+      "Instruction": "The Inactive status filter is applied, showing '0 of 168 users', 'No users found', and the 'Filters 1' indicator. Setting checkpointReached to 'users-filter-popover' and clicking 'Clear all' (index 24",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users",
       "Action": {
         "Method": "click",
@@ -183,14 +205,14 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Reset filters",
-          "Selector": "xpath=/html/body[1]/div[1]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[2]/button[1]",
+          "Name": "Clear all",
+          "Selector": "xpath=/html/body[1]/div[1]/div[1]/div[2]/div[1]/div[1]/button[1]",
           "Scope": "dialog:Filters",
           "BoundingBox": {
-            "XMin": 1119,
-            "YMin": 510,
+            "XMin": 1170,
+            "YMin": 360,
             "XMax": 1230,
-            "YMax": 539
+            "YMax": 382
           }
         }
       },
@@ -201,7 +223,7 @@
       }
     },
     {
-      "Instruction": "The filters have been reset and the full user list has returned (166 of 166 users). This completes checkpoint (2) users-filter-popover. Now I will move to checkpoint (3) users-card-expand: click a use",
+      "Instruction": "The filters are cleared and the full list of 168 users is restored. Now I will click the user card header for %authUsername% (index 29) to expand it for checkpoint (3) users-card-expand.",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users",
       "Action": {
         "Method": "click",
@@ -209,14 +231,14 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "A\nAnonymous\n\nanonymous@magic-link.local\n\nACTIVE",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-user-management[1]/mj-page-body-interior[1]/div[1]/div[2]/div[1]",
+          "Name": "CU\n%authUsername%\n\n%authUsername%\n\nACTIVE",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-user-management[1]/mj-page-body-interior[1]/div[1]/div[3]/div[1]",
           "Scope": "list:Users list",
           "BoundingBox": {
             "XMin": 273,
-            "YMin": 417,
+            "YMin": 549,
             "XMax": 1247,
-            "YMax": 505
+            "YMax": 637
           }
         }
       },
@@ -227,7 +249,7 @@
       }
     },
     {
-      "Instruction": "I clicked on a user card header to expand it. The card is now expanded, showing the stats section (Type, Full Name, Created, Updated) and the 'Assigned Roles' section ('No roles assigned to this user'",
+      "Instruction": "The user card for %authUsername% is expanded, showing the stats section (Type, Full Name, Created, Updated) and Assigned Roles (INTEGRATION, UI). Setting checkpointReached to 'users-card-expand' and c",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users",
       "Action": {
         "Method": "click",
@@ -235,14 +257,14 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Toggle user details",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-user-management[1]/mj-page-body-interior[1]/div[1]/div[2]/div[1]/div[3]/button[1]",
+          "Name": "CU\n%authUsername%\n\n%authUsername%\n\nACTIVE",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-user-management[1]/mj-page-body-interior[1]/div[1]/div[3]/div[1]",
           "Scope": "list:Users list",
           "BoundingBox": {
-            "XMin": 1179,
-            "YMin": 358,
-            "XMax": 1223,
-            "YMax": 402
+            "XMin": 273,
+            "YMin": 366,
+            "XMax": 1247,
+            "YMax": 454
           }
         }
       },
@@ -261,8 +283,8 @@
     }
   ],
   "EndCheckpoints": [
-    "users-card-expand",
     "users-bulk-selection",
-    "users-filter-popover"
+    "users-filter-popover",
+    "users-card-expand"
   ]
 }
