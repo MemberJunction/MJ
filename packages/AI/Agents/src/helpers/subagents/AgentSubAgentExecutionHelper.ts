@@ -23,12 +23,12 @@ import {
 import type { ChatMessage } from '@memberjunction/ai';
 import { AIEngine } from '@memberjunction/aiengine';
 import { IsVerboseLoggingEnabled, LogError, LogStatus } from '@memberjunction/core';
-import type { MJAIAgentRelationshipEntity } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
 import _ from 'lodash';
 import { AgentRunner } from '../../AgentRunner';
 import type { PayloadChangeResultSummary } from '../../PayloadManager';
 import type { SubAgentConsultRecord } from '../../sub-agent-consult';
+import { FindActiveAgentRelationship } from '../../agent-relationship-lookup';
 import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
 import type { AgentRunContext } from '../AgentRunContext';
 import type { BaseAgentSubAgentHelper } from './BaseAgentSubAgentHelper';
@@ -87,29 +87,10 @@ export class AgentSubAgentExecutionHelper {
         contextMessage?: ChatMessage,
         consultQuestion?: string | null
     ): ChatMessage[] {
-        const engine = AIEngine.Instance;
         let messages: ChatMessage[] = [];
 
-        const chainIDs =
-            typeof engine.GetAgentInheritanceChain === 'function'
-                ? engine.GetAgentInheritanceChain(params.agent.ID).map((a) => a.ID).reverse()
-                : [params.agent.ID];
-        const relByAgentId = new Map<string, MJAIAgentRelationshipEntity>();
-        for (const r of engine.AgentRelationships) {
-            if (UUIDsEqual(r.SubAgentID, subAgent.ID)) {
-                const key = r.AgentID.toLowerCase();
-                if (!relByAgentId.has(key)) {
-                    relByAgentId.set(key, r);
-                }
-            }
-        }
-        let relationship: MJAIAgentRelationshipEntity | undefined;
-        for (const cid of chainIDs) {
-            relationship = relByAgentId.get(cid.toLowerCase());
-            if (relationship) {
-                break;
-            }
-        }
+        // A row's MessageMode / MaxMessages apply to every dispatch of the pair, child-style included.
+        const relationship = FindActiveAgentRelationship(params.agent.ID, subAgent.ID);
 
         const effectiveSubProps = SafeResolveEffectiveAgentProperties(subAgent);
         const messageMode = relationship?.MessageMode || effectiveSubProps?.MessageMode || subAgent.MessageMode || 'None';
