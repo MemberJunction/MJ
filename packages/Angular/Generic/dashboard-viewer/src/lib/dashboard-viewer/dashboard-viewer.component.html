@@ -167,7 +167,7 @@
                   <i class="fa-solid fa-grip-vertical card-grid-grip-icon" aria-hidden="true"></i>
                 }
                 <span class="card-grid-customize-title">
-                  {{ placement.title || placement.widgetRef.componentName || placement.widgetRef.compiledWidgetClassName || placement.config?.type || placement.placementId }}
+                  {{ GetCardGridPlacementTitle(placement) }}
                 </span>
                 @if (!IsMobileCardGrid) {
                   <span class="card-grid-width-badge">
@@ -185,13 +185,13 @@
                 </span>
               </div>
               <div class="card-grid-customize-actions">
-                @if (IsMobileCardGrid && CanMutateCardGridPlacement(placement)) {
+                @if (CanMutateCardGridPlacement(placement)) {
                   <button
                     type="button"
                     class="card-grid-move-pill"
                     data-move-up="true"
                     [disabled]="!CanMoveCardGridPlacement(idx, -1, placement)"
-                    [attr.aria-label]="'Move ' + (placement.title || placement.placementId) + ' up'"
+                    [attr.aria-label]="'Move ' + GetCardGridPlacementTitle(placement) + ' up'"
                     title="Move up"
                     (click)="OnMoveCardGridPlacement(placement, -1); $event.stopPropagation()">
                     <i class="fa-solid fa-arrow-up" aria-hidden="true"></i>
@@ -201,7 +201,7 @@
                     class="card-grid-move-pill"
                     data-move-down="true"
                     [disabled]="!CanMoveCardGridPlacement(idx, 1, placement)"
-                    [attr.aria-label]="'Move ' + (placement.title || placement.placementId) + ' down'"
+                    [attr.aria-label]="'Move ' + GetCardGridPlacementTitle(placement) + ' down'"
                     title="Move down"
                     (click)="OnMoveCardGridPlacement(placement, 1); $event.stopPropagation()">
                     <i class="fa-solid fa-arrow-down" aria-hidden="true"></i>
@@ -247,7 +247,7 @@
                 @if (placement.icon) {
                   <i [class]="placement.icon" aria-hidden="true"></i>
                 }
-                <span>{{ placement.title || placement.widgetRef.componentName || placement.widgetRef.compiledWidgetClassName || placement.config?.type || placement.placementId }}</span>
+                <span>{{ GetCardGridPlacementTitle(placement) }}</span>
               </div>
               <div class="card-grid-item__meta">
                 @if (placement.locked) {
@@ -440,4 +440,12 @@
       ActionIcon="fa-solid fa-plus"
       (Action)="OnAddPanelClick()" />
   }
+
+  <!-- Visually hidden live region announcing Card Grid keyboard/drag reorder changes -->
+  <div
+    class="card-grid-sr-only"
+    role="status"
+    aria-live="polite"
+    aria-atomic="true"
+    data-card-grid-live-region="true">{{ CardGridLiveAnnouncement }}</div>
 </div>
