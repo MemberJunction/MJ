@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
-    LogError,
     RunView,
     UserInfo,
     WellKnownUserSource,

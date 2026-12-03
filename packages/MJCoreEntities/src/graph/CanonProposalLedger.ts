@@ -138,6 +138,12 @@ export const GRAPH_PROPOSAL_BLIND_REVIEW_OPERATION = 'Canon.LearningCycleProposa
 export const GRAPH_PROPOSAL_FLEET_STATS_READ_OPERATION = 'Canon.LearningCycleProposal.FleetStatsRead';
 
 /**
+ * Server-only read operation key authorizing D28 Provisional extension count queries during
+ * steward review queue loading and batch-settlement cap checks (Finding 1164).
+ */
+export const GRAPH_PROPOSAL_PROVISIONAL_EXTENSION_READ_OPERATION = 'Canon.LearningCycleProposal.ProvisionalExtensionRead';
+
+/**
  * Server-only operation key authorizing an Owner or per-graph Approve steward to reset a `'Failed'`
  * AI review state back to `'Pending'` with `AIReviewAttemptCount = 0` (Finding 756).
  */

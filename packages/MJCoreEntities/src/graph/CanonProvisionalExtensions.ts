@@ -20,7 +20,7 @@ import { EscapeSQLString, NormalizeUUID, UUIDSet } from '@memberjunction/global'
 import type { MJAIAgentLearningCycleProposalEntity } from '../generated/entity_subclasses';
 import { ReadKnowledgeHubSettingsWithSystemAuthority } from './CanonKnowledgeHubSettings';
 import {
-    GRAPH_PROPOSAL_PROVISIONAL_EXPIRY_OPERATION,
+    GRAPH_PROPOSAL_PROVISIONAL_EXTENSION_READ_OPERATION,
     PROPOSAL_LEDGER_ENTITY,
 } from './CanonProposalLedger';
 import { RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE } from './CanonProposalOverrule';
@@ -95,7 +95,7 @@ export async function CountStoredProvisionalExtensions(
     const rv = RunView.FromMetadataProvider(provider);
     const res = await ServerOperationScopeManager.Instance.RunWithAuthority(
         {
-            operationKey: GRAPH_PROPOSAL_PROVISIONAL_EXPIRY_OPERATION,
+            operationKey: GRAPH_PROPOSAL_PROVISIONAL_EXTENSION_READ_OPERATION,
             source: 'ServerEngine',
             allowedEntities: [PROPOSAL_LEDGER_ENTITY],
             userId: contextUser.ID,
@@ -183,7 +183,7 @@ export async function CountStoredProvisionalExtensionsBatch(
             const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
             const res = await ServerOperationScopeManager.Instance.RunWithAuthority(
                 {
-                    operationKey: GRAPH_PROPOSAL_PROVISIONAL_EXPIRY_OPERATION,
+                    operationKey: GRAPH_PROPOSAL_PROVISIONAL_EXTENSION_READ_OPERATION,
                     source: 'ServerEngine',
                     allowedEntities: [PROPOSAL_LEDGER_ENTITY],
                     userId: contextUser.ID,

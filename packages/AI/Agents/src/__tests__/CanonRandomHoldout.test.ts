@@ -66,11 +66,13 @@ describe('CanonRandomHoldout (Slice 5.5 / D34)', () => {
         expect(CANON_CONTEXT_SETTING_KEYS.RandomHoldoutRate).toBe('canon.randomHoldout.rate');
     });
 
-    it('clamps host config random holdout rate to [0, 0.5]', () => {
+    it('Finding 597 / D38: validates host config random holdout rate in [0, 1] without silently clamping values > 0.5', () => {
         expect(ClampConfigRandomHoldoutRate(undefined)).toBe(0);
         expect(ClampConfigRandomHoldoutRate(-0.2)).toBe(0);
         expect(ClampConfigRandomHoldoutRate(0.25)).toBe(0.25);
-        expect(ClampConfigRandomHoldoutRate(0.95)).toBe(0.5);
+        expect(ClampConfigRandomHoldoutRate(0.75)).toBe(0.75);
+        expect(ClampConfigRandomHoldoutRate(1.0)).toBe(1.0);
+        expect(ClampConfigRandomHoldoutRate(1.5)).toBe(0);
     });
 
     it('returns all concepts untouched when disabled (even if HoldoutRate = 1.0)', () => {

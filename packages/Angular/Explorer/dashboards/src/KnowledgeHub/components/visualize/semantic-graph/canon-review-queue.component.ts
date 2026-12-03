@@ -252,13 +252,15 @@ export class CanonReviewQueueComponent extends BaseAngularComponent implements O
             this.cdr.detectChanges();
             return;
         }
-        await this.executeServerSettlement({
+        const anySucceeded = await this.executeServerSettlement({
             RequestIDs: group.Items.map((i) => i.RequestID),
             Decision: 'Provisional',
             ExtensionReason: reason,
             ResponseText: null,
         });
-        delete this.GroupExtensionReasonByGroupID[group.GroupID];
+        if (anySucceeded) {
+            delete this.GroupExtensionReasonByGroupID[group.GroupID];
+        }
     }
 
     /**
@@ -386,7 +388,7 @@ export class CanonReviewQueueComponent extends BaseAngularComponent implements O
         readonly ItemOverruleReasons?: Readonly<Record<string, string>>;
         readonly ExtensionReason?: string | null;
         readonly ResponseText?: string | null;
-    }): Promise<void> {
+    }): Promise<boolean> {
         this.IsSettling = true;
         this.LoadError = null;
         this.StatusBanner = null;
@@ -402,8 +404,10 @@ export class CanonReviewQueueComponent extends BaseAngularComponent implements O
                 failedMessages.push(result.ErrorMessage);
             }
             await this.finalizeSettlementUI(settledIds, failedIds, failedMessages, input.Decision);
+            return settledIds.length > 0;
         } catch (err) {
             this.LoadError = err instanceof Error ? err.message : String(err);
+            return false;
         } finally {
             this.IsSettling = false;
             this.cdr.detectChanges();

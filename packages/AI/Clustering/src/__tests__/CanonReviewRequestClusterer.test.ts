@@ -790,9 +790,12 @@ describe('CanonReviewRequestClusterer & CanonStewardGovernance (Wave 5 Slice 5.4
     });
 
     describe('D41 BuildCanonFleetView (Findings 600, 979, 980, 981, 1047, 1054, 1056, 1116)', () => {
-        it('matches canonical batch-runner agreement numbers on identical data, returns thresholds, handles rejected ProposedPayload, respects history cap/truncation, and asserts LogError on invalid settings', async () => {
+        function createFleetViewComparisonFixture(): {
+            viewer: UserInfo;
+            provider: MockCanonMetadataProvider;
+            wasSettingsQueriedAsSystemUser: () => boolean;
+        } {
             const viewer = makeUser(STEWARD_USER_ID);
-            const logSpy = vi.spyOn(CoreModule, 'LogError').mockImplementation(() => undefined);
             vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockImplementation(async (_u, graphId) =>
                 UUIDsEqual(graphId, GRAPH_READABLE_A) || UUIDsEqual(graphId, GRAPH_READABLE_B),
             );
@@ -802,7 +805,6 @@ describe('CanonReviewRequestClusterer & CanonStewardGovernance (Wave 5 Slice 5.4
             const humanReqIds = Array.from({ length: 15 }, (_, idx) => makeUuid('70000001', idx + 1));
             const sysReqId = makeUuid('70000099', 1);
             const proposalsForA = [
-                // 11 blind agreed Term proposals (using AppliedGraphConceptID)
                 ...Array.from({ length: 11 }, (_, idx) => ({
                     ID: makeUuid('50000000', idx + 1),
                     PrimaryScopeRecordID: GRAPH_READABLE_A,
@@ -816,7 +818,6 @@ describe('CanonReviewRequestClusterer & CanonStewardGovernance (Wave 5 Slice 5.4
                     HumanOverruleReason: null,
                     ReviewBrief: JSON.stringify({ IsRecommendationHidden: true }),
                 })),
-                // 1 REJECTED blind overruled Term proposal with NULL AppliedGraphConceptID -> MUST resolve via ProposedPayload (Finding 979!)
                 {
                     ID: makeUuid('50000000', 12),
                     PrimaryScopeRecordID: GRAPH_READABLE_A,
@@ -830,7 +831,6 @@ describe('CanonReviewRequestClusterer & CanonStewardGovernance (Wave 5 Slice 5.4
                     HumanOverruleReason: 'Insufficient evidence from source chunk',
                     ReviewBrief: JSON.stringify({ IsRecommendationHidden: true }),
                 },
-                // 2 visible-recommendation agreed proposals -> count in DecisionCount/Overall, NOT in BlindDecisionCount (Finding 1047!)
                 ...Array.from({ length: 2 }, (_, idx) => ({
                     ID: makeUuid('50000050', idx + 1),
                     PrimaryScopeRecordID: GRAPH_READABLE_A,
@@ -844,7 +844,6 @@ describe('CanonReviewRequestClusterer & CanonStewardGovernance (Wave 5 Slice 5.4
                     HumanOverruleReason: null,
                     ReviewBrief: JSON.stringify({ IsRecommendationHidden: false }),
                 })),
-                // 1 auto-promoted row -> MUST be excluded from human counts!
                 {
                     ID: makeUuid('50000090', 1),
                     PrimaryScopeRecordID: GRAPH_READABLE_A,
@@ -858,7 +857,6 @@ describe('CanonReviewRequestClusterer & CanonStewardGovernance (Wave 5 Slice 5.4
                     HumanOverruleReason: null,
                     ReviewBrief: JSON.stringify({ IsRecommendationHidden: true }),
                 },
-                // 1 system-settled row -> MUST be excluded from human counts!
                 {
                     ID: makeUuid('50000091', 1),
                     PrimaryScopeRecordID: GRAPH_READABLE_A,
@@ -937,12 +935,21 @@ describe('CanonReviewRequestClusterer & CanonStewardGovernance (Wave 5 Slice 5.4
                 return makeOkResult([]);
             });
 
+            return {
+                viewer,
+                provider,
+                wasSettingsQueriedAsSystemUser: () => settingsQueriedAsSystemUser,
+            };
+        }
+
+        it('returns thresholds, handles rejected ProposedPayload, respects history cap/truncation, and asserts LogError on invalid settings', async () => {
+            const logSpy = vi.spyOn(CoreModule, 'LogError').mockImplementation(() => undefined);
+            const { viewer, provider, wasSettingsQueriedAsSystemUser } = createFleetViewComparisonFixture();
+
             const fleet = await BuildCanonFleetView(viewer, provider as IMetadataProvider);
 
-            expect(settingsQueriedAsSystemUser).toBe(true);
-            // Finding 1116: actually assert LogError was invoked for the invalid threshold setting
+            expect(wasSettingsQueriedAsSystemUser()).toBe(true);
             expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('minDecisionCount'));
-            // Finding 1056: Fleet View returns the active autonomy-suggestion thresholds used
             expect(fleet.AutonomySuggestionThresholds).toEqual({ MinDecisionCount: 50, MinAgreementRate: 0.95 });
             expect(fleet.HistoryLimitPerGraph).toBe(16);
             expect(fleet.HistoryTruncated).toBe(true);
@@ -959,8 +966,20 @@ describe('CanonReviewRequestClusterer & CanonStewardGovernance (Wave 5 Slice 5.4
             expect(rowA?.OverallAgreedWithAICount).toBe(13);
             expect(rowA?.OverruleReasonCounts).toEqual([{ Category: 'Insufficient Evidence', Count: 1 }]);
 
-            // Finding 1054: running the batch runner's canonical loader + aggregator on the EXACT same data
-            // produces identical per-graph decision-class counts, blind rates, and suggestions as BuildCanonFleetView!
+            // Graph B: Policy class D32-blocked -> AutonomySuggestion false even with 100% agreement
+            const rowB = fleet.Rows.find((r) => UUIDsEqual(r.GraphID, GRAPH_READABLE_B));
+            expect(rowB?.DecisionClass).toBe('Create Canon Concept:Policy');
+            expect(rowB?.AutonomySuggestion).toBe(false);
+            expect(CategorizeOverruleReason('Withdrawn by proposer')).toBe('Withdrawn');
+            logSpy.mockRestore();
+        });
+
+        it('Finding 1054: matches canonical batch-runner agreement numbers and suggestions on identical data', async () => {
+            const logSpy = vi.spyOn(CoreModule, 'LogError').mockImplementation(() => undefined);
+            const { viewer, provider } = createFleetViewComparisonFixture();
+
+            const fleet = await BuildCanonFleetView(viewer, provider as IMetadataProvider);
+            const rowA = fleet.Rows.find((r) => UUIDsEqual(r.GraphID, GRAPH_READABLE_A));
             const sharedHistory = await LoadCanonSettledAgreementHistory({
                 GraphIDs: [GRAPH_READABLE_A, GRAPH_READABLE_B],
                 ContextUser: viewer,
@@ -981,12 +1000,6 @@ describe('CanonReviewRequestClusterer & CanonStewardGovernance (Wave 5 Slice 5.4
             expect(runnerSummariesA[0].BlindAgreedCount).toBe(rowA?.AgreedWithAICount);
             expect(runnerSummariesA[0].BlindOverruledCount).toBe(rowA?.OverruledAICount);
             expect(runnerSummariesA[0].Suggestion.ShouldSuggest).toBe(rowA?.AutonomySuggestion);
-
-            // Graph B: Policy class D32-blocked -> AutonomySuggestion false even with 100% agreement
-            const rowB = fleet.Rows.find((r) => UUIDsEqual(r.GraphID, GRAPH_READABLE_B));
-            expect(rowB?.DecisionClass).toBe('Create Canon Concept:Policy');
-            expect(rowB?.AutonomySuggestion).toBe(false);
-            expect(CategorizeOverruleReason('Withdrawn by proposer')).toBe('Withdrawn');
             logSpy.mockRestore();
         });
 

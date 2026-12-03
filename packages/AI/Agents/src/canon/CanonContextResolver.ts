@@ -18,7 +18,7 @@
  * @module @memberjunction/ai-agents
  */
 
-import { LogWarning, type EntityInfo, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { LogWarning, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import {
     CanonGraphEngine, CanUserReadEntity, ComputeTermCoverageScore, FormatGraphNodeKey, GraphEngine,
     IsConceptEffectiveAsOf, IsFieldReadableByAll, IsGraphConceptStatusVisible,
@@ -31,7 +31,7 @@ import {
 import { AIEngine } from '@memberjunction/aiengine';
 import { RerankerService } from '@memberjunction/ai-reranker';
 import type { SearchResultItem } from '@memberjunction/search-engine';
-import { IndexByUUID, MJGlobal, NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { IndexByUUID, MJGlobal, NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual, uuidv4 } from '@memberjunction/global';
 import { AgentContextInjector } from '../agent-context-injector';
 import { AgentPreExecutionRAG, type AgentPreExecutionRAGResult } from '../agent-pre-execution-rag';
 import { SafeResolveEffectiveAgentProperties } from '../helpers/AgentHelperResolver';
@@ -44,11 +44,17 @@ import {
 } from './CanonContextFormatting';
 import {
     BuildAuthorityRankMap, ExtractQuestionTerms, FilterUsableCanonGraphs,
-    ParseConceptSynonyms, ResolveCanonGraphScope,
+    MatchVisibleEntitySeedsFromQuestion, ParseConceptSynonyms, ResolveCanonGraphScope,
 } from './CanonQuestionTerms';
 import { ExpandCanonSubgraphAcrossGraphs, ResolveCanonContextConfig, type CanonContextConfig } from './CanonContextConfig';
 import { ApplyRandomHoldout } from './CanonRandomHoldout';
-import { EmitCanonGapAlerts, PersistCanonContextItems, RecordCitedCanonConcepts, SanitizeStructuralEdgesForPrincipals } from './CanonContextTelemetry';
+import {
+    EmitCanonGapAlerts,
+    PersistCanonContextItems,
+    RecordCitedCanonConcepts,
+    SanitizeStructuralEdgesForPrincipals,
+    type PersistRandomHoldoutTelemetry,
+} from './CanonContextTelemetry';
 import type {
     CanonAmbiguousTerm, CanonAnswerability, CanonCitationRecordResult, CanonConceptOriginRoute,
     CanonContextResolverParams, CanonContextResult, CanonOpenContradiction, CanonResolvedConceptItem,
@@ -60,8 +66,6 @@ const GRAPH_CONCEPTS_ENTITY_LOWER = 'mj: graph concepts';
 const ENTITIES_ENTITY = 'MJ: Entities';
 const ENTITIES_ENTITY_LOWER = 'mj: entities';
 const ENTITY_METADATA_PROVIDER_CLASS_LOWER = 'entitymetadataedgeprovider';
-const MJ_PREFIX_LOWER = 'mj: ';
-const MIN_ENTITY_MATCH_LENGTH = 3; // Avoid matching 1-2 character abbreviations inside unrelated prose
 const ENTITY_MATCH_TRUNCATED_CAP = 'entity_match_question_truncated';
 
 interface ConceptEntryCandidate { readonly ConceptID: string; readonly Score: number; readonly OriginRoute: CanonConceptOriginRoute; }
@@ -108,6 +112,7 @@ interface ResolutionSideEffectsInput {
     readonly Telemetry: {
         readonly RetrievedConcepts: readonly CanonResolvedConceptItem[];
         readonly WithheldConcepts: readonly CanonWithheldConceptTrace[];
+        readonly RandomHoldout: PersistRandomHoldoutTelemetry | null;
         readonly Assembled: AssembledCanonContextPrompt;
     };
     readonly GapAlerts: {
@@ -139,6 +144,13 @@ function buildEmptyCanonContextResult(unavailableReason: string): CanonContextRe
     };
 }
 
+let warnedMissingProvider = false;
+
+/** Resets the one-time missing-provider warning latch (unit tests only, Finding 615). */
+export function ResetCanonContextResolverMissingProviderWarningForTest(): void {
+    warnedMissingProvider = false;
+}
+
 /**
  * Single governed Canon context resolver (Wave 4, Slice 4.3 / U5).
  */
@@ -152,7 +164,10 @@ export class CanonContextResolver {
     public async Resolve(params: CanonContextResolverParams): Promise<CanonContextResult> {
         const provider = params.Provider ?? GraphEngine.Instance.ProviderToUse;
         if (!provider) {
-            LogWarning('CanonContextResolver: no metadata provider is available; failing closed and returning empty Canon context without throwing.');
+            if (!warnedMissingProvider) {
+                warnedMissingProvider = true;
+                LogWarning('CanonContextResolver: no metadata provider is available; failing closed and returning empty Canon context without throwing.');
+            }
             return buildEmptyCanonContextResult('No metadata provider is available; Canon context resolution failed closed.');
         }
 
@@ -236,13 +251,31 @@ export class CanonContextResolver {
             conceptPhase.Subgraph.Edges, principals, provider,
         );
 
-        const holdout = config.RandomHoldoutEnabled
-            ? ApplyRandomHoldout(merged.AllVisibleConcepts, {
-                  Enabled: true, HoldoutRate: config.RandomHoldoutRate,
-                  RunID: params.AgentRunID ?? params.AgentSessionID ?? params.ContextUser.ID ?? 'anonymous',
-                  DecisionClass: params.DecisionClass ?? params.Agent?.Name ?? 'default',
-              })
+        // Finding 597: never fall back to ContextUser.ID as the holdout seed (which would hold a user
+        // out forever or never when AgentRunID and AgentSessionID are omitted); use a fresh per-call UUID.
+        const holdoutSeed = config.RandomHoldoutEnabled
+            ? (params.AgentRunID ?? params.AgentSessionID ?? uuidv4())
             : null;
+        const holdoutDecisionClass = params.DecisionClass ?? params.Agent?.Name ?? 'default';
+        const holdout =
+            config.RandomHoldoutEnabled && holdoutSeed
+                ? ApplyRandomHoldout(merged.AllVisibleConcepts, {
+                      Enabled: true,
+                      HoldoutRate: config.RandomHoldoutRate,
+                      RunID: holdoutSeed,
+                      DecisionClass: holdoutDecisionClass,
+                  })
+                : null;
+        const holdoutWithheldIdSet = holdout && holdout.WithheldConceptIDs.length > 0 ? new UUIDSet(holdout.WithheldConceptIDs) : null;
+        const randomHoldoutTelemetry: PersistRandomHoldoutTelemetry | null =
+            holdout && holdoutSeed && holdoutWithheldIdSet
+                ? {
+                      WithheldConcepts: merged.AllVisibleConcepts.filter((c) => holdoutWithheldIdSet.Has(c.ConceptID)),
+                      DecisionClass: holdout.DecisionClass,
+                      HoldoutRate: config.RandomHoldoutRate,
+                      Seed: holdoutSeed,
+                  }
+                : null;
         const assembled = AssembleCanonContextPrompt({
             Concepts: holdout ? holdout.KeptConcepts : merged.AllVisibleConcepts, Notes: memoryPhase.notes, Examples: memoryPhase.examples,
             EvidenceChunks: merged.NonConceptChunks, OpenContradictions: openContradictions,
@@ -257,7 +290,12 @@ export class CanonContextResolver {
 
         const sideEffects = await this.persistResolutionSideEffects({
             Params: params, Provider: provider,
-            Telemetry: { RetrievedConcepts: merged.AllVisibleConcepts, WithheldConcepts: merged.WithheldTraces, Assembled: assembled },
+            Telemetry: {
+                RetrievedConcepts: merged.AllVisibleConcepts,
+                WithheldConcepts: merged.WithheldTraces,
+                RandomHoldout: randomHoldoutTelemetry,
+                Assembled: assembled,
+            },
             GapAlerts: {
                 Answerability: answerability, WithheldGraphByTermKey: conceptPhase.WithheldGraphByTermKey,
                 TargetGraph: usableGraphs[0] ?? readableGraphs[0] ?? null, ReadableGraphsById: readableGraphsById,
@@ -276,7 +314,13 @@ export class CanonContextResolver {
             GapAlertAuditLogIDs: sideEffects.GapAlertAuditLogIDs, BudgetStats: mergedBudgetStats,
             InstanceConstraintConflicts: detectedConflicts.Conflicts,
             InstanceConflictRequestIDs: sideEffects.InstanceConflictRequestIDs,
-            ...(holdoutWithheldIds ? { RandomHoldoutWithheldConceptIDs: holdoutWithheldIds } : {}),
+            ...(holdoutWithheldIds
+                ? {
+                      RandomHoldoutWithheldConceptIDs: holdoutWithheldIds,
+                      RandomHoldoutDecisionClass: holdout!.DecisionClass,
+                      ...(holdoutSeed ? { RandomHoldoutSeed: holdoutSeed } : {}),
+                  }
+                : {}),
         };
     }
 
@@ -375,7 +419,8 @@ export class CanonContextResolver {
                 AgentSessionID: params.AgentSessionID, ConversationDetailID: params.ConversationDetailID,
                 InjectedConcepts: telemetry.Assembled.Concepts, InjectedStructuralNodes: telemetry.Assembled.StructuralNodes,
                 InjectedStructuralEdges: telemetry.Assembled.StructuralEdges,
-                WithheldConcepts: telemetry.WithheldConcepts, RetrievedConcepts: telemetry.RetrievedConcepts,
+                WithheldConcepts: telemetry.WithheldConcepts, RandomHoldout: telemetry.RandomHoldout,
+                RetrievedConcepts: telemetry.RetrievedConcepts,
                 RecordRetrieved: params.RecordRetrievedTelemetry === true, ContextUser: params.ContextUser, Provider: provider,
             }),
             params.EmitGapAlerts === false
@@ -559,7 +604,7 @@ export class CanonContextResolver {
         // named in Question (caller + audience) with ZERO oracle seeds. Concepts remain 100% pure semantic (D63/D64).
         if (params.Question?.trim() && this.hasActiveEntityMetadataProvider(usableGraphIds)) {
             const principals = [params.ContextUser, ...(audienceReaders ?? [])];
-            const entityMatch = matchVisibleEntitySeedsFromQuestion(
+            const entityMatch = MatchVisibleEntitySeedsFromQuestion(
                 params.Question, provider, principals, config.MaxEntityMatchQuestionLength,
             );
             if (entityMatch.Truncated) localCapsHit.add(ENTITY_MATCH_TRUNCATED_CAP);
@@ -898,89 +943,4 @@ export class CanonContextResolver {
         }
         return items;
     }
-}
-
-function isWordChar(ch: string | undefined): boolean {
-    if (!ch) return false;
-    const c = ch.charCodeAt(0);
-    return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95;
-}
-
-function findWholePhraseSpans(haystackLower: string, needleLower: string): Array<{ start: number; end: number }> {
-    const spans: Array<{ start: number; end: number }> = [];
-    let from = 0;
-    while (from <= haystackLower.length - needleLower.length) {
-        const idx = haystackLower.indexOf(needleLower, from);
-        if (idx === -1) break;
-        const end = idx + needleLower.length;
-        if (!isWordChar(haystackLower[idx - 1]) && !isWordChar(haystackLower[end])) spans.push({ start: idx, end });
-        from = idx + 1;
-    }
-    return spans;
-}
-
-/**
- * Matches visible `MJ: Entities` explicitly named in `question` for metadata-projected graphs
- * (`EntityMetadataEdgeProvider`, Finding 546). Requires whole-phrase boundaries, unambiguous
- * stripped names (multi-word or quoted), and `CanUserReadEntity` for caller and every audience reader.
- * Expects `maxQuestionLength` to be pre-clamped once by {@link ResolveCanonContextConfig}.
- */
-function matchVisibleEntitySeedsFromQuestion(
-    question: string,
-    provider: IMetadataProvider | null | undefined,
-    principals: readonly UserInfo[],
-    maxQuestionLength: number,
-): { readonly Seeds: GraphNodeRef[]; readonly Truncated: boolean } {
-    if (!provider) return { Seeds: [], Truncated: false };
-    const truncated = question.length > maxQuestionLength;
-    const qLower = question.slice(0, maxQuestionLength).toLowerCase();
-    const entities = provider.Entities ?? [];
-    if (qLower.trim().length < MIN_ENTITY_MATCH_LENGTH || entities.length === 0) return { Seeds: [], Truncated: truncated };
-    const entitiesEntity = provider.EntityByName(ENTITIES_ENTITY);
-    if (entitiesEntity && !IsFieldReadableByAll(entitiesEntity, 'Name', principals)) return { Seeds: [], Truncated: truncated };
-
-    const strippedCounts = new Map<string, number>();
-    for (const e of entities) {
-        const n = e.Name?.trim().toLowerCase() ?? '';
-        if (!n) continue;
-        strippedCounts.set(n, (strippedCounts.get(n) ?? 0) + 1);
-        if (n.startsWith(MJ_PREFIX_LOWER)) {
-            const s = n.slice(MJ_PREFIX_LOWER.length).trim();
-            if (s) strippedCounts.set(s, (strippedCounts.get(s) ?? 0) + 1);
-        }
-    }
-
-    const candidates: Array<{ start: number; end: number; entity: EntityInfo }> = [];
-    for (const entity of entities) {
-        const nameLower = entity.Name?.trim().toLowerCase() ?? '';
-        if (nameLower.length < MIN_ENTITY_MATCH_LENGTH) continue;
-        if (!principals.every((p) => CanUserReadEntity(entity, p))) continue;
-        for (const span of findWholePhraseSpans(qLower, nameLower)) {
-            candidates.push({ start: span.start, end: span.end, entity });
-        }
-        if (nameLower.startsWith(MJ_PREFIX_LOWER)) {
-            const stripped = nameLower.slice(MJ_PREFIX_LOWER.length).trim();
-            if (stripped.length >= MIN_ENTITY_MATCH_LENGTH && strippedCounts.get(stripped) === 1) {
-                const isMultiWord = stripped.includes(' ');
-                for (const span of findWholePhraseSpans(qLower, stripped)) {
-                    const prev = qLower[span.start - 1];
-                    const next = qLower[span.end];
-                    const isQuoted = (prev === '\'' && next === '\'') || (prev === '"' && next === '"');
-                    if (isMultiWord || isQuoted) candidates.push({ start: span.start, end: span.end, entity });
-                }
-            }
-        }
-    }
-    candidates.sort((a, b) => (b.end - b.start) - (a.end - a.start) || a.start - b.start || a.entity.Name.localeCompare(b.entity.Name));
-    const acceptedSpans: Array<{ start: number; end: number }> = [];
-    const seenEntityIds = new UUIDSet();
-    const refs: GraphNodeRef[] = [];
-    for (const cand of candidates) {
-        if (acceptedSpans.some((s) => cand.start < s.end && cand.end > s.start)) continue;
-        acceptedSpans.push({ start: cand.start, end: cand.end });
-        if (seenEntityIds.Has(cand.entity.ID)) continue;
-        seenEntityIds.Add(cand.entity.ID);
-        refs.push({ EntityName: ENTITIES_ENTITY, EntityID: entitiesEntity?.ID, RecordID: cand.entity.ID });
-    }
-    return { Seeds: refs, Truncated: truncated };
 }

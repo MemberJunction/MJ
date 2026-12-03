@@ -83,7 +83,7 @@ export interface CanonContextConfig {
     readonly MaxEntityMatchQuestionLength: number;
     /** D34 per-decision-class random holdout switch (ships `false` by default). */
     readonly RandomHoldoutEnabled: boolean;
-    /** D34 random holdout sampling rate clamped to `[0, 0.5]` (default `0.0`). */
+    /** D34 random holdout sampling probability in `[0, 1]` (default `0.0`, no silent 0.5 cap; Finding 597 / D38). */
     readonly RandomHoldoutRate: number;
 }
 
@@ -145,12 +145,12 @@ function readHoldoutRateSetting(key: string, khAppId: string | undefined, fallba
     }
     const trimmed = raw.trim();
     const parsed = Number(trimmed);
-    if (!Number.isFinite(parsed) || parsed < 0) {
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1) {
         const warnKey = `${key}\0${trimmed}`;
         if (!warnedInvalidIntSettings.has(warnKey)) {
             warnedInvalidIntSettings.add(warnKey);
             LogWarning(
-                `CanonContextConfig: invalid float setting '${key}' = '${trimmed}' (expected number in [0, 0.5]); falling back to ${fallback}.`,
+                `CanonContextConfig: invalid float setting '${key}' = '${trimmed}' (expected probability in [0, 1]); falling back to ${fallback}.`,
             );
         }
         return fallback;

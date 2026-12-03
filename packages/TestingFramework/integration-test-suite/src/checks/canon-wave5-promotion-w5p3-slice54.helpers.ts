@@ -24,6 +24,8 @@ import {
     VerifyFinding773BlindCaseWithholdingAndReveal,
     VerifyFinding841ProvisionalExtensionCapAndGroupSettle,
 } from './canon-wave5-promotion-w5p3-rulings.helpers';
+// Subpath import avoids loading `@memberjunction/server` barrel (`LoadConfig()` + top-level
+// `EnsureImpersonationDataHooksRegistered()`) when DB-less unit-test shards load the check registry (Finding 1168).
 import { CanonStewardResolver } from '@memberjunction/server/canon-steward-resolver';
 import type { AppContext } from '@memberjunction/server';
 import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
@@ -81,6 +83,10 @@ interface ParsedServerFleetView {
         readonly DecisionClass: string;
         readonly Mode: string;
         readonly DecisionCount: number;
+        readonly BlindDecisionCount: number;
+        readonly AgreementRate: number | null;
+        readonly AutonomySuggestion: boolean;
+        readonly AutonomySuggestionNote: string | null;
     }>;
 }
 
@@ -639,13 +645,25 @@ async function verifyRealServerFleetViewAndCaseInsensitiveUniqueness(
     const rowB = stewardFleet.Rows.find((r) => UUIDsEqual(r.GraphID, graphB.ID) && r.DecisionClass === 'Create Canon Concept:Term');
     Assert(Boolean(rowB) && rowB!.DecisionCount === 1, `Finding 1042: steward must see Graph B's 1 rejected proposal in 'Create Canon Concept:Term'`);
 
-    // Finding 1153: drive RunCanonProposalReviewBatch's real computeReadOnlyAutonomySuggestions on Graph A
-    // and assert every decision-class suggestion matches CanonStewardResolver.CanonFleetView!
+    await verifyBatchRunnerVsFleetViewParity(ctx, actors.steward, graphA, stewardFleet);
+}
+
+/**
+ * Finding 1153 & 1163: drives `RunCanonProposalReviewBatch`'s real read-only autonomy advisor on
+ * `graphA` and asserts full field-level parity (`CurrentMode`, `DecisionCount`, `AgreementRate`,
+ * `SuggestedMode`, `ShouldSuggest`) against `CanonStewardResolver.CanonFleetView`.
+ */
+async function verifyBatchRunnerVsFleetViewParity(
+    ctx: IntegrationCheckContext,
+    steward: UserInfo,
+    graphA: MJGraphEntity,
+    stewardFleet: ParsedServerFleetView,
+): Promise<void> {
     const batchAdvisorRes = await RunCanonProposalReviewBatch({
         GraphIDs: [graphA.ID],
         RunAIReview: false,
         RunProvisionalExpiry: false,
-        ContextUser: actors.steward,
+        ContextUser: steward,
         Provider: ctx.Provider,
     });
     const fleetRowsForA = stewardFleet.Rows.filter((r) => UUIDsEqual(r.GraphID, graphA.ID));
@@ -661,6 +679,33 @@ async function verifyRealServerFleetViewAndCaseInsensitiveUniqueness(
         const match = suggestionByKey.get(`${NormalizeUUID(fleetRow.GraphID)}|${fleetRow.DecisionClass}`);
         Assert(Boolean(match), `Finding 1153: batch runner missing suggestion row for '${fleetRow.DecisionClass}'`);
         AssertEqual(match!.CurrentMode, fleetRow.Mode, `Finding 1153: Mode mismatch for '${fleetRow.DecisionClass}'`);
+        AssertEqual(
+            match!.DecisionCount,
+            fleetRow.BlindDecisionCount,
+            `Finding 1163: batch runner DecisionCount (blind count) mismatch for '${fleetRow.DecisionClass}'`,
+        );
+        const expectedRate = fleetRow.AgreementRate ?? 0;
+        Assert(
+            Math.abs(match!.AgreementRate - expectedRate) < 1e-9,
+            `Finding 1163: AgreementRate mismatch for '${fleetRow.DecisionClass}' (batch=${match!.AgreementRate}, fleet=${expectedRate})`,
+        );
+        AssertEqual(
+            match!.ShouldSuggest,
+            fleetRow.AutonomySuggestion,
+            `Finding 1163: ShouldSuggest flag mismatch for '${fleetRow.DecisionClass}'`,
+        );
+        if (!fleetRow.AutonomySuggestion) {
+            AssertEqual(
+                match!.SuggestedMode,
+                null,
+                `Finding 1163: non-suggested row '${fleetRow.DecisionClass}' must have SuggestedMode=null`,
+            );
+        } else {
+            Assert(
+                match!.SuggestedMode != null && match!.SuggestedMode !== fleetRow.Mode,
+                `Finding 1163: suggested row '${fleetRow.DecisionClass}' must carry an escalated SuggestedMode`,
+            );
+        }
     }
 }
 

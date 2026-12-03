@@ -9,7 +9,7 @@
  * @module @memberjunction/graphql-dataprovider
  */
 
-import { type IMetadataProvider, LogError } from '@memberjunction/core';
+import { type IEntityDataProvider, type IMetadataProvider, LogError } from '@memberjunction/core';
 import type {
     MJAIAgentLearningCycleProposalEntity,
     MJAIAgentRequestEntity,
@@ -450,7 +450,7 @@ export class GraphQLCanonStewardClient {
 export async function CheckCanonDocumentSoleSourceWithLogging(params: {
     readonly EntityName: string;
     readonly RecordID: string;
-    readonly Provider: IMetadataProvider | null | undefined;
+    readonly Provider: IMetadataProvider | IEntityDataProvider | null | undefined;
     readonly CheckHandler?: ((entityName: string, recordId: string) => Promise<CanonSoleSourceWarningClientResult>) | null;
 }): Promise<CanonSoleSourceWarningClientResult> {
     let result: CanonSoleSourceWarningClientResult;
@@ -459,7 +459,7 @@ export async function CheckCanonDocumentSoleSourceWithLogging(params: {
             result = await params.CheckHandler(params.EntityName, params.RecordID);
         } else {
             const candidate = params.Provider;
-            if (!candidate || !('ExecuteGQL' in candidate) || typeof (candidate as GraphQLDataProvider).ExecuteGQL !== 'function') {
+            if (!(candidate instanceof GraphQLDataProvider)) {
                 result = {
                     Success: false,
                     ErrorMessage: 'GraphQL provider is unavailable to run the Canon sole-source provenance check.',
@@ -469,7 +469,7 @@ export async function CheckCanonDocumentSoleSourceWithLogging(params: {
                     AffectedConcepts: [],
                 };
             } else {
-                const client = new GraphQLCanonStewardClient(candidate as GraphQLDataProvider);
+                const client = new GraphQLCanonStewardClient(candidate);
                 result = await client.CheckDocumentSoleSourceApprovedConcepts(params.EntityName, params.RecordID);
             }
         }

@@ -215,6 +215,29 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
                             { ID: 'p-other-2', ProposalType: 'Create Canon Concept', AppliedGraphConceptID: 'c-pol-o2', AIReviewerDecision: 'Approve', Status: 'Approved', ApprovalRequestID: 'req-o2', PromotionRoute: 'Human' },
                             { ID: 'p-other-3', ProposalType: 'Create Canon Concept', AppliedGraphConceptID: 'c-pol-o3', AIReviewerDecision: 'Reject', Status: 'Rejected', ApprovalRequestID: 'req-o3', PromotionRoute: 'Human' },
                             { ID: 'p-other-4', ProposalType: 'Create Canon Concept', AppliedGraphConceptID: 'c-pol-o4', AIReviewerDecision: 'Approve', Status: 'Rejected', ApprovalRequestID: 'req-o4', PromotionRoute: 'Human' },
+                            // Finding 1165: rejected cross-graph row typed ONLY via ProposedPayload (NULL AppliedGraphConceptID)
+                            // MUST count under 'Create Canon Concept: Policy' while leaking zero text into FewShotExamples.
+                            {
+                                ID: 'p-other-5-payload-only',
+                                ProposalType: 'Create Canon Concept',
+                                AppliedGraphConceptID: null,
+                                ProposedPayload: JSON.stringify({ conceptType: 'Policy', name: 'Secret Other-Graph Rejected Policy' }),
+                                AIReviewerDecision: 'Approve',
+                                Status: 'Rejected',
+                                ApprovalRequestID: 'req-o5',
+                                PromotionRoute: 'Human',
+                            },
+                            // Different payload conceptType ('Term') must NOT count under 'Create Canon Concept: Policy'
+                            {
+                                ID: 'p-other-6-wrong-type',
+                                ProposalType: 'Create Canon Concept',
+                                AppliedGraphConceptID: null,
+                                ProposedPayload: JSON.stringify({ conceptType: 'Term', name: 'Other-Graph Term' }),
+                                AIReviewerDecision: 'Approve',
+                                Status: 'Rejected',
+                                ApprovalRequestID: 'req-o6',
+                                PromotionRoute: 'Human',
+                            },
                             { ID: 'p-other-auto', ProposalType: 'Create Canon Concept', AppliedGraphConceptID: 'c-pol-o5', AIReviewerDecision: 'Approve', Status: 'Applied', ApprovalRequestID: null, PromotionRoute: 'Approved by Policy' },
                         ],
                     },
@@ -253,6 +276,8 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
                                 { ID: 'req-o2', ResponseByUserID: TEST_USER.ID },
                                 { ID: 'req-o3', ResponseByUserID: TEST_USER.ID },
                                 { ID: 'req-o4', ResponseByUserID: TEST_USER.ID },
+                                { ID: 'req-o5', ResponseByUserID: TEST_USER.ID },
+                                { ID: 'req-o6', ResponseByUserID: TEST_USER.ID },
                             ],
                         };
                     }
@@ -305,8 +330,10 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
             expect(ctx.GraphStats).toEqual({ TotalDecided: 3, AgreedCount: 1, OverruledCount: 2 });
             // Finding 595: BlindSampleStats measures agreement strictly on blind-sampled rows (p-local-2 agreed, p-local-3 overruled)
             expect(ctx.BlindSampleStats).toEqual({ TotalDecided: 2, AgreedCount: 1, OverruledCount: 1 });
-            // Cross-graph stats: 4 decided, 3 agreed, 1 overruled
-            expect(ctx.CrossGraphStats).toEqual({ TotalDecided: 4, AgreedCount: 3, OverruledCount: 1 });
+            // Cross-graph stats: 5 decided Policy rows (4 with AppliedGraphConceptID + 1 rejected payload-only row p-other-5;
+            // Term payload-only row p-other-6 excluded!), 3 agreed, 2 overruled, zero cross-graph text leaked (Finding 1165).
+            expect(ctx.CrossGraphStats).toEqual({ TotalDecided: 5, AgreedCount: 3, OverruledCount: 2 });
+            expect(JSON.stringify(ctx.FewShotExamples)).not.toContain('Secret Other-Graph Rejected Policy');
         });
 
         it('Findings 839 & 840: fails closed on history/system-user read errors and excludes typed rows from untyped class keys', async () => {

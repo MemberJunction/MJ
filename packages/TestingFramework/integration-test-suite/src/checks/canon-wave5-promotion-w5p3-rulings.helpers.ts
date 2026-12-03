@@ -7,17 +7,26 @@
 
 import { CompositeKey, RunView, type UserInfo } from '@memberjunction/core';
 import {
+    CANON_REVIEWER_AGENT_ID,
     PROPOSAL_LEDGER_ENTITY,
     ProcessExpiredProvisionalProposals,
+    type MJAIAgentContextItemEntity,
     type MJAIAgentLearningCycleProposalEntity,
     type MJAIAgentRequestEntity,
+    type MJAIAgentRunEntity,
     type MJGraphConceptEntity,
     type MJGraphEntity,
 } from '@memberjunction/core-entities';
 import {
+    ApplyRandomHoldout,
     BuildCanonReviewBrief,
+    FormatConceptCitationToken,
     PersistCanonAIReviewStampAtomically,
+    PersistCanonContextItems,
+    type CanonResolvedConceptItem,
 } from '@memberjunction/ai-agents';
+// Subpath import avoids loading `@memberjunction/server` barrel (`LoadConfig()` + top-level
+// `EnsureImpersonationDataHooksRegistered()`) when DB-less unit-test shards load the check registry (Finding 1168).
 import { CanonStewardResolver } from '@memberjunction/server/canon-steward-resolver';
 import type { AppContext } from '@memberjunction/server';
 import { UUIDsEqual } from '@memberjunction/global';
@@ -203,7 +212,9 @@ export async function VerifyFinding841ProvisionalExtensionCapAndGroupSettle(
     suffix: string,
     tracker: Wave5TeardownTracker,
 ): Promise<void> {
-    const createProvisionalConcept = async (label: string): Promise<MJGraphConceptEntity> => {
+    const createProvisionalConcept = async (
+        label: string,
+    ): Promise<{ readonly Concept: MJGraphConceptEntity; readonly InitialProposalID: string }> => {
         const c = await CreateWave5Concept(
             ctx,
             lookups,
@@ -232,28 +243,47 @@ export async function VerifyFinding841ProvisionalExtensionCapAndGroupSettle(
             actors.StewardCtx,
         );
         Assert(provSettle.Success && provSettle.SucceededCount === 1, `Finding 841 setup (${label}): initial Provisional settlement failed: ${provSettle.ErrorMessage ?? ''}`);
-        return c;
+        return { Concept: c, InitialProposalID: rec.ProposalID };
     };
 
-    const conceptAtCap = await createProvisionalConcept('AtCap');
-    const conceptUnderCap = await createProvisionalConcept('UnderCap');
-    const futureExpiryNow = new Date(Date.now() + 60 * 86_400_000);
+    const loadReviewByAfterMs = async (proposalId: string): Promise<Date> => {
+        const p = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, ctx.User);
+        Assert(await p.InnerLoad(CompositeKey.FromID(proposalId)), `Finding 841: failed reloading proposal '${proposalId}' for ReviewByDate`); // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
+        Assert(p.ReviewByDate instanceof Date, `Finding 841: expected persisted ReviewByDate on proposal '${proposalId}'`);
+        return new Date(p.ReviewByDate!.getTime() + 60_000);
+    };
 
-    const scan1 = await ProcessExpiredProvisionalProposals(graphA.ID, ctx.User, ctx.Provider, { Now: futureExpiryNow });
+    const atCapSetup = await createProvisionalConcept('AtCap');
+    const underCapSetup = await createProvisionalConcept('UnderCap');
+    const conceptAtCap = atCapSetup.Concept;
+    const conceptUnderCap = underCapSetup.Concept;
+    const scan1Now = new Date(
+        Math.max(
+            (await loadReviewByAfterMs(atCapSetup.InitialProposalID)).getTime(),
+            (await loadReviewByAfterMs(underCapSetup.InitialProposalID)).getTime(),
+        ),
+    );
+
+    const scan1 = await ProcessExpiredProvisionalProposals(graphA.ID, ctx.User, ctx.Provider, { Now: scan1Now });
     Assert(scan1.RaisedProposalIDs.length >= 2, `Finding 841: expected >=2 expiry ratifications raised, got ${scan1.RaisedProposalIDs.length}`);
 
-    const findRaisedRequestForConcept = async (proposalIds: readonly string[], conceptId: string): Promise<string> => {
+    const findRaisedProposalForConcept = async (
+        proposalIds: readonly string[],
+        conceptId: string,
+    ): Promise<{ ProposalID: string; RequestID: string }> => {
         for (const pid of proposalIds) {
             const p = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, ctx.User);
             if ((await p.InnerLoad(CompositeKey.FromID(pid))) && UUIDsEqual(p.AppliedGraphConceptID, conceptId) && p.ApprovalRequestID) { // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
-                return p.ApprovalRequestID;
+                return { ProposalID: pid, RequestID: p.ApprovalRequestID };
             }
         }
         throw new Error(`Finding 841: could not locate raised ratification request for concept '${conceptId}'`);
     };
 
-    const reqAtCap1 = await findRaisedRequestForConcept(scan1.RaisedProposalIDs, conceptAtCap.ID);
-    const reqUnderCap1 = await findRaisedRequestForConcept(scan1.RaisedProposalIDs, conceptUnderCap.ID);
+    const atCap1 = await findRaisedProposalForConcept(scan1.RaisedProposalIDs, conceptAtCap.ID);
+    const underCap1 = await findRaisedProposalForConcept(scan1.RaisedProposalIDs, conceptUnderCap.ID);
+    const reqAtCap1 = atCap1.RequestID;
+    const reqUnderCap1 = underCap1.RequestID;
 
     // Extension #1 on conceptAtCap -> succeeds (1/2)
     const ext1 = await resolver.CanonBatchSettleReviewRequests(
@@ -263,17 +293,20 @@ export async function VerifyFinding841ProvisionalExtensionCapAndGroupSettle(
     Assert(ext1.Success && ext1.SucceededCount === 1, `Finding 841: extension 1/2 must succeed: ${ext1.ErrorMessage ?? ''}`);
 
     // Raise 2nd expiry ratification for conceptAtCap & extend -> succeeds (2/2)
-    const scan2 = await ProcessExpiredProvisionalProposals(graphA.ID, ctx.User, ctx.Provider, { Now: futureExpiryNow });
-    const reqAtCap2 = await findRaisedRequestForConcept(scan2.RaisedProposalIDs, conceptAtCap.ID);
+    const scan2Now = await loadReviewByAfterMs(atCap1.ProposalID);
+    const scan2 = await ProcessExpiredProvisionalProposals(graphA.ID, ctx.User, ctx.Provider, { Now: scan2Now });
+    const atCap2 = await findRaisedProposalForConcept(scan2.RaisedProposalIDs, conceptAtCap.ID);
     const ext2 = await resolver.CanonBatchSettleReviewRequests(
-        { RequestIDs: [reqAtCap2], Decision: 'Provisional', ExtensionReason: 'Finding 841 extension 2 of 2' },
+        { RequestIDs: [atCap2.RequestID], Decision: 'Provisional', ExtensionReason: 'Finding 841 extension 2 of 2' },
         actors.StewardCtx,
     );
     Assert(ext2.Success && ext2.SucceededCount === 1, `Finding 841: extension 2/2 must succeed: ${ext2.ErrorMessage ?? ''}`);
 
     // Raise 3rd expiry ratification for conceptAtCap (now 2/2 = AT CAP!) & verify queue wire counts (Finding 1157)
-    const scan3 = await ProcessExpiredProvisionalProposals(graphA.ID, ctx.User, ctx.Provider, { Now: futureExpiryNow });
-    const reqAtCap3 = await findRaisedRequestForConcept(scan3.RaisedProposalIDs, conceptAtCap.ID);
+    const scan3Now = await loadReviewByAfterMs(atCap2.ProposalID);
+    const scan3 = await ProcessExpiredProvisionalProposals(graphA.ID, ctx.User, ctx.Provider, { Now: scan3Now });
+    const atCap3 = await findRaisedProposalForConcept(scan3.RaisedProposalIDs, conceptAtCap.ID);
+    const reqAtCap3 = atCap3.RequestID;
 
     const queueRes = await resolver.CanonReviewQueueGroups({ GraphID: graphA.ID, ImpactFilter: 'All' }, actors.StewardCtx);
     Assert(queueRes.Success, `Finding 1157: queue load failed: ${queueRes.ErrorMessage ?? ''}`);
@@ -322,4 +355,136 @@ export async function VerifyFinding841ProvisionalExtensionCapAndGroupSettle(
     const reloadedAtCap = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
     Assert(await reloadedAtCap.InnerLoad(CompositeKey.FromID(conceptAtCap.ID)), 'Finding 841: ratified concept must reload'); // first-pk-ok: MJ: Graph Concepts single PK ID
     AssertEqual(reloadedAtCap.Status, 'Approved', 'Finding 841: ratified concept must transition to Approved');
+}
+
+/**
+ * Finding 597 / D34 real-database integration verification (SQL Server & PostgreSQL):
+ * Persists a live D34 random-holdout run to `MJ: AI Agent Context Items` with a real human-approved
+ * `Policy` concept (protected, persisted as `EventType = 'Injected'`) and a real `Term` concept
+ * (withheld at rate 1.0, persisted as `EventType = 'Withheld'` with `Details.WithholdReason = 'Random Holdout'`,
+ * `HoldoutDecisionClass`, `HoldoutRate`, and `HoldoutSeed`), then reloads both rows from the database.
+ */
+export async function VerifyFinding597RandomHoldoutTelemetryPersistence(
+    ctx: IntegrationCheckContext,
+    lookups: Wave5Lookups,
+    graphA: MJGraphEntity,
+    suffix: string,
+    tracker: Wave5TeardownTracker,
+): Promise<void> {
+    const policyConcept = await CreateWave5Concept(
+        ctx,
+        lookups,
+        {
+            GraphID: graphA.ID,
+            ConceptTypeID: lookups.PolicyConceptTypeID,
+            Name: `W5P3 F597 Policy ${suffix}`,
+            Description: 'Human-approved policy never withheld by D34 random holdout.',
+            Status: 'Approved',
+            Origin: 'Declared',
+        },
+        tracker,
+    );
+    const termConcept = await CreateWave5Concept(
+        ctx,
+        lookups,
+        {
+            GraphID: graphA.ID,
+            ConceptTypeID: lookups.TermConceptTypeID,
+            Name: `W5P3 F597 Term ${suffix}`,
+            Description: 'Non-policy term withheld at 100% holdout rate for D34 verification.',
+            Status: 'Approved',
+            Origin: 'Declared',
+        },
+        tracker,
+    );
+
+    const agentRun = await ctx.Provider.GetEntityObject<MJAIAgentRunEntity>('MJ: AI Agent Runs', ctx.User);
+    agentRun.NewRecord();
+    agentRun.AgentID = CANON_REVIEWER_AGENT_ID;
+    agentRun.Status = 'Running';
+    agentRun.StartedAt = new Date();
+    agentRun.UserID = ctx.User.ID;
+    Assert(await agentRun.Save(), `Finding 597 setup: failed creating AI Agent Run: ${agentRun.LatestResult?.CompleteMessage ?? ''}`);
+
+    const createdContextItemIds: string[] = [];
+    try {
+        const makeItem = (c: MJGraphConceptEntity, conceptType: string, isPolicy: boolean): CanonResolvedConceptItem => ({
+            ConceptID: c.ID,
+            Name: c.Name,
+            ConceptType: conceptType,
+            Description: c.Description,
+            Specification: null,
+            Synonyms: [],
+            Status: 'Approved',
+            AuthorityTier: null,
+            AuthorityRank: 50,
+            GraphID: graphA.ID,
+            GraphName: graphA.Name,
+            Score: 0.92,
+            CitationToken: FormatConceptCitationToken(c.ID, c.Name),
+            VisibilityOutcome: 'Allowed',
+            OriginRoute: 'Semantic',
+            EffectiveFrom: null,
+            EffectiveTo: null,
+            IsConstraintPolicy: isPolicy,
+            ApprovalMode: 'Person',
+        });
+        const policyItem = makeItem(policyConcept, 'Policy', true);
+        const termItem = makeItem(termConcept, 'Term', false);
+        const holdout = ApplyRandomHoldout([policyItem, termItem], {
+            Enabled: true,
+            HoldoutRate: 1.0,
+            RunID: agentRun.ID,
+            DecisionClass: 'Create Canon Concept:Term',
+        });
+        AssertEqual(holdout.HoldoutApplied, true, 'Finding 597: holdout at rate 1.0 must fire');
+        AssertEqual(holdout.KeptConcepts.length, 1, 'Finding 597: D34 Policy must remain kept');
+        Assert(UUIDsEqual(holdout.KeptConcepts[0].ConceptID, policyConcept.ID), 'Finding 597: kept concept must be Policy');
+
+        const persistedIds = await PersistCanonContextItems({
+            AgentRunID: agentRun.ID,
+            InjectedConcepts: holdout.KeptConcepts,
+            WithheldConcepts: [],
+            RandomHoldout: {
+                WithheldConcepts: [termItem],
+                DecisionClass: holdout.DecisionClass,
+                HoldoutRate: 1.0,
+                Seed: agentRun.ID,
+            },
+            RecordRetrieved: false,
+            ContextUser: ctx.User,
+            Provider: ctx.Provider,
+        });
+        createdContextItemIds.push(...persistedIds);
+        AssertEqual(persistedIds.length, 2, `Finding 597: expected 2 persisted context item rows, got ${persistedIds.length}`);
+
+        const rv = RunView.FromMetadataProvider(ctx.Provider);
+        const rowsRes = await rv.RunView<MJAIAgentContextItemEntity>(
+            {
+                EntityName: 'MJ: AI Agent Context Items',
+                ExtraFilter: `[AgentRunID] = '${agentRun.ID}'`,
+                ResultType: 'entity_object',
+            },
+            ctx.User,
+        );
+        Assert(rowsRes.Success, `Finding 597: failed querying MJ: AI Agent Context Items: ${rowsRes.ErrorMessage ?? ''}`);
+        const injectedRow = rowsRes.Results.find((r) => r.EventType === 'Injected' && UUIDsEqual(r.GraphConceptID, policyConcept.ID));
+        const holdoutRow = rowsRes.Results.find((r) => r.EventType === 'Withheld' && UUIDsEqual(r.GraphConceptID, termConcept.ID));
+        Assert(Boolean(injectedRow), 'Finding 597: D34-protected Policy concept must persist as EventType=Injected');
+        Assert(Boolean(holdoutRow), 'Finding 597: held-out Term concept must persist as EventType=Withheld');
+        const details = JSON.parse(holdoutRow!.Details ?? '{}') as Record<string, unknown>;
+        AssertEqual(details['VisibilityOutcome'], 'Allowed', 'Finding 597: holdout row must record VisibilityOutcome=Allowed');
+        AssertEqual(details['WithholdReason'], 'Random Holdout', 'Finding 597: holdout row must record WithholdReason=Random Holdout');
+        AssertEqual(details['HoldoutDecisionClass'], 'Create Canon Concept:Term', 'Finding 597: holdout row must record HoldoutDecisionClass');
+        AssertEqual(details['HoldoutRate'], 1, 'Finding 597: holdout row must record HoldoutRate=1');
+        Assert(UUIDsEqual(String(details['HoldoutSeed'] ?? ''), agentRun.ID), 'Finding 597: holdout row must record HoldoutSeed=AgentRunID');
+    } finally {
+        for (const id of createdContextItemIds) {
+            const row = await ctx.Provider.GetEntityObject<MJAIAgentContextItemEntity>('MJ: AI Agent Context Items', ctx.User);
+            if (await row.InnerLoad(CompositeKey.FromID(id))) { // first-pk-ok: MJ: AI Agent Context Items single PK ID
+                await row.Delete();
+            }
+        }
+        await agentRun.Delete();
+    }
 }

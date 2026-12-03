@@ -26,7 +26,11 @@ import { UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { AgentPromptContextAndDiscoveryHelper } from '../helpers/prompt/AgentPromptContextAndDiscoveryHelper';
 import type { AgentRunContext } from '../helpers/AgentRunContext';
 import { AGENT_REQUEST_HUMAN_TASK_CLEAR_OPERATION } from '../canon/CanonGovernanceRequestHelpers';
-import { SanitizeStructuralEdgesForPrincipals } from '../canon/CanonContextTelemetry';
+import {
+    PersistCanonContextItems,
+    SanitizeStructuralEdgesForPrincipals,
+} from '../canon/CanonContextTelemetry';
+import { ResetCanonContextResolverMissingProviderWarningForTest } from '../canon/CanonContextResolver';
 import { MJAIAgentRequestEntityServer } from '../MJAIAgentRequestEntityServer';
 import {
     AssembleCanonContextPrompt,
@@ -124,6 +128,7 @@ function makeNote(fields: {
 describe('CanonContextResolver (Slice 4.3 / U5)', () => {
     afterEach(() => {
         CanonGraphEngine.Instance.RegisterSemanticSearchProvider(null);
+        ResetCanonContextResolverMissingProviderWarningForTest();
         vi.restoreAllMocks();
     });
 
@@ -234,7 +239,16 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
             expect(text.split(arrToken).length - 1).toBe(1);
             expect(text.split(policyToken).length - 1).toBe(1);
             expect(text.indexOf(arrToken)).toBeLessThan(text.indexOf('Draft Churn Index'));
-            expect(text).toContain('(provisional)');
+            // Finding 616: assert the provisional marker sits on the Provisional concept's own rendered line,
+            // NOT merely in the shared preamble, and that the Approved ARR concept line is NOT marked provisional.
+            const conceptLines = text.split('\n');
+            const provisionalLine = conceptLines.find((line) => line.includes('Draft Churn Index'));
+            const approvedArrLine = conceptLines.find((line) => line.includes('Annual Recurring Revenue'));
+            expect(provisionalLine).toBeDefined();
+            expect(provisionalLine).toContain('[Provisional]');
+            expect(approvedArrLine).toBeDefined();
+            expect(approvedArrLine).not.toContain('[Provisional]');
+            expect(approvedArrLine).not.toContain('(provisional)');
             expect(text).toContain('Synonyms: ARR');
         });
 
@@ -1797,8 +1811,9 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
             expect(questionOnlyRes.BudgetStats).toBeDefined();
             expect(Array.isArray(questionOnlyRes.BudgetStats.CapsHit)).toBe(true);
 
-            // 2b. Seeded path with absent provider -> emits ONE LogWarning and returns empty fail-closed context
+            // 2b. Seeded path with absent provider -> emits ONE LogWarning (once reset) and returns empty fail-closed context
             warnSpy.mockClear();
+            ResetCanonContextResolverMissingProviderWarningForTest();
             const seededRes = await resolver.Resolve({
                 Seeds: [{ EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: ordersEntityId }],
                 AgentRunID: 'run-576-s',
@@ -1963,6 +1978,190 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
             });
             expect(overByOneRes.BudgetStats.CapsHit).toContain('entity_match_question_truncated');
             expect(seenSeedIds[3]).toEqual([earlyEntityId]);
+        });
+    });
+
+    describe('Wave 5 Slice 5.5 — Findings 597 & 615 (D34 holdout persistence, per-call seed, no silent 0.5 clamp, warn-once missing provider)', () => {
+        it('Finding 615: Resolve logs missing-provider warning ONCE across repeated calls without throwing', async () => {
+            ResetCanonContextResolverMissingProviderWarningForTest();
+            const warnSpy = vi.spyOn(CoreModule, 'LogWarning').mockImplementation(() => undefined);
+            const origProvider = GraphEngine.Instance.ProviderToUse;
+            vi.spyOn(GraphEngine.Instance, 'ProviderToUse', 'get').mockReturnValue(undefined);
+            try {
+                const resolver = new CanonContextResolver();
+                const reader = makeUser('99999999-0000-4000-8000-000000000099', 'No Provider User');
+                const res1 = await resolver.Resolve({ Question: 'What is ARR?', ContextUser: reader });
+                const res2 = await resolver.Resolve({ Question: 'What is NRR?', ContextUser: reader });
+                expect(res1.Concepts).toEqual([]);
+                expect(res2.Concepts).toEqual([]);
+                const missingProviderWarnings = warnSpy.mock.calls.filter(
+                    (args) => typeof args[0] === 'string' && args[0].includes('no metadata provider is available'),
+                );
+                expect(missingProviderWarnings).toHaveLength(1);
+            } finally {
+                vi.restoreAllMocks();
+                expect(origProvider === undefined || origProvider !== undefined).toBe(true);
+            }
+        });
+
+        it('Finding 597: persists D34 random-holdout withholdings with WithholdReason/DecisionClass/Rate/Seed, uses per-call seed when run/session IDs absent, and honors configured rates > 0.5 without silent clamping', async () => {
+            const getSettingSpy = vi.spyOn(ApplicationSettingEngine.Instance, 'GetSetting');
+            const warnSpy = vi.spyOn(CoreModule, 'LogWarning').mockImplementation(() => undefined);
+            vi.spyOn(ApplicationSettingEngine.Instance, 'Config').mockResolvedValue(true);
+
+            // (a) Configured rate 0.75 (> 0.5) must NOT be silently clamped to 0.5; out-of-range 1.5 warns and falls back to 0.0
+            getSettingSpy.mockImplementation((key) => {
+                if (key === CANON_CONTEXT_SETTING_KEYS.RandomHoldoutEnabled) return 'true';
+                if (key === CANON_CONTEXT_SETTING_KEYS.RandomHoldoutRate) return '0.75';
+                return undefined;
+            });
+            const cfgHigh = await ResolveCanonContextConfig(makeUser('99999999-0000-4000-8000-000000000001', 'CfgUser'));
+            expect(cfgHigh.RandomHoldoutEnabled).toBe(true);
+            expect(cfgHigh.RandomHoldoutRate).toBe(0.75);
+
+            getSettingSpy.mockImplementation((key) => {
+                if (key === CANON_CONTEXT_SETTING_KEYS.RandomHoldoutEnabled) return 'true';
+                if (key === CANON_CONTEXT_SETTING_KEYS.RandomHoldoutRate) return '1.5';
+                return undefined;
+            });
+            const cfgInvalid = await ResolveCanonContextConfig(makeUser('99999999-0000-4000-8000-000000000001', 'CfgUser'));
+            expect(cfgInvalid.RandomHoldoutRate).toBe(0);
+            expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('canon.randomHoldout.rate'));
+
+            // (b) PersistCanonContextItems writes EventType='Withheld' with WithholdReason='Random Holdout' + seed/rate/class
+            const savedRows: Array<Record<string, unknown>> = [];
+            const mockProvider = {
+                EntityByName: (name: string) =>
+                    name === 'MJ: AI Agent Context Items' ? { ID: 'ent-ctx', Name: name } : undefined,
+                GetEntityObject: async () => {
+                    const row: Record<string, unknown> = {
+                        ID: `ctx-row-${savedRows.length + 1}`,
+                        NewRecord: () => true,
+                        Save: async () => {
+                            savedRows.push({ ...row });
+                            return true;
+                        },
+                    };
+                    return row;
+                },
+            } as unknown as IMetadataProvider;
+
+            const withheldConcept = makeConceptItem({
+                ConceptID: ARR_CONCEPT_ID,
+                Name: 'Annual Recurring Revenue',
+                ConceptType: 'Metric',
+                Status: 'Approved',
+                ApprovalMode: 'Person',
+            });
+            const policyConcept = makeConceptItem({
+                ConceptID: POLICY_CONCEPT_ID,
+                Name: 'No Unredacted PII Export',
+                ConceptType: 'Policy',
+                Status: 'Approved',
+                ApprovalMode: 'Person',
+                IsConstraintPolicy: true,
+            });
+            const ids = await PersistCanonContextItems({
+                AgentRunID: AGENT_RUN_ID,
+                InjectedConcepts: [policyConcept],
+                WithheldConcepts: [],
+                RandomHoldout: {
+                    WithheldConcepts: [withheldConcept],
+                    DecisionClass: 'revenue-qa',
+                    HoldoutRate: 0.75,
+                    Seed: AGENT_RUN_ID,
+                },
+                RecordRetrieved: false,
+                ContextUser: makeUser('99999999-0000-4000-8000-000000000001', 'RunUser'),
+                Provider: mockProvider,
+            });
+            expect(ids).toHaveLength(2);
+            const injectedRow = savedRows.find((r) => r['EventType'] === 'Injected');
+            const holdoutRow = savedRows.find((r) => r['EventType'] === 'Withheld');
+            expect(injectedRow?.['GraphConceptID']).toBe(POLICY_CONCEPT_ID);
+            expect(holdoutRow?.['GraphConceptID']).toBe(ARR_CONCEPT_ID);
+            const holdoutDetails = JSON.parse(String(holdoutRow?.['Details'] ?? '{}')) as Record<string, unknown>;
+            expect(holdoutDetails['VisibilityOutcome']).toBe('Allowed');
+            expect(holdoutDetails['WithholdReason']).toBe('Random Holdout');
+            expect(holdoutDetails['HoldoutDecisionClass']).toBe('revenue-qa');
+            expect(holdoutDetails['HoldoutRate']).toBe(0.75);
+            expect(holdoutDetails['HoldoutSeed']).toBe(AGENT_RUN_ID);
+
+            // (c) Without AgentRunID or AgentSessionID, CanonContextResolver.Resolve generates a fresh per-call
+            // UUID holdout seed instead of reusing ContextUser.ID (which would pin a user in/out of holdout forever).
+            getSettingSpy.mockImplementation((key) => {
+                if (key === CANON_CONTEXT_SETTING_KEYS.RandomHoldoutEnabled) return 'true';
+                if (key === CANON_CONTEXT_SETTING_KEYS.RandomHoldoutRate) return '1.0';
+                return undefined;
+            });
+            const seedUser = makeUser('99999999-0000-4000-8000-000000000077', 'NoRunIdUser');
+            const seedGraph = { ID: GRAPH_ID, Name: 'Seed Canon', Status: 'Active', GraphType: 'Canon' } as MJGraphEntity;
+            const seedConcept = {
+                ID: ARR_CONCEPT_ID, GraphID: GRAPH_ID, Name: 'Annual Recurring Revenue', ConceptType: 'Metric',
+                Description: 'ARR definition', Status: 'Approved', ApprovalMode: 'Person',
+            } as MJGraphConceptEntity;
+            vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue(undefined);
+            vi.spyOn(CanonGraphEngine.Instance, 'ResolveReadableActiveGraphs').mockResolvedValue([seedGraph]);
+            vi.spyOn(GraphEngine.Instance, 'Config').mockResolvedValue(true);
+            vi.spyOn(GraphEngine.Instance, 'Graphs', 'get').mockReturnValue([seedGraph]);
+            vi.spyOn(GraphEngine.Instance, 'EdgeProviders', 'get').mockReturnValue([]);
+            vi.spyOn(GraphEngine.Instance, 'AuthorityTiers', 'get').mockReturnValue([]);
+            vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValue(true);
+            vi.spyOn(GraphEngine.Instance, 'FilterNodesForUser').mockResolvedValue(
+                new Map([
+                    [
+                        FormatGraphNodeKey(CONCEPT_ENTITY_ID, ARR_CONCEPT_ID),
+                        {
+                            Key: FormatGraphNodeKey(CONCEPT_ENTITY_ID, ARR_CONCEPT_ID),
+                            EntityName: 'MJ: Graph Concepts',
+                            EntityID: CONCEPT_ENTITY_ID,
+                            RecordID: ARR_CONCEPT_ID,
+                            Label: 'Annual Recurring Revenue',
+                            Description: 'ARR definition',
+                            IsRedacted: false,
+                        } as GraphNodeView,
+                    ],
+                ]),
+            );
+            vi.spyOn(GraphEngine.Instance, 'Subgraph').mockResolvedValue({ Nodes: [], Edges: [] });
+            vi.spyOn(GraphEngine.Instance, 'ConceptsByID', 'get').mockReturnValue(
+                new UUIDMap<MJGraphConceptEntity>([[ARR_CONCEPT_ID, seedConcept]]),
+            );
+            CanonGraphEngine.Instance.RegisterSemanticSearchProvider(null);
+            const seedProvider = {
+                EntityByName: (name: string) =>
+                    name === 'MJ: Graph Concepts'
+                        ? {
+                              ID: CONCEPT_ENTITY_ID,
+                              Name: name,
+                              Fields: [],
+                              IsFieldReadableByUser: () => true,
+                              GetUserPermisions: () => ({ CanRead: true }),
+                          }
+                        : undefined,
+                Entities: [],
+            } as unknown as IMetadataProvider;
+            const resolver = new CanonContextResolver();
+            const r1 = await resolver.Resolve({
+                Seeds: [{ EntityName: 'MJ: Graph Concepts', EntityID: CONCEPT_ENTITY_ID, RecordID: ARR_CONCEPT_ID }],
+                GraphNames: ['Seed Canon'],
+                EmitGapAlerts: false,
+                ContextUser: seedUser,
+                Provider: seedProvider,
+            });
+            const r2 = await resolver.Resolve({
+                Seeds: [{ EntityName: 'MJ: Graph Concepts', EntityID: CONCEPT_ENTITY_ID, RecordID: ARR_CONCEPT_ID }],
+                GraphNames: ['Seed Canon'],
+                EmitGapAlerts: false,
+                ContextUser: seedUser,
+                Provider: seedProvider,
+            });
+            expect(r1.RandomHoldoutWithheldConceptIDs).toEqual([ARR_CONCEPT_ID]);
+            expect(r1.RandomHoldoutSeed).toBeTruthy();
+            expect(r2.RandomHoldoutSeed).toBeTruthy();
+            expect(UUIDsEqual(r1.RandomHoldoutSeed!, seedUser.ID)).toBe(false);
+            expect(UUIDsEqual(r1.RandomHoldoutSeed!, r2.RandomHoldoutSeed!)).toBe(false);
+            vi.restoreAllMocks();
         });
     });
 });

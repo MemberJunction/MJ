@@ -53,6 +53,14 @@ export interface CanonContextItemDetails extends MJAIAgentContextItemEntity_IAge
     GraphID?: string;
     /** Optional origin route that contributed the item before deduplication. */
     OriginRoute?: CanonConceptOriginRoute;
+    /** Distinguishes D34 counterfactual random-holdout withholdings from permission-based withholdings (Finding 597). */
+    WithholdReason?: 'Permission' | 'Random Holdout';
+    /** Decision class key evaluated when `WithholdReason === 'Random Holdout'` (D34 / Finding 597). */
+    HoldoutDecisionClass?: string;
+    /** Effective holdout probability applied when `WithholdReason === 'Random Holdout'` (D34 / Finding 597). */
+    HoldoutRate?: number;
+    /** Deterministic bucketing seed (AgentRunID, AgentSessionID, or per-call UUID) recorded for D34 holdout reproducibility (Finding 597). */
+    HoldoutSeed?: string;
 }
 
 /** Which retrieval route surfaced a Canon concept before deduplication. */
@@ -398,6 +406,10 @@ export interface CanonContextResult {
     readonly InstanceConflictRequestIDs: readonly string[];
     /** Concept IDs withheld by D34 per-decision-class random holdout when enabled. */
     readonly RandomHoldoutWithheldConceptIDs?: readonly string[];
+    /** Decision class evaluated when D34 random holdout withheld concepts on this run (Finding 597). */
+    readonly RandomHoldoutDecisionClass?: string;
+    /** Deterministic bucketing seed (AgentRunID, AgentSessionID, or per-call UUID) used for D34 random holdout (Finding 597). */
+    readonly RandomHoldoutSeed?: string;
 }
 
 /** Inputs for {@link CanonContextResolver.RecordCitedContextItems}. */

@@ -74,8 +74,6 @@ const GRAPHS_ENTITY = 'MJ: Graphs';
 
 /** Default maximum per-graph overrule few-shot examples passed to the AI reviewer prompt (D41). */
 export const DEFAULT_MAX_OVERRULE_FEW_SHOT_EXAMPLES = 8; // Caps per-graph overrule few-shot prompt context size
-/** Hard ceiling on per-graph overrule few-shot examples to prevent prompt bloat. */
-export const MAX_OVERRULE_FEW_SHOT_EXAMPLES_LIMIT = 25; // Hard upper bound on overrule few-shot examples per review
 /** Default Bayesian prior pseudo-count weighting cross-graph agreement history (D41). */
 export const DEFAULT_CROSS_GRAPH_PRIOR_STRENGTH = 4; // Weak prior weight so local graph history outweighs cross-graph after >4 decisions
 /** Neutral prior agreement rate when neither local nor cross-graph history exists. */

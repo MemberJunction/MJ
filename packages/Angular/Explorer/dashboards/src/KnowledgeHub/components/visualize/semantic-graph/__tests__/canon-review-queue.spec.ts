@@ -465,6 +465,30 @@ describe('Wave 5 Slice 5.4: Thin Stewards Review Queue, D41 Fleet View & D43 Del
             expect(comp.LoadError).toContain('written Extension Reason for this group');
             expect(batchSpy).not.toHaveBeenCalled();
 
+            // Finding 1167: when every item is refused or the mutation throws, preserve the typed group reason
+            comp.GroupExtensionReasonByGroupID['canon-provisional-group-0'] = 'Keep this reason on full refusal';
+            comp.BatchSettleHandler = async () => ({
+                Success: false,
+                TotalRequested: 2,
+                SucceededCount: 0,
+                FailedCount: 2,
+                MaxBatchSize: 50,
+                BatchSizeLimitReached: false,
+                Results: [
+                    { RequestID: reqExt1, Succeeded: false, ErrorMessage: 'Refused 1', RecordedStatus: null },
+                    { RequestID: reqExt2, Succeeded: false, ErrorMessage: 'Refused 2', RecordedStatus: null },
+                ],
+            });
+            await comp.BatchExtendProvisionalGroup(comp.BatchGroups[0]);
+            expect(comp.GroupExtensionReasonByGroupID['canon-provisional-group-0']).toBe('Keep this reason on full refusal');
+
+            comp.BatchSettleHandler = async () => {
+                throw new Error('Network error during group extend');
+            };
+            await comp.BatchExtendProvisionalGroup(comp.BatchGroups[0]);
+            expect(comp.GroupExtensionReasonByGroupID['canon-provisional-group-0']).toBe('Keep this reason on full refusal');
+            expect(comp.LoadError).toContain('Network error during group extend');
+
             let capturedExtPayload: { RequestIDs: readonly string[]; Decision: string; ExtensionReason?: string | null; ResponseText?: string | null } | undefined;
             comp.BatchSettleHandler = async (input) => {
                 capturedExtPayload = input;
@@ -489,6 +513,7 @@ describe('Wave 5 Slice 5.4: Thin Stewards Review Queue, D41 Fleet View & D43 Del
                 ExtensionReason: 'Pending quarterly committee sign-off',
                 ResponseText: null,
             });
+            expect(comp.GroupExtensionReasonByGroupID['canon-provisional-group-0']).toBeUndefined();
             expect(comp.LoadError).toContain('reaching the maximum of 2 extensions');
         });
 
@@ -624,10 +649,26 @@ describe('Wave 5 Slice 5.4: Thin Stewards Review Queue, D41 Fleet View & D43 Del
     });
 
     describe('D43 Pre-Delete Warnings (CanonDeleteWarningComponent, ClassifySourcesTabComponent, TagsResourceComponent) & SemanticGraphExplorerComponent', () => {
+        class TestCanonDeleteWarningComponent extends CanonDeleteWarningComponent {
+            public SetCheckSoleSourceHandler(handler: CanonDeleteWarningComponent['CheckSoleSourceHandler']): void {
+                this.CheckSoleSourceHandler = handler;
+            }
+        }
+        class TestClassifySourcesTabComponent extends ClassifySourcesTabComponent {
+            public SetCheckCanonSoleSourceHandler(handler: ClassifySourcesTabComponent['CheckCanonSoleSourceHandler']): void {
+                this.CheckCanonSoleSourceHandler = handler;
+            }
+        }
+        class TestTagsResourceComponent extends TagsResourceComponent {
+            public SetCheckCanonSoleSourceHandler(handler: TagsResourceComponent['CheckCanonSoleSourceHandler']): void {
+                this.CheckCanonSoleSourceHandler = handler;
+            }
+        }
+
         it('Findings 599, 984, 1011, 1012: wires non-blocking D43 warnings + failed-check disclosure into ClassifySourcesTabComponent AND TagsResourceComponent', async () => {
             const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-            const warningComp = new CanonDeleteWarningComponent();
-            (warningComp as unknown as { CheckSoleSourceHandler: unknown }).CheckSoleSourceHandler = async () => ({
+            const warningComp = new TestCanonDeleteWarningComponent();
+            warningComp.SetCheckSoleSourceHandler(async () => ({
                 Success: true,
                 HasWarnings: true,
                 UnreadableAffectedConceptCount: 1,
@@ -642,7 +683,7 @@ describe('Wave 5 Slice 5.4: Thin Stewards Review Queue, D41 Fleet View & D43 Del
                         WarningMessage: 'Sole source warning',
                     },
                 ],
-            });
+            }));
             warningComp.DocumentEntityName = 'MJ: Content Items';
             warningComp.DocumentRecordID = DOC_SOLE;
             warningComp.Visible = true;
@@ -652,11 +693,11 @@ describe('Wave 5 Slice 5.4: Thin Stewards Review Queue, D41 Fleet View & D43 Del
 
             // ClassifySourcesTabComponent discloses failed D43 check visibly (Finding 1012) while still allowing delete
             const provider = new MockDashboardProvider(makeUser(USER_STEWARD), () => makeOkResult([]));
-            const sourcesTab = new ClassifySourcesTabComponent();
+            const sourcesTab = new TestClassifySourcesTabComponent();
             sourcesTab.Provider = provider.AsMetadataProvider();
-            (sourcesTab as unknown as { CheckCanonSoleSourceHandler: unknown }).CheckCanonSoleSourceHandler = async () => {
+            sourcesTab.SetCheckCanonSoleSourceHandler(async () => {
                 throw new Error('Server timeout during D43 check');
-            };
+            });
             const card = { ID: makeUuid('88000001', 1), Name: 'Bylaws Source' } as SourceCard;
             await sourcesTab.DeleteSource(card);
             expect(sourcesTab.ShowCanonDeleteWarning).toBe(true);
@@ -666,9 +707,9 @@ describe('Wave 5 Slice 5.4: Thin Stewards Review Queue, D41 Fleet View & D43 Del
             expect(provider.SavedRecords[0].Deleted).toBe(true);
 
             // Finding 1011: TagsResourceComponent also opens D43 warning dialog before deleting a Content Source
-            const tagsComp = new TagsResourceComponent();
+            const tagsComp = new TestTagsResourceComponent();
             tagsComp.Provider = provider.AsMetadataProvider();
-            (tagsComp as unknown as { CheckCanonSoleSourceHandler: unknown }).CheckCanonSoleSourceHandler = async () => ({
+            tagsComp.SetCheckCanonSoleSourceHandler(async () => ({
                 Success: true,
                 HasWarnings: true,
                 UnreadableAffectedConceptCount: 0,
@@ -676,7 +717,7 @@ describe('Wave 5 Slice 5.4: Thin Stewards Review Queue, D41 Fleet View & D43 Del
                 AffectedConcepts: [
                     { ConceptID: CONCEPT_SOLE, ConceptName: 'Renewal Grace Period', GraphID: GRAPH_A, GraphName: 'Core Canon', ApprovalMode: 'Person', WarningMessage: 'Sole source' },
                 ],
-            });
+            }));
             await tagsComp.DeleteSource(card);
             expect(tagsComp.ShowCanonDeleteWarning).toBe(true);
             expect(tagsComp.PendingDeleteAffectedConcepts).toHaveLength(1);

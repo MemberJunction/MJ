@@ -24,8 +24,8 @@ export const DEFAULT_RANDOM_HOLDOUT_ENABLED = false;
 export const DEFAULT_RANDOM_HOLDOUT_RATE = 0.0; // Default 0% holdout rate while feature ships OFF
 /** Minimum allowed random-holdout rate. */
 export const MIN_RANDOM_HOLDOUT_RATE = 0.0; // Lower bound disabling holdout withholding
-/** Maximum random-holdout rate allowed from host configuration (`canon.randomHoldout.rate`). */
-export const MAX_CONFIG_RANDOM_HOLDOUT_RATE = 0.5; // Caps host-configured holdout rate at 50% to protect production answer quality
+/** Maximum random-holdout probability allowed from host configuration (`canon.randomHoldout.rate`, D38 / Finding 597: full probability domain `[0, 1]`, no silent cap at 0.5). */
+export const MAX_CONFIG_RANDOM_HOLDOUT_RATE = 1.0; // Natural upper bound of a probability in [0, 1]
 /** Maximum direct holdout rate accepted by {@link ApplyRandomHoldout} (supports 100% rate verification). */
 export const MAX_DIRECT_RANDOM_HOLDOUT_RATE = 1.0; // Upper bound for direct sampling calls (allows 100% rate invariant tests)
 /** Hash bucket modulus providing 0.01% sampling granularity from deterministic bucketing hash. */
@@ -75,16 +75,22 @@ export interface CanonRandomHoldoutResult<T extends CanonHoldoutConceptCandidate
 }
 
 /**
- * Clamps a host-configured `canon.randomHoldout.rate` value to `[0, 0.5]` with fallback `0.0`.
+ * Validates a host-configured `canon.randomHoldout.rate` probability in `[0, 1]` with fallback `0.0`
+ * (Finding 597 / D38: no silent clamp at 0.5; values outside `[0, 1]` are rejected with fallback).
  */
 export function ClampConfigRandomHoldoutRate(
     rate: number | undefined,
     fallback: number = DEFAULT_RANDOM_HOLDOUT_RATE,
 ): number {
-    if (typeof rate !== 'number' || !Number.isFinite(rate)) {
+    if (
+        typeof rate !== 'number' ||
+        !Number.isFinite(rate) ||
+        rate < MIN_RANDOM_HOLDOUT_RATE ||
+        rate > MAX_CONFIG_RANDOM_HOLDOUT_RATE
+    ) {
         return fallback;
     }
-    return Math.max(MIN_RANDOM_HOLDOUT_RATE, Math.min(MAX_CONFIG_RANDOM_HOLDOUT_RATE, rate));
+    return rate;
 }
 
 /**

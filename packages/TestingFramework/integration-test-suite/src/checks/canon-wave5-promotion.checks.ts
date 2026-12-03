@@ -123,6 +123,7 @@ import {
     VerifyW5P2FrozenTest11D32Blocks,
 } from './canon-wave5-promotion-w5p2-d32-d61.helpers';
 import { VerifyW5P3Slice54RealServerChecks } from './canon-wave5-promotion-w5p3-slice54.helpers';
+import { VerifyFinding597RandomHoldoutTelemetryPersistence } from './canon-wave5-promotion-w5p3-rulings.helpers';
 import { FixtureQuerySaveOptions } from './query-fixture-save-options';
 
 export const CANON_WAVE5_PROMOTION_BUNDLE = 'canon-wave5-promotion';
@@ -1772,6 +1773,7 @@ async function verifyW5P3Slice55ReplayAndHoldout(
         fullHoldout.WithheldConceptIDs.some((id) => UUIDsEqual(id, holdoutCandidates[1].ConceptID)),
         'D34: non-Policy Term concept should be withheld at HoldoutRate = 1.0',
     );
+    await VerifyFinding597RandomHoldoutTelemetryPersistence(ctx, lookups, graphA, suffix, tracker);
 }
 
 async function verifyW5P3Slice56ContradictionSweep(
