@@ -31,8 +31,8 @@ export class MJQueryFormComponent extends BaseFormComponent {
             { sectionKey: 'mJQuerySQLs', sectionName: 'Query SQLs', isExpanded: false },
             { sectionKey: 'mJMaterializedResultQueries', sectionName: 'Materialized Result Queries', isExpanded: false },
             { sectionKey: 'mJLists', sectionName: 'Lists', isExpanded: false },
-            { sectionKey: 'mJGraphMetricTriggerEvents', sectionName: 'Graph Metric Trigger Events', isExpanded: false },
-            { sectionKey: 'mJGraphMetricTriggers', sectionName: 'Graph Metric Triggers', isExpanded: false }
+            { sectionKey: 'mJGraphMetricTriggers', sectionName: 'Graph Metric Triggers', isExpanded: false },
+            { sectionKey: 'mJGraphMetricTriggerEvents', sectionName: 'Graph Metric Trigger Events', isExpanded: false }
         ]);
     }
 }

@@ -225,7 +225,7 @@ import {
     SQLServerVectorDatabase,
 } from '@memberjunction/ai-vectors-sqlserver';
 
-// @memberjunction/core-entities (576 classes)
+// @memberjunction/core-entities (577 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -580,6 +580,7 @@ import {
     MJGraphMetricTriggerEntity,
     MJGraphMetricTriggerEventEntity,
     MJGraphPermissionEntity,
+    MJGraphScorecardMeasureEntity,
     MJGraphScorecardRunEntity,
     MJGraphTypeEntity,
     MJIdentityClaimEntity,
@@ -2176,6 +2177,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJGraphMetricTriggerEntity,
     MJGraphMetricTriggerEventEntity,
     MJGraphPermissionEntity,
+    MJGraphScorecardMeasureEntity,
     MJGraphScorecardRunEntity,
     MJGraphTypeEntity,
     MJIdentityClaimEntity,
@@ -2356,11 +2358,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJUserEntity,
     MJUserFavoriteEntity,
     MJUserNotificationEntity,
-    MJUserNotificationPreferenceEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJUserNotificationPreferenceEntity,
     MJUserNotificationTypeEntity,
     MJUserRecordLogEntity,
     MJUserRoleEntity,
@@ -2560,11 +2562,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     AzureKeyVaultKeySource,
     ConfigFileKeySource,
     EnableFieldEncryptionAction,
-    EnvVarKeySource,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    EnvVarKeySource,
     RotateEncryptionKeyAction,
     MJFeaturePipelineVersionEntityExtended,
     MJRecordProcessEntityExtended,
@@ -2764,11 +2766,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJAIAgentActionEntityServer,
     MJAIAgentCategoryEntityServer,
     MJAIAgentClientToolEntityServer,
-    MJAIAgentCoAgentEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    MJAIAgentCoAgentEntityServer,
     MJAIAgentContextItemEntityServer,
     MJAIAgentEntityServer,
     MJAIAgentExampleEntityServer,
@@ -2968,11 +2970,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     GetEntitySchemaForFormAction,
     GetFileContentAction,
     GetFormCompositionForEntityAction,
-    GetFormContributionsForEntityAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    GetFormContributionsForEntityAction,
     GetGraphContextAction,
     GetListRecordsAction,
     GetMetadataAction,
@@ -3179,7 +3181,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1389;
+export const CLASS_REGISTRATIONS_COUNT = 1390;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

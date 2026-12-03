@@ -28,8 +28,10 @@ export class MJGraphFormComponent extends BaseFormComponent {
             { sectionKey: 'mJGraphPermissions', sectionName: 'Graph Permissions', isExpanded: false },
             { sectionKey: 'mJGraphDecisionClasses', sectionName: 'Graph Decision Classes', isExpanded: false },
             { sectionKey: 'mJGraphLinks', sectionName: 'Graph Links', isExpanded: false },
-            { sectionKey: 'mJGraphScorecardRuns', sectionName: 'Graph Scorecard Runs', isExpanded: false },
-            { sectionKey: 'mJGraphExtractionEvaluationRuns', sectionName: 'Graph Extraction Evaluation Runs', isExpanded: false }
+            { sectionKey: 'mJGraphMetricTriggers', sectionName: 'Graph Metric Triggers', isExpanded: false },
+            { sectionKey: 'mJGraphMetricTriggerEvents', sectionName: 'Graph Metric Trigger Events', isExpanded: false },
+            { sectionKey: 'mJGraphExtractionEvaluationRuns', sectionName: 'Graph Extraction Evaluation Runs', isExpanded: false },
+            { sectionKey: 'mJGraphScorecardRuns', sectionName: 'Graph Scorecard Runs', isExpanded: false }
         ]);
     }
 }

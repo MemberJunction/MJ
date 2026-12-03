@@ -248,7 +248,7 @@ import {
     WorkOSProvider,
 } from '@memberjunction/auth-providers';
 
-// @memberjunction/core-entities (576 classes)
+// @memberjunction/core-entities (577 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -603,6 +603,7 @@ import {
     MJGraphMetricTriggerEntity,
     MJGraphMetricTriggerEventEntity,
     MJGraphPermissionEntity,
+    MJGraphScorecardMeasureEntity,
     MJGraphScorecardRunEntity,
     MJGraphTypeEntity,
     MJIdentityClaimEntity,
@@ -2575,6 +2576,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJGraphMetricTriggerEntity,
     MJGraphMetricTriggerEventEntity,
     MJGraphPermissionEntity,
+    MJGraphScorecardMeasureEntity,
     MJGraphScorecardRunEntity,
     MJGraphTypeEntity,
     MJIdentityClaimEntity,
@@ -2744,11 +2746,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJTestRunFeedbackEntity,
     MJTestRunOutputEntity,
     MJTestRunOutputTypeEntity,
-    MJTestSuiteEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJTestSuiteEntity,
     MJTestSuiteRunEntity,
     MJTestSuiteTestEntity,
     MJTestTypeEntity,
@@ -2948,11 +2950,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     LinkedInSearchPostsAction,
     SearchVideosAction,
     TwitterCreateThreadAction,
-    TwitterCreateTweetAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    TwitterCreateTweetAction,
     TwitterDeleteTweetAction,
     TwitterGetAnalyticsAction,
     TwitterGetMentionsAction,
@@ -3152,11 +3154,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AgentSubAgentHelper,
     ArtifactWorkspaceChannelServer,
     CSVToolLibrary,
-    ChatStepHandler,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    ChatStepHandler,
     ClientContextChannelServer,
     ClientOnlyChannelServer,
     ClientToolsStepHandler,
@@ -3356,11 +3358,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJEntityEntityServer,
     MJEntityFieldPermissionEntityServer,
     MJEntityFormContributionEntityServer,
-    MJEntityFormOverrideEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJEntityFormOverrideEntityServer,
     MJFieldSuggestionEntityServer,
     MJFileEntityServer,
     MJGraphConceptEntityServer,
@@ -3560,11 +3562,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     GetDownloadUrlAction,
     GetEntityDetailsAction,
     GetEntityListAction,
-    GetEntitySchemaForFormAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    GetEntitySchemaForFormAction,
     GetFileContentAction,
     GetFormCompositionForEntityAction,
     GetFormContributionsForEntityAction,
@@ -3760,7 +3762,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1577;
+export const CLASS_REGISTRATIONS_COUNT = 1578;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

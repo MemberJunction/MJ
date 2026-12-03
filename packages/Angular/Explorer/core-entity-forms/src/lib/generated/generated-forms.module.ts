@@ -316,6 +316,7 @@ import { MJGraphLinkFormComponent } from "./Entities/MJGraphLink/mjgraphlink.for
 import { MJGraphMetricTriggerEventFormComponent } from "./Entities/MJGraphMetricTriggerEvent/mjgraphmetrictriggerevent.form.component";
 import { MJGraphMetricTriggerFormComponent } from "./Entities/MJGraphMetricTrigger/mjgraphmetrictrigger.form.component";
 import { MJGraphPermissionFormComponent } from "./Entities/MJGraphPermission/mjgraphpermission.form.component";
+import { MJGraphScorecardMeasureFormComponent } from "./Entities/MJGraphScorecardMeasure/mjgraphscorecardmeasure.form.component";
 import { MJGraphScorecardRunFormComponent } from "./Entities/MJGraphScorecardRun/mjgraphscorecardrun.form.component";
 import { MJGraphTypeFormComponent } from "./Entities/MJGraphType/mjgraphtype.form.component";
 import { MJIdentityClaimFormComponent } from "./Entities/MJIdentityClaim/mjidentityclaim.form.component";
@@ -1283,6 +1284,7 @@ declarations: [
     MJDashboardCategoryFormComponent,
     MJFieldSuggestionFormComponent,
     MJGraphFormComponent,
+    MJGraphScorecardMeasureFormComponent,
     MJGraphTypeFormComponent,
     MJInteractionFormComponent,
     MJMLModelPublishRecordFormComponent,

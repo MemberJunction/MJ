@@ -29589,67 +29589,81 @@ export const MJGraphExtractionEvaluationItemSchema = z.object({
         * * Display Name: ID
         * * SQL Data Type: uniqueidentifier
         * * Default Value: newsequentialid()
-        * * Description: Primary key of the per-gold-item evaluation outcome row.`),
+        * * Description: Primary key of the evaluation item outcome row.`),
     EvaluationRunID: z.string().describe(`
         * * Field Name: EvaluationRunID
-        * * Display Name: Evaluation Run ID
+        * * Display Name: Evaluation Run
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Graph Extraction Evaluation Runs (vwGraphExtractionEvaluationRuns.ID)
         * * Description: Parent GraphExtractionEvaluationRun record.`),
-    DocumentID: z.string().describe(`
-        * * Field Name: DocumentID
-        * * Display Name: Document ID
+    DocumentKey: z.string().describe(`
+        * * Field Name: DocumentKey
+        * * Display Name: Document Key
         * * SQL Data Type: nvarchar(200)
-        * * Description: Identifier of the corpus document containing this gold item.`),
+        * * Description: Path or corpus document key identifying the document containing this evaluated item.`),
     Domain: z.string().nullable().describe(`
         * * Field Name: Domain
         * * Display Name: Domain
         * * SQL Data Type: nvarchar(100)
         * * Description: Business domain label of the corpus document.`),
-    ItemKind: z.union([z.literal('Concept'), z.literal('Edge')]).describe(`
+    ItemKind: z.union([z.literal('Gold Concept'), z.literal('Gold Edge'), z.literal('Predicted Concept'), z.literal('Predicted Edge')]).describe(`
         * * Field Name: ItemKind
         * * Display Name: Item Kind
-        * * SQL Data Type: nvarchar(20)
+        * * SQL Data Type: nvarchar(30)
     * * Value List Type: List
     * * Possible Values 
-    *   * Concept
-    *   * Edge
-        * * Description: Kind of gold item evaluated: Concept or Edge.`),
-    GoldName: z.string().describe(`
-        * * Field Name: GoldName
-        * * Display Name: Gold Name
+    *   * Gold Concept
+    *   * Gold Edge
+    *   * Predicted Concept
+    *   * Predicted Edge
+        * * Description: Kind of item evaluated: Gold Concept, Gold Edge, Predicted Concept, or Predicted Edge.`),
+    ItemName: z.string().describe(`
+        * * Field Name: ItemName
+        * * Display Name: Item Name
         * * SQL Data Type: nvarchar(500)
-        * * Description: Canonical name of the gold concept or source endpoint of the gold edge.`),
-    GoldType: z.string().describe(`
-        * * Field Name: GoldType
-        * * Display Name: Gold Type
+        * * Description: Canonical name of the concept or source endpoint of the edge being evaluated.`),
+    ItemType: z.string().describe(`
+        * * Field Name: ItemType
+        * * Display Name: Item Type
         * * SQL Data Type: nvarchar(100)
-        * * Description: Expected GraphConceptType (for Concept) or EdgeTypeName (for Edge).`),
-    GoldTargetName: z.string().nullable().describe(`
-        * * Field Name: GoldTargetName
-        * * Display Name: Gold Target Name
+        * * Description: ConceptType name (for Concept items) or EdgeType name (for Edge items).`),
+    TargetItemName: z.string().nullable().describe(`
+        * * Field Name: TargetItemName
+        * * Display Name: Target Item Name
         * * SQL Data Type: nvarchar(500)
-        * * Description: Target endpoint canonical name when ItemKind is Edge; NULL for Concept items.`),
-    Outcome: z.union([z.literal('Found'), z.literal('Missed'), z.literal('Name Matched Type Differs')]).describe(`
+        * * Description: Target endpoint canonical name when ItemKind is Gold Edge or Predicted Edge; NULL for Concept items.`),
+    Outcome: z.union([z.literal('Found'), z.literal('Judged Supported'), z.literal('Judged Unsupported'), z.literal('Missed'), z.literal('Name Matched Type Differs')]).describe(`
         * * Field Name: Outcome
         * * Display Name: Outcome
         * * SQL Data Type: nvarchar(40)
     * * Value List Type: List
     * * Possible Values 
     *   * Found
+    *   * Judged Supported
+    *   * Judged Unsupported
     *   * Missed
     *   * Name Matched Type Differs
-        * * Description: Scoring outcome for this gold item: Found, Missed, or Name Matched Type Differs.`),
+        * * Description: Evaluation outcome: Found, Missed, or Name Matched Type Differs for gold items; Judged Supported or Judged Unsupported for D49 predicted items.`),
     MatchedName: z.string().nullable().describe(`
         * * Field Name: MatchedName
         * * Display Name: Matched Name
         * * SQL Data Type: nvarchar(500)
-        * * Description: Predicted surface name that matched this gold item, when Found or Name Matched Type Differs.`),
+        * * Description: Predicted surface name that matched this gold item when Found or Name Matched Type Differs.`),
     MatchedType: z.string().nullable().describe(`
         * * Field Name: MatchedType
         * * Display Name: Matched Type
         * * SQL Data Type: nvarchar(100)
         * * Description: Predicted concept type or edge type when Found or Name Matched Type Differs.`),
+    HumanVerdict: z.union([z.literal('Supported'), z.literal('Uncertain'), z.literal('Unsupported')]).nullable().describe(`
+        * * Field Name: HumanVerdict
+        * * Display Name: Human Verdict
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Supported
+    *   * Uncertain
+    *   * Unsupported
+        * * Description: Optional D69 human reviewer verdict (Supported, Unsupported, or Uncertain) for sampled predicted items.`),
     PromptRunID: z.string().nullable().describe(`
         * * Field Name: PromptRunID
         * * Display Name: Prompt Run ID
@@ -29660,7 +29674,7 @@ export const MJGraphExtractionEvaluationItemSchema = z.object({
         * * Field Name: Details
         * * Display Name: Details
         * * SQL Data Type: nvarchar(MAX)
-        * * Description: Optional JSON diagnostic payload for equivalence resolution and mismatch details.`),
+        * * Description: Optional JSON diagnostic payload for equivalence resolution, judge rationale, and mismatch details.`),
     __mj_CreatedAt: z.date().describe(`
         * * Field Name: __mj_CreatedAt
         * * Display Name: Created At
@@ -29671,6 +29685,10 @@ export const MJGraphExtractionEvaluationItemSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    EvaluationRun: z.string().nullable().describe(`
+        * * Field Name: EvaluationRun
+        * * Display Name: Evaluation Run
+        * * SQL Data Type: nvarchar(255)`),
     PromptRun: z.string().nullable().describe(`
         * * Field Name: PromptRun
         * * Display Name: Prompt Run
@@ -29709,24 +29727,29 @@ export const MJGraphExtractionEvaluationRunSchema = z.object({
         * * Display Name: Extractor Name
         * * SQL Data Type: nvarchar(255)
         * * Description: Identifier of the extractor pipeline or configuration evaluated.`),
-    Tier: z.union([z.literal('Custom'), z.literal('Draft'), z.literal('Replay'), z.literal('Strong')]).describe(`
+    Tier: z.union([z.literal('Draft'), z.literal('Replay'), z.literal('Strong')]).describe(`
         * * Field Name: Tier
         * * Display Name: Tier
         * * SQL Data Type: nvarchar(30)
         * * Default Value: Strong
     * * Value List Type: List
     * * Possible Values 
-    *   * Custom
     *   * Draft
     *   * Replay
     *   * Strong
-        * * Description: Extraction evaluation tier (D57): Strong, Draft, Replay, or Custom.`),
+        * * Description: Extraction evaluation tier (D57/D59): Strong, Draft, or Replay.`),
+    CountsTowardQuality: z.boolean().describe(`
+        * * Field Name: CountsTowardQuality
+        * * Display Name: Counts Toward Quality
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Whether this run counts toward Canon quality scorecards; always 0 for Replay tier runs (D59).`),
     GraphID: z.string().nullable().describe(`
         * * Field Name: GraphID
         * * Display Name: Graph ID
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Graphs (vwGraphs.ID)
-        * * Description: Optional semantic graph targeted by this extraction evaluation run.`),
+        * * Description: Optional semantic graph targeted by this evaluation run; NULL only for corpus-level runs tied to no graph (restricted to graph administrators under A56). Set to NULL if the linked graph is deleted.`),
     AIModelID: z.string().nullable().describe(`
         * * Field Name: AIModelID
         * * Display Name: AI Model ID
@@ -29767,17 +29790,19 @@ export const MJGraphExtractionEvaluationRunSchema = z.object({
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Agent Requests (vwAIAgentRequests.ID)
         * * Description: Optional D69 MJ: AI Agent Requests record raised for human verification of the judged precision sample.`),
-    Status: z.union([z.literal('Completed'), z.literal('Failed'), z.literal('Running')]).describe(`
+    Status: z.union([z.literal('Cancelled'), z.literal('Completed'), z.literal('Failed'), z.literal('Running'), z.literal('Timeout')]).describe(`
         * * Field Name: Status
         * * Display Name: Status
         * * SQL Data Type: nvarchar(20)
         * * Default Value: Running
     * * Value List Type: List
     * * Possible Values 
+    *   * Cancelled
     *   * Completed
     *   * Failed
     *   * Running
-        * * Description: Execution status of the evaluation run: Running, Completed, or Failed.`),
+    *   * Timeout
+        * * Description: Execution status of the evaluation run: Running, Completed, Failed, Cancelled, or Timeout.`),
     StartedAt: z.date().describe(`
         * * Field Name: StartedAt
         * * Display Name: Started At
@@ -29803,9 +29828,9 @@ export const MJGraphExtractionEvaluationRunSchema = z.object({
         * * Description: Total LLM calls executed across all documents in this run.`),
     TotalCostUSD: z.number().nullable().describe(`
         * * Field Name: TotalCostUSD
-        * * Display Name: Total Cost USD
-        * * SQL Data Type: decimal(12, 6)
-        * * Description: Total recorded USD spend across extraction calls in this run.`),
+        * * Display Name: Total Cost (USD)
+        * * SQL Data Type: decimal(19, 8)
+        * * Description: Total recorded USD spend across extraction calls in this run (DECIMAL(19,8) matching MJ cost precision).`),
     CostUnknown: z.boolean().describe(`
         * * Field Name: CostUnknown
         * * Display Name: Cost Unknown
@@ -29899,7 +29924,17 @@ export const MJGraphExtractionEvaluationRunSchema = z.object({
         * * Field Name: JudgedPrecision
         * * Display Name: Judged Precision
         * * SQL Data Type: decimal(5, 4)
-        * * Description: Judged precision score in [0, 1] computed over the D49 sample.`),
+        * * Description: Cross-vendor LLM judged precision score in [0, 1] computed over the D49 sample.`),
+    HumanJudgedPrecision: z.number().nullable().describe(`
+        * * Field Name: HumanJudgedPrecision
+        * * Display Name: Human Judged Precision
+        * * SQL Data Type: decimal(5, 4)
+        * * Description: Human-verified judged precision score in [0, 1] computed from D69 reviewer verdicts over the sampled predicted items.`),
+    HumanJudgeAgreement: z.number().nullable().describe(`
+        * * Field Name: HumanJudgeAgreement
+        * * Display Name: Human Judge Agreement
+        * * SQL Data Type: decimal(5, 4)
+        * * Description: Fraction in [0, 1] of sampled predicted items where the human D69 reviewer verdict agreed with the cross-vendor LLM judge.`),
     JudgedHumanVerified: z.boolean().describe(`
         * * Field Name: JudgedHumanVerified
         * * Display Name: Judged Human Verified
@@ -29915,7 +29950,7 @@ export const MJGraphExtractionEvaluationRunSchema = z.object({
         * * Field Name: ErrorMessage
         * * Display Name: Error Message
         * * SQL Data Type: nvarchar(MAX)
-        * * Description: Error diagnostic message if Status is Failed.`),
+        * * Description: Error diagnostic message if Status is Failed, Cancelled, or Timeout.`),
     __mj_CreatedAt: z.date().describe(`
         * * Field Name: __mj_CreatedAt
         * * Display Name: Created At
@@ -30038,25 +30073,25 @@ export const MJGraphMetricTriggerEventSchema = z.object({
         * * Description: Primary key of the metric trigger event.`),
     MetricTriggerID: z.string().describe(`
         * * Field Name: MetricTriggerID
-        * * Display Name: Metric Trigger ID
+        * * Display Name: Metric Trigger
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Graph Metric Triggers (vwGraphMetricTriggers.ID)
-        * * Description: Parent GraphMetricTrigger definition that raised this event.`),
-    GraphConceptID: z.string().describe(`
-        * * Field Name: GraphConceptID
-        * * Display Name: Graph Concept ID
+        * * Description: Parent GraphMetricTrigger definition that raised this event (derives the monitored GraphConceptID); cascades on trigger delete.`),
+    GraphID: z.string().describe(`
+        * * Field Name: GraphID
+        * * Display Name: Graph
         * * SQL Data Type: uniqueidentifier
-        * * Related Entity/Foreign Key: MJ: Graph Concepts (vwGraphConcepts.ID)
-        * * Description: Monitored Metric GraphConcept whose threshold was evaluated.`),
+        * * Related Entity/Foreign Key: MJ: Graphs (vwGraphs.ID)
+        * * Description: Semantic graph owning this trigger event for graph-scoped visibility filtering (A56).`),
     QueryID: z.string().nullable().describe(`
         * * Field Name: QueryID
-        * * Display Name: Query ID
+        * * Display Name: Query
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Queries (vwQueries.ID)
         * * Description: Approved measuring Query executed for this evaluation.`),
     ScheduledJobRunID: z.string().nullable().describe(`
         * * Field Name: ScheduledJobRunID
-        * * Display Name: Scheduled Job Run ID
+        * * Display Name: Scheduled Job Run
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Scheduled Job Runs (vwScheduledJobRuns.ID)
         * * Description: Optional scheduled job run during which this event was raised.`),
@@ -30073,18 +30108,18 @@ export const MJGraphMetricTriggerEventSchema = z.object({
     MeasuredValue: z.number().nullable().describe(`
         * * Field Name: MeasuredValue
         * * Display Name: Measured Value
-        * * SQL Data Type: decimal(18, 6)
-        * * Description: Numeric value returned by the measuring query when this event occurred; NULL on Error.`),
+        * * SQL Data Type: decimal(28, 6)
+        * * Description: Numeric value (DECIMAL(28,6)) returned by the measuring query when this event occurred; NULL on Error.`),
     ThresholdValue: z.number().describe(`
         * * Field Name: ThresholdValue
         * * Display Name: Threshold Value
-        * * SQL Data Type: decimal(18, 6)
-        * * Description: Snapshot of the trigger's primary (or lower) threshold at event time.`),
+        * * SQL Data Type: decimal(28, 6)
+        * * Description: Snapshot of the trigger's primary (or lower) threshold (DECIMAL(28,6)) at event time.`),
     UpperThresholdValue: z.number().nullable().describe(`
         * * Field Name: UpperThresholdValue
         * * Display Name: Upper Threshold Value
-        * * SQL Data Type: decimal(18, 6)
-        * * Description: Snapshot of the trigger's upper threshold at event time for range operators.`),
+        * * SQL Data Type: decimal(28, 6)
+        * * Description: Snapshot of the trigger's upper threshold (DECIMAL(28,6)) at event time for range operators.`),
     ComparisonOperator: z.union([z.literal('Equal'), z.literal('Greater Than'), z.literal('Greater Than Or Equal'), z.literal('Inside Range'), z.literal('Less Than'), z.literal('Less Than Or Equal'), z.literal('Not Equal'), z.literal('Outside Range')]).describe(`
         * * Field Name: ComparisonOperator
         * * Display Name: Comparison Operator
@@ -30123,7 +30158,7 @@ export const MJGraphMetricTriggerEventSchema = z.object({
         * * Description: Triage lifecycle status of this event: Open, Acknowledged, or Resolved.`),
     AcknowledgedByUserID: z.string().nullable().describe(`
         * * Field Name: AcknowledgedByUserID
-        * * Display Name: Acknowledged By User ID
+        * * Display Name: Acknowledged By User
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
         * * Description: User who acknowledged or resolved this event.`),
@@ -30155,23 +30190,23 @@ export const MJGraphMetricTriggerEventSchema = z.object({
         * * Default Value: getutcdate()`),
     MetricTrigger: z.string().nullable().describe(`
         * * Field Name: MetricTrigger
-        * * Display Name: Metric Trigger
+        * * Display Name: Metric Trigger Name
         * * SQL Data Type: nvarchar(255)`),
-    GraphConcept: z.string().nullable().describe(`
-        * * Field Name: GraphConcept
-        * * Display Name: Graph Concept
+    Graph: z.string().nullable().describe(`
+        * * Field Name: Graph
+        * * Display Name: Graph Name
         * * SQL Data Type: nvarchar(255)`),
     Query: z.string().nullable().describe(`
         * * Field Name: Query
-        * * Display Name: Query
+        * * Display Name: Query Name
         * * SQL Data Type: nvarchar(255)`),
     ScheduledJobRun: z.string().nullable().describe(`
         * * Field Name: ScheduledJobRun
-        * * Display Name: Scheduled Job Run
+        * * Display Name: Scheduled Job Run Name
         * * SQL Data Type: nvarchar(200)`),
     AcknowledgedByUser: z.string().nullable().describe(`
         * * Field Name: AcknowledgedByUser
-        * * Display Name: Acknowledged By User
+        * * Display Name: Acknowledged By User Name
         * * SQL Data Type: nvarchar(100)`),
 });
 
@@ -30187,18 +30222,30 @@ export const MJGraphMetricTriggerSchema = z.object({
         * * SQL Data Type: uniqueidentifier
         * * Default Value: newsequentialid()
         * * Description: Primary key of the metric trigger definition.`),
+    GraphID: z.string().describe(`
+        * * Field Name: GraphID
+        * * Display Name: Graph
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Graphs (vwGraphs.ID)
+        * * Description: Semantic graph owning this trigger (A56); deleting the graph cascades its triggers.`),
     GraphConceptID: z.string().describe(`
         * * Field Name: GraphConceptID
-        * * Display Name: Graph Concept ID
+        * * Display Name: Graph Concept
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Graph Concepts (vwGraphConcepts.ID)
-        * * Description: Metric GraphConcept monitored by this trigger.`),
+        * * Description: Metric GraphConcept monitored by this trigger; deleting the concept cascades its triggers so evidence retraction never blocks on trigger FKs.`),
     QueryID: z.string().nullable().describe(`
         * * Field Name: QueryID
-        * * Display Name: Query ID
+        * * Display Name: Query
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Queries (vwQueries.ID)
-        * * Description: Optional explicit measuring Query; when NULL, resolves the concept's approved Measures edge query.`),
+        * * Description: Optional explicit measuring Query; when NULL (including after a linked Query is deleted), the sweep resolves the concept's approved Measures edge query (or records an Error event if none exists).`),
+    RunAsUserID: z.string().describe(`
+        * * Field Name: RunAsUserID
+        * * Display Name: Run As User
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: Required user whose permissions govern executing the measuring query during scheduled sweeps (S10).`),
     Name: z.string().describe(`
         * * Field Name: Name
         * * Display Name: Name
@@ -30232,13 +30279,13 @@ export const MJGraphMetricTriggerSchema = z.object({
     ThresholdValue: z.number().describe(`
         * * Field Name: ThresholdValue
         * * Display Name: Threshold Value
-        * * SQL Data Type: decimal(18, 6)
-        * * Description: Primary (or lower-bound, for range operators) numeric threshold value.`),
+        * * SQL Data Type: decimal(28, 6)
+        * * Description: Primary (or lower-bound, for range operators) numeric threshold value (DECIMAL(28,6)).`),
     UpperThresholdValue: z.number().nullable().describe(`
         * * Field Name: UpperThresholdValue
         * * Display Name: Upper Threshold Value
-        * * SQL Data Type: decimal(18, 6)
-        * * Description: Upper-bound numeric threshold required for Outside Range and Inside Range operators; NULL otherwise.`),
+        * * SQL Data Type: decimal(28, 6)
+        * * Description: Upper-bound numeric threshold (DECIMAL(28,6)) required for Outside Range and Inside Range operators; NULL otherwise.`),
     Severity: z.union([z.literal('Critical'), z.literal('Info'), z.literal('Warning')]).describe(`
         * * Field Name: Severity
         * * Display Name: Severity
@@ -30264,19 +30311,19 @@ export const MJGraphMetricTriggerSchema = z.object({
         * * Description: Whether this trigger is evaluated on scheduled sweeps.`),
     ActionID: z.string().nullable().describe(`
         * * Field Name: ActionID
-        * * Display Name: Action ID
+        * * Display Name: Action
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Actions (vwActions.ID)
         * * Description: Optional MJ Action invoked when a breach event fires.`),
     NotifyUserID: z.string().nullable().describe(`
         * * Field Name: NotifyUserID
-        * * Display Name: Notify User ID
+        * * Display Name: Notify User
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
         * * Description: Optional user notified when a breach event fires.`),
     NotifyRoleID: z.string().nullable().describe(`
         * * Field Name: NotifyRoleID
-        * * Display Name: Notify Role ID
+        * * Display Name: Notify Role
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Roles (vwRoles.ID)
         * * Description: Optional role notified when a breach event fires.`),
@@ -30285,33 +30332,6 @@ export const MJGraphMetricTriggerSchema = z.object({
         * * Display Name: Query Parameters
         * * SQL Data Type: nvarchar(MAX)
         * * Description: Optional JSON object of named parameters passed to the measuring query.`),
-    LastEvaluatedAt: z.date().nullable().describe(`
-        * * Field Name: LastEvaluatedAt
-        * * Display Name: Last Evaluated At
-        * * SQL Data Type: datetimeoffset
-        * * Description: UTC timestamp of the most recent evaluation check.`),
-    LastMeasuredValue: z.number().nullable().describe(`
-        * * Field Name: LastMeasuredValue
-        * * Display Name: Last Measured Value
-        * * SQL Data Type: decimal(18, 6)
-        * * Description: Numeric metric value observed during the most recent successful evaluation.`),
-    LastState: z.union([z.literal('Breached'), z.literal('Error'), z.literal('Normal'), z.literal('Unknown')]).describe(`
-        * * Field Name: LastState
-        * * Display Name: Last State
-        * * SQL Data Type: nvarchar(20)
-        * * Default Value: Unknown
-    * * Value List Type: List
-    * * Possible Values 
-    *   * Breached
-    *   * Error
-    *   * Normal
-    *   * Unknown
-        * * Description: Current trigger evaluation state: Unknown, Normal, Breached, or Error.`),
-    LastTriggeredAt: z.date().nullable().describe(`
-        * * Field Name: LastTriggeredAt
-        * * Display Name: Last Triggered At
-        * * SQL Data Type: datetimeoffset
-        * * Description: UTC timestamp when the trigger last raised a breach event.`),
     __mj_CreatedAt: z.date().describe(`
         * * Field Name: __mj_CreatedAt
         * * Display Name: Created At
@@ -30322,6 +30342,10 @@ export const MJGraphMetricTriggerSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    Graph: z.string().nullable().describe(`
+        * * Field Name: Graph
+        * * Display Name: Graph
+        * * SQL Data Type: nvarchar(255)`),
     GraphConcept: z.string().nullable().describe(`
         * * Field Name: GraphConcept
         * * Display Name: Graph Concept
@@ -30330,6 +30354,10 @@ export const MJGraphMetricTriggerSchema = z.object({
         * * Field Name: Query
         * * Display Name: Query
         * * SQL Data Type: nvarchar(255)`),
+    RunAsUser: z.string().nullable().describe(`
+        * * Field Name: RunAsUser
+        * * Display Name: Run As User
+        * * SQL Data Type: nvarchar(100)`),
     Action: z.string().nullable().describe(`
         * * Field Name: Action
         * * Display Name: Action
@@ -30408,6 +30436,99 @@ export const MJGraphPermissionSchema = z.object({
 export type MJGraphPermissionEntityType = z.infer<typeof MJGraphPermissionSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Graph Scorecard Measures
+ */
+export const MJGraphScorecardMeasureSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()
+        * * Description: Primary key of the scorecard measure row.`),
+    ScorecardRunID: z.string().describe(`
+        * * Field Name: ScorecardRunID
+        * * Display Name: Scorecard Run
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Graph Scorecard Runs (vwGraphScorecardRuns.ID)
+        * * Description: Parent GraphScorecardRun record; cascades on run delete.`),
+    MeasureName: z.string().describe(`
+        * * Field Name: MeasureName
+        * * Display Name: Measure Name
+        * * SQL Data Type: nvarchar(150)
+        * * Description: Canonical name of the D50, D51, or D47 measure recorded in this row.`),
+    MeasureGroup: z.string().describe(`
+        * * Field Name: MeasureGroup
+        * * Display Name: Measure Group
+        * * SQL Data Type: nvarchar(100)
+        * * Default Value: Overall
+        * * Description: Slice or group label for this measure (for example a D51 question group or impact tier; defaults to Overall).`),
+    Unit: z.string().nullable().describe(`
+        * * Field Name: Unit
+        * * Display Name: Unit
+        * * SQL Data Type: nvarchar(50)
+        * * Description: Optional display unit for MeasuredValue and TargetValue (for example Ratio, Count, Minutes, Milliseconds, Tokens, or USD).`),
+    MeasuredValue: z.number().nullable().describe(`
+        * * Field Name: MeasuredValue
+        * * Display Name: Measured Value
+        * * SQL Data Type: decimal(28, 6)
+        * * Description: Observed numeric value for this measure; NULL if not measurable on this run.`),
+    TargetValue: z.number().nullable().describe(`
+        * * Field Name: TargetValue
+        * * Display Name: Target Value
+        * * SQL Data Type: decimal(28, 6)
+        * * Description: Optional target threshold value defined for this measure (D50).`),
+    TargetOperator: z.union([z.literal('Equal'), z.literal('Greater Than'), z.literal('Greater Than Or Equal'), z.literal('Less Than'), z.literal('Less Than Or Equal')]).nullable().describe(`
+        * * Field Name: TargetOperator
+        * * Display Name: Target Operator
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Equal
+    *   * Greater Than
+    *   * Greater Than Or Equal
+    *   * Less Than
+    *   * Less Than Or Equal
+        * * Description: Comparison operator used to evaluate MeasuredValue against TargetValue.`),
+    TargetMet: z.boolean().nullable().describe(`
+        * * Field Name: TargetMet
+        * * Display Name: Target Met
+        * * SQL Data Type: bit
+        * * Description: Whether MeasuredValue satisfied TargetValue under TargetOperator; NULL when no target or measurement exists.`),
+    HoldsMerge: z.boolean().describe(`
+        * * Field Name: HoldsMerge
+        * * Display Name: Holds Merge
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: True when failing this measure blocks the D50 merge gate.`),
+    SampleSize: z.number().nullable().describe(`
+        * * Field Name: SampleSize
+        * * Display Name: Sample Size
+        * * SQL Data Type: int
+        * * Description: Optional sample count underlying MeasuredValue (for example number of questions or decisions evaluated).`),
+    Details: z.string().nullable().describe(`
+        * * Field Name: Details
+        * * Display Name: Details
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional JSON breakdown or diagnostic notes for this measure.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    ScorecardRun: z.string().nullable().describe(`
+        * * Field Name: ScorecardRun
+        * * Display Name: Scorecard Run
+        * * SQL Data Type: nvarchar(20)`),
+});
+
+export type MJGraphScorecardMeasureEntityType = z.infer<typeof MJGraphScorecardMeasureSchema>;
+
+/**
  * zod schema definition for the entity MJ: Graph Scorecard Runs
  */
 export const MJGraphScorecardRunSchema = z.object({
@@ -30417,35 +30538,37 @@ export const MJGraphScorecardRunSchema = z.object({
         * * SQL Data Type: uniqueidentifier
         * * Default Value: newsequentialid()
         * * Description: Primary key of the Canon health scorecard run.`),
-    GraphID: z.string().nullable().describe(`
+    GraphID: z.string().describe(`
         * * Field Name: GraphID
-        * * Display Name: Graph ID
+        * * Display Name: Graph
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Graphs (vwGraphs.ID)
-        * * Description: Target graph evaluated; NULL when the scorecard covers all Canon graphs (fleet-wide report).`),
+        * * Description: Required target graph evaluated by this scorecard run (A56); deleting the graph cascades its scorecard snapshots.`),
     ScheduledJobRunID: z.string().nullable().describe(`
         * * Field Name: ScheduledJobRunID
-        * * Display Name: Scheduled Job Run ID
+        * * Display Name: Scheduled Job Run
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Scheduled Job Runs (vwScheduledJobRuns.ID)
         * * Description: Optional scheduled job run that executed this scorecard.`),
     ExtractionEvaluationRunID: z.string().nullable().describe(`
         * * Field Name: ExtractionEvaluationRunID
-        * * Display Name: Extraction Evaluation Run ID
+        * * Display Name: Extraction Evaluation Run
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Graph Extraction Evaluation Runs (vwGraphExtractionEvaluationRuns.ID)
-        * * Description: Latest extraction evaluation run linked into this scorecard report for run-over-run comparison.`),
-    Status: z.union([z.literal('Completed'), z.literal('Failed'), z.literal('Running')]).describe(`
+        * * Description: Latest extraction evaluation run linked into this scorecard report for run-over-run comparison; set to NULL if that run is deleted.`),
+    Status: z.union([z.literal('Cancelled'), z.literal('Completed'), z.literal('Failed'), z.literal('Running'), z.literal('Timeout')]).describe(`
         * * Field Name: Status
         * * Display Name: Status
         * * SQL Data Type: nvarchar(20)
         * * Default Value: Running
     * * Value List Type: List
     * * Possible Values 
+    *   * Cancelled
     *   * Completed
     *   * Failed
     *   * Running
-        * * Description: Run lifecycle status: Running, Completed, or Failed.`),
+    *   * Timeout
+        * * Description: Run lifecycle status: Running, Completed, Failed, Cancelled, or Timeout.`),
     OverallHealth: z.union([z.literal('Green'), z.literal('Red'), z.literal('Yellow')]).nullable().describe(`
         * * Field Name: OverallHealth
         * * Display Name: Overall Health
@@ -30515,51 +30638,11 @@ export const MJGraphScorecardRunSchema = z.object({
         * * SQL Data Type: int
         * * Default Value: 0
         * * Description: Count of policy-approved proposals later reversed by human review (D50 target: 0).`),
-    AnswerAccuracyCanonOn: z.number().nullable().describe(`
-        * * Field Name: AnswerAccuracyCanonOn
-        * * Display Name: Answer Accuracy Canon On
-        * * SQL Data Type: decimal(5, 4)
-        * * Description: Answer evaluation accuracy with Canon enabled (D35/D50/D51).`),
-    AnswerAccuracyCanonOff: z.number().nullable().describe(`
-        * * Field Name: AnswerAccuracyCanonOff
-        * * Display Name: Answer Accuracy Canon Off
-        * * SQL Data Type: decimal(5, 4)
-        * * Description: Answer evaluation accuracy with Canon disabled (baseline).`),
-    AnswerWinRate: z.number().nullable().describe(`
-        * * Field Name: AnswerWinRate
-        * * Display Name: Answer Win Rate
-        * * SQL Data Type: decimal(5, 4)
-        * * Description: Fraction of evaluated questions where Canon-on outperformed Canon-off.`),
-    AnswerLossRate: z.number().nullable().describe(`
-        * * Field Name: AnswerLossRate
-        * * Display Name: Answer Loss Rate
-        * * SQL Data Type: decimal(5, 4)
-        * * Description: Fraction of evaluated questions where Canon-on underperformed Canon-off.`),
-    SynonymsOnAccuracy: z.number().nullable().describe(`
-        * * Field Name: SynonymsOnAccuracy
-        * * Display Name: Synonyms On Accuracy
-        * * SQL Data Type: decimal(5, 4)
-        * * Description: D47 measured answer accuracy when concept synonyms are rendered into the prompt.`),
-    SynonymsOffAccuracy: z.number().nullable().describe(`
-        * * Field Name: SynonymsOffAccuracy
-        * * Display Name: Synonyms Off Accuracy
-        * * SQL Data Type: decimal(5, 4)
-        * * Description: D47 measured answer accuracy when concept synonyms are omitted from the prompt.`),
-    SynonymsOnAvgTokens: z.number().nullable().describe(`
-        * * Field Name: SynonymsOnAvgTokens
-        * * Display Name: Synonyms On Avg Tokens
-        * * SQL Data Type: int
-        * * Description: D47 average prompt context token count with concept synonyms rendered.`),
-    SynonymsOffAvgTokens: z.number().nullable().describe(`
-        * * Field Name: SynonymsOffAvgTokens
-        * * Display Name: Synonyms Off Avg Tokens
-        * * SQL Data Type: int
-        * * Description: D47 average prompt context token count with concept synonyms omitted.`),
     ReportJSON: z.string().nullable().describe(`
         * * Field Name: ReportJSON
         * * Display Name: Report JSON
         * * SQL Data Type: nvarchar(MAX)
-        * * Description: Complete structured JSON scorecard report (D50 table, per-proposer rejections, near-duplicate clusters, workflow health, extraction diff).`),
+        * * Description: Narrative JSON findings for the scorecard report (triage notes, near-duplicate cluster details, per-proposer summaries); typed D50/D51/D47 numeric measures are stored in GraphScorecardMeasure.`),
     SummaryMarkdown: z.string().nullable().describe(`
         * * Field Name: SummaryMarkdown
         * * Display Name: Summary Markdown
@@ -30569,7 +30652,7 @@ export const MJGraphScorecardRunSchema = z.object({
         * * Field Name: ErrorMessage
         * * Display Name: Error Message
         * * SQL Data Type: nvarchar(MAX)
-        * * Description: Error diagnostic message if Status is Failed.`),
+        * * Description: Error diagnostic message if Status is Failed, Cancelled, or Timeout.`),
     __mj_CreatedAt: z.date().describe(`
         * * Field Name: __mj_CreatedAt
         * * Display Name: Created At
@@ -30582,12 +30665,16 @@ export const MJGraphScorecardRunSchema = z.object({
         * * Default Value: getutcdate()`),
     Graph: z.string().nullable().describe(`
         * * Field Name: Graph
-        * * Display Name: Graph
+        * * Display Name: Graph Name
         * * SQL Data Type: nvarchar(255)`),
     ScheduledJobRun: z.string().nullable().describe(`
         * * Field Name: ScheduledJobRun
-        * * Display Name: Scheduled Job Run
+        * * Display Name: Scheduled Job Run Name
         * * SQL Data Type: nvarchar(200)`),
+    ExtractionEvaluationRun: z.string().nullable().describe(`
+        * * Field Name: ExtractionEvaluationRun
+        * * Display Name: Extraction Evaluation Run
+        * * SQL Data Type: nvarchar(255)`),
 });
 
 export type MJGraphScorecardRunEntityType = z.infer<typeof MJGraphScorecardRunSchema>;

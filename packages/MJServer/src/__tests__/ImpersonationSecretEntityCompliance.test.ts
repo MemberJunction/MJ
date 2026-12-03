@@ -65,7 +65,6 @@ const NON_SECRET_OPERATIONAL_FIELD_ALLOWLIST: Record<string, readonly string[]> 
     'MJ: Company Integration Runs': ['OwnerToken', 'FenceToken'],
     'MJ: Content Process Run Details': ['TotalTokensUsed'],
     'MJ: Experiment Session Iterations': ['TokensUsed'],
-    'MJ: Graph Scorecard Runs': ['SynonymsOnAvgTokens', 'SynonymsOffAvgTokens'],
     'MJ: ML Training Runs': ['TokensUsed'],
     'MJ: Scheduled Jobs': ['LockToken'],
     'MJ: Work Queue Deliveries': ['LeaseToken'],

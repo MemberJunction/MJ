@@ -3,26 +3,29 @@
 -- Version:   v6.3.x
 -- Target:    MemberJunction Core (${flyway:defaultSchema})
 -- Purpose:
---   1. Slice 7.1 — Extraction Evaluation Persistence:
+--   1. Slice 7.1 — Extraction Evaluation Persistence (D49 / D59 / D69 / D73):
 --      - ${flyway:defaultSchema}.GraphExtractionEvaluationRun (per-run model,
---        config, prompt hash, cost, strict concept/edge scores, D73 non-gating
---        name-matched/type-differs count, D49/D69 judged precision & audit link)
---      - ${flyway:defaultSchema}.GraphExtractionEvaluationItem (per-gold-item
---        Found / Missed / Name Matched Type Differs rows linked to PromptRunID
---        so prompt-run read permissions govern per-item visibility)
---   2. Slice 7.1 — Canon Health Scorecard Persistence (U6 / D47 / D50 / D67):
---      - ${flyway:defaultSchema}.GraphScorecardRun (scheduled scorecard runs
---        comparing current vs previous runs, D47 synonyms-on/off accuracy &
---        token counts, D50 measure summary, D67 near-duplicate cluster count,
---        and deterministic + AI triage health status)
---   3. Slice 8.2 — Canon Metric Threshold Triggers:
---      - ${flyway:defaultSchema}.GraphMetricTrigger (threshold watch rules
---        bound to a Metric GraphConcept and its measuring Query)
---      - ${flyway:defaultSchema}.GraphMetricTriggerEvent (threshold breach,
---        recovery, and error events with acknowledgement tracking)
---   4. Slice 7.3 (D38: 250k concepts / 2M edges) & Slices 6.3 / 7.1 / 7.2
---      Composite Performance Indexes on GraphEdge, GraphConcept,
---      AIAgentContextItem, and AIAgentLearningCycleProposal.
+--        config, prompt hash, DECIMAL(19,8) cost, D59 CountsTowardQuality flag,
+--        strict concept/edge scores, D73 name-matched/type-differs count,
+--        D49/D69 judged precision + human judged precision & agreement)
+--      - ${flyway:defaultSchema}.GraphExtractionEvaluationItem (gold-set recall
+--        items and D49 predicted judged-sample items with D69 HumanVerdict)
+--   2. Slice 7.1 — Canon Health Scorecard Persistence (U6 / D47 / D50 / D51 / A56 / A57):
+--      - ${flyway:defaultSchema}.GraphScorecardRun (per-graph scorecard runs,
+--        GraphID NOT NULL, operational health counts, narrative ReportJSON)
+--      - ${flyway:defaultSchema}.GraphScorecardMeasure (typed D50/D51/D47
+--        measures per run & group with MeasuredValue, TargetValue, TargetMet,
+--        and HoldsMerge flag)
+--   3. Slice 8.2 — Canon Metric Threshold Triggers (A56 / S9 / S10):
+--      - ${flyway:defaultSchema}.GraphMetricTrigger (GraphID NOT NULL,
+--        RunAsUserID NOT NULL, DECIMAL(28,6) thresholds; pure config table
+--        with last state read from latest GraphMetricTriggerEvent)
+--      - ${flyway:defaultSchema}.GraphMetricTriggerEvent (GraphID NOT NULL,
+--        DECIMAL(28,6) values, filtered unique index enforcing at most one
+--        open breach event per trigger)
+--   4. Existing-Table Lookup Indexes (S5):
+--      - Two GraphEdge composite indexes matching active GraphEngine.ts
+--        source/target lookups.
 -- =============================================================================
 
 
@@ -36,6 +39,7 @@ CREATE TABLE [${flyway:defaultSchema}].[GraphExtractionEvaluationRun] (
     [ScorerVersion]               NVARCHAR(50)     COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL,
     [ExtractorName]               NVARCHAR(255)    COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL,
     [Tier]                        NVARCHAR(30)     COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL CONSTRAINT [DF_GraphExtEvalRun_Tier] DEFAULT (N'Strong'),
+    [CountsTowardQuality]         BIT              NOT NULL CONSTRAINT [DF_GraphExtEvalRun_CountsQuality] DEFAULT ((1)),
     [GraphID]                     UNIQUEIDENTIFIER NULL,
     [AIModelID]                   UNIQUEIDENTIFIER NULL,
     [AIConfigurationID]           UNIQUEIDENTIFIER NULL,
@@ -49,7 +53,7 @@ CREATE TABLE [${flyway:defaultSchema}].[GraphExtractionEvaluationRun] (
     [CompletedAt]                 DATETIMEOFFSET   NULL,
     [DocumentCount]               INT              NOT NULL CONSTRAINT [DF_GraphExtEvalRun_DocCount] DEFAULT ((0)),
     [ModelCallCount]              INT              NOT NULL CONSTRAINT [DF_GraphExtEvalRun_CallCount] DEFAULT ((0)),
-    [TotalCostUSD]                DECIMAL(12, 6)   NULL,
+    [TotalCostUSD]                DECIMAL(19, 8)   NULL,
     [CostUnknown]                 BIT              NOT NULL CONSTRAINT [DF_GraphExtEvalRun_CostUnknown] DEFAULT ((0)),
     [GoldConceptCount]            INT              NOT NULL CONSTRAINT [DF_GraphExtEvalRun_GoldConcepts] DEFAULT ((0)),
     [PredictedConceptCount]       INT              NOT NULL CONSTRAINT [DF_GraphExtEvalRun_PredConcepts] DEFAULT ((0)),
@@ -66,13 +70,15 @@ CREATE TABLE [${flyway:defaultSchema}].[GraphExtractionEvaluationRun] (
     [NameMatchedTypeDiffersCount] INT              NOT NULL CONSTRAINT [DF_GraphExtEvalRun_NameMatchTypeDiff] DEFAULT ((0)),
     [JudgedSampleSize]            INT              NULL,
     [JudgedPrecision]             DECIMAL(5, 4)    NULL,
+    [HumanJudgedPrecision]        DECIMAL(5, 4)    NULL,
+    [HumanJudgeAgreement]         DECIMAL(5, 4)    NULL,
     [JudgedHumanVerified]         BIT              NOT NULL CONSTRAINT [DF_GraphExtEvalRun_JudgedVerified] DEFAULT ((0)),
     [Details]                     NVARCHAR(MAX)    COLLATE SQL_Latin1_General_CP1_CI_AS NULL,
     [ErrorMessage]                NVARCHAR(MAX)    COLLATE SQL_Latin1_General_CP1_CI_AS NULL,
 
     CONSTRAINT [PK_GraphExtractionEvaluationRun] PRIMARY KEY CLUSTERED ([ID]),
     CONSTRAINT [FK_GraphExtEvalRun_Graph] FOREIGN KEY ([GraphID])
-        REFERENCES [${flyway:defaultSchema}].[Graph]([ID]),
+        REFERENCES [${flyway:defaultSchema}].[Graph]([ID]) ON DELETE SET NULL,
     CONSTRAINT [FK_GraphExtEvalRun_AIModel] FOREIGN KEY ([AIModelID])
         REFERENCES [${flyway:defaultSchema}].[AIModel]([ID]),
     CONSTRAINT [FK_GraphExtEvalRun_AIConfig] FOREIGN KEY ([AIConfigurationID])
@@ -85,9 +91,13 @@ CREATE TABLE [${flyway:defaultSchema}].[GraphExtractionEvaluationRun] (
         REFERENCES [${flyway:defaultSchema}].[AIAgentRequest]([ID]),
 
     CONSTRAINT [CK_GraphExtEvalRun_Tier]
-        CHECK ([Tier] IN (N'Strong', N'Draft', N'Replay', N'Custom')),
+        CHECK ([Tier] IN (N'Strong', N'Draft', N'Replay')),
+    CONSTRAINT [CK_GraphExtEvalRun_ReplayNoQuality]
+        CHECK ([Tier] <> N'Replay' OR [CountsTowardQuality] = 0),
     CONSTRAINT [CK_GraphExtEvalRun_Status]
-        CHECK ([Status] IN (N'Running', N'Completed', N'Failed')),
+        CHECK ([Status] IN (N'Running', N'Completed', N'Failed', N'Cancelled', N'Timeout')),
+    CONSTRAINT [CK_GraphExtEvalRun_Cost]
+        CHECK ([TotalCostUSD] IS NULL OR [TotalCostUSD] >= 0),
     CONSTRAINT [CK_GraphExtEvalRun_ConceptMetrics]
         CHECK (
             [ConceptPrecision] >= 0 AND [ConceptPrecision] <= 1 AND
@@ -101,7 +111,11 @@ CREATE TABLE [${flyway:defaultSchema}].[GraphExtractionEvaluationRun] (
             [EdgeF1]        >= 0 AND [EdgeF1]        <= 1
         ),
     CONSTRAINT [CK_GraphExtEvalRun_JudgedPrec]
-        CHECK ([JudgedPrecision] IS NULL OR ([JudgedPrecision] >= 0 AND [JudgedPrecision] <= 1)),
+        CHECK (
+            ([JudgedPrecision]      IS NULL OR ([JudgedPrecision]      >= 0 AND [JudgedPrecision]      <= 1)) AND
+            ([HumanJudgedPrecision] IS NULL OR ([HumanJudgedPrecision] >= 0 AND [HumanJudgedPrecision] <= 1)) AND
+            ([HumanJudgeAgreement]  IS NULL OR ([HumanJudgeAgreement]  >= 0 AND [HumanJudgeAgreement]  <= 1))
+        ),
     CONSTRAINT [CK_GraphExtEvalRun_Counts]
         CHECK (
             [DocumentCount] >= 0 AND [ModelCallCount] >= 0 AND
@@ -117,14 +131,15 @@ CREATE NONCLUSTERED INDEX [IX_GraphExtEvalRun_Corpus_Tier_StartedAt]
     ON [${flyway:defaultSchema}].[GraphExtractionEvaluationRun] ([CorpusName], [Tier], [StartedAt] DESC);
 GO
 
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Persisted Canon graph extraction evaluation runs (Slice 7.1 / MJ 6997): records the model, AI configuration, prompt hash, cost, strict concept/edge recall and precision, D73 name-matched-type-differs count, and D49/D69 judged precision so the scorecard can compare runs over time.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Persisted Canon graph extraction evaluation runs (Slice 7.1 / D49 / D59 / D69 / D73): records the model, AI configuration, prompt hash, cost, D59 CountsTowardQuality flag, strict concept/edge recall and precision, D73 name-matched-type-differs count, and D49/D69 judged precision plus human audit metrics.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Primary key of the extraction evaluation run.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun', @level2type = N'COLUMN', @level2name = N'ID';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Name of the gold-set evaluation corpus scored in this run.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun', @level2type = N'COLUMN', @level2name = N'CorpusName';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Version identifier of the gold-set corpus.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun', @level2type = N'COLUMN', @level2name = N'CorpusVersion';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Version of the gold-set scorer (e.g., 1.4.1 under D73) used to compute these scores.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun', @level2type = N'COLUMN', @level2name = N'ScorerVersion';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Identifier of the extractor pipeline or configuration evaluated.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun', @level2type = N'COLUMN', @level2name = N'ExtractorName';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Extraction evaluation tier (D57): Strong, Draft, Replay, or Custom.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun', @level2type = N'COLUMN', @level2name = N'Tier';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Optional semantic graph targeted by this extraction evaluation run.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun', @level2type = N'COLUMN', @level2name = N'GraphID';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Extraction evaluation tier (D57/D59): Strong, Draft, or Replay.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun', @level2type = N'COLUMN', @level2name = N'Tier';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Whether this run counts toward Canon quality scorecards; always 0 for Replay tier runs (D59).', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun', @level2type = N'COLUMN', @level2name = N'CountsTowardQuality';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Optional semantic graph targeted by this evaluation run; NULL only for corpus-level runs tied to no graph (restricted to graph administrators under A56). Set to NULL if the linked graph is deleted.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun', @level2type = N'COLUMN', @level2name = N'GraphID';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Primary AI model executed by the extractor during this run.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun', @level2type = N'COLUMN', @level2name = N'AIModelID';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'AI Configuration (strong/draft tier) resolved for this extraction run.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun', @level2type = N'COLUMN', @level2name = N'AIConfigurationID';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'AI Prompt executed for concept and edge extraction.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun', @level2type = N'COLUMN', @level2name = N'PromptID';
@@ -132,12 +147,12 @@ EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'SHA-256 hex di
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Optional model reasoning effort level configured for this run.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun', @level2type = N'COLUMN', @level2name = N'EffortLevel';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Optional scheduled job run that triggered this evaluation.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun', @level2type = N'COLUMN', @level2name = N'ScheduledJobRunID';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Optional D69 MJ: AI Agent Requests record raised for human verification of the judged precision sample.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun', @level2type = N'COLUMN', @level2name = N'AuditRequestID';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Execution status of the evaluation run: Running, Completed, or Failed.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun', @level2type = N'COLUMN', @level2name = N'Status';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Execution status of the evaluation run: Running, Completed, Failed, Cancelled, or Timeout.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun', @level2type = N'COLUMN', @level2name = N'Status';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'UTC timestamp when the evaluation run started.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun', @level2type = N'COLUMN', @level2name = N'StartedAt';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'UTC timestamp when the evaluation run completed; NULL while running.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun', @level2type = N'COLUMN', @level2name = N'CompletedAt';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Number of corpus documents evaluated.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun', @level2type = N'COLUMN', @level2name = N'DocumentCount';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Total LLM calls executed across all documents in this run.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun', @level2type = N'COLUMN', @level2name = N'ModelCallCount';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Total recorded USD spend across extraction calls in this run.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun', @level2type = N'COLUMN', @level2name = N'TotalCostUSD';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Total recorded USD spend across extraction calls in this run (DECIMAL(19,8) matching MJ cost precision).', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun', @level2type = N'COLUMN', @level2name = N'TotalCostUSD';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'True when one or more model calls lacked finite USD cost reporting (A2).', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun', @level2type = N'COLUMN', @level2name = N'CostUnknown';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Total gold-labeled concepts across the evaluated corpus.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun', @level2type = N'COLUMN', @level2name = N'GoldConceptCount';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Total concepts predicted by the extractor across the corpus.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun', @level2type = N'COLUMN', @level2name = N'PredictedConceptCount';
@@ -153,28 +168,31 @@ EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Micro-averaged
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Micro-averaged strict edge F1 score in [0, 1].', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun', @level2type = N'COLUMN', @level2name = N'EdgeF1';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Non-gating D73 count of unmatched gold concepts whose normalized name matched a predicted concept with a different ConceptType.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun', @level2type = N'COLUMN', @level2name = N'NameMatchedTypeDiffersCount';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Number of predicted concepts and edges sampled for cross-vendor judged precision (D49).', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun', @level2type = N'COLUMN', @level2name = N'JudgedSampleSize';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Judged precision score in [0, 1] computed over the D49 sample.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun', @level2type = N'COLUMN', @level2name = N'JudgedPrecision';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Cross-vendor LLM judged precision score in [0, 1] computed over the D49 sample.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun', @level2type = N'COLUMN', @level2name = N'JudgedPrecision';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Human-verified judged precision score in [0, 1] computed from D69 reviewer verdicts over the sampled predicted items.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun', @level2type = N'COLUMN', @level2name = N'HumanJudgedPrecision';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Fraction in [0, 1] of sampled predicted items where the human D69 reviewer verdict agreed with the cross-vendor LLM judge.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun', @level2type = N'COLUMN', @level2name = N'HumanJudgeAgreement';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'True once a human reviewer has answered the D69 audit request for the judged precision sample.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun', @level2type = N'COLUMN', @level2name = N'JudgedHumanVerified';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Structured JSON details including domain breakdown, macro metrics, scorer options, and run provenance.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun', @level2type = N'COLUMN', @level2name = N'Details';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Error diagnostic message if Status is Failed.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun', @level2type = N'COLUMN', @level2name = N'ErrorMessage';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Error diagnostic message if Status is Failed, Cancelled, or Timeout.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationRun', @level2type = N'COLUMN', @level2name = N'ErrorMessage';
 GO
 
 
 -- =============================================================================
--- 2. GraphExtractionEvaluationItem (Slice 7.1 — Per-Gold-Item Results)
+-- 2. GraphExtractionEvaluationItem (Slice 7.1 — Gold Recall & D49 Judged Items)
 -- =============================================================================
 CREATE TABLE [${flyway:defaultSchema}].[GraphExtractionEvaluationItem] (
     [ID]              UNIQUEIDENTIFIER NOT NULL CONSTRAINT [DF_GraphExtEvalItem_ID] DEFAULT (NEWSEQUENTIALID()),
     [EvaluationRunID] UNIQUEIDENTIFIER NOT NULL,
-    [DocumentID]      NVARCHAR(200)    COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL,
+    [DocumentKey]     NVARCHAR(200)    COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL,
     [Domain]          NVARCHAR(100)    COLLATE SQL_Latin1_General_CP1_CI_AS NULL,
-    [ItemKind]        NVARCHAR(20)     COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL,
-    [GoldName]        NVARCHAR(500)    COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL,
-    [GoldType]        NVARCHAR(100)    COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL,
-    [GoldTargetName]  NVARCHAR(500)    COLLATE SQL_Latin1_General_CP1_CI_AS NULL,
+    [ItemKind]        NVARCHAR(30)     COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL,
+    [ItemName]        NVARCHAR(500)    COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL,
+    [ItemType]        NVARCHAR(100)    COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL,
+    [TargetItemName]  NVARCHAR(500)    COLLATE SQL_Latin1_General_CP1_CI_AS NULL,
     [Outcome]         NVARCHAR(40)     COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL,
     [MatchedName]     NVARCHAR(500)    COLLATE SQL_Latin1_General_CP1_CI_AS NULL,
     [MatchedType]     NVARCHAR(100)    COLLATE SQL_Latin1_General_CP1_CI_AS NULL,
+    [HumanVerdict]    NVARCHAR(30)     COLLATE SQL_Latin1_General_CP1_CI_AS NULL,
     [PromptRunID]     UNIQUEIDENTIFIER NULL,
     [Details]         NVARCHAR(MAX)    COLLATE SQL_Latin1_General_CP1_CI_AS NULL,
 
@@ -185,13 +203,23 @@ CREATE TABLE [${flyway:defaultSchema}].[GraphExtractionEvaluationItem] (
         REFERENCES [${flyway:defaultSchema}].[AIPromptRun]([ID]),
 
     CONSTRAINT [CK_GraphExtEvalItem_ItemKind]
-        CHECK ([ItemKind] IN (N'Concept', N'Edge')),
+        CHECK ([ItemKind] IN (N'Gold Concept', N'Gold Edge', N'Predicted Concept', N'Predicted Edge')),
     CONSTRAINT [CK_GraphExtEvalItem_Outcome]
-        CHECK ([Outcome] IN (N'Found', N'Missed', N'Name Matched Type Differs')),
+        CHECK ([Outcome] IN (
+            N'Found', N'Missed', N'Name Matched Type Differs',
+            N'Judged Supported', N'Judged Unsupported'
+        )),
+    CONSTRAINT [CK_GraphExtEvalItem_HumanVerdict]
+        CHECK ([HumanVerdict] IS NULL OR [HumanVerdict] IN (N'Supported', N'Unsupported', N'Uncertain')),
     CONSTRAINT [CK_GraphExtEvalItem_EdgeTarget]
         CHECK (
-            ([ItemKind] = N'Concept' AND [GoldTargetName] IS NULL) OR
-            ([ItemKind] = N'Edge'    AND [GoldTargetName] IS NOT NULL)
+            ([ItemKind] IN (N'Gold Concept', N'Predicted Concept') AND [TargetItemName] IS NULL) OR
+            ([ItemKind] IN (N'Gold Edge', N'Predicted Edge')       AND [TargetItemName] IS NOT NULL)
+        ),
+    CONSTRAINT [CK_GraphExtEvalItem_KindOutcome]
+        CHECK (
+            ([ItemKind] IN (N'Gold Concept', N'Gold Edge') AND [Outcome] IN (N'Found', N'Missed', N'Name Matched Type Differs')) OR
+            ([ItemKind] IN (N'Predicted Concept', N'Predicted Edge') AND [Outcome] IN (N'Judged Supported', N'Judged Unsupported'))
         )
 );
 GO
@@ -201,32 +229,33 @@ CREATE NONCLUSTERED INDEX [IX_GraphExtEvalItem_Run_Kind_Outcome]
 GO
 
 CREATE NONCLUSTERED INDEX [IX_GraphExtEvalItem_Run_Doc]
-    ON [${flyway:defaultSchema}].[GraphExtractionEvaluationItem] ([EvaluationRunID], [DocumentID]);
+    ON [${flyway:defaultSchema}].[GraphExtractionEvaluationItem] ([EvaluationRunID], [DocumentKey]);
 GO
 
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Per-gold-item outcome rows for a GraphExtractionEvaluationRun (Slice 7.1): records for each expected concept or edge whether it was Found, Missed, or Name Matched Type Differs. Server read rules restrict visibility to users authorized to read MJ: AI Prompt Runs.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationItem';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Primary key of the per-gold-item evaluation outcome row.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationItem', @level2type = N'COLUMN', @level2name = N'ID';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Per-item outcome rows for a GraphExtractionEvaluationRun (Slice 7.1 / D49 / D69): records both gold-set recall items (Found, Missed, Name Matched Type Differs) and D49 predicted judged-sample items (Judged Supported, Judged Unsupported) with optional D69 human reviewer verdicts.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationItem';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Primary key of the evaluation item outcome row.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationItem', @level2type = N'COLUMN', @level2name = N'ID';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Parent GraphExtractionEvaluationRun record.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationItem', @level2type = N'COLUMN', @level2name = N'EvaluationRunID';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Identifier of the corpus document containing this gold item.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationItem', @level2type = N'COLUMN', @level2name = N'DocumentID';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Path or corpus document key identifying the document containing this evaluated item.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationItem', @level2type = N'COLUMN', @level2name = N'DocumentKey';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Business domain label of the corpus document.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationItem', @level2type = N'COLUMN', @level2name = N'Domain';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Kind of gold item evaluated: Concept or Edge.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationItem', @level2type = N'COLUMN', @level2name = N'ItemKind';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Canonical name of the gold concept or source endpoint of the gold edge.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationItem', @level2type = N'COLUMN', @level2name = N'GoldName';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Expected GraphConceptType (for Concept) or EdgeTypeName (for Edge).', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationItem', @level2type = N'COLUMN', @level2name = N'GoldType';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Target endpoint canonical name when ItemKind is Edge; NULL for Concept items.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationItem', @level2type = N'COLUMN', @level2name = N'GoldTargetName';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Scoring outcome for this gold item: Found, Missed, or Name Matched Type Differs.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationItem', @level2type = N'COLUMN', @level2name = N'Outcome';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Predicted surface name that matched this gold item, when Found or Name Matched Type Differs.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationItem', @level2type = N'COLUMN', @level2name = N'MatchedName';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Kind of item evaluated: Gold Concept, Gold Edge, Predicted Concept, or Predicted Edge.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationItem', @level2type = N'COLUMN', @level2name = N'ItemKind';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Canonical name of the concept or source endpoint of the edge being evaluated.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationItem', @level2type = N'COLUMN', @level2name = N'ItemName';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'ConceptType name (for Concept items) or EdgeType name (for Edge items).', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationItem', @level2type = N'COLUMN', @level2name = N'ItemType';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Target endpoint canonical name when ItemKind is Gold Edge or Predicted Edge; NULL for Concept items.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationItem', @level2type = N'COLUMN', @level2name = N'TargetItemName';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Evaluation outcome: Found, Missed, or Name Matched Type Differs for gold items; Judged Supported or Judged Unsupported for D49 predicted items.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationItem', @level2type = N'COLUMN', @level2name = N'Outcome';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Predicted surface name that matched this gold item when Found or Name Matched Type Differs.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationItem', @level2type = N'COLUMN', @level2name = N'MatchedName';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Predicted concept type or edge type when Found or Name Matched Type Differs.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationItem', @level2type = N'COLUMN', @level2name = N'MatchedType';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Optional D69 human reviewer verdict (Supported, Unsupported, or Uncertain) for sampled predicted items.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationItem', @level2type = N'COLUMN', @level2name = N'HumanVerdict';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Optional link to the MJ: AI Prompt Runs record that extracted this document section.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationItem', @level2type = N'COLUMN', @level2name = N'PromptRunID';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Optional JSON diagnostic payload for equivalence resolution and mismatch details.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationItem', @level2type = N'COLUMN', @level2name = N'Details';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Optional JSON diagnostic payload for equivalence resolution, judge rationale, and mismatch details.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphExtractionEvaluationItem', @level2type = N'COLUMN', @level2name = N'Details';
 GO
 
 
 -- =============================================================================
--- 3. GraphScorecardRun (Slice 7.1 — Canon Health Scorecard Snapshots)
+-- 3. GraphScorecardRun (Slice 7.1 — Per-Graph Canon Health Scorecard Snapshots)
 -- =============================================================================
 CREATE TABLE [${flyway:defaultSchema}].[GraphScorecardRun] (
     [ID]                          UNIQUEIDENTIFIER NOT NULL CONSTRAINT [DF_GraphScorecardRun_ID] DEFAULT (NEWSEQUENTIALID()),
-    [GraphID]                     UNIQUEIDENTIFIER NULL,
+    [GraphID]                     UNIQUEIDENTIFIER NOT NULL,
     [ScheduledJobRunID]           UNIQUEIDENTIFIER NULL,
     [ExtractionEvaluationRunID]   UNIQUEIDENTIFIER NULL,
     [Status]                      NVARCHAR(20)     COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL CONSTRAINT [DF_GraphScorecardRun_Status] DEFAULT (N'Running'),
@@ -241,28 +270,20 @@ CREATE TABLE [${flyway:defaultSchema}].[GraphScorecardRun] (
     [GapAlertCount]               INT              NOT NULL CONSTRAINT [DF_GraphScorecardRun_GapAlerts] DEFAULT ((0)),
     [NearDuplicateGroupCount]     INT              NOT NULL CONSTRAINT [DF_GraphScorecardRun_NearDupes] DEFAULT ((0)),
     [PolicyReversalCount]         INT              NOT NULL CONSTRAINT [DF_GraphScorecardRun_Reversals] DEFAULT ((0)),
-    [AnswerAccuracyCanonOn]       DECIMAL(5, 4)    NULL,
-    [AnswerAccuracyCanonOff]      DECIMAL(5, 4)    NULL,
-    [AnswerWinRate]               DECIMAL(5, 4)    NULL,
-    [AnswerLossRate]              DECIMAL(5, 4)    NULL,
-    [SynonymsOnAccuracy]          DECIMAL(5, 4)    NULL,
-    [SynonymsOffAccuracy]         DECIMAL(5, 4)    NULL,
-    [SynonymsOnAvgTokens]         INT              NULL,
-    [SynonymsOffAvgTokens]        INT              NULL,
     [ReportJSON]                  NVARCHAR(MAX)    COLLATE SQL_Latin1_General_CP1_CI_AS NULL,
     [SummaryMarkdown]             NVARCHAR(MAX)    COLLATE SQL_Latin1_General_CP1_CI_AS NULL,
     [ErrorMessage]                NVARCHAR(MAX)    COLLATE SQL_Latin1_General_CP1_CI_AS NULL,
 
     CONSTRAINT [PK_GraphScorecardRun] PRIMARY KEY CLUSTERED ([ID]),
     CONSTRAINT [FK_GraphScorecardRun_Graph] FOREIGN KEY ([GraphID])
-        REFERENCES [${flyway:defaultSchema}].[Graph]([ID]),
+        REFERENCES [${flyway:defaultSchema}].[Graph]([ID]) ON DELETE CASCADE,
     CONSTRAINT [FK_GraphScorecardRun_JobRun] FOREIGN KEY ([ScheduledJobRunID])
         REFERENCES [${flyway:defaultSchema}].[ScheduledJobRun]([ID]),
     CONSTRAINT [FK_GraphScorecardRun_ExtEvalRun] FOREIGN KEY ([ExtractionEvaluationRunID])
-        REFERENCES [${flyway:defaultSchema}].[GraphExtractionEvaluationRun]([ID]),
+        REFERENCES [${flyway:defaultSchema}].[GraphExtractionEvaluationRun]([ID]) ON DELETE SET NULL,
 
     CONSTRAINT [CK_GraphScorecardRun_Status]
-        CHECK ([Status] IN (N'Running', N'Completed', N'Failed')),
+        CHECK ([Status] IN (N'Running', N'Completed', N'Failed', N'Cancelled', N'Timeout')),
     CONSTRAINT [CK_GraphScorecardRun_Health]
         CHECK ([OverallHealth] IS NULL OR [OverallHealth] IN (N'Green', N'Yellow', N'Red')),
     CONSTRAINT [CK_GraphScorecardRun_Counts]
@@ -271,18 +292,7 @@ CREATE TABLE [${flyway:defaultSchema}].[GraphScorecardRun] (
             [StaleApprovalCount] >= 0 AND [UnusedMemberCount] >= 0 AND
             [RejectedProposalCount] >= 0 AND [OpenContradictionCount] >= 0 AND
             [GapAlertCount] >= 0 AND [NearDuplicateGroupCount] >= 0 AND
-            [PolicyReversalCount] >= 0 AND
-            ([SynonymsOnAvgTokens] IS NULL OR [SynonymsOnAvgTokens] >= 0) AND
-            ([SynonymsOffAvgTokens] IS NULL OR [SynonymsOffAvgTokens] >= 0)
-        ),
-    CONSTRAINT [CK_GraphScorecardRun_Rates]
-        CHECK (
-            ([AnswerAccuracyCanonOn]  IS NULL OR ([AnswerAccuracyCanonOn]  >= 0 AND [AnswerAccuracyCanonOn]  <= 1)) AND
-            ([AnswerAccuracyCanonOff] IS NULL OR ([AnswerAccuracyCanonOff] >= 0 AND [AnswerAccuracyCanonOff] <= 1)) AND
-            ([AnswerWinRate]          IS NULL OR ([AnswerWinRate]          >= 0 AND [AnswerWinRate]          <= 1)) AND
-            ([AnswerLossRate]         IS NULL OR ([AnswerLossRate]         >= 0 AND [AnswerLossRate]         <= 1)) AND
-            ([SynonymsOnAccuracy]     IS NULL OR ([SynonymsOnAccuracy]     >= 0 AND [SynonymsOnAccuracy]     <= 1)) AND
-            ([SynonymsOffAccuracy]    IS NULL OR ([SynonymsOffAccuracy]    >= 0 AND [SynonymsOffAccuracy]    <= 1))
+            [PolicyReversalCount] >= 0
         )
 );
 GO
@@ -291,12 +301,12 @@ CREATE NONCLUSTERED INDEX [IX_GraphScorecardRun_Graph_StartedAt]
     ON [${flyway:defaultSchema}].[GraphScorecardRun] ([GraphID], [StartedAt] DESC);
 GO
 
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Persisted Canon Health Scorecard runs (Slice 7.1 / U6): captures deterministic governance findings, workflow health, D47 synonyms-in-prompt accuracy/token comparisons, D50 measure summaries, D67 near-duplicate cluster counts, and AI triage health.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardRun';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Persisted per-graph Canon Health Scorecard runs (Slice 7.1 / U6 / A56 / A57): captures operational governance counts, triage health, and narrative summaries for a single graph; typed D50/D51/D47 measures live in child GraphScorecardMeasure rows and fleet views aggregate readable graphs at read time.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardRun';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Primary key of the Canon health scorecard run.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardRun', @level2type = N'COLUMN', @level2name = N'ID';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Target graph evaluated; NULL when the scorecard covers all Canon graphs (fleet-wide report).', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardRun', @level2type = N'COLUMN', @level2name = N'GraphID';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Required target graph evaluated by this scorecard run (A56); deleting the graph cascades its scorecard snapshots.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardRun', @level2type = N'COLUMN', @level2name = N'GraphID';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Optional scheduled job run that executed this scorecard.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardRun', @level2type = N'COLUMN', @level2name = N'ScheduledJobRunID';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Latest extraction evaluation run linked into this scorecard report for run-over-run comparison.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardRun', @level2type = N'COLUMN', @level2name = N'ExtractionEvaluationRunID';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Run lifecycle status: Running, Completed, or Failed.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardRun', @level2type = N'COLUMN', @level2name = N'Status';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Latest extraction evaluation run linked into this scorecard report for run-over-run comparison; set to NULL if that run is deleted.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardRun', @level2type = N'COLUMN', @level2name = N'ExtractionEvaluationRunID';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Run lifecycle status: Running, Completed, Failed, Cancelled, or Timeout.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardRun', @level2type = N'COLUMN', @level2name = N'Status';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Overall triage verdict for this scorecard: Green, Yellow, or Red.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardRun', @level2type = N'COLUMN', @level2name = N'OverallHealth';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Trailing window in days evaluated for usage, rejections, and gap alerts.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardRun', @level2type = N'COLUMN', @level2name = N'WindowDays';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'UTC timestamp when scorecard generation started.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardRun', @level2type = N'COLUMN', @level2name = N'StartedAt';
@@ -308,33 +318,82 @@ EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Count of open 
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Count of NO_MATCH and AMBIGUOUS_CONCEPT gap alerts recorded in the trailing window.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardRun', @level2type = N'COLUMN', @level2name = N'GapAlertCount';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Count of candidate near-duplicate concept clusters surfaced by MJ clustering (D67).', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardRun', @level2type = N'COLUMN', @level2name = N'NearDuplicateGroupCount';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Count of policy-approved proposals later reversed by human review (D50 target: 0).', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardRun', @level2type = N'COLUMN', @level2name = N'PolicyReversalCount';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Answer evaluation accuracy with Canon enabled (D35/D50/D51).', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardRun', @level2type = N'COLUMN', @level2name = N'AnswerAccuracyCanonOn';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Answer evaluation accuracy with Canon disabled (baseline).', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardRun', @level2type = N'COLUMN', @level2name = N'AnswerAccuracyCanonOff';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Fraction of evaluated questions where Canon-on outperformed Canon-off.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardRun', @level2type = N'COLUMN', @level2name = N'AnswerWinRate';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Fraction of evaluated questions where Canon-on underperformed Canon-off.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardRun', @level2type = N'COLUMN', @level2name = N'AnswerLossRate';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'D47 measured answer accuracy when concept synonyms are rendered into the prompt.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardRun', @level2type = N'COLUMN', @level2name = N'SynonymsOnAccuracy';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'D47 measured answer accuracy when concept synonyms are omitted from the prompt.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardRun', @level2type = N'COLUMN', @level2name = N'SynonymsOffAccuracy';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'D47 average prompt context token count with concept synonyms rendered.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardRun', @level2type = N'COLUMN', @level2name = N'SynonymsOnAvgTokens';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'D47 average prompt context token count with concept synonyms omitted.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardRun', @level2type = N'COLUMN', @level2name = N'SynonymsOffAvgTokens';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Complete structured JSON scorecard report (D50 table, per-proposer rejections, near-duplicate clusters, workflow health, extraction diff).', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardRun', @level2type = N'COLUMN', @level2name = N'ReportJSON';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Narrative JSON findings for the scorecard report (triage notes, near-duplicate cluster details, per-proposer summaries); typed D50/D51/D47 numeric measures are stored in GraphScorecardMeasure.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardRun', @level2type = N'COLUMN', @level2name = N'ReportJSON';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Human-readable markdown summary of the Canon health scorecard report.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardRun', @level2type = N'COLUMN', @level2name = N'SummaryMarkdown';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Error diagnostic message if Status is Failed.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardRun', @level2type = N'COLUMN', @level2name = N'ErrorMessage';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Error diagnostic message if Status is Failed, Cancelled, or Timeout.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardRun', @level2type = N'COLUMN', @level2name = N'ErrorMessage';
 GO
 
 
 -- =============================================================================
--- 4. GraphMetricTrigger (Slice 8.2 — Canon Metric Threshold Triggers)
+-- 4. GraphScorecardMeasure (Slice 7.1 — Typed D50 / D51 / D47 Scorecard Measures)
+-- =============================================================================
+CREATE TABLE [${flyway:defaultSchema}].[GraphScorecardMeasure] (
+    [ID]             UNIQUEIDENTIFIER NOT NULL CONSTRAINT [DF_GraphScorecardMeasure_ID] DEFAULT (NEWSEQUENTIALID()),
+    [ScorecardRunID] UNIQUEIDENTIFIER NOT NULL,
+    [MeasureName]    NVARCHAR(150)    COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL,
+    [MeasureGroup]   NVARCHAR(100)    COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL CONSTRAINT [DF_GraphScorecardMeasure_Group] DEFAULT (N'Overall'),
+    [Unit]           NVARCHAR(50)     COLLATE SQL_Latin1_General_CP1_CI_AS NULL,
+    [MeasuredValue]  DECIMAL(28, 6)   NULL,
+    [TargetValue]    DECIMAL(28, 6)   NULL,
+    [TargetOperator] NVARCHAR(30)     COLLATE SQL_Latin1_General_CP1_CI_AS NULL,
+    [TargetMet]      BIT              NULL,
+    [HoldsMerge]     BIT              NOT NULL CONSTRAINT [DF_GraphScorecardMeasure_HoldsMerge] DEFAULT ((0)),
+    [SampleSize]     INT              NULL,
+    [Details]        NVARCHAR(MAX)    COLLATE SQL_Latin1_General_CP1_CI_AS NULL,
+
+    CONSTRAINT [PK_GraphScorecardMeasure] PRIMARY KEY CLUSTERED ([ID]),
+    CONSTRAINT [FK_GraphScorecardMeasure_Run] FOREIGN KEY ([ScorecardRunID])
+        REFERENCES [${flyway:defaultSchema}].[GraphScorecardRun]([ID]) ON DELETE CASCADE,
+    CONSTRAINT [UQ_GraphScorecardMeasure_Run_Name_Group] UNIQUE ([ScorecardRunID], [MeasureName], [MeasureGroup]),
+
+    CONSTRAINT [CK_GraphScorecardMeasure_TargetOp]
+        CHECK (
+            [TargetOperator] IS NULL OR [TargetOperator] IN (
+                N'Greater Than', N'Greater Than Or Equal',
+                N'Less Than', N'Less Than Or Equal',
+                N'Equal'
+            )
+        ),
+    CONSTRAINT [CK_GraphScorecardMeasure_SampleSize]
+        CHECK ([SampleSize] IS NULL OR [SampleSize] >= 0)
+);
+GO
+
+CREATE NONCLUSTERED INDEX [IX_GraphScorecardMeasure_Run_HoldsMerge]
+    ON [${flyway:defaultSchema}].[GraphScorecardMeasure] ([ScorecardRunID], [HoldsMerge], [TargetMet]);
+GO
+
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Typed per-measure rows for a GraphScorecardRun (Decision A57 / D47 / D50 / D51): stores every scorecard measure (extraction recall, judged precision, per-group D51 answer accuracy, D47 synonym comparisons, citation share, reviewer minutes by impact, AI-person agreement, visibility leaks, latency) with its target, met status, and merge-hold flag.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardMeasure';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Primary key of the scorecard measure row.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardMeasure', @level2type = N'COLUMN', @level2name = N'ID';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Parent GraphScorecardRun record; cascades on run delete.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardMeasure', @level2type = N'COLUMN', @level2name = N'ScorecardRunID';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Canonical name of the D50, D51, or D47 measure recorded in this row.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardMeasure', @level2type = N'COLUMN', @level2name = N'MeasureName';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Slice or group label for this measure (for example a D51 question group or impact tier; defaults to Overall).', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardMeasure', @level2type = N'COLUMN', @level2name = N'MeasureGroup';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Optional display unit for MeasuredValue and TargetValue (for example Ratio, Count, Minutes, Milliseconds, Tokens, or USD).', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardMeasure', @level2type = N'COLUMN', @level2name = N'Unit';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Observed numeric value for this measure; NULL if not measurable on this run.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardMeasure', @level2type = N'COLUMN', @level2name = N'MeasuredValue';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Optional target threshold value defined for this measure (D50).', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardMeasure', @level2type = N'COLUMN', @level2name = N'TargetValue';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Comparison operator used to evaluate MeasuredValue against TargetValue.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardMeasure', @level2type = N'COLUMN', @level2name = N'TargetOperator';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Whether MeasuredValue satisfied TargetValue under TargetOperator; NULL when no target or measurement exists.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardMeasure', @level2type = N'COLUMN', @level2name = N'TargetMet';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'True when failing this measure blocks the D50 merge gate.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardMeasure', @level2type = N'COLUMN', @level2name = N'HoldsMerge';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Optional sample count underlying MeasuredValue (for example number of questions or decisions evaluated).', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardMeasure', @level2type = N'COLUMN', @level2name = N'SampleSize';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Optional JSON breakdown or diagnostic notes for this measure.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphScorecardMeasure', @level2type = N'COLUMN', @level2name = N'Details';
+GO
+
+
+-- =============================================================================
+-- 5. GraphMetricTrigger (Slice 8.2 — Canon Metric Threshold Triggers)
 -- =============================================================================
 CREATE TABLE [${flyway:defaultSchema}].[GraphMetricTrigger] (
     [ID]                  UNIQUEIDENTIFIER NOT NULL CONSTRAINT [DF_GraphMetricTrigger_ID] DEFAULT (NEWSEQUENTIALID()),
+    [GraphID]             UNIQUEIDENTIFIER NOT NULL,
     [GraphConceptID]      UNIQUEIDENTIFIER NOT NULL,
     [QueryID]             UNIQUEIDENTIFIER NULL,
+    [RunAsUserID]         UNIQUEIDENTIFIER NOT NULL,
     [Name]                NVARCHAR(255)    COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL,
     [Description]         NVARCHAR(MAX)    COLLATE SQL_Latin1_General_CP1_CI_AS NULL,
     [ValueFieldName]      NVARCHAR(255)    COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL,
     [ComparisonOperator]  NVARCHAR(30)     COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL,
-    [ThresholdValue]      DECIMAL(18, 6)   NOT NULL,
-    [UpperThresholdValue] DECIMAL(18, 6)   NULL,
+    [ThresholdValue]      DECIMAL(28, 6)   NOT NULL,
+    [UpperThresholdValue] DECIMAL(28, 6)   NULL,
     [Severity]            NVARCHAR(20)     COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL CONSTRAINT [DF_GraphMetricTrigger_Severity] DEFAULT (N'Warning'),
     [CooldownMinutes]     INT              NOT NULL CONSTRAINT [DF_GraphMetricTrigger_Cooldown] DEFAULT ((60)),
     [IsActive]            BIT              NOT NULL CONSTRAINT [DF_GraphMetricTrigger_IsActive] DEFAULT ((1)),
@@ -342,16 +401,16 @@ CREATE TABLE [${flyway:defaultSchema}].[GraphMetricTrigger] (
     [NotifyUserID]        UNIQUEIDENTIFIER NULL,
     [NotifyRoleID]        UNIQUEIDENTIFIER NULL,
     [QueryParameters]     NVARCHAR(MAX)    COLLATE SQL_Latin1_General_CP1_CI_AS NULL,
-    [LastEvaluatedAt]     DATETIMEOFFSET   NULL,
-    [LastMeasuredValue]   DECIMAL(18, 6)   NULL,
-    [LastState]           NVARCHAR(20)     COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL CONSTRAINT [DF_GraphMetricTrigger_LastState] DEFAULT (N'Unknown'),
-    [LastTriggeredAt]     DATETIMEOFFSET   NULL,
 
     CONSTRAINT [PK_GraphMetricTrigger] PRIMARY KEY CLUSTERED ([ID]),
+    CONSTRAINT [FK_GraphMetricTrigger_Graph] FOREIGN KEY ([GraphID])
+        REFERENCES [${flyway:defaultSchema}].[Graph]([ID]) ON DELETE CASCADE,
     CONSTRAINT [FK_GraphMetricTrigger_Concept] FOREIGN KEY ([GraphConceptID])
-        REFERENCES [${flyway:defaultSchema}].[GraphConcept]([ID]),
+        REFERENCES [${flyway:defaultSchema}].[GraphConcept]([ID]) ON DELETE CASCADE,
     CONSTRAINT [FK_GraphMetricTrigger_Query] FOREIGN KEY ([QueryID])
         REFERENCES [${flyway:defaultSchema}].[Query]([ID]),
+    CONSTRAINT [FK_GraphMetricTrigger_RunAsUser] FOREIGN KEY ([RunAsUserID])
+        REFERENCES [${flyway:defaultSchema}].[User]([ID]),
     CONSTRAINT [FK_GraphMetricTrigger_Action] FOREIGN KEY ([ActionID])
         REFERENCES [${flyway:defaultSchema}].[Action]([ID]),
     CONSTRAINT [FK_GraphMetricTrigger_NotifyUser] FOREIGN KEY ([NotifyUserID])
@@ -369,8 +428,6 @@ CREATE TABLE [${flyway:defaultSchema}].[GraphMetricTrigger] (
         )),
     CONSTRAINT [CK_GraphMetricTrigger_Severity]
         CHECK ([Severity] IN (N'Info', N'Warning', N'Critical')),
-    CONSTRAINT [CK_GraphMetricTrigger_LastState]
-        CHECK ([LastState] IN (N'Unknown', N'Normal', N'Breached', N'Error')),
     CONSTRAINT [CK_GraphMetricTrigger_Cooldown]
         CHECK ([CooldownMinutes] >= 0),
     CONSTRAINT [CK_GraphMetricTrigger_RangeBounds]
@@ -381,16 +438,22 @@ CREATE TABLE [${flyway:defaultSchema}].[GraphMetricTrigger] (
 );
 GO
 
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Threshold trigger definitions attached to Canon Metric concepts (Slice 8.2): evaluates the concept''s approved measuring query on a schedule and raises a GraphMetricTriggerEvent (and optional Action/notification) when the measured value crosses the configured threshold.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTrigger';
+CREATE NONCLUSTERED INDEX [IX_GraphMetricTrigger_Graph_Active]
+    ON [${flyway:defaultSchema}].[GraphMetricTrigger] ([GraphID], [IsActive]);
+GO
+
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Threshold trigger definitions attached to Canon Metric concepts (Slice 8.2 / A56 / S10): executes the measuring query under RunAsUserID on a schedule and records transitions in GraphMetricTriggerEvent. Current trigger state is read from the latest GraphMetricTriggerEvent rather than mutated on this config table.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTrigger';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Primary key of the metric trigger definition.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTrigger', @level2type = N'COLUMN', @level2name = N'ID';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Metric GraphConcept monitored by this trigger.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTrigger', @level2type = N'COLUMN', @level2name = N'GraphConceptID';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Optional explicit measuring Query; when NULL, resolves the concept''s approved Measures edge query.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTrigger', @level2type = N'COLUMN', @level2name = N'QueryID';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Semantic graph owning this trigger (A56); deleting the graph cascades its triggers.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTrigger', @level2type = N'COLUMN', @level2name = N'GraphID';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Metric GraphConcept monitored by this trigger; deleting the concept cascades its triggers so evidence retraction never blocks on trigger FKs.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTrigger', @level2type = N'COLUMN', @level2name = N'GraphConceptID';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Optional explicit measuring Query; when NULL (including after a linked Query is deleted), the sweep resolves the concept''s approved Measures edge query (or records an Error event if none exists).', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTrigger', @level2type = N'COLUMN', @level2name = N'QueryID';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Required user whose permissions govern executing the measuring query during scheduled sweeps (S10).', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTrigger', @level2type = N'COLUMN', @level2name = N'RunAsUserID';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Unique display name of this trigger within the monitored metric concept.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTrigger', @level2type = N'COLUMN', @level2name = N'Name';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Human-readable description of the business condition this trigger watches.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTrigger', @level2type = N'COLUMN', @level2name = N'Description';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Name of the numeric result column returned by the measuring query to compare against the threshold.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTrigger', @level2type = N'COLUMN', @level2name = N'ValueFieldName';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Comparison operator applied between the measured value and threshold bounds.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTrigger', @level2type = N'COLUMN', @level2name = N'ComparisonOperator';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Primary (or lower-bound, for range operators) numeric threshold value.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTrigger', @level2type = N'COLUMN', @level2name = N'ThresholdValue';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Upper-bound numeric threshold required for Outside Range and Inside Range operators; NULL otherwise.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTrigger', @level2type = N'COLUMN', @level2name = N'UpperThresholdValue';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Primary (or lower-bound, for range operators) numeric threshold value (DECIMAL(28,6)).', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTrigger', @level2type = N'COLUMN', @level2name = N'ThresholdValue';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Upper-bound numeric threshold (DECIMAL(28,6)) required for Outside Range and Inside Range operators; NULL otherwise.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTrigger', @level2type = N'COLUMN', @level2name = N'UpperThresholdValue';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Severity level stamped on raised events: Info, Warning, or Critical.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTrigger', @level2type = N'COLUMN', @level2name = N'Severity';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Minimum minutes between consecutive breach events for this trigger (0 disables cooldown throttling).', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTrigger', @level2type = N'COLUMN', @level2name = N'CooldownMinutes';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Whether this trigger is evaluated on scheduled sweeps.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTrigger', @level2type = N'COLUMN', @level2name = N'IsActive';
@@ -398,26 +461,22 @@ EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Optional MJ Ac
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Optional user notified when a breach event fires.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTrigger', @level2type = N'COLUMN', @level2name = N'NotifyUserID';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Optional role notified when a breach event fires.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTrigger', @level2type = N'COLUMN', @level2name = N'NotifyRoleID';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Optional JSON object of named parameters passed to the measuring query.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTrigger', @level2type = N'COLUMN', @level2name = N'QueryParameters';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'UTC timestamp of the most recent evaluation check.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTrigger', @level2type = N'COLUMN', @level2name = N'LastEvaluatedAt';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Numeric metric value observed during the most recent successful evaluation.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTrigger', @level2type = N'COLUMN', @level2name = N'LastMeasuredValue';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Current trigger evaluation state: Unknown, Normal, Breached, or Error.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTrigger', @level2type = N'COLUMN', @level2name = N'LastState';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'UTC timestamp when the trigger last raised a breach event.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTrigger', @level2type = N'COLUMN', @level2name = N'LastTriggeredAt';
 GO
 
 
 -- =============================================================================
--- 5. GraphMetricTriggerEvent (Slice 8.2 — Threshold Crossing Event Log)
+-- 6. GraphMetricTriggerEvent (Slice 8.2 — Threshold Crossing Event Log)
 -- =============================================================================
 CREATE TABLE [${flyway:defaultSchema}].[GraphMetricTriggerEvent] (
     [ID]                   UNIQUEIDENTIFIER NOT NULL CONSTRAINT [DF_GraphMetricTrigEvt_ID] DEFAULT (NEWSEQUENTIALID()),
     [MetricTriggerID]      UNIQUEIDENTIFIER NOT NULL,
-    [GraphConceptID]       UNIQUEIDENTIFIER NOT NULL,
+    [GraphID]              UNIQUEIDENTIFIER NOT NULL,
     [QueryID]              UNIQUEIDENTIFIER NULL,
     [ScheduledJobRunID]    UNIQUEIDENTIFIER NULL,
     [EventType]            NVARCHAR(20)     COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL,
-    [MeasuredValue]        DECIMAL(18, 6)   NULL,
-    [ThresholdValue]       DECIMAL(18, 6)   NOT NULL,
-    [UpperThresholdValue]  DECIMAL(18, 6)   NULL,
+    [MeasuredValue]        DECIMAL(28, 6)   NULL,
+    [ThresholdValue]       DECIMAL(28, 6)   NOT NULL,
+    [UpperThresholdValue]  DECIMAL(28, 6)   NULL,
     [ComparisonOperator]   NVARCHAR(30)     COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL,
     [Severity]             NVARCHAR(20)     COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL,
     [Status]               NVARCHAR(20)     COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL CONSTRAINT [DF_GraphMetricTrigEvt_Status] DEFAULT (N'Open'),
@@ -429,8 +488,8 @@ CREATE TABLE [${flyway:defaultSchema}].[GraphMetricTriggerEvent] (
     CONSTRAINT [PK_GraphMetricTriggerEvent] PRIMARY KEY CLUSTERED ([ID]),
     CONSTRAINT [FK_GraphMetricTrigEvt_Trigger] FOREIGN KEY ([MetricTriggerID])
         REFERENCES [${flyway:defaultSchema}].[GraphMetricTrigger]([ID]) ON DELETE CASCADE,
-    CONSTRAINT [FK_GraphMetricTrigEvt_Concept] FOREIGN KEY ([GraphConceptID])
-        REFERENCES [${flyway:defaultSchema}].[GraphConcept]([ID]),
+    CONSTRAINT [FK_GraphMetricTrigEvt_Graph] FOREIGN KEY ([GraphID])
+        REFERENCES [${flyway:defaultSchema}].[Graph]([ID]),
     CONSTRAINT [FK_GraphMetricTrigEvt_Query] FOREIGN KEY ([QueryID])
         REFERENCES [${flyway:defaultSchema}].[Query]([ID]),
     CONSTRAINT [FK_GraphMetricTrigEvt_JobRun] FOREIGN KEY ([ScheduledJobRunID])
@@ -458,20 +517,28 @@ CREATE NONCLUSTERED INDEX [IX_GraphMetricTrigEvt_Trigger_Time]
     ON [${flyway:defaultSchema}].[GraphMetricTriggerEvent] ([MetricTriggerID], [TriggeredAt] DESC);
 GO
 
-CREATE NONCLUSTERED INDEX [IX_GraphMetricTrigEvt_Concept_Status]
-    ON [${flyway:defaultSchema}].[GraphMetricTriggerEvent] ([GraphConceptID], [Status]);
+CREATE NONCLUSTERED INDEX [IX_GraphMetricTrigEvt_Graph_Status]
+    ON [${flyway:defaultSchema}].[GraphMetricTriggerEvent] ([GraphID], [Status]);
 GO
 
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Immutable event ledger recording when a Canon GraphMetricTrigger crosses its threshold (Breached), returns to normal (Recovered), or encounters an evaluation Error (Slice 8.2).', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTriggerEvent';
+SET ANSI_NULLS ON;
+SET QUOTED_IDENTIFIER ON;
+GO
+CREATE UNIQUE NONCLUSTERED INDEX [UX_GraphMetricTrigEvt_OpenBreach]
+    ON [${flyway:defaultSchema}].[GraphMetricTriggerEvent] ([MetricTriggerID])
+    WHERE ([EventType] = N'Breached' AND [Status] = N'Open');
+GO
+
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Event log recording when a Canon GraphMetricTrigger crosses its threshold (Breached), returns to normal (Recovered), or encounters an evaluation Error (Slice 8.2 / A56 / S10), with acknowledgement and resolution tracking and a filtered unique index enforcing at most one open breach per trigger.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTriggerEvent';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Primary key of the metric trigger event.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTriggerEvent', @level2type = N'COLUMN', @level2name = N'ID';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Parent GraphMetricTrigger definition that raised this event.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTriggerEvent', @level2type = N'COLUMN', @level2name = N'MetricTriggerID';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Monitored Metric GraphConcept whose threshold was evaluated.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTriggerEvent', @level2type = N'COLUMN', @level2name = N'GraphConceptID';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Parent GraphMetricTrigger definition that raised this event (derives the monitored GraphConceptID); cascades on trigger delete.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTriggerEvent', @level2type = N'COLUMN', @level2name = N'MetricTriggerID';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Semantic graph owning this trigger event for graph-scoped visibility filtering (A56).', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTriggerEvent', @level2type = N'COLUMN', @level2name = N'GraphID';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Approved measuring Query executed for this evaluation.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTriggerEvent', @level2type = N'COLUMN', @level2name = N'QueryID';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Optional scheduled job run during which this event was raised.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTriggerEvent', @level2type = N'COLUMN', @level2name = N'ScheduledJobRunID';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Kind of trigger transition recorded: Breached, Recovered, or Error.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTriggerEvent', @level2type = N'COLUMN', @level2name = N'EventType';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Numeric value returned by the measuring query when this event occurred; NULL on Error.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTriggerEvent', @level2type = N'COLUMN', @level2name = N'MeasuredValue';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Snapshot of the trigger''s primary (or lower) threshold at event time.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTriggerEvent', @level2type = N'COLUMN', @level2name = N'ThresholdValue';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Snapshot of the trigger''s upper threshold at event time for range operators.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTriggerEvent', @level2type = N'COLUMN', @level2name = N'UpperThresholdValue';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Numeric value (DECIMAL(28,6)) returned by the measuring query when this event occurred; NULL on Error.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTriggerEvent', @level2type = N'COLUMN', @level2name = N'MeasuredValue';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Snapshot of the trigger''s primary (or lower) threshold (DECIMAL(28,6)) at event time.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTriggerEvent', @level2type = N'COLUMN', @level2name = N'ThresholdValue';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Snapshot of the trigger''s upper threshold (DECIMAL(28,6)) at event time for range operators.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTriggerEvent', @level2type = N'COLUMN', @level2name = N'UpperThresholdValue';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Snapshot of the comparison operator evaluated when this event fired.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTriggerEvent', @level2type = N'COLUMN', @level2name = N'ComparisonOperator';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Severity level of this event: Info, Warning, or Critical.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTriggerEvent', @level2type = N'COLUMN', @level2name = N'Severity';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Triage lifecycle status of this event: Open, Acknowledged, or Resolved.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'GraphMetricTriggerEvent', @level2type = N'COLUMN', @level2name = N'Status';
@@ -483,7 +550,10 @@ GO
 
 
 -- =============================================================================
--- 6. D38 Scale (250k concepts / 2M edges) & Waves 6–7 Query Performance Indexes
+-- 7. GraphEdge Source/Target Lookup Indexes Matching Active GraphEngine Readers (S5)
+--    Accelerates filtered lookups by (GraphID, Status, Source/Target) in
+--    GraphEngine.ts (lines 2368 and 2412); Description and Attributes remain
+--    key-lookup columns rather than included payload.
 -- =============================================================================
 CREATE NONCLUSTERED INDEX [IX_GraphEdge_Graph_Status_Source]
     ON [${flyway:defaultSchema}].[GraphEdge] ([GraphID], [Status], [SourceEntityID], [SourceRecordID])
@@ -493,29 +563,6 @@ GO
 CREATE NONCLUSTERED INDEX [IX_GraphEdge_Graph_Status_Target]
     ON [${flyway:defaultSchema}].[GraphEdge] ([GraphID], [Status], [TargetEntityID], [TargetRecordID])
     INCLUDE ([EdgeTypeID], [SourceEntityID], [SourceRecordID], [Weight], [Origin], [Confidence], [AuthorityTierID]);
-GO
-
-CREATE NONCLUSTERED INDEX [IX_GraphEdge_Graph_Status_EdgeType]
-    ON [${flyway:defaultSchema}].[GraphEdge] ([GraphID], [Status], [EdgeTypeID]);
-GO
-
-CREATE NONCLUSTERED INDEX [IX_GraphConcept_Graph_Status_Type]
-    ON [${flyway:defaultSchema}].[GraphConcept] ([GraphID], [Status], [ConceptTypeID])
-    INCLUDE ([Name], [AuthorityTierID], [EffectiveFrom], [EffectiveTo]);
-GO
-
-CREATE NONCLUSTERED INDEX [IX_AIAgentContextItem_Concept_Event]
-    ON [${flyway:defaultSchema}].[AIAgentContextItem] ([GraphConceptID], [EventType])
-    WHERE ([GraphConceptID] IS NOT NULL);
-GO
-
-CREATE NONCLUSTERED INDEX [IX_AIAgentContextItem_Note_Event]
-    ON [${flyway:defaultSchema}].[AIAgentContextItem] ([AgentNoteID], [EventType])
-    WHERE ([AgentNoteID] IS NOT NULL);
-GO
-
-CREATE NONCLUSTERED INDEX [IX_AIAgentProposal_Status_Strategy]
-    ON [${flyway:defaultSchema}].[AIAgentLearningCycleProposal] ([Status], [SamplerStrategy], [ImpactLevel]);
 GO
 
 
@@ -574,13 +621,88 @@ GO
 
 -- =============================================================================
 -- GENERATED BY MemberJunction CodeGen — DO NOT EDIT BY HAND
+-- CODE GEN RUN
 -- =============================================================================
--- Everything below this banner was produced by `mj codegen` (Entity, EntityField,
--- EntityFieldValue, EntityPermission, EntityIndex, EntityIndexField, base views,
--- spCreate/spUpdate/spDelete procedures, trgUpdate triggers, and permissions).
--- If the hand-written DDL above changes, re-run `mj codegen` and replace this
--- entire generated section.
--- =============================================================================
+/* SQL generated to create new entity MJ: Graph Metric Trigger Events */
+
+      INSERT INTO [${flyway:defaultSchema}].[Entity] (
+         [ID],
+         [Name],
+         [DisplayName],
+         [Description],
+         [NameSuffix],
+         [BaseTable],
+         [BaseView],
+         [SchemaName],
+         [IncludeInAPI],
+         [AllowUserSearchAPI],
+         [AllowCaching],
+         [TrackRecordChanges],
+         [AuditRecordAccess],
+         [AuditViewRuns],
+         [AllowAllRowsAPI],
+         [AllowCreateAPI],
+         [AllowUpdateAPI],
+         [AllowDeleteAPI],
+         [UserViewMaxRows]
+         , [__mj_CreatedAt]
+         , [__mj_UpdatedAt]
+      )
+      VALUES (
+         '5291692d-106b-45da-829e-2c844b8c974c',
+         'MJ: Graph Metric Trigger Events',
+         'Graph Metric Trigger Events',
+         'Event log recording when a Canon GraphMetricTrigger crosses its threshold (Breached), returns to normal (Recovered), or encounters an evaluation Error (Slice 8.2 / A56 / S10), with acknowledgement and resolution tracking and a filtered unique index enforcing at most one open breach per trigger.',
+         NULL,
+         'GraphMetricTriggerEvent',
+         'vwGraphMetricTriggerEvents',
+         '${flyway:defaultSchema}',
+         1,
+         1,
+         1,
+         1,
+         0,
+         0,
+         0,
+         1,
+         1,
+         1,
+         1000
+         , GETUTCDATE()
+         , GETUTCDATE()
+      );
+
+/* SQL generated to add entity MJ: Graph Metric Trigger Events to application ID: 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E' */
+INSERT INTO [${flyway:defaultSchema}].[ApplicationEntity]
+                                    ([ApplicationID], [EntityID], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt]) VALUES
+                                    ('EBA5CCEC-6A37-EF11-86D4-000D3A4E707E', '5291692d-106b-45da-829e-2c844b8c974c', (SELECT COALESCE(MAX([Sequence]),0)+1 FROM [${flyway:defaultSchema}].[ApplicationEntity] WHERE [ApplicationID] = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'), GETUTCDATE(), GETUTCDATE());
+
+/* SQL generated to add new permission for entity MJ: Graph Metric Trigger Events for role UI */
+INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
+                ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
+              SELECT CAST('5291692d-106b-45da-829e-2c844b8c974c' AS uniqueidentifier), CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
+              WHERE NOT EXISTS (
+                SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
+                WHERE [EntityID] = CAST('5291692d-106b-45da-829e-2c844b8c974c' AS uniqueidentifier) AND [RoleID] = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+              );
+
+/* SQL generated to add new permission for entity MJ: Graph Metric Trigger Events for role Developer */
+INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
+                ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
+              SELECT CAST('5291692d-106b-45da-829e-2c844b8c974c' AS uniqueidentifier), CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              WHERE NOT EXISTS (
+                SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
+                WHERE [EntityID] = CAST('5291692d-106b-45da-829e-2c844b8c974c' AS uniqueidentifier) AND [RoleID] = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+              );
+
+/* SQL generated to add new permission for entity MJ: Graph Metric Trigger Events for role Integration */
+INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
+                ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
+              SELECT CAST('5291692d-106b-45da-829e-2c844b8c974c' AS uniqueidentifier), CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              WHERE NOT EXISTS (
+                SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
+                WHERE [EntityID] = CAST('5291692d-106b-45da-829e-2c844b8c974c' AS uniqueidentifier) AND [RoleID] = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+              );
 
 /* SQL generated to create new entity MJ: Graph Extraction Evaluation Runs */
 
@@ -608,10 +730,10 @@ GO
          , [__mj_UpdatedAt]
       )
       VALUES (
-         '6cab2357-ea72-4111-b262-772d7275c0d5',
+         '1cfe3152-0862-4d30-afa8-33239b22af39',
          'MJ: Graph Extraction Evaluation Runs',
          'Graph Extraction Evaluation Runs',
-         'Persisted Canon graph extraction evaluation runs (Slice 7.1 / MJ 6997): records the model, AI configuration, prompt hash, cost, strict concept/edge recall and precision, D73 name-matched-type-differs count, and D49/D69 judged precision so the scorecard can compare runs over time.',
+         'Persisted Canon graph extraction evaluation runs (Slice 7.1 / D49 / D59 / D69 / D73): records the model, AI configuration, prompt hash, cost, D59 CountsTowardQuality flag, strict concept/edge recall and precision, D73 name-matched-type-differs count, and D49/D69 judged precision plus human audit metrics.',
          NULL,
          'GraphExtractionEvaluationRun',
          'vwGraphExtractionEvaluationRuns',
@@ -634,33 +756,33 @@ GO
 /* SQL generated to add entity MJ: Graph Extraction Evaluation Runs to application ID: 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E' */
 INSERT INTO [${flyway:defaultSchema}].[ApplicationEntity]
                                     ([ApplicationID], [EntityID], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt]) VALUES
-                                    ('EBA5CCEC-6A37-EF11-86D4-000D3A4E707E', '6cab2357-ea72-4111-b262-772d7275c0d5', (SELECT COALESCE(MAX([Sequence]),0)+1 FROM [${flyway:defaultSchema}].[ApplicationEntity] WHERE [ApplicationID] = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'), GETUTCDATE(), GETUTCDATE());
+                                    ('EBA5CCEC-6A37-EF11-86D4-000D3A4E707E', '1cfe3152-0862-4d30-afa8-33239b22af39', (SELECT COALESCE(MAX([Sequence]),0)+1 FROM [${flyway:defaultSchema}].[ApplicationEntity] WHERE [ApplicationID] = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'), GETUTCDATE(), GETUTCDATE());
 
 /* SQL generated to add new permission for entity MJ: Graph Extraction Evaluation Runs for role UI */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('6cab2357-ea72-4111-b262-772d7275c0d5' AS uniqueidentifier), CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('1cfe3152-0862-4d30-afa8-33239b22af39' AS uniqueidentifier), CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('6cab2357-ea72-4111-b262-772d7275c0d5' AS uniqueidentifier) AND [RoleID] = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('1cfe3152-0862-4d30-afa8-33239b22af39' AS uniqueidentifier) AND [RoleID] = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to add new permission for entity MJ: Graph Extraction Evaluation Runs for role Developer */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('6cab2357-ea72-4111-b262-772d7275c0d5' AS uniqueidentifier), CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('1cfe3152-0862-4d30-afa8-33239b22af39' AS uniqueidentifier), CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('6cab2357-ea72-4111-b262-772d7275c0d5' AS uniqueidentifier) AND [RoleID] = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('1cfe3152-0862-4d30-afa8-33239b22af39' AS uniqueidentifier) AND [RoleID] = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to add new permission for entity MJ: Graph Extraction Evaluation Runs for role Integration */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('6cab2357-ea72-4111-b262-772d7275c0d5' AS uniqueidentifier), CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('1cfe3152-0862-4d30-afa8-33239b22af39' AS uniqueidentifier), CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('6cab2357-ea72-4111-b262-772d7275c0d5' AS uniqueidentifier) AND [RoleID] = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('1cfe3152-0862-4d30-afa8-33239b22af39' AS uniqueidentifier) AND [RoleID] = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to create new entity MJ: Graph Extraction Evaluation Items */
@@ -689,10 +811,10 @@ INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
          , [__mj_UpdatedAt]
       )
       VALUES (
-         '06ea2dcb-f792-44f3-923c-df033d526b82',
+         '43250e35-ece6-4858-8d36-df82ae953964',
          'MJ: Graph Extraction Evaluation Items',
          'Graph Extraction Evaluation Items',
-         'Per-gold-item outcome rows for a GraphExtractionEvaluationRun (Slice 7.1): records for each expected concept or edge whether it was Found, Missed, or Name Matched Type Differs. Server read rules restrict visibility to users authorized to read MJ: AI Prompt Runs.',
+         'Per-item outcome rows for a GraphExtractionEvaluationRun (Slice 7.1 / D49 / D69): records both gold-set recall items (Found, Missed, Name Matched Type Differs) and D49 predicted judged-sample items (Judged Supported, Judged Unsupported) with optional D69 human reviewer verdicts.',
          NULL,
          'GraphExtractionEvaluationItem',
          'vwGraphExtractionEvaluationItems',
@@ -715,33 +837,33 @@ INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
 /* SQL generated to add entity MJ: Graph Extraction Evaluation Items to application ID: 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E' */
 INSERT INTO [${flyway:defaultSchema}].[ApplicationEntity]
                                     ([ApplicationID], [EntityID], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt]) VALUES
-                                    ('EBA5CCEC-6A37-EF11-86D4-000D3A4E707E', '06ea2dcb-f792-44f3-923c-df033d526b82', (SELECT COALESCE(MAX([Sequence]),0)+1 FROM [${flyway:defaultSchema}].[ApplicationEntity] WHERE [ApplicationID] = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'), GETUTCDATE(), GETUTCDATE());
+                                    ('EBA5CCEC-6A37-EF11-86D4-000D3A4E707E', '43250e35-ece6-4858-8d36-df82ae953964', (SELECT COALESCE(MAX([Sequence]),0)+1 FROM [${flyway:defaultSchema}].[ApplicationEntity] WHERE [ApplicationID] = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'), GETUTCDATE(), GETUTCDATE());
 
 /* SQL generated to add new permission for entity MJ: Graph Extraction Evaluation Items for role UI */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('06ea2dcb-f792-44f3-923c-df033d526b82' AS uniqueidentifier), CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('43250e35-ece6-4858-8d36-df82ae953964' AS uniqueidentifier), CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('06ea2dcb-f792-44f3-923c-df033d526b82' AS uniqueidentifier) AND [RoleID] = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('43250e35-ece6-4858-8d36-df82ae953964' AS uniqueidentifier) AND [RoleID] = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to add new permission for entity MJ: Graph Extraction Evaluation Items for role Developer */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('06ea2dcb-f792-44f3-923c-df033d526b82' AS uniqueidentifier), CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('43250e35-ece6-4858-8d36-df82ae953964' AS uniqueidentifier), CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('06ea2dcb-f792-44f3-923c-df033d526b82' AS uniqueidentifier) AND [RoleID] = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('43250e35-ece6-4858-8d36-df82ae953964' AS uniqueidentifier) AND [RoleID] = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to add new permission for entity MJ: Graph Extraction Evaluation Items for role Integration */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('06ea2dcb-f792-44f3-923c-df033d526b82' AS uniqueidentifier), CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('43250e35-ece6-4858-8d36-df82ae953964' AS uniqueidentifier), CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('06ea2dcb-f792-44f3-923c-df033d526b82' AS uniqueidentifier) AND [RoleID] = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('43250e35-ece6-4858-8d36-df82ae953964' AS uniqueidentifier) AND [RoleID] = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to create new entity MJ: Graph Scorecard Runs */
@@ -770,10 +892,10 @@ INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
          , [__mj_UpdatedAt]
       )
       VALUES (
-         'b65a512e-d075-48e0-99a6-21bb40857534',
+         '0cb3e057-97d1-41c8-bff8-52605a8fa2cd',
          'MJ: Graph Scorecard Runs',
          'Graph Scorecard Runs',
-         'Persisted Canon Health Scorecard runs (Slice 7.1 / U6): captures deterministic governance findings, workflow health, D47 synonyms-in-prompt accuracy/token comparisons, D50 measure summaries, D67 near-duplicate cluster counts, and AI triage health.',
+         'Persisted per-graph Canon Health Scorecard runs (Slice 7.1 / U6 / A56 / A57): captures operational governance counts, triage health, and narrative summaries for a single graph; typed D50/D51/D47 measures live in child GraphScorecardMeasure rows and fleet views aggregate readable graphs at read time.',
          NULL,
          'GraphScorecardRun',
          'vwGraphScorecardRuns',
@@ -796,33 +918,114 @@ INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
 /* SQL generated to add entity MJ: Graph Scorecard Runs to application ID: 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E' */
 INSERT INTO [${flyway:defaultSchema}].[ApplicationEntity]
                                     ([ApplicationID], [EntityID], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt]) VALUES
-                                    ('EBA5CCEC-6A37-EF11-86D4-000D3A4E707E', 'b65a512e-d075-48e0-99a6-21bb40857534', (SELECT COALESCE(MAX([Sequence]),0)+1 FROM [${flyway:defaultSchema}].[ApplicationEntity] WHERE [ApplicationID] = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'), GETUTCDATE(), GETUTCDATE());
+                                    ('EBA5CCEC-6A37-EF11-86D4-000D3A4E707E', '0cb3e057-97d1-41c8-bff8-52605a8fa2cd', (SELECT COALESCE(MAX([Sequence]),0)+1 FROM [${flyway:defaultSchema}].[ApplicationEntity] WHERE [ApplicationID] = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'), GETUTCDATE(), GETUTCDATE());
 
 /* SQL generated to add new permission for entity MJ: Graph Scorecard Runs for role UI */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('b65a512e-d075-48e0-99a6-21bb40857534' AS uniqueidentifier), CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('0cb3e057-97d1-41c8-bff8-52605a8fa2cd' AS uniqueidentifier), CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('b65a512e-d075-48e0-99a6-21bb40857534' AS uniqueidentifier) AND [RoleID] = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('0cb3e057-97d1-41c8-bff8-52605a8fa2cd' AS uniqueidentifier) AND [RoleID] = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to add new permission for entity MJ: Graph Scorecard Runs for role Developer */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('b65a512e-d075-48e0-99a6-21bb40857534' AS uniqueidentifier), CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('0cb3e057-97d1-41c8-bff8-52605a8fa2cd' AS uniqueidentifier), CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('b65a512e-d075-48e0-99a6-21bb40857534' AS uniqueidentifier) AND [RoleID] = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('0cb3e057-97d1-41c8-bff8-52605a8fa2cd' AS uniqueidentifier) AND [RoleID] = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to add new permission for entity MJ: Graph Scorecard Runs for role Integration */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('b65a512e-d075-48e0-99a6-21bb40857534' AS uniqueidentifier), CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('0cb3e057-97d1-41c8-bff8-52605a8fa2cd' AS uniqueidentifier), CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('b65a512e-d075-48e0-99a6-21bb40857534' AS uniqueidentifier) AND [RoleID] = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('0cb3e057-97d1-41c8-bff8-52605a8fa2cd' AS uniqueidentifier) AND [RoleID] = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+              );
+
+/* SQL generated to create new entity MJ: Graph Scorecard Measures */
+
+      INSERT INTO [${flyway:defaultSchema}].[Entity] (
+         [ID],
+         [Name],
+         [DisplayName],
+         [Description],
+         [NameSuffix],
+         [BaseTable],
+         [BaseView],
+         [SchemaName],
+         [IncludeInAPI],
+         [AllowUserSearchAPI],
+         [AllowCaching],
+         [TrackRecordChanges],
+         [AuditRecordAccess],
+         [AuditViewRuns],
+         [AllowAllRowsAPI],
+         [AllowCreateAPI],
+         [AllowUpdateAPI],
+         [AllowDeleteAPI],
+         [UserViewMaxRows]
+         , [__mj_CreatedAt]
+         , [__mj_UpdatedAt]
+      )
+      VALUES (
+         '959b1a71-0c03-41bc-a145-39bf2947a46f',
+         'MJ: Graph Scorecard Measures',
+         'Graph Scorecard Measures',
+         'Typed per-measure rows for a GraphScorecardRun (Decision A57 / D47 / D50 / D51): stores every scorecard measure (extraction recall, judged precision, per-group D51 answer accuracy, D47 synonym comparisons, citation share, reviewer minutes by impact, AI-person agreement, visibility leaks, latency) with its target, met status, and merge-hold flag.',
+         NULL,
+         'GraphScorecardMeasure',
+         'vwGraphScorecardMeasures',
+         '${flyway:defaultSchema}',
+         1,
+         1,
+         1,
+         1,
+         0,
+         0,
+         0,
+         1,
+         1,
+         1,
+         1000
+         , GETUTCDATE()
+         , GETUTCDATE()
+      );
+
+/* SQL generated to add entity MJ: Graph Scorecard Measures to application ID: 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E' */
+INSERT INTO [${flyway:defaultSchema}].[ApplicationEntity]
+                                    ([ApplicationID], [EntityID], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt]) VALUES
+                                    ('EBA5CCEC-6A37-EF11-86D4-000D3A4E707E', '959b1a71-0c03-41bc-a145-39bf2947a46f', (SELECT COALESCE(MAX([Sequence]),0)+1 FROM [${flyway:defaultSchema}].[ApplicationEntity] WHERE [ApplicationID] = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'), GETUTCDATE(), GETUTCDATE());
+
+/* SQL generated to add new permission for entity MJ: Graph Scorecard Measures for role UI */
+INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
+                ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
+              SELECT CAST('959b1a71-0c03-41bc-a145-39bf2947a46f' AS uniqueidentifier), CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
+              WHERE NOT EXISTS (
+                SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
+                WHERE [EntityID] = CAST('959b1a71-0c03-41bc-a145-39bf2947a46f' AS uniqueidentifier) AND [RoleID] = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+              );
+
+/* SQL generated to add new permission for entity MJ: Graph Scorecard Measures for role Developer */
+INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
+                ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
+              SELECT CAST('959b1a71-0c03-41bc-a145-39bf2947a46f' AS uniqueidentifier), CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              WHERE NOT EXISTS (
+                SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
+                WHERE [EntityID] = CAST('959b1a71-0c03-41bc-a145-39bf2947a46f' AS uniqueidentifier) AND [RoleID] = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+              );
+
+/* SQL generated to add new permission for entity MJ: Graph Scorecard Measures for role Integration */
+INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
+                ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
+              SELECT CAST('959b1a71-0c03-41bc-a145-39bf2947a46f' AS uniqueidentifier), CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              WHERE NOT EXISTS (
+                SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
+                WHERE [EntityID] = CAST('959b1a71-0c03-41bc-a145-39bf2947a46f' AS uniqueidentifier) AND [RoleID] = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to create new entity MJ: Graph Metric Triggers */
@@ -851,10 +1054,10 @@ INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
          , [__mj_UpdatedAt]
       )
       VALUES (
-         'c7ebdd3d-6e2a-4c75-8a55-10550e4f34e7',
+         'df5bd994-0306-49a0-8d83-0b4dbc146160',
          'MJ: Graph Metric Triggers',
          'Graph Metric Triggers',
-         'Threshold trigger definitions attached to Canon Metric concepts (Slice 8.2): evaluates the concept''s approved measuring query on a schedule and raises a GraphMetricTriggerEvent (and optional Action/notification) when the measured value crosses the configured threshold.',
+         'Threshold trigger definitions attached to Canon Metric concepts (Slice 8.2 / A56 / S10): executes the measuring query under RunAsUserID on a schedule and records transitions in GraphMetricTriggerEvent. Current trigger state is read from the latest GraphMetricTriggerEvent rather than mutated on this config table.',
          NULL,
          'GraphMetricTrigger',
          'vwGraphMetricTriggers',
@@ -877,147 +1080,34 @@ INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
 /* SQL generated to add entity MJ: Graph Metric Triggers to application ID: 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E' */
 INSERT INTO [${flyway:defaultSchema}].[ApplicationEntity]
                                     ([ApplicationID], [EntityID], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt]) VALUES
-                                    ('EBA5CCEC-6A37-EF11-86D4-000D3A4E707E', 'c7ebdd3d-6e2a-4c75-8a55-10550e4f34e7', (SELECT COALESCE(MAX([Sequence]),0)+1 FROM [${flyway:defaultSchema}].[ApplicationEntity] WHERE [ApplicationID] = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'), GETUTCDATE(), GETUTCDATE());
+                                    ('EBA5CCEC-6A37-EF11-86D4-000D3A4E707E', 'df5bd994-0306-49a0-8d83-0b4dbc146160', (SELECT COALESCE(MAX([Sequence]),0)+1 FROM [${flyway:defaultSchema}].[ApplicationEntity] WHERE [ApplicationID] = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'), GETUTCDATE(), GETUTCDATE());
 
 /* SQL generated to add new permission for entity MJ: Graph Metric Triggers for role UI */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('c7ebdd3d-6e2a-4c75-8a55-10550e4f34e7' AS uniqueidentifier), CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('df5bd994-0306-49a0-8d83-0b4dbc146160' AS uniqueidentifier), CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('c7ebdd3d-6e2a-4c75-8a55-10550e4f34e7' AS uniqueidentifier) AND [RoleID] = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('df5bd994-0306-49a0-8d83-0b4dbc146160' AS uniqueidentifier) AND [RoleID] = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to add new permission for entity MJ: Graph Metric Triggers for role Developer */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('c7ebdd3d-6e2a-4c75-8a55-10550e4f34e7' AS uniqueidentifier), CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('df5bd994-0306-49a0-8d83-0b4dbc146160' AS uniqueidentifier), CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('c7ebdd3d-6e2a-4c75-8a55-10550e4f34e7' AS uniqueidentifier) AND [RoleID] = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('df5bd994-0306-49a0-8d83-0b4dbc146160' AS uniqueidentifier) AND [RoleID] = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
 
 /* SQL generated to add new permission for entity MJ: Graph Metric Triggers for role Integration */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('c7ebdd3d-6e2a-4c75-8a55-10550e4f34e7' AS uniqueidentifier), CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('df5bd994-0306-49a0-8d83-0b4dbc146160' AS uniqueidentifier), CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('c7ebdd3d-6e2a-4c75-8a55-10550e4f34e7' AS uniqueidentifier) AND [RoleID] = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
+                WHERE [EntityID] = CAST('df5bd994-0306-49a0-8d83-0b4dbc146160' AS uniqueidentifier) AND [RoleID] = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
               );
-
-/* SQL generated to create new entity MJ: Graph Metric Trigger Events */
-
-      INSERT INTO [${flyway:defaultSchema}].[Entity] (
-         [ID],
-         [Name],
-         [DisplayName],
-         [Description],
-         [NameSuffix],
-         [BaseTable],
-         [BaseView],
-         [SchemaName],
-         [IncludeInAPI],
-         [AllowUserSearchAPI],
-         [AllowCaching],
-         [TrackRecordChanges],
-         [AuditRecordAccess],
-         [AuditViewRuns],
-         [AllowAllRowsAPI],
-         [AllowCreateAPI],
-         [AllowUpdateAPI],
-         [AllowDeleteAPI],
-         [UserViewMaxRows]
-         , [__mj_CreatedAt]
-         , [__mj_UpdatedAt]
-      )
-      VALUES (
-         'f4ef10ad-ba52-4643-ac5a-0ac104423f6d',
-         'MJ: Graph Metric Trigger Events',
-         'Graph Metric Trigger Events',
-         'Immutable event ledger recording when a Canon GraphMetricTrigger crosses its threshold (Breached), returns to normal (Recovered), or encounters an evaluation Error (Slice 8.2).',
-         NULL,
-         'GraphMetricTriggerEvent',
-         'vwGraphMetricTriggerEvents',
-         '${flyway:defaultSchema}',
-         1,
-         1,
-         1,
-         1,
-         0,
-         0,
-         0,
-         1,
-         1,
-         1,
-         1000
-         , GETUTCDATE()
-         , GETUTCDATE()
-      );
-
-/* SQL generated to add entity MJ: Graph Metric Trigger Events to application ID: 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E' */
-INSERT INTO [${flyway:defaultSchema}].[ApplicationEntity]
-                                    ([ApplicationID], [EntityID], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt]) VALUES
-                                    ('EBA5CCEC-6A37-EF11-86D4-000D3A4E707E', 'f4ef10ad-ba52-4643-ac5a-0ac104423f6d', (SELECT COALESCE(MAX([Sequence]),0)+1 FROM [${flyway:defaultSchema}].[ApplicationEntity] WHERE [ApplicationID] = 'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E'), GETUTCDATE(), GETUTCDATE());
-
-/* SQL generated to add new permission for entity MJ: Graph Metric Trigger Events for role UI */
-INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
-                ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('f4ef10ad-ba52-4643-ac5a-0ac104423f6d' AS uniqueidentifier), CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
-              WHERE NOT EXISTS (
-                SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('f4ef10ad-ba52-4643-ac5a-0ac104423f6d' AS uniqueidentifier) AND [RoleID] = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
-              );
-
-/* SQL generated to add new permission for entity MJ: Graph Metric Trigger Events for role Developer */
-INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
-                ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('f4ef10ad-ba52-4643-ac5a-0ac104423f6d' AS uniqueidentifier), CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
-              WHERE NOT EXISTS (
-                SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('f4ef10ad-ba52-4643-ac5a-0ac104423f6d' AS uniqueidentifier) AND [RoleID] = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
-              );
-
-/* SQL generated to add new permission for entity MJ: Graph Metric Trigger Events for role Integration */
-INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
-                ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('f4ef10ad-ba52-4643-ac5a-0ac104423f6d' AS uniqueidentifier), CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
-              WHERE NOT EXISTS (
-                SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
-                WHERE [EntityID] = CAST('f4ef10ad-ba52-4643-ac5a-0ac104423f6d' AS uniqueidentifier) AND [RoleID] = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
-              );
-
-/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.GraphMetricTriggerEvent */
-ALTER TABLE [${flyway:defaultSchema}].[GraphMetricTriggerEvent] ADD [__mj_CreatedAt] DATETIMEOFFSET NULL;
-GO
-
-/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.GraphMetricTriggerEvent */
-UPDATE [${flyway:defaultSchema}].[GraphMetricTriggerEvent] SET [__mj_CreatedAt] = GETUTCDATE() WHERE [__mj_CreatedAt] IS NULL;
-GO
-
-/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.GraphMetricTriggerEvent */
-ALTER TABLE [${flyway:defaultSchema}].[GraphMetricTriggerEvent] ALTER COLUMN [__mj_CreatedAt] DATETIMEOFFSET NOT NULL;
-GO
-
-/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.GraphMetricTriggerEvent */
-ALTER TABLE [${flyway:defaultSchema}].[GraphMetricTriggerEvent] ADD CONSTRAINT [DF___mj_GraphMetricTriggerEvent___mj_CreatedAt] DEFAULT GETUTCDATE() FOR [__mj_CreatedAt];
-GO
-
-/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.GraphMetricTriggerEvent */
-ALTER TABLE [${flyway:defaultSchema}].[GraphMetricTriggerEvent] ADD [__mj_UpdatedAt] DATETIMEOFFSET NULL;
-GO
-
-/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.GraphMetricTriggerEvent */
-UPDATE [${flyway:defaultSchema}].[GraphMetricTriggerEvent] SET [__mj_UpdatedAt] = GETUTCDATE() WHERE [__mj_UpdatedAt] IS NULL;
-GO
-
-/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.GraphMetricTriggerEvent */
-ALTER TABLE [${flyway:defaultSchema}].[GraphMetricTriggerEvent] ALTER COLUMN [__mj_UpdatedAt] DATETIMEOFFSET NOT NULL;
-GO
-
-/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.GraphMetricTriggerEvent */
-ALTER TABLE [${flyway:defaultSchema}].[GraphMetricTriggerEvent] ADD CONSTRAINT [DF___mj_GraphMetricTriggerEvent___mj_UpdatedAt] DEFAULT GETUTCDATE() FOR [__mj_UpdatedAt];
-GO
 
 /* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.GraphMetricTrigger */
 ALTER TABLE [${flyway:defaultSchema}].[GraphMetricTrigger] ADD [__mj_CreatedAt] DATETIMEOFFSET NULL;
@@ -1051,36 +1141,36 @@ GO
 ALTER TABLE [${flyway:defaultSchema}].[GraphMetricTrigger] ADD CONSTRAINT [DF___mj_GraphMetricTrigger___mj_UpdatedAt] DEFAULT GETUTCDATE() FOR [__mj_UpdatedAt];
 GO
 
-/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.GraphScorecardRun */
-ALTER TABLE [${flyway:defaultSchema}].[GraphScorecardRun] ADD [__mj_CreatedAt] DATETIMEOFFSET NULL;
+/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.GraphMetricTriggerEvent */
+ALTER TABLE [${flyway:defaultSchema}].[GraphMetricTriggerEvent] ADD [__mj_CreatedAt] DATETIMEOFFSET NULL;
 GO
 
-/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.GraphScorecardRun */
-UPDATE [${flyway:defaultSchema}].[GraphScorecardRun] SET [__mj_CreatedAt] = GETUTCDATE() WHERE [__mj_CreatedAt] IS NULL;
+/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.GraphMetricTriggerEvent */
+UPDATE [${flyway:defaultSchema}].[GraphMetricTriggerEvent] SET [__mj_CreatedAt] = GETUTCDATE() WHERE [__mj_CreatedAt] IS NULL;
 GO
 
-/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.GraphScorecardRun */
-ALTER TABLE [${flyway:defaultSchema}].[GraphScorecardRun] ALTER COLUMN [__mj_CreatedAt] DATETIMEOFFSET NOT NULL;
+/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.GraphMetricTriggerEvent */
+ALTER TABLE [${flyway:defaultSchema}].[GraphMetricTriggerEvent] ALTER COLUMN [__mj_CreatedAt] DATETIMEOFFSET NOT NULL;
 GO
 
-/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.GraphScorecardRun */
-ALTER TABLE [${flyway:defaultSchema}].[GraphScorecardRun] ADD CONSTRAINT [DF___mj_GraphScorecardRun___mj_CreatedAt] DEFAULT GETUTCDATE() FOR [__mj_CreatedAt];
+/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.GraphMetricTriggerEvent */
+ALTER TABLE [${flyway:defaultSchema}].[GraphMetricTriggerEvent] ADD CONSTRAINT [DF___mj_GraphMetricTriggerEvent___mj_CreatedAt] DEFAULT GETUTCDATE() FOR [__mj_CreatedAt];
 GO
 
-/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.GraphScorecardRun */
-ALTER TABLE [${flyway:defaultSchema}].[GraphScorecardRun] ADD [__mj_UpdatedAt] DATETIMEOFFSET NULL;
+/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.GraphMetricTriggerEvent */
+ALTER TABLE [${flyway:defaultSchema}].[GraphMetricTriggerEvent] ADD [__mj_UpdatedAt] DATETIMEOFFSET NULL;
 GO
 
-/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.GraphScorecardRun */
-UPDATE [${flyway:defaultSchema}].[GraphScorecardRun] SET [__mj_UpdatedAt] = GETUTCDATE() WHERE [__mj_UpdatedAt] IS NULL;
+/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.GraphMetricTriggerEvent */
+UPDATE [${flyway:defaultSchema}].[GraphMetricTriggerEvent] SET [__mj_UpdatedAt] = GETUTCDATE() WHERE [__mj_UpdatedAt] IS NULL;
 GO
 
-/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.GraphScorecardRun */
-ALTER TABLE [${flyway:defaultSchema}].[GraphScorecardRun] ALTER COLUMN [__mj_UpdatedAt] DATETIMEOFFSET NOT NULL;
+/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.GraphMetricTriggerEvent */
+ALTER TABLE [${flyway:defaultSchema}].[GraphMetricTriggerEvent] ALTER COLUMN [__mj_UpdatedAt] DATETIMEOFFSET NOT NULL;
 GO
 
-/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.GraphScorecardRun */
-ALTER TABLE [${flyway:defaultSchema}].[GraphScorecardRun] ADD CONSTRAINT [DF___mj_GraphScorecardRun___mj_UpdatedAt] DEFAULT GETUTCDATE() FOR [__mj_UpdatedAt];
+/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.GraphMetricTriggerEvent */
+ALTER TABLE [${flyway:defaultSchema}].[GraphMetricTriggerEvent] ADD CONSTRAINT [DF___mj_GraphMetricTriggerEvent___mj_UpdatedAt] DEFAULT GETUTCDATE() FOR [__mj_UpdatedAt];
 GO
 
 /* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.GraphExtractionEvaluationRun */
@@ -1115,6 +1205,70 @@ GO
 ALTER TABLE [${flyway:defaultSchema}].[GraphExtractionEvaluationRun] ADD CONSTRAINT [DF___mj_GraphExtractionEvaluationRun___mj_UpdatedAt] DEFAULT GETUTCDATE() FOR [__mj_UpdatedAt];
 GO
 
+/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.GraphScorecardMeasure */
+ALTER TABLE [${flyway:defaultSchema}].[GraphScorecardMeasure] ADD [__mj_CreatedAt] DATETIMEOFFSET NULL;
+GO
+
+/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.GraphScorecardMeasure */
+UPDATE [${flyway:defaultSchema}].[GraphScorecardMeasure] SET [__mj_CreatedAt] = GETUTCDATE() WHERE [__mj_CreatedAt] IS NULL;
+GO
+
+/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.GraphScorecardMeasure */
+ALTER TABLE [${flyway:defaultSchema}].[GraphScorecardMeasure] ALTER COLUMN [__mj_CreatedAt] DATETIMEOFFSET NOT NULL;
+GO
+
+/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.GraphScorecardMeasure */
+ALTER TABLE [${flyway:defaultSchema}].[GraphScorecardMeasure] ADD CONSTRAINT [DF___mj_GraphScorecardMeasure___mj_CreatedAt] DEFAULT GETUTCDATE() FOR [__mj_CreatedAt];
+GO
+
+/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.GraphScorecardMeasure */
+ALTER TABLE [${flyway:defaultSchema}].[GraphScorecardMeasure] ADD [__mj_UpdatedAt] DATETIMEOFFSET NULL;
+GO
+
+/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.GraphScorecardMeasure */
+UPDATE [${flyway:defaultSchema}].[GraphScorecardMeasure] SET [__mj_UpdatedAt] = GETUTCDATE() WHERE [__mj_UpdatedAt] IS NULL;
+GO
+
+/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.GraphScorecardMeasure */
+ALTER TABLE [${flyway:defaultSchema}].[GraphScorecardMeasure] ALTER COLUMN [__mj_UpdatedAt] DATETIMEOFFSET NOT NULL;
+GO
+
+/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.GraphScorecardMeasure */
+ALTER TABLE [${flyway:defaultSchema}].[GraphScorecardMeasure] ADD CONSTRAINT [DF___mj_GraphScorecardMeasure___mj_UpdatedAt] DEFAULT GETUTCDATE() FOR [__mj_UpdatedAt];
+GO
+
+/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.GraphScorecardRun */
+ALTER TABLE [${flyway:defaultSchema}].[GraphScorecardRun] ADD [__mj_CreatedAt] DATETIMEOFFSET NULL;
+GO
+
+/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.GraphScorecardRun */
+UPDATE [${flyway:defaultSchema}].[GraphScorecardRun] SET [__mj_CreatedAt] = GETUTCDATE() WHERE [__mj_CreatedAt] IS NULL;
+GO
+
+/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.GraphScorecardRun */
+ALTER TABLE [${flyway:defaultSchema}].[GraphScorecardRun] ALTER COLUMN [__mj_CreatedAt] DATETIMEOFFSET NOT NULL;
+GO
+
+/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.GraphScorecardRun */
+ALTER TABLE [${flyway:defaultSchema}].[GraphScorecardRun] ADD CONSTRAINT [DF___mj_GraphScorecardRun___mj_CreatedAt] DEFAULT GETUTCDATE() FOR [__mj_CreatedAt];
+GO
+
+/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.GraphScorecardRun */
+ALTER TABLE [${flyway:defaultSchema}].[GraphScorecardRun] ADD [__mj_UpdatedAt] DATETIMEOFFSET NULL;
+GO
+
+/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.GraphScorecardRun */
+UPDATE [${flyway:defaultSchema}].[GraphScorecardRun] SET [__mj_UpdatedAt] = GETUTCDATE() WHERE [__mj_UpdatedAt] IS NULL;
+GO
+
+/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.GraphScorecardRun */
+ALTER TABLE [${flyway:defaultSchema}].[GraphScorecardRun] ALTER COLUMN [__mj_UpdatedAt] DATETIMEOFFSET NOT NULL;
+GO
+
+/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.GraphScorecardRun */
+ALTER TABLE [${flyway:defaultSchema}].[GraphScorecardRun] ADD CONSTRAINT [DF___mj_GraphScorecardRun___mj_UpdatedAt] DEFAULT GETUTCDATE() FOR [__mj_UpdatedAt];
+GO
+
 /* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.GraphExtractionEvaluationItem */
 ALTER TABLE [${flyway:defaultSchema}].[GraphExtractionEvaluationItem] ADD [__mj_CreatedAt] DATETIMEOFFSET NULL;
 GO
@@ -1147,9 +1301,9 @@ GO
 ALTER TABLE [${flyway:defaultSchema}].[GraphExtractionEvaluationItem] ADD CONSTRAINT [DF___mj_GraphExtractionEvaluationItem___mj_UpdatedAt] DEFAULT GETUTCDATE() FOR [__mj_UpdatedAt];
 GO
 
-/* SQL text to insert 125 new entity field(s) */
+/* SQL text to insert 133 new entity field(s) */
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'a3635700-591c-46cf-aa98-a9e3a20b551b' OR (EntityID = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND Name = 'ID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '4155a71b-adc5-4684-80c2-2245fea4ad27' OR (EntityID = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND Name = 'ID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -1182,1143 +1336,9 @@ GO
          )
          VALUES
          (
-            'a3635700-591c-46cf-aa98-a9e3a20b551b',
-            'F4EF10AD-BA52-4643-AC5A-0AC104423F6D', -- Entity: MJ: Graph Metric Trigger Events
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D'),
-            'ID',
-            'ID',
-            'Primary key of the metric trigger event.',
-            'uniqueidentifier',
-            16,
-            0,
-            0,
-            0,
-            'newsequentialid()',
-            0,
-            0,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            1,
-            1,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'f0103504-099f-4627-bd90-0e8621dfc3b8' OR (EntityID = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND Name = 'MetricTriggerID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'f0103504-099f-4627-bd90-0e8621dfc3b8',
-            'F4EF10AD-BA52-4643-AC5A-0AC104423F6D', -- Entity: MJ: Graph Metric Trigger Events
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D'),
-            'MetricTriggerID',
-            'Metric Trigger ID',
-            'Parent GraphMetricTrigger definition that raised this event.',
-            'uniqueidentifier',
-            16,
-            0,
-            0,
-            0,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7',
-            'ID',
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '19873ba0-5e6e-4a55-ac6f-5749b84dda60' OR (EntityID = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND Name = 'GraphConceptID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '19873ba0-5e6e-4a55-ac6f-5749b84dda60',
-            'F4EF10AD-BA52-4643-AC5A-0AC104423F6D', -- Entity: MJ: Graph Metric Trigger Events
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D'),
-            'GraphConceptID',
-            'Graph Concept ID',
-            'Monitored Metric GraphConcept whose threshold was evaluated.',
-            'uniqueidentifier',
-            16,
-            0,
-            0,
-            0,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            '2CC24F2C-6C7C-4EC8-BDA7-3FDBBEC4535D',
-            'ID',
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '85db26f2-12c8-4987-b6c8-197769d95be9' OR (EntityID = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND Name = 'QueryID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '85db26f2-12c8-4987-b6c8-197769d95be9',
-            'F4EF10AD-BA52-4643-AC5A-0AC104423F6D', -- Entity: MJ: Graph Metric Trigger Events
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D'),
-            'QueryID',
-            'Query ID',
-            'Approved measuring Query executed for this evaluation.',
-            'uniqueidentifier',
-            16,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            '1B248F34-2837-EF11-86D4-6045BDEE16E6',
-            'ID',
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'fe8c56cc-3546-4cd4-9859-ffb0d33788a3' OR (EntityID = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND Name = 'ScheduledJobRunID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'fe8c56cc-3546-4cd4-9859-ffb0d33788a3',
-            'F4EF10AD-BA52-4643-AC5A-0AC104423F6D', -- Entity: MJ: Graph Metric Trigger Events
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D'),
-            'ScheduledJobRunID',
-            'Scheduled Job Run ID',
-            'Optional scheduled job run during which this event was raised.',
-            'uniqueidentifier',
-            16,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            '05853432-5E13-4F2A-8618-77857ADF17FA',
-            'ID',
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '7f3f000b-746c-469a-bde6-3096e60faa3d' OR (EntityID = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND Name = 'EventType')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '7f3f000b-746c-469a-bde6-3096e60faa3d',
-            'F4EF10AD-BA52-4643-AC5A-0AC104423F6D', -- Entity: MJ: Graph Metric Trigger Events
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D'),
-            'EventType',
-            'Event Type',
-            'Kind of trigger transition recorded: Breached, Recovered, or Error.',
-            'nvarchar',
-            40,
-            0,
-            0,
-            0,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '537f90b6-17b2-4988-813a-641eee92031b' OR (EntityID = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND Name = 'MeasuredValue')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '537f90b6-17b2-4988-813a-641eee92031b',
-            'F4EF10AD-BA52-4643-AC5A-0AC104423F6D', -- Entity: MJ: Graph Metric Trigger Events
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D'),
-            'MeasuredValue',
-            'Measured Value',
-            'Numeric value returned by the measuring query when this event occurred; NULL on Error.',
-            'decimal',
-            9,
-            18,
-            6,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'ea0f1b35-e9e0-4679-8dc1-814b2c02386f' OR (EntityID = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND Name = 'ThresholdValue')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'ea0f1b35-e9e0-4679-8dc1-814b2c02386f',
-            'F4EF10AD-BA52-4643-AC5A-0AC104423F6D', -- Entity: MJ: Graph Metric Trigger Events
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D'),
-            'ThresholdValue',
-            'Threshold Value',
-            'Snapshot of the trigger''s primary (or lower) threshold at event time.',
-            'decimal',
-            9,
-            18,
-            6,
-            0,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'cfc474fd-809a-4922-899b-b33faebb3023' OR (EntityID = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND Name = 'UpperThresholdValue')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'cfc474fd-809a-4922-899b-b33faebb3023',
-            'F4EF10AD-BA52-4643-AC5A-0AC104423F6D', -- Entity: MJ: Graph Metric Trigger Events
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D'),
-            'UpperThresholdValue',
-            'Upper Threshold Value',
-            'Snapshot of the trigger''s upper threshold at event time for range operators.',
-            'decimal',
-            9,
-            18,
-            6,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'e4a1f7a2-e88e-4735-871e-3187828bf9ae' OR (EntityID = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND Name = 'ComparisonOperator')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'e4a1f7a2-e88e-4735-871e-3187828bf9ae',
-            'F4EF10AD-BA52-4643-AC5A-0AC104423F6D', -- Entity: MJ: Graph Metric Trigger Events
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D'),
-            'ComparisonOperator',
-            'Comparison Operator',
-            'Snapshot of the comparison operator evaluated when this event fired.',
-            'nvarchar',
-            60,
-            0,
-            0,
-            0,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '95ef9edb-a351-4d4a-aba2-aa31ed24aa29' OR (EntityID = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND Name = 'Severity')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '95ef9edb-a351-4d4a-aba2-aa31ed24aa29',
-            'F4EF10AD-BA52-4643-AC5A-0AC104423F6D', -- Entity: MJ: Graph Metric Trigger Events
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D'),
-            'Severity',
-            'Severity',
-            'Severity level of this event: Info, Warning, or Critical.',
-            'nvarchar',
-            40,
-            0,
-            0,
-            0,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'dcae4fe9-5e6c-4d47-8593-185350b2c1ec' OR (EntityID = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND Name = 'Status')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'dcae4fe9-5e6c-4d47-8593-185350b2c1ec',
-            'F4EF10AD-BA52-4643-AC5A-0AC104423F6D', -- Entity: MJ: Graph Metric Trigger Events
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D'),
-            'Status',
-            'Status',
-            'Triage lifecycle status of this event: Open, Acknowledged, or Resolved.',
-            'nvarchar',
-            40,
-            0,
-            0,
-            0,
-            'Open',
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '80db4efc-9c3f-4df4-b4aa-8f7a8e865020' OR (EntityID = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND Name = 'AcknowledgedByUserID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '80db4efc-9c3f-4df4-b4aa-8f7a8e865020',
-            'F4EF10AD-BA52-4643-AC5A-0AC104423F6D', -- Entity: MJ: Graph Metric Trigger Events
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D'),
-            'AcknowledgedByUserID',
-            'Acknowledged By User ID',
-            'User who acknowledged or resolved this event.',
-            'uniqueidentifier',
-            16,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            'E1238F34-2837-EF11-86D4-6045BDEE16E6',
-            'ID',
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '53446c03-731c-4896-a54f-49f4f306cc81' OR (EntityID = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND Name = 'AcknowledgedAt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '53446c03-731c-4896-a54f-49f4f306cc81',
-            'F4EF10AD-BA52-4643-AC5A-0AC104423F6D', -- Entity: MJ: Graph Metric Trigger Events
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D'),
-            'AcknowledgedAt',
-            'Acknowledged At',
-            'UTC timestamp when this event was acknowledged.',
-            'datetimeoffset',
-            10,
-            34,
-            7,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'b4192320-e9cf-4618-9598-a43efd37850d' OR (EntityID = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND Name = 'Details')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'b4192320-e9cf-4618-9598-a43efd37850d',
-            'F4EF10AD-BA52-4643-AC5A-0AC104423F6D', -- Entity: MJ: Graph Metric Trigger Events
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D'),
-            'Details',
-            'Details',
-            'Structured JSON details including query execution metadata, action invocation result, or error message.',
-            'nvarchar',
-            -1,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'ab11d31f-c2e2-42c8-b121-b477fd19e75c' OR (EntityID = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND Name = 'TriggeredAt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'ab11d31f-c2e2-42c8-b121-b477fd19e75c',
-            'F4EF10AD-BA52-4643-AC5A-0AC104423F6D', -- Entity: MJ: Graph Metric Trigger Events
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D'),
-            'TriggeredAt',
-            'Triggered At',
-            'UTC timestamp when the threshold crossing or error event was raised.',
-            'datetimeoffset',
-            10,
-            34,
-            7,
-            0,
-            'getutcdate()',
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'b64e93c8-fbd3-43b1-a891-2add2a69e44d' OR (EntityID = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND Name = '__mj_CreatedAt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'b64e93c8-fbd3-43b1-a891-2add2a69e44d',
-            'F4EF10AD-BA52-4643-AC5A-0AC104423F6D', -- Entity: MJ: Graph Metric Trigger Events
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D'),
-            '__mj_CreatedAt',
-            'Created At',
-            NULL,
-            'datetimeoffset',
-            10,
-            34,
-            7,
-            0,
-            'getutcdate()',
-            0,
-            0,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '7ea9b1e0-4f8d-49be-82c3-8f275203433e' OR (EntityID = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND Name = '__mj_UpdatedAt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '7ea9b1e0-4f8d-49be-82c3-8f275203433e',
-            'F4EF10AD-BA52-4643-AC5A-0AC104423F6D', -- Entity: MJ: Graph Metric Trigger Events
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D'),
-            '__mj_UpdatedAt',
-            'Updated At',
-            NULL,
-            'datetimeoffset',
-            10,
-            34,
-            7,
-            0,
-            'getutcdate()',
-            0,
-            0,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '41a49930-0594-4c55-b0b1-3de15734c6ba' OR (EntityID = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND Name = 'ID')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '41a49930-0594-4c55-b0b1-3de15734c6ba',
-            'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', -- Entity: MJ: Graph Metric Triggers
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7'),
+            '4155a71b-adc5-4684-80c2-2245fea4ad27',
+            'DF5BD994-0306-49A0-8D83-0B4DBC146160', -- Entity: MJ: Graph Metric Triggers
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'),
             'ID',
             'ID',
             'Primary key of the metric trigger definition.',
@@ -2346,7 +1366,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '03e9f336-8f64-4c8e-8890-218a00d55152' OR (EntityID = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND Name = 'GraphConceptID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'c4668983-b4fe-4805-8ec5-cb9dc1482cfa' OR (EntityID = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND Name = 'GraphID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -2379,12 +1399,75 @@ GO
          )
          VALUES
          (
-            '03e9f336-8f64-4c8e-8890-218a00d55152',
-            'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', -- Entity: MJ: Graph Metric Triggers
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7'),
+            'c4668983-b4fe-4805-8ec5-cb9dc1482cfa',
+            'DF5BD994-0306-49A0-8D83-0B4DBC146160', -- Entity: MJ: Graph Metric Triggers
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'),
+            'GraphID',
+            'Graph ID',
+            'Semantic graph owning this trigger (A56); deleting the graph cascades its triggers.',
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            0,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            '1A487757-9198-4346-85CE-8A5374E82FE9',
+            'ID',
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '285a5ef7-be4f-4cce-9c2e-88e5546a4cda' OR (EntityID = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND Name = 'GraphConceptID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '285a5ef7-be4f-4cce-9c2e-88e5546a4cda',
+            'DF5BD994-0306-49A0-8D83-0B4DBC146160', -- Entity: MJ: Graph Metric Triggers
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'),
             'GraphConceptID',
             'Graph Concept ID',
-            'Metric GraphConcept monitored by this trigger.',
+            'Metric GraphConcept monitored by this trigger; deleting the concept cascades its triggers so evidence retraction never blocks on trigger FKs.',
             'uniqueidentifier',
             16,
             0,
@@ -2409,7 +1492,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '9228ea86-1459-4c00-81d9-0486fe5179d0' OR (EntityID = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND Name = 'QueryID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '593e7bc3-eac3-492a-84a9-82902c8f8faf' OR (EntityID = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND Name = 'QueryID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -2442,12 +1525,12 @@ GO
          )
          VALUES
          (
-            '9228ea86-1459-4c00-81d9-0486fe5179d0',
-            'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', -- Entity: MJ: Graph Metric Triggers
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7'),
+            '593e7bc3-eac3-492a-84a9-82902c8f8faf',
+            'DF5BD994-0306-49A0-8D83-0B4DBC146160', -- Entity: MJ: Graph Metric Triggers
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'),
             'QueryID',
             'Query ID',
-            'Optional explicit measuring Query; when NULL, resolves the concept''s approved Measures edge query.',
+            'Optional explicit measuring Query; when NULL (including after a linked Query is deleted), the sweep resolves the concept''s approved Measures edge query (or records an Error event if none exists).',
             'uniqueidentifier',
             16,
             0,
@@ -2472,7 +1555,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'ccc1c505-fa87-4ad5-8eba-3a56daba5848' OR (EntityID = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND Name = 'Name')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '51ebd7c0-00f1-4c2d-9a92-776d34e458d6' OR (EntityID = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND Name = 'RunAsUserID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -2505,9 +1588,72 @@ GO
          )
          VALUES
          (
-            'ccc1c505-fa87-4ad5-8eba-3a56daba5848',
-            'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', -- Entity: MJ: Graph Metric Triggers
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7'),
+            '51ebd7c0-00f1-4c2d-9a92-776d34e458d6',
+            'DF5BD994-0306-49A0-8D83-0B4DBC146160', -- Entity: MJ: Graph Metric Triggers
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'),
+            'RunAsUserID',
+            'Run As User ID',
+            'Required user whose permissions govern executing the measuring query during scheduled sweeps (S10).',
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            0,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            'E1238F34-2837-EF11-86D4-6045BDEE16E6',
+            'ID',
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'eb5c2ef9-15ad-4f8a-b8c4-950c84eb8528' OR (EntityID = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND Name = 'Name')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'eb5c2ef9-15ad-4f8a-b8c4-950c84eb8528',
+            'DF5BD994-0306-49A0-8D83-0B4DBC146160', -- Entity: MJ: Graph Metric Triggers
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'),
             'Name',
             'Name',
             'Unique display name of this trigger within the monitored metric concept.',
@@ -2535,7 +1681,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'acf565f8-6e6e-49a7-98eb-224f7142cd0b' OR (EntityID = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND Name = 'Description')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '3a982bcd-567a-48aa-a5da-5547db052c1a' OR (EntityID = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND Name = 'Description')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -2568,9 +1714,9 @@ GO
          )
          VALUES
          (
-            'acf565f8-6e6e-49a7-98eb-224f7142cd0b',
-            'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', -- Entity: MJ: Graph Metric Triggers
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7'),
+            '3a982bcd-567a-48aa-a5da-5547db052c1a',
+            'DF5BD994-0306-49A0-8D83-0B4DBC146160', -- Entity: MJ: Graph Metric Triggers
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'),
             'Description',
             'Description',
             'Human-readable description of the business condition this trigger watches.',
@@ -2589,7 +1735,7 @@ GO
             0,
             0,
             0,
-            1,
+            0,
             0,
             0,
             'Search',
@@ -2598,7 +1744,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'b41d4502-2967-4360-ba85-ab8f1a88fa7f' OR (EntityID = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND Name = 'ValueFieldName')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '82496af8-90f4-48b4-b8d0-8607a14c598e' OR (EntityID = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND Name = 'ValueFieldName')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -2631,9 +1777,9 @@ GO
          )
          VALUES
          (
-            'b41d4502-2967-4360-ba85-ab8f1a88fa7f',
-            'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', -- Entity: MJ: Graph Metric Triggers
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7'),
+            '82496af8-90f4-48b4-b8d0-8607a14c598e',
+            'DF5BD994-0306-49A0-8D83-0B4DBC146160', -- Entity: MJ: Graph Metric Triggers
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'),
             'ValueFieldName',
             'Value Field Name',
             'Name of the numeric result column returned by the measuring query to compare against the threshold.',
@@ -2661,7 +1807,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '72ce2efe-cbfb-4512-aeff-c72c4f78a528' OR (EntityID = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND Name = 'ComparisonOperator')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '644d511f-4fc8-4bd9-ac4c-573bed2bfc38' OR (EntityID = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND Name = 'ComparisonOperator')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -2694,9 +1840,9 @@ GO
          )
          VALUES
          (
-            '72ce2efe-cbfb-4512-aeff-c72c4f78a528',
-            'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', -- Entity: MJ: Graph Metric Triggers
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7'),
+            '644d511f-4fc8-4bd9-ac4c-573bed2bfc38',
+            'DF5BD994-0306-49A0-8D83-0B4DBC146160', -- Entity: MJ: Graph Metric Triggers
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'),
             'ComparisonOperator',
             'Comparison Operator',
             'Comparison operator applied between the measured value and threshold bounds.',
@@ -2724,7 +1870,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'f7cb713f-7aab-4f02-acd7-91ce74afc58f' OR (EntityID = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND Name = 'ThresholdValue')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '643b1776-c715-468c-9eae-dbbcb10ff491' OR (EntityID = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND Name = 'ThresholdValue')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -2757,15 +1903,15 @@ GO
          )
          VALUES
          (
-            'f7cb713f-7aab-4f02-acd7-91ce74afc58f',
-            'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', -- Entity: MJ: Graph Metric Triggers
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7'),
+            '643b1776-c715-468c-9eae-dbbcb10ff491',
+            'DF5BD994-0306-49A0-8D83-0B4DBC146160', -- Entity: MJ: Graph Metric Triggers
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'),
             'ThresholdValue',
             'Threshold Value',
-            'Primary (or lower-bound, for range operators) numeric threshold value.',
+            'Primary (or lower-bound, for range operators) numeric threshold value (DECIMAL(28,6)).',
             'decimal',
-            9,
-            18,
+            13,
+            28,
             6,
             0,
             NULL,
@@ -2787,7 +1933,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '44543ab9-cca5-475b-bc20-f5ad0794d7b7' OR (EntityID = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND Name = 'UpperThresholdValue')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '87287886-838c-4c97-8933-3439229d336b' OR (EntityID = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND Name = 'UpperThresholdValue')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -2820,15 +1966,15 @@ GO
          )
          VALUES
          (
-            '44543ab9-cca5-475b-bc20-f5ad0794d7b7',
-            'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', -- Entity: MJ: Graph Metric Triggers
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7'),
+            '87287886-838c-4c97-8933-3439229d336b',
+            'DF5BD994-0306-49A0-8D83-0B4DBC146160', -- Entity: MJ: Graph Metric Triggers
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'),
             'UpperThresholdValue',
             'Upper Threshold Value',
-            'Upper-bound numeric threshold required for Outside Range and Inside Range operators; NULL otherwise.',
+            'Upper-bound numeric threshold (DECIMAL(28,6)) required for Outside Range and Inside Range operators; NULL otherwise.',
             'decimal',
-            9,
-            18,
+            13,
+            28,
             6,
             1,
             NULL,
@@ -2850,7 +1996,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '898e89c1-e18c-4db6-a3d1-b77cee3eecfc' OR (EntityID = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND Name = 'Severity')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'bd5177b8-8dd6-4a4b-9bfb-754a92b909ac' OR (EntityID = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND Name = 'Severity')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -2883,9 +2029,9 @@ GO
          )
          VALUES
          (
-            '898e89c1-e18c-4db6-a3d1-b77cee3eecfc',
-            'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', -- Entity: MJ: Graph Metric Triggers
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7'),
+            'bd5177b8-8dd6-4a4b-9bfb-754a92b909ac',
+            'DF5BD994-0306-49A0-8D83-0B4DBC146160', -- Entity: MJ: Graph Metric Triggers
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'),
             'Severity',
             'Severity',
             'Severity level stamped on raised events: Info, Warning, or Critical.',
@@ -2913,7 +2059,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'e8bf4ef4-c34a-4f68-835f-ba75a48707c7' OR (EntityID = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND Name = 'CooldownMinutes')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '4dc967da-df76-4240-b102-3942ea0771c2' OR (EntityID = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND Name = 'CooldownMinutes')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -2946,9 +2092,9 @@ GO
          )
          VALUES
          (
-            'e8bf4ef4-c34a-4f68-835f-ba75a48707c7',
-            'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', -- Entity: MJ: Graph Metric Triggers
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7'),
+            '4dc967da-df76-4240-b102-3942ea0771c2',
+            'DF5BD994-0306-49A0-8D83-0B4DBC146160', -- Entity: MJ: Graph Metric Triggers
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'),
             'CooldownMinutes',
             'Cooldown Minutes',
             'Minimum minutes between consecutive breach events for this trigger (0 disables cooldown throttling).',
@@ -2976,7 +2122,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'dcd7bb5c-1930-4783-a8f8-4478e0db82c3' OR (EntityID = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND Name = 'IsActive')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '118aa9c0-08db-46be-bea2-551d93c55ca1' OR (EntityID = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND Name = 'IsActive')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -3009,9 +2155,9 @@ GO
          )
          VALUES
          (
-            'dcd7bb5c-1930-4783-a8f8-4478e0db82c3',
-            'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', -- Entity: MJ: Graph Metric Triggers
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7'),
+            '118aa9c0-08db-46be-bea2-551d93c55ca1',
+            'DF5BD994-0306-49A0-8D83-0B4DBC146160', -- Entity: MJ: Graph Metric Triggers
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'),
             'IsActive',
             'Is Active',
             'Whether this trigger is evaluated on scheduled sweeps.',
@@ -3039,7 +2185,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '0dc24890-5bae-4eb0-b181-3c379a96f969' OR (EntityID = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND Name = 'ActionID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '4b58a8f7-238b-4563-bf55-558500f4d221' OR (EntityID = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND Name = 'ActionID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -3072,9 +2218,9 @@ GO
          )
          VALUES
          (
-            '0dc24890-5bae-4eb0-b181-3c379a96f969',
-            'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', -- Entity: MJ: Graph Metric Triggers
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7'),
+            '4b58a8f7-238b-4563-bf55-558500f4d221',
+            'DF5BD994-0306-49A0-8D83-0B4DBC146160', -- Entity: MJ: Graph Metric Triggers
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'),
             'ActionID',
             'Action ID',
             'Optional MJ Action invoked when a breach event fires.',
@@ -3102,7 +2248,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '6ff53c68-92b6-47c0-b22f-35648193831e' OR (EntityID = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND Name = 'NotifyUserID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '7752dc79-9c09-4c06-bb22-a79d6c394100' OR (EntityID = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND Name = 'NotifyUserID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -3135,9 +2281,9 @@ GO
          )
          VALUES
          (
-            '6ff53c68-92b6-47c0-b22f-35648193831e',
-            'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', -- Entity: MJ: Graph Metric Triggers
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7'),
+            '7752dc79-9c09-4c06-bb22-a79d6c394100',
+            'DF5BD994-0306-49A0-8D83-0B4DBC146160', -- Entity: MJ: Graph Metric Triggers
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'),
             'NotifyUserID',
             'Notify User ID',
             'Optional user notified when a breach event fires.',
@@ -3165,7 +2311,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '094aa2a0-25cf-429f-a219-573c98ddec38' OR (EntityID = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND Name = 'NotifyRoleID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '4d100290-1a5d-48eb-8492-7633c5451017' OR (EntityID = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND Name = 'NotifyRoleID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -3198,9 +2344,9 @@ GO
          )
          VALUES
          (
-            '094aa2a0-25cf-429f-a219-573c98ddec38',
-            'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', -- Entity: MJ: Graph Metric Triggers
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7'),
+            '4d100290-1a5d-48eb-8492-7633c5451017',
+            'DF5BD994-0306-49A0-8D83-0B4DBC146160', -- Entity: MJ: Graph Metric Triggers
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'),
             'NotifyRoleID',
             'Notify Role ID',
             'Optional role notified when a breach event fires.',
@@ -3228,7 +2374,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'ce2ae159-b6ef-4bcb-ad5d-6e82cd395e7e' OR (EntityID = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND Name = 'QueryParameters')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '7b680d8f-5ce9-4bc2-b604-eaa576baf17c' OR (EntityID = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND Name = 'QueryParameters')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -3261,9 +2407,9 @@ GO
          )
          VALUES
          (
-            'ce2ae159-b6ef-4bcb-ad5d-6e82cd395e7e',
-            'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', -- Entity: MJ: Graph Metric Triggers
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7'),
+            '7b680d8f-5ce9-4bc2-b604-eaa576baf17c',
+            'DF5BD994-0306-49A0-8D83-0B4DBC146160', -- Entity: MJ: Graph Metric Triggers
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'),
             'QueryParameters',
             'Query Parameters',
             'Optional JSON object of named parameters passed to the measuring query.',
@@ -3291,7 +2437,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '895411b1-7927-4960-a2fd-15f6eded3458' OR (EntityID = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND Name = 'LastEvaluatedAt')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '6b313b76-db8f-4710-88ff-660c0da10d9b' OR (EntityID = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND Name = '__mj_CreatedAt')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -3324,261 +2470,9 @@ GO
          )
          VALUES
          (
-            '895411b1-7927-4960-a2fd-15f6eded3458',
-            'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', -- Entity: MJ: Graph Metric Triggers
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7'),
-            'LastEvaluatedAt',
-            'Last Evaluated At',
-            'UTC timestamp of the most recent evaluation check.',
-            'datetimeoffset',
-            10,
-            34,
-            7,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'ebce62ba-2850-4fca-9638-95539f3fb709' OR (EntityID = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND Name = 'LastMeasuredValue')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'ebce62ba-2850-4fca-9638-95539f3fb709',
-            'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', -- Entity: MJ: Graph Metric Triggers
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7'),
-            'LastMeasuredValue',
-            'Last Measured Value',
-            'Numeric metric value observed during the most recent successful evaluation.',
-            'decimal',
-            9,
-            18,
-            6,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'f7838dba-87dd-40f1-b60d-6202958f86d4' OR (EntityID = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND Name = 'LastState')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'f7838dba-87dd-40f1-b60d-6202958f86d4',
-            'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', -- Entity: MJ: Graph Metric Triggers
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7'),
-            'LastState',
-            'Last State',
-            'Current trigger evaluation state: Unknown, Normal, Breached, or Error.',
-            'nvarchar',
-            40,
-            0,
-            0,
-            0,
-            'Unknown',
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'bd303624-82b8-445c-9fac-c08c51cf9ce5' OR (EntityID = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND Name = 'LastTriggeredAt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'bd303624-82b8-445c-9fac-c08c51cf9ce5',
-            'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', -- Entity: MJ: Graph Metric Triggers
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7'),
-            'LastTriggeredAt',
-            'Last Triggered At',
-            'UTC timestamp when the trigger last raised a breach event.',
-            'datetimeoffset',
-            10,
-            34,
-            7,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '76cac628-a46f-4374-897e-c8c3f9caa906' OR (EntityID = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND Name = '__mj_CreatedAt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '76cac628-a46f-4374-897e-c8c3f9caa906',
-            'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', -- Entity: MJ: Graph Metric Triggers
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7'),
+            '6b313b76-db8f-4710-88ff-660c0da10d9b',
+            'DF5BD994-0306-49A0-8D83-0B4DBC146160', -- Entity: MJ: Graph Metric Triggers
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'),
             '__mj_CreatedAt',
             'Created At',
             NULL,
@@ -3606,7 +2500,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '2660eea4-7610-42e3-b2e4-6a9a1cb2982d' OR (EntityID = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND Name = '__mj_UpdatedAt')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '8ec93f37-7331-4ed6-b5da-dade3577109b' OR (EntityID = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND Name = '__mj_UpdatedAt')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -3639,9 +2533,9 @@ GO
          )
          VALUES
          (
-            '2660eea4-7610-42e3-b2e4-6a9a1cb2982d',
-            'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', -- Entity: MJ: Graph Metric Triggers
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7'),
+            '8ec93f37-7331-4ed6-b5da-dade3577109b',
+            'DF5BD994-0306-49A0-8D83-0B4DBC146160', -- Entity: MJ: Graph Metric Triggers
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'),
             '__mj_UpdatedAt',
             'Updated At',
             NULL,
@@ -3669,7 +2563,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '21d7dfdf-4de8-46be-9344-6f02f9cd7fa3' OR (EntityID = 'B65A512E-D075-48E0-99A6-21BB40857534' AND Name = 'ID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '83e3f9e3-8f90-4688-9aca-f90dc2622646' OR (EntityID = '5291692D-106B-45DA-829E-2C844B8C974C' AND Name = 'ID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -3702,12 +2596,12 @@ GO
          )
          VALUES
          (
-            '21d7dfdf-4de8-46be-9344-6f02f9cd7fa3',
-            'B65A512E-D075-48E0-99A6-21BB40857534', -- Entity: MJ: Graph Scorecard Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534'),
+            '83e3f9e3-8f90-4688-9aca-f90dc2622646',
+            '5291692D-106B-45DA-829E-2C844B8C974C', -- Entity: MJ: Graph Metric Trigger Events
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C'),
             'ID',
             'ID',
-            'Primary key of the Canon health scorecard run.',
+            'Primary key of the metric trigger event.',
             'uniqueidentifier',
             16,
             0,
@@ -3732,7 +2626,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'c8e11bb0-2aa7-4ab7-84f3-9baf646541d6' OR (EntityID = 'B65A512E-D075-48E0-99A6-21BB40857534' AND Name = 'GraphID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '8a9649ea-4970-4ffa-89f8-42351e604609' OR (EntityID = '5291692D-106B-45DA-829E-2C844B8C974C' AND Name = 'MetricTriggerID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -3765,17 +2659,80 @@ GO
          )
          VALUES
          (
-            'c8e11bb0-2aa7-4ab7-84f3-9baf646541d6',
-            'B65A512E-D075-48E0-99A6-21BB40857534', -- Entity: MJ: Graph Scorecard Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534'),
-            'GraphID',
-            'Graph ID',
-            'Target graph evaluated; NULL when the scorecard covers all Canon graphs (fleet-wide report).',
+            '8a9649ea-4970-4ffa-89f8-42351e604609',
+            '5291692D-106B-45DA-829E-2C844B8C974C', -- Entity: MJ: Graph Metric Trigger Events
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C'),
+            'MetricTriggerID',
+            'Metric Trigger ID',
+            'Parent GraphMetricTrigger definition that raised this event (derives the monitored GraphConceptID); cascades on trigger delete.',
             'uniqueidentifier',
             16,
             0,
             0,
+            0,
+            NULL,
+            0,
             1,
+            0,
+            0,
+            'DF5BD994-0306-49A0-8D83-0B4DBC146160',
+            'ID',
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'b9aefbf8-4646-47e2-88ea-3246afa76909' OR (EntityID = '5291692D-106B-45DA-829E-2C844B8C974C' AND Name = 'GraphID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'b9aefbf8-4646-47e2-88ea-3246afa76909',
+            '5291692D-106B-45DA-829E-2C844B8C974C', -- Entity: MJ: Graph Metric Trigger Events
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C'),
+            'GraphID',
+            'Graph ID',
+            'Semantic graph owning this trigger event for graph-scoped visibility filtering (A56).',
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            0,
             NULL,
             0,
             1,
@@ -3795,7 +2752,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '13f74042-5d7f-4a8d-b640-87ed5431827e' OR (EntityID = 'B65A512E-D075-48E0-99A6-21BB40857534' AND Name = 'ScheduledJobRunID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '30df1b0b-8bb0-42af-8849-58e1affdf968' OR (EntityID = '5291692D-106B-45DA-829E-2C844B8C974C' AND Name = 'QueryID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -3828,12 +2785,75 @@ GO
          )
          VALUES
          (
-            '13f74042-5d7f-4a8d-b640-87ed5431827e',
-            'B65A512E-D075-48E0-99A6-21BB40857534', -- Entity: MJ: Graph Scorecard Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534'),
+            '30df1b0b-8bb0-42af-8849-58e1affdf968',
+            '5291692D-106B-45DA-829E-2C844B8C974C', -- Entity: MJ: Graph Metric Trigger Events
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C'),
+            'QueryID',
+            'Query ID',
+            'Approved measuring Query executed for this evaluation.',
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            '1B248F34-2837-EF11-86D4-6045BDEE16E6',
+            'ID',
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'd80b79be-f036-41ff-b197-58a48eca76ad' OR (EntityID = '5291692D-106B-45DA-829E-2C844B8C974C' AND Name = 'ScheduledJobRunID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'd80b79be-f036-41ff-b197-58a48eca76ad',
+            '5291692D-106B-45DA-829E-2C844B8C974C', -- Entity: MJ: Graph Metric Trigger Events
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C'),
             'ScheduledJobRunID',
             'Scheduled Job Run ID',
-            'Optional scheduled job run that executed this scorecard.',
+            'Optional scheduled job run during which this event was raised.',
             'uniqueidentifier',
             16,
             0,
@@ -3858,7 +2878,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '6377c420-771f-4995-8d56-ae900ebde2bb' OR (EntityID = 'B65A512E-D075-48E0-99A6-21BB40857534' AND Name = 'ExtractionEvaluationRunID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'f03d7df3-b275-41fa-b1ae-0bb4817cfae2' OR (EntityID = '5291692D-106B-45DA-829E-2C844B8C974C' AND Name = 'EventType')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -3891,12 +2911,453 @@ GO
          )
          VALUES
          (
-            '6377c420-771f-4995-8d56-ae900ebde2bb',
-            'B65A512E-D075-48E0-99A6-21BB40857534', -- Entity: MJ: Graph Scorecard Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534'),
-            'ExtractionEvaluationRunID',
-            'Extraction Evaluation Run ID',
-            'Latest extraction evaluation run linked into this scorecard report for run-over-run comparison.',
+            'f03d7df3-b275-41fa-b1ae-0bb4817cfae2',
+            '5291692D-106B-45DA-829E-2C844B8C974C', -- Entity: MJ: Graph Metric Trigger Events
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C'),
+            'EventType',
+            'Event Type',
+            'Kind of trigger transition recorded: Breached, Recovered, or Error.',
+            'nvarchar',
+            40,
+            0,
+            0,
+            0,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '9b72662c-9cb3-4bf7-9afe-df0d5a78ed50' OR (EntityID = '5291692D-106B-45DA-829E-2C844B8C974C' AND Name = 'MeasuredValue')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '9b72662c-9cb3-4bf7-9afe-df0d5a78ed50',
+            '5291692D-106B-45DA-829E-2C844B8C974C', -- Entity: MJ: Graph Metric Trigger Events
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C'),
+            'MeasuredValue',
+            'Measured Value',
+            'Numeric value (DECIMAL(28,6)) returned by the measuring query when this event occurred; NULL on Error.',
+            'decimal',
+            13,
+            28,
+            6,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '0011e531-a813-4f84-8362-d504913b8d14' OR (EntityID = '5291692D-106B-45DA-829E-2C844B8C974C' AND Name = 'ThresholdValue')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '0011e531-a813-4f84-8362-d504913b8d14',
+            '5291692D-106B-45DA-829E-2C844B8C974C', -- Entity: MJ: Graph Metric Trigger Events
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C'),
+            'ThresholdValue',
+            'Threshold Value',
+            'Snapshot of the trigger''s primary (or lower) threshold (DECIMAL(28,6)) at event time.',
+            'decimal',
+            13,
+            28,
+            6,
+            0,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '75198e9f-9208-49d9-8675-011ca19f7fbe' OR (EntityID = '5291692D-106B-45DA-829E-2C844B8C974C' AND Name = 'UpperThresholdValue')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '75198e9f-9208-49d9-8675-011ca19f7fbe',
+            '5291692D-106B-45DA-829E-2C844B8C974C', -- Entity: MJ: Graph Metric Trigger Events
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C'),
+            'UpperThresholdValue',
+            'Upper Threshold Value',
+            'Snapshot of the trigger''s upper threshold (DECIMAL(28,6)) at event time for range operators.',
+            'decimal',
+            13,
+            28,
+            6,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '0e408acb-e202-4ba2-8001-073f146d30b9' OR (EntityID = '5291692D-106B-45DA-829E-2C844B8C974C' AND Name = 'ComparisonOperator')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '0e408acb-e202-4ba2-8001-073f146d30b9',
+            '5291692D-106B-45DA-829E-2C844B8C974C', -- Entity: MJ: Graph Metric Trigger Events
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C'),
+            'ComparisonOperator',
+            'Comparison Operator',
+            'Snapshot of the comparison operator evaluated when this event fired.',
+            'nvarchar',
+            60,
+            0,
+            0,
+            0,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'bc35a8bb-743c-4f68-8dfc-af0d00e9eef3' OR (EntityID = '5291692D-106B-45DA-829E-2C844B8C974C' AND Name = 'Severity')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'bc35a8bb-743c-4f68-8dfc-af0d00e9eef3',
+            '5291692D-106B-45DA-829E-2C844B8C974C', -- Entity: MJ: Graph Metric Trigger Events
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C'),
+            'Severity',
+            'Severity',
+            'Severity level of this event: Info, Warning, or Critical.',
+            'nvarchar',
+            40,
+            0,
+            0,
+            0,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '4510511c-b053-45c4-9215-7730e20497ef' OR (EntityID = '5291692D-106B-45DA-829E-2C844B8C974C' AND Name = 'Status')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '4510511c-b053-45c4-9215-7730e20497ef',
+            '5291692D-106B-45DA-829E-2C844B8C974C', -- Entity: MJ: Graph Metric Trigger Events
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C'),
+            'Status',
+            'Status',
+            'Triage lifecycle status of this event: Open, Acknowledged, or Resolved.',
+            'nvarchar',
+            40,
+            0,
+            0,
+            0,
+            'Open',
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '4eea9a4c-8f9a-450f-b7e5-913ee9e48b71' OR (EntityID = '5291692D-106B-45DA-829E-2C844B8C974C' AND Name = 'AcknowledgedByUserID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '4eea9a4c-8f9a-450f-b7e5-913ee9e48b71',
+            '5291692D-106B-45DA-829E-2C844B8C974C', -- Entity: MJ: Graph Metric Trigger Events
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C'),
+            'AcknowledgedByUserID',
+            'Acknowledged By User ID',
+            'User who acknowledged or resolved this event.',
             'uniqueidentifier',
             16,
             0,
@@ -3907,7 +3368,7 @@ GO
             1,
             0,
             0,
-            '6CAB2357-EA72-4111-B262-772D7275C0D5',
+            'E1238F34-2837-EF11-86D4-6045BDEE16E6',
             'ID',
             0,
             0,
@@ -3921,7 +3382,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'b70a8d1f-0495-4fd0-881e-a83993f69de4' OR (EntityID = 'B65A512E-D075-48E0-99A6-21BB40857534' AND Name = 'Status')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '795a9345-5c60-4478-ae45-3fe6811fa9d7' OR (EntityID = '5291692D-106B-45DA-829E-2C844B8C974C' AND Name = 'AcknowledgedAt')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -3954,144 +3415,18 @@ GO
          )
          VALUES
          (
-            'b70a8d1f-0495-4fd0-881e-a83993f69de4',
-            'B65A512E-D075-48E0-99A6-21BB40857534', -- Entity: MJ: Graph Scorecard Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534'),
-            'Status',
-            'Status',
-            'Run lifecycle status: Running, Completed, or Failed.',
-            'nvarchar',
-            40,
-            0,
-            0,
-            0,
-            'Running',
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '6cc4a6c3-256b-4495-aa03-e7221751575c' OR (EntityID = 'B65A512E-D075-48E0-99A6-21BB40857534' AND Name = 'OverallHealth')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '6cc4a6c3-256b-4495-aa03-e7221751575c',
-            'B65A512E-D075-48E0-99A6-21BB40857534', -- Entity: MJ: Graph Scorecard Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534'),
-            'OverallHealth',
-            'Overall Health',
-            'Overall triage verdict for this scorecard: Green, Yellow, or Red.',
-            'nvarchar',
-            40,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '840d7397-5f55-4757-9c98-c05f8a75d9da' OR (EntityID = 'B65A512E-D075-48E0-99A6-21BB40857534' AND Name = 'WindowDays')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '840d7397-5f55-4757-9c98-c05f8a75d9da',
-            'B65A512E-D075-48E0-99A6-21BB40857534', -- Entity: MJ: Graph Scorecard Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534'),
-            'WindowDays',
-            'Window Days',
-            'Trailing window in days evaluated for usage, rejections, and gap alerts.',
-            'int',
-            4,
+            '795a9345-5c60-4478-ae45-3fe6811fa9d7',
+            '5291692D-106B-45DA-829E-2C844B8C974C', -- Entity: MJ: Graph Metric Trigger Events
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C'),
+            'AcknowledgedAt',
+            'Acknowledged At',
+            'UTC timestamp when this event was acknowledged.',
+            'datetimeoffset',
             10,
-            0,
-            0,
-            '(30)',
+            34,
+            7,
+            1,
+            NULL,
             0,
             1,
             0,
@@ -4110,7 +3445,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '4f510499-0a8c-4c5d-834b-9897352c0747' OR (EntityID = 'B65A512E-D075-48E0-99A6-21BB40857534' AND Name = 'StartedAt')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '2610969a-6d55-4580-aa3f-0b2f0f6bac97' OR (EntityID = '5291692D-106B-45DA-829E-2C844B8C974C' AND Name = 'Details')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -4143,12 +3478,75 @@ GO
          )
          VALUES
          (
-            '4f510499-0a8c-4c5d-834b-9897352c0747',
-            'B65A512E-D075-48E0-99A6-21BB40857534', -- Entity: MJ: Graph Scorecard Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534'),
-            'StartedAt',
-            'Started At',
-            'UTC timestamp when scorecard generation started.',
+            '2610969a-6d55-4580-aa3f-0b2f0f6bac97',
+            '5291692D-106B-45DA-829E-2C844B8C974C', -- Entity: MJ: Graph Metric Trigger Events
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C'),
+            'Details',
+            'Details',
+            'Structured JSON details including query execution metadata, action invocation result, or error message.',
+            'nvarchar',
+            -1,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'a9615e2e-9127-4a80-aad9-f58150215bae' OR (EntityID = '5291692D-106B-45DA-829E-2C844B8C974C' AND Name = 'TriggeredAt')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'a9615e2e-9127-4a80-aad9-f58150215bae',
+            '5291692D-106B-45DA-829E-2C844B8C974C', -- Entity: MJ: Graph Metric Trigger Events
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C'),
+            'TriggeredAt',
+            'Triggered At',
+            'UTC timestamp when the threshold crossing or error event was raised.',
             'datetimeoffset',
             10,
             34,
@@ -4173,7 +3571,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'b9a9f732-42ea-46d1-9deb-86252c876fc8' OR (EntityID = 'B65A512E-D075-48E0-99A6-21BB40857534' AND Name = 'CompletedAt')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'f0770e70-9050-4124-9c7c-97ea7a614486' OR (EntityID = '5291692D-106B-45DA-829E-2C844B8C974C' AND Name = '__mj_CreatedAt')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -4206,1206 +3604,9 @@ GO
          )
          VALUES
          (
-            'b9a9f732-42ea-46d1-9deb-86252c876fc8',
-            'B65A512E-D075-48E0-99A6-21BB40857534', -- Entity: MJ: Graph Scorecard Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534'),
-            'CompletedAt',
-            'Completed At',
-            'UTC timestamp when scorecard generation completed.',
-            'datetimeoffset',
-            10,
-            34,
-            7,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '008bb25b-678e-48be-9c20-1b81179c3a80' OR (EntityID = 'B65A512E-D075-48E0-99A6-21BB40857534' AND Name = 'StaleApprovalCount')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '008bb25b-678e-48be-9c20-1b81179c3a80',
-            'B65A512E-D075-48E0-99A6-21BB40857534', -- Entity: MJ: Graph Scorecard Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534'),
-            'StaleApprovalCount',
-            'Stale Approval Count',
-            'Count of Canon members whose approval fingerprint is currently Stale.',
-            'int',
-            4,
-            10,
-            0,
-            0,
-            '(0)',
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'bdb962cc-4158-4010-af8f-c05e9deed213' OR (EntityID = 'B65A512E-D075-48E0-99A6-21BB40857534' AND Name = 'UnusedMemberCount')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'bdb962cc-4158-4010-af8f-c05e9deed213',
-            'B65A512E-D075-48E0-99A6-21BB40857534', -- Entity: MJ: Graph Scorecard Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534'),
-            'UnusedMemberCount',
-            'Unused Member Count',
-            'Count of approved Canon members with zero recorded usage in the trailing window.',
-            'int',
-            4,
-            10,
-            0,
-            0,
-            '(0)',
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'fe167747-6b5e-4188-bde4-efa1377a1f11' OR (EntityID = 'B65A512E-D075-48E0-99A6-21BB40857534' AND Name = 'RejectedProposalCount')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'fe167747-6b5e-4188-bde4-efa1377a1f11',
-            'B65A512E-D075-48E0-99A6-21BB40857534', -- Entity: MJ: Graph Scorecard Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534'),
-            'RejectedProposalCount',
-            'Rejected Proposal Count',
-            'Count of proposals rejected for contract or review failure in the trailing window.',
-            'int',
-            4,
-            10,
-            0,
-            0,
-            '(0)',
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '525b0d2c-6e4d-47eb-8b6b-cc70d8bca815' OR (EntityID = 'B65A512E-D075-48E0-99A6-21BB40857534' AND Name = 'OpenContradictionCount')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '525b0d2c-6e4d-47eb-8b6b-cc70d8bca815',
-            'B65A512E-D075-48E0-99A6-21BB40857534', -- Entity: MJ: Graph Scorecard Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534'),
-            'OpenContradictionCount',
-            'Open Contradiction Count',
-            'Count of open Contradicts edges awaiting human steward resolution.',
-            'int',
-            4,
-            10,
-            0,
-            0,
-            '(0)',
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'aa6fe67c-c1ce-4c66-b220-c4a4b9920c33' OR (EntityID = 'B65A512E-D075-48E0-99A6-21BB40857534' AND Name = 'GapAlertCount')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'aa6fe67c-c1ce-4c66-b220-c4a4b9920c33',
-            'B65A512E-D075-48E0-99A6-21BB40857534', -- Entity: MJ: Graph Scorecard Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534'),
-            'GapAlertCount',
-            'Gap Alert Count',
-            'Count of NO_MATCH and AMBIGUOUS_CONCEPT gap alerts recorded in the trailing window.',
-            'int',
-            4,
-            10,
-            0,
-            0,
-            '(0)',
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'ef532fcd-940a-4b4a-956e-142396de5b72' OR (EntityID = 'B65A512E-D075-48E0-99A6-21BB40857534' AND Name = 'NearDuplicateGroupCount')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'ef532fcd-940a-4b4a-956e-142396de5b72',
-            'B65A512E-D075-48E0-99A6-21BB40857534', -- Entity: MJ: Graph Scorecard Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534'),
-            'NearDuplicateGroupCount',
-            'Near Duplicate Group Count',
-            'Count of candidate near-duplicate concept clusters surfaced by MJ clustering (D67).',
-            'int',
-            4,
-            10,
-            0,
-            0,
-            '(0)',
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '4067452b-e5bc-4c9e-b532-4927f58232cb' OR (EntityID = 'B65A512E-D075-48E0-99A6-21BB40857534' AND Name = 'PolicyReversalCount')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '4067452b-e5bc-4c9e-b532-4927f58232cb',
-            'B65A512E-D075-48E0-99A6-21BB40857534', -- Entity: MJ: Graph Scorecard Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534'),
-            'PolicyReversalCount',
-            'Policy Reversal Count',
-            'Count of policy-approved proposals later reversed by human review (D50 target: 0).',
-            'int',
-            4,
-            10,
-            0,
-            0,
-            '(0)',
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'dcbdbc0c-0b83-4da8-8b52-3b14f0357370' OR (EntityID = 'B65A512E-D075-48E0-99A6-21BB40857534' AND Name = 'AnswerAccuracyCanonOn')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'dcbdbc0c-0b83-4da8-8b52-3b14f0357370',
-            'B65A512E-D075-48E0-99A6-21BB40857534', -- Entity: MJ: Graph Scorecard Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534'),
-            'AnswerAccuracyCanonOn',
-            'Answer Accuracy Canon On',
-            'Answer evaluation accuracy with Canon enabled (D35/D50/D51).',
-            'decimal',
-            5,
-            5,
-            4,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'c89b3e0e-ee7b-44ba-be01-9894cd3d7077' OR (EntityID = 'B65A512E-D075-48E0-99A6-21BB40857534' AND Name = 'AnswerAccuracyCanonOff')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'c89b3e0e-ee7b-44ba-be01-9894cd3d7077',
-            'B65A512E-D075-48E0-99A6-21BB40857534', -- Entity: MJ: Graph Scorecard Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534'),
-            'AnswerAccuracyCanonOff',
-            'Answer Accuracy Canon Off',
-            'Answer evaluation accuracy with Canon disabled (baseline).',
-            'decimal',
-            5,
-            5,
-            4,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '0e3cbb9a-f0bf-4616-b43d-9eff26dbfbf0' OR (EntityID = 'B65A512E-D075-48E0-99A6-21BB40857534' AND Name = 'AnswerWinRate')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '0e3cbb9a-f0bf-4616-b43d-9eff26dbfbf0',
-            'B65A512E-D075-48E0-99A6-21BB40857534', -- Entity: MJ: Graph Scorecard Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534'),
-            'AnswerWinRate',
-            'Answer Win Rate',
-            'Fraction of evaluated questions where Canon-on outperformed Canon-off.',
-            'decimal',
-            5,
-            5,
-            4,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '16340cbb-b281-4195-a644-fa9fb12613ef' OR (EntityID = 'B65A512E-D075-48E0-99A6-21BB40857534' AND Name = 'AnswerLossRate')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '16340cbb-b281-4195-a644-fa9fb12613ef',
-            'B65A512E-D075-48E0-99A6-21BB40857534', -- Entity: MJ: Graph Scorecard Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534'),
-            'AnswerLossRate',
-            'Answer Loss Rate',
-            'Fraction of evaluated questions where Canon-on underperformed Canon-off.',
-            'decimal',
-            5,
-            5,
-            4,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'fa2e9946-d048-4d08-b574-5a59b7c1a5b5' OR (EntityID = 'B65A512E-D075-48E0-99A6-21BB40857534' AND Name = 'SynonymsOnAccuracy')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'fa2e9946-d048-4d08-b574-5a59b7c1a5b5',
-            'B65A512E-D075-48E0-99A6-21BB40857534', -- Entity: MJ: Graph Scorecard Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534'),
-            'SynonymsOnAccuracy',
-            'Synonyms On Accuracy',
-            'D47 measured answer accuracy when concept synonyms are rendered into the prompt.',
-            'decimal',
-            5,
-            5,
-            4,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'd0edbd74-773a-4cd4-bc60-a971a4947445' OR (EntityID = 'B65A512E-D075-48E0-99A6-21BB40857534' AND Name = 'SynonymsOffAccuracy')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'd0edbd74-773a-4cd4-bc60-a971a4947445',
-            'B65A512E-D075-48E0-99A6-21BB40857534', -- Entity: MJ: Graph Scorecard Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534'),
-            'SynonymsOffAccuracy',
-            'Synonyms Off Accuracy',
-            'D47 measured answer accuracy when concept synonyms are omitted from the prompt.',
-            'decimal',
-            5,
-            5,
-            4,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '67937042-125b-4107-95a4-861cf8faaaf2' OR (EntityID = 'B65A512E-D075-48E0-99A6-21BB40857534' AND Name = 'SynonymsOnAvgTokens')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '67937042-125b-4107-95a4-861cf8faaaf2',
-            'B65A512E-D075-48E0-99A6-21BB40857534', -- Entity: MJ: Graph Scorecard Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534'),
-            'SynonymsOnAvgTokens',
-            'Synonyms On Avg Tokens',
-            'D47 average prompt context token count with concept synonyms rendered.',
-            'int',
-            4,
-            10,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '6da4672d-eaae-4dc6-91f5-8323fc76cc96' OR (EntityID = 'B65A512E-D075-48E0-99A6-21BB40857534' AND Name = 'SynonymsOffAvgTokens')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '6da4672d-eaae-4dc6-91f5-8323fc76cc96',
-            'B65A512E-D075-48E0-99A6-21BB40857534', -- Entity: MJ: Graph Scorecard Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534'),
-            'SynonymsOffAvgTokens',
-            'Synonyms Off Avg Tokens',
-            'D47 average prompt context token count with concept synonyms omitted.',
-            'int',
-            4,
-            10,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'cc2d903e-a956-4821-9b6e-08e2517953d9' OR (EntityID = 'B65A512E-D075-48E0-99A6-21BB40857534' AND Name = 'ReportJSON')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'cc2d903e-a956-4821-9b6e-08e2517953d9',
-            'B65A512E-D075-48E0-99A6-21BB40857534', -- Entity: MJ: Graph Scorecard Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534'),
-            'ReportJSON',
-            'Report JSON',
-            'Complete structured JSON scorecard report (D50 table, per-proposer rejections, near-duplicate clusters, workflow health, extraction diff).',
-            'nvarchar',
-            -1,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '7c1f1b16-d7db-4199-ae08-dcdf63b2357f' OR (EntityID = 'B65A512E-D075-48E0-99A6-21BB40857534' AND Name = 'SummaryMarkdown')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '7c1f1b16-d7db-4199-ae08-dcdf63b2357f',
-            'B65A512E-D075-48E0-99A6-21BB40857534', -- Entity: MJ: Graph Scorecard Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534'),
-            'SummaryMarkdown',
-            'Summary Markdown',
-            'Human-readable markdown summary of the Canon health scorecard report.',
-            'nvarchar',
-            -1,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'e0d9acb8-974b-4f09-9331-ba34ddd6ac0a' OR (EntityID = 'B65A512E-D075-48E0-99A6-21BB40857534' AND Name = 'ErrorMessage')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'e0d9acb8-974b-4f09-9331-ba34ddd6ac0a',
-            'B65A512E-D075-48E0-99A6-21BB40857534', -- Entity: MJ: Graph Scorecard Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534'),
-            'ErrorMessage',
-            'Error Message',
-            'Error diagnostic message if Status is Failed.',
-            'nvarchar',
-            -1,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            1,
-            0,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '69e534d9-9d14-4b99-8dc8-b46842da5bea' OR (EntityID = 'B65A512E-D075-48E0-99A6-21BB40857534' AND Name = '__mj_CreatedAt')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '69e534d9-9d14-4b99-8dc8-b46842da5bea',
-            'B65A512E-D075-48E0-99A6-21BB40857534', -- Entity: MJ: Graph Scorecard Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534'),
+            'f0770e70-9050-4124-9c7c-97ea7a614486',
+            '5291692D-106B-45DA-829E-2C844B8C974C', -- Entity: MJ: Graph Metric Trigger Events
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C'),
             '__mj_CreatedAt',
             'Created At',
             NULL,
@@ -5433,7 +3634,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '23b52702-628c-4fca-b958-65ba54e53096' OR (EntityID = 'B65A512E-D075-48E0-99A6-21BB40857534' AND Name = '__mj_UpdatedAt')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'a413f518-9c30-4212-ab34-c8b015d40dbf' OR (EntityID = '5291692D-106B-45DA-829E-2C844B8C974C' AND Name = '__mj_UpdatedAt')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5466,9 +3667,9 @@ GO
          )
          VALUES
          (
-            '23b52702-628c-4fca-b958-65ba54e53096',
-            'B65A512E-D075-48E0-99A6-21BB40857534', -- Entity: MJ: Graph Scorecard Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534'),
+            'a413f518-9c30-4212-ab34-c8b015d40dbf',
+            '5291692D-106B-45DA-829E-2C844B8C974C', -- Entity: MJ: Graph Metric Trigger Events
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C'),
             '__mj_UpdatedAt',
             'Updated At',
             NULL,
@@ -5496,7 +3697,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'a615edf5-c43a-4d69-806b-9bbf4f20f0c4' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'ID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '3c6901eb-7022-43bf-922d-077f05e68160' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'ID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5529,9 +3730,9 @@ GO
          )
          VALUES
          (
-            'a615edf5-c43a-4d69-806b-9bbf4f20f0c4',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            '3c6901eb-7022-43bf-922d-077f05e68160',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'ID',
             'ID',
             'Primary key of the extraction evaluation run.',
@@ -5559,7 +3760,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '24f86dd0-afdf-4f33-b3d5-e430918d00a3' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'CorpusName')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'de3603d3-7975-4c56-ba90-7bc86c0e9508' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'CorpusName')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5592,9 +3793,9 @@ GO
          )
          VALUES
          (
-            '24f86dd0-afdf-4f33-b3d5-e430918d00a3',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            'de3603d3-7975-4c56-ba90-7bc86c0e9508',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'CorpusName',
             'Corpus Name',
             'Name of the gold-set evaluation corpus scored in this run.',
@@ -5622,7 +3823,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '37e9f2f0-9ea6-47d3-96b0-b80f17f0b597' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'CorpusVersion')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '740340fd-357b-48d9-9dac-0304fbc88e8d' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'CorpusVersion')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5655,9 +3856,9 @@ GO
          )
          VALUES
          (
-            '37e9f2f0-9ea6-47d3-96b0-b80f17f0b597',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            '740340fd-357b-48d9-9dac-0304fbc88e8d',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'CorpusVersion',
             'Corpus Version',
             'Version identifier of the gold-set corpus.',
@@ -5685,7 +3886,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'a38e9a28-582e-4d30-9966-2c3a14c219ca' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'ScorerVersion')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'ae966325-1a26-40de-8ac2-0d50a4ff59c0' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'ScorerVersion')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5718,9 +3919,9 @@ GO
          )
          VALUES
          (
-            'a38e9a28-582e-4d30-9966-2c3a14c219ca',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            'ae966325-1a26-40de-8ac2-0d50a4ff59c0',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'ScorerVersion',
             'Scorer Version',
             'Version of the gold-set scorer (e.g., 1.4.1 under D73) used to compute these scores.',
@@ -5748,7 +3949,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'bdc7dd67-91fa-409b-bba9-038f386ee648' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'ExtractorName')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'd212e476-df54-43e9-9a44-bdea34aca2e4' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'ExtractorName')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5781,9 +3982,9 @@ GO
          )
          VALUES
          (
-            'bdc7dd67-91fa-409b-bba9-038f386ee648',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            'd212e476-df54-43e9-9a44-bdea34aca2e4',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'ExtractorName',
             'Extractor Name',
             'Identifier of the extractor pipeline or configuration evaluated.',
@@ -5811,7 +4012,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '2909f1b3-0b91-443b-80d9-03c367feba30' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'Tier')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '4da3da9a-cab6-4440-8bf0-e82eab3c81c4' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'Tier')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5844,12 +4045,12 @@ GO
          )
          VALUES
          (
-            '2909f1b3-0b91-443b-80d9-03c367feba30',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            '4da3da9a-cab6-4440-8bf0-e82eab3c81c4',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'Tier',
             'Tier',
-            'Extraction evaluation tier (D57): Strong, Draft, Replay, or Custom.',
+            'Extraction evaluation tier (D57/D59): Strong, Draft, or Replay.',
             'nvarchar',
             60,
             0,
@@ -5874,7 +4075,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '50cc4800-abe7-434f-ac71-d6d7079f6fbb' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'GraphID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '63b10afb-b862-49f9-9d49-ffe18cfc9ec2' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'CountsTowardQuality')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5907,12 +4108,75 @@ GO
          )
          VALUES
          (
-            '50cc4800-abe7-434f-ac71-d6d7079f6fbb',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            '63b10afb-b862-49f9-9d49-ffe18cfc9ec2',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
+            'CountsTowardQuality',
+            'Counts Toward Quality',
+            'Whether this run counts toward Canon quality scorecards; always 0 for Replay tier runs (D59).',
+            'bit',
+            1,
+            1,
+            0,
+            0,
+            '(1)',
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '71b11d7e-83da-4488-af0e-2d093f918714' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'GraphID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '71b11d7e-83da-4488-af0e-2d093f918714',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'GraphID',
             'Graph ID',
-            'Optional semantic graph targeted by this extraction evaluation run.',
+            'Optional semantic graph targeted by this evaluation run; NULL only for corpus-level runs tied to no graph (restricted to graph administrators under A56). Set to NULL if the linked graph is deleted.',
             'uniqueidentifier',
             16,
             0,
@@ -5937,7 +4201,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '4ade5203-968b-48e4-bed8-e37b61c52705' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'AIModelID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '45ed4cc3-8fbc-42f8-9fc5-d22f7d124e84' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'AIModelID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5970,9 +4234,9 @@ GO
          )
          VALUES
          (
-            '4ade5203-968b-48e4-bed8-e37b61c52705',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            '45ed4cc3-8fbc-42f8-9fc5-d22f7d124e84',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'AIModelID',
             'AI Model ID',
             'Primary AI model executed by the extractor during this run.',
@@ -6000,7 +4264,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '12193c30-9680-4cc1-a24e-606e130f017a' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'AIConfigurationID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '9f7b3cd5-9344-408c-a7b8-5be360ed0d83' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'AIConfigurationID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -6033,9 +4297,9 @@ GO
          )
          VALUES
          (
-            '12193c30-9680-4cc1-a24e-606e130f017a',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            '9f7b3cd5-9344-408c-a7b8-5be360ed0d83',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'AIConfigurationID',
             'AI Configuration ID',
             'AI Configuration (strong/draft tier) resolved for this extraction run.',
@@ -6063,7 +4327,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '8c7309c9-a9af-4a54-80e2-32adcc577d1b' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'PromptID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '002cf211-e99f-4d3c-a2bb-fed15875fc6f' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'PromptID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -6096,9 +4360,9 @@ GO
          )
          VALUES
          (
-            '8c7309c9-a9af-4a54-80e2-32adcc577d1b',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            '002cf211-e99f-4d3c-a2bb-fed15875fc6f',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'PromptID',
             'Prompt ID',
             'AI Prompt executed for concept and edge extraction.',
@@ -6126,7 +4390,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'b59dbc30-d830-4106-a7bc-6af228f2c275' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'PromptHash')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '2b5b65af-ca3f-4234-ab1b-687281ebe764' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'PromptHash')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -6159,9 +4423,9 @@ GO
          )
          VALUES
          (
-            'b59dbc30-d830-4106-a7bc-6af228f2c275',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            '2b5b65af-ca3f-4234-ab1b-687281ebe764',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'PromptHash',
             'Prompt Hash',
             'SHA-256 hex digest of the extraction prompt template text at run time.',
@@ -6189,7 +4453,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'a1f46d29-3240-4687-8c35-66e50295dc31' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'EffortLevel')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '10cdf576-973d-43f5-ad05-deca4f94dbfb' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'EffortLevel')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -6222,9 +4486,9 @@ GO
          )
          VALUES
          (
-            'a1f46d29-3240-4687-8c35-66e50295dc31',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            '10cdf576-973d-43f5-ad05-deca4f94dbfb',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'EffortLevel',
             'Effort Level',
             'Optional model reasoning effort level configured for this run.',
@@ -6252,7 +4516,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '85f47930-d3d5-4027-9b67-f90d67058f6a' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'ScheduledJobRunID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '36e1e09a-1c41-4c72-b696-cc3d9b1bbdb8' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'ScheduledJobRunID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -6285,9 +4549,9 @@ GO
          )
          VALUES
          (
-            '85f47930-d3d5-4027-9b67-f90d67058f6a',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            '36e1e09a-1c41-4c72-b696-cc3d9b1bbdb8',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'ScheduledJobRunID',
             'Scheduled Job Run ID',
             'Optional scheduled job run that triggered this evaluation.',
@@ -6315,7 +4579,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '1753cd21-843a-46f9-a064-b69f9392edd3' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'AuditRequestID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '6c55b25f-edd8-4241-8201-1ecee4acf77f' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'AuditRequestID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -6348,9 +4612,9 @@ GO
          )
          VALUES
          (
-            '1753cd21-843a-46f9-a064-b69f9392edd3',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            '6c55b25f-edd8-4241-8201-1ecee4acf77f',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'AuditRequestID',
             'Audit Request ID',
             'Optional D69 MJ: AI Agent Requests record raised for human verification of the judged precision sample.',
@@ -6378,7 +4642,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '09599be1-a350-4b5e-92e3-9cc5eab69663' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'Status')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '4145764c-0762-4d7e-a02e-29add736dd08' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'Status')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -6411,12 +4675,12 @@ GO
          )
          VALUES
          (
-            '09599be1-a350-4b5e-92e3-9cc5eab69663',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            '4145764c-0762-4d7e-a02e-29add736dd08',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'Status',
             'Status',
-            'Execution status of the evaluation run: Running, Completed, or Failed.',
+            'Execution status of the evaluation run: Running, Completed, Failed, Cancelled, or Timeout.',
             'nvarchar',
             40,
             0,
@@ -6441,7 +4705,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '6a8d9ac6-7b62-4cf9-8baf-70eb57ddd15d' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'StartedAt')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '4d6fb3cb-1758-46b3-b295-9f68905e800b' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'StartedAt')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -6474,9 +4738,9 @@ GO
          )
          VALUES
          (
-            '6a8d9ac6-7b62-4cf9-8baf-70eb57ddd15d',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            '4d6fb3cb-1758-46b3-b295-9f68905e800b',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'StartedAt',
             'Started At',
             'UTC timestamp when the evaluation run started.',
@@ -6504,7 +4768,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'bb8f33e8-1640-4328-bc14-987d9a36f9d1' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'CompletedAt')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'd7fca6db-b211-4db2-a724-aabadc7a7b97' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'CompletedAt')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -6537,9 +4801,9 @@ GO
          )
          VALUES
          (
-            'bb8f33e8-1640-4328-bc14-987d9a36f9d1',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            'd7fca6db-b211-4db2-a724-aabadc7a7b97',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'CompletedAt',
             'Completed At',
             'UTC timestamp when the evaluation run completed; NULL while running.',
@@ -6567,7 +4831,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'a6a0682d-a695-408b-9262-c98182b60b48' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'DocumentCount')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'c6abab0e-053e-46af-8faf-7e11e15c5853' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'DocumentCount')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -6600,9 +4864,9 @@ GO
          )
          VALUES
          (
-            'a6a0682d-a695-408b-9262-c98182b60b48',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            'c6abab0e-053e-46af-8faf-7e11e15c5853',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'DocumentCount',
             'Document Count',
             'Number of corpus documents evaluated.',
@@ -6630,7 +4894,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '65cddc76-af3d-45df-a422-1fce5d4a2e15' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'ModelCallCount')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '0ca9a937-1336-4b1f-9757-8940b7e8f152' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'ModelCallCount')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -6663,9 +4927,9 @@ GO
          )
          VALUES
          (
-            '65cddc76-af3d-45df-a422-1fce5d4a2e15',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            '0ca9a937-1336-4b1f-9757-8940b7e8f152',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'ModelCallCount',
             'Model Call Count',
             'Total LLM calls executed across all documents in this run.',
@@ -6693,7 +4957,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '504fe923-3370-40a1-ba76-eaf303abbe97' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'TotalCostUSD')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'e15b82f0-dab0-4d4a-acdc-1d1a0b7f4850' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'TotalCostUSD')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -6726,16 +4990,16 @@ GO
          )
          VALUES
          (
-            '504fe923-3370-40a1-ba76-eaf303abbe97',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            'e15b82f0-dab0-4d4a-acdc-1d1a0b7f4850',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'TotalCostUSD',
             'Total Cost USD',
-            'Total recorded USD spend across extraction calls in this run.',
+            'Total recorded USD spend across extraction calls in this run (DECIMAL(19,8) matching MJ cost precision).',
             'decimal',
             9,
-            12,
-            6,
+            19,
+            8,
             1,
             NULL,
             0,
@@ -6756,7 +5020,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '7e3dab81-a565-44ae-a11d-f2884cf25746' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'CostUnknown')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '85ca540d-4807-4aa0-b3fb-e08d8c926af3' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'CostUnknown')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -6789,9 +5053,9 @@ GO
          )
          VALUES
          (
-            '7e3dab81-a565-44ae-a11d-f2884cf25746',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            '85ca540d-4807-4aa0-b3fb-e08d8c926af3',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'CostUnknown',
             'Cost Unknown',
             'True when one or more model calls lacked finite USD cost reporting (A2).',
@@ -6819,7 +5083,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '7cd6a7a0-3e49-49e5-9553-808a37dbb113' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'GoldConceptCount')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '72ebd417-ad43-44d3-a5d5-30673eab28d5' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'GoldConceptCount')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -6852,9 +5116,9 @@ GO
          )
          VALUES
          (
-            '7cd6a7a0-3e49-49e5-9553-808a37dbb113',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            '72ebd417-ad43-44d3-a5d5-30673eab28d5',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'GoldConceptCount',
             'Gold Concept Count',
             'Total gold-labeled concepts across the evaluated corpus.',
@@ -6882,7 +5146,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '4137ce85-4a91-4c23-9e2f-fe60ccdb2fa2' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'PredictedConceptCount')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '384cd289-f507-4aae-8550-d01ab2d54a64' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'PredictedConceptCount')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -6915,9 +5179,9 @@ GO
          )
          VALUES
          (
-            '4137ce85-4a91-4c23-9e2f-fe60ccdb2fa2',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            '384cd289-f507-4aae-8550-d01ab2d54a64',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'PredictedConceptCount',
             'Predicted Concept Count',
             'Total concepts predicted by the extractor across the corpus.',
@@ -6945,7 +5209,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '598045a4-074a-4850-a0ab-34ae448a0940' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'MatchedConceptCount')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '0ff27dcd-b7ee-412b-a066-79edd6adcb2d' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'MatchedConceptCount')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -6978,9 +5242,9 @@ GO
          )
          VALUES
          (
-            '598045a4-074a-4850-a0ab-34ae448a0940',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            '0ff27dcd-b7ee-412b-a066-79edd6adcb2d',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'MatchedConceptCount',
             'Matched Concept Count',
             'Number of gold concepts strictly matched by both canonical name and concept type.',
@@ -7008,7 +5272,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'c911b3e9-2573-4eee-b3e1-709f691a954d' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'ConceptPrecision')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'c8d53cca-097e-460f-9fe1-ed88ffedafe6' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'ConceptPrecision')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -7041,9 +5305,9 @@ GO
          )
          VALUES
          (
-            'c911b3e9-2573-4eee-b3e1-709f691a954d',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            'c8d53cca-097e-460f-9fe1-ed88ffedafe6',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'ConceptPrecision',
             'Concept Precision',
             'Micro-averaged strict concept precision in [0, 1].',
@@ -7071,7 +5335,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '13ce3264-fbe4-4af6-aeda-e45c714d2d09' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'ConceptRecall')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '2c6a9dfb-600d-4f40-b6fb-603549e21062' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'ConceptRecall')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -7104,9 +5368,9 @@ GO
          )
          VALUES
          (
-            '13ce3264-fbe4-4af6-aeda-e45c714d2d09',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            '2c6a9dfb-600d-4f40-b6fb-603549e21062',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'ConceptRecall',
             'Concept Recall',
             'Micro-averaged strict concept recall in [0, 1] (headline D50 recall metric).',
@@ -7134,7 +5398,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'c94ea273-d927-4e76-8404-1ec2a745945f' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'ConceptF1')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '240c556a-d7a4-4bba-a9fa-dfeeb62a2323' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'ConceptF1')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -7167,9 +5431,9 @@ GO
          )
          VALUES
          (
-            'c94ea273-d927-4e76-8404-1ec2a745945f',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            '240c556a-d7a4-4bba-a9fa-dfeeb62a2323',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'ConceptF1',
             'Concept F1',
             'Micro-averaged strict concept F1 score in [0, 1].',
@@ -7197,7 +5461,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '919bb644-83e1-40d2-adb8-3f6ac10901f2' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'GoldEdgeCount')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '1272de43-9ee2-4c82-92c3-b0f058fcd995' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'GoldEdgeCount')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -7230,9 +5494,9 @@ GO
          )
          VALUES
          (
-            '919bb644-83e1-40d2-adb8-3f6ac10901f2',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            '1272de43-9ee2-4c82-92c3-b0f058fcd995',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'GoldEdgeCount',
             'Gold Edge Count',
             'Total gold-labeled semantic edges across the evaluated corpus.',
@@ -7260,7 +5524,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '98b14a16-4f95-44e2-ac7f-6d5b7e3106ba' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'PredictedEdgeCount')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '451a0b81-6438-425d-96b6-26d192e31cb1' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'PredictedEdgeCount')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -7293,9 +5557,9 @@ GO
          )
          VALUES
          (
-            '98b14a16-4f95-44e2-ac7f-6d5b7e3106ba',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            '451a0b81-6438-425d-96b6-26d192e31cb1',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'PredictedEdgeCount',
             'Predicted Edge Count',
             'Total semantic edges predicted by the extractor across the corpus.',
@@ -7323,7 +5587,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '21767712-6ad7-4ca9-b91c-b1db9aa21ad9' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'MatchedEdgeCount')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'd2e2972a-4cfe-482c-a53a-d0910fc68f96' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'MatchedEdgeCount')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -7356,9 +5620,9 @@ GO
          )
          VALUES
          (
-            '21767712-6ad7-4ca9-b91c-b1db9aa21ad9',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            'd2e2972a-4cfe-482c-a53a-d0910fc68f96',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'MatchedEdgeCount',
             'Matched Edge Count',
             'Number of gold edges strictly matched in source, edge type, and target.',
@@ -7386,7 +5650,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'b341ca6d-fcc8-4e06-88ba-e79f3e106384' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'EdgePrecision')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '4b0a01a1-802a-412a-afa1-667c811a6eeb' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'EdgePrecision')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -7419,9 +5683,9 @@ GO
          )
          VALUES
          (
-            'b341ca6d-fcc8-4e06-88ba-e79f3e106384',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            '4b0a01a1-802a-412a-afa1-667c811a6eeb',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'EdgePrecision',
             'Edge Precision',
             'Micro-averaged strict edge precision in [0, 1].',
@@ -7449,7 +5713,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '06b7e269-7e42-44fc-ad8a-c6b9f695c00b' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'EdgeRecall')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'e24328e3-165b-490b-803f-a0245eb56e7f' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'EdgeRecall')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -7482,9 +5746,9 @@ GO
          )
          VALUES
          (
-            '06b7e269-7e42-44fc-ad8a-c6b9f695c00b',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            'e24328e3-165b-490b-803f-a0245eb56e7f',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'EdgeRecall',
             'Edge Recall',
             'Micro-averaged strict edge recall in [0, 1] (headline D50 edge recall metric).',
@@ -7512,7 +5776,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'f3fd6ad6-8aec-405e-839e-c6365c14b76b' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'EdgeF1')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '35cecd72-f12c-4995-8686-ff9d7e14a038' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'EdgeF1')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -7545,9 +5809,9 @@ GO
          )
          VALUES
          (
-            'f3fd6ad6-8aec-405e-839e-c6365c14b76b',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            '35cecd72-f12c-4995-8686-ff9d7e14a038',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'EdgeF1',
             'Edge F1',
             'Micro-averaged strict edge F1 score in [0, 1].',
@@ -7575,7 +5839,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '8e386d2c-c9e0-40df-8b4e-3bacb8f305e7' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'NameMatchedTypeDiffersCount')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '237ced6c-7dfd-4e28-a066-1becad5101c1' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'NameMatchedTypeDiffersCount')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -7608,9 +5872,9 @@ GO
          )
          VALUES
          (
-            '8e386d2c-c9e0-40df-8b4e-3bacb8f305e7',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            '237ced6c-7dfd-4e28-a066-1becad5101c1',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'NameMatchedTypeDiffersCount',
             'Name Matched Type Differs Count',
             'Non-gating D73 count of unmatched gold concepts whose normalized name matched a predicted concept with a different ConceptType.',
@@ -7638,7 +5902,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'eb426ce1-b963-4f0a-9e67-f985b63a86f8' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'JudgedSampleSize')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'bf8fbce3-a806-43f8-a4fb-27be688cae4f' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'JudgedSampleSize')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -7671,9 +5935,9 @@ GO
          )
          VALUES
          (
-            'eb426ce1-b963-4f0a-9e67-f985b63a86f8',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            'bf8fbce3-a806-43f8-a4fb-27be688cae4f',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'JudgedSampleSize',
             'Judged Sample Size',
             'Number of predicted concepts and edges sampled for cross-vendor judged precision (D49).',
@@ -7701,7 +5965,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '52dcfa7e-9b75-4d71-b5dc-e59d1d4bb221' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'JudgedPrecision')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '5f588672-52a9-4420-a266-0bb6f4dbf916' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'JudgedPrecision')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -7734,12 +5998,12 @@ GO
          )
          VALUES
          (
-            '52dcfa7e-9b75-4d71-b5dc-e59d1d4bb221',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            '5f588672-52a9-4420-a266-0bb6f4dbf916',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'JudgedPrecision',
             'Judged Precision',
-            'Judged precision score in [0, 1] computed over the D49 sample.',
+            'Cross-vendor LLM judged precision score in [0, 1] computed over the D49 sample.',
             'decimal',
             5,
             5,
@@ -7764,7 +6028,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '6cec2f24-42ab-49d1-be24-3c9969648cda' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'JudgedHumanVerified')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '72da5dfd-1f74-426c-925c-8cce8dabd6d0' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'HumanJudgedPrecision')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -7797,9 +6061,135 @@ GO
          )
          VALUES
          (
-            '6cec2f24-42ab-49d1-be24-3c9969648cda',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            '72da5dfd-1f74-426c-925c-8cce8dabd6d0',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
+            'HumanJudgedPrecision',
+            'Human Judged Precision',
+            'Human-verified judged precision score in [0, 1] computed from D69 reviewer verdicts over the sampled predicted items.',
+            'decimal',
+            5,
+            5,
+            4,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '904736a4-3554-4884-9e67-10c4ad6d542f' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'HumanJudgeAgreement')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '904736a4-3554-4884-9e67-10c4ad6d542f',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
+            'HumanJudgeAgreement',
+            'Human Judge Agreement',
+            'Fraction in [0, 1] of sampled predicted items where the human D69 reviewer verdict agreed with the cross-vendor LLM judge.',
+            'decimal',
+            5,
+            5,
+            4,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'db704d25-3d71-4f2c-ba99-e04a7d8bde49' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'JudgedHumanVerified')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'db704d25-3d71-4f2c-ba99-e04a7d8bde49',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'JudgedHumanVerified',
             'Judged Human Verified',
             'True once a human reviewer has answered the D69 audit request for the judged precision sample.',
@@ -7827,7 +6217,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '0510a9a8-d635-490e-bf7f-f25225f151f3' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'Details')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '83d2c6c6-c535-4a53-b126-153afdb1f7f9' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'Details')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -7860,9 +6250,9 @@ GO
          )
          VALUES
          (
-            '0510a9a8-d635-490e-bf7f-f25225f151f3',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            '83d2c6c6-c535-4a53-b126-153afdb1f7f9',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'Details',
             'Details',
             'Structured JSON details including domain breakdown, macro metrics, scorer options, and run provenance.',
@@ -7890,7 +6280,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'bb53cf8b-92d3-4ca3-98b7-6a97ef6b5868' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'ErrorMessage')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '819575be-ea52-469b-b565-565dc9390e22' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'ErrorMessage')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -7923,12 +6313,12 @@ GO
          )
          VALUES
          (
-            'bb53cf8b-92d3-4ca3-98b7-6a97ef6b5868',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            '819575be-ea52-469b-b565-565dc9390e22',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'ErrorMessage',
             'Error Message',
-            'Error diagnostic message if Status is Failed.',
+            'Error diagnostic message if Status is Failed, Cancelled, or Timeout.',
             'nvarchar',
             -1,
             0,
@@ -7953,7 +6343,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'e951268e-1de2-4e82-afb4-a68f983538c4' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = '__mj_CreatedAt')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '8d275dd1-5d8f-4d70-9849-3cd801bcfa38' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = '__mj_CreatedAt')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -7986,9 +6376,9 @@ GO
          )
          VALUES
          (
-            'e951268e-1de2-4e82-afb4-a68f983538c4',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            '8d275dd1-5d8f-4d70-9849-3cd801bcfa38',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             '__mj_CreatedAt',
             'Created At',
             NULL,
@@ -8016,7 +6406,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '28befc50-b507-4b6e-bd30-3be0d153fb0a' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = '__mj_UpdatedAt')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '49365d26-b142-4f84-8e35-b2adfababdb8' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = '__mj_UpdatedAt')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -8049,9 +6439,9 @@ GO
          )
          VALUES
          (
-            '28befc50-b507-4b6e-bd30-3be0d153fb0a',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            '49365d26-b142-4f84-8e35-b2adfababdb8',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             '__mj_UpdatedAt',
             'Updated At',
             NULL,
@@ -8079,7 +6469,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'add1ffee-fcd3-4464-9357-946d656a2c34' OR (EntityID = '06EA2DCB-F792-44F3-923C-DF033D526B82' AND Name = 'ID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '4e1d03ab-a4b8-4901-a5d4-ba016aa1b98f' OR (EntityID = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND Name = 'ID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -8112,12 +6502,12 @@ GO
          )
          VALUES
          (
-            'add1ffee-fcd3-4464-9357-946d656a2c34',
-            '06EA2DCB-F792-44F3-923C-DF033D526B82', -- Entity: MJ: Graph Extraction Evaluation Items
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '06EA2DCB-F792-44F3-923C-DF033D526B82'),
+            '4e1d03ab-a4b8-4901-a5d4-ba016aa1b98f',
+            '959B1A71-0C03-41BC-A145-39BF2947A46F', -- Entity: MJ: Graph Scorecard Measures
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '959B1A71-0C03-41BC-A145-39BF2947A46F'),
             'ID',
             'ID',
-            'Primary key of the per-gold-item evaluation outcome row.',
+            'Primary key of the scorecard measure row.',
             'uniqueidentifier',
             16,
             0,
@@ -8142,7 +6532,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'b82976f6-6e4d-494b-a04c-184ac4334c74' OR (EntityID = '06EA2DCB-F792-44F3-923C-DF033D526B82' AND Name = 'EvaluationRunID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '9d5a5123-1369-48d2-8d79-074d9e2bef68' OR (EntityID = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND Name = 'ScorecardRunID')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -8175,12 +6565,12 @@ GO
          )
          VALUES
          (
-            'b82976f6-6e4d-494b-a04c-184ac4334c74',
-            '06EA2DCB-F792-44F3-923C-DF033D526B82', -- Entity: MJ: Graph Extraction Evaluation Items
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '06EA2DCB-F792-44F3-923C-DF033D526B82'),
-            'EvaluationRunID',
-            'Evaluation Run ID',
-            'Parent GraphExtractionEvaluationRun record.',
+            '9d5a5123-1369-48d2-8d79-074d9e2bef68',
+            '959B1A71-0C03-41BC-A145-39BF2947A46F', -- Entity: MJ: Graph Scorecard Measures
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '959B1A71-0C03-41BC-A145-39BF2947A46F'),
+            'ScorecardRunID',
+            'Scorecard Run ID',
+            'Parent GraphScorecardRun record; cascades on run delete.',
             'uniqueidentifier',
             16,
             0,
@@ -8191,7 +6581,7 @@ GO
             1,
             0,
             0,
-            '6CAB2357-EA72-4111-B262-772D7275C0D5',
+            '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD',
             'ID',
             0,
             0,
@@ -8205,7 +6595,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '93359502-b256-4115-8a07-a2f4d2d15591' OR (EntityID = '06EA2DCB-F792-44F3-923C-DF033D526B82' AND Name = 'DocumentID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'ff7232db-e112-4334-a3ed-d7ca519b4ba8' OR (EntityID = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND Name = 'MeasureName')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -8238,12 +6628,2217 @@ GO
          )
          VALUES
          (
-            '93359502-b256-4115-8a07-a2f4d2d15591',
-            '06EA2DCB-F792-44F3-923C-DF033D526B82', -- Entity: MJ: Graph Extraction Evaluation Items
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '06EA2DCB-F792-44F3-923C-DF033D526B82'),
-            'DocumentID',
-            'Document ID',
-            'Identifier of the corpus document containing this gold item.',
+            'ff7232db-e112-4334-a3ed-d7ca519b4ba8',
+            '959B1A71-0C03-41BC-A145-39BF2947A46F', -- Entity: MJ: Graph Scorecard Measures
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '959B1A71-0C03-41BC-A145-39BF2947A46F'),
+            'MeasureName',
+            'Measure Name',
+            'Canonical name of the D50, D51, or D47 measure recorded in this row.',
+            'nvarchar',
+            300,
+            0,
+            0,
+            0,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '7759dfbc-cc49-4b19-bd69-b004464a27f3' OR (EntityID = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND Name = 'MeasureGroup')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '7759dfbc-cc49-4b19-bd69-b004464a27f3',
+            '959B1A71-0C03-41BC-A145-39BF2947A46F', -- Entity: MJ: Graph Scorecard Measures
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '959B1A71-0C03-41BC-A145-39BF2947A46F'),
+            'MeasureGroup',
+            'Measure Group',
+            'Slice or group label for this measure (for example a D51 question group or impact tier; defaults to Overall).',
+            'nvarchar',
+            200,
+            0,
+            0,
+            0,
+            'Overall',
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '630e6fa2-5172-490e-9a38-3ce319f59906' OR (EntityID = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND Name = 'Unit')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '630e6fa2-5172-490e-9a38-3ce319f59906',
+            '959B1A71-0C03-41BC-A145-39BF2947A46F', -- Entity: MJ: Graph Scorecard Measures
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '959B1A71-0C03-41BC-A145-39BF2947A46F'),
+            'Unit',
+            'Unit',
+            'Optional display unit for MeasuredValue and TargetValue (for example Ratio, Count, Minutes, Milliseconds, Tokens, or USD).',
+            'nvarchar',
+            100,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '00100b2d-8c8c-4d8f-8f27-d37753e30264' OR (EntityID = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND Name = 'MeasuredValue')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '00100b2d-8c8c-4d8f-8f27-d37753e30264',
+            '959B1A71-0C03-41BC-A145-39BF2947A46F', -- Entity: MJ: Graph Scorecard Measures
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '959B1A71-0C03-41BC-A145-39BF2947A46F'),
+            'MeasuredValue',
+            'Measured Value',
+            'Observed numeric value for this measure; NULL if not measurable on this run.',
+            'decimal',
+            13,
+            28,
+            6,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'ea76dc09-ab55-4a1a-af6a-7ba137778a55' OR (EntityID = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND Name = 'TargetValue')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'ea76dc09-ab55-4a1a-af6a-7ba137778a55',
+            '959B1A71-0C03-41BC-A145-39BF2947A46F', -- Entity: MJ: Graph Scorecard Measures
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '959B1A71-0C03-41BC-A145-39BF2947A46F'),
+            'TargetValue',
+            'Target Value',
+            'Optional target threshold value defined for this measure (D50).',
+            'decimal',
+            13,
+            28,
+            6,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'e35ef9b2-75d6-4108-8499-3da0c1c2769d' OR (EntityID = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND Name = 'TargetOperator')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'e35ef9b2-75d6-4108-8499-3da0c1c2769d',
+            '959B1A71-0C03-41BC-A145-39BF2947A46F', -- Entity: MJ: Graph Scorecard Measures
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '959B1A71-0C03-41BC-A145-39BF2947A46F'),
+            'TargetOperator',
+            'Target Operator',
+            'Comparison operator used to evaluate MeasuredValue against TargetValue.',
+            'nvarchar',
+            60,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'b61cff4b-6a13-45e7-bab5-fea67f9fe07b' OR (EntityID = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND Name = 'TargetMet')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'b61cff4b-6a13-45e7-bab5-fea67f9fe07b',
+            '959B1A71-0C03-41BC-A145-39BF2947A46F', -- Entity: MJ: Graph Scorecard Measures
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '959B1A71-0C03-41BC-A145-39BF2947A46F'),
+            'TargetMet',
+            'Target Met',
+            'Whether MeasuredValue satisfied TargetValue under TargetOperator; NULL when no target or measurement exists.',
+            'bit',
+            1,
+            1,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'cbc0ab58-f6da-4aa8-8c1d-54f69f45c7a2' OR (EntityID = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND Name = 'HoldsMerge')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'cbc0ab58-f6da-4aa8-8c1d-54f69f45c7a2',
+            '959B1A71-0C03-41BC-A145-39BF2947A46F', -- Entity: MJ: Graph Scorecard Measures
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '959B1A71-0C03-41BC-A145-39BF2947A46F'),
+            'HoldsMerge',
+            'Holds Merge',
+            'True when failing this measure blocks the D50 merge gate.',
+            'bit',
+            1,
+            1,
+            0,
+            0,
+            '(0)',
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'e832d99e-663f-433a-8b6e-3737ee3c7a3c' OR (EntityID = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND Name = 'SampleSize')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'e832d99e-663f-433a-8b6e-3737ee3c7a3c',
+            '959B1A71-0C03-41BC-A145-39BF2947A46F', -- Entity: MJ: Graph Scorecard Measures
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '959B1A71-0C03-41BC-A145-39BF2947A46F'),
+            'SampleSize',
+            'Sample Size',
+            'Optional sample count underlying MeasuredValue (for example number of questions or decisions evaluated).',
+            'int',
+            4,
+            10,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'be5e89c4-fb10-4a20-bfc6-d41d39a87842' OR (EntityID = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND Name = 'Details')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'be5e89c4-fb10-4a20-bfc6-d41d39a87842',
+            '959B1A71-0C03-41BC-A145-39BF2947A46F', -- Entity: MJ: Graph Scorecard Measures
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '959B1A71-0C03-41BC-A145-39BF2947A46F'),
+            'Details',
+            'Details',
+            'Optional JSON breakdown or diagnostic notes for this measure.',
+            'nvarchar',
+            -1,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '608fe32d-310a-4cad-8209-693ed0256daf' OR (EntityID = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND Name = '__mj_CreatedAt')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '608fe32d-310a-4cad-8209-693ed0256daf',
+            '959B1A71-0C03-41BC-A145-39BF2947A46F', -- Entity: MJ: Graph Scorecard Measures
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '959B1A71-0C03-41BC-A145-39BF2947A46F'),
+            '__mj_CreatedAt',
+            'Created At',
+            NULL,
+            'datetimeoffset',
+            10,
+            34,
+            7,
+            0,
+            'getutcdate()',
+            0,
+            0,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '05ad020a-c4d1-447a-b854-89ad78ed9e70' OR (EntityID = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND Name = '__mj_UpdatedAt')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '05ad020a-c4d1-447a-b854-89ad78ed9e70',
+            '959B1A71-0C03-41BC-A145-39BF2947A46F', -- Entity: MJ: Graph Scorecard Measures
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '959B1A71-0C03-41BC-A145-39BF2947A46F'),
+            '__mj_UpdatedAt',
+            'Updated At',
+            NULL,
+            'datetimeoffset',
+            10,
+            34,
+            7,
+            0,
+            'getutcdate()',
+            0,
+            0,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '65af9973-2208-43fb-937d-60ad26392e75' OR (EntityID = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND Name = 'ID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '65af9973-2208-43fb-937d-60ad26392e75',
+            '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', -- Entity: MJ: Graph Scorecard Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'),
+            'ID',
+            'ID',
+            'Primary key of the Canon health scorecard run.',
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            0,
+            'newsequentialid()',
+            0,
+            0,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            1,
+            1,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '84bfa863-5821-4c8a-aa98-33f71a4c7fff' OR (EntityID = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND Name = 'GraphID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '84bfa863-5821-4c8a-aa98-33f71a4c7fff',
+            '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', -- Entity: MJ: Graph Scorecard Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'),
+            'GraphID',
+            'Graph ID',
+            'Required target graph evaluated by this scorecard run (A56); deleting the graph cascades its scorecard snapshots.',
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            0,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            '1A487757-9198-4346-85CE-8A5374E82FE9',
+            'ID',
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'b2ae12e9-0125-40b6-b114-8aa8838b08c1' OR (EntityID = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND Name = 'ScheduledJobRunID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'b2ae12e9-0125-40b6-b114-8aa8838b08c1',
+            '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', -- Entity: MJ: Graph Scorecard Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'),
+            'ScheduledJobRunID',
+            'Scheduled Job Run ID',
+            'Optional scheduled job run that executed this scorecard.',
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            '05853432-5E13-4F2A-8618-77857ADF17FA',
+            'ID',
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '116f9d32-4fc2-4bad-a8d5-a1250ca4b531' OR (EntityID = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND Name = 'ExtractionEvaluationRunID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '116f9d32-4fc2-4bad-a8d5-a1250ca4b531',
+            '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', -- Entity: MJ: Graph Scorecard Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'),
+            'ExtractionEvaluationRunID',
+            'Extraction Evaluation Run ID',
+            'Latest extraction evaluation run linked into this scorecard report for run-over-run comparison; set to NULL if that run is deleted.',
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39',
+            'ID',
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'bc971884-f92f-4c0e-8eed-3e2250eea532' OR (EntityID = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND Name = 'Status')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'bc971884-f92f-4c0e-8eed-3e2250eea532',
+            '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', -- Entity: MJ: Graph Scorecard Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'),
+            'Status',
+            'Status',
+            'Run lifecycle status: Running, Completed, Failed, Cancelled, or Timeout.',
+            'nvarchar',
+            40,
+            0,
+            0,
+            0,
+            'Running',
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'a24f2783-d3a3-4381-bb3b-80990ef9504c' OR (EntityID = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND Name = 'OverallHealth')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'a24f2783-d3a3-4381-bb3b-80990ef9504c',
+            '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', -- Entity: MJ: Graph Scorecard Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'),
+            'OverallHealth',
+            'Overall Health',
+            'Overall triage verdict for this scorecard: Green, Yellow, or Red.',
+            'nvarchar',
+            40,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '1bf94031-c6a4-495d-a21c-10b902756870' OR (EntityID = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND Name = 'WindowDays')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '1bf94031-c6a4-495d-a21c-10b902756870',
+            '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', -- Entity: MJ: Graph Scorecard Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'),
+            'WindowDays',
+            'Window Days',
+            'Trailing window in days evaluated for usage, rejections, and gap alerts.',
+            'int',
+            4,
+            10,
+            0,
+            0,
+            '(30)',
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'e862ad5f-066b-4df7-8c43-340661134afe' OR (EntityID = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND Name = 'StartedAt')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'e862ad5f-066b-4df7-8c43-340661134afe',
+            '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', -- Entity: MJ: Graph Scorecard Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'),
+            'StartedAt',
+            'Started At',
+            'UTC timestamp when scorecard generation started.',
+            'datetimeoffset',
+            10,
+            34,
+            7,
+            0,
+            'getutcdate()',
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'a5539280-8f95-4830-8094-a78599345622' OR (EntityID = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND Name = 'CompletedAt')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'a5539280-8f95-4830-8094-a78599345622',
+            '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', -- Entity: MJ: Graph Scorecard Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'),
+            'CompletedAt',
+            'Completed At',
+            'UTC timestamp when scorecard generation completed.',
+            'datetimeoffset',
+            10,
+            34,
+            7,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'a2ffb546-0755-44a4-9ba6-91a0eec27d8b' OR (EntityID = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND Name = 'StaleApprovalCount')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'a2ffb546-0755-44a4-9ba6-91a0eec27d8b',
+            '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', -- Entity: MJ: Graph Scorecard Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'),
+            'StaleApprovalCount',
+            'Stale Approval Count',
+            'Count of Canon members whose approval fingerprint is currently Stale.',
+            'int',
+            4,
+            10,
+            0,
+            0,
+            '(0)',
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '00a08627-817f-4a65-84a2-749ac5249181' OR (EntityID = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND Name = 'UnusedMemberCount')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '00a08627-817f-4a65-84a2-749ac5249181',
+            '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', -- Entity: MJ: Graph Scorecard Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'),
+            'UnusedMemberCount',
+            'Unused Member Count',
+            'Count of approved Canon members with zero recorded usage in the trailing window.',
+            'int',
+            4,
+            10,
+            0,
+            0,
+            '(0)',
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '7076030b-9076-4e09-befa-50707a1837c2' OR (EntityID = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND Name = 'RejectedProposalCount')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '7076030b-9076-4e09-befa-50707a1837c2',
+            '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', -- Entity: MJ: Graph Scorecard Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'),
+            'RejectedProposalCount',
+            'Rejected Proposal Count',
+            'Count of proposals rejected for contract or review failure in the trailing window.',
+            'int',
+            4,
+            10,
+            0,
+            0,
+            '(0)',
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'ccad04a1-1d77-4f11-ae2d-1ce514f8ee84' OR (EntityID = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND Name = 'OpenContradictionCount')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'ccad04a1-1d77-4f11-ae2d-1ce514f8ee84',
+            '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', -- Entity: MJ: Graph Scorecard Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'),
+            'OpenContradictionCount',
+            'Open Contradiction Count',
+            'Count of open Contradicts edges awaiting human steward resolution.',
+            'int',
+            4,
+            10,
+            0,
+            0,
+            '(0)',
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '192f08f7-81c4-45c7-9018-5e26702143e0' OR (EntityID = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND Name = 'GapAlertCount')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '192f08f7-81c4-45c7-9018-5e26702143e0',
+            '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', -- Entity: MJ: Graph Scorecard Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'),
+            'GapAlertCount',
+            'Gap Alert Count',
+            'Count of NO_MATCH and AMBIGUOUS_CONCEPT gap alerts recorded in the trailing window.',
+            'int',
+            4,
+            10,
+            0,
+            0,
+            '(0)',
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '0120eba2-86a3-4efe-a1cb-07443ef3864d' OR (EntityID = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND Name = 'NearDuplicateGroupCount')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '0120eba2-86a3-4efe-a1cb-07443ef3864d',
+            '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', -- Entity: MJ: Graph Scorecard Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'),
+            'NearDuplicateGroupCount',
+            'Near Duplicate Group Count',
+            'Count of candidate near-duplicate concept clusters surfaced by MJ clustering (D67).',
+            'int',
+            4,
+            10,
+            0,
+            0,
+            '(0)',
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '9812dc05-ab60-4b8c-8789-522a1b8f9cfb' OR (EntityID = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND Name = 'PolicyReversalCount')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '9812dc05-ab60-4b8c-8789-522a1b8f9cfb',
+            '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', -- Entity: MJ: Graph Scorecard Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'),
+            'PolicyReversalCount',
+            'Policy Reversal Count',
+            'Count of policy-approved proposals later reversed by human review (D50 target: 0).',
+            'int',
+            4,
+            10,
+            0,
+            0,
+            '(0)',
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '21609b62-1cf8-4e15-a358-56e83a106a7b' OR (EntityID = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND Name = 'ReportJSON')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '21609b62-1cf8-4e15-a358-56e83a106a7b',
+            '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', -- Entity: MJ: Graph Scorecard Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'),
+            'ReportJSON',
+            'Report JSON',
+            'Narrative JSON findings for the scorecard report (triage notes, near-duplicate cluster details, per-proposer summaries); typed D50/D51/D47 numeric measures are stored in GraphScorecardMeasure.',
+            'nvarchar',
+            -1,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '9b07b80b-86c0-43d6-b58d-a4feac29b7c0' OR (EntityID = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND Name = 'SummaryMarkdown')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '9b07b80b-86c0-43d6-b58d-a4feac29b7c0',
+            '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', -- Entity: MJ: Graph Scorecard Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'),
+            'SummaryMarkdown',
+            'Summary Markdown',
+            'Human-readable markdown summary of the Canon health scorecard report.',
+            'nvarchar',
+            -1,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'ba3f08ea-2e3c-42a3-8e9e-a71620c5fe33' OR (EntityID = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND Name = 'ErrorMessage')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'ba3f08ea-2e3c-42a3-8e9e-a71620c5fe33',
+            '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', -- Entity: MJ: Graph Scorecard Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'),
+            'ErrorMessage',
+            'Error Message',
+            'Error diagnostic message if Status is Failed, Cancelled, or Timeout.',
+            'nvarchar',
+            -1,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'b86ca517-f8d5-40c1-85d3-d895f504a4a9' OR (EntityID = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND Name = '__mj_CreatedAt')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'b86ca517-f8d5-40c1-85d3-d895f504a4a9',
+            '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', -- Entity: MJ: Graph Scorecard Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'),
+            '__mj_CreatedAt',
+            'Created At',
+            NULL,
+            'datetimeoffset',
+            10,
+            34,
+            7,
+            0,
+            'getutcdate()',
+            0,
+            0,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'b7e6a4a5-ae74-4904-9fe2-230ca2d5b702' OR (EntityID = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND Name = '__mj_UpdatedAt')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'b7e6a4a5-ae74-4904-9fe2-230ca2d5b702',
+            '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', -- Entity: MJ: Graph Scorecard Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'),
+            '__mj_UpdatedAt',
+            'Updated At',
+            NULL,
+            'datetimeoffset',
+            10,
+            34,
+            7,
+            0,
+            'getutcdate()',
+            0,
+            0,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '7afc0796-23d9-4381-88ff-f6d02039cb4c' OR (EntityID = '43250E35-ECE6-4858-8D36-DF82AE953964' AND Name = 'ID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '7afc0796-23d9-4381-88ff-f6d02039cb4c',
+            '43250E35-ECE6-4858-8D36-DF82AE953964', -- Entity: MJ: Graph Extraction Evaluation Items
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '43250E35-ECE6-4858-8D36-DF82AE953964'),
+            'ID',
+            'ID',
+            'Primary key of the evaluation item outcome row.',
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            0,
+            'newsequentialid()',
+            0,
+            0,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            1,
+            1,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'eef916d8-fefa-42a2-91db-2a9338a6fcbd' OR (EntityID = '43250E35-ECE6-4858-8D36-DF82AE953964' AND Name = 'EvaluationRunID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'eef916d8-fefa-42a2-91db-2a9338a6fcbd',
+            '43250E35-ECE6-4858-8D36-DF82AE953964', -- Entity: MJ: Graph Extraction Evaluation Items
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '43250E35-ECE6-4858-8D36-DF82AE953964'),
+            'EvaluationRunID',
+            'Evaluation Run ID',
+            'Parent GraphExtractionEvaluationRun record.',
+            'uniqueidentifier',
+            16,
+            0,
+            0,
+            0,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39',
+            'ID',
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '4b3e793e-856a-400c-95f3-07542b988bd2' OR (EntityID = '43250E35-ECE6-4858-8D36-DF82AE953964' AND Name = 'DocumentKey')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '4b3e793e-856a-400c-95f3-07542b988bd2',
+            '43250E35-ECE6-4858-8D36-DF82AE953964', -- Entity: MJ: Graph Extraction Evaluation Items
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '43250E35-ECE6-4858-8D36-DF82AE953964'),
+            'DocumentKey',
+            'Document Key',
+            'Path or corpus document key identifying the document containing this evaluated item.',
             'nvarchar',
             400,
             0,
@@ -8268,7 +8863,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '823f7777-82bb-461b-ac7e-e651a5a589dc' OR (EntityID = '06EA2DCB-F792-44F3-923C-DF033D526B82' AND Name = 'Domain')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'ddf0b8b4-40df-45bf-951c-bff8907b57ed' OR (EntityID = '43250E35-ECE6-4858-8D36-DF82AE953964' AND Name = 'Domain')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -8301,9 +8896,9 @@ GO
          )
          VALUES
          (
-            '823f7777-82bb-461b-ac7e-e651a5a589dc',
-            '06EA2DCB-F792-44F3-923C-DF033D526B82', -- Entity: MJ: Graph Extraction Evaluation Items
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '06EA2DCB-F792-44F3-923C-DF033D526B82'),
+            'ddf0b8b4-40df-45bf-951c-bff8907b57ed',
+            '43250E35-ECE6-4858-8D36-DF82AE953964', -- Entity: MJ: Graph Extraction Evaluation Items
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '43250E35-ECE6-4858-8D36-DF82AE953964'),
             'Domain',
             'Domain',
             'Business domain label of the corpus document.',
@@ -8331,7 +8926,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'f71d20e5-a70f-416c-9794-4706bb2156e4' OR (EntityID = '06EA2DCB-F792-44F3-923C-DF033D526B82' AND Name = 'ItemKind')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '422aaad7-be82-4601-8ef5-4b1cd27fbc01' OR (EntityID = '43250E35-ECE6-4858-8D36-DF82AE953964' AND Name = 'ItemKind')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -8364,14 +8959,14 @@ GO
          )
          VALUES
          (
-            'f71d20e5-a70f-416c-9794-4706bb2156e4',
-            '06EA2DCB-F792-44F3-923C-DF033D526B82', -- Entity: MJ: Graph Extraction Evaluation Items
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '06EA2DCB-F792-44F3-923C-DF033D526B82'),
+            '422aaad7-be82-4601-8ef5-4b1cd27fbc01',
+            '43250E35-ECE6-4858-8D36-DF82AE953964', -- Entity: MJ: Graph Extraction Evaluation Items
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '43250E35-ECE6-4858-8D36-DF82AE953964'),
             'ItemKind',
             'Item Kind',
-            'Kind of gold item evaluated: Concept or Edge.',
+            'Kind of item evaluated: Gold Concept, Gold Edge, Predicted Concept, or Predicted Edge.',
             'nvarchar',
-            40,
+            60,
             0,
             0,
             0,
@@ -8394,7 +8989,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '299b3048-b4be-4774-8da1-b4b81cd6b621' OR (EntityID = '06EA2DCB-F792-44F3-923C-DF033D526B82' AND Name = 'GoldName')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '22892f6c-81bf-4549-9fbd-217b6dfd21fb' OR (EntityID = '43250E35-ECE6-4858-8D36-DF82AE953964' AND Name = 'ItemName')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -8427,12 +9022,12 @@ GO
          )
          VALUES
          (
-            '299b3048-b4be-4774-8da1-b4b81cd6b621',
-            '06EA2DCB-F792-44F3-923C-DF033D526B82', -- Entity: MJ: Graph Extraction Evaluation Items
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '06EA2DCB-F792-44F3-923C-DF033D526B82'),
-            'GoldName',
-            'Gold Name',
-            'Canonical name of the gold concept or source endpoint of the gold edge.',
+            '22892f6c-81bf-4549-9fbd-217b6dfd21fb',
+            '43250E35-ECE6-4858-8D36-DF82AE953964', -- Entity: MJ: Graph Extraction Evaluation Items
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '43250E35-ECE6-4858-8D36-DF82AE953964'),
+            'ItemName',
+            'Item Name',
+            'Canonical name of the concept or source endpoint of the edge being evaluated.',
             'nvarchar',
             1000,
             0,
@@ -8457,7 +9052,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'eeb73953-de60-431c-980a-b61d1add444f' OR (EntityID = '06EA2DCB-F792-44F3-923C-DF033D526B82' AND Name = 'GoldType')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'de68d0ea-93f2-4074-9a8b-f5f5722dc35b' OR (EntityID = '43250E35-ECE6-4858-8D36-DF82AE953964' AND Name = 'ItemType')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -8490,12 +9085,12 @@ GO
          )
          VALUES
          (
-            'eeb73953-de60-431c-980a-b61d1add444f',
-            '06EA2DCB-F792-44F3-923C-DF033D526B82', -- Entity: MJ: Graph Extraction Evaluation Items
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '06EA2DCB-F792-44F3-923C-DF033D526B82'),
-            'GoldType',
-            'Gold Type',
-            'Expected GraphConceptType (for Concept) or EdgeTypeName (for Edge).',
+            'de68d0ea-93f2-4074-9a8b-f5f5722dc35b',
+            '43250E35-ECE6-4858-8D36-DF82AE953964', -- Entity: MJ: Graph Extraction Evaluation Items
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '43250E35-ECE6-4858-8D36-DF82AE953964'),
+            'ItemType',
+            'Item Type',
+            'ConceptType name (for Concept items) or EdgeType name (for Edge items).',
             'nvarchar',
             200,
             0,
@@ -8520,7 +9115,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '7804e287-6591-4f3d-8200-ecb3f479da72' OR (EntityID = '06EA2DCB-F792-44F3-923C-DF033D526B82' AND Name = 'GoldTargetName')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'ce6c8cf4-261e-4d7c-8e67-7d682053b2d4' OR (EntityID = '43250E35-ECE6-4858-8D36-DF82AE953964' AND Name = 'TargetItemName')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -8553,12 +9148,12 @@ GO
          )
          VALUES
          (
-            '7804e287-6591-4f3d-8200-ecb3f479da72',
-            '06EA2DCB-F792-44F3-923C-DF033D526B82', -- Entity: MJ: Graph Extraction Evaluation Items
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '06EA2DCB-F792-44F3-923C-DF033D526B82'),
-            'GoldTargetName',
-            'Gold Target Name',
-            'Target endpoint canonical name when ItemKind is Edge; NULL for Concept items.',
+            'ce6c8cf4-261e-4d7c-8e67-7d682053b2d4',
+            '43250E35-ECE6-4858-8D36-DF82AE953964', -- Entity: MJ: Graph Extraction Evaluation Items
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '43250E35-ECE6-4858-8D36-DF82AE953964'),
+            'TargetItemName',
+            'Target Item Name',
+            'Target endpoint canonical name when ItemKind is Gold Edge or Predicted Edge; NULL for Concept items.',
             'nvarchar',
             1000,
             0,
@@ -8583,7 +9178,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'fc13b0f7-3370-4c16-80d8-bbd6bec50aaf' OR (EntityID = '06EA2DCB-F792-44F3-923C-DF033D526B82' AND Name = 'Outcome')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '26771b8b-b395-4c45-a0e6-5cc865d20c0e' OR (EntityID = '43250E35-ECE6-4858-8D36-DF82AE953964' AND Name = 'Outcome')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -8616,12 +9211,12 @@ GO
          )
          VALUES
          (
-            'fc13b0f7-3370-4c16-80d8-bbd6bec50aaf',
-            '06EA2DCB-F792-44F3-923C-DF033D526B82', -- Entity: MJ: Graph Extraction Evaluation Items
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '06EA2DCB-F792-44F3-923C-DF033D526B82'),
+            '26771b8b-b395-4c45-a0e6-5cc865d20c0e',
+            '43250E35-ECE6-4858-8D36-DF82AE953964', -- Entity: MJ: Graph Extraction Evaluation Items
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '43250E35-ECE6-4858-8D36-DF82AE953964'),
             'Outcome',
             'Outcome',
-            'Scoring outcome for this gold item: Found, Missed, or Name Matched Type Differs.',
+            'Evaluation outcome: Found, Missed, or Name Matched Type Differs for gold items; Judged Supported or Judged Unsupported for D49 predicted items.',
             'nvarchar',
             80,
             0,
@@ -8646,7 +9241,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '38d525ec-e3ec-4112-8bac-124b14c31c90' OR (EntityID = '06EA2DCB-F792-44F3-923C-DF033D526B82' AND Name = 'MatchedName')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '2dfb6dba-6c78-4d36-9e52-cdadae86f841' OR (EntityID = '43250E35-ECE6-4858-8D36-DF82AE953964' AND Name = 'MatchedName')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -8679,12 +9274,12 @@ GO
          )
          VALUES
          (
-            '38d525ec-e3ec-4112-8bac-124b14c31c90',
-            '06EA2DCB-F792-44F3-923C-DF033D526B82', -- Entity: MJ: Graph Extraction Evaluation Items
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '06EA2DCB-F792-44F3-923C-DF033D526B82'),
+            '2dfb6dba-6c78-4d36-9e52-cdadae86f841',
+            '43250E35-ECE6-4858-8D36-DF82AE953964', -- Entity: MJ: Graph Extraction Evaluation Items
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '43250E35-ECE6-4858-8D36-DF82AE953964'),
             'MatchedName',
             'Matched Name',
-            'Predicted surface name that matched this gold item, when Found or Name Matched Type Differs.',
+            'Predicted surface name that matched this gold item when Found or Name Matched Type Differs.',
             'nvarchar',
             1000,
             0,
@@ -8709,7 +9304,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '49abe02f-bee5-453d-adea-1e53b6fc51c7' OR (EntityID = '06EA2DCB-F792-44F3-923C-DF033D526B82' AND Name = 'MatchedType')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'f72c07e2-29ac-4fda-b719-1c97f89d8f37' OR (EntityID = '43250E35-ECE6-4858-8D36-DF82AE953964' AND Name = 'MatchedType')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -8742,9 +9337,9 @@ GO
          )
          VALUES
          (
-            '49abe02f-bee5-453d-adea-1e53b6fc51c7',
-            '06EA2DCB-F792-44F3-923C-DF033D526B82', -- Entity: MJ: Graph Extraction Evaluation Items
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '06EA2DCB-F792-44F3-923C-DF033D526B82'),
+            'f72c07e2-29ac-4fda-b719-1c97f89d8f37',
+            '43250E35-ECE6-4858-8D36-DF82AE953964', -- Entity: MJ: Graph Extraction Evaluation Items
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '43250E35-ECE6-4858-8D36-DF82AE953964'),
             'MatchedType',
             'Matched Type',
             'Predicted concept type or edge type when Found or Name Matched Type Differs.',
@@ -8772,7 +9367,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '39b3c6eb-5544-4dc5-a939-5f4de7030d2c' OR (EntityID = '06EA2DCB-F792-44F3-923C-DF033D526B82' AND Name = 'PromptRunID')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '8fb1b0f9-47b0-4b84-8249-071541e7f286' OR (EntityID = '43250E35-ECE6-4858-8D36-DF82AE953964' AND Name = 'HumanVerdict')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -8805,9 +9400,72 @@ GO
          )
          VALUES
          (
-            '39b3c6eb-5544-4dc5-a939-5f4de7030d2c',
-            '06EA2DCB-F792-44F3-923C-DF033D526B82', -- Entity: MJ: Graph Extraction Evaluation Items
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '06EA2DCB-F792-44F3-923C-DF033D526B82'),
+            '8fb1b0f9-47b0-4b84-8249-071541e7f286',
+            '43250E35-ECE6-4858-8D36-DF82AE953964', -- Entity: MJ: Graph Extraction Evaluation Items
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '43250E35-ECE6-4858-8D36-DF82AE953964'),
+            'HumanVerdict',
+            'Human Verdict',
+            'Optional D69 human reviewer verdict (Supported, Unsupported, or Uncertain) for sampled predicted items.',
+            'nvarchar',
+            60,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            1,
+            0,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'bfc01798-f0cb-4c1a-9f5a-f91f1a595db9' OR (EntityID = '43250E35-ECE6-4858-8D36-DF82AE953964' AND Name = 'PromptRunID')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'bfc01798-f0cb-4c1a-9f5a-f91f1a595db9',
+            '43250E35-ECE6-4858-8D36-DF82AE953964', -- Entity: MJ: Graph Extraction Evaluation Items
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '43250E35-ECE6-4858-8D36-DF82AE953964'),
             'PromptRunID',
             'Prompt Run ID',
             'Optional link to the MJ: AI Prompt Runs record that extracted this document section.',
@@ -8835,7 +9493,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '0e4cb244-c835-4f9b-aa06-f7c6035cba86' OR (EntityID = '06EA2DCB-F792-44F3-923C-DF033D526B82' AND Name = 'Details')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '458bcc81-a8d8-4739-86bc-569afeb540b5' OR (EntityID = '43250E35-ECE6-4858-8D36-DF82AE953964' AND Name = 'Details')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -8868,12 +9526,12 @@ GO
          )
          VALUES
          (
-            '0e4cb244-c835-4f9b-aa06-f7c6035cba86',
-            '06EA2DCB-F792-44F3-923C-DF033D526B82', -- Entity: MJ: Graph Extraction Evaluation Items
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '06EA2DCB-F792-44F3-923C-DF033D526B82'),
+            '458bcc81-a8d8-4739-86bc-569afeb540b5',
+            '43250E35-ECE6-4858-8D36-DF82AE953964', -- Entity: MJ: Graph Extraction Evaluation Items
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '43250E35-ECE6-4858-8D36-DF82AE953964'),
             'Details',
             'Details',
-            'Optional JSON diagnostic payload for equivalence resolution and mismatch details.',
+            'Optional JSON diagnostic payload for equivalence resolution, judge rationale, and mismatch details.',
             'nvarchar',
             -1,
             0,
@@ -8898,7 +9556,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'd7de78ff-0c7c-41fa-aa24-37570adb95f3' OR (EntityID = '06EA2DCB-F792-44F3-923C-DF033D526B82' AND Name = '__mj_CreatedAt')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'f0df2bbe-ece6-41c3-b4ef-ee0491b57b38' OR (EntityID = '43250E35-ECE6-4858-8D36-DF82AE953964' AND Name = '__mj_CreatedAt')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -8931,9 +9589,9 @@ GO
          )
          VALUES
          (
-            'd7de78ff-0c7c-41fa-aa24-37570adb95f3',
-            '06EA2DCB-F792-44F3-923C-DF033D526B82', -- Entity: MJ: Graph Extraction Evaluation Items
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '06EA2DCB-F792-44F3-923C-DF033D526B82'),
+            'f0df2bbe-ece6-41c3-b4ef-ee0491b57b38',
+            '43250E35-ECE6-4858-8D36-DF82AE953964', -- Entity: MJ: Graph Extraction Evaluation Items
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '43250E35-ECE6-4858-8D36-DF82AE953964'),
             '__mj_CreatedAt',
             'Created At',
             NULL,
@@ -8961,7 +9619,7 @@ GO
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'ffccfe3b-c5d9-412a-a758-c90ed051bd60' OR (EntityID = '06EA2DCB-F792-44F3-923C-DF033D526B82' AND Name = '__mj_UpdatedAt')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'f42534c9-b0a1-45f8-b021-c29a5a4781d0' OR (EntityID = '43250E35-ECE6-4858-8D36-DF82AE953964' AND Name = '__mj_UpdatedAt')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -8994,9 +9652,9 @@ GO
          )
          VALUES
          (
-            'ffccfe3b-c5d9-412a-a758-c90ed051bd60',
-            '06EA2DCB-F792-44F3-923C-DF033D526B82', -- Entity: MJ: Graph Extraction Evaluation Items
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '06EA2DCB-F792-44F3-923C-DF033D526B82'),
+            'f42534c9-b0a1-45f8-b021-c29a5a4781d0',
+            '43250E35-ECE6-4858-8D36-DF82AE953964', -- Entity: MJ: Graph Extraction Evaluation Items
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '43250E35-ECE6-4858-8D36-DF82AE953964'),
             '__mj_UpdatedAt',
             'Updated At',
             NULL,
@@ -9024,357 +9682,401 @@ GO
          )
       END;
 
-/* SQL text to sync entity unique keys (2 added, 0 updated, 0 removed) */
-INSERT INTO [${flyway:defaultSchema}].[EntityUniqueKey] ([ID], [EntityID], [Name], [FieldNames], [FilterDefinition]) VALUES ('66b9829c-e898-4a4a-88ad-292c29aba945', 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', 'UQ_GraphMetricTrigger_Concept_Name', 'GraphConceptID,Name', NULL);
-INSERT INTO [${flyway:defaultSchema}].[EntityUniqueKey] ([ID], [EntityID], [Name], [FieldNames], [FilterDefinition]) VALUES ('29e0f13f-2f0a-4388-a9af-d54ae05e38bb', 'F967CB64-3229-46C8-93BB-C46296A199EF', 'UX_AIAgentLearningCycleProposal_ApprovalRequestID', 'ApprovalRequestID', '([ApprovalRequestID] IS NOT NULL)');
+/* SQL text to sync entity unique keys (4 added, 0 updated, 0 removed) */
+INSERT INTO [${flyway:defaultSchema}].[EntityUniqueKey] ([ID], [EntityID], [Name], [FieldNames], [FilterDefinition]) VALUES ('39131e44-2124-439e-88c0-3105b0a84c6b', '5291692D-106B-45DA-829E-2C844B8C974C', 'UX_GraphMetricTrigEvt_OpenBreach', 'MetricTriggerID', '([EventType]=N''Breached'' AND [Status]=N''Open'')');
+INSERT INTO [${flyway:defaultSchema}].[EntityUniqueKey] ([ID], [EntityID], [Name], [FieldNames], [FilterDefinition]) VALUES ('e8ebc66d-6b4f-4efe-9635-9adc4a435c03', '959B1A71-0C03-41BC-A145-39BF2947A46F', 'UQ_GraphScorecardMeasure_Run_Name_Group', 'ScorecardRunID,MeasureName,MeasureGroup', NULL);
+INSERT INTO [${flyway:defaultSchema}].[EntityUniqueKey] ([ID], [EntityID], [Name], [FieldNames], [FilterDefinition]) VALUES ('9dc2c1c8-5701-426d-a7fd-e8ba4e4f91b1', 'DF5BD994-0306-49A0-8D83-0B4DBC146160', 'UQ_GraphMetricTrigger_Concept_Name', 'GraphConceptID,Name', NULL);
+INSERT INTO [${flyway:defaultSchema}].[EntityUniqueKey] ([ID], [EntityID], [Name], [FieldNames], [FilterDefinition]) VALUES ('d5efdaa8-5478-4776-bc9b-04733869a4ff', 'F967CB64-3229-46C8-93BB-C46296A199EF', 'UX_AIAgentLearningCycleProposal_ApprovalRequestID', 'ApprovalRequestID', '([ApprovalRequestID] IS NOT NULL)');
 
 /* SQL text to sync entity indexes (20 added, 0 updated, 0 removed) */
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '5f078fb5-4ecd-43d7-a583-e0f545be5cce', '03BDCB52-1A3A-408A-8079-879493A8598A', 'IX_GraphEdge_Graph_Status_EdgeType', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND existing.[Name] = 'IX_GraphEdge_Graph_Status_EdgeType');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '6483d5df-42ed-4e04-bf4e-1bcbddca8a28', ei.[ID], '5BC1F666-BD19-4B25-A790-E4BD6453B4D1', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_EdgeType' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'a7222747-8d55-4a7d-8fd8-350b16ed5842', ei.[ID], '453D84D9-2C94-4CB7-BB03-75F83287D5EF', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_EdgeType' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '90654943-696c-41c0-abd5-41b914f67974', ei.[ID], '71F90DE6-B271-4766-AE0A-ADBEF67FB35C', NULL, 3, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_EdgeType' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 3);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'fe905d65-064a-4dda-b300-dc7edafc50e9', '03BDCB52-1A3A-408A-8079-879493A8598A', 'IX_GraphEdge_Graph_Status_Source', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND existing.[Name] = 'IX_GraphEdge_Graph_Status_Source');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '96e6d627-1860-45d6-b507-108aad1ffa0b', ei.[ID], '5BC1F666-BD19-4B25-A790-E4BD6453B4D1', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Source' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '52932e23-1bf4-4b51-8277-5c738a6ddd3e', ei.[ID], '453D84D9-2C94-4CB7-BB03-75F83287D5EF', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Source' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '8b89e4b7-7269-488c-9947-9b329f94e88c', ei.[ID], '51C1997C-7BB6-4974-9D43-71FA0C6D0061', NULL, 3, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Source' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 3);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'b546dc30-6951-4db2-b01c-83568e39b245', ei.[ID], 'B6AD65D4-2F89-4DCF-A51E-DCC8F279D829', NULL, 4, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Source' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 4);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '7f6df60d-d3fc-4643-a124-4156ce9da9e7', ei.[ID], '71F90DE6-B271-4766-AE0A-ADBEF67FB35C', NULL, 5, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Source' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 5);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '3f1e0f20-dc2f-4cb1-8d88-1da8e06a5f2a', ei.[ID], 'C70DA047-5A00-4B2E-9C8F-57C09DBCA697', NULL, 6, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Source' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 6);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'a0cdec60-fc73-450d-a546-ec6a9644abca', ei.[ID], '8AB5EC93-7DE4-4547-9996-1BAD159B650B', NULL, 7, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Source' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 7);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '8ed7598a-c556-4441-8f7a-499dc83310b2', ei.[ID], '4E7B4AC7-8E53-47B0-B9EC-9740D0805ACB', NULL, 8, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Source' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 8);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '07645837-b4f2-463d-b4aa-542a415c0620', ei.[ID], 'FBC1E4DC-CF1C-436F-97D4-1F692E41E23C', NULL, 9, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Source' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 9);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '7c141224-aa98-4601-8497-5dec81d5f21d', ei.[ID], '48065D9D-ABB6-4A30-9535-B7FA7D184220', NULL, 10, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Source' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 10);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '46d9feec-be65-4097-be7d-fa431b9881c6', ei.[ID], '085FBF44-DFBD-4112-85D8-A9AA7363F0B2', NULL, 11, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Source' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 11);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '15c97b5f-bdb1-4d8e-b301-faf4a82adbce', '03BDCB52-1A3A-408A-8079-879493A8598A', 'IX_GraphEdge_Graph_Status_Target', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND existing.[Name] = 'IX_GraphEdge_Graph_Status_Target');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '6494c1b4-5c81-4443-9a2a-63ae92e4249c', ei.[ID], '5BC1F666-BD19-4B25-A790-E4BD6453B4D1', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Target' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'b412a4b4-21e0-4f14-8e20-c29759043b61', ei.[ID], '453D84D9-2C94-4CB7-BB03-75F83287D5EF', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Target' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'a5660287-c8b6-4ba6-82b6-c14f8bb935ff', ei.[ID], 'C70DA047-5A00-4B2E-9C8F-57C09DBCA697', NULL, 3, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Target' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 3);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '86138cd5-4688-4a75-a07a-2d8900c9b76b', ei.[ID], '8AB5EC93-7DE4-4547-9996-1BAD159B650B', NULL, 4, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Target' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 4);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'bb7949eb-6c2b-431b-96f8-0c580d44a20c', ei.[ID], '71F90DE6-B271-4766-AE0A-ADBEF67FB35C', NULL, 5, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Target' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 5);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '601e04d0-5ad0-48a0-9ec1-3efe972801c3', ei.[ID], '51C1997C-7BB6-4974-9D43-71FA0C6D0061', NULL, 6, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Target' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 6);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'f2005169-71dd-425b-9e6d-d819e3570a86', ei.[ID], 'B6AD65D4-2F89-4DCF-A51E-DCC8F279D829', NULL, 7, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Target' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 7);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'e0961e99-54a4-4d7a-8a8f-412bab858419', ei.[ID], '4E7B4AC7-8E53-47B0-B9EC-9740D0805ACB', NULL, 8, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Target' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 8);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'e763d492-7eee-488d-a875-05b5c602ab14', ei.[ID], 'FBC1E4DC-CF1C-436F-97D4-1F692E41E23C', NULL, 9, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Target' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 9);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '6e9fed18-4ad4-41fb-b8f4-eb0c737b88cc', ei.[ID], '48065D9D-ABB6-4A30-9535-B7FA7D184220', NULL, 10, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Target' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 10);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'e3b24123-a978-4a0c-b871-4f8f6b50ad80', ei.[ID], '085FBF44-DFBD-4112-85D8-A9AA7363F0B2', NULL, 11, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Target' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 11);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '6217bc81-9349-47c2-8b35-1ab7b3b65e21', '0490AB4B-2B60-461A-94BC-4DB792B0D62F', 'IX_AIAgentContextItem_Concept_Event', 'BTree', 'NONCLUSTERED', 0, 0, 0, '([GraphConceptID] IS NOT NULL)', 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '0490AB4B-2B60-461A-94BC-4DB792B0D62F' AND existing.[Name] = 'IX_AIAgentContextItem_Concept_Event');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'e7e623c8-ae9a-486a-a449-4273b22ef2ba', ei.[ID], '29462809-82FB-48BD-A6DE-1E0147646D94', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '0490AB4B-2B60-461A-94BC-4DB792B0D62F' AND ei.[Name] = 'IX_AIAgentContextItem_Concept_Event' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'faebcb83-dcf1-4fca-8e4c-cf72ab575c8d', ei.[ID], '7F86331B-300F-4E87-BCD3-3FB9BA503957', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '0490AB4B-2B60-461A-94BC-4DB792B0D62F' AND ei.[Name] = 'IX_AIAgentContextItem_Concept_Event' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '024f0a39-78d4-463c-bb00-ce36adcae30f', '0490AB4B-2B60-461A-94BC-4DB792B0D62F', 'IX_AIAgentContextItem_Note_Event', 'BTree', 'NONCLUSTERED', 0, 0, 0, '([AgentNoteID] IS NOT NULL)', 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '0490AB4B-2B60-461A-94BC-4DB792B0D62F' AND existing.[Name] = 'IX_AIAgentContextItem_Note_Event');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '450241bd-5f0d-4a99-98b2-ea530dd119c3', ei.[ID], '9360105D-937C-4FC6-8FD5-7B9A3C2304D7', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '0490AB4B-2B60-461A-94BC-4DB792B0D62F' AND ei.[Name] = 'IX_AIAgentContextItem_Note_Event' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'b2d78177-73e2-419b-bd2c-f008fe5e15ec', ei.[ID], '7F86331B-300F-4E87-BCD3-3FB9BA503957', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '0490AB4B-2B60-461A-94BC-4DB792B0D62F' AND ei.[Name] = 'IX_AIAgentContextItem_Note_Event' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'b896f09d-cfec-4ea5-b2ec-19a84073d627', '06EA2DCB-F792-44F3-923C-DF033D526B82', 'IX_GraphExtEvalItem_Run_Doc', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '06EA2DCB-F792-44F3-923C-DF033D526B82' AND existing.[Name] = 'IX_GraphExtEvalItem_Run_Doc');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'b29f9b0a-7c13-4ca8-92da-dca0f9680370', ei.[ID], 'B82976F6-6E4D-494B-A04C-184AC4334C74', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '06EA2DCB-F792-44F3-923C-DF033D526B82' AND ei.[Name] = 'IX_GraphExtEvalItem_Run_Doc' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '1f6cd520-1d6b-4d51-90ae-b7c9dd79c066', ei.[ID], '93359502-B256-4115-8A07-A2F4D2D15591', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '06EA2DCB-F792-44F3-923C-DF033D526B82' AND ei.[Name] = 'IX_GraphExtEvalItem_Run_Doc' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'e1a9578e-c22e-4ad4-898a-1a0e7736eb58', '06EA2DCB-F792-44F3-923C-DF033D526B82', 'IX_GraphExtEvalItem_Run_Kind_Outcome', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '06EA2DCB-F792-44F3-923C-DF033D526B82' AND existing.[Name] = 'IX_GraphExtEvalItem_Run_Kind_Outcome');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'e0b4b1ae-bc2a-426b-9d40-e0a0a96e1427', ei.[ID], 'B82976F6-6E4D-494B-A04C-184AC4334C74', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '06EA2DCB-F792-44F3-923C-DF033D526B82' AND ei.[Name] = 'IX_GraphExtEvalItem_Run_Kind_Outcome' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '22113f87-502a-4611-ab1d-be767b4725da', ei.[ID], 'F71D20E5-A70F-416C-9794-4706BB2156E4', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '06EA2DCB-F792-44F3-923C-DF033D526B82' AND ei.[Name] = 'IX_GraphExtEvalItem_Run_Kind_Outcome' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '351ae193-cf73-47eb-a9e3-4e2f2bd1e3ed', ei.[ID], 'FC13B0F7-3370-4C16-80D8-BBD6BEC50AAF', NULL, 3, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '06EA2DCB-F792-44F3-923C-DF033D526B82' AND ei.[Name] = 'IX_GraphExtEvalItem_Run_Kind_Outcome' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 3);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '0a712602-07a2-4218-9af8-05fb0ad82063', '06EA2DCB-F792-44F3-923C-DF033D526B82', 'PK_GraphExtractionEvaluationItem', 'BTree', 'CLUSTERED', 1, 1, 1, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '06EA2DCB-F792-44F3-923C-DF033D526B82' AND existing.[Name] = 'PK_GraphExtractionEvaluationItem');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '17441a0c-09e7-4c6c-8121-3bd1cf94e1f5', ei.[ID], 'ADD1FFEE-FCD3-4464-9357-946D656A2C34', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '06EA2DCB-F792-44F3-923C-DF033D526B82' AND ei.[Name] = 'PK_GraphExtractionEvaluationItem' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'd6be8911-a7ce-43d6-a4fc-ffd01b7fb674', '2CC24F2C-6C7C-4EC8-BDA7-3FDBBEC4535D', 'IX_GraphConcept_Graph_Status_Type', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '2CC24F2C-6C7C-4EC8-BDA7-3FDBBEC4535D' AND existing.[Name] = 'IX_GraphConcept_Graph_Status_Type');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '1b26ad5a-7583-46a7-beb7-11d7a906b451', ei.[ID], 'ED274A84-5C8F-4BB9-9150-1F0271F59690', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '2CC24F2C-6C7C-4EC8-BDA7-3FDBBEC4535D' AND ei.[Name] = 'IX_GraphConcept_Graph_Status_Type' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '56b6a517-a4f6-487f-81fe-4933fc45b0de', ei.[ID], 'CA124920-B79D-4D01-BB93-C3E46A8E7DAC', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '2CC24F2C-6C7C-4EC8-BDA7-3FDBBEC4535D' AND ei.[Name] = 'IX_GraphConcept_Graph_Status_Type' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '63c74e4b-edde-4537-bae2-26236bb10bf4', ei.[ID], 'CF7C02AC-ED11-4D8E-A4CE-8E7528D1C2D1', NULL, 3, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '2CC24F2C-6C7C-4EC8-BDA7-3FDBBEC4535D' AND ei.[Name] = 'IX_GraphConcept_Graph_Status_Type' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 3);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'ee8f08f6-b3da-4fdc-81ac-567020536fd5', ei.[ID], 'F66C886D-42EA-4FC0-87B2-2C1D9E723BA5', NULL, 4, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '2CC24F2C-6C7C-4EC8-BDA7-3FDBBEC4535D' AND ei.[Name] = 'IX_GraphConcept_Graph_Status_Type' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 4);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'c5015f4d-793c-4b89-9d39-67ce9c452aee', ei.[ID], 'C5F78EEB-7770-4947-BD75-73EA8BDFE29A', NULL, 5, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '2CC24F2C-6C7C-4EC8-BDA7-3FDBBEC4535D' AND ei.[Name] = 'IX_GraphConcept_Graph_Status_Type' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 5);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '68c01a8f-2b47-468d-bdb6-2ad7ea64be76', ei.[ID], 'E7FCAEC2-A343-491A-9CF9-7E0BAC1DF83A', NULL, 6, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '2CC24F2C-6C7C-4EC8-BDA7-3FDBBEC4535D' AND ei.[Name] = 'IX_GraphConcept_Graph_Status_Type' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 6);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '4748eef9-fd29-4054-b53a-387d0f4eda94', ei.[ID], '62975D85-0871-4EA5-9F57-87156956D1C1', NULL, 7, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '2CC24F2C-6C7C-4EC8-BDA7-3FDBBEC4535D' AND ei.[Name] = 'IX_GraphConcept_Graph_Status_Type' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 7);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'a0f2fc9e-0455-479a-a0ff-1b39b6faed97', '6CAB2357-EA72-4111-B262-772D7275C0D5', 'IX_GraphExtEvalRun_Corpus_Tier_StartedAt', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND existing.[Name] = 'IX_GraphExtEvalRun_Corpus_Tier_StartedAt');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'e5f03a63-51df-424f-8330-2a59ebe3b437', ei.[ID], '24F86DD0-AFDF-4F33-B3D5-E430918D00A3', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND ei.[Name] = 'IX_GraphExtEvalRun_Corpus_Tier_StartedAt' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '250c816e-b5a1-4d87-a543-36ae9fe02d52', ei.[ID], '2909F1B3-0B91-443B-80D9-03C367FEBA30', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND ei.[Name] = 'IX_GraphExtEvalRun_Corpus_Tier_StartedAt' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '48025cdc-f576-431d-8f83-cc8535d865db', ei.[ID], '6A8D9AC6-7B62-4CF9-8BAF-70EB57DDD15D', NULL, 3, 'Key', 'DESC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND ei.[Name] = 'IX_GraphExtEvalRun_Corpus_Tier_StartedAt' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 3);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '268eade5-cf39-4aae-a09a-541b3ba45053', '6CAB2357-EA72-4111-B262-772D7275C0D5', 'PK_GraphExtractionEvaluationRun', 'BTree', 'CLUSTERED', 1, 1, 1, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND existing.[Name] = 'PK_GraphExtractionEvaluationRun');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'b38730e7-4e70-4c2a-97ba-196bc1c7e5e1', ei.[ID], 'A615EDF5-C43A-4D69-806B-9BBF4F20F0C4', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND ei.[Name] = 'PK_GraphExtractionEvaluationRun' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'fb2d9eca-fb6a-4f25-a80e-b2023272dad4', 'B65A512E-D075-48E0-99A6-21BB40857534', 'IX_GraphScorecardRun_Graph_StartedAt', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534' AND existing.[Name] = 'IX_GraphScorecardRun_Graph_StartedAt');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '9a1f3816-9d4c-44ca-a5ae-6635a640f54e', ei.[ID], 'C8E11BB0-2AA7-4AB7-84F3-9BAF646541D6', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534' AND ei.[Name] = 'IX_GraphScorecardRun_Graph_StartedAt' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '664616f9-78bf-4c03-9795-172ea9cc205d', ei.[ID], '4F510499-0A8C-4C5D-834B-9897352C0747', NULL, 2, 'Key', 'DESC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534' AND ei.[Name] = 'IX_GraphScorecardRun_Graph_StartedAt' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '74e374f1-9c9f-42f4-8478-d73fa2796257', 'B65A512E-D075-48E0-99A6-21BB40857534', 'PK_GraphScorecardRun', 'BTree', 'CLUSTERED', 1, 1, 1, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534' AND existing.[Name] = 'PK_GraphScorecardRun');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '5e1e3565-25fd-4241-8bce-d5ce63cae8ba', ei.[ID], '21D7DFDF-4DE8-46BE-9344-6F02F9CD7FA3', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534' AND ei.[Name] = 'PK_GraphScorecardRun' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '1d251f73-ca8d-4a2a-8090-dc74774d53e8', 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', 'PK_GraphMetricTrigger', 'BTree', 'CLUSTERED', 1, 1, 1, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND existing.[Name] = 'PK_GraphMetricTrigger');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '906c9ee1-2313-43ef-a766-89a56098d640', ei.[ID], '41A49930-0594-4C55-B0B1-3DE15734C6BA', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND ei.[Name] = 'PK_GraphMetricTrigger' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '8fb83cc4-f942-4ce8-9cc3-c80550c508a8', 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', 'UQ_GraphMetricTrigger_Concept_Name', 'BTree', 'NONCLUSTERED', 1, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND existing.[Name] = 'UQ_GraphMetricTrigger_Concept_Name');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '719bfbef-bfca-4a4b-9be2-d18ee84cf6b9', ei.[ID], '03E9F336-8F64-4C8E-8890-218A00D55152', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND ei.[Name] = 'UQ_GraphMetricTrigger_Concept_Name' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '0f0c1a4e-1719-4efe-a818-38a75ddcfe86', ei.[ID], 'CCC1C505-FA87-4AD5-8EBA-3A56DABA5848', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND ei.[Name] = 'UQ_GraphMetricTrigger_Concept_Name' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'fa6543e5-2330-4f6e-801a-d9112a13f6b4', 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D', 'IX_GraphMetricTrigEvt_Concept_Status', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND existing.[Name] = 'IX_GraphMetricTrigEvt_Concept_Status');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '9d066e6c-dc78-43cb-a698-e89af32fe88b', ei.[ID], '19873BA0-5E6E-4A55-AC6F-5749B84DDA60', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND ei.[Name] = 'IX_GraphMetricTrigEvt_Concept_Status' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '2338cfb9-c10f-4eca-b130-3990b6a12140', ei.[ID], 'DCAE4FE9-5E6C-4D47-8593-185350B2C1EC', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND ei.[Name] = 'IX_GraphMetricTrigEvt_Concept_Status' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'ee6c7573-34aa-4df1-843f-402a6c60a67c', 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D', 'IX_GraphMetricTrigEvt_Trigger_Time', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND existing.[Name] = 'IX_GraphMetricTrigEvt_Trigger_Time');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '5aec97c6-38cf-41c5-9a67-00c4ea45ebab', ei.[ID], 'F0103504-099F-4627-BD90-0E8621DFC3B8', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND ei.[Name] = 'IX_GraphMetricTrigEvt_Trigger_Time' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'd96564db-4a28-467e-9b60-27a5c34e2acf', ei.[ID], 'AB11D31F-C2E2-42C8-B121-B477FD19E75C', NULL, 2, 'Key', 'DESC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND ei.[Name] = 'IX_GraphMetricTrigEvt_Trigger_Time' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'e817fc22-fbe8-4230-b369-a21646572b55', 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D', 'PK_GraphMetricTriggerEvent', 'BTree', 'CLUSTERED', 1, 1, 1, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND existing.[Name] = 'PK_GraphMetricTriggerEvent');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '5e75088b-bea8-4097-b1be-0bf081989fa7', ei.[ID], 'A3635700-591C-46CF-AA98-A9E3A20B551B', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND ei.[Name] = 'PK_GraphMetricTriggerEvent' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '2929fe71-0f77-4185-b23c-f46b282bb65b', 'F967CB64-3229-46C8-93BB-C46296A199EF', 'IX_AIAgentProposal_Status_Strategy', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'F967CB64-3229-46C8-93BB-C46296A199EF' AND existing.[Name] = 'IX_AIAgentProposal_Status_Strategy');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'dbe662a3-5588-4f4a-894b-9e3304d628ba', ei.[ID], '2DAEE7EE-86A5-4997-B070-68DDCEFE4B5A', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'F967CB64-3229-46C8-93BB-C46296A199EF' AND ei.[Name] = 'IX_AIAgentProposal_Status_Strategy' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '0f8319da-a51e-4806-90bf-e979cdf48a9a', ei.[ID], '766EF22C-A30B-4220-8381-007535068614', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'F967CB64-3229-46C8-93BB-C46296A199EF' AND ei.[Name] = 'IX_AIAgentProposal_Status_Strategy' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '33fa0c94-d1a5-4daf-99d9-364d1e91c6a3', ei.[ID], '8BD2C34C-6A17-4CE8-B862-E175AB6CA0D8', NULL, 3, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'F967CB64-3229-46C8-93BB-C46296A199EF' AND ei.[Name] = 'IX_AIAgentProposal_Status_Strategy' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 3);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'eb449673-4fa2-4b46-8f1f-665c2ac54adf', 'F967CB64-3229-46C8-93BB-C46296A199EF', 'UX_AIAgentLearningCycleProposal_ApprovalRequestID', 'BTree', 'NONCLUSTERED', 1, 0, 0, '([ApprovalRequestID] IS NOT NULL)', 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'F967CB64-3229-46C8-93BB-C46296A199EF' AND existing.[Name] = 'UX_AIAgentLearningCycleProposal_ApprovalRequestID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '70746c67-eca7-4ba6-800e-efa94804205b', ei.[ID], '916FDBFC-E213-4AA4-B994-D3F8CB20B32C', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'F967CB64-3229-46C8-93BB-C46296A199EF' AND ei.[Name] = 'UX_AIAgentLearningCycleProposal_ApprovalRequestID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '1e9de410-fedb-4eb0-823a-4dfb1a5fb827', '03BDCB52-1A3A-408A-8079-879493A8598A', 'IX_GraphEdge_Graph_Status_Source', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND existing.[Name] = 'IX_GraphEdge_Graph_Status_Source');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '054838e0-6d74-4e8e-87b9-40356713b563', ei.[ID], '5BC1F666-BD19-4B25-A790-E4BD6453B4D1', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Source' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'fa3db540-f416-4e30-aecb-f91672ad4c20', ei.[ID], '453D84D9-2C94-4CB7-BB03-75F83287D5EF', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Source' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'a22803bb-c095-41ca-a5ef-dab331a519f2', ei.[ID], '51C1997C-7BB6-4974-9D43-71FA0C6D0061', NULL, 3, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Source' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 3);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'd0713fe0-c32a-4282-9449-4bbf098249d6', ei.[ID], 'B6AD65D4-2F89-4DCF-A51E-DCC8F279D829', NULL, 4, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Source' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 4);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'c16ebd23-85d8-4379-b561-a2e78eab7458', ei.[ID], '71F90DE6-B271-4766-AE0A-ADBEF67FB35C', NULL, 5, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Source' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 5);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '914d91c6-b6c5-4265-8282-22c959f840cd', ei.[ID], 'C70DA047-5A00-4B2E-9C8F-57C09DBCA697', NULL, 6, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Source' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 6);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'e988d8b2-6384-465b-8e9c-5acbb363b907', ei.[ID], '8AB5EC93-7DE4-4547-9996-1BAD159B650B', NULL, 7, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Source' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 7);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'ec172e54-9750-45e8-955c-a8be3e047837', ei.[ID], '4E7B4AC7-8E53-47B0-B9EC-9740D0805ACB', NULL, 8, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Source' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 8);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '857ec336-fedc-4087-aa96-597e6296da9f', ei.[ID], 'FBC1E4DC-CF1C-436F-97D4-1F692E41E23C', NULL, 9, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Source' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 9);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'fefed940-4a9b-4df2-bfa6-6163a1a22d69', ei.[ID], '48065D9D-ABB6-4A30-9535-B7FA7D184220', NULL, 10, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Source' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 10);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '9cb9e8fe-24c3-4184-b27d-2b5d737f79d0', ei.[ID], '085FBF44-DFBD-4112-85D8-A9AA7363F0B2', NULL, 11, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Source' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 11);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'da75dd43-8885-4cc3-9fc9-57b8cd1cf9b0', '03BDCB52-1A3A-408A-8079-879493A8598A', 'IX_GraphEdge_Graph_Status_Target', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND existing.[Name] = 'IX_GraphEdge_Graph_Status_Target');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '5e5c175b-b0ab-4800-9a6c-ee53e1417400', ei.[ID], '5BC1F666-BD19-4B25-A790-E4BD6453B4D1', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Target' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '36889013-8577-46b8-b246-73e558ab96d0', ei.[ID], '453D84D9-2C94-4CB7-BB03-75F83287D5EF', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Target' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '209501d3-6403-452d-b62e-6e7aaf4e6058', ei.[ID], 'C70DA047-5A00-4B2E-9C8F-57C09DBCA697', NULL, 3, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Target' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 3);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '8c1a47d5-1b2e-48b6-a8bb-9ea953d01063', ei.[ID], '8AB5EC93-7DE4-4547-9996-1BAD159B650B', NULL, 4, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Target' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 4);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'a31f1797-9850-4078-98a3-1a625b8c6154', ei.[ID], '71F90DE6-B271-4766-AE0A-ADBEF67FB35C', NULL, 5, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Target' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 5);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '4a848413-7652-429f-b5a5-e96f3f80d4ac', ei.[ID], '51C1997C-7BB6-4974-9D43-71FA0C6D0061', NULL, 6, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Target' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 6);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '05084da2-a1ca-4ac3-887d-0428aa96575c', ei.[ID], 'B6AD65D4-2F89-4DCF-A51E-DCC8F279D829', NULL, 7, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Target' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 7);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '01f88039-8d26-4dec-b657-8a85471476c9', ei.[ID], '4E7B4AC7-8E53-47B0-B9EC-9740D0805ACB', NULL, 8, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Target' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 8);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'd2085cfb-b846-4773-b6fc-d252c196d074', ei.[ID], 'FBC1E4DC-CF1C-436F-97D4-1F692E41E23C', NULL, 9, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Target' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 9);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '598d8d18-9d7a-4ffd-a4cd-4fd50f4dba8f', ei.[ID], '48065D9D-ABB6-4A30-9535-B7FA7D184220', NULL, 10, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Target' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 10);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'df75080b-c065-4e62-9f3d-06a9c845636a', ei.[ID], '085FBF44-DFBD-4112-85D8-A9AA7363F0B2', NULL, 11, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '03BDCB52-1A3A-408A-8079-879493A8598A' AND ei.[Name] = 'IX_GraphEdge_Graph_Status_Target' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 11);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '20daed8c-d1c5-47b6-ac91-44f39b99856c', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', 'IX_GraphScorecardRun_Graph_StartedAt', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND existing.[Name] = 'IX_GraphScorecardRun_Graph_StartedAt');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '18d38ae4-15b1-421f-a249-dc8674c5ff97', ei.[ID], '84BFA863-5821-4C8A-AA98-33F71A4C7FFF', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND ei.[Name] = 'IX_GraphScorecardRun_Graph_StartedAt' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'a65696dd-c559-4626-9cf8-0cb16471984f', ei.[ID], 'E862AD5F-066B-4DF7-8C43-340661134AFE', NULL, 2, 'Key', 'DESC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND ei.[Name] = 'IX_GraphScorecardRun_Graph_StartedAt' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '730c1592-d2e9-4c4b-af1e-bc9d1a752985', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', 'PK_GraphScorecardRun', 'BTree', 'CLUSTERED', 1, 1, 1, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND existing.[Name] = 'PK_GraphScorecardRun');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'de39e65f-b414-4ad5-a80d-89c3ba2e6d73', ei.[ID], '65AF9973-2208-43FB-937D-60AD26392E75', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND ei.[Name] = 'PK_GraphScorecardRun' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'de84355d-9b37-44f2-9834-3b3026201764', '1CFE3152-0862-4D30-AFA8-33239B22AF39', 'IX_GraphExtEvalRun_Corpus_Tier_StartedAt', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND existing.[Name] = 'IX_GraphExtEvalRun_Corpus_Tier_StartedAt');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '7128b3d0-68fc-4e29-94ab-bf3d263d46b1', ei.[ID], 'DE3603D3-7975-4C56-BA90-7BC86C0E9508', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND ei.[Name] = 'IX_GraphExtEvalRun_Corpus_Tier_StartedAt' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '37518b07-443b-4ce8-afb3-56622509dd4f', ei.[ID], '4DA3DA9A-CAB6-4440-8BF0-E82EAB3C81C4', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND ei.[Name] = 'IX_GraphExtEvalRun_Corpus_Tier_StartedAt' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '9cf15622-3597-4792-b4bc-4b0784b83e41', ei.[ID], '4D6FB3CB-1758-46B3-B295-9F68905E800B', NULL, 3, 'Key', 'DESC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND ei.[Name] = 'IX_GraphExtEvalRun_Corpus_Tier_StartedAt' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 3);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '90d3e718-ae96-491f-a3e8-054c88e85a3f', '1CFE3152-0862-4D30-AFA8-33239B22AF39', 'PK_GraphExtractionEvaluationRun', 'BTree', 'CLUSTERED', 1, 1, 1, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND existing.[Name] = 'PK_GraphExtractionEvaluationRun');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '3e06753f-f6db-47f8-8f59-1ffee9de4231', ei.[ID], '3C6901EB-7022-43BF-922D-077F05E68160', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND ei.[Name] = 'PK_GraphExtractionEvaluationRun' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '6245a6cc-7ef1-419c-a43e-40ae0bfeecbc', '43250E35-ECE6-4858-8D36-DF82AE953964', 'IX_GraphExtEvalItem_Run_Doc', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '43250E35-ECE6-4858-8D36-DF82AE953964' AND existing.[Name] = 'IX_GraphExtEvalItem_Run_Doc');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'e0d0bdcf-2250-41e9-a2de-54220fa6b335', ei.[ID], 'EEF916D8-FEFA-42A2-91DB-2A9338A6FCBD', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '43250E35-ECE6-4858-8D36-DF82AE953964' AND ei.[Name] = 'IX_GraphExtEvalItem_Run_Doc' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '4b7d6333-6cbe-4e82-a2d5-6accca94536a', ei.[ID], '4B3E793E-856A-400C-95F3-07542B988BD2', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '43250E35-ECE6-4858-8D36-DF82AE953964' AND ei.[Name] = 'IX_GraphExtEvalItem_Run_Doc' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '6a584e8b-93a6-47be-949d-9568cb129d87', '43250E35-ECE6-4858-8D36-DF82AE953964', 'IX_GraphExtEvalItem_Run_Kind_Outcome', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '43250E35-ECE6-4858-8D36-DF82AE953964' AND existing.[Name] = 'IX_GraphExtEvalItem_Run_Kind_Outcome');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '11e9eab3-10eb-44c3-985a-03a749282433', ei.[ID], 'EEF916D8-FEFA-42A2-91DB-2A9338A6FCBD', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '43250E35-ECE6-4858-8D36-DF82AE953964' AND ei.[Name] = 'IX_GraphExtEvalItem_Run_Kind_Outcome' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'ff4f871b-ceab-40e5-851b-4af478e6a86b', ei.[ID], '422AAAD7-BE82-4601-8EF5-4B1CD27FBC01', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '43250E35-ECE6-4858-8D36-DF82AE953964' AND ei.[Name] = 'IX_GraphExtEvalItem_Run_Kind_Outcome' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '8e89e4b0-9e8c-4186-bbc8-33d3e956e4e7', ei.[ID], '26771B8B-B395-4C45-A0E6-5CC865D20C0E', NULL, 3, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '43250E35-ECE6-4858-8D36-DF82AE953964' AND ei.[Name] = 'IX_GraphExtEvalItem_Run_Kind_Outcome' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 3);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '0c3095ab-5b73-467f-813d-4bb84b4aabf6', '43250E35-ECE6-4858-8D36-DF82AE953964', 'PK_GraphExtractionEvaluationItem', 'BTree', 'CLUSTERED', 1, 1, 1, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '43250E35-ECE6-4858-8D36-DF82AE953964' AND existing.[Name] = 'PK_GraphExtractionEvaluationItem');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'fb88f5f6-5525-484d-8a87-7af076976af7', ei.[ID], '7AFC0796-23D9-4381-88FF-F6D02039CB4C', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '43250E35-ECE6-4858-8D36-DF82AE953964' AND ei.[Name] = 'PK_GraphExtractionEvaluationItem' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '87e53916-6b05-41b9-be9a-d35dc113ac56', '5291692D-106B-45DA-829E-2C844B8C974C', 'IX_GraphMetricTrigEvt_Graph_Status', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C' AND existing.[Name] = 'IX_GraphMetricTrigEvt_Graph_Status');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'bc87809d-b91b-43ca-b22d-3a28105a1e6a', ei.[ID], 'B9AEFBF8-4646-47E2-88EA-3246AFA76909', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C' AND ei.[Name] = 'IX_GraphMetricTrigEvt_Graph_Status' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '84728e00-a1d4-48ca-8124-9ea696cc8921', ei.[ID], '4510511C-B053-45C4-9215-7730E20497EF', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C' AND ei.[Name] = 'IX_GraphMetricTrigEvt_Graph_Status' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '96662748-2155-4fff-b8e7-aa8c58cbbd5b', '5291692D-106B-45DA-829E-2C844B8C974C', 'IX_GraphMetricTrigEvt_Trigger_Time', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C' AND existing.[Name] = 'IX_GraphMetricTrigEvt_Trigger_Time');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'f8cc5d72-518e-449e-92ab-8543041a36aa', ei.[ID], '8A9649EA-4970-4FFA-89F8-42351E604609', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C' AND ei.[Name] = 'IX_GraphMetricTrigEvt_Trigger_Time' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '5be13fe5-64f1-46a8-8fa3-050a84965f79', ei.[ID], 'A9615E2E-9127-4A80-AAD9-F58150215BAE', NULL, 2, 'Key', 'DESC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C' AND ei.[Name] = 'IX_GraphMetricTrigEvt_Trigger_Time' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '17d33ae7-c731-4b4c-9c76-68948ffa71c6', '5291692D-106B-45DA-829E-2C844B8C974C', 'PK_GraphMetricTriggerEvent', 'BTree', 'CLUSTERED', 1, 1, 1, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C' AND existing.[Name] = 'PK_GraphMetricTriggerEvent');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '4aadef87-9094-4411-a74d-c884a16f8697', ei.[ID], '83E3F9E3-8F90-4688-9ACA-F90DC2622646', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C' AND ei.[Name] = 'PK_GraphMetricTriggerEvent' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '6e62e3ca-b7f6-4efb-8b29-2584ca820cf5', '5291692D-106B-45DA-829E-2C844B8C974C', 'UX_GraphMetricTrigEvt_OpenBreach', 'BTree', 'NONCLUSTERED', 1, 0, 0, '([EventType]=N''Breached'' AND [Status]=N''Open'')', 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C' AND existing.[Name] = 'UX_GraphMetricTrigEvt_OpenBreach');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'ec88a248-2912-4bc6-8a84-8f0b53a9cdd6', ei.[ID], '8A9649EA-4970-4FFA-89F8-42351E604609', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C' AND ei.[Name] = 'UX_GraphMetricTrigEvt_OpenBreach' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '7b076ed2-a242-4a1c-88b5-be76e9b21088', '959B1A71-0C03-41BC-A145-39BF2947A46F', 'IX_GraphScorecardMeasure_Run_HoldsMerge', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND existing.[Name] = 'IX_GraphScorecardMeasure_Run_HoldsMerge');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'b2611cd9-4592-4dee-89a4-6b4133b05b42', ei.[ID], '9D5A5123-1369-48D2-8D79-074D9E2BEF68', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND ei.[Name] = 'IX_GraphScorecardMeasure_Run_HoldsMerge' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '58b48efa-acfa-459f-a56a-96d650c08287', ei.[ID], 'CBC0AB58-F6DA-4AA8-8C1D-54F69F45C7A2', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND ei.[Name] = 'IX_GraphScorecardMeasure_Run_HoldsMerge' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'b8846f56-363f-42f1-b57a-d72eb023d4a6', ei.[ID], 'B61CFF4B-6A13-45E7-BAB5-FEA67F9FE07B', NULL, 3, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND ei.[Name] = 'IX_GraphScorecardMeasure_Run_HoldsMerge' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 3);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '119e951e-e116-4f0c-a242-6b8466599bf9', '959B1A71-0C03-41BC-A145-39BF2947A46F', 'PK_GraphScorecardMeasure', 'BTree', 'CLUSTERED', 1, 1, 1, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND existing.[Name] = 'PK_GraphScorecardMeasure');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '50f8cf4e-b5ad-49e3-9da0-0ccd2d1de8d9', ei.[ID], '4E1D03AB-A4B8-4901-A5D4-BA016AA1B98F', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND ei.[Name] = 'PK_GraphScorecardMeasure' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'a1226601-833d-464a-aaff-4a5daf8ae07b', '959B1A71-0C03-41BC-A145-39BF2947A46F', 'UQ_GraphScorecardMeasure_Run_Name_Group', 'BTree', 'NONCLUSTERED', 1, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND existing.[Name] = 'UQ_GraphScorecardMeasure_Run_Name_Group');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'e8ca3fc9-177c-4569-aa9f-c76a706a9daf', ei.[ID], '9D5A5123-1369-48D2-8D79-074D9E2BEF68', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND ei.[Name] = 'UQ_GraphScorecardMeasure_Run_Name_Group' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'e314cdc1-60e3-457f-99a5-81c7c4369bcd', ei.[ID], 'FF7232DB-E112-4334-A3ED-D7CA519B4BA8', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND ei.[Name] = 'UQ_GraphScorecardMeasure_Run_Name_Group' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'a79e48a8-ddb2-447c-b7d1-d1aae73738ac', ei.[ID], '7759DFBC-CC49-4B19-BD69-B004464A27F3', NULL, 3, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND ei.[Name] = 'UQ_GraphScorecardMeasure_Run_Name_Group' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 3);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '33a0e08e-ef00-469f-921d-f4af0ca30688', 'DF5BD994-0306-49A0-8D83-0B4DBC146160', 'IX_GraphMetricTrigger_Graph_Active', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND existing.[Name] = 'IX_GraphMetricTrigger_Graph_Active');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'eb46055b-7f82-4a04-805b-954c900ce9dc', ei.[ID], 'C4668983-B4FE-4805-8EC5-CB9DC1482CFA', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND ei.[Name] = 'IX_GraphMetricTrigger_Graph_Active' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'dbc0b660-24f4-4268-aaf4-0dd03e9f52b8', ei.[ID], '118AA9C0-08DB-46BE-BEA2-551D93C55CA1', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND ei.[Name] = 'IX_GraphMetricTrigger_Graph_Active' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'baffca62-3897-42f6-8f8c-7eacb682e6a8', 'DF5BD994-0306-49A0-8D83-0B4DBC146160', 'PK_GraphMetricTrigger', 'BTree', 'CLUSTERED', 1, 1, 1, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND existing.[Name] = 'PK_GraphMetricTrigger');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '144ec81d-d646-4a54-824d-1f7a3d8e2a62', ei.[ID], '4155A71B-ADC5-4684-80C2-2245FEA4AD27', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND ei.[Name] = 'PK_GraphMetricTrigger' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'c5e6641b-3bdf-4c37-ac2a-ee9e7d6faf82', 'DF5BD994-0306-49A0-8D83-0B4DBC146160', 'UQ_GraphMetricTrigger_Concept_Name', 'BTree', 'NONCLUSTERED', 1, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND existing.[Name] = 'UQ_GraphMetricTrigger_Concept_Name');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'cc006cbf-a5f7-421a-8d44-4873e9928723', ei.[ID], '285A5EF7-BE4F-4CCE-9C2E-88E5546A4CDA', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND ei.[Name] = 'UQ_GraphMetricTrigger_Concept_Name' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'df82bcd8-d25a-411b-bc2e-b6a317b0b7d1', ei.[ID], 'EB5C2EF9-15AD-4F8A-B8C4-950C84EB8528', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND ei.[Name] = 'UQ_GraphMetricTrigger_Concept_Name' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'd8099923-6ae7-4a1b-bb11-6884d28e6c53', 'F967CB64-3229-46C8-93BB-C46296A199EF', 'UX_AIAgentLearningCycleProposal_ApprovalRequestID', 'BTree', 'NONCLUSTERED', 1, 0, 0, '([ApprovalRequestID] IS NOT NULL)', 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'F967CB64-3229-46C8-93BB-C46296A199EF' AND existing.[Name] = 'UX_AIAgentLearningCycleProposal_ApprovalRequestID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'ab75e022-f7e7-47c5-8ba3-0c2eb3df86b3', ei.[ID], '916FDBFC-E213-4AA4-B994-D3F8CB20B32C', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'F967CB64-3229-46C8-93BB-C46296A199EF' AND ei.[Name] = 'UX_AIAgentLearningCycleProposal_ApprovalRequestID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
 
-/* SQL text to sync 3 entity field value row(s) for entity field ID 7F3F000B-746C-469A-BDE6-3096E60FAA3D */
+/* SQL text to sync 8 entity field value row(s) for entity field ID 644D511F-4FC8-4BD9-AC4C-573BED2BFC38 */
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('006a28ce-42f7-4696-ac27-099b22058360', '7F3F000B-746C-469A-BDE6-3096E60FAA3D', 1, 'Breached', 'Breached', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('f2772fc0-92b3-4c0a-8a6c-65a64f6b7e3f', '644D511F-4FC8-4BD9-AC4C-573BED2BFC38', 1, 'Equal', 'Equal', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('2b82252d-400b-4e0b-8546-d469c9695020', '7F3F000B-746C-469A-BDE6-3096E60FAA3D', 2, 'Error', 'Error', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('c257c7ce-0e41-488a-9be1-8549481bd71d', '644D511F-4FC8-4BD9-AC4C-573BED2BFC38', 2, 'Greater Than', 'Greater Than', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('529c6ab2-a440-4c7a-b6ba-28b7dce81a1c', '7F3F000B-746C-469A-BDE6-3096E60FAA3D', 3, 'Recovered', 'Recovered', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('4d9c9ae9-4ec9-4d75-9218-aea8a8a1175d', '644D511F-4FC8-4BD9-AC4C-573BED2BFC38', 3, 'Greater Than Or Equal', 'Greater Than Or Equal', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('05247040-a2b9-4b7d-9633-f961a71c3613', '644D511F-4FC8-4BD9-AC4C-573BED2BFC38', 4, 'Inside Range', 'Inside Range', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('249e06b9-d981-4fe9-a25b-8195646ee4ab', '644D511F-4FC8-4BD9-AC4C-573BED2BFC38', 5, 'Less Than', 'Less Than', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('7ad40eb4-44db-42b1-8c7b-496b49a38e7c', '644D511F-4FC8-4BD9-AC4C-573BED2BFC38', 6, 'Less Than Or Equal', 'Less Than Or Equal', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('9c738951-c978-49ef-a0db-56db1f2aaf66', '644D511F-4FC8-4BD9-AC4C-573BED2BFC38', 7, 'Not Equal', 'Not Equal', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('0a244a30-831e-4a15-8c47-d5ff21d26e43', '644D511F-4FC8-4BD9-AC4C-573BED2BFC38', 8, 'Outside Range', 'Outside Range', 'Check', GETUTCDATE(), GETUTCDATE());
 
-/* SQL text to update ValueListType for entity field ID 7F3F000B-746C-469A-BDE6-3096E60FAA3D */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='7F3F000B-746C-469A-BDE6-3096E60FAA3D';
+/* SQL text to update ValueListType for entity field ID 644D511F-4FC8-4BD9-AC4C-573BED2BFC38 */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='644D511F-4FC8-4BD9-AC4C-573BED2BFC38';
 
-/* SQL text to sync 8 entity field value row(s) for entity field ID E4A1F7A2-E88E-4735-871E-3187828BF9AE */
+/* SQL text to sync 3 entity field value row(s) for entity field ID BD5177B8-8DD6-4A4B-9BFB-754A92B909AC */
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('638f6b5d-3e03-4a0f-af37-1df2435d9dd1', 'E4A1F7A2-E88E-4735-871E-3187828BF9AE', 1, 'Equal', 'Equal', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('731e0408-ae24-4d8c-993e-85ec07aa74e5', 'BD5177B8-8DD6-4A4B-9BFB-754A92B909AC', 1, 'Critical', 'Critical', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('2cb072be-92ed-47f4-a511-227ea4730acd', 'E4A1F7A2-E88E-4735-871E-3187828BF9AE', 2, 'Greater Than', 'Greater Than', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('ae39dd3c-c1f4-42f7-b301-63602e71b152', 'BD5177B8-8DD6-4A4B-9BFB-754A92B909AC', 2, 'Info', 'Info', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('06f350ae-9e86-48dc-b501-517bbc3eb862', 'E4A1F7A2-E88E-4735-871E-3187828BF9AE', 3, 'Greater Than Or Equal', 'Greater Than Or Equal', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('ca392f40-5753-4df4-a9c4-83c599c84e6c', 'E4A1F7A2-E88E-4735-871E-3187828BF9AE', 4, 'Inside Range', 'Inside Range', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('8d206ab8-2551-45df-933c-ade4b192efdd', 'E4A1F7A2-E88E-4735-871E-3187828BF9AE', 5, 'Less Than', 'Less Than', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('6c1292a4-5b2b-4eb4-879f-dd1d6bfc2650', 'E4A1F7A2-E88E-4735-871E-3187828BF9AE', 6, 'Less Than Or Equal', 'Less Than Or Equal', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('0c32bda0-3a0c-48af-b9a2-bef27b44f11b', 'E4A1F7A2-E88E-4735-871E-3187828BF9AE', 7, 'Not Equal', 'Not Equal', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('4772556f-2393-4bb1-a568-85c65ad1c4c4', 'E4A1F7A2-E88E-4735-871E-3187828BF9AE', 8, 'Outside Range', 'Outside Range', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('92c608c4-eaa7-42be-9acd-49650cbc0542', 'BD5177B8-8DD6-4A4B-9BFB-754A92B909AC', 3, 'Warning', 'Warning', 'Check', GETUTCDATE(), GETUTCDATE());
 
-/* SQL text to update ValueListType for entity field ID E4A1F7A2-E88E-4735-871E-3187828BF9AE */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='E4A1F7A2-E88E-4735-871E-3187828BF9AE';
+/* SQL text to update ValueListType for entity field ID BD5177B8-8DD6-4A4B-9BFB-754A92B909AC */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='BD5177B8-8DD6-4A4B-9BFB-754A92B909AC';
 
-/* SQL text to sync 3 entity field value row(s) for entity field ID 95EF9EDB-A351-4D4A-ABA2-AA31ED24AA29 */
+/* SQL text to sync 3 entity field value row(s) for entity field ID F03D7DF3-B275-41FA-B1AE-0BB4817CFAE2 */
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('5b609d03-2918-4ad9-913c-69e3dc11ab0c', '95EF9EDB-A351-4D4A-ABA2-AA31ED24AA29', 1, 'Critical', 'Critical', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('51a2112e-0506-4889-b346-dc17551be45c', 'F03D7DF3-B275-41FA-B1AE-0BB4817CFAE2', 1, 'Breached', 'Breached', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('37b6fdae-4263-4a31-a9ce-cf18eac737f4', '95EF9EDB-A351-4D4A-ABA2-AA31ED24AA29', 2, 'Info', 'Info', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('d0312d52-f1d1-4c35-b3f0-fa682e75dc71', 'F03D7DF3-B275-41FA-B1AE-0BB4817CFAE2', 2, 'Error', 'Error', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('e411e425-a857-44f5-94e9-cd31fc0bef4f', '95EF9EDB-A351-4D4A-ABA2-AA31ED24AA29', 3, 'Warning', 'Warning', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('70a9edef-f595-4e79-9150-1f11411b60fe', 'F03D7DF3-B275-41FA-B1AE-0BB4817CFAE2', 3, 'Recovered', 'Recovered', 'Check', GETUTCDATE(), GETUTCDATE());
 
-/* SQL text to update ValueListType for entity field ID 95EF9EDB-A351-4D4A-ABA2-AA31ED24AA29 */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='95EF9EDB-A351-4D4A-ABA2-AA31ED24AA29';
+/* SQL text to update ValueListType for entity field ID F03D7DF3-B275-41FA-B1AE-0BB4817CFAE2 */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='F03D7DF3-B275-41FA-B1AE-0BB4817CFAE2';
 
-/* SQL text to sync 3 entity field value row(s) for entity field ID DCAE4FE9-5E6C-4D47-8593-185350B2C1EC */
+/* SQL text to sync 8 entity field value row(s) for entity field ID 0E408ACB-E202-4BA2-8001-073F146D30B9 */
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('9b9ab78e-b80a-4a94-8232-78fa75beb5bf', 'DCAE4FE9-5E6C-4D47-8593-185350B2C1EC', 1, 'Acknowledged', 'Acknowledged', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('b903d8ec-00ce-4690-99c8-fb49c8f3ac5a', '0E408ACB-E202-4BA2-8001-073F146D30B9', 1, 'Equal', 'Equal', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('1c094d41-60b2-425a-872a-4b10c2c4b556', 'DCAE4FE9-5E6C-4D47-8593-185350B2C1EC', 2, 'Open', 'Open', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('2d2fde82-116c-457c-865f-4239c5dd7894', '0E408ACB-E202-4BA2-8001-073F146D30B9', 2, 'Greater Than', 'Greater Than', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('55294fbd-bdeb-41fd-aecb-a4de0e7339c8', 'DCAE4FE9-5E6C-4D47-8593-185350B2C1EC', 3, 'Resolved', 'Resolved', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('b8ff9088-0622-45d5-bfc5-ead8d6a036c7', '0E408ACB-E202-4BA2-8001-073F146D30B9', 3, 'Greater Than Or Equal', 'Greater Than Or Equal', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('cdf818b9-0ddf-4b5c-927f-268f3c6f6f76', '0E408ACB-E202-4BA2-8001-073F146D30B9', 4, 'Inside Range', 'Inside Range', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('f3da3432-636f-4266-a158-5b00d72ff902', '0E408ACB-E202-4BA2-8001-073F146D30B9', 5, 'Less Than', 'Less Than', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('db75ad3c-1c14-4b6f-94f1-d36ee98b2b64', '0E408ACB-E202-4BA2-8001-073F146D30B9', 6, 'Less Than Or Equal', 'Less Than Or Equal', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('3473d559-2799-48f8-9efc-b26117ee9fbf', '0E408ACB-E202-4BA2-8001-073F146D30B9', 7, 'Not Equal', 'Not Equal', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('4a4813bf-b148-4399-999c-4d2207cf6b58', '0E408ACB-E202-4BA2-8001-073F146D30B9', 8, 'Outside Range', 'Outside Range', 'Check', GETUTCDATE(), GETUTCDATE());
 
-/* SQL text to update ValueListType for entity field ID DCAE4FE9-5E6C-4D47-8593-185350B2C1EC */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='DCAE4FE9-5E6C-4D47-8593-185350B2C1EC';
+/* SQL text to update ValueListType for entity field ID 0E408ACB-E202-4BA2-8001-073F146D30B9 */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='0E408ACB-E202-4BA2-8001-073F146D30B9';
 
-/* SQL text to sync 4 entity field value row(s) for entity field ID 2909F1B3-0B91-443B-80D9-03C367FEBA30 */
+/* SQL text to sync 3 entity field value row(s) for entity field ID BC35A8BB-743C-4F68-8DFC-AF0D00E9EEF3 */
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('347441e5-6eee-4cc7-bb78-9bf52fbb06c9', '2909F1B3-0B91-443B-80D9-03C367FEBA30', 1, 'Custom', 'Custom', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('4f748aa5-e1f0-447f-8dbe-09d074174ff9', 'BC35A8BB-743C-4F68-8DFC-AF0D00E9EEF3', 1, 'Critical', 'Critical', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('c63d2984-4e69-492e-a446-d0f0eae434ea', '2909F1B3-0B91-443B-80D9-03C367FEBA30', 2, 'Draft', 'Draft', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('94009283-ed23-4ed4-9ffe-015061cca74f', 'BC35A8BB-743C-4F68-8DFC-AF0D00E9EEF3', 2, 'Info', 'Info', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('3adaff09-9b6a-4719-8720-1ca85c40b372', '2909F1B3-0B91-443B-80D9-03C367FEBA30', 3, 'Replay', 'Replay', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('2eee089b-59b8-4f21-a417-1915ab2ad87c', '2909F1B3-0B91-443B-80D9-03C367FEBA30', 4, 'Strong', 'Strong', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('31639ead-e2aa-41f7-8da7-4bf76ef7be6c', 'BC35A8BB-743C-4F68-8DFC-AF0D00E9EEF3', 3, 'Warning', 'Warning', 'Check', GETUTCDATE(), GETUTCDATE());
 
-/* SQL text to update ValueListType for entity field ID 2909F1B3-0B91-443B-80D9-03C367FEBA30 */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='2909F1B3-0B91-443B-80D9-03C367FEBA30';
+/* SQL text to update ValueListType for entity field ID BC35A8BB-743C-4F68-8DFC-AF0D00E9EEF3 */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='BC35A8BB-743C-4F68-8DFC-AF0D00E9EEF3';
 
-/* SQL text to sync 3 entity field value row(s) for entity field ID 09599BE1-A350-4B5E-92E3-9CC5EAB69663 */
+/* SQL text to sync 3 entity field value row(s) for entity field ID 4510511C-B053-45C4-9215-7730E20497EF */
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('82f879dd-8d05-4d52-8a5d-a2b85663f78e', '09599BE1-A350-4B5E-92E3-9CC5EAB69663', 1, 'Completed', 'Completed', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('a975d396-97c0-4eea-bbda-22fe8af92992', '4510511C-B053-45C4-9215-7730E20497EF', 1, 'Acknowledged', 'Acknowledged', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('b095ffb9-7d98-40fb-823b-44e636339ab9', '09599BE1-A350-4B5E-92E3-9CC5EAB69663', 2, 'Failed', 'Failed', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('6f442031-4dff-4851-b87e-5bb965cb5776', '4510511C-B053-45C4-9215-7730E20497EF', 2, 'Open', 'Open', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('33e08081-0d24-434b-b9d5-d2a6eb4d6ce2', '09599BE1-A350-4B5E-92E3-9CC5EAB69663', 3, 'Running', 'Running', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('97347aa1-31e6-403c-8fa3-a40778e1e489', '4510511C-B053-45C4-9215-7730E20497EF', 3, 'Resolved', 'Resolved', 'Check', GETUTCDATE(), GETUTCDATE());
 
-/* SQL text to update ValueListType for entity field ID 09599BE1-A350-4B5E-92E3-9CC5EAB69663 */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='09599BE1-A350-4B5E-92E3-9CC5EAB69663';
+/* SQL text to update ValueListType for entity field ID 4510511C-B053-45C4-9215-7730E20497EF */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='4510511C-B053-45C4-9215-7730E20497EF';
 
-/* SQL text to sync 2 entity field value row(s) for entity field ID F71D20E5-A70F-416C-9794-4706BB2156E4 */
+/* SQL text to sync 3 entity field value row(s) for entity field ID 4DA3DA9A-CAB6-4440-8BF0-E82EAB3C81C4 */
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('8c4c94c9-1428-4474-a2fb-ecb95731e07d', 'F71D20E5-A70F-416C-9794-4706BB2156E4', 1, 'Concept', 'Concept', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('f9e6f7f7-2ee9-4829-a606-42a5cf424591', '4DA3DA9A-CAB6-4440-8BF0-E82EAB3C81C4', 1, 'Draft', 'Draft', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('6dd54efa-fdda-4dff-b136-30cdcd8a15f2', 'F71D20E5-A70F-416C-9794-4706BB2156E4', 2, 'Edge', 'Edge', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('d154760e-acd5-4862-938c-2ac7ea60d6a6', '4DA3DA9A-CAB6-4440-8BF0-E82EAB3C81C4', 2, 'Replay', 'Replay', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('510315cf-5d3b-4347-9ae1-213e5e0016a9', '4DA3DA9A-CAB6-4440-8BF0-E82EAB3C81C4', 3, 'Strong', 'Strong', 'Check', GETUTCDATE(), GETUTCDATE());
 
-/* SQL text to update ValueListType for entity field ID F71D20E5-A70F-416C-9794-4706BB2156E4 */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='F71D20E5-A70F-416C-9794-4706BB2156E4';
+/* SQL text to update ValueListType for entity field ID 4DA3DA9A-CAB6-4440-8BF0-E82EAB3C81C4 */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='4DA3DA9A-CAB6-4440-8BF0-E82EAB3C81C4';
 
-/* SQL text to sync 3 entity field value row(s) for entity field ID FC13B0F7-3370-4C16-80D8-BBD6BEC50AAF */
+/* SQL text to sync 5 entity field value row(s) for entity field ID 4145764C-0762-4D7E-A02E-29ADD736DD08 */
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('b0025973-84a8-48e8-93f4-037dfbd6015e', 'FC13B0F7-3370-4C16-80D8-BBD6BEC50AAF', 1, 'Found', 'Found', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('c7f5a483-3fbb-47e0-b014-aad2f5283c44', '4145764C-0762-4D7E-A02E-29ADD736DD08', 1, 'Cancelled', 'Cancelled', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('6b1d3b45-d699-44b0-b25b-85bac6675cfe', 'FC13B0F7-3370-4C16-80D8-BBD6BEC50AAF', 2, 'Missed', 'Missed', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('dba53bb9-5c57-4b4a-96b6-fbdfc5821059', '4145764C-0762-4D7E-A02E-29ADD736DD08', 2, 'Completed', 'Completed', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('bfcc1fa5-5b2a-4511-8a14-91578cdcfcb0', 'FC13B0F7-3370-4C16-80D8-BBD6BEC50AAF', 3, 'Name Matched Type Differs', 'Name Matched Type Differs', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('d4f5ea55-6fef-4d9e-b78e-f45ad7fcfbec', '4145764C-0762-4D7E-A02E-29ADD736DD08', 3, 'Failed', 'Failed', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('762fe9f5-17e1-46a7-a86b-38d39b994f54', '4145764C-0762-4D7E-A02E-29ADD736DD08', 4, 'Running', 'Running', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('5a98cac2-2a26-4f7b-b47c-2c9fbc393e42', '4145764C-0762-4D7E-A02E-29ADD736DD08', 5, 'Timeout', 'Timeout', 'Check', GETUTCDATE(), GETUTCDATE());
 
-/* SQL text to update ValueListType for entity field ID FC13B0F7-3370-4C16-80D8-BBD6BEC50AAF */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='FC13B0F7-3370-4C16-80D8-BBD6BEC50AAF';
+/* SQL text to update ValueListType for entity field ID 4145764C-0762-4D7E-A02E-29ADD736DD08 */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='4145764C-0762-4D7E-A02E-29ADD736DD08';
 
-/* SQL text to sync 3 entity field value row(s) for entity field ID B70A8D1F-0495-4FD0-881E-A83993F69DE4 */
+/* SQL text to sync 4 entity field value row(s) for entity field ID 422AAAD7-BE82-4601-8EF5-4B1CD27FBC01 */
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('dcdc2e6f-d9aa-4e58-9592-d5a333fd4070', 'B70A8D1F-0495-4FD0-881E-A83993F69DE4', 1, 'Completed', 'Completed', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('4ef3d94d-7b8a-4d2c-ac7a-539b349955bf', '422AAAD7-BE82-4601-8EF5-4B1CD27FBC01', 1, 'Gold Concept', 'Gold Concept', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('1d3665ae-58fc-4ef7-a1ad-3436a5ed172d', 'B70A8D1F-0495-4FD0-881E-A83993F69DE4', 2, 'Failed', 'Failed', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('f1f0db84-1da8-4c70-ba27-6eac610c6fe6', '422AAAD7-BE82-4601-8EF5-4B1CD27FBC01', 2, 'Gold Edge', 'Gold Edge', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('6bb67d67-b35d-46fc-a27d-fde9c9d050d7', 'B70A8D1F-0495-4FD0-881E-A83993F69DE4', 3, 'Running', 'Running', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('25bdf128-190a-4fe8-ad95-6f99676bc546', '422AAAD7-BE82-4601-8EF5-4B1CD27FBC01', 3, 'Predicted Concept', 'Predicted Concept', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('d1edd2c5-081a-421a-90e2-82193d4389be', '422AAAD7-BE82-4601-8EF5-4B1CD27FBC01', 4, 'Predicted Edge', 'Predicted Edge', 'Check', GETUTCDATE(), GETUTCDATE());
 
-/* SQL text to update ValueListType for entity field ID B70A8D1F-0495-4FD0-881E-A83993F69DE4 */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='B70A8D1F-0495-4FD0-881E-A83993F69DE4';
+/* SQL text to update ValueListType for entity field ID 422AAAD7-BE82-4601-8EF5-4B1CD27FBC01 */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='422AAAD7-BE82-4601-8EF5-4B1CD27FBC01';
 
-/* SQL text to sync 3 entity field value row(s) for entity field ID 6CC4A6C3-256B-4495-AA03-E7221751575C */
+/* SQL text to sync 5 entity field value row(s) for entity field ID 26771B8B-B395-4C45-A0E6-5CC865D20C0E */
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('8574acee-a901-46e9-a06c-4717e9b74ce3', '6CC4A6C3-256B-4495-AA03-E7221751575C', 1, 'Green', 'Green', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('f4394fef-5c59-44c8-9390-f33350d5f402', '26771B8B-B395-4C45-A0E6-5CC865D20C0E', 1, 'Found', 'Found', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('8eb1674e-b21f-4f9f-ad1e-8c92040cb11b', '6CC4A6C3-256B-4495-AA03-E7221751575C', 2, 'Red', 'Red', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('7bbf0980-19c4-46ed-96c8-0a47563eae6c', '26771B8B-B395-4C45-A0E6-5CC865D20C0E', 2, 'Judged Supported', 'Judged Supported', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('44b3ff07-4a3f-41a4-aee2-ef17be0bd01e', '6CC4A6C3-256B-4495-AA03-E7221751575C', 3, 'Yellow', 'Yellow', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('07253cb8-4181-4745-83d7-4f33d6e532f1', '26771B8B-B395-4C45-A0E6-5CC865D20C0E', 3, 'Judged Unsupported', 'Judged Unsupported', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('80016a17-529f-42b7-aec0-f2672fb0bb8e', '26771B8B-B395-4C45-A0E6-5CC865D20C0E', 4, 'Missed', 'Missed', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('47fcd4ad-c36c-4b52-a15f-6689dd29edcb', '26771B8B-B395-4C45-A0E6-5CC865D20C0E', 5, 'Name Matched Type Differs', 'Name Matched Type Differs', 'Check', GETUTCDATE(), GETUTCDATE());
 
-/* SQL text to update ValueListType for entity field ID 6CC4A6C3-256B-4495-AA03-E7221751575C */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='6CC4A6C3-256B-4495-AA03-E7221751575C';
+/* SQL text to update ValueListType for entity field ID 26771B8B-B395-4C45-A0E6-5CC865D20C0E */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='26771B8B-B395-4C45-A0E6-5CC865D20C0E';
 
-/* SQL text to sync 8 entity field value row(s) for entity field ID 72CE2EFE-CBFB-4512-AEFF-C72C4F78A528 */
+/* SQL text to sync 3 entity field value row(s) for entity field ID 8FB1B0F9-47B0-4B84-8249-071541E7F286 */
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('55014051-218d-4f2c-94fd-b95324ed91f3', '72CE2EFE-CBFB-4512-AEFF-C72C4F78A528', 1, 'Equal', 'Equal', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('d82e2695-bb21-4d07-b64d-17dd109a84d8', '8FB1B0F9-47B0-4B84-8249-071541E7F286', 1, 'Supported', 'Supported', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('1a0dca19-d7df-49a7-8c80-5b9ce985ae68', '72CE2EFE-CBFB-4512-AEFF-C72C4F78A528', 2, 'Greater Than', 'Greater Than', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('cf34e99d-5607-4e95-af07-3ff2d2da7274', '8FB1B0F9-47B0-4B84-8249-071541E7F286', 2, 'Uncertain', 'Uncertain', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('c19e3869-0d3f-4800-b428-d7c2758e690f', '72CE2EFE-CBFB-4512-AEFF-C72C4F78A528', 3, 'Greater Than Or Equal', 'Greater Than Or Equal', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('a0abdde0-70c0-42cb-8c9e-04b6bf2ca1c7', '72CE2EFE-CBFB-4512-AEFF-C72C4F78A528', 4, 'Inside Range', 'Inside Range', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('7139a823-864f-43a1-b035-095de4655b3d', '72CE2EFE-CBFB-4512-AEFF-C72C4F78A528', 5, 'Less Than', 'Less Than', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('483b6349-fc18-42c3-a352-086586ecabad', '72CE2EFE-CBFB-4512-AEFF-C72C4F78A528', 6, 'Less Than Or Equal', 'Less Than Or Equal', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('b4878add-cb70-4283-87ea-f137407a6421', '72CE2EFE-CBFB-4512-AEFF-C72C4F78A528', 7, 'Not Equal', 'Not Equal', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('7e3cb3c5-d3b7-45a2-9e17-0f91fa35410f', '72CE2EFE-CBFB-4512-AEFF-C72C4F78A528', 8, 'Outside Range', 'Outside Range', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('02385917-a2a7-4bb3-9ced-a314b7059a91', '8FB1B0F9-47B0-4B84-8249-071541E7F286', 3, 'Unsupported', 'Unsupported', 'Check', GETUTCDATE(), GETUTCDATE());
 
-/* SQL text to update ValueListType for entity field ID 72CE2EFE-CBFB-4512-AEFF-C72C4F78A528 */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='72CE2EFE-CBFB-4512-AEFF-C72C4F78A528';
+/* SQL text to update ValueListType for entity field ID 8FB1B0F9-47B0-4B84-8249-071541E7F286 */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='8FB1B0F9-47B0-4B84-8249-071541E7F286';
 
-/* SQL text to sync 3 entity field value row(s) for entity field ID 898E89C1-E18C-4DB6-A3D1-B77CEE3EECFC */
+/* SQL text to sync 5 entity field value row(s) for entity field ID BC971884-F92F-4C0E-8EED-3E2250EEA532 */
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('ca16fb19-6101-4cd0-affd-3fe58f7c8ea5', '898E89C1-E18C-4DB6-A3D1-B77CEE3EECFC', 1, 'Critical', 'Critical', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('10051b47-b255-4bef-b158-3db2c43a928b', 'BC971884-F92F-4C0E-8EED-3E2250EEA532', 1, 'Cancelled', 'Cancelled', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('2680ac3e-71ab-447c-968a-cef48171cf6f', '898E89C1-E18C-4DB6-A3D1-B77CEE3EECFC', 2, 'Info', 'Info', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('77d863f4-077d-4854-a668-90872637b55c', 'BC971884-F92F-4C0E-8EED-3E2250EEA532', 2, 'Completed', 'Completed', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('c8206dac-9103-4029-96d2-f38cafd6d5ee', '898E89C1-E18C-4DB6-A3D1-B77CEE3EECFC', 3, 'Warning', 'Warning', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('92cae2a7-9373-4bfc-aab5-04f2cedf17c0', 'BC971884-F92F-4C0E-8EED-3E2250EEA532', 3, 'Failed', 'Failed', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('df4d2d51-2656-483e-8c3d-c847cbd4ecea', 'BC971884-F92F-4C0E-8EED-3E2250EEA532', 4, 'Running', 'Running', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('d7eb740d-5bc9-43a6-8324-56b59c57efc3', 'BC971884-F92F-4C0E-8EED-3E2250EEA532', 5, 'Timeout', 'Timeout', 'Check', GETUTCDATE(), GETUTCDATE());
 
-/* SQL text to update ValueListType for entity field ID 898E89C1-E18C-4DB6-A3D1-B77CEE3EECFC */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='898E89C1-E18C-4DB6-A3D1-B77CEE3EECFC';
+/* SQL text to update ValueListType for entity field ID BC971884-F92F-4C0E-8EED-3E2250EEA532 */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='BC971884-F92F-4C0E-8EED-3E2250EEA532';
 
-/* SQL text to sync 4 entity field value row(s) for entity field ID F7838DBA-87DD-40F1-B60D-6202958F86D4 */
+/* SQL text to sync 3 entity field value row(s) for entity field ID A24F2783-D3A3-4381-BB3B-80990EF9504C */
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('d46e0cb1-5d11-4d04-830c-bba302d6922f', 'F7838DBA-87DD-40F1-B60D-6202958F86D4', 1, 'Breached', 'Breached', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('1cca8637-ae98-4ca7-a7a6-e5b55e47020b', 'A24F2783-D3A3-4381-BB3B-80990EF9504C', 1, 'Green', 'Green', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('bcb7b3be-3fc1-4e10-95d7-4e223963c00a', 'F7838DBA-87DD-40F1-B60D-6202958F86D4', 2, 'Error', 'Error', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('c6a43432-0b98-4356-9fac-576ad291dade', 'A24F2783-D3A3-4381-BB3B-80990EF9504C', 2, 'Red', 'Red', 'Check', GETUTCDATE(), GETUTCDATE());
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('d6b18502-8874-40a4-bc60-b1178fb22f2f', 'F7838DBA-87DD-40F1-B60D-6202958F86D4', 3, 'Normal', 'Normal', 'Check', GETUTCDATE(), GETUTCDATE());
-INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
-                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
-                                    VALUES
-                                       ('01081133-7027-4bce-b95e-d4d7995b08a4', 'F7838DBA-87DD-40F1-B60D-6202958F86D4', 4, 'Unknown', 'Unknown', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('c0726245-81c0-485a-9f1e-0748ea6e59d6', 'A24F2783-D3A3-4381-BB3B-80990EF9504C', 3, 'Yellow', 'Yellow', 'Check', GETUTCDATE(), GETUTCDATE());
 
-/* SQL text to update ValueListType for entity field ID F7838DBA-87DD-40F1-B60D-6202958F86D4 */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='F7838DBA-87DD-40F1-B60D-6202958F86D4';
+/* SQL text to update ValueListType for entity field ID A24F2783-D3A3-4381-BB3B-80990EF9504C */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='A24F2783-D3A3-4381-BB3B-80990EF9504C';
+
+/* SQL text to sync 5 entity field value row(s) for entity field ID E35EF9B2-75D6-4108-8499-3DA0C1C2769D */
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('6aa98c09-16b8-4b40-87e9-205ccde65621', 'E35EF9B2-75D6-4108-8499-3DA0C1C2769D', 1, 'Equal', 'Equal', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('25db80b0-c589-4056-89f4-f4c31e4432bd', 'E35EF9B2-75D6-4108-8499-3DA0C1C2769D', 2, 'Greater Than', 'Greater Than', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('224c7c06-d7e7-4eda-8879-211507a6c8ac', 'E35EF9B2-75D6-4108-8499-3DA0C1C2769D', 3, 'Greater Than Or Equal', 'Greater Than Or Equal', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('fc1d89a1-e689-4c13-b4f6-2817dc531b2d', 'E35EF9B2-75D6-4108-8499-3DA0C1C2769D', 4, 'Less Than', 'Less Than', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('af60d296-bc54-4b99-abcd-8536eda68ef4', 'E35EF9B2-75D6-4108-8499-3DA0C1C2769D', 5, 'Less Than Or Equal', 'Less Than Or Equal', 'Check', GETUTCDATE(), GETUTCDATE());
+
+/* SQL text to update ValueListType for entity field ID E35EF9B2-75D6-4108-8499-3DA0C1C2769D */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='E35EF9B2-75D6-4108-8499-3DA0C1C2769D';
 
 /* Deterministic search-flag hygiene — clear AllowUserSearchAPI */
 
@@ -9398,206 +10100,233 @@ UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID
 
 /* Create Entity Relationship: MJ: Graph Metric Triggers -> MJ: Graph Metric Trigger Events (One To Many via MetricTriggerID) */
    IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '60268c9d-9db3-4263-875b-84e46d381d1c' OR ([EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND [RelatedEntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND [RelatedEntityJoinField] = 'MetricTriggerID')
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '8935a93e-62f2-4811-8d75-fcc069d8823b' OR ([EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND [RelatedEntityID] = '5291692D-106B-45DA-829E-2C844B8C974C' AND [RelatedEntityJoinField] = 'MetricTriggerID')
    )
    BEGIN
       INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('60268c9d-9db3-4263-875b-84e46d381d1c', 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D', 'MetricTriggerID', 'One To Many', 1, 1, 1, GETUTCDATE(), GETUTCDATE())
+                    VALUES ('8935a93e-62f2-4811-8d75-fcc069d8823b', 'DF5BD994-0306-49A0-8D83-0B4DBC146160', '5291692D-106B-45DA-829E-2C844B8C974C', 'MetricTriggerID', 'One To Many', 1, 1, 1, GETUTCDATE(), GETUTCDATE())
    END;
 
 
 /* Create Entity Relationship: MJ: AI Configurations -> MJ: Graph Extraction Evaluation Runs (One To Many via AIConfigurationID) */
    IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '135b3b5f-bf8b-4f2a-889e-df80acfad634' OR ([EntityID] = '6AE1BBF0-2085-4D2F-B724-219DC4212026' AND [RelatedEntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND [RelatedEntityJoinField] = 'AIConfigurationID')
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '9cfdd7ef-15a4-4719-94bf-6758c2de0aa9' OR ([EntityID] = '6AE1BBF0-2085-4D2F-B724-219DC4212026' AND [RelatedEntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND [RelatedEntityJoinField] = 'AIConfigurationID')
    )
    BEGIN
       INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('135b3b5f-bf8b-4f2a-889e-df80acfad634', '6AE1BBF0-2085-4D2F-B724-219DC4212026', '6CAB2357-EA72-4111-B262-772D7275C0D5', 'AIConfigurationID', 'One To Many', 1, 1, 12, GETUTCDATE(), GETUTCDATE())
-   END;
-
-
-/* Create Entity Relationship: MJ: Graph Concepts -> MJ: Graph Metric Trigger Events (One To Many via GraphConceptID) */
-   IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '94e0b4bc-22cc-406d-94b2-b163470c7ab0' OR ([EntityID] = '2CC24F2C-6C7C-4EC8-BDA7-3FDBBEC4535D' AND [RelatedEntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND [RelatedEntityJoinField] = 'GraphConceptID')
-   )
-   BEGIN
-      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('94e0b4bc-22cc-406d-94b2-b163470c7ab0', '2CC24F2C-6C7C-4EC8-BDA7-3FDBBEC4535D', 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D', 'GraphConceptID', 'One To Many', 1, 1, 5, GETUTCDATE(), GETUTCDATE())
-   END;
-                    
-/* Create Entity Relationship: MJ: Graph Concepts -> MJ: Graph Metric Triggers (One To Many via GraphConceptID) */
-   IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '2e1ce77b-2e5d-4dfe-86cd-2e9ff7f8f86b' OR ([EntityID] = '2CC24F2C-6C7C-4EC8-BDA7-3FDBBEC4535D' AND [RelatedEntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND [RelatedEntityJoinField] = 'GraphConceptID')
-   )
-   BEGIN
-      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('2e1ce77b-2e5d-4dfe-86cd-2e9ff7f8f86b', '2CC24F2C-6C7C-4EC8-BDA7-3FDBBEC4535D', 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', 'GraphConceptID', 'One To Many', 1, 1, 6, GETUTCDATE(), GETUTCDATE())
-   END;
-
-
-/* Create Entity Relationship: MJ: AI Prompts -> MJ: Graph Extraction Evaluation Runs (One To Many via PromptID) */
-   IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'b0f0389c-2c65-48af-acef-0d0dd9365881' OR ([EntityID] = '73AD0238-8B56-EF11-991A-6045BDEBA539' AND [RelatedEntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND [RelatedEntityJoinField] = 'PromptID')
-   )
-   BEGIN
-      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('b0f0389c-2c65-48af-acef-0d0dd9365881', '73AD0238-8B56-EF11-991A-6045BDEBA539', '6CAB2357-EA72-4111-B262-772D7275C0D5', 'PromptID', 'One To Many', 1, 1, 26, GETUTCDATE(), GETUTCDATE())
-   END;
-
-
-/* Create Entity Relationship: MJ: Roles -> MJ: Graph Metric Triggers (One To Many via NotifyRoleID) */
-   IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '92f5fba7-c4d9-4471-8b12-0c20be098a72' OR ([EntityID] = 'DA238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND [RelatedEntityJoinField] = 'NotifyRoleID')
-   )
-   BEGIN
-      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('92f5fba7-c4d9-4471-8b12-0c20be098a72', 'DA238F34-2837-EF11-86D4-6045BDEE16E6', 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', 'NotifyRoleID', 'One To Many', 1, 1, 21, GETUTCDATE(), GETUTCDATE())
-   END;
-
-
-/* Create Entity Relationship: MJ: Users -> MJ: Graph Metric Trigger Events (One To Many via AcknowledgedByUserID) */
-   IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '88c4c0fa-641f-4d32-8340-d4056dd8bd26' OR ([EntityID] = 'E1238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND [RelatedEntityJoinField] = 'AcknowledgedByUserID')
-   )
-   BEGIN
-      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('88c4c0fa-641f-4d32-8340-d4056dd8bd26', 'E1238F34-2837-EF11-86D4-6045BDEE16E6', 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D', 'AcknowledgedByUserID', 'One To Many', 1, 1, 150, GETUTCDATE(), GETUTCDATE())
-   END;
-
-
-/* Create Entity Relationship: MJ: Users -> MJ: Graph Metric Triggers (One To Many via NotifyUserID) */
-   IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'cca294f2-ff07-465b-a0bf-d0675099dbf1' OR ([EntityID] = 'E1238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND [RelatedEntityJoinField] = 'NotifyUserID')
-   )
-   BEGIN
-      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('cca294f2-ff07-465b-a0bf-d0675099dbf1', 'E1238F34-2837-EF11-86D4-6045BDEE16E6', 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', 'NotifyUserID', 'One To Many', 1, 1, 151, GETUTCDATE(), GETUTCDATE())
-   END;
-
-
-/* Create Entity Relationship: MJ: AI Models -> MJ: Graph Extraction Evaluation Runs (One To Many via AIModelID) */
-   IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'a3d2aec1-6b7a-4e8d-8664-f31d9ffd8060' OR ([EntityID] = 'FD238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND [RelatedEntityJoinField] = 'AIModelID')
-   )
-   BEGIN
-      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('a3d2aec1-6b7a-4e8d-8664-f31d9ffd8060', 'FD238F34-2837-EF11-86D4-6045BDEE16E6', '6CAB2357-EA72-4111-B262-772D7275C0D5', 'AIModelID', 'One To Many', 1, 1, 34, GETUTCDATE(), GETUTCDATE())
-   END;
-
-
-/* Create Entity Relationship: MJ: Queries -> MJ: Graph Metric Trigger Events (One To Many via QueryID) */
-   IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '1b70ba8d-d541-4add-b445-9f18b7b4c7ea' OR ([EntityID] = '1B248F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND [RelatedEntityJoinField] = 'QueryID')
-   )
-   BEGIN
-      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('1b70ba8d-d541-4add-b445-9f18b7b4c7ea', '1B248F34-2837-EF11-86D4-6045BDEE16E6', 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D', 'QueryID', 'One To Many', 1, 1, 11, GETUTCDATE(), GETUTCDATE())
-   END;
-
-
-/* Create Entity Relationship: MJ: Queries -> MJ: Graph Metric Triggers (One To Many via QueryID) */
-   IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '3f941d29-b8eb-4699-a485-257a780c2187' OR ([EntityID] = '1B248F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND [RelatedEntityJoinField] = 'QueryID')
-   )
-   BEGIN
-      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('3f941d29-b8eb-4699-a485-257a780c2187', '1B248F34-2837-EF11-86D4-6045BDEE16E6', 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', 'QueryID', 'One To Many', 1, 1, 12, GETUTCDATE(), GETUTCDATE())
-   END;
-
-
-/* Create Entity Relationship: MJ: Actions -> MJ: Graph Metric Triggers (One To Many via ActionID) */
-   IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '67014d61-fcfa-4daf-96b4-52856bb1cb6c' OR ([EntityID] = '38248F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND [RelatedEntityJoinField] = 'ActionID')
-   )
-   BEGIN
-      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('67014d61-fcfa-4daf-96b4-52856bb1cb6c', '38248F34-2837-EF11-86D4-6045BDEE16E6', 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', 'ActionID', 'One To Many', 1, 1, 16, GETUTCDATE(), GETUTCDATE())
-   END;
-
-
-/* Create Entity Relationship: MJ: AI Agent Requests -> MJ: Graph Extraction Evaluation Runs (One To Many via AuditRequestID) */
-   IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '961a0a20-ed00-4bd1-ae72-9642b3b4c0e2' OR ([EntityID] = 'F3C49FE2-B5D9-40D4-8562-6596261772A0' AND [RelatedEntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND [RelatedEntityJoinField] = 'AuditRequestID')
-   )
-   BEGIN
-      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('961a0a20-ed00-4bd1-ae72-9642b3b4c0e2', 'F3C49FE2-B5D9-40D4-8562-6596261772A0', '6CAB2357-EA72-4111-B262-772D7275C0D5', 'AuditRequestID', 'One To Many', 1, 1, 2, GETUTCDATE(), GETUTCDATE())
+                    VALUES ('9cfdd7ef-15a4-4719-94bf-6758c2de0aa9', '6AE1BBF0-2085-4D2F-B724-219DC4212026', '1CFE3152-0862-4D30-AFA8-33239B22AF39', 'AIConfigurationID', 'One To Many', 1, 1, 12, GETUTCDATE(), GETUTCDATE())
    END;
 
 
 /* Create Entity Relationship: MJ: Graph Extraction Evaluation Runs -> MJ: Graph Scorecard Runs (One To Many via ExtractionEvaluationRunID) */
    IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'b5c07f4b-b140-441f-95cf-e63dafd87f3a' OR ([EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND [RelatedEntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534' AND [RelatedEntityJoinField] = 'ExtractionEvaluationRunID')
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '0bd97cb4-dcaf-464d-9805-1f03dd41842e' OR ([EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND [RelatedEntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND [RelatedEntityJoinField] = 'ExtractionEvaluationRunID')
    )
    BEGIN
       INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('b5c07f4b-b140-441f-95cf-e63dafd87f3a', '6CAB2357-EA72-4111-B262-772D7275C0D5', 'B65A512E-D075-48E0-99A6-21BB40857534', 'ExtractionEvaluationRunID', 'One To Many', 1, 1, 1, GETUTCDATE(), GETUTCDATE())
+                    VALUES ('0bd97cb4-dcaf-464d-9805-1f03dd41842e', '1CFE3152-0862-4D30-AFA8-33239B22AF39', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', 'ExtractionEvaluationRunID', 'One To Many', 1, 1, 1, GETUTCDATE(), GETUTCDATE())
    END;
                     
 /* Create Entity Relationship: MJ: Graph Extraction Evaluation Runs -> MJ: Graph Extraction Evaluation Items (One To Many via EvaluationRunID) */
    IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'e3fd88cd-854c-42cc-9fe8-296a28fd4e92' OR ([EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND [RelatedEntityID] = '06EA2DCB-F792-44F3-923C-DF033D526B82' AND [RelatedEntityJoinField] = 'EvaluationRunID')
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'aa35405b-bcac-4467-924e-b0a6c0ecc5a8' OR ([EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND [RelatedEntityID] = '43250E35-ECE6-4858-8D36-DF82AE953964' AND [RelatedEntityJoinField] = 'EvaluationRunID')
    )
    BEGIN
       INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('e3fd88cd-854c-42cc-9fe8-296a28fd4e92', '6CAB2357-EA72-4111-B262-772D7275C0D5', '06EA2DCB-F792-44F3-923C-DF033D526B82', 'EvaluationRunID', 'One To Many', 1, 1, 2, GETUTCDATE(), GETUTCDATE())
+                    VALUES ('aa35405b-bcac-4467-924e-b0a6c0ecc5a8', '1CFE3152-0862-4D30-AFA8-33239B22AF39', '43250E35-ECE6-4858-8D36-DF82AE953964', 'EvaluationRunID', 'One To Many', 1, 1, 2, GETUTCDATE(), GETUTCDATE())
+   END;
+
+
+/* Create Entity Relationship: MJ: Graph Concepts -> MJ: Graph Metric Triggers (One To Many via GraphConceptID) */
+   IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '521a4a25-46b4-412a-baea-357896e1a4a1' OR ([EntityID] = '2CC24F2C-6C7C-4EC8-BDA7-3FDBBEC4535D' AND [RelatedEntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND [RelatedEntityJoinField] = 'GraphConceptID')
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
+                    VALUES ('521a4a25-46b4-412a-baea-357896e1a4a1', '2CC24F2C-6C7C-4EC8-BDA7-3FDBBEC4535D', 'DF5BD994-0306-49A0-8D83-0B4DBC146160', 'GraphConceptID', 'One To Many', 1, 1, 5, GETUTCDATE(), GETUTCDATE())
+   END;
+
+
+/* Create Entity Relationship: MJ: Graph Scorecard Runs -> MJ: Graph Scorecard Measures (One To Many via ScorecardRunID) */
+   IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '90e9f54f-99f5-4428-8402-604438b73b51' OR ([EntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND [RelatedEntityID] = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND [RelatedEntityJoinField] = 'ScorecardRunID')
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
+                    VALUES ('90e9f54f-99f5-4428-8402-604438b73b51', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', '959B1A71-0C03-41BC-A145-39BF2947A46F', 'ScorecardRunID', 'One To Many', 1, 1, 1, GETUTCDATE(), GETUTCDATE())
+   END;
+
+
+/* Create Entity Relationship: MJ: AI Prompts -> MJ: Graph Extraction Evaluation Runs (One To Many via PromptID) */
+   IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'bc82c203-dc7a-496f-b502-c68012a18c1d' OR ([EntityID] = '73AD0238-8B56-EF11-991A-6045BDEBA539' AND [RelatedEntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND [RelatedEntityJoinField] = 'PromptID')
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
+                    VALUES ('bc82c203-dc7a-496f-b502-c68012a18c1d', '73AD0238-8B56-EF11-991A-6045BDEBA539', '1CFE3152-0862-4D30-AFA8-33239B22AF39', 'PromptID', 'One To Many', 1, 1, 26, GETUTCDATE(), GETUTCDATE())
+   END;
+
+
+/* Create Entity Relationship: MJ: Roles -> MJ: Graph Metric Triggers (One To Many via NotifyRoleID) */
+   IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '78fd855f-1e2f-416e-9c65-427bf0c4b289' OR ([EntityID] = 'DA238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND [RelatedEntityJoinField] = 'NotifyRoleID')
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
+                    VALUES ('78fd855f-1e2f-416e-9c65-427bf0c4b289', 'DA238F34-2837-EF11-86D4-6045BDEE16E6', 'DF5BD994-0306-49A0-8D83-0B4DBC146160', 'NotifyRoleID', 'One To Many', 1, 1, 21, GETUTCDATE(), GETUTCDATE())
+   END;
+
+
+/* Create Entity Relationship: MJ: Users -> MJ: Graph Metric Triggers (One To Many via RunAsUserID) */
+   IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'b8ff2553-91c4-48bc-a5c0-935de01e15e7' OR ([EntityID] = 'E1238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND [RelatedEntityJoinField] = 'RunAsUserID')
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
+                    VALUES ('b8ff2553-91c4-48bc-a5c0-935de01e15e7', 'E1238F34-2837-EF11-86D4-6045BDEE16E6', 'DF5BD994-0306-49A0-8D83-0B4DBC146160', 'RunAsUserID', 'One To Many', 1, 1, 150, GETUTCDATE(), GETUTCDATE())
+   END;
+                    
+/* Create Entity Relationship: MJ: Users -> MJ: Graph Metric Triggers (One To Many via NotifyUserID) */
+   IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '959ac75f-7252-4fc9-a896-c71c16ce41c8' OR ([EntityID] = 'E1238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND [RelatedEntityJoinField] = 'NotifyUserID')
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
+                    VALUES ('959ac75f-7252-4fc9-a896-c71c16ce41c8', 'E1238F34-2837-EF11-86D4-6045BDEE16E6', 'DF5BD994-0306-49A0-8D83-0B4DBC146160', 'NotifyUserID', 'One To Many', 1, 1, 151, GETUTCDATE(), GETUTCDATE())
+   END;
+
+
+/* Create Entity Relationship: MJ: Users -> MJ: Graph Metric Trigger Events (One To Many via AcknowledgedByUserID) */
+   IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '8231c473-97fc-49cc-bd55-358342562f87' OR ([EntityID] = 'E1238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '5291692D-106B-45DA-829E-2C844B8C974C' AND [RelatedEntityJoinField] = 'AcknowledgedByUserID')
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
+                    VALUES ('8231c473-97fc-49cc-bd55-358342562f87', 'E1238F34-2837-EF11-86D4-6045BDEE16E6', '5291692D-106B-45DA-829E-2C844B8C974C', 'AcknowledgedByUserID', 'One To Many', 1, 1, 152, GETUTCDATE(), GETUTCDATE())
+   END;
+
+
+/* Create Entity Relationship: MJ: AI Models -> MJ: Graph Extraction Evaluation Runs (One To Many via AIModelID) */
+   IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '0a361920-ace3-4612-bb95-1d82bac91e7d' OR ([EntityID] = 'FD238F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND [RelatedEntityJoinField] = 'AIModelID')
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
+                    VALUES ('0a361920-ace3-4612-bb95-1d82bac91e7d', 'FD238F34-2837-EF11-86D4-6045BDEE16E6', '1CFE3152-0862-4D30-AFA8-33239B22AF39', 'AIModelID', 'One To Many', 1, 1, 34, GETUTCDATE(), GETUTCDATE())
+   END;
+
+
+/* Create Entity Relationship: MJ: Queries -> MJ: Graph Metric Triggers (One To Many via QueryID) */
+   IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '14bf315c-b53f-453e-b90e-b4e7b4b3c4a7' OR ([EntityID] = '1B248F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND [RelatedEntityJoinField] = 'QueryID')
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
+                    VALUES ('14bf315c-b53f-453e-b90e-b4e7b4b3c4a7', '1B248F34-2837-EF11-86D4-6045BDEE16E6', 'DF5BD994-0306-49A0-8D83-0B4DBC146160', 'QueryID', 'One To Many', 1, 1, 11, GETUTCDATE(), GETUTCDATE())
+   END;
+                    
+/* Create Entity Relationship: MJ: Queries -> MJ: Graph Metric Trigger Events (One To Many via QueryID) */
+   IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'a5631452-98ea-4b23-bd4e-00e0bb1e85cd' OR ([EntityID] = '1B248F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = '5291692D-106B-45DA-829E-2C844B8C974C' AND [RelatedEntityJoinField] = 'QueryID')
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
+                    VALUES ('a5631452-98ea-4b23-bd4e-00e0bb1e85cd', '1B248F34-2837-EF11-86D4-6045BDEE16E6', '5291692D-106B-45DA-829E-2C844B8C974C', 'QueryID', 'One To Many', 1, 1, 12, GETUTCDATE(), GETUTCDATE())
+   END;
+
+
+/* Create Entity Relationship: MJ: Actions -> MJ: Graph Metric Triggers (One To Many via ActionID) */
+   IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '215dc989-095a-4195-ab02-c753d953da3a' OR ([EntityID] = '38248F34-2837-EF11-86D4-6045BDEE16E6' AND [RelatedEntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND [RelatedEntityJoinField] = 'ActionID')
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
+                    VALUES ('215dc989-095a-4195-ab02-c753d953da3a', '38248F34-2837-EF11-86D4-6045BDEE16E6', 'DF5BD994-0306-49A0-8D83-0B4DBC146160', 'ActionID', 'One To Many', 1, 1, 16, GETUTCDATE(), GETUTCDATE())
+   END;
+
+
+/* Create Entity Relationship: MJ: AI Agent Requests -> MJ: Graph Extraction Evaluation Runs (One To Many via AuditRequestID) */
+   IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'f3a2d72f-29a6-4e37-89ca-486b06c0114f' OR ([EntityID] = 'F3C49FE2-B5D9-40D4-8562-6596261772A0' AND [RelatedEntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND [RelatedEntityJoinField] = 'AuditRequestID')
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
+                    VALUES ('f3a2d72f-29a6-4e37-89ca-486b06c0114f', 'F3C49FE2-B5D9-40D4-8562-6596261772A0', '1CFE3152-0862-4D30-AFA8-33239B22AF39', 'AuditRequestID', 'One To Many', 1, 1, 2, GETUTCDATE(), GETUTCDATE())
    END;
 
 
 /* Create Entity Relationship: MJ: Scheduled Job Runs -> MJ: Graph Metric Trigger Events (One To Many via ScheduledJobRunID) */
    IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '002f53f4-7b26-4783-b6e7-105b2d5bdcf2' OR ([EntityID] = '05853432-5E13-4F2A-8618-77857ADF17FA' AND [RelatedEntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND [RelatedEntityJoinField] = 'ScheduledJobRunID')
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '26a5944e-c813-47f6-8615-b7ff9d971f78' OR ([EntityID] = '05853432-5E13-4F2A-8618-77857ADF17FA' AND [RelatedEntityID] = '5291692D-106B-45DA-829E-2C844B8C974C' AND [RelatedEntityJoinField] = 'ScheduledJobRunID')
    )
    BEGIN
       INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('002f53f4-7b26-4783-b6e7-105b2d5bdcf2', '05853432-5E13-4F2A-8618-77857ADF17FA', 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D', 'ScheduledJobRunID', 'One To Many', 1, 1, 6, GETUTCDATE(), GETUTCDATE())
-   END;
-                    
-/* Create Entity Relationship: MJ: Scheduled Job Runs -> MJ: Graph Scorecard Runs (One To Many via ScheduledJobRunID) */
-   IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '570b1774-439e-4221-b940-7914b204908c' OR ([EntityID] = '05853432-5E13-4F2A-8618-77857ADF17FA' AND [RelatedEntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534' AND [RelatedEntityJoinField] = 'ScheduledJobRunID')
-   )
-   BEGIN
-      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('570b1774-439e-4221-b940-7914b204908c', '05853432-5E13-4F2A-8618-77857ADF17FA', 'B65A512E-D075-48E0-99A6-21BB40857534', 'ScheduledJobRunID', 'One To Many', 1, 1, 7, GETUTCDATE(), GETUTCDATE())
+                    VALUES ('26a5944e-c813-47f6-8615-b7ff9d971f78', '05853432-5E13-4F2A-8618-77857ADF17FA', '5291692D-106B-45DA-829E-2C844B8C974C', 'ScheduledJobRunID', 'One To Many', 1, 1, 6, GETUTCDATE(), GETUTCDATE())
    END;
                     
 /* Create Entity Relationship: MJ: Scheduled Job Runs -> MJ: Graph Extraction Evaluation Runs (One To Many via ScheduledJobRunID) */
    IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '23ede276-9c61-4207-a503-49be3e429608' OR ([EntityID] = '05853432-5E13-4F2A-8618-77857ADF17FA' AND [RelatedEntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND [RelatedEntityJoinField] = 'ScheduledJobRunID')
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'ceec0d40-106c-4c8f-8491-bb261d0913ea' OR ([EntityID] = '05853432-5E13-4F2A-8618-77857ADF17FA' AND [RelatedEntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND [RelatedEntityJoinField] = 'ScheduledJobRunID')
    )
    BEGIN
       INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('23ede276-9c61-4207-a503-49be3e429608', '05853432-5E13-4F2A-8618-77857ADF17FA', '6CAB2357-EA72-4111-B262-772D7275C0D5', 'ScheduledJobRunID', 'One To Many', 1, 1, 8, GETUTCDATE(), GETUTCDATE())
+                    VALUES ('ceec0d40-106c-4c8f-8491-bb261d0913ea', '05853432-5E13-4F2A-8618-77857ADF17FA', '1CFE3152-0862-4D30-AFA8-33239B22AF39', 'ScheduledJobRunID', 'One To Many', 1, 1, 7, GETUTCDATE(), GETUTCDATE())
+   END;
+                    
+/* Create Entity Relationship: MJ: Scheduled Job Runs -> MJ: Graph Scorecard Runs (One To Many via ScheduledJobRunID) */
+   IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'ccc64441-3dec-4723-99a9-22500c85f974' OR ([EntityID] = '05853432-5E13-4F2A-8618-77857ADF17FA' AND [RelatedEntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND [RelatedEntityJoinField] = 'ScheduledJobRunID')
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
+                    VALUES ('ccc64441-3dec-4723-99a9-22500c85f974', '05853432-5E13-4F2A-8618-77857ADF17FA', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', 'ScheduledJobRunID', 'One To Many', 1, 1, 8, GETUTCDATE(), GETUTCDATE())
    END;
 
 
-/* Create Entity Relationship: MJ: Graphs -> MJ: Graph Scorecard Runs (One To Many via GraphID) */
+/* Create Entity Relationship: MJ: Graphs -> MJ: Graph Metric Triggers (One To Many via GraphID) */
    IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'f728d70c-4c7b-41e0-b6a7-922ff04ab0f8' OR ([EntityID] = '1A487757-9198-4346-85CE-8A5374E82FE9' AND [RelatedEntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534' AND [RelatedEntityJoinField] = 'GraphID')
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'e3c825cb-2081-4035-aae7-12586b9fdf4a' OR ([EntityID] = '1A487757-9198-4346-85CE-8A5374E82FE9' AND [RelatedEntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND [RelatedEntityJoinField] = 'GraphID')
    )
    BEGIN
       INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('f728d70c-4c7b-41e0-b6a7-922ff04ab0f8', '1A487757-9198-4346-85CE-8A5374E82FE9', 'B65A512E-D075-48E0-99A6-21BB40857534', 'GraphID', 'One To Many', 1, 1, 10, GETUTCDATE(), GETUTCDATE())
+                    VALUES ('e3c825cb-2081-4035-aae7-12586b9fdf4a', '1A487757-9198-4346-85CE-8A5374E82FE9', 'DF5BD994-0306-49A0-8D83-0B4DBC146160', 'GraphID', 'One To Many', 1, 1, 10, GETUTCDATE(), GETUTCDATE())
+   END;
+                    
+/* Create Entity Relationship: MJ: Graphs -> MJ: Graph Metric Trigger Events (One To Many via GraphID) */
+   IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '96815c1b-1540-4df5-8b11-a8833e7da0ae' OR ([EntityID] = '1A487757-9198-4346-85CE-8A5374E82FE9' AND [RelatedEntityID] = '5291692D-106B-45DA-829E-2C844B8C974C' AND [RelatedEntityJoinField] = 'GraphID')
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
+                    VALUES ('96815c1b-1540-4df5-8b11-a8833e7da0ae', '1A487757-9198-4346-85CE-8A5374E82FE9', '5291692D-106B-45DA-829E-2C844B8C974C', 'GraphID', 'One To Many', 1, 1, 11, GETUTCDATE(), GETUTCDATE())
    END;
                     
 /* Create Entity Relationship: MJ: Graphs -> MJ: Graph Extraction Evaluation Runs (One To Many via GraphID) */
    IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '8d7722cd-7db8-499d-b9ea-b95d96630b8f' OR ([EntityID] = '1A487757-9198-4346-85CE-8A5374E82FE9' AND [RelatedEntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND [RelatedEntityJoinField] = 'GraphID')
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = '0f6c8914-6fd8-4b7d-9f26-30c18fc9b073' OR ([EntityID] = '1A487757-9198-4346-85CE-8A5374E82FE9' AND [RelatedEntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND [RelatedEntityJoinField] = 'GraphID')
    )
    BEGIN
       INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('8d7722cd-7db8-499d-b9ea-b95d96630b8f', '1A487757-9198-4346-85CE-8A5374E82FE9', '6CAB2357-EA72-4111-B262-772D7275C0D5', 'GraphID', 'One To Many', 1, 1, 11, GETUTCDATE(), GETUTCDATE())
+                    VALUES ('0f6c8914-6fd8-4b7d-9f26-30c18fc9b073', '1A487757-9198-4346-85CE-8A5374E82FE9', '1CFE3152-0862-4D30-AFA8-33239B22AF39', 'GraphID', 'One To Many', 1, 1, 12, GETUTCDATE(), GETUTCDATE())
+   END;
+                    
+/* Create Entity Relationship: MJ: Graphs -> MJ: Graph Scorecard Runs (One To Many via GraphID) */
+   IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'cebe1364-5cbd-43cb-bd1a-a2fb7b41760a' OR ([EntityID] = '1A487757-9198-4346-85CE-8A5374E82FE9' AND [RelatedEntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND [RelatedEntityJoinField] = 'GraphID')
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
+                    VALUES ('cebe1364-5cbd-43cb-bd1a-a2fb7b41760a', '1A487757-9198-4346-85CE-8A5374E82FE9', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', 'GraphID', 'One To Many', 1, 1, 13, GETUTCDATE(), GETUTCDATE())
    END;
 
 
 /* Create Entity Relationship: MJ: AI Prompt Runs -> MJ: Graph Extraction Evaluation Items (One To Many via PromptRunID) */
    IF NOT EXISTS (
-      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'f44d927e-dec0-40b7-8b1c-acad201eae75' OR ([EntityID] = '7C1C98D0-3978-4CE8-8E3F-C90301E59767' AND [RelatedEntityID] = '06EA2DCB-F792-44F3-923C-DF033D526B82' AND [RelatedEntityJoinField] = 'PromptRunID')
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityRelationship] WHERE [ID] = 'b0dd91c0-ef08-4fc3-b8b8-96230e2b3d81' OR ([EntityID] = '7C1C98D0-3978-4CE8-8E3F-C90301E59767' AND [RelatedEntityID] = '43250E35-ECE6-4858-8D36-DF82AE953964' AND [RelatedEntityJoinField] = 'PromptRunID')
    )
    BEGIN
       INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('f44d927e-dec0-40b7-8b1c-acad201eae75', '7C1C98D0-3978-4CE8-8E3F-C90301E59767', '06EA2DCB-F792-44F3-923C-DF033D526B82', 'PromptRunID', 'One To Many', 1, 1, 12, GETUTCDATE(), GETUTCDATE())
+                    VALUES ('b0dd91c0-ef08-4fc3-b8b8-96230e2b3d81', '7C1C98D0-3978-4CE8-8E3F-C90301E59767', '43250E35-ECE6-4858-8D36-DF82AE953964', 'PromptRunID', 'One To Many', 1, 1, 12, GETUTCDATE(), GETUTCDATE())
    END;
 
 /* Update attributes on "MJ: Conversations" from additionalSchemaInfo */
@@ -9610,53 +10339,59 @@ UPDATE [${flyway:defaultSchema}].[Entity]
                               SET [__mj_UpdatedAt] = GETUTCDATE(), [SubtypeSelector] = '{"Path": "CommentTypeID.ExtensionEntity", "UseForLoadedRecords": true, "AutoEnsureOnSave": true, "Driver": {"Path": "CommentTypeID.DriverClass", "BaseClass": "CommentTypeDriver"}, "UIDriver": {"Path": "CommentTypeID.UIDriverClass"}}'
                               WHERE [ID] = 'B46E1990-487D-45D6-B91E-A77D58ED0229';
 
-/* SQL text to update entity field related entity name field map for entity field ID 39B3C6EB-5544-4DC5-A939-5F4DE7030D2C */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='39B3C6EB-5544-4DC5-A939-5F4DE7030D2C', @RelatedEntityNameFieldMap='PromptRun';
+/* SQL text to update entity field related entity name field map for entity field ID BFC01798-F0CB-4C1A-9F5A-F91F1A595DB9 */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='BFC01798-F0CB-4C1A-9F5A-F91F1A595DB9', @RelatedEntityNameFieldMap='PromptRun';
 
-/* SQL text to update entity field related entity name field map for entity field ID 50CC4800-ABE7-434F-AC71-D6D7079F6FBB */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='50CC4800-ABE7-434F-AC71-D6D7079F6FBB', @RelatedEntityNameFieldMap='Graph';
+/* SQL text to update entity field related entity name field map for entity field ID 71B11D7E-83DA-4488-AF0E-2D093F918714 */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='71B11D7E-83DA-4488-AF0E-2D093F918714', @RelatedEntityNameFieldMap='Graph';
 
-/* SQL text to update entity field related entity name field map for entity field ID F0103504-099F-4627-BD90-0E8621DFC3B8 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='F0103504-099F-4627-BD90-0E8621DFC3B8', @RelatedEntityNameFieldMap='MetricTrigger';
+/* SQL text to update entity field related entity name field map for entity field ID 8A9649EA-4970-4FFA-89F8-42351E604609 */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='8A9649EA-4970-4FFA-89F8-42351E604609', @RelatedEntityNameFieldMap='MetricTrigger';
 
-/* SQL text to update entity field related entity name field map for entity field ID 03E9F336-8F64-4C8E-8890-218A00D55152 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='03E9F336-8F64-4C8E-8890-218A00D55152', @RelatedEntityNameFieldMap='GraphConcept';
+/* SQL text to update entity field related entity name field map for entity field ID C4668983-B4FE-4805-8EC5-CB9DC1482CFA */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='C4668983-B4FE-4805-8EC5-CB9DC1482CFA', @RelatedEntityNameFieldMap='Graph';
 
-/* SQL text to update entity field related entity name field map for entity field ID 4ADE5203-968B-48E4-BED8-E37B61C52705 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='4ADE5203-968B-48E4-BED8-E37B61C52705', @RelatedEntityNameFieldMap='AIModel';
+/* SQL text to update entity field related entity name field map for entity field ID B9AEFBF8-4646-47E2-88EA-3246AFA76909 */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='B9AEFBF8-4646-47E2-88EA-3246AFA76909', @RelatedEntityNameFieldMap='Graph';
 
-/* SQL text to update entity field related entity name field map for entity field ID 9228EA86-1459-4C00-81D9-0486FE5179D0 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='9228EA86-1459-4C00-81D9-0486FE5179D0', @RelatedEntityNameFieldMap='Query';
+/* SQL text to update entity field related entity name field map for entity field ID 45ED4CC3-8FBC-42F8-9FC5-D22F7D124E84 */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='45ED4CC3-8FBC-42F8-9FC5-D22F7D124E84', @RelatedEntityNameFieldMap='AIModel';
 
-/* SQL text to update entity field related entity name field map for entity field ID 19873BA0-5E6E-4A55-AC6F-5749B84DDA60 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='19873BA0-5E6E-4A55-AC6F-5749B84DDA60', @RelatedEntityNameFieldMap='GraphConcept';
+/* SQL text to update entity field related entity name field map for entity field ID 285A5EF7-BE4F-4CCE-9C2E-88E5546A4CDA */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='285A5EF7-BE4F-4CCE-9C2E-88E5546A4CDA', @RelatedEntityNameFieldMap='GraphConcept';
 
-/* SQL text to update entity field related entity name field map for entity field ID 0DC24890-5BAE-4EB0-B181-3C379A96F969 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='0DC24890-5BAE-4EB0-B181-3C379A96F969', @RelatedEntityNameFieldMap='Action';
+/* SQL text to update entity field related entity name field map for entity field ID 30DF1B0B-8BB0-42AF-8849-58E1AFFDF968 */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='30DF1B0B-8BB0-42AF-8849-58E1AFFDF968', @RelatedEntityNameFieldMap='Query';
 
-/* SQL text to update entity field related entity name field map for entity field ID 12193C30-9680-4CC1-A24E-606E130F017A */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='12193C30-9680-4CC1-A24E-606E130F017A', @RelatedEntityNameFieldMap='AIConfiguration';
+/* SQL text to update entity field related entity name field map for entity field ID 9F7B3CD5-9344-408C-A7B8-5BE360ED0D83 */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='9F7B3CD5-9344-408C-A7B8-5BE360ED0D83', @RelatedEntityNameFieldMap='AIConfiguration';
 
-/* SQL text to update entity field related entity name field map for entity field ID 85DB26F2-12C8-4987-B6C8-197769D95BE9 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='85DB26F2-12C8-4987-B6C8-197769D95BE9', @RelatedEntityNameFieldMap='Query';
+/* SQL text to update entity field related entity name field map for entity field ID 593E7BC3-EAC3-492A-84A9-82902C8F8FAF */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='593E7BC3-EAC3-492A-84A9-82902C8F8FAF', @RelatedEntityNameFieldMap='Query';
 
-/* SQL text to update entity field related entity name field map for entity field ID 6FF53C68-92B6-47C0-B22F-35648193831E */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='6FF53C68-92B6-47C0-B22F-35648193831E', @RelatedEntityNameFieldMap='NotifyUser';
+/* SQL text to update entity field related entity name field map for entity field ID D80B79BE-F036-41FF-B197-58A48ECA76AD */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='D80B79BE-F036-41FF-B197-58A48ECA76AD', @RelatedEntityNameFieldMap='ScheduledJobRun';
 
-/* SQL text to update entity field related entity name field map for entity field ID 8C7309C9-A9AF-4A54-80E2-32ADCC577D1B */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='8C7309C9-A9AF-4A54-80E2-32ADCC577D1B', @RelatedEntityNameFieldMap='Prompt';
+/* SQL text to update entity field related entity name field map for entity field ID 002CF211-E99F-4D3C-A2BB-FED15875FC6F */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='002CF211-E99F-4D3C-A2BB-FED15875FC6F', @RelatedEntityNameFieldMap='Prompt';
 
-/* SQL text to update entity field related entity name field map for entity field ID FE8C56CC-3546-4CD4-9859-FFB0D33788A3 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='FE8C56CC-3546-4CD4-9859-FFB0D33788A3', @RelatedEntityNameFieldMap='ScheduledJobRun';
+/* SQL text to update entity field related entity name field map for entity field ID 51EBD7C0-00F1-4C2D-9A92-776D34E458D6 */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='51EBD7C0-00F1-4C2D-9A92-776D34E458D6', @RelatedEntityNameFieldMap='RunAsUser';
 
-/* SQL text to update entity field related entity name field map for entity field ID 094AA2A0-25CF-429F-A219-573C98DDEC38 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='094AA2A0-25CF-429F-A219-573C98DDEC38', @RelatedEntityNameFieldMap='NotifyRole';
+/* SQL text to update entity field related entity name field map for entity field ID 36E1E09A-1C41-4C72-B696-CC3D9B1BBDB8 */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='36E1E09A-1C41-4C72-B696-CC3D9B1BBDB8', @RelatedEntityNameFieldMap='ScheduledJobRun';
 
-/* SQL text to update entity field related entity name field map for entity field ID 80DB4EFC-9C3F-4DF4-B4AA-8F7A8E865020 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='80DB4EFC-9C3F-4DF4-B4AA-8F7A8E865020', @RelatedEntityNameFieldMap='AcknowledgedByUser';
+/* SQL text to update entity field related entity name field map for entity field ID 4B58A8F7-238B-4563-BF55-558500F4D221 */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='4B58A8F7-238B-4563-BF55-558500F4D221', @RelatedEntityNameFieldMap='Action';
 
-/* SQL text to update entity field related entity name field map for entity field ID 85F47930-D3D5-4027-9B67-F90D67058F6A */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='85F47930-D3D5-4027-9B67-F90D67058F6A', @RelatedEntityNameFieldMap='ScheduledJobRun';
+/* SQL text to update entity field related entity name field map for entity field ID 4EEA9A4C-8F9A-450F-B7E5-913EE9E48B71 */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='4EEA9A4C-8F9A-450F-B7E5-913EE9E48B71', @RelatedEntityNameFieldMap='AcknowledgedByUser';
+
+/* SQL text to update entity field related entity name field map for entity field ID 7752DC79-9C09-4C06-BB22-A79D6C394100 */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='7752DC79-9C09-4C06-BB22-A79D6C394100', @RelatedEntityNameFieldMap='NotifyUser';
+
+/* SQL text to update entity field related entity name field map for entity field ID 4D100290-1A5D-48EB-8492-7633C5451017 */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='4D100290-1A5D-48EB-8492-7633C5451017', @RelatedEntityNameFieldMap='NotifyRole';
 
 /* Index for Foreign Keys for GraphExtractionEvaluationItem */
 -----------------------------------------------------------------
@@ -9783,19 +10518,21 @@ GO
 CREATE PROCEDURE [${flyway:defaultSchema}].[spCreateGraphExtractionEvaluationItem]
     @ID uniqueidentifier = NULL,
     @EvaluationRunID uniqueidentifier,
-    @DocumentID nvarchar(200),
+    @DocumentKey nvarchar(200),
     @Domain_Clear bit = 0,
     @Domain nvarchar(100) = NULL,
-    @ItemKind nvarchar(20),
-    @GoldName nvarchar(500),
-    @GoldType nvarchar(100),
-    @GoldTargetName_Clear bit = 0,
-    @GoldTargetName nvarchar(500) = NULL,
+    @ItemKind nvarchar(30),
+    @ItemName nvarchar(500),
+    @ItemType nvarchar(100),
+    @TargetItemName_Clear bit = 0,
+    @TargetItemName nvarchar(500) = NULL,
     @Outcome nvarchar(40),
     @MatchedName_Clear bit = 0,
     @MatchedName nvarchar(500) = NULL,
     @MatchedType_Clear bit = 0,
     @MatchedType nvarchar(100) = NULL,
+    @HumanVerdict_Clear bit = 0,
+    @HumanVerdict nvarchar(30) = NULL,
     @PromptRunID_Clear bit = 0,
     @PromptRunID uniqueidentifier = NULL,
     @Details_Clear bit = 0,
@@ -9812,15 +10549,16 @@ BEGIN
             (
                 [ID],
                 [EvaluationRunID],
-                [DocumentID],
+                [DocumentKey],
                 [Domain],
                 [ItemKind],
-                [GoldName],
-                [GoldType],
-                [GoldTargetName],
+                [ItemName],
+                [ItemType],
+                [TargetItemName],
                 [Outcome],
                 [MatchedName],
                 [MatchedType],
+                [HumanVerdict],
                 [PromptRunID],
                 [Details]
             )
@@ -9829,15 +10567,16 @@ BEGIN
             (
                 @ID,
                 @EvaluationRunID,
-                @DocumentID,
+                @DocumentKey,
                 CASE WHEN @Domain_Clear = 1 THEN NULL ELSE ISNULL(@Domain, NULL) END,
                 @ItemKind,
-                @GoldName,
-                @GoldType,
-                CASE WHEN @GoldTargetName_Clear = 1 THEN NULL ELSE ISNULL(@GoldTargetName, NULL) END,
+                @ItemName,
+                @ItemType,
+                CASE WHEN @TargetItemName_Clear = 1 THEN NULL ELSE ISNULL(@TargetItemName, NULL) END,
                 @Outcome,
                 CASE WHEN @MatchedName_Clear = 1 THEN NULL ELSE ISNULL(@MatchedName, NULL) END,
                 CASE WHEN @MatchedType_Clear = 1 THEN NULL ELSE ISNULL(@MatchedType, NULL) END,
+                CASE WHEN @HumanVerdict_Clear = 1 THEN NULL ELSE ISNULL(@HumanVerdict, NULL) END,
                 CASE WHEN @PromptRunID_Clear = 1 THEN NULL ELSE ISNULL(@PromptRunID, NULL) END,
                 CASE WHEN @Details_Clear = 1 THEN NULL ELSE ISNULL(@Details, NULL) END
             )
@@ -9848,15 +10587,16 @@ BEGIN
         INSERT INTO [${flyway:defaultSchema}].[GraphExtractionEvaluationItem]
             (
                 [EvaluationRunID],
-                [DocumentID],
+                [DocumentKey],
                 [Domain],
                 [ItemKind],
-                [GoldName],
-                [GoldType],
-                [GoldTargetName],
+                [ItemName],
+                [ItemType],
+                [TargetItemName],
                 [Outcome],
                 [MatchedName],
                 [MatchedType],
+                [HumanVerdict],
                 [PromptRunID],
                 [Details]
             )
@@ -9864,15 +10604,16 @@ BEGIN
         VALUES
             (
                 @EvaluationRunID,
-                @DocumentID,
+                @DocumentKey,
                 CASE WHEN @Domain_Clear = 1 THEN NULL ELSE ISNULL(@Domain, NULL) END,
                 @ItemKind,
-                @GoldName,
-                @GoldType,
-                CASE WHEN @GoldTargetName_Clear = 1 THEN NULL ELSE ISNULL(@GoldTargetName, NULL) END,
+                @ItemName,
+                @ItemType,
+                CASE WHEN @TargetItemName_Clear = 1 THEN NULL ELSE ISNULL(@TargetItemName, NULL) END,
                 @Outcome,
                 CASE WHEN @MatchedName_Clear = 1 THEN NULL ELSE ISNULL(@MatchedName, NULL) END,
                 CASE WHEN @MatchedType_Clear = 1 THEN NULL ELSE ISNULL(@MatchedType, NULL) END,
+                CASE WHEN @HumanVerdict_Clear = 1 THEN NULL ELSE ISNULL(@HumanVerdict, NULL) END,
                 CASE WHEN @PromptRunID_Clear = 1 THEN NULL ELSE ISNULL(@PromptRunID, NULL) END,
                 CASE WHEN @Details_Clear = 1 THEN NULL ELSE ISNULL(@Details, NULL) END
             )
@@ -9907,19 +10648,21 @@ GO
 CREATE PROCEDURE [${flyway:defaultSchema}].[spUpdateGraphExtractionEvaluationItem]
     @ID uniqueidentifier,
     @EvaluationRunID uniqueidentifier = NULL,
-    @DocumentID nvarchar(200) = NULL,
+    @DocumentKey nvarchar(200) = NULL,
     @Domain_Clear bit = 0,
     @Domain nvarchar(100) = NULL,
-    @ItemKind nvarchar(20) = NULL,
-    @GoldName nvarchar(500) = NULL,
-    @GoldType nvarchar(100) = NULL,
-    @GoldTargetName_Clear bit = 0,
-    @GoldTargetName nvarchar(500) = NULL,
+    @ItemKind nvarchar(30) = NULL,
+    @ItemName nvarchar(500) = NULL,
+    @ItemType nvarchar(100) = NULL,
+    @TargetItemName_Clear bit = 0,
+    @TargetItemName nvarchar(500) = NULL,
     @Outcome nvarchar(40) = NULL,
     @MatchedName_Clear bit = 0,
     @MatchedName nvarchar(500) = NULL,
     @MatchedType_Clear bit = 0,
     @MatchedType nvarchar(100) = NULL,
+    @HumanVerdict_Clear bit = 0,
+    @HumanVerdict nvarchar(30) = NULL,
     @PromptRunID_Clear bit = 0,
     @PromptRunID uniqueidentifier = NULL,
     @Details_Clear bit = 0,
@@ -9931,15 +10674,16 @@ BEGIN
         [${flyway:defaultSchema}].[GraphExtractionEvaluationItem]
     SET
         [EvaluationRunID] = ISNULL(@EvaluationRunID, [EvaluationRunID]),
-        [DocumentID] = ISNULL(@DocumentID, [DocumentID]),
+        [DocumentKey] = ISNULL(@DocumentKey, [DocumentKey]),
         [Domain] = CASE WHEN @Domain_Clear = 1 THEN NULL ELSE ISNULL(@Domain, [Domain]) END,
         [ItemKind] = ISNULL(@ItemKind, [ItemKind]),
-        [GoldName] = ISNULL(@GoldName, [GoldName]),
-        [GoldType] = ISNULL(@GoldType, [GoldType]),
-        [GoldTargetName] = CASE WHEN @GoldTargetName_Clear = 1 THEN NULL ELSE ISNULL(@GoldTargetName, [GoldTargetName]) END,
+        [ItemName] = ISNULL(@ItemName, [ItemName]),
+        [ItemType] = ISNULL(@ItemType, [ItemType]),
+        [TargetItemName] = CASE WHEN @TargetItemName_Clear = 1 THEN NULL ELSE ISNULL(@TargetItemName, [TargetItemName]) END,
         [Outcome] = ISNULL(@Outcome, [Outcome]),
         [MatchedName] = CASE WHEN @MatchedName_Clear = 1 THEN NULL ELSE ISNULL(@MatchedName, [MatchedName]) END,
         [MatchedType] = CASE WHEN @MatchedType_Clear = 1 THEN NULL ELSE ISNULL(@MatchedType, [MatchedType]) END,
+        [HumanVerdict] = CASE WHEN @HumanVerdict_Clear = 1 THEN NULL ELSE ISNULL(@HumanVerdict, [HumanVerdict]) END,
         [PromptRunID] = CASE WHEN @PromptRunID_Clear = 1 THEN NULL ELSE ISNULL(@PromptRunID, [PromptRunID]) END,
         [Details] = CASE WHEN @Details_Clear = 1 THEN NULL ELSE ISNULL(@Details, [Details]) END,
         [__mj_UpdatedAt] = GETUTCDATE()
@@ -10287,6 +11031,7 @@ CREATE PROCEDURE [${flyway:defaultSchema}].[spCreateGraphExtractionEvaluationRun
     @ScorerVersion nvarchar(50),
     @ExtractorName nvarchar(255),
     @Tier nvarchar(30) = NULL,
+    @CountsTowardQuality bit = NULL,
     @GraphID_Clear bit = 0,
     @GraphID uniqueidentifier = NULL,
     @AIModelID_Clear bit = 0,
@@ -10309,7 +11054,7 @@ CREATE PROCEDURE [${flyway:defaultSchema}].[spCreateGraphExtractionEvaluationRun
     @DocumentCount int = NULL,
     @ModelCallCount int = NULL,
     @TotalCostUSD_Clear bit = 0,
-    @TotalCostUSD decimal(12, 6) = NULL,
+    @TotalCostUSD decimal(19, 8) = NULL,
     @CostUnknown bit = NULL,
     @GoldConceptCount int = NULL,
     @PredictedConceptCount int = NULL,
@@ -10328,6 +11073,10 @@ CREATE PROCEDURE [${flyway:defaultSchema}].[spCreateGraphExtractionEvaluationRun
     @JudgedSampleSize int = NULL,
     @JudgedPrecision_Clear bit = 0,
     @JudgedPrecision decimal(5, 4) = NULL,
+    @HumanJudgedPrecision_Clear bit = 0,
+    @HumanJudgedPrecision decimal(5, 4) = NULL,
+    @HumanJudgeAgreement_Clear bit = 0,
+    @HumanJudgeAgreement decimal(5, 4) = NULL,
     @JudgedHumanVerified bit = NULL,
     @Details_Clear bit = 0,
     @Details nvarchar(MAX) = NULL,
@@ -10349,6 +11098,7 @@ BEGIN
                 [ScorerVersion],
                 [ExtractorName],
                 [Tier],
+                [CountsTowardQuality],
                 [GraphID],
                 [AIModelID],
                 [AIConfigurationID],
@@ -10379,6 +11129,8 @@ BEGIN
                 [NameMatchedTypeDiffersCount],
                 [JudgedSampleSize],
                 [JudgedPrecision],
+                [HumanJudgedPrecision],
+                [HumanJudgeAgreement],
                 [JudgedHumanVerified],
                 [Details],
                 [ErrorMessage]
@@ -10392,6 +11144,7 @@ BEGIN
                 @ScorerVersion,
                 @ExtractorName,
                 ISNULL(@Tier, 'Strong'),
+                ISNULL(@CountsTowardQuality, 1),
                 CASE WHEN @GraphID_Clear = 1 THEN NULL ELSE ISNULL(@GraphID, NULL) END,
                 CASE WHEN @AIModelID_Clear = 1 THEN NULL ELSE ISNULL(@AIModelID, NULL) END,
                 CASE WHEN @AIConfigurationID_Clear = 1 THEN NULL ELSE ISNULL(@AIConfigurationID, NULL) END,
@@ -10422,6 +11175,8 @@ BEGIN
                 ISNULL(@NameMatchedTypeDiffersCount, 0),
                 CASE WHEN @JudgedSampleSize_Clear = 1 THEN NULL ELSE ISNULL(@JudgedSampleSize, NULL) END,
                 CASE WHEN @JudgedPrecision_Clear = 1 THEN NULL ELSE ISNULL(@JudgedPrecision, NULL) END,
+                CASE WHEN @HumanJudgedPrecision_Clear = 1 THEN NULL ELSE ISNULL(@HumanJudgedPrecision, NULL) END,
+                CASE WHEN @HumanJudgeAgreement_Clear = 1 THEN NULL ELSE ISNULL(@HumanJudgeAgreement, NULL) END,
                 ISNULL(@JudgedHumanVerified, 0),
                 CASE WHEN @Details_Clear = 1 THEN NULL ELSE ISNULL(@Details, NULL) END,
                 CASE WHEN @ErrorMessage_Clear = 1 THEN NULL ELSE ISNULL(@ErrorMessage, NULL) END
@@ -10437,6 +11192,7 @@ BEGIN
                 [ScorerVersion],
                 [ExtractorName],
                 [Tier],
+                [CountsTowardQuality],
                 [GraphID],
                 [AIModelID],
                 [AIConfigurationID],
@@ -10467,6 +11223,8 @@ BEGIN
                 [NameMatchedTypeDiffersCount],
                 [JudgedSampleSize],
                 [JudgedPrecision],
+                [HumanJudgedPrecision],
+                [HumanJudgeAgreement],
                 [JudgedHumanVerified],
                 [Details],
                 [ErrorMessage]
@@ -10479,6 +11237,7 @@ BEGIN
                 @ScorerVersion,
                 @ExtractorName,
                 ISNULL(@Tier, 'Strong'),
+                ISNULL(@CountsTowardQuality, 1),
                 CASE WHEN @GraphID_Clear = 1 THEN NULL ELSE ISNULL(@GraphID, NULL) END,
                 CASE WHEN @AIModelID_Clear = 1 THEN NULL ELSE ISNULL(@AIModelID, NULL) END,
                 CASE WHEN @AIConfigurationID_Clear = 1 THEN NULL ELSE ISNULL(@AIConfigurationID, NULL) END,
@@ -10509,6 +11268,8 @@ BEGIN
                 ISNULL(@NameMatchedTypeDiffersCount, 0),
                 CASE WHEN @JudgedSampleSize_Clear = 1 THEN NULL ELSE ISNULL(@JudgedSampleSize, NULL) END,
                 CASE WHEN @JudgedPrecision_Clear = 1 THEN NULL ELSE ISNULL(@JudgedPrecision, NULL) END,
+                CASE WHEN @HumanJudgedPrecision_Clear = 1 THEN NULL ELSE ISNULL(@HumanJudgedPrecision, NULL) END,
+                CASE WHEN @HumanJudgeAgreement_Clear = 1 THEN NULL ELSE ISNULL(@HumanJudgeAgreement, NULL) END,
                 ISNULL(@JudgedHumanVerified, 0),
                 CASE WHEN @Details_Clear = 1 THEN NULL ELSE ISNULL(@Details, NULL) END,
                 CASE WHEN @ErrorMessage_Clear = 1 THEN NULL ELSE ISNULL(@ErrorMessage, NULL) END
@@ -10548,6 +11309,7 @@ CREATE PROCEDURE [${flyway:defaultSchema}].[spUpdateGraphExtractionEvaluationRun
     @ScorerVersion nvarchar(50) = NULL,
     @ExtractorName nvarchar(255) = NULL,
     @Tier nvarchar(30) = NULL,
+    @CountsTowardQuality bit = NULL,
     @GraphID_Clear bit = 0,
     @GraphID uniqueidentifier = NULL,
     @AIModelID_Clear bit = 0,
@@ -10570,7 +11332,7 @@ CREATE PROCEDURE [${flyway:defaultSchema}].[spUpdateGraphExtractionEvaluationRun
     @DocumentCount int = NULL,
     @ModelCallCount int = NULL,
     @TotalCostUSD_Clear bit = 0,
-    @TotalCostUSD decimal(12, 6) = NULL,
+    @TotalCostUSD decimal(19, 8) = NULL,
     @CostUnknown bit = NULL,
     @GoldConceptCount int = NULL,
     @PredictedConceptCount int = NULL,
@@ -10589,6 +11351,10 @@ CREATE PROCEDURE [${flyway:defaultSchema}].[spUpdateGraphExtractionEvaluationRun
     @JudgedSampleSize int = NULL,
     @JudgedPrecision_Clear bit = 0,
     @JudgedPrecision decimal(5, 4) = NULL,
+    @HumanJudgedPrecision_Clear bit = 0,
+    @HumanJudgedPrecision decimal(5, 4) = NULL,
+    @HumanJudgeAgreement_Clear bit = 0,
+    @HumanJudgeAgreement decimal(5, 4) = NULL,
     @JudgedHumanVerified bit = NULL,
     @Details_Clear bit = 0,
     @Details nvarchar(MAX) = NULL,
@@ -10605,6 +11371,7 @@ BEGIN
         [ScorerVersion] = ISNULL(@ScorerVersion, [ScorerVersion]),
         [ExtractorName] = ISNULL(@ExtractorName, [ExtractorName]),
         [Tier] = ISNULL(@Tier, [Tier]),
+        [CountsTowardQuality] = ISNULL(@CountsTowardQuality, [CountsTowardQuality]),
         [GraphID] = CASE WHEN @GraphID_Clear = 1 THEN NULL ELSE ISNULL(@GraphID, [GraphID]) END,
         [AIModelID] = CASE WHEN @AIModelID_Clear = 1 THEN NULL ELSE ISNULL(@AIModelID, [AIModelID]) END,
         [AIConfigurationID] = CASE WHEN @AIConfigurationID_Clear = 1 THEN NULL ELSE ISNULL(@AIConfigurationID, [AIConfigurationID]) END,
@@ -10635,6 +11402,8 @@ BEGIN
         [NameMatchedTypeDiffersCount] = ISNULL(@NameMatchedTypeDiffersCount, [NameMatchedTypeDiffersCount]),
         [JudgedSampleSize] = CASE WHEN @JudgedSampleSize_Clear = 1 THEN NULL ELSE ISNULL(@JudgedSampleSize, [JudgedSampleSize]) END,
         [JudgedPrecision] = CASE WHEN @JudgedPrecision_Clear = 1 THEN NULL ELSE ISNULL(@JudgedPrecision, [JudgedPrecision]) END,
+        [HumanJudgedPrecision] = CASE WHEN @HumanJudgedPrecision_Clear = 1 THEN NULL ELSE ISNULL(@HumanJudgedPrecision, [HumanJudgedPrecision]) END,
+        [HumanJudgeAgreement] = CASE WHEN @HumanJudgeAgreement_Clear = 1 THEN NULL ELSE ISNULL(@HumanJudgeAgreement, [HumanJudgeAgreement]) END,
         [JudgedHumanVerified] = ISNULL(@JudgedHumanVerified, [JudgedHumanVerified]),
         [Details] = CASE WHEN @Details_Clear = 1 THEN NULL ELSE ISNULL(@Details, [Details]) END,
         [ErrorMessage] = CASE WHEN @ErrorMessage_Clear = 1 THEN NULL ELSE ISNULL(@ErrorMessage, [ErrorMessage]) END,
@@ -10768,12 +11537,12 @@ IF NOT EXISTS (
 )
 CREATE INDEX IDX_AUTO_MJ_FKEY_GraphMetricTriggerEvent_MetricTriggerID ON [${flyway:defaultSchema}].[GraphMetricTriggerEvent] ([MetricTriggerID]);
 
--- Index for foreign key GraphConceptID in table GraphMetricTriggerEvent
+-- Index for foreign key GraphID in table GraphMetricTriggerEvent
 -- Skipped when the index exists or another unfiltered index already leads with the column.
 IF NOT EXISTS (
     SELECT 1
     FROM sys.indexes
-    WHERE name = 'IDX_AUTO_MJ_FKEY_GraphMetricTriggerEvent_GraphConceptID'
+    WHERE name = 'IDX_AUTO_MJ_FKEY_GraphMetricTriggerEvent_GraphID'
     AND object_id = OBJECT_ID('[${flyway:defaultSchema}].[GraphMetricTriggerEvent]')
     UNION ALL
     SELECT 1
@@ -10788,10 +11557,10 @@ IF NOT EXISTS (
         WHERE ic.object_id = i.object_id
         AND ic.index_id = i.index_id
         AND ic.is_included_column = 0
-        AND ((ic.key_ordinal = 1 AND COL_NAME(ic.object_id, ic.column_id) = 'GraphConceptID'))
+        AND ((ic.key_ordinal = 1 AND COL_NAME(ic.object_id, ic.column_id) = 'GraphID'))
     ) = 1
 )
-CREATE INDEX IDX_AUTO_MJ_FKEY_GraphMetricTriggerEvent_GraphConceptID ON [${flyway:defaultSchema}].[GraphMetricTriggerEvent] ([GraphConceptID]);
+CREATE INDEX IDX_AUTO_MJ_FKEY_GraphMetricTriggerEvent_GraphID ON [${flyway:defaultSchema}].[GraphMetricTriggerEvent] ([GraphID]);
 
 -- Index for foreign key QueryID in table GraphMetricTriggerEvent
 -- Skipped when the index exists or another unfiltered index already leads with the column.
@@ -10893,7 +11662,7 @@ AS
 SELECT
     g.*,
     MJGraphMetricTrigger_MetricTriggerID.[Name] AS [MetricTrigger],
-    MJGraphConcept_GraphConceptID.[Name] AS [GraphConcept],
+    MJGraph_GraphID.[Name] AS [Graph],
     MJQuery_QueryID.[Name] AS [Query],
     MJScheduledJobRun_ScheduledJobRunID.[ScheduledJob] AS [ScheduledJobRun],
     MJUser_AcknowledgedByUserID.[Name] AS [AcknowledgedByUser]
@@ -10904,9 +11673,9 @@ LEFT OUTER JOIN
   ON
     [g].[MetricTriggerID] = MJGraphMetricTrigger_MetricTriggerID.[ID]
 LEFT OUTER JOIN
-    [${flyway:defaultSchema}].[GraphConcept] AS MJGraphConcept_GraphConceptID
+    [${flyway:defaultSchema}].[Graph] AS MJGraph_GraphID
   ON
-    [g].[GraphConceptID] = MJGraphConcept_GraphConceptID.[ID]
+    [g].[GraphID] = MJGraph_GraphID.[ID]
 LEFT OUTER JOIN
     [${flyway:defaultSchema}].[Query] AS MJQuery_QueryID
   ON
@@ -10954,17 +11723,17 @@ GO
 CREATE PROCEDURE [${flyway:defaultSchema}].[spCreateGraphMetricTriggerEvent]
     @ID uniqueidentifier = NULL,
     @MetricTriggerID uniqueidentifier,
-    @GraphConceptID uniqueidentifier,
+    @GraphID uniqueidentifier,
     @QueryID_Clear bit = 0,
     @QueryID uniqueidentifier = NULL,
     @ScheduledJobRunID_Clear bit = 0,
     @ScheduledJobRunID uniqueidentifier = NULL,
     @EventType nvarchar(20),
     @MeasuredValue_Clear bit = 0,
-    @MeasuredValue decimal(18, 6) = NULL,
-    @ThresholdValue decimal(18, 6),
+    @MeasuredValue decimal(28, 6) = NULL,
+    @ThresholdValue decimal(28, 6),
     @UpperThresholdValue_Clear bit = 0,
-    @UpperThresholdValue decimal(18, 6) = NULL,
+    @UpperThresholdValue decimal(28, 6) = NULL,
     @ComparisonOperator nvarchar(30),
     @Severity nvarchar(20),
     @Status nvarchar(20) = NULL,
@@ -10987,7 +11756,7 @@ BEGIN
             (
                 [ID],
                 [MetricTriggerID],
-                [GraphConceptID],
+                [GraphID],
                 [QueryID],
                 [ScheduledJobRunID],
                 [EventType],
@@ -11007,7 +11776,7 @@ BEGIN
             (
                 @ID,
                 @MetricTriggerID,
-                @GraphConceptID,
+                @GraphID,
                 CASE WHEN @QueryID_Clear = 1 THEN NULL ELSE ISNULL(@QueryID, NULL) END,
                 CASE WHEN @ScheduledJobRunID_Clear = 1 THEN NULL ELSE ISNULL(@ScheduledJobRunID, NULL) END,
                 @EventType,
@@ -11029,7 +11798,7 @@ BEGIN
         INSERT INTO [${flyway:defaultSchema}].[GraphMetricTriggerEvent]
             (
                 [MetricTriggerID],
-                [GraphConceptID],
+                [GraphID],
                 [QueryID],
                 [ScheduledJobRunID],
                 [EventType],
@@ -11048,7 +11817,7 @@ BEGIN
         VALUES
             (
                 @MetricTriggerID,
-                @GraphConceptID,
+                @GraphID,
                 CASE WHEN @QueryID_Clear = 1 THEN NULL ELSE ISNULL(@QueryID, NULL) END,
                 CASE WHEN @ScheduledJobRunID_Clear = 1 THEN NULL ELSE ISNULL(@ScheduledJobRunID, NULL) END,
                 @EventType,
@@ -11094,17 +11863,17 @@ GO
 CREATE PROCEDURE [${flyway:defaultSchema}].[spUpdateGraphMetricTriggerEvent]
     @ID uniqueidentifier,
     @MetricTriggerID uniqueidentifier = NULL,
-    @GraphConceptID uniqueidentifier = NULL,
+    @GraphID uniqueidentifier = NULL,
     @QueryID_Clear bit = 0,
     @QueryID uniqueidentifier = NULL,
     @ScheduledJobRunID_Clear bit = 0,
     @ScheduledJobRunID uniqueidentifier = NULL,
     @EventType nvarchar(20) = NULL,
     @MeasuredValue_Clear bit = 0,
-    @MeasuredValue decimal(18, 6) = NULL,
-    @ThresholdValue decimal(18, 6) = NULL,
+    @MeasuredValue decimal(28, 6) = NULL,
+    @ThresholdValue decimal(28, 6) = NULL,
     @UpperThresholdValue_Clear bit = 0,
-    @UpperThresholdValue decimal(18, 6) = NULL,
+    @UpperThresholdValue decimal(28, 6) = NULL,
     @ComparisonOperator nvarchar(30) = NULL,
     @Severity nvarchar(20) = NULL,
     @Status nvarchar(20) = NULL,
@@ -11122,7 +11891,7 @@ BEGIN
         [${flyway:defaultSchema}].[GraphMetricTriggerEvent]
     SET
         [MetricTriggerID] = ISNULL(@MetricTriggerID, [MetricTriggerID]),
-        [GraphConceptID] = ISNULL(@GraphConceptID, [GraphConceptID]),
+        [GraphID] = ISNULL(@GraphID, [GraphID]),
         [QueryID] = CASE WHEN @QueryID_Clear = 1 THEN NULL ELSE ISNULL(@QueryID, [QueryID]) END,
         [ScheduledJobRunID] = CASE WHEN @ScheduledJobRunID_Clear = 1 THEN NULL ELSE ISNULL(@ScheduledJobRunID, [ScheduledJobRunID]) END,
         [EventType] = ISNULL(@EventType, [EventType]),
@@ -11241,6 +12010,31 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteGraphMetricTriggerEvent] TO 
 -- This was generated by the MemberJunction CodeGen tool.
 -- This file should NOT be edited by hand.
 -----------------------------------------------------------------
+-- Index for foreign key GraphID in table GraphMetricTrigger
+-- Skipped when the index exists or another unfiltered index already leads with the column.
+IF NOT EXISTS (
+    SELECT 1
+    FROM sys.indexes
+    WHERE name = 'IDX_AUTO_MJ_FKEY_GraphMetricTrigger_GraphID'
+    AND object_id = OBJECT_ID('[${flyway:defaultSchema}].[GraphMetricTrigger]')
+    UNION ALL
+    SELECT 1
+    FROM sys.indexes i
+    WHERE i.object_id = OBJECT_ID('[${flyway:defaultSchema}].[GraphMetricTrigger]')
+    AND i.has_filter = 0
+    AND i.is_disabled = 0
+    AND i.is_hypothetical = 0
+    AND (
+        SELECT COUNT(*)
+        FROM sys.index_columns ic
+        WHERE ic.object_id = i.object_id
+        AND ic.index_id = i.index_id
+        AND ic.is_included_column = 0
+        AND ((ic.key_ordinal = 1 AND COL_NAME(ic.object_id, ic.column_id) = 'GraphID'))
+    ) = 1
+)
+CREATE INDEX IDX_AUTO_MJ_FKEY_GraphMetricTrigger_GraphID ON [${flyway:defaultSchema}].[GraphMetricTrigger] ([GraphID]);
+
 -- Index for foreign key GraphConceptID in table GraphMetricTrigger
 -- Skipped when the index exists or another unfiltered index already leads with the column.
 IF NOT EXISTS (
@@ -11290,6 +12084,31 @@ IF NOT EXISTS (
     ) = 1
 )
 CREATE INDEX IDX_AUTO_MJ_FKEY_GraphMetricTrigger_QueryID ON [${flyway:defaultSchema}].[GraphMetricTrigger] ([QueryID]);
+
+-- Index for foreign key RunAsUserID in table GraphMetricTrigger
+-- Skipped when the index exists or another unfiltered index already leads with the column.
+IF NOT EXISTS (
+    SELECT 1
+    FROM sys.indexes
+    WHERE name = 'IDX_AUTO_MJ_FKEY_GraphMetricTrigger_RunAsUserID'
+    AND object_id = OBJECT_ID('[${flyway:defaultSchema}].[GraphMetricTrigger]')
+    UNION ALL
+    SELECT 1
+    FROM sys.indexes i
+    WHERE i.object_id = OBJECT_ID('[${flyway:defaultSchema}].[GraphMetricTrigger]')
+    AND i.has_filter = 0
+    AND i.is_disabled = 0
+    AND i.is_hypothetical = 0
+    AND (
+        SELECT COUNT(*)
+        FROM sys.index_columns ic
+        WHERE ic.object_id = i.object_id
+        AND ic.index_id = i.index_id
+        AND ic.is_included_column = 0
+        AND ((ic.key_ordinal = 1 AND COL_NAME(ic.object_id, ic.column_id) = 'RunAsUserID'))
+    ) = 1
+)
+CREATE INDEX IDX_AUTO_MJ_FKEY_GraphMetricTrigger_RunAsUserID ON [${flyway:defaultSchema}].[GraphMetricTrigger] ([RunAsUserID]);
 
 -- Index for foreign key ActionID in table GraphMetricTrigger
 -- Skipped when the index exists or another unfiltered index already leads with the column.
@@ -11390,13 +12209,19 @@ CREATE VIEW [${flyway:defaultSchema}].[vwGraphMetricTriggers]
 AS
 SELECT
     g.*,
+    MJGraph_GraphID.[Name] AS [Graph],
     MJGraphConcept_GraphConceptID.[Name] AS [GraphConcept],
     MJQuery_QueryID.[Name] AS [Query],
+    MJUser_RunAsUserID.[Name] AS [RunAsUser],
     MJAction_ActionID.[Name] AS [Action],
     MJUser_NotifyUserID.[Name] AS [NotifyUser],
     MJRole_NotifyRoleID.[Name] AS [NotifyRole]
 FROM
     [${flyway:defaultSchema}].[GraphMetricTrigger] AS g
+LEFT OUTER JOIN
+    [${flyway:defaultSchema}].[Graph] AS MJGraph_GraphID
+  ON
+    [g].[GraphID] = MJGraph_GraphID.[ID]
 LEFT OUTER JOIN
     [${flyway:defaultSchema}].[GraphConcept] AS MJGraphConcept_GraphConceptID
   ON
@@ -11405,6 +12230,10 @@ LEFT OUTER JOIN
     [${flyway:defaultSchema}].[Query] AS MJQuery_QueryID
   ON
     [g].[QueryID] = MJQuery_QueryID.[ID]
+LEFT OUTER JOIN
+    [${flyway:defaultSchema}].[User] AS MJUser_RunAsUserID
+  ON
+    [g].[RunAsUserID] = MJUser_RunAsUserID.[ID]
 LEFT OUTER JOIN
     [${flyway:defaultSchema}].[Action] AS MJAction_ActionID
   ON
@@ -11451,17 +12280,19 @@ GO
 
 CREATE PROCEDURE [${flyway:defaultSchema}].[spCreateGraphMetricTrigger]
     @ID uniqueidentifier = NULL,
+    @GraphID uniqueidentifier,
     @GraphConceptID uniqueidentifier,
     @QueryID_Clear bit = 0,
     @QueryID uniqueidentifier = NULL,
+    @RunAsUserID uniqueidentifier,
     @Name nvarchar(255),
     @Description_Clear bit = 0,
     @Description nvarchar(MAX) = NULL,
     @ValueFieldName nvarchar(255),
     @ComparisonOperator nvarchar(30),
-    @ThresholdValue decimal(18, 6),
+    @ThresholdValue decimal(28, 6),
     @UpperThresholdValue_Clear bit = 0,
-    @UpperThresholdValue decimal(18, 6) = NULL,
+    @UpperThresholdValue decimal(28, 6) = NULL,
     @Severity nvarchar(20) = NULL,
     @CooldownMinutes int = NULL,
     @IsActive bit = NULL,
@@ -11472,14 +12303,7 @@ CREATE PROCEDURE [${flyway:defaultSchema}].[spCreateGraphMetricTrigger]
     @NotifyRoleID_Clear bit = 0,
     @NotifyRoleID uniqueidentifier = NULL,
     @QueryParameters_Clear bit = 0,
-    @QueryParameters nvarchar(MAX) = NULL,
-    @LastEvaluatedAt_Clear bit = 0,
-    @LastEvaluatedAt datetimeoffset = NULL,
-    @LastMeasuredValue_Clear bit = 0,
-    @LastMeasuredValue decimal(18, 6) = NULL,
-    @LastState nvarchar(20) = NULL,
-    @LastTriggeredAt_Clear bit = 0,
-    @LastTriggeredAt datetimeoffset = NULL
+    @QueryParameters nvarchar(MAX) = NULL
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -11491,8 +12315,10 @@ BEGIN
         INSERT INTO [${flyway:defaultSchema}].[GraphMetricTrigger]
             (
                 [ID],
+                [GraphID],
                 [GraphConceptID],
                 [QueryID],
+                [RunAsUserID],
                 [Name],
                 [Description],
                 [ValueFieldName],
@@ -11505,18 +12331,16 @@ BEGIN
                 [ActionID],
                 [NotifyUserID],
                 [NotifyRoleID],
-                [QueryParameters],
-                [LastEvaluatedAt],
-                [LastMeasuredValue],
-                [LastState],
-                [LastTriggeredAt]
+                [QueryParameters]
             )
         OUTPUT INSERTED.[ID] INTO @InsertedRow
         VALUES
             (
                 @ID,
+                @GraphID,
                 @GraphConceptID,
                 CASE WHEN @QueryID_Clear = 1 THEN NULL ELSE ISNULL(@QueryID, NULL) END,
+                @RunAsUserID,
                 @Name,
                 CASE WHEN @Description_Clear = 1 THEN NULL ELSE ISNULL(@Description, NULL) END,
                 @ValueFieldName,
@@ -11529,11 +12353,7 @@ BEGIN
                 CASE WHEN @ActionID_Clear = 1 THEN NULL ELSE ISNULL(@ActionID, NULL) END,
                 CASE WHEN @NotifyUserID_Clear = 1 THEN NULL ELSE ISNULL(@NotifyUserID, NULL) END,
                 CASE WHEN @NotifyRoleID_Clear = 1 THEN NULL ELSE ISNULL(@NotifyRoleID, NULL) END,
-                CASE WHEN @QueryParameters_Clear = 1 THEN NULL ELSE ISNULL(@QueryParameters, NULL) END,
-                CASE WHEN @LastEvaluatedAt_Clear = 1 THEN NULL ELSE ISNULL(@LastEvaluatedAt, NULL) END,
-                CASE WHEN @LastMeasuredValue_Clear = 1 THEN NULL ELSE ISNULL(@LastMeasuredValue, NULL) END,
-                ISNULL(@LastState, 'Unknown'),
-                CASE WHEN @LastTriggeredAt_Clear = 1 THEN NULL ELSE ISNULL(@LastTriggeredAt, NULL) END
+                CASE WHEN @QueryParameters_Clear = 1 THEN NULL ELSE ISNULL(@QueryParameters, NULL) END
             )
     END
     ELSE
@@ -11541,8 +12361,10 @@ BEGIN
         -- No value provided, let database use its default (e.g., NEWSEQUENTIALID())
         INSERT INTO [${flyway:defaultSchema}].[GraphMetricTrigger]
             (
+                [GraphID],
                 [GraphConceptID],
                 [QueryID],
+                [RunAsUserID],
                 [Name],
                 [Description],
                 [ValueFieldName],
@@ -11555,17 +12377,15 @@ BEGIN
                 [ActionID],
                 [NotifyUserID],
                 [NotifyRoleID],
-                [QueryParameters],
-                [LastEvaluatedAt],
-                [LastMeasuredValue],
-                [LastState],
-                [LastTriggeredAt]
+                [QueryParameters]
             )
         OUTPUT INSERTED.[ID] INTO @InsertedRow
         VALUES
             (
+                @GraphID,
                 @GraphConceptID,
                 CASE WHEN @QueryID_Clear = 1 THEN NULL ELSE ISNULL(@QueryID, NULL) END,
+                @RunAsUserID,
                 @Name,
                 CASE WHEN @Description_Clear = 1 THEN NULL ELSE ISNULL(@Description, NULL) END,
                 @ValueFieldName,
@@ -11578,11 +12398,7 @@ BEGIN
                 CASE WHEN @ActionID_Clear = 1 THEN NULL ELSE ISNULL(@ActionID, NULL) END,
                 CASE WHEN @NotifyUserID_Clear = 1 THEN NULL ELSE ISNULL(@NotifyUserID, NULL) END,
                 CASE WHEN @NotifyRoleID_Clear = 1 THEN NULL ELSE ISNULL(@NotifyRoleID, NULL) END,
-                CASE WHEN @QueryParameters_Clear = 1 THEN NULL ELSE ISNULL(@QueryParameters, NULL) END,
-                CASE WHEN @LastEvaluatedAt_Clear = 1 THEN NULL ELSE ISNULL(@LastEvaluatedAt, NULL) END,
-                CASE WHEN @LastMeasuredValue_Clear = 1 THEN NULL ELSE ISNULL(@LastMeasuredValue, NULL) END,
-                ISNULL(@LastState, 'Unknown'),
-                CASE WHEN @LastTriggeredAt_Clear = 1 THEN NULL ELSE ISNULL(@LastTriggeredAt, NULL) END
+                CASE WHEN @QueryParameters_Clear = 1 THEN NULL ELSE ISNULL(@QueryParameters, NULL) END
             )
     END
     -- return the new record from the base view, which might have some calculated fields
@@ -11614,17 +12430,19 @@ GO
 
 CREATE PROCEDURE [${flyway:defaultSchema}].[spUpdateGraphMetricTrigger]
     @ID uniqueidentifier,
+    @GraphID uniqueidentifier = NULL,
     @GraphConceptID uniqueidentifier = NULL,
     @QueryID_Clear bit = 0,
     @QueryID uniqueidentifier = NULL,
+    @RunAsUserID uniqueidentifier = NULL,
     @Name nvarchar(255) = NULL,
     @Description_Clear bit = 0,
     @Description nvarchar(MAX) = NULL,
     @ValueFieldName nvarchar(255) = NULL,
     @ComparisonOperator nvarchar(30) = NULL,
-    @ThresholdValue decimal(18, 6) = NULL,
+    @ThresholdValue decimal(28, 6) = NULL,
     @UpperThresholdValue_Clear bit = 0,
-    @UpperThresholdValue decimal(18, 6) = NULL,
+    @UpperThresholdValue decimal(28, 6) = NULL,
     @Severity nvarchar(20) = NULL,
     @CooldownMinutes int = NULL,
     @IsActive bit = NULL,
@@ -11635,22 +12453,17 @@ CREATE PROCEDURE [${flyway:defaultSchema}].[spUpdateGraphMetricTrigger]
     @NotifyRoleID_Clear bit = 0,
     @NotifyRoleID uniqueidentifier = NULL,
     @QueryParameters_Clear bit = 0,
-    @QueryParameters nvarchar(MAX) = NULL,
-    @LastEvaluatedAt_Clear bit = 0,
-    @LastEvaluatedAt datetimeoffset = NULL,
-    @LastMeasuredValue_Clear bit = 0,
-    @LastMeasuredValue decimal(18, 6) = NULL,
-    @LastState nvarchar(20) = NULL,
-    @LastTriggeredAt_Clear bit = 0,
-    @LastTriggeredAt datetimeoffset = NULL
+    @QueryParameters nvarchar(MAX) = NULL
 AS
 BEGIN
     SET NOCOUNT ON;
     UPDATE
         [${flyway:defaultSchema}].[GraphMetricTrigger]
     SET
+        [GraphID] = ISNULL(@GraphID, [GraphID]),
         [GraphConceptID] = ISNULL(@GraphConceptID, [GraphConceptID]),
         [QueryID] = CASE WHEN @QueryID_Clear = 1 THEN NULL ELSE ISNULL(@QueryID, [QueryID]) END,
+        [RunAsUserID] = ISNULL(@RunAsUserID, [RunAsUserID]),
         [Name] = ISNULL(@Name, [Name]),
         [Description] = CASE WHEN @Description_Clear = 1 THEN NULL ELSE ISNULL(@Description, [Description]) END,
         [ValueFieldName] = ISNULL(@ValueFieldName, [ValueFieldName]),
@@ -11664,10 +12477,6 @@ BEGIN
         [NotifyUserID] = CASE WHEN @NotifyUserID_Clear = 1 THEN NULL ELSE ISNULL(@NotifyUserID, [NotifyUserID]) END,
         [NotifyRoleID] = CASE WHEN @NotifyRoleID_Clear = 1 THEN NULL ELSE ISNULL(@NotifyRoleID, [NotifyRoleID]) END,
         [QueryParameters] = CASE WHEN @QueryParameters_Clear = 1 THEN NULL ELSE ISNULL(@QueryParameters, [QueryParameters]) END,
-        [LastEvaluatedAt] = CASE WHEN @LastEvaluatedAt_Clear = 1 THEN NULL ELSE ISNULL(@LastEvaluatedAt, [LastEvaluatedAt]) END,
-        [LastMeasuredValue] = CASE WHEN @LastMeasuredValue_Clear = 1 THEN NULL ELSE ISNULL(@LastMeasuredValue, [LastMeasuredValue]) END,
-        [LastState] = ISNULL(@LastState, [LastState]),
-        [LastTriggeredAt] = CASE WHEN @LastTriggeredAt_Clear = 1 THEN NULL ELSE ISNULL(@LastTriggeredAt, [LastTriggeredAt]) END,
         [__mj_UpdatedAt] = GETUTCDATE()
     WHERE
         [ID] = @ID
@@ -11764,11 +12573,356 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteGraphMetricTrigger] TO [cdp_
 
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteGraphMetricTrigger] TO [cdp_Developer], [cdp_Integration];
 
-/* SQL text to update entity field related entity name field map for entity field ID C8E11BB0-2AA7-4AB7-84F3-9BAF646541D6 */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='C8E11BB0-2AA7-4AB7-84F3-9BAF646541D6', @RelatedEntityNameFieldMap='Graph';
+/* SQL text to update entity field related entity name field map for entity field ID 84BFA863-5821-4C8A-AA98-33F71A4C7FFF */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='84BFA863-5821-4C8A-AA98-33F71A4C7FFF', @RelatedEntityNameFieldMap='Graph';
 
-/* SQL text to update entity field related entity name field map for entity field ID 13F74042-5D7F-4A8D-B640-87ED5431827E */
-EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='13F74042-5D7F-4A8D-B640-87ED5431827E', @RelatedEntityNameFieldMap='ScheduledJobRun';
+/* SQL text to update entity field related entity name field map for entity field ID B2AE12E9-0125-40B6-B114-8AA8838B08C1 */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='B2AE12E9-0125-40B6-B114-8AA8838B08C1', @RelatedEntityNameFieldMap='ScheduledJobRun';
+
+/* Index for Foreign Keys for GraphScorecardMeasure */
+-----------------------------------------------------------------
+-- SQL Code Generation
+-- Entity: MJ: Graph Scorecard Measures
+-- Item: Index for Foreign Keys
+--
+-- This was generated by the MemberJunction CodeGen tool.
+-- This file should NOT be edited by hand.
+-----------------------------------------------------------------
+-- Index for foreign key ScorecardRunID in table GraphScorecardMeasure
+-- Skipped when the index exists or another unfiltered index already leads with the column.
+IF NOT EXISTS (
+    SELECT 1
+    FROM sys.indexes
+    WHERE name = 'IDX_AUTO_MJ_FKEY_GraphScorecardMeasure_ScorecardRunID'
+    AND object_id = OBJECT_ID('[${flyway:defaultSchema}].[GraphScorecardMeasure]')
+    UNION ALL
+    SELECT 1
+    FROM sys.indexes i
+    WHERE i.object_id = OBJECT_ID('[${flyway:defaultSchema}].[GraphScorecardMeasure]')
+    AND i.has_filter = 0
+    AND i.is_disabled = 0
+    AND i.is_hypothetical = 0
+    AND (
+        SELECT COUNT(*)
+        FROM sys.index_columns ic
+        WHERE ic.object_id = i.object_id
+        AND ic.index_id = i.index_id
+        AND ic.is_included_column = 0
+        AND ((ic.key_ordinal = 1 AND COL_NAME(ic.object_id, ic.column_id) = 'ScorecardRunID'))
+    ) = 1
+)
+CREATE INDEX IDX_AUTO_MJ_FKEY_GraphScorecardMeasure_ScorecardRunID ON [${flyway:defaultSchema}].[GraphScorecardMeasure] ([ScorecardRunID]);
+
+/* Base View SQL for MJ: Graph Scorecard Measures */
+-----------------------------------------------------------------
+-- SQL Code Generation
+-- Entity: MJ: Graph Scorecard Measures
+-- Item: vwGraphScorecardMeasures
+--
+-- This was generated by the MemberJunction CodeGen tool.
+-- This file should NOT be edited by hand.
+-----------------------------------------------------------------
+
+------------------------------------------------------------
+----- BASE VIEW FOR ENTITY:      MJ: Graph Scorecard Measures
+-----               SCHEMA:      ${flyway:defaultSchema}
+-----               BASE TABLE:  GraphScorecardMeasure
+-----               PRIMARY KEY: ID
+------------------------------------------------------------
+IF OBJECT_ID('[${flyway:defaultSchema}].[vwGraphScorecardMeasures]', 'V') IS NOT NULL
+    DROP VIEW [${flyway:defaultSchema}].[vwGraphScorecardMeasures];
+GO
+
+CREATE VIEW [${flyway:defaultSchema}].[vwGraphScorecardMeasures]
+AS
+SELECT
+    g.*
+FROM
+    [${flyway:defaultSchema}].[GraphScorecardMeasure] AS g
+GO
+GRANT SELECT ON [${flyway:defaultSchema}].[vwGraphScorecardMeasures] TO [cdp_UI], [cdp_Developer], [cdp_Integration];
+
+/* Base View Permissions SQL for MJ: Graph Scorecard Measures */
+-----------------------------------------------------------------
+-- SQL Code Generation
+-- Entity: MJ: Graph Scorecard Measures
+-- Item: Permissions for vwGraphScorecardMeasures
+--
+-- This was generated by the MemberJunction CodeGen tool.
+-- This file should NOT be edited by hand.
+-----------------------------------------------------------------
+
+GRANT SELECT ON [${flyway:defaultSchema}].[vwGraphScorecardMeasures] TO [cdp_UI], [cdp_Developer], [cdp_Integration];
+
+/* spCreate SQL for MJ: Graph Scorecard Measures */
+-----------------------------------------------------------------
+-- SQL Code Generation
+-- Entity: MJ: Graph Scorecard Measures
+-- Item: spCreateGraphScorecardMeasure
+--
+-- This was generated by the MemberJunction CodeGen tool.
+-- This file should NOT be edited by hand.
+-----------------------------------------------------------------
+
+------------------------------------------------------------
+----- CREATE PROCEDURE FOR GraphScorecardMeasure
+------------------------------------------------------------
+IF OBJECT_ID('[${flyway:defaultSchema}].[spCreateGraphScorecardMeasure]', 'P') IS NOT NULL
+    DROP PROCEDURE [${flyway:defaultSchema}].[spCreateGraphScorecardMeasure];
+GO
+
+CREATE PROCEDURE [${flyway:defaultSchema}].[spCreateGraphScorecardMeasure]
+    @ID uniqueidentifier = NULL,
+    @ScorecardRunID uniqueidentifier,
+    @MeasureName nvarchar(150),
+    @MeasureGroup nvarchar(100) = NULL,
+    @Unit_Clear bit = 0,
+    @Unit nvarchar(50) = NULL,
+    @MeasuredValue_Clear bit = 0,
+    @MeasuredValue decimal(28, 6) = NULL,
+    @TargetValue_Clear bit = 0,
+    @TargetValue decimal(28, 6) = NULL,
+    @TargetOperator_Clear bit = 0,
+    @TargetOperator nvarchar(30) = NULL,
+    @TargetMet_Clear bit = 0,
+    @TargetMet bit = NULL,
+    @HoldsMerge bit = NULL,
+    @SampleSize_Clear bit = 0,
+    @SampleSize int = NULL,
+    @Details_Clear bit = 0,
+    @Details nvarchar(MAX) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @InsertedRow TABLE ([ID] UNIQUEIDENTIFIER)
+
+    IF @ID IS NOT NULL
+    BEGIN
+        -- User provided a value, use it
+        INSERT INTO [${flyway:defaultSchema}].[GraphScorecardMeasure]
+            (
+                [ID],
+                [ScorecardRunID],
+                [MeasureName],
+                [MeasureGroup],
+                [Unit],
+                [MeasuredValue],
+                [TargetValue],
+                [TargetOperator],
+                [TargetMet],
+                [HoldsMerge],
+                [SampleSize],
+                [Details]
+            )
+        OUTPUT INSERTED.[ID] INTO @InsertedRow
+        VALUES
+            (
+                @ID,
+                @ScorecardRunID,
+                @MeasureName,
+                ISNULL(@MeasureGroup, 'Overall'),
+                CASE WHEN @Unit_Clear = 1 THEN NULL ELSE ISNULL(@Unit, NULL) END,
+                CASE WHEN @MeasuredValue_Clear = 1 THEN NULL ELSE ISNULL(@MeasuredValue, NULL) END,
+                CASE WHEN @TargetValue_Clear = 1 THEN NULL ELSE ISNULL(@TargetValue, NULL) END,
+                CASE WHEN @TargetOperator_Clear = 1 THEN NULL ELSE ISNULL(@TargetOperator, NULL) END,
+                CASE WHEN @TargetMet_Clear = 1 THEN NULL ELSE ISNULL(@TargetMet, NULL) END,
+                ISNULL(@HoldsMerge, 0),
+                CASE WHEN @SampleSize_Clear = 1 THEN NULL ELSE ISNULL(@SampleSize, NULL) END,
+                CASE WHEN @Details_Clear = 1 THEN NULL ELSE ISNULL(@Details, NULL) END
+            )
+    END
+    ELSE
+    BEGIN
+        -- No value provided, let database use its default (e.g., NEWSEQUENTIALID())
+        INSERT INTO [${flyway:defaultSchema}].[GraphScorecardMeasure]
+            (
+                [ScorecardRunID],
+                [MeasureName],
+                [MeasureGroup],
+                [Unit],
+                [MeasuredValue],
+                [TargetValue],
+                [TargetOperator],
+                [TargetMet],
+                [HoldsMerge],
+                [SampleSize],
+                [Details]
+            )
+        OUTPUT INSERTED.[ID] INTO @InsertedRow
+        VALUES
+            (
+                @ScorecardRunID,
+                @MeasureName,
+                ISNULL(@MeasureGroup, 'Overall'),
+                CASE WHEN @Unit_Clear = 1 THEN NULL ELSE ISNULL(@Unit, NULL) END,
+                CASE WHEN @MeasuredValue_Clear = 1 THEN NULL ELSE ISNULL(@MeasuredValue, NULL) END,
+                CASE WHEN @TargetValue_Clear = 1 THEN NULL ELSE ISNULL(@TargetValue, NULL) END,
+                CASE WHEN @TargetOperator_Clear = 1 THEN NULL ELSE ISNULL(@TargetOperator, NULL) END,
+                CASE WHEN @TargetMet_Clear = 1 THEN NULL ELSE ISNULL(@TargetMet, NULL) END,
+                ISNULL(@HoldsMerge, 0),
+                CASE WHEN @SampleSize_Clear = 1 THEN NULL ELSE ISNULL(@SampleSize, NULL) END,
+                CASE WHEN @Details_Clear = 1 THEN NULL ELSE ISNULL(@Details, NULL) END
+            )
+    END
+    -- return the new record from the base view, which might have some calculated fields
+    SELECT * FROM [${flyway:defaultSchema}].[vwGraphScorecardMeasures] WHERE [ID] = (SELECT [ID] FROM @InsertedRow)
+END
+GO
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spCreateGraphScorecardMeasure] TO [cdp_Developer], [cdp_Integration];
+
+/* spCreate Permissions for MJ: Graph Scorecard Measures */
+
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spCreateGraphScorecardMeasure] TO [cdp_Developer], [cdp_Integration];
+
+/* spUpdate SQL for MJ: Graph Scorecard Measures */
+-----------------------------------------------------------------
+-- SQL Code Generation
+-- Entity: MJ: Graph Scorecard Measures
+-- Item: spUpdateGraphScorecardMeasure
+--
+-- This was generated by the MemberJunction CodeGen tool.
+-- This file should NOT be edited by hand.
+-----------------------------------------------------------------
+
+------------------------------------------------------------
+----- UPDATE PROCEDURE FOR GraphScorecardMeasure
+------------------------------------------------------------
+IF OBJECT_ID('[${flyway:defaultSchema}].[spUpdateGraphScorecardMeasure]', 'P') IS NOT NULL
+    DROP PROCEDURE [${flyway:defaultSchema}].[spUpdateGraphScorecardMeasure];
+GO
+
+CREATE PROCEDURE [${flyway:defaultSchema}].[spUpdateGraphScorecardMeasure]
+    @ID uniqueidentifier,
+    @ScorecardRunID uniqueidentifier = NULL,
+    @MeasureName nvarchar(150) = NULL,
+    @MeasureGroup nvarchar(100) = NULL,
+    @Unit_Clear bit = 0,
+    @Unit nvarchar(50) = NULL,
+    @MeasuredValue_Clear bit = 0,
+    @MeasuredValue decimal(28, 6) = NULL,
+    @TargetValue_Clear bit = 0,
+    @TargetValue decimal(28, 6) = NULL,
+    @TargetOperator_Clear bit = 0,
+    @TargetOperator nvarchar(30) = NULL,
+    @TargetMet_Clear bit = 0,
+    @TargetMet bit = NULL,
+    @HoldsMerge bit = NULL,
+    @SampleSize_Clear bit = 0,
+    @SampleSize int = NULL,
+    @Details_Clear bit = 0,
+    @Details nvarchar(MAX) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    UPDATE
+        [${flyway:defaultSchema}].[GraphScorecardMeasure]
+    SET
+        [ScorecardRunID] = ISNULL(@ScorecardRunID, [ScorecardRunID]),
+        [MeasureName] = ISNULL(@MeasureName, [MeasureName]),
+        [MeasureGroup] = ISNULL(@MeasureGroup, [MeasureGroup]),
+        [Unit] = CASE WHEN @Unit_Clear = 1 THEN NULL ELSE ISNULL(@Unit, [Unit]) END,
+        [MeasuredValue] = CASE WHEN @MeasuredValue_Clear = 1 THEN NULL ELSE ISNULL(@MeasuredValue, [MeasuredValue]) END,
+        [TargetValue] = CASE WHEN @TargetValue_Clear = 1 THEN NULL ELSE ISNULL(@TargetValue, [TargetValue]) END,
+        [TargetOperator] = CASE WHEN @TargetOperator_Clear = 1 THEN NULL ELSE ISNULL(@TargetOperator, [TargetOperator]) END,
+        [TargetMet] = CASE WHEN @TargetMet_Clear = 1 THEN NULL ELSE ISNULL(@TargetMet, [TargetMet]) END,
+        [HoldsMerge] = ISNULL(@HoldsMerge, [HoldsMerge]),
+        [SampleSize] = CASE WHEN @SampleSize_Clear = 1 THEN NULL ELSE ISNULL(@SampleSize, [SampleSize]) END,
+        [Details] = CASE WHEN @Details_Clear = 1 THEN NULL ELSE ISNULL(@Details, [Details]) END,
+        [__mj_UpdatedAt] = GETUTCDATE()
+    WHERE
+        [ID] = @ID
+
+    -- Check if the update was successful
+    IF @@ROWCOUNT = 0
+        -- Nothing was updated, return no rows, but column structure from base view intact, semantically correct this way.
+        SELECT TOP 0 * FROM [${flyway:defaultSchema}].[vwGraphScorecardMeasures] WHERE 1=0
+    ELSE
+        -- Return the updated record so the caller can see the updated values and any calculated fields
+        SELECT
+                                        *
+                                    FROM
+                                        [${flyway:defaultSchema}].[vwGraphScorecardMeasures]
+                                    WHERE
+                                        [ID] = @ID
+                                    
+END
+GO
+
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spUpdateGraphScorecardMeasure] TO [cdp_Developer], [cdp_Integration]
+GO
+
+------------------------------------------------------------
+----- TRIGGER FOR __mj_UpdatedAt field for the GraphScorecardMeasure table
+------------------------------------------------------------
+IF OBJECT_ID('[${flyway:defaultSchema}].[trgUpdateGraphScorecardMeasure]', 'TR') IS NOT NULL
+    DROP TRIGGER [${flyway:defaultSchema}].[trgUpdateGraphScorecardMeasure];
+GO
+CREATE TRIGGER [${flyway:defaultSchema}].trgUpdateGraphScorecardMeasure
+ON [${flyway:defaultSchema}].[GraphScorecardMeasure]
+AFTER UPDATE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF NOT UPDATE([__mj_UpdatedAt])
+    BEGIN
+        UPDATE
+            [${flyway:defaultSchema}].[GraphScorecardMeasure]
+        SET
+            __mj_UpdatedAt = GETUTCDATE()
+        FROM
+            [${flyway:defaultSchema}].[GraphScorecardMeasure] AS _organicTable
+        INNER JOIN
+            INSERTED AS I ON
+            _organicTable.[ID] = I.[ID];
+    END
+END;
+GO
+
+/* spUpdate Permissions for MJ: Graph Scorecard Measures */
+
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spUpdateGraphScorecardMeasure] TO [cdp_Developer], [cdp_Integration];
+
+/* spDelete SQL for MJ: Graph Scorecard Measures */
+-----------------------------------------------------------------
+-- SQL Code Generation
+-- Entity: MJ: Graph Scorecard Measures
+-- Item: spDeleteGraphScorecardMeasure
+--
+-- This was generated by the MemberJunction CodeGen tool.
+-- This file should NOT be edited by hand.
+-----------------------------------------------------------------
+
+------------------------------------------------------------
+----- DELETE PROCEDURE FOR GraphScorecardMeasure
+------------------------------------------------------------
+IF OBJECT_ID('[${flyway:defaultSchema}].[spDeleteGraphScorecardMeasure]', 'P') IS NOT NULL
+    DROP PROCEDURE [${flyway:defaultSchema}].[spDeleteGraphScorecardMeasure];
+GO
+
+CREATE PROCEDURE [${flyway:defaultSchema}].[spDeleteGraphScorecardMeasure]
+    @ID uniqueidentifier
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    DELETE FROM
+        [${flyway:defaultSchema}].[GraphScorecardMeasure]
+    WHERE
+        [ID] = @ID
+
+
+    -- Check if the delete was successful
+    IF @@ROWCOUNT = 0
+        SELECT NULL AS [ID] -- Return NULL for all primary key fields to indicate no record was deleted
+    ELSE
+        SELECT @ID AS [ID] -- Return the primary key values to indicate we successfully deleted the record
+END
+GO
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteGraphScorecardMeasure] TO [cdp_Developer], [cdp_Integration];
+
+/* spDelete Permissions for MJ: Graph Scorecard Measures */
+
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteGraphScorecardMeasure] TO [cdp_Developer], [cdp_Integration];
 
 /* Index for Foreign Keys for GraphScorecardRun */
 -----------------------------------------------------------------
@@ -11924,8 +13078,7 @@ GO
 
 CREATE PROCEDURE [${flyway:defaultSchema}].[spCreateGraphScorecardRun]
     @ID uniqueidentifier = NULL,
-    @GraphID_Clear bit = 0,
-    @GraphID uniqueidentifier = NULL,
+    @GraphID uniqueidentifier,
     @ScheduledJobRunID_Clear bit = 0,
     @ScheduledJobRunID uniqueidentifier = NULL,
     @ExtractionEvaluationRunID_Clear bit = 0,
@@ -11944,22 +13097,6 @@ CREATE PROCEDURE [${flyway:defaultSchema}].[spCreateGraphScorecardRun]
     @GapAlertCount int = NULL,
     @NearDuplicateGroupCount int = NULL,
     @PolicyReversalCount int = NULL,
-    @AnswerAccuracyCanonOn_Clear bit = 0,
-    @AnswerAccuracyCanonOn decimal(5, 4) = NULL,
-    @AnswerAccuracyCanonOff_Clear bit = 0,
-    @AnswerAccuracyCanonOff decimal(5, 4) = NULL,
-    @AnswerWinRate_Clear bit = 0,
-    @AnswerWinRate decimal(5, 4) = NULL,
-    @AnswerLossRate_Clear bit = 0,
-    @AnswerLossRate decimal(5, 4) = NULL,
-    @SynonymsOnAccuracy_Clear bit = 0,
-    @SynonymsOnAccuracy decimal(5, 4) = NULL,
-    @SynonymsOffAccuracy_Clear bit = 0,
-    @SynonymsOffAccuracy decimal(5, 4) = NULL,
-    @SynonymsOnAvgTokens_Clear bit = 0,
-    @SynonymsOnAvgTokens int = NULL,
-    @SynonymsOffAvgTokens_Clear bit = 0,
-    @SynonymsOffAvgTokens int = NULL,
     @ReportJSON_Clear bit = 0,
     @ReportJSON nvarchar(MAX) = NULL,
     @SummaryMarkdown_Clear bit = 0,
@@ -11992,14 +13129,6 @@ BEGIN
                 [GapAlertCount],
                 [NearDuplicateGroupCount],
                 [PolicyReversalCount],
-                [AnswerAccuracyCanonOn],
-                [AnswerAccuracyCanonOff],
-                [AnswerWinRate],
-                [AnswerLossRate],
-                [SynonymsOnAccuracy],
-                [SynonymsOffAccuracy],
-                [SynonymsOnAvgTokens],
-                [SynonymsOffAvgTokens],
                 [ReportJSON],
                 [SummaryMarkdown],
                 [ErrorMessage]
@@ -12008,7 +13137,7 @@ BEGIN
         VALUES
             (
                 @ID,
-                CASE WHEN @GraphID_Clear = 1 THEN NULL ELSE ISNULL(@GraphID, NULL) END,
+                @GraphID,
                 CASE WHEN @ScheduledJobRunID_Clear = 1 THEN NULL ELSE ISNULL(@ScheduledJobRunID, NULL) END,
                 CASE WHEN @ExtractionEvaluationRunID_Clear = 1 THEN NULL ELSE ISNULL(@ExtractionEvaluationRunID, NULL) END,
                 ISNULL(@Status, 'Running'),
@@ -12023,14 +13152,6 @@ BEGIN
                 ISNULL(@GapAlertCount, 0),
                 ISNULL(@NearDuplicateGroupCount, 0),
                 ISNULL(@PolicyReversalCount, 0),
-                CASE WHEN @AnswerAccuracyCanonOn_Clear = 1 THEN NULL ELSE ISNULL(@AnswerAccuracyCanonOn, NULL) END,
-                CASE WHEN @AnswerAccuracyCanonOff_Clear = 1 THEN NULL ELSE ISNULL(@AnswerAccuracyCanonOff, NULL) END,
-                CASE WHEN @AnswerWinRate_Clear = 1 THEN NULL ELSE ISNULL(@AnswerWinRate, NULL) END,
-                CASE WHEN @AnswerLossRate_Clear = 1 THEN NULL ELSE ISNULL(@AnswerLossRate, NULL) END,
-                CASE WHEN @SynonymsOnAccuracy_Clear = 1 THEN NULL ELSE ISNULL(@SynonymsOnAccuracy, NULL) END,
-                CASE WHEN @SynonymsOffAccuracy_Clear = 1 THEN NULL ELSE ISNULL(@SynonymsOffAccuracy, NULL) END,
-                CASE WHEN @SynonymsOnAvgTokens_Clear = 1 THEN NULL ELSE ISNULL(@SynonymsOnAvgTokens, NULL) END,
-                CASE WHEN @SynonymsOffAvgTokens_Clear = 1 THEN NULL ELSE ISNULL(@SynonymsOffAvgTokens, NULL) END,
                 CASE WHEN @ReportJSON_Clear = 1 THEN NULL ELSE ISNULL(@ReportJSON, NULL) END,
                 CASE WHEN @SummaryMarkdown_Clear = 1 THEN NULL ELSE ISNULL(@SummaryMarkdown, NULL) END,
                 CASE WHEN @ErrorMessage_Clear = 1 THEN NULL ELSE ISNULL(@ErrorMessage, NULL) END
@@ -12056,14 +13177,6 @@ BEGIN
                 [GapAlertCount],
                 [NearDuplicateGroupCount],
                 [PolicyReversalCount],
-                [AnswerAccuracyCanonOn],
-                [AnswerAccuracyCanonOff],
-                [AnswerWinRate],
-                [AnswerLossRate],
-                [SynonymsOnAccuracy],
-                [SynonymsOffAccuracy],
-                [SynonymsOnAvgTokens],
-                [SynonymsOffAvgTokens],
                 [ReportJSON],
                 [SummaryMarkdown],
                 [ErrorMessage]
@@ -12071,7 +13184,7 @@ BEGIN
         OUTPUT INSERTED.[ID] INTO @InsertedRow
         VALUES
             (
-                CASE WHEN @GraphID_Clear = 1 THEN NULL ELSE ISNULL(@GraphID, NULL) END,
+                @GraphID,
                 CASE WHEN @ScheduledJobRunID_Clear = 1 THEN NULL ELSE ISNULL(@ScheduledJobRunID, NULL) END,
                 CASE WHEN @ExtractionEvaluationRunID_Clear = 1 THEN NULL ELSE ISNULL(@ExtractionEvaluationRunID, NULL) END,
                 ISNULL(@Status, 'Running'),
@@ -12086,14 +13199,6 @@ BEGIN
                 ISNULL(@GapAlertCount, 0),
                 ISNULL(@NearDuplicateGroupCount, 0),
                 ISNULL(@PolicyReversalCount, 0),
-                CASE WHEN @AnswerAccuracyCanonOn_Clear = 1 THEN NULL ELSE ISNULL(@AnswerAccuracyCanonOn, NULL) END,
-                CASE WHEN @AnswerAccuracyCanonOff_Clear = 1 THEN NULL ELSE ISNULL(@AnswerAccuracyCanonOff, NULL) END,
-                CASE WHEN @AnswerWinRate_Clear = 1 THEN NULL ELSE ISNULL(@AnswerWinRate, NULL) END,
-                CASE WHEN @AnswerLossRate_Clear = 1 THEN NULL ELSE ISNULL(@AnswerLossRate, NULL) END,
-                CASE WHEN @SynonymsOnAccuracy_Clear = 1 THEN NULL ELSE ISNULL(@SynonymsOnAccuracy, NULL) END,
-                CASE WHEN @SynonymsOffAccuracy_Clear = 1 THEN NULL ELSE ISNULL(@SynonymsOffAccuracy, NULL) END,
-                CASE WHEN @SynonymsOnAvgTokens_Clear = 1 THEN NULL ELSE ISNULL(@SynonymsOnAvgTokens, NULL) END,
-                CASE WHEN @SynonymsOffAvgTokens_Clear = 1 THEN NULL ELSE ISNULL(@SynonymsOffAvgTokens, NULL) END,
                 CASE WHEN @ReportJSON_Clear = 1 THEN NULL ELSE ISNULL(@ReportJSON, NULL) END,
                 CASE WHEN @SummaryMarkdown_Clear = 1 THEN NULL ELSE ISNULL(@SummaryMarkdown, NULL) END,
                 CASE WHEN @ErrorMessage_Clear = 1 THEN NULL ELSE ISNULL(@ErrorMessage, NULL) END
@@ -12128,7 +13233,6 @@ GO
 
 CREATE PROCEDURE [${flyway:defaultSchema}].[spUpdateGraphScorecardRun]
     @ID uniqueidentifier,
-    @GraphID_Clear bit = 0,
     @GraphID uniqueidentifier = NULL,
     @ScheduledJobRunID_Clear bit = 0,
     @ScheduledJobRunID uniqueidentifier = NULL,
@@ -12148,22 +13252,6 @@ CREATE PROCEDURE [${flyway:defaultSchema}].[spUpdateGraphScorecardRun]
     @GapAlertCount int = NULL,
     @NearDuplicateGroupCount int = NULL,
     @PolicyReversalCount int = NULL,
-    @AnswerAccuracyCanonOn_Clear bit = 0,
-    @AnswerAccuracyCanonOn decimal(5, 4) = NULL,
-    @AnswerAccuracyCanonOff_Clear bit = 0,
-    @AnswerAccuracyCanonOff decimal(5, 4) = NULL,
-    @AnswerWinRate_Clear bit = 0,
-    @AnswerWinRate decimal(5, 4) = NULL,
-    @AnswerLossRate_Clear bit = 0,
-    @AnswerLossRate decimal(5, 4) = NULL,
-    @SynonymsOnAccuracy_Clear bit = 0,
-    @SynonymsOnAccuracy decimal(5, 4) = NULL,
-    @SynonymsOffAccuracy_Clear bit = 0,
-    @SynonymsOffAccuracy decimal(5, 4) = NULL,
-    @SynonymsOnAvgTokens_Clear bit = 0,
-    @SynonymsOnAvgTokens int = NULL,
-    @SynonymsOffAvgTokens_Clear bit = 0,
-    @SynonymsOffAvgTokens int = NULL,
     @ReportJSON_Clear bit = 0,
     @ReportJSON nvarchar(MAX) = NULL,
     @SummaryMarkdown_Clear bit = 0,
@@ -12176,7 +13264,7 @@ BEGIN
     UPDATE
         [${flyway:defaultSchema}].[GraphScorecardRun]
     SET
-        [GraphID] = CASE WHEN @GraphID_Clear = 1 THEN NULL ELSE ISNULL(@GraphID, [GraphID]) END,
+        [GraphID] = ISNULL(@GraphID, [GraphID]),
         [ScheduledJobRunID] = CASE WHEN @ScheduledJobRunID_Clear = 1 THEN NULL ELSE ISNULL(@ScheduledJobRunID, [ScheduledJobRunID]) END,
         [ExtractionEvaluationRunID] = CASE WHEN @ExtractionEvaluationRunID_Clear = 1 THEN NULL ELSE ISNULL(@ExtractionEvaluationRunID, [ExtractionEvaluationRunID]) END,
         [Status] = ISNULL(@Status, [Status]),
@@ -12191,14 +13279,6 @@ BEGIN
         [GapAlertCount] = ISNULL(@GapAlertCount, [GapAlertCount]),
         [NearDuplicateGroupCount] = ISNULL(@NearDuplicateGroupCount, [NearDuplicateGroupCount]),
         [PolicyReversalCount] = ISNULL(@PolicyReversalCount, [PolicyReversalCount]),
-        [AnswerAccuracyCanonOn] = CASE WHEN @AnswerAccuracyCanonOn_Clear = 1 THEN NULL ELSE ISNULL(@AnswerAccuracyCanonOn, [AnswerAccuracyCanonOn]) END,
-        [AnswerAccuracyCanonOff] = CASE WHEN @AnswerAccuracyCanonOff_Clear = 1 THEN NULL ELSE ISNULL(@AnswerAccuracyCanonOff, [AnswerAccuracyCanonOff]) END,
-        [AnswerWinRate] = CASE WHEN @AnswerWinRate_Clear = 1 THEN NULL ELSE ISNULL(@AnswerWinRate, [AnswerWinRate]) END,
-        [AnswerLossRate] = CASE WHEN @AnswerLossRate_Clear = 1 THEN NULL ELSE ISNULL(@AnswerLossRate, [AnswerLossRate]) END,
-        [SynonymsOnAccuracy] = CASE WHEN @SynonymsOnAccuracy_Clear = 1 THEN NULL ELSE ISNULL(@SynonymsOnAccuracy, [SynonymsOnAccuracy]) END,
-        [SynonymsOffAccuracy] = CASE WHEN @SynonymsOffAccuracy_Clear = 1 THEN NULL ELSE ISNULL(@SynonymsOffAccuracy, [SynonymsOffAccuracy]) END,
-        [SynonymsOnAvgTokens] = CASE WHEN @SynonymsOnAvgTokens_Clear = 1 THEN NULL ELSE ISNULL(@SynonymsOnAvgTokens, [SynonymsOnAvgTokens]) END,
-        [SynonymsOffAvgTokens] = CASE WHEN @SynonymsOffAvgTokens_Clear = 1 THEN NULL ELSE ISNULL(@SynonymsOffAvgTokens, [SynonymsOffAvgTokens]) END,
         [ReportJSON] = CASE WHEN @ReportJSON_Clear = 1 THEN NULL ELSE ISNULL(@ReportJSON, [ReportJSON]) END,
         [SummaryMarkdown] = CASE WHEN @SummaryMarkdown_Clear = 1 THEN NULL ELSE ISNULL(@SummaryMarkdown, [SummaryMarkdown]) END,
         [ErrorMessage] = CASE WHEN @ErrorMessage_Clear = 1 THEN NULL ELSE ISNULL(@ErrorMessage, [ErrorMessage]) END,
@@ -12297,372 +13377,6 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteGraphScorecardRun] TO [cdp_D
 /* spDelete Permissions for MJ: Graph Scorecard Runs */
 
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteGraphScorecardRun] TO [cdp_Developer], [cdp_Integration];
-
-/* spDelete SQL for MJ: Queries */
------------------------------------------------------------------
--- SQL Code Generation
--- Entity: MJ: Queries
--- Item: spDeleteQuery
---
--- This was generated by the MemberJunction CodeGen tool.
--- This file should NOT be edited by hand.
------------------------------------------------------------------
-
-------------------------------------------------------------
------ DELETE PROCEDURE FOR Query
-------------------------------------------------------------
-IF OBJECT_ID('[${flyway:defaultSchema}].[spDeleteQuery]', 'P') IS NOT NULL
-    DROP PROCEDURE [${flyway:defaultSchema}].[spDeleteQuery];
-GO
-
-CREATE PROCEDURE [${flyway:defaultSchema}].[spDeleteQuery]
-    @ID uniqueidentifier
-AS
-BEGIN
-    SET NOCOUNT ON;
-    -- Cascade update on DataContextItem using cursor to call spUpdateDataContextItem
-    DECLARE @MJDataContextItems_QueryIDID uniqueidentifier
-    DECLARE @MJDataContextItems_QueryID_DataContextID uniqueidentifier
-    DECLARE @MJDataContextItems_QueryID_Type nvarchar(50)
-    DECLARE @MJDataContextItems_QueryID_ViewID uniqueidentifier
-    DECLARE @MJDataContextItems_QueryID_QueryID uniqueidentifier
-    DECLARE @MJDataContextItems_QueryID_EntityID uniqueidentifier
-    DECLARE @MJDataContextItems_QueryID_RecordID nvarchar(450)
-    DECLARE @MJDataContextItems_QueryID_SQL nvarchar(MAX)
-    DECLARE @MJDataContextItems_QueryID_DataJSON nvarchar(MAX)
-    DECLARE @MJDataContextItems_QueryID_LastRefreshedAt datetimeoffset
-    DECLARE @MJDataContextItems_QueryID_Description nvarchar(MAX)
-    DECLARE @MJDataContextItems_QueryID_CodeName nvarchar(255)
-    DECLARE cascade_update_MJDataContextItems_QueryID_cursor CURSOR FOR
-        SELECT [ID], [DataContextID], [Type], [ViewID], [QueryID], [EntityID], [RecordID], [SQL], [DataJSON], [LastRefreshedAt], [Description], [CodeName]
-        FROM [${flyway:defaultSchema}].[DataContextItem]
-        WHERE [QueryID] = @ID
-
-    OPEN cascade_update_MJDataContextItems_QueryID_cursor
-    FETCH NEXT FROM cascade_update_MJDataContextItems_QueryID_cursor INTO @MJDataContextItems_QueryIDID, @MJDataContextItems_QueryID_DataContextID, @MJDataContextItems_QueryID_Type, @MJDataContextItems_QueryID_ViewID, @MJDataContextItems_QueryID_QueryID, @MJDataContextItems_QueryID_EntityID, @MJDataContextItems_QueryID_RecordID, @MJDataContextItems_QueryID_SQL, @MJDataContextItems_QueryID_DataJSON, @MJDataContextItems_QueryID_LastRefreshedAt, @MJDataContextItems_QueryID_Description, @MJDataContextItems_QueryID_CodeName
-
-    WHILE @@FETCH_STATUS = 0
-    BEGIN
-        -- Set the FK field to NULL
-        SET @MJDataContextItems_QueryID_QueryID = NULL
-
-        -- Call the update SP for the related entity
-        EXEC [${flyway:defaultSchema}].[spUpdateDataContextItem] @ID = @MJDataContextItems_QueryIDID, @DataContextID = @MJDataContextItems_QueryID_DataContextID, @Type = @MJDataContextItems_QueryID_Type, @ViewID = @MJDataContextItems_QueryID_ViewID, @QueryID_Clear = 1, @QueryID = @MJDataContextItems_QueryID_QueryID, @EntityID = @MJDataContextItems_QueryID_EntityID, @RecordID = @MJDataContextItems_QueryID_RecordID, @SQL = @MJDataContextItems_QueryID_SQL, @DataJSON = @MJDataContextItems_QueryID_DataJSON, @LastRefreshedAt = @MJDataContextItems_QueryID_LastRefreshedAt, @Description = @MJDataContextItems_QueryID_Description, @CodeName = @MJDataContextItems_QueryID_CodeName
-
-        FETCH NEXT FROM cascade_update_MJDataContextItems_QueryID_cursor INTO @MJDataContextItems_QueryIDID, @MJDataContextItems_QueryID_DataContextID, @MJDataContextItems_QueryID_Type, @MJDataContextItems_QueryID_ViewID, @MJDataContextItems_QueryID_QueryID, @MJDataContextItems_QueryID_EntityID, @MJDataContextItems_QueryID_RecordID, @MJDataContextItems_QueryID_SQL, @MJDataContextItems_QueryID_DataJSON, @MJDataContextItems_QueryID_LastRefreshedAt, @MJDataContextItems_QueryID_Description, @MJDataContextItems_QueryID_CodeName
-    END
-
-    CLOSE cascade_update_MJDataContextItems_QueryID_cursor
-    DEALLOCATE cascade_update_MJDataContextItems_QueryID_cursor
-    
-    -- Cascade update on GraphMetricTriggerEvent using cursor to call spUpdateGraphMetricTriggerEvent
-    DECLARE @MJGraphMetricTriggerEvents_QueryIDID uniqueidentifier
-    DECLARE @MJGraphMetricTriggerEvents_QueryID_MetricTriggerID uniqueidentifier
-    DECLARE @MJGraphMetricTriggerEvents_QueryID_GraphConceptID uniqueidentifier
-    DECLARE @MJGraphMetricTriggerEvents_QueryID_QueryID uniqueidentifier
-    DECLARE @MJGraphMetricTriggerEvents_QueryID_ScheduledJobRunID uniqueidentifier
-    DECLARE @MJGraphMetricTriggerEvents_QueryID_EventType nvarchar(20)
-    DECLARE @MJGraphMetricTriggerEvents_QueryID_MeasuredValue decimal(18, 6)
-    DECLARE @MJGraphMetricTriggerEvents_QueryID_ThresholdValue decimal(18, 6)
-    DECLARE @MJGraphMetricTriggerEvents_QueryID_UpperThresholdValue decimal(18, 6)
-    DECLARE @MJGraphMetricTriggerEvents_QueryID_ComparisonOperator nvarchar(30)
-    DECLARE @MJGraphMetricTriggerEvents_QueryID_Severity nvarchar(20)
-    DECLARE @MJGraphMetricTriggerEvents_QueryID_Status nvarchar(20)
-    DECLARE @MJGraphMetricTriggerEvents_QueryID_AcknowledgedByUserID uniqueidentifier
-    DECLARE @MJGraphMetricTriggerEvents_QueryID_AcknowledgedAt datetimeoffset
-    DECLARE @MJGraphMetricTriggerEvents_QueryID_Details nvarchar(MAX)
-    DECLARE @MJGraphMetricTriggerEvents_QueryID_TriggeredAt datetimeoffset
-    DECLARE cascade_update_MJGraphMetricTriggerEvents_QueryID_cursor CURSOR FOR
-        SELECT [ID], [MetricTriggerID], [GraphConceptID], [QueryID], [ScheduledJobRunID], [EventType], [MeasuredValue], [ThresholdValue], [UpperThresholdValue], [ComparisonOperator], [Severity], [Status], [AcknowledgedByUserID], [AcknowledgedAt], [Details], [TriggeredAt]
-        FROM [${flyway:defaultSchema}].[GraphMetricTriggerEvent]
-        WHERE [QueryID] = @ID
-
-    OPEN cascade_update_MJGraphMetricTriggerEvents_QueryID_cursor
-    FETCH NEXT FROM cascade_update_MJGraphMetricTriggerEvents_QueryID_cursor INTO @MJGraphMetricTriggerEvents_QueryIDID, @MJGraphMetricTriggerEvents_QueryID_MetricTriggerID, @MJGraphMetricTriggerEvents_QueryID_GraphConceptID, @MJGraphMetricTriggerEvents_QueryID_QueryID, @MJGraphMetricTriggerEvents_QueryID_ScheduledJobRunID, @MJGraphMetricTriggerEvents_QueryID_EventType, @MJGraphMetricTriggerEvents_QueryID_MeasuredValue, @MJGraphMetricTriggerEvents_QueryID_ThresholdValue, @MJGraphMetricTriggerEvents_QueryID_UpperThresholdValue, @MJGraphMetricTriggerEvents_QueryID_ComparisonOperator, @MJGraphMetricTriggerEvents_QueryID_Severity, @MJGraphMetricTriggerEvents_QueryID_Status, @MJGraphMetricTriggerEvents_QueryID_AcknowledgedByUserID, @MJGraphMetricTriggerEvents_QueryID_AcknowledgedAt, @MJGraphMetricTriggerEvents_QueryID_Details, @MJGraphMetricTriggerEvents_QueryID_TriggeredAt
-
-    WHILE @@FETCH_STATUS = 0
-    BEGIN
-        -- Set the FK field to NULL
-        SET @MJGraphMetricTriggerEvents_QueryID_QueryID = NULL
-
-        -- Call the update SP for the related entity
-        EXEC [${flyway:defaultSchema}].[spUpdateGraphMetricTriggerEvent] @ID = @MJGraphMetricTriggerEvents_QueryIDID, @MetricTriggerID = @MJGraphMetricTriggerEvents_QueryID_MetricTriggerID, @GraphConceptID = @MJGraphMetricTriggerEvents_QueryID_GraphConceptID, @QueryID_Clear = 1, @QueryID = @MJGraphMetricTriggerEvents_QueryID_QueryID, @ScheduledJobRunID = @MJGraphMetricTriggerEvents_QueryID_ScheduledJobRunID, @EventType = @MJGraphMetricTriggerEvents_QueryID_EventType, @MeasuredValue = @MJGraphMetricTriggerEvents_QueryID_MeasuredValue, @ThresholdValue = @MJGraphMetricTriggerEvents_QueryID_ThresholdValue, @UpperThresholdValue = @MJGraphMetricTriggerEvents_QueryID_UpperThresholdValue, @ComparisonOperator = @MJGraphMetricTriggerEvents_QueryID_ComparisonOperator, @Severity = @MJGraphMetricTriggerEvents_QueryID_Severity, @Status = @MJGraphMetricTriggerEvents_QueryID_Status, @AcknowledgedByUserID = @MJGraphMetricTriggerEvents_QueryID_AcknowledgedByUserID, @AcknowledgedAt = @MJGraphMetricTriggerEvents_QueryID_AcknowledgedAt, @Details = @MJGraphMetricTriggerEvents_QueryID_Details, @TriggeredAt = @MJGraphMetricTriggerEvents_QueryID_TriggeredAt
-
-        FETCH NEXT FROM cascade_update_MJGraphMetricTriggerEvents_QueryID_cursor INTO @MJGraphMetricTriggerEvents_QueryIDID, @MJGraphMetricTriggerEvents_QueryID_MetricTriggerID, @MJGraphMetricTriggerEvents_QueryID_GraphConceptID, @MJGraphMetricTriggerEvents_QueryID_QueryID, @MJGraphMetricTriggerEvents_QueryID_ScheduledJobRunID, @MJGraphMetricTriggerEvents_QueryID_EventType, @MJGraphMetricTriggerEvents_QueryID_MeasuredValue, @MJGraphMetricTriggerEvents_QueryID_ThresholdValue, @MJGraphMetricTriggerEvents_QueryID_UpperThresholdValue, @MJGraphMetricTriggerEvents_QueryID_ComparisonOperator, @MJGraphMetricTriggerEvents_QueryID_Severity, @MJGraphMetricTriggerEvents_QueryID_Status, @MJGraphMetricTriggerEvents_QueryID_AcknowledgedByUserID, @MJGraphMetricTriggerEvents_QueryID_AcknowledgedAt, @MJGraphMetricTriggerEvents_QueryID_Details, @MJGraphMetricTriggerEvents_QueryID_TriggeredAt
-    END
-
-    CLOSE cascade_update_MJGraphMetricTriggerEvents_QueryID_cursor
-    DEALLOCATE cascade_update_MJGraphMetricTriggerEvents_QueryID_cursor
-    
-    -- Cascade update on GraphMetricTrigger using cursor to call spUpdateGraphMetricTrigger
-    DECLARE @MJGraphMetricTriggers_QueryIDID uniqueidentifier
-    DECLARE @MJGraphMetricTriggers_QueryID_GraphConceptID uniqueidentifier
-    DECLARE @MJGraphMetricTriggers_QueryID_QueryID uniqueidentifier
-    DECLARE @MJGraphMetricTriggers_QueryID_Name nvarchar(255)
-    DECLARE @MJGraphMetricTriggers_QueryID_Description nvarchar(MAX)
-    DECLARE @MJGraphMetricTriggers_QueryID_ValueFieldName nvarchar(255)
-    DECLARE @MJGraphMetricTriggers_QueryID_ComparisonOperator nvarchar(30)
-    DECLARE @MJGraphMetricTriggers_QueryID_ThresholdValue decimal(18, 6)
-    DECLARE @MJGraphMetricTriggers_QueryID_UpperThresholdValue decimal(18, 6)
-    DECLARE @MJGraphMetricTriggers_QueryID_Severity nvarchar(20)
-    DECLARE @MJGraphMetricTriggers_QueryID_CooldownMinutes int
-    DECLARE @MJGraphMetricTriggers_QueryID_IsActive bit
-    DECLARE @MJGraphMetricTriggers_QueryID_ActionID uniqueidentifier
-    DECLARE @MJGraphMetricTriggers_QueryID_NotifyUserID uniqueidentifier
-    DECLARE @MJGraphMetricTriggers_QueryID_NotifyRoleID uniqueidentifier
-    DECLARE @MJGraphMetricTriggers_QueryID_QueryParameters nvarchar(MAX)
-    DECLARE @MJGraphMetricTriggers_QueryID_LastEvaluatedAt datetimeoffset
-    DECLARE @MJGraphMetricTriggers_QueryID_LastMeasuredValue decimal(18, 6)
-    DECLARE @MJGraphMetricTriggers_QueryID_LastState nvarchar(20)
-    DECLARE @MJGraphMetricTriggers_QueryID_LastTriggeredAt datetimeoffset
-    DECLARE cascade_update_MJGraphMetricTriggers_QueryID_cursor CURSOR FOR
-        SELECT [ID], [GraphConceptID], [QueryID], [Name], [Description], [ValueFieldName], [ComparisonOperator], [ThresholdValue], [UpperThresholdValue], [Severity], [CooldownMinutes], [IsActive], [ActionID], [NotifyUserID], [NotifyRoleID], [QueryParameters], [LastEvaluatedAt], [LastMeasuredValue], [LastState], [LastTriggeredAt]
-        FROM [${flyway:defaultSchema}].[GraphMetricTrigger]
-        WHERE [QueryID] = @ID
-
-    OPEN cascade_update_MJGraphMetricTriggers_QueryID_cursor
-    FETCH NEXT FROM cascade_update_MJGraphMetricTriggers_QueryID_cursor INTO @MJGraphMetricTriggers_QueryIDID, @MJGraphMetricTriggers_QueryID_GraphConceptID, @MJGraphMetricTriggers_QueryID_QueryID, @MJGraphMetricTriggers_QueryID_Name, @MJGraphMetricTriggers_QueryID_Description, @MJGraphMetricTriggers_QueryID_ValueFieldName, @MJGraphMetricTriggers_QueryID_ComparisonOperator, @MJGraphMetricTriggers_QueryID_ThresholdValue, @MJGraphMetricTriggers_QueryID_UpperThresholdValue, @MJGraphMetricTriggers_QueryID_Severity, @MJGraphMetricTriggers_QueryID_CooldownMinutes, @MJGraphMetricTriggers_QueryID_IsActive, @MJGraphMetricTriggers_QueryID_ActionID, @MJGraphMetricTriggers_QueryID_NotifyUserID, @MJGraphMetricTriggers_QueryID_NotifyRoleID, @MJGraphMetricTriggers_QueryID_QueryParameters, @MJGraphMetricTriggers_QueryID_LastEvaluatedAt, @MJGraphMetricTriggers_QueryID_LastMeasuredValue, @MJGraphMetricTriggers_QueryID_LastState, @MJGraphMetricTriggers_QueryID_LastTriggeredAt
-
-    WHILE @@FETCH_STATUS = 0
-    BEGIN
-        -- Set the FK field to NULL
-        SET @MJGraphMetricTriggers_QueryID_QueryID = NULL
-
-        -- Call the update SP for the related entity
-        EXEC [${flyway:defaultSchema}].[spUpdateGraphMetricTrigger] @ID = @MJGraphMetricTriggers_QueryIDID, @GraphConceptID = @MJGraphMetricTriggers_QueryID_GraphConceptID, @QueryID_Clear = 1, @QueryID = @MJGraphMetricTriggers_QueryID_QueryID, @Name = @MJGraphMetricTriggers_QueryID_Name, @Description = @MJGraphMetricTriggers_QueryID_Description, @ValueFieldName = @MJGraphMetricTriggers_QueryID_ValueFieldName, @ComparisonOperator = @MJGraphMetricTriggers_QueryID_ComparisonOperator, @ThresholdValue = @MJGraphMetricTriggers_QueryID_ThresholdValue, @UpperThresholdValue = @MJGraphMetricTriggers_QueryID_UpperThresholdValue, @Severity = @MJGraphMetricTriggers_QueryID_Severity, @CooldownMinutes = @MJGraphMetricTriggers_QueryID_CooldownMinutes, @IsActive = @MJGraphMetricTriggers_QueryID_IsActive, @ActionID = @MJGraphMetricTriggers_QueryID_ActionID, @NotifyUserID = @MJGraphMetricTriggers_QueryID_NotifyUserID, @NotifyRoleID = @MJGraphMetricTriggers_QueryID_NotifyRoleID, @QueryParameters = @MJGraphMetricTriggers_QueryID_QueryParameters, @LastEvaluatedAt = @MJGraphMetricTriggers_QueryID_LastEvaluatedAt, @LastMeasuredValue = @MJGraphMetricTriggers_QueryID_LastMeasuredValue, @LastState = @MJGraphMetricTriggers_QueryID_LastState, @LastTriggeredAt = @MJGraphMetricTriggers_QueryID_LastTriggeredAt
-
-        FETCH NEXT FROM cascade_update_MJGraphMetricTriggers_QueryID_cursor INTO @MJGraphMetricTriggers_QueryIDID, @MJGraphMetricTriggers_QueryID_GraphConceptID, @MJGraphMetricTriggers_QueryID_QueryID, @MJGraphMetricTriggers_QueryID_Name, @MJGraphMetricTriggers_QueryID_Description, @MJGraphMetricTriggers_QueryID_ValueFieldName, @MJGraphMetricTriggers_QueryID_ComparisonOperator, @MJGraphMetricTriggers_QueryID_ThresholdValue, @MJGraphMetricTriggers_QueryID_UpperThresholdValue, @MJGraphMetricTriggers_QueryID_Severity, @MJGraphMetricTriggers_QueryID_CooldownMinutes, @MJGraphMetricTriggers_QueryID_IsActive, @MJGraphMetricTriggers_QueryID_ActionID, @MJGraphMetricTriggers_QueryID_NotifyUserID, @MJGraphMetricTriggers_QueryID_NotifyRoleID, @MJGraphMetricTriggers_QueryID_QueryParameters, @MJGraphMetricTriggers_QueryID_LastEvaluatedAt, @MJGraphMetricTriggers_QueryID_LastMeasuredValue, @MJGraphMetricTriggers_QueryID_LastState, @MJGraphMetricTriggers_QueryID_LastTriggeredAt
-    END
-
-    CLOSE cascade_update_MJGraphMetricTriggers_QueryID_cursor
-    DEALLOCATE cascade_update_MJGraphMetricTriggers_QueryID_cursor
-    
-    -- Cascade update on List using cursor to call spUpdateList
-    DECLARE @MJLists_SourceQueryIDID uniqueidentifier
-    DECLARE @MJLists_SourceQueryID_Name nvarchar(100)
-    DECLARE @MJLists_SourceQueryID_Description nvarchar(MAX)
-    DECLARE @MJLists_SourceQueryID_EntityID uniqueidentifier
-    DECLARE @MJLists_SourceQueryID_UserID uniqueidentifier
-    DECLARE @MJLists_SourceQueryID_CategoryID uniqueidentifier
-    DECLARE @MJLists_SourceQueryID_ExternalSystemRecordID nvarchar(100)
-    DECLARE @MJLists_SourceQueryID_CompanyIntegrationID uniqueidentifier
-    DECLARE @MJLists_SourceQueryID_SourceViewID uniqueidentifier
-    DECLARE @MJLists_SourceQueryID_SourceFilterSnapshot nvarchar(MAX)
-    DECLARE @MJLists_SourceQueryID_LastRefreshedAt datetimeoffset
-    DECLARE @MJLists_SourceQueryID_LastRefreshedByUserID uniqueidentifier
-    DECLARE @MJLists_SourceQueryID_RefreshMode nvarchar(20)
-    DECLARE @MJLists_SourceQueryID_UseSnapshot bit
-    DECLARE @MJLists_SourceQueryID_SourceQueryID uniqueidentifier
-    DECLARE @MJLists_SourceQueryID_SourceQueryParameters nvarchar(MAX)
-    DECLARE @MJLists_SourceQueryID_SourceQueryKeyField nvarchar(255)
-    DECLARE @MJLists_SourceQueryID_SourceFingerprint nvarchar(100)
-    DECLARE @MJLists_SourceQueryID_AutoRefresh bit
-    DECLARE @MJLists_SourceQueryID_RefreshRoutineID uniqueidentifier
-    DECLARE cascade_update_MJLists_SourceQueryID_cursor CURSOR FOR
-        SELECT [ID], [Name], [Description], [EntityID], [UserID], [CategoryID], [ExternalSystemRecordID], [CompanyIntegrationID], [SourceViewID], [SourceFilterSnapshot], [LastRefreshedAt], [LastRefreshedByUserID], [RefreshMode], [UseSnapshot], [SourceQueryID], [SourceQueryParameters], [SourceQueryKeyField], [SourceFingerprint], [AutoRefresh], [RefreshRoutineID]
-        FROM [${flyway:defaultSchema}].[List]
-        WHERE [SourceQueryID] = @ID
-
-    OPEN cascade_update_MJLists_SourceQueryID_cursor
-    FETCH NEXT FROM cascade_update_MJLists_SourceQueryID_cursor INTO @MJLists_SourceQueryIDID, @MJLists_SourceQueryID_Name, @MJLists_SourceQueryID_Description, @MJLists_SourceQueryID_EntityID, @MJLists_SourceQueryID_UserID, @MJLists_SourceQueryID_CategoryID, @MJLists_SourceQueryID_ExternalSystemRecordID, @MJLists_SourceQueryID_CompanyIntegrationID, @MJLists_SourceQueryID_SourceViewID, @MJLists_SourceQueryID_SourceFilterSnapshot, @MJLists_SourceQueryID_LastRefreshedAt, @MJLists_SourceQueryID_LastRefreshedByUserID, @MJLists_SourceQueryID_RefreshMode, @MJLists_SourceQueryID_UseSnapshot, @MJLists_SourceQueryID_SourceQueryID, @MJLists_SourceQueryID_SourceQueryParameters, @MJLists_SourceQueryID_SourceQueryKeyField, @MJLists_SourceQueryID_SourceFingerprint, @MJLists_SourceQueryID_AutoRefresh, @MJLists_SourceQueryID_RefreshRoutineID
-
-    WHILE @@FETCH_STATUS = 0
-    BEGIN
-        -- Set the FK field to NULL
-        SET @MJLists_SourceQueryID_SourceQueryID = NULL
-
-        -- Call the update SP for the related entity
-        EXEC [${flyway:defaultSchema}].[spUpdateList] @ID = @MJLists_SourceQueryIDID, @Name = @MJLists_SourceQueryID_Name, @Description = @MJLists_SourceQueryID_Description, @EntityID = @MJLists_SourceQueryID_EntityID, @UserID = @MJLists_SourceQueryID_UserID, @CategoryID = @MJLists_SourceQueryID_CategoryID, @ExternalSystemRecordID = @MJLists_SourceQueryID_ExternalSystemRecordID, @CompanyIntegrationID = @MJLists_SourceQueryID_CompanyIntegrationID, @SourceViewID = @MJLists_SourceQueryID_SourceViewID, @SourceFilterSnapshot = @MJLists_SourceQueryID_SourceFilterSnapshot, @LastRefreshedAt = @MJLists_SourceQueryID_LastRefreshedAt, @LastRefreshedByUserID = @MJLists_SourceQueryID_LastRefreshedByUserID, @RefreshMode = @MJLists_SourceQueryID_RefreshMode, @UseSnapshot = @MJLists_SourceQueryID_UseSnapshot, @SourceQueryID_Clear = 1, @SourceQueryID = @MJLists_SourceQueryID_SourceQueryID, @SourceQueryParameters = @MJLists_SourceQueryID_SourceQueryParameters, @SourceQueryKeyField = @MJLists_SourceQueryID_SourceQueryKeyField, @SourceFingerprint = @MJLists_SourceQueryID_SourceFingerprint, @AutoRefresh = @MJLists_SourceQueryID_AutoRefresh, @RefreshRoutineID = @MJLists_SourceQueryID_RefreshRoutineID
-
-        FETCH NEXT FROM cascade_update_MJLists_SourceQueryID_cursor INTO @MJLists_SourceQueryIDID, @MJLists_SourceQueryID_Name, @MJLists_SourceQueryID_Description, @MJLists_SourceQueryID_EntityID, @MJLists_SourceQueryID_UserID, @MJLists_SourceQueryID_CategoryID, @MJLists_SourceQueryID_ExternalSystemRecordID, @MJLists_SourceQueryID_CompanyIntegrationID, @MJLists_SourceQueryID_SourceViewID, @MJLists_SourceQueryID_SourceFilterSnapshot, @MJLists_SourceQueryID_LastRefreshedAt, @MJLists_SourceQueryID_LastRefreshedByUserID, @MJLists_SourceQueryID_RefreshMode, @MJLists_SourceQueryID_UseSnapshot, @MJLists_SourceQueryID_SourceQueryID, @MJLists_SourceQueryID_SourceQueryParameters, @MJLists_SourceQueryID_SourceQueryKeyField, @MJLists_SourceQueryID_SourceFingerprint, @MJLists_SourceQueryID_AutoRefresh, @MJLists_SourceQueryID_RefreshRoutineID
-    END
-
-    CLOSE cascade_update_MJLists_SourceQueryID_cursor
-    DEALLOCATE cascade_update_MJLists_SourceQueryID_cursor
-    
-    -- Cascade delete from MaterializedResultQuery using cursor to call spDeleteMaterializedResultQuery
-    DECLARE @MJMaterializedResultQueries_QueryIDID uniqueidentifier
-    DECLARE cascade_delete_MJMaterializedResultQueries_QueryID_cursor CURSOR FOR 
-        SELECT [ID]
-        FROM [${flyway:defaultSchema}].[MaterializedResultQuery]
-        WHERE [QueryID] = @ID
-    
-    OPEN cascade_delete_MJMaterializedResultQueries_QueryID_cursor
-    FETCH NEXT FROM cascade_delete_MJMaterializedResultQueries_QueryID_cursor INTO @MJMaterializedResultQueries_QueryIDID
-    
-    WHILE @@FETCH_STATUS = 0
-    BEGIN
-        EXEC [${flyway:defaultSchema}].[spDeleteMaterializedResultQuery] @ID = @MJMaterializedResultQueries_QueryIDID
-        
-        FETCH NEXT FROM cascade_delete_MJMaterializedResultQueries_QueryID_cursor INTO @MJMaterializedResultQueries_QueryIDID
-    END
-    
-    CLOSE cascade_delete_MJMaterializedResultQueries_QueryID_cursor
-    DEALLOCATE cascade_delete_MJMaterializedResultQueries_QueryID_cursor
-    
-    -- Cascade delete from QueryDependency using cursor to call spDeleteQueryDependency
-    DECLARE @MJQueryDependencies_QueryIDID uniqueidentifier
-    DECLARE cascade_delete_MJQueryDependencies_QueryID_cursor CURSOR FOR 
-        SELECT [ID]
-        FROM [${flyway:defaultSchema}].[QueryDependency]
-        WHERE [QueryID] = @ID
-    
-    OPEN cascade_delete_MJQueryDependencies_QueryID_cursor
-    FETCH NEXT FROM cascade_delete_MJQueryDependencies_QueryID_cursor INTO @MJQueryDependencies_QueryIDID
-    
-    WHILE @@FETCH_STATUS = 0
-    BEGIN
-        EXEC [${flyway:defaultSchema}].[spDeleteQueryDependency] @ID = @MJQueryDependencies_QueryIDID
-        
-        FETCH NEXT FROM cascade_delete_MJQueryDependencies_QueryID_cursor INTO @MJQueryDependencies_QueryIDID
-    END
-    
-    CLOSE cascade_delete_MJQueryDependencies_QueryID_cursor
-    DEALLOCATE cascade_delete_MJQueryDependencies_QueryID_cursor
-    
-    -- Cascade delete from QueryDependency using cursor to call spDeleteQueryDependency
-    DECLARE @MJQueryDependencies_DependsOnQueryIDID uniqueidentifier
-    DECLARE cascade_delete_MJQueryDependencies_DependsOnQueryID_cursor CURSOR FOR 
-        SELECT [ID]
-        FROM [${flyway:defaultSchema}].[QueryDependency]
-        WHERE [DependsOnQueryID] = @ID
-    
-    OPEN cascade_delete_MJQueryDependencies_DependsOnQueryID_cursor
-    FETCH NEXT FROM cascade_delete_MJQueryDependencies_DependsOnQueryID_cursor INTO @MJQueryDependencies_DependsOnQueryIDID
-    
-    WHILE @@FETCH_STATUS = 0
-    BEGIN
-        EXEC [${flyway:defaultSchema}].[spDeleteQueryDependency] @ID = @MJQueryDependencies_DependsOnQueryIDID
-        
-        FETCH NEXT FROM cascade_delete_MJQueryDependencies_DependsOnQueryID_cursor INTO @MJQueryDependencies_DependsOnQueryIDID
-    END
-    
-    CLOSE cascade_delete_MJQueryDependencies_DependsOnQueryID_cursor
-    DEALLOCATE cascade_delete_MJQueryDependencies_DependsOnQueryID_cursor
-    
-    -- Cascade delete from QueryEntity using cursor to call spDeleteQueryEntity
-    DECLARE @MJQueryEntities_QueryIDID uniqueidentifier
-    DECLARE cascade_delete_MJQueryEntities_QueryID_cursor CURSOR FOR 
-        SELECT [ID]
-        FROM [${flyway:defaultSchema}].[QueryEntity]
-        WHERE [QueryID] = @ID
-    
-    OPEN cascade_delete_MJQueryEntities_QueryID_cursor
-    FETCH NEXT FROM cascade_delete_MJQueryEntities_QueryID_cursor INTO @MJQueryEntities_QueryIDID
-    
-    WHILE @@FETCH_STATUS = 0
-    BEGIN
-        EXEC [${flyway:defaultSchema}].[spDeleteQueryEntity] @ID = @MJQueryEntities_QueryIDID
-        
-        FETCH NEXT FROM cascade_delete_MJQueryEntities_QueryID_cursor INTO @MJQueryEntities_QueryIDID
-    END
-    
-    CLOSE cascade_delete_MJQueryEntities_QueryID_cursor
-    DEALLOCATE cascade_delete_MJQueryEntities_QueryID_cursor
-    
-    -- Cascade delete from QueryField using cursor to call spDeleteQueryField
-    DECLARE @MJQueryFields_QueryIDID uniqueidentifier
-    DECLARE cascade_delete_MJQueryFields_QueryID_cursor CURSOR FOR 
-        SELECT [ID]
-        FROM [${flyway:defaultSchema}].[QueryField]
-        WHERE [QueryID] = @ID
-    
-    OPEN cascade_delete_MJQueryFields_QueryID_cursor
-    FETCH NEXT FROM cascade_delete_MJQueryFields_QueryID_cursor INTO @MJQueryFields_QueryIDID
-    
-    WHILE @@FETCH_STATUS = 0
-    BEGIN
-        EXEC [${flyway:defaultSchema}].[spDeleteQueryField] @ID = @MJQueryFields_QueryIDID
-        
-        FETCH NEXT FROM cascade_delete_MJQueryFields_QueryID_cursor INTO @MJQueryFields_QueryIDID
-    END
-    
-    CLOSE cascade_delete_MJQueryFields_QueryID_cursor
-    DEALLOCATE cascade_delete_MJQueryFields_QueryID_cursor
-    
-    -- Cascade delete from QueryParameter using cursor to call spDeleteQueryParameter
-    DECLARE @MJQueryParameters_QueryIDID uniqueidentifier
-    DECLARE cascade_delete_MJQueryParameters_QueryID_cursor CURSOR FOR 
-        SELECT [ID]
-        FROM [${flyway:defaultSchema}].[QueryParameter]
-        WHERE [QueryID] = @ID
-    
-    OPEN cascade_delete_MJQueryParameters_QueryID_cursor
-    FETCH NEXT FROM cascade_delete_MJQueryParameters_QueryID_cursor INTO @MJQueryParameters_QueryIDID
-    
-    WHILE @@FETCH_STATUS = 0
-    BEGIN
-        EXEC [${flyway:defaultSchema}].[spDeleteQueryParameter] @ID = @MJQueryParameters_QueryIDID
-        
-        FETCH NEXT FROM cascade_delete_MJQueryParameters_QueryID_cursor INTO @MJQueryParameters_QueryIDID
-    END
-    
-    CLOSE cascade_delete_MJQueryParameters_QueryID_cursor
-    DEALLOCATE cascade_delete_MJQueryParameters_QueryID_cursor
-    
-    -- Cascade delete from QueryPermission using cursor to call spDeleteQueryPermission
-    DECLARE @MJQueryPermissions_QueryIDID uniqueidentifier
-    DECLARE cascade_delete_MJQueryPermissions_QueryID_cursor CURSOR FOR 
-        SELECT [ID]
-        FROM [${flyway:defaultSchema}].[QueryPermission]
-        WHERE [QueryID] = @ID
-    
-    OPEN cascade_delete_MJQueryPermissions_QueryID_cursor
-    FETCH NEXT FROM cascade_delete_MJQueryPermissions_QueryID_cursor INTO @MJQueryPermissions_QueryIDID
-    
-    WHILE @@FETCH_STATUS = 0
-    BEGIN
-        EXEC [${flyway:defaultSchema}].[spDeleteQueryPermission] @ID = @MJQueryPermissions_QueryIDID
-        
-        FETCH NEXT FROM cascade_delete_MJQueryPermissions_QueryID_cursor INTO @MJQueryPermissions_QueryIDID
-    END
-    
-    CLOSE cascade_delete_MJQueryPermissions_QueryID_cursor
-    DEALLOCATE cascade_delete_MJQueryPermissions_QueryID_cursor
-    
-    -- Cascade delete from QuerySQL using cursor to call spDeleteQuerySQL
-    DECLARE @MJQuerySQLs_QueryIDID uniqueidentifier
-    DECLARE cascade_delete_MJQuerySQLs_QueryID_cursor CURSOR FOR 
-        SELECT [ID]
-        FROM [${flyway:defaultSchema}].[QuerySQL]
-        WHERE [QueryID] = @ID
-    
-    OPEN cascade_delete_MJQuerySQLs_QueryID_cursor
-    FETCH NEXT FROM cascade_delete_MJQuerySQLs_QueryID_cursor INTO @MJQuerySQLs_QueryIDID
-    
-    WHILE @@FETCH_STATUS = 0
-    BEGIN
-        EXEC [${flyway:defaultSchema}].[spDeleteQuerySQL] @ID = @MJQuerySQLs_QueryIDID
-        
-        FETCH NEXT FROM cascade_delete_MJQuerySQLs_QueryID_cursor INTO @MJQuerySQLs_QueryIDID
-    END
-    
-    CLOSE cascade_delete_MJQuerySQLs_QueryID_cursor
-    DEALLOCATE cascade_delete_MJQuerySQLs_QueryID_cursor
-    
-
-    DELETE FROM
-        [${flyway:defaultSchema}].[Query]
-    WHERE
-        [ID] = @ID
-
-
-    -- Check if the delete was successful
-    IF @@ROWCOUNT = 0
-        SELECT NULL AS [ID] -- Return NULL for all primary key fields to indicate no record was deleted
-    ELSE
-        SELECT @ID AS [ID] -- Return the primary key values to indicate we successfully deleted the record
-END
-GO
-REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteQuery] FROM [cdp_Developer]
-REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteQuery] FROM [cdp_Integration]
-GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteQuery] TO [cdp_Developer], [cdp_UI], [cdp_Integration];
-
-/* spDelete Permissions for MJ: Queries */
-
-REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteQuery] FROM [cdp_Developer]
-REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteQuery] FROM [cdp_Integration]
-GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteQuery] TO [cdp_Developer], [cdp_UI], [cdp_Integration];
 
 /* spDelete SQL for MJ: Actions */
 -----------------------------------------------------------------
@@ -12999,14 +13713,16 @@ BEGIN
     
     -- Cascade update on GraphMetricTrigger using cursor to call spUpdateGraphMetricTrigger
     DECLARE @MJGraphMetricTriggers_ActionIDID uniqueidentifier
+    DECLARE @MJGraphMetricTriggers_ActionID_GraphID uniqueidentifier
     DECLARE @MJGraphMetricTriggers_ActionID_GraphConceptID uniqueidentifier
     DECLARE @MJGraphMetricTriggers_ActionID_QueryID uniqueidentifier
+    DECLARE @MJGraphMetricTriggers_ActionID_RunAsUserID uniqueidentifier
     DECLARE @MJGraphMetricTriggers_ActionID_Name nvarchar(255)
     DECLARE @MJGraphMetricTriggers_ActionID_Description nvarchar(MAX)
     DECLARE @MJGraphMetricTriggers_ActionID_ValueFieldName nvarchar(255)
     DECLARE @MJGraphMetricTriggers_ActionID_ComparisonOperator nvarchar(30)
-    DECLARE @MJGraphMetricTriggers_ActionID_ThresholdValue decimal(18, 6)
-    DECLARE @MJGraphMetricTriggers_ActionID_UpperThresholdValue decimal(18, 6)
+    DECLARE @MJGraphMetricTriggers_ActionID_ThresholdValue decimal(28, 6)
+    DECLARE @MJGraphMetricTriggers_ActionID_UpperThresholdValue decimal(28, 6)
     DECLARE @MJGraphMetricTriggers_ActionID_Severity nvarchar(20)
     DECLARE @MJGraphMetricTriggers_ActionID_CooldownMinutes int
     DECLARE @MJGraphMetricTriggers_ActionID_IsActive bit
@@ -13014,17 +13730,13 @@ BEGIN
     DECLARE @MJGraphMetricTriggers_ActionID_NotifyUserID uniqueidentifier
     DECLARE @MJGraphMetricTriggers_ActionID_NotifyRoleID uniqueidentifier
     DECLARE @MJGraphMetricTriggers_ActionID_QueryParameters nvarchar(MAX)
-    DECLARE @MJGraphMetricTriggers_ActionID_LastEvaluatedAt datetimeoffset
-    DECLARE @MJGraphMetricTriggers_ActionID_LastMeasuredValue decimal(18, 6)
-    DECLARE @MJGraphMetricTriggers_ActionID_LastState nvarchar(20)
-    DECLARE @MJGraphMetricTriggers_ActionID_LastTriggeredAt datetimeoffset
     DECLARE cascade_update_MJGraphMetricTriggers_ActionID_cursor CURSOR FOR
-        SELECT [ID], [GraphConceptID], [QueryID], [Name], [Description], [ValueFieldName], [ComparisonOperator], [ThresholdValue], [UpperThresholdValue], [Severity], [CooldownMinutes], [IsActive], [ActionID], [NotifyUserID], [NotifyRoleID], [QueryParameters], [LastEvaluatedAt], [LastMeasuredValue], [LastState], [LastTriggeredAt]
+        SELECT [ID], [GraphID], [GraphConceptID], [QueryID], [RunAsUserID], [Name], [Description], [ValueFieldName], [ComparisonOperator], [ThresholdValue], [UpperThresholdValue], [Severity], [CooldownMinutes], [IsActive], [ActionID], [NotifyUserID], [NotifyRoleID], [QueryParameters]
         FROM [${flyway:defaultSchema}].[GraphMetricTrigger]
         WHERE [ActionID] = @ID
 
     OPEN cascade_update_MJGraphMetricTriggers_ActionID_cursor
-    FETCH NEXT FROM cascade_update_MJGraphMetricTriggers_ActionID_cursor INTO @MJGraphMetricTriggers_ActionIDID, @MJGraphMetricTriggers_ActionID_GraphConceptID, @MJGraphMetricTriggers_ActionID_QueryID, @MJGraphMetricTriggers_ActionID_Name, @MJGraphMetricTriggers_ActionID_Description, @MJGraphMetricTriggers_ActionID_ValueFieldName, @MJGraphMetricTriggers_ActionID_ComparisonOperator, @MJGraphMetricTriggers_ActionID_ThresholdValue, @MJGraphMetricTriggers_ActionID_UpperThresholdValue, @MJGraphMetricTriggers_ActionID_Severity, @MJGraphMetricTriggers_ActionID_CooldownMinutes, @MJGraphMetricTriggers_ActionID_IsActive, @MJGraphMetricTriggers_ActionID_ActionID, @MJGraphMetricTriggers_ActionID_NotifyUserID, @MJGraphMetricTriggers_ActionID_NotifyRoleID, @MJGraphMetricTriggers_ActionID_QueryParameters, @MJGraphMetricTriggers_ActionID_LastEvaluatedAt, @MJGraphMetricTriggers_ActionID_LastMeasuredValue, @MJGraphMetricTriggers_ActionID_LastState, @MJGraphMetricTriggers_ActionID_LastTriggeredAt
+    FETCH NEXT FROM cascade_update_MJGraphMetricTriggers_ActionID_cursor INTO @MJGraphMetricTriggers_ActionIDID, @MJGraphMetricTriggers_ActionID_GraphID, @MJGraphMetricTriggers_ActionID_GraphConceptID, @MJGraphMetricTriggers_ActionID_QueryID, @MJGraphMetricTriggers_ActionID_RunAsUserID, @MJGraphMetricTriggers_ActionID_Name, @MJGraphMetricTriggers_ActionID_Description, @MJGraphMetricTriggers_ActionID_ValueFieldName, @MJGraphMetricTriggers_ActionID_ComparisonOperator, @MJGraphMetricTriggers_ActionID_ThresholdValue, @MJGraphMetricTriggers_ActionID_UpperThresholdValue, @MJGraphMetricTriggers_ActionID_Severity, @MJGraphMetricTriggers_ActionID_CooldownMinutes, @MJGraphMetricTriggers_ActionID_IsActive, @MJGraphMetricTriggers_ActionID_ActionID, @MJGraphMetricTriggers_ActionID_NotifyUserID, @MJGraphMetricTriggers_ActionID_NotifyRoleID, @MJGraphMetricTriggers_ActionID_QueryParameters
 
     WHILE @@FETCH_STATUS = 0
     BEGIN
@@ -13032,9 +13744,9 @@ BEGIN
         SET @MJGraphMetricTriggers_ActionID_ActionID = NULL
 
         -- Call the update SP for the related entity
-        EXEC [${flyway:defaultSchema}].[spUpdateGraphMetricTrigger] @ID = @MJGraphMetricTriggers_ActionIDID, @GraphConceptID = @MJGraphMetricTriggers_ActionID_GraphConceptID, @QueryID = @MJGraphMetricTriggers_ActionID_QueryID, @Name = @MJGraphMetricTriggers_ActionID_Name, @Description = @MJGraphMetricTriggers_ActionID_Description, @ValueFieldName = @MJGraphMetricTriggers_ActionID_ValueFieldName, @ComparisonOperator = @MJGraphMetricTriggers_ActionID_ComparisonOperator, @ThresholdValue = @MJGraphMetricTriggers_ActionID_ThresholdValue, @UpperThresholdValue = @MJGraphMetricTriggers_ActionID_UpperThresholdValue, @Severity = @MJGraphMetricTriggers_ActionID_Severity, @CooldownMinutes = @MJGraphMetricTriggers_ActionID_CooldownMinutes, @IsActive = @MJGraphMetricTriggers_ActionID_IsActive, @ActionID_Clear = 1, @ActionID = @MJGraphMetricTriggers_ActionID_ActionID, @NotifyUserID = @MJGraphMetricTriggers_ActionID_NotifyUserID, @NotifyRoleID = @MJGraphMetricTriggers_ActionID_NotifyRoleID, @QueryParameters = @MJGraphMetricTriggers_ActionID_QueryParameters, @LastEvaluatedAt = @MJGraphMetricTriggers_ActionID_LastEvaluatedAt, @LastMeasuredValue = @MJGraphMetricTriggers_ActionID_LastMeasuredValue, @LastState = @MJGraphMetricTriggers_ActionID_LastState, @LastTriggeredAt = @MJGraphMetricTriggers_ActionID_LastTriggeredAt
+        EXEC [${flyway:defaultSchema}].[spUpdateGraphMetricTrigger] @ID = @MJGraphMetricTriggers_ActionIDID, @GraphID = @MJGraphMetricTriggers_ActionID_GraphID, @GraphConceptID = @MJGraphMetricTriggers_ActionID_GraphConceptID, @QueryID = @MJGraphMetricTriggers_ActionID_QueryID, @RunAsUserID = @MJGraphMetricTriggers_ActionID_RunAsUserID, @Name = @MJGraphMetricTriggers_ActionID_Name, @Description = @MJGraphMetricTriggers_ActionID_Description, @ValueFieldName = @MJGraphMetricTriggers_ActionID_ValueFieldName, @ComparisonOperator = @MJGraphMetricTriggers_ActionID_ComparisonOperator, @ThresholdValue = @MJGraphMetricTriggers_ActionID_ThresholdValue, @UpperThresholdValue = @MJGraphMetricTriggers_ActionID_UpperThresholdValue, @Severity = @MJGraphMetricTriggers_ActionID_Severity, @CooldownMinutes = @MJGraphMetricTriggers_ActionID_CooldownMinutes, @IsActive = @MJGraphMetricTriggers_ActionID_IsActive, @ActionID_Clear = 1, @ActionID = @MJGraphMetricTriggers_ActionID_ActionID, @NotifyUserID = @MJGraphMetricTriggers_ActionID_NotifyUserID, @NotifyRoleID = @MJGraphMetricTriggers_ActionID_NotifyRoleID, @QueryParameters = @MJGraphMetricTriggers_ActionID_QueryParameters
 
-        FETCH NEXT FROM cascade_update_MJGraphMetricTriggers_ActionID_cursor INTO @MJGraphMetricTriggers_ActionIDID, @MJGraphMetricTriggers_ActionID_GraphConceptID, @MJGraphMetricTriggers_ActionID_QueryID, @MJGraphMetricTriggers_ActionID_Name, @MJGraphMetricTriggers_ActionID_Description, @MJGraphMetricTriggers_ActionID_ValueFieldName, @MJGraphMetricTriggers_ActionID_ComparisonOperator, @MJGraphMetricTriggers_ActionID_ThresholdValue, @MJGraphMetricTriggers_ActionID_UpperThresholdValue, @MJGraphMetricTriggers_ActionID_Severity, @MJGraphMetricTriggers_ActionID_CooldownMinutes, @MJGraphMetricTriggers_ActionID_IsActive, @MJGraphMetricTriggers_ActionID_ActionID, @MJGraphMetricTriggers_ActionID_NotifyUserID, @MJGraphMetricTriggers_ActionID_NotifyRoleID, @MJGraphMetricTriggers_ActionID_QueryParameters, @MJGraphMetricTriggers_ActionID_LastEvaluatedAt, @MJGraphMetricTriggers_ActionID_LastMeasuredValue, @MJGraphMetricTriggers_ActionID_LastState, @MJGraphMetricTriggers_ActionID_LastTriggeredAt
+        FETCH NEXT FROM cascade_update_MJGraphMetricTriggers_ActionID_cursor INTO @MJGraphMetricTriggers_ActionIDID, @MJGraphMetricTriggers_ActionID_GraphID, @MJGraphMetricTriggers_ActionID_GraphConceptID, @MJGraphMetricTriggers_ActionID_QueryID, @MJGraphMetricTriggers_ActionID_RunAsUserID, @MJGraphMetricTriggers_ActionID_Name, @MJGraphMetricTriggers_ActionID_Description, @MJGraphMetricTriggers_ActionID_ValueFieldName, @MJGraphMetricTriggers_ActionID_ComparisonOperator, @MJGraphMetricTriggers_ActionID_ThresholdValue, @MJGraphMetricTriggers_ActionID_UpperThresholdValue, @MJGraphMetricTriggers_ActionID_Severity, @MJGraphMetricTriggers_ActionID_CooldownMinutes, @MJGraphMetricTriggers_ActionID_IsActive, @MJGraphMetricTriggers_ActionID_ActionID, @MJGraphMetricTriggers_ActionID_NotifyUserID, @MJGraphMetricTriggers_ActionID_NotifyRoleID, @MJGraphMetricTriggers_ActionID_QueryParameters
     END
 
     CLOSE cascade_update_MJGraphMetricTriggers_ActionID_cursor
@@ -13204,6 +13916,370 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAction] TO [cdp_Integration]
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteAction] FROM [cdp_Developer]
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteAction] FROM [cdp_Integration]
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAction] TO [cdp_Integration], [cdp_Developer];
+
+/* spDelete SQL for MJ: Queries */
+-----------------------------------------------------------------
+-- SQL Code Generation
+-- Entity: MJ: Queries
+-- Item: spDeleteQuery
+--
+-- This was generated by the MemberJunction CodeGen tool.
+-- This file should NOT be edited by hand.
+-----------------------------------------------------------------
+
+------------------------------------------------------------
+----- DELETE PROCEDURE FOR Query
+------------------------------------------------------------
+IF OBJECT_ID('[${flyway:defaultSchema}].[spDeleteQuery]', 'P') IS NOT NULL
+    DROP PROCEDURE [${flyway:defaultSchema}].[spDeleteQuery];
+GO
+
+CREATE PROCEDURE [${flyway:defaultSchema}].[spDeleteQuery]
+    @ID uniqueidentifier
+AS
+BEGIN
+    SET NOCOUNT ON;
+    -- Cascade update on DataContextItem using cursor to call spUpdateDataContextItem
+    DECLARE @MJDataContextItems_QueryIDID uniqueidentifier
+    DECLARE @MJDataContextItems_QueryID_DataContextID uniqueidentifier
+    DECLARE @MJDataContextItems_QueryID_Type nvarchar(50)
+    DECLARE @MJDataContextItems_QueryID_ViewID uniqueidentifier
+    DECLARE @MJDataContextItems_QueryID_QueryID uniqueidentifier
+    DECLARE @MJDataContextItems_QueryID_EntityID uniqueidentifier
+    DECLARE @MJDataContextItems_QueryID_RecordID nvarchar(450)
+    DECLARE @MJDataContextItems_QueryID_SQL nvarchar(MAX)
+    DECLARE @MJDataContextItems_QueryID_DataJSON nvarchar(MAX)
+    DECLARE @MJDataContextItems_QueryID_LastRefreshedAt datetimeoffset
+    DECLARE @MJDataContextItems_QueryID_Description nvarchar(MAX)
+    DECLARE @MJDataContextItems_QueryID_CodeName nvarchar(255)
+    DECLARE cascade_update_MJDataContextItems_QueryID_cursor CURSOR FOR
+        SELECT [ID], [DataContextID], [Type], [ViewID], [QueryID], [EntityID], [RecordID], [SQL], [DataJSON], [LastRefreshedAt], [Description], [CodeName]
+        FROM [${flyway:defaultSchema}].[DataContextItem]
+        WHERE [QueryID] = @ID
+
+    OPEN cascade_update_MJDataContextItems_QueryID_cursor
+    FETCH NEXT FROM cascade_update_MJDataContextItems_QueryID_cursor INTO @MJDataContextItems_QueryIDID, @MJDataContextItems_QueryID_DataContextID, @MJDataContextItems_QueryID_Type, @MJDataContextItems_QueryID_ViewID, @MJDataContextItems_QueryID_QueryID, @MJDataContextItems_QueryID_EntityID, @MJDataContextItems_QueryID_RecordID, @MJDataContextItems_QueryID_SQL, @MJDataContextItems_QueryID_DataJSON, @MJDataContextItems_QueryID_LastRefreshedAt, @MJDataContextItems_QueryID_Description, @MJDataContextItems_QueryID_CodeName
+
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+        -- Set the FK field to NULL
+        SET @MJDataContextItems_QueryID_QueryID = NULL
+
+        -- Call the update SP for the related entity
+        EXEC [${flyway:defaultSchema}].[spUpdateDataContextItem] @ID = @MJDataContextItems_QueryIDID, @DataContextID = @MJDataContextItems_QueryID_DataContextID, @Type = @MJDataContextItems_QueryID_Type, @ViewID = @MJDataContextItems_QueryID_ViewID, @QueryID_Clear = 1, @QueryID = @MJDataContextItems_QueryID_QueryID, @EntityID = @MJDataContextItems_QueryID_EntityID, @RecordID = @MJDataContextItems_QueryID_RecordID, @SQL = @MJDataContextItems_QueryID_SQL, @DataJSON = @MJDataContextItems_QueryID_DataJSON, @LastRefreshedAt = @MJDataContextItems_QueryID_LastRefreshedAt, @Description = @MJDataContextItems_QueryID_Description, @CodeName = @MJDataContextItems_QueryID_CodeName
+
+        FETCH NEXT FROM cascade_update_MJDataContextItems_QueryID_cursor INTO @MJDataContextItems_QueryIDID, @MJDataContextItems_QueryID_DataContextID, @MJDataContextItems_QueryID_Type, @MJDataContextItems_QueryID_ViewID, @MJDataContextItems_QueryID_QueryID, @MJDataContextItems_QueryID_EntityID, @MJDataContextItems_QueryID_RecordID, @MJDataContextItems_QueryID_SQL, @MJDataContextItems_QueryID_DataJSON, @MJDataContextItems_QueryID_LastRefreshedAt, @MJDataContextItems_QueryID_Description, @MJDataContextItems_QueryID_CodeName
+    END
+
+    CLOSE cascade_update_MJDataContextItems_QueryID_cursor
+    DEALLOCATE cascade_update_MJDataContextItems_QueryID_cursor
+    
+    -- Cascade update on GraphMetricTriggerEvent using cursor to call spUpdateGraphMetricTriggerEvent
+    DECLARE @MJGraphMetricTriggerEvents_QueryIDID uniqueidentifier
+    DECLARE @MJGraphMetricTriggerEvents_QueryID_MetricTriggerID uniqueidentifier
+    DECLARE @MJGraphMetricTriggerEvents_QueryID_GraphID uniqueidentifier
+    DECLARE @MJGraphMetricTriggerEvents_QueryID_QueryID uniqueidentifier
+    DECLARE @MJGraphMetricTriggerEvents_QueryID_ScheduledJobRunID uniqueidentifier
+    DECLARE @MJGraphMetricTriggerEvents_QueryID_EventType nvarchar(20)
+    DECLARE @MJGraphMetricTriggerEvents_QueryID_MeasuredValue decimal(28, 6)
+    DECLARE @MJGraphMetricTriggerEvents_QueryID_ThresholdValue decimal(28, 6)
+    DECLARE @MJGraphMetricTriggerEvents_QueryID_UpperThresholdValue decimal(28, 6)
+    DECLARE @MJGraphMetricTriggerEvents_QueryID_ComparisonOperator nvarchar(30)
+    DECLARE @MJGraphMetricTriggerEvents_QueryID_Severity nvarchar(20)
+    DECLARE @MJGraphMetricTriggerEvents_QueryID_Status nvarchar(20)
+    DECLARE @MJGraphMetricTriggerEvents_QueryID_AcknowledgedByUserID uniqueidentifier
+    DECLARE @MJGraphMetricTriggerEvents_QueryID_AcknowledgedAt datetimeoffset
+    DECLARE @MJGraphMetricTriggerEvents_QueryID_Details nvarchar(MAX)
+    DECLARE @MJGraphMetricTriggerEvents_QueryID_TriggeredAt datetimeoffset
+    DECLARE cascade_update_MJGraphMetricTriggerEvents_QueryID_cursor CURSOR FOR
+        SELECT [ID], [MetricTriggerID], [GraphID], [QueryID], [ScheduledJobRunID], [EventType], [MeasuredValue], [ThresholdValue], [UpperThresholdValue], [ComparisonOperator], [Severity], [Status], [AcknowledgedByUserID], [AcknowledgedAt], [Details], [TriggeredAt]
+        FROM [${flyway:defaultSchema}].[GraphMetricTriggerEvent]
+        WHERE [QueryID] = @ID
+
+    OPEN cascade_update_MJGraphMetricTriggerEvents_QueryID_cursor
+    FETCH NEXT FROM cascade_update_MJGraphMetricTriggerEvents_QueryID_cursor INTO @MJGraphMetricTriggerEvents_QueryIDID, @MJGraphMetricTriggerEvents_QueryID_MetricTriggerID, @MJGraphMetricTriggerEvents_QueryID_GraphID, @MJGraphMetricTriggerEvents_QueryID_QueryID, @MJGraphMetricTriggerEvents_QueryID_ScheduledJobRunID, @MJGraphMetricTriggerEvents_QueryID_EventType, @MJGraphMetricTriggerEvents_QueryID_MeasuredValue, @MJGraphMetricTriggerEvents_QueryID_ThresholdValue, @MJGraphMetricTriggerEvents_QueryID_UpperThresholdValue, @MJGraphMetricTriggerEvents_QueryID_ComparisonOperator, @MJGraphMetricTriggerEvents_QueryID_Severity, @MJGraphMetricTriggerEvents_QueryID_Status, @MJGraphMetricTriggerEvents_QueryID_AcknowledgedByUserID, @MJGraphMetricTriggerEvents_QueryID_AcknowledgedAt, @MJGraphMetricTriggerEvents_QueryID_Details, @MJGraphMetricTriggerEvents_QueryID_TriggeredAt
+
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+        -- Set the FK field to NULL
+        SET @MJGraphMetricTriggerEvents_QueryID_QueryID = NULL
+
+        -- Call the update SP for the related entity
+        EXEC [${flyway:defaultSchema}].[spUpdateGraphMetricTriggerEvent] @ID = @MJGraphMetricTriggerEvents_QueryIDID, @MetricTriggerID = @MJGraphMetricTriggerEvents_QueryID_MetricTriggerID, @GraphID = @MJGraphMetricTriggerEvents_QueryID_GraphID, @QueryID_Clear = 1, @QueryID = @MJGraphMetricTriggerEvents_QueryID_QueryID, @ScheduledJobRunID = @MJGraphMetricTriggerEvents_QueryID_ScheduledJobRunID, @EventType = @MJGraphMetricTriggerEvents_QueryID_EventType, @MeasuredValue = @MJGraphMetricTriggerEvents_QueryID_MeasuredValue, @ThresholdValue = @MJGraphMetricTriggerEvents_QueryID_ThresholdValue, @UpperThresholdValue = @MJGraphMetricTriggerEvents_QueryID_UpperThresholdValue, @ComparisonOperator = @MJGraphMetricTriggerEvents_QueryID_ComparisonOperator, @Severity = @MJGraphMetricTriggerEvents_QueryID_Severity, @Status = @MJGraphMetricTriggerEvents_QueryID_Status, @AcknowledgedByUserID = @MJGraphMetricTriggerEvents_QueryID_AcknowledgedByUserID, @AcknowledgedAt = @MJGraphMetricTriggerEvents_QueryID_AcknowledgedAt, @Details = @MJGraphMetricTriggerEvents_QueryID_Details, @TriggeredAt = @MJGraphMetricTriggerEvents_QueryID_TriggeredAt
+
+        FETCH NEXT FROM cascade_update_MJGraphMetricTriggerEvents_QueryID_cursor INTO @MJGraphMetricTriggerEvents_QueryIDID, @MJGraphMetricTriggerEvents_QueryID_MetricTriggerID, @MJGraphMetricTriggerEvents_QueryID_GraphID, @MJGraphMetricTriggerEvents_QueryID_QueryID, @MJGraphMetricTriggerEvents_QueryID_ScheduledJobRunID, @MJGraphMetricTriggerEvents_QueryID_EventType, @MJGraphMetricTriggerEvents_QueryID_MeasuredValue, @MJGraphMetricTriggerEvents_QueryID_ThresholdValue, @MJGraphMetricTriggerEvents_QueryID_UpperThresholdValue, @MJGraphMetricTriggerEvents_QueryID_ComparisonOperator, @MJGraphMetricTriggerEvents_QueryID_Severity, @MJGraphMetricTriggerEvents_QueryID_Status, @MJGraphMetricTriggerEvents_QueryID_AcknowledgedByUserID, @MJGraphMetricTriggerEvents_QueryID_AcknowledgedAt, @MJGraphMetricTriggerEvents_QueryID_Details, @MJGraphMetricTriggerEvents_QueryID_TriggeredAt
+    END
+
+    CLOSE cascade_update_MJGraphMetricTriggerEvents_QueryID_cursor
+    DEALLOCATE cascade_update_MJGraphMetricTriggerEvents_QueryID_cursor
+    
+    -- Cascade update on GraphMetricTrigger using cursor to call spUpdateGraphMetricTrigger
+    DECLARE @MJGraphMetricTriggers_QueryIDID uniqueidentifier
+    DECLARE @MJGraphMetricTriggers_QueryID_GraphID uniqueidentifier
+    DECLARE @MJGraphMetricTriggers_QueryID_GraphConceptID uniqueidentifier
+    DECLARE @MJGraphMetricTriggers_QueryID_QueryID uniqueidentifier
+    DECLARE @MJGraphMetricTriggers_QueryID_RunAsUserID uniqueidentifier
+    DECLARE @MJGraphMetricTriggers_QueryID_Name nvarchar(255)
+    DECLARE @MJGraphMetricTriggers_QueryID_Description nvarchar(MAX)
+    DECLARE @MJGraphMetricTriggers_QueryID_ValueFieldName nvarchar(255)
+    DECLARE @MJGraphMetricTriggers_QueryID_ComparisonOperator nvarchar(30)
+    DECLARE @MJGraphMetricTriggers_QueryID_ThresholdValue decimal(28, 6)
+    DECLARE @MJGraphMetricTriggers_QueryID_UpperThresholdValue decimal(28, 6)
+    DECLARE @MJGraphMetricTriggers_QueryID_Severity nvarchar(20)
+    DECLARE @MJGraphMetricTriggers_QueryID_CooldownMinutes int
+    DECLARE @MJGraphMetricTriggers_QueryID_IsActive bit
+    DECLARE @MJGraphMetricTriggers_QueryID_ActionID uniqueidentifier
+    DECLARE @MJGraphMetricTriggers_QueryID_NotifyUserID uniqueidentifier
+    DECLARE @MJGraphMetricTriggers_QueryID_NotifyRoleID uniqueidentifier
+    DECLARE @MJGraphMetricTriggers_QueryID_QueryParameters nvarchar(MAX)
+    DECLARE cascade_update_MJGraphMetricTriggers_QueryID_cursor CURSOR FOR
+        SELECT [ID], [GraphID], [GraphConceptID], [QueryID], [RunAsUserID], [Name], [Description], [ValueFieldName], [ComparisonOperator], [ThresholdValue], [UpperThresholdValue], [Severity], [CooldownMinutes], [IsActive], [ActionID], [NotifyUserID], [NotifyRoleID], [QueryParameters]
+        FROM [${flyway:defaultSchema}].[GraphMetricTrigger]
+        WHERE [QueryID] = @ID
+
+    OPEN cascade_update_MJGraphMetricTriggers_QueryID_cursor
+    FETCH NEXT FROM cascade_update_MJGraphMetricTriggers_QueryID_cursor INTO @MJGraphMetricTriggers_QueryIDID, @MJGraphMetricTriggers_QueryID_GraphID, @MJGraphMetricTriggers_QueryID_GraphConceptID, @MJGraphMetricTriggers_QueryID_QueryID, @MJGraphMetricTriggers_QueryID_RunAsUserID, @MJGraphMetricTriggers_QueryID_Name, @MJGraphMetricTriggers_QueryID_Description, @MJGraphMetricTriggers_QueryID_ValueFieldName, @MJGraphMetricTriggers_QueryID_ComparisonOperator, @MJGraphMetricTriggers_QueryID_ThresholdValue, @MJGraphMetricTriggers_QueryID_UpperThresholdValue, @MJGraphMetricTriggers_QueryID_Severity, @MJGraphMetricTriggers_QueryID_CooldownMinutes, @MJGraphMetricTriggers_QueryID_IsActive, @MJGraphMetricTriggers_QueryID_ActionID, @MJGraphMetricTriggers_QueryID_NotifyUserID, @MJGraphMetricTriggers_QueryID_NotifyRoleID, @MJGraphMetricTriggers_QueryID_QueryParameters
+
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+        -- Set the FK field to NULL
+        SET @MJGraphMetricTriggers_QueryID_QueryID = NULL
+
+        -- Call the update SP for the related entity
+        EXEC [${flyway:defaultSchema}].[spUpdateGraphMetricTrigger] @ID = @MJGraphMetricTriggers_QueryIDID, @GraphID = @MJGraphMetricTriggers_QueryID_GraphID, @GraphConceptID = @MJGraphMetricTriggers_QueryID_GraphConceptID, @QueryID_Clear = 1, @QueryID = @MJGraphMetricTriggers_QueryID_QueryID, @RunAsUserID = @MJGraphMetricTriggers_QueryID_RunAsUserID, @Name = @MJGraphMetricTriggers_QueryID_Name, @Description = @MJGraphMetricTriggers_QueryID_Description, @ValueFieldName = @MJGraphMetricTriggers_QueryID_ValueFieldName, @ComparisonOperator = @MJGraphMetricTriggers_QueryID_ComparisonOperator, @ThresholdValue = @MJGraphMetricTriggers_QueryID_ThresholdValue, @UpperThresholdValue = @MJGraphMetricTriggers_QueryID_UpperThresholdValue, @Severity = @MJGraphMetricTriggers_QueryID_Severity, @CooldownMinutes = @MJGraphMetricTriggers_QueryID_CooldownMinutes, @IsActive = @MJGraphMetricTriggers_QueryID_IsActive, @ActionID = @MJGraphMetricTriggers_QueryID_ActionID, @NotifyUserID = @MJGraphMetricTriggers_QueryID_NotifyUserID, @NotifyRoleID = @MJGraphMetricTriggers_QueryID_NotifyRoleID, @QueryParameters = @MJGraphMetricTriggers_QueryID_QueryParameters
+
+        FETCH NEXT FROM cascade_update_MJGraphMetricTriggers_QueryID_cursor INTO @MJGraphMetricTriggers_QueryIDID, @MJGraphMetricTriggers_QueryID_GraphID, @MJGraphMetricTriggers_QueryID_GraphConceptID, @MJGraphMetricTriggers_QueryID_QueryID, @MJGraphMetricTriggers_QueryID_RunAsUserID, @MJGraphMetricTriggers_QueryID_Name, @MJGraphMetricTriggers_QueryID_Description, @MJGraphMetricTriggers_QueryID_ValueFieldName, @MJGraphMetricTriggers_QueryID_ComparisonOperator, @MJGraphMetricTriggers_QueryID_ThresholdValue, @MJGraphMetricTriggers_QueryID_UpperThresholdValue, @MJGraphMetricTriggers_QueryID_Severity, @MJGraphMetricTriggers_QueryID_CooldownMinutes, @MJGraphMetricTriggers_QueryID_IsActive, @MJGraphMetricTriggers_QueryID_ActionID, @MJGraphMetricTriggers_QueryID_NotifyUserID, @MJGraphMetricTriggers_QueryID_NotifyRoleID, @MJGraphMetricTriggers_QueryID_QueryParameters
+    END
+
+    CLOSE cascade_update_MJGraphMetricTriggers_QueryID_cursor
+    DEALLOCATE cascade_update_MJGraphMetricTriggers_QueryID_cursor
+    
+    -- Cascade update on List using cursor to call spUpdateList
+    DECLARE @MJLists_SourceQueryIDID uniqueidentifier
+    DECLARE @MJLists_SourceQueryID_Name nvarchar(100)
+    DECLARE @MJLists_SourceQueryID_Description nvarchar(MAX)
+    DECLARE @MJLists_SourceQueryID_EntityID uniqueidentifier
+    DECLARE @MJLists_SourceQueryID_UserID uniqueidentifier
+    DECLARE @MJLists_SourceQueryID_CategoryID uniqueidentifier
+    DECLARE @MJLists_SourceQueryID_ExternalSystemRecordID nvarchar(100)
+    DECLARE @MJLists_SourceQueryID_CompanyIntegrationID uniqueidentifier
+    DECLARE @MJLists_SourceQueryID_SourceViewID uniqueidentifier
+    DECLARE @MJLists_SourceQueryID_SourceFilterSnapshot nvarchar(MAX)
+    DECLARE @MJLists_SourceQueryID_LastRefreshedAt datetimeoffset
+    DECLARE @MJLists_SourceQueryID_LastRefreshedByUserID uniqueidentifier
+    DECLARE @MJLists_SourceQueryID_RefreshMode nvarchar(20)
+    DECLARE @MJLists_SourceQueryID_UseSnapshot bit
+    DECLARE @MJLists_SourceQueryID_SourceQueryID uniqueidentifier
+    DECLARE @MJLists_SourceQueryID_SourceQueryParameters nvarchar(MAX)
+    DECLARE @MJLists_SourceQueryID_SourceQueryKeyField nvarchar(255)
+    DECLARE @MJLists_SourceQueryID_SourceFingerprint nvarchar(100)
+    DECLARE @MJLists_SourceQueryID_AutoRefresh bit
+    DECLARE @MJLists_SourceQueryID_RefreshRoutineID uniqueidentifier
+    DECLARE cascade_update_MJLists_SourceQueryID_cursor CURSOR FOR
+        SELECT [ID], [Name], [Description], [EntityID], [UserID], [CategoryID], [ExternalSystemRecordID], [CompanyIntegrationID], [SourceViewID], [SourceFilterSnapshot], [LastRefreshedAt], [LastRefreshedByUserID], [RefreshMode], [UseSnapshot], [SourceQueryID], [SourceQueryParameters], [SourceQueryKeyField], [SourceFingerprint], [AutoRefresh], [RefreshRoutineID]
+        FROM [${flyway:defaultSchema}].[List]
+        WHERE [SourceQueryID] = @ID
+
+    OPEN cascade_update_MJLists_SourceQueryID_cursor
+    FETCH NEXT FROM cascade_update_MJLists_SourceQueryID_cursor INTO @MJLists_SourceQueryIDID, @MJLists_SourceQueryID_Name, @MJLists_SourceQueryID_Description, @MJLists_SourceQueryID_EntityID, @MJLists_SourceQueryID_UserID, @MJLists_SourceQueryID_CategoryID, @MJLists_SourceQueryID_ExternalSystemRecordID, @MJLists_SourceQueryID_CompanyIntegrationID, @MJLists_SourceQueryID_SourceViewID, @MJLists_SourceQueryID_SourceFilterSnapshot, @MJLists_SourceQueryID_LastRefreshedAt, @MJLists_SourceQueryID_LastRefreshedByUserID, @MJLists_SourceQueryID_RefreshMode, @MJLists_SourceQueryID_UseSnapshot, @MJLists_SourceQueryID_SourceQueryID, @MJLists_SourceQueryID_SourceQueryParameters, @MJLists_SourceQueryID_SourceQueryKeyField, @MJLists_SourceQueryID_SourceFingerprint, @MJLists_SourceQueryID_AutoRefresh, @MJLists_SourceQueryID_RefreshRoutineID
+
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+        -- Set the FK field to NULL
+        SET @MJLists_SourceQueryID_SourceQueryID = NULL
+
+        -- Call the update SP for the related entity
+        EXEC [${flyway:defaultSchema}].[spUpdateList] @ID = @MJLists_SourceQueryIDID, @Name = @MJLists_SourceQueryID_Name, @Description = @MJLists_SourceQueryID_Description, @EntityID = @MJLists_SourceQueryID_EntityID, @UserID = @MJLists_SourceQueryID_UserID, @CategoryID = @MJLists_SourceQueryID_CategoryID, @ExternalSystemRecordID = @MJLists_SourceQueryID_ExternalSystemRecordID, @CompanyIntegrationID = @MJLists_SourceQueryID_CompanyIntegrationID, @SourceViewID = @MJLists_SourceQueryID_SourceViewID, @SourceFilterSnapshot = @MJLists_SourceQueryID_SourceFilterSnapshot, @LastRefreshedAt = @MJLists_SourceQueryID_LastRefreshedAt, @LastRefreshedByUserID = @MJLists_SourceQueryID_LastRefreshedByUserID, @RefreshMode = @MJLists_SourceQueryID_RefreshMode, @UseSnapshot = @MJLists_SourceQueryID_UseSnapshot, @SourceQueryID_Clear = 1, @SourceQueryID = @MJLists_SourceQueryID_SourceQueryID, @SourceQueryParameters = @MJLists_SourceQueryID_SourceQueryParameters, @SourceQueryKeyField = @MJLists_SourceQueryID_SourceQueryKeyField, @SourceFingerprint = @MJLists_SourceQueryID_SourceFingerprint, @AutoRefresh = @MJLists_SourceQueryID_AutoRefresh, @RefreshRoutineID = @MJLists_SourceQueryID_RefreshRoutineID
+
+        FETCH NEXT FROM cascade_update_MJLists_SourceQueryID_cursor INTO @MJLists_SourceQueryIDID, @MJLists_SourceQueryID_Name, @MJLists_SourceQueryID_Description, @MJLists_SourceQueryID_EntityID, @MJLists_SourceQueryID_UserID, @MJLists_SourceQueryID_CategoryID, @MJLists_SourceQueryID_ExternalSystemRecordID, @MJLists_SourceQueryID_CompanyIntegrationID, @MJLists_SourceQueryID_SourceViewID, @MJLists_SourceQueryID_SourceFilterSnapshot, @MJLists_SourceQueryID_LastRefreshedAt, @MJLists_SourceQueryID_LastRefreshedByUserID, @MJLists_SourceQueryID_RefreshMode, @MJLists_SourceQueryID_UseSnapshot, @MJLists_SourceQueryID_SourceQueryID, @MJLists_SourceQueryID_SourceQueryParameters, @MJLists_SourceQueryID_SourceQueryKeyField, @MJLists_SourceQueryID_SourceFingerprint, @MJLists_SourceQueryID_AutoRefresh, @MJLists_SourceQueryID_RefreshRoutineID
+    END
+
+    CLOSE cascade_update_MJLists_SourceQueryID_cursor
+    DEALLOCATE cascade_update_MJLists_SourceQueryID_cursor
+    
+    -- Cascade delete from MaterializedResultQuery using cursor to call spDeleteMaterializedResultQuery
+    DECLARE @MJMaterializedResultQueries_QueryIDID uniqueidentifier
+    DECLARE cascade_delete_MJMaterializedResultQueries_QueryID_cursor CURSOR FOR 
+        SELECT [ID]
+        FROM [${flyway:defaultSchema}].[MaterializedResultQuery]
+        WHERE [QueryID] = @ID
+    
+    OPEN cascade_delete_MJMaterializedResultQueries_QueryID_cursor
+    FETCH NEXT FROM cascade_delete_MJMaterializedResultQueries_QueryID_cursor INTO @MJMaterializedResultQueries_QueryIDID
+    
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+        EXEC [${flyway:defaultSchema}].[spDeleteMaterializedResultQuery] @ID = @MJMaterializedResultQueries_QueryIDID
+        
+        FETCH NEXT FROM cascade_delete_MJMaterializedResultQueries_QueryID_cursor INTO @MJMaterializedResultQueries_QueryIDID
+    END
+    
+    CLOSE cascade_delete_MJMaterializedResultQueries_QueryID_cursor
+    DEALLOCATE cascade_delete_MJMaterializedResultQueries_QueryID_cursor
+    
+    -- Cascade delete from QueryDependency using cursor to call spDeleteQueryDependency
+    DECLARE @MJQueryDependencies_QueryIDID uniqueidentifier
+    DECLARE cascade_delete_MJQueryDependencies_QueryID_cursor CURSOR FOR 
+        SELECT [ID]
+        FROM [${flyway:defaultSchema}].[QueryDependency]
+        WHERE [QueryID] = @ID
+    
+    OPEN cascade_delete_MJQueryDependencies_QueryID_cursor
+    FETCH NEXT FROM cascade_delete_MJQueryDependencies_QueryID_cursor INTO @MJQueryDependencies_QueryIDID
+    
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+        EXEC [${flyway:defaultSchema}].[spDeleteQueryDependency] @ID = @MJQueryDependencies_QueryIDID
+        
+        FETCH NEXT FROM cascade_delete_MJQueryDependencies_QueryID_cursor INTO @MJQueryDependencies_QueryIDID
+    END
+    
+    CLOSE cascade_delete_MJQueryDependencies_QueryID_cursor
+    DEALLOCATE cascade_delete_MJQueryDependencies_QueryID_cursor
+    
+    -- Cascade delete from QueryDependency using cursor to call spDeleteQueryDependency
+    DECLARE @MJQueryDependencies_DependsOnQueryIDID uniqueidentifier
+    DECLARE cascade_delete_MJQueryDependencies_DependsOnQueryID_cursor CURSOR FOR 
+        SELECT [ID]
+        FROM [${flyway:defaultSchema}].[QueryDependency]
+        WHERE [DependsOnQueryID] = @ID
+    
+    OPEN cascade_delete_MJQueryDependencies_DependsOnQueryID_cursor
+    FETCH NEXT FROM cascade_delete_MJQueryDependencies_DependsOnQueryID_cursor INTO @MJQueryDependencies_DependsOnQueryIDID
+    
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+        EXEC [${flyway:defaultSchema}].[spDeleteQueryDependency] @ID = @MJQueryDependencies_DependsOnQueryIDID
+        
+        FETCH NEXT FROM cascade_delete_MJQueryDependencies_DependsOnQueryID_cursor INTO @MJQueryDependencies_DependsOnQueryIDID
+    END
+    
+    CLOSE cascade_delete_MJQueryDependencies_DependsOnQueryID_cursor
+    DEALLOCATE cascade_delete_MJQueryDependencies_DependsOnQueryID_cursor
+    
+    -- Cascade delete from QueryEntity using cursor to call spDeleteQueryEntity
+    DECLARE @MJQueryEntities_QueryIDID uniqueidentifier
+    DECLARE cascade_delete_MJQueryEntities_QueryID_cursor CURSOR FOR 
+        SELECT [ID]
+        FROM [${flyway:defaultSchema}].[QueryEntity]
+        WHERE [QueryID] = @ID
+    
+    OPEN cascade_delete_MJQueryEntities_QueryID_cursor
+    FETCH NEXT FROM cascade_delete_MJQueryEntities_QueryID_cursor INTO @MJQueryEntities_QueryIDID
+    
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+        EXEC [${flyway:defaultSchema}].[spDeleteQueryEntity] @ID = @MJQueryEntities_QueryIDID
+        
+        FETCH NEXT FROM cascade_delete_MJQueryEntities_QueryID_cursor INTO @MJQueryEntities_QueryIDID
+    END
+    
+    CLOSE cascade_delete_MJQueryEntities_QueryID_cursor
+    DEALLOCATE cascade_delete_MJQueryEntities_QueryID_cursor
+    
+    -- Cascade delete from QueryField using cursor to call spDeleteQueryField
+    DECLARE @MJQueryFields_QueryIDID uniqueidentifier
+    DECLARE cascade_delete_MJQueryFields_QueryID_cursor CURSOR FOR 
+        SELECT [ID]
+        FROM [${flyway:defaultSchema}].[QueryField]
+        WHERE [QueryID] = @ID
+    
+    OPEN cascade_delete_MJQueryFields_QueryID_cursor
+    FETCH NEXT FROM cascade_delete_MJQueryFields_QueryID_cursor INTO @MJQueryFields_QueryIDID
+    
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+        EXEC [${flyway:defaultSchema}].[spDeleteQueryField] @ID = @MJQueryFields_QueryIDID
+        
+        FETCH NEXT FROM cascade_delete_MJQueryFields_QueryID_cursor INTO @MJQueryFields_QueryIDID
+    END
+    
+    CLOSE cascade_delete_MJQueryFields_QueryID_cursor
+    DEALLOCATE cascade_delete_MJQueryFields_QueryID_cursor
+    
+    -- Cascade delete from QueryParameter using cursor to call spDeleteQueryParameter
+    DECLARE @MJQueryParameters_QueryIDID uniqueidentifier
+    DECLARE cascade_delete_MJQueryParameters_QueryID_cursor CURSOR FOR 
+        SELECT [ID]
+        FROM [${flyway:defaultSchema}].[QueryParameter]
+        WHERE [QueryID] = @ID
+    
+    OPEN cascade_delete_MJQueryParameters_QueryID_cursor
+    FETCH NEXT FROM cascade_delete_MJQueryParameters_QueryID_cursor INTO @MJQueryParameters_QueryIDID
+    
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+        EXEC [${flyway:defaultSchema}].[spDeleteQueryParameter] @ID = @MJQueryParameters_QueryIDID
+        
+        FETCH NEXT FROM cascade_delete_MJQueryParameters_QueryID_cursor INTO @MJQueryParameters_QueryIDID
+    END
+    
+    CLOSE cascade_delete_MJQueryParameters_QueryID_cursor
+    DEALLOCATE cascade_delete_MJQueryParameters_QueryID_cursor
+    
+    -- Cascade delete from QueryPermission using cursor to call spDeleteQueryPermission
+    DECLARE @MJQueryPermissions_QueryIDID uniqueidentifier
+    DECLARE cascade_delete_MJQueryPermissions_QueryID_cursor CURSOR FOR 
+        SELECT [ID]
+        FROM [${flyway:defaultSchema}].[QueryPermission]
+        WHERE [QueryID] = @ID
+    
+    OPEN cascade_delete_MJQueryPermissions_QueryID_cursor
+    FETCH NEXT FROM cascade_delete_MJQueryPermissions_QueryID_cursor INTO @MJQueryPermissions_QueryIDID
+    
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+        EXEC [${flyway:defaultSchema}].[spDeleteQueryPermission] @ID = @MJQueryPermissions_QueryIDID
+        
+        FETCH NEXT FROM cascade_delete_MJQueryPermissions_QueryID_cursor INTO @MJQueryPermissions_QueryIDID
+    END
+    
+    CLOSE cascade_delete_MJQueryPermissions_QueryID_cursor
+    DEALLOCATE cascade_delete_MJQueryPermissions_QueryID_cursor
+    
+    -- Cascade delete from QuerySQL using cursor to call spDeleteQuerySQL
+    DECLARE @MJQuerySQLs_QueryIDID uniqueidentifier
+    DECLARE cascade_delete_MJQuerySQLs_QueryID_cursor CURSOR FOR 
+        SELECT [ID]
+        FROM [${flyway:defaultSchema}].[QuerySQL]
+        WHERE [QueryID] = @ID
+    
+    OPEN cascade_delete_MJQuerySQLs_QueryID_cursor
+    FETCH NEXT FROM cascade_delete_MJQuerySQLs_QueryID_cursor INTO @MJQuerySQLs_QueryIDID
+    
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+        EXEC [${flyway:defaultSchema}].[spDeleteQuerySQL] @ID = @MJQuerySQLs_QueryIDID
+        
+        FETCH NEXT FROM cascade_delete_MJQuerySQLs_QueryID_cursor INTO @MJQuerySQLs_QueryIDID
+    END
+    
+    CLOSE cascade_delete_MJQuerySQLs_QueryID_cursor
+    DEALLOCATE cascade_delete_MJQuerySQLs_QueryID_cursor
+    
+
+    DELETE FROM
+        [${flyway:defaultSchema}].[Query]
+    WHERE
+        [ID] = @ID
+
+
+    -- Check if the delete was successful
+    IF @@ROWCOUNT = 0
+        SELECT NULL AS [ID] -- Return NULL for all primary key fields to indicate no record was deleted
+    ELSE
+        SELECT @ID AS [ID] -- Return the primary key values to indicate we successfully deleted the record
+END
+GO
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteQuery] FROM [cdp_Developer]
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteQuery] FROM [cdp_Integration]
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteQuery] TO [cdp_Developer], [cdp_UI], [cdp_Integration];
+
+/* spDelete Permissions for MJ: Queries */
+
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteQuery] FROM [cdp_Developer]
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteQuery] FROM [cdp_Integration]
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteQuery] TO [cdp_Developer], [cdp_UI], [cdp_Integration];
 
 /* spDelete SQL for MJ: AI Prompt Runs */
 -----------------------------------------------------------------
@@ -13655,24 +14731,25 @@ BEGIN
     -- Cascade update on GraphExtractionEvaluationItem using cursor to call spUpdateGraphExtractionEvaluationItem
     DECLARE @MJGraphExtractionEvaluationItems_PromptRunIDID uniqueidentifier
     DECLARE @MJGraphExtractionEvaluationItems_PromptRunID_EvaluationRunID uniqueidentifier
-    DECLARE @MJGraphExtractionEvaluationItems_PromptRunID_DocumentID nvarchar(200)
+    DECLARE @MJGraphExtractionEvaluationItems_PromptRunID_DocumentKey nvarchar(200)
     DECLARE @MJGraphExtractionEvaluationItems_PromptRunID_Domain nvarchar(100)
-    DECLARE @MJGraphExtractionEvaluationItems_PromptRunID_ItemKind nvarchar(20)
-    DECLARE @MJGraphExtractionEvaluationItems_PromptRunID_GoldName nvarchar(500)
-    DECLARE @MJGraphExtractionEvaluationItems_PromptRunID_GoldType nvarchar(100)
-    DECLARE @MJGraphExtractionEvaluationItems_PromptRunID_GoldTargetName nvarchar(500)
+    DECLARE @MJGraphExtractionEvaluationItems_PromptRunID_ItemKind nvarchar(30)
+    DECLARE @MJGraphExtractionEvaluationItems_PromptRunID_ItemName nvarchar(500)
+    DECLARE @MJGraphExtractionEvaluationItems_PromptRunID_ItemType nvarchar(100)
+    DECLARE @MJGraphExtractionEvaluationItems_PromptRunID_TargetItemName nvarchar(500)
     DECLARE @MJGraphExtractionEvaluationItems_PromptRunID_Outcome nvarchar(40)
     DECLARE @MJGraphExtractionEvaluationItems_PromptRunID_MatchedName nvarchar(500)
     DECLARE @MJGraphExtractionEvaluationItems_PromptRunID_MatchedType nvarchar(100)
+    DECLARE @MJGraphExtractionEvaluationItems_PromptRunID_HumanVerdict nvarchar(30)
     DECLARE @MJGraphExtractionEvaluationItems_PromptRunID_PromptRunID uniqueidentifier
     DECLARE @MJGraphExtractionEvaluationItems_PromptRunID_Details nvarchar(MAX)
     DECLARE cascade_update_MJGraphExtractionEvaluationItems_PromptRunID_cursor CURSOR FOR
-        SELECT [ID], [EvaluationRunID], [DocumentID], [Domain], [ItemKind], [GoldName], [GoldType], [GoldTargetName], [Outcome], [MatchedName], [MatchedType], [PromptRunID], [Details]
+        SELECT [ID], [EvaluationRunID], [DocumentKey], [Domain], [ItemKind], [ItemName], [ItemType], [TargetItemName], [Outcome], [MatchedName], [MatchedType], [HumanVerdict], [PromptRunID], [Details]
         FROM [${flyway:defaultSchema}].[GraphExtractionEvaluationItem]
         WHERE [PromptRunID] = @ID
 
     OPEN cascade_update_MJGraphExtractionEvaluationItems_PromptRunID_cursor
-    FETCH NEXT FROM cascade_update_MJGraphExtractionEvaluationItems_PromptRunID_cursor INTO @MJGraphExtractionEvaluationItems_PromptRunIDID, @MJGraphExtractionEvaluationItems_PromptRunID_EvaluationRunID, @MJGraphExtractionEvaluationItems_PromptRunID_DocumentID, @MJGraphExtractionEvaluationItems_PromptRunID_Domain, @MJGraphExtractionEvaluationItems_PromptRunID_ItemKind, @MJGraphExtractionEvaluationItems_PromptRunID_GoldName, @MJGraphExtractionEvaluationItems_PromptRunID_GoldType, @MJGraphExtractionEvaluationItems_PromptRunID_GoldTargetName, @MJGraphExtractionEvaluationItems_PromptRunID_Outcome, @MJGraphExtractionEvaluationItems_PromptRunID_MatchedName, @MJGraphExtractionEvaluationItems_PromptRunID_MatchedType, @MJGraphExtractionEvaluationItems_PromptRunID_PromptRunID, @MJGraphExtractionEvaluationItems_PromptRunID_Details
+    FETCH NEXT FROM cascade_update_MJGraphExtractionEvaluationItems_PromptRunID_cursor INTO @MJGraphExtractionEvaluationItems_PromptRunIDID, @MJGraphExtractionEvaluationItems_PromptRunID_EvaluationRunID, @MJGraphExtractionEvaluationItems_PromptRunID_DocumentKey, @MJGraphExtractionEvaluationItems_PromptRunID_Domain, @MJGraphExtractionEvaluationItems_PromptRunID_ItemKind, @MJGraphExtractionEvaluationItems_PromptRunID_ItemName, @MJGraphExtractionEvaluationItems_PromptRunID_ItemType, @MJGraphExtractionEvaluationItems_PromptRunID_TargetItemName, @MJGraphExtractionEvaluationItems_PromptRunID_Outcome, @MJGraphExtractionEvaluationItems_PromptRunID_MatchedName, @MJGraphExtractionEvaluationItems_PromptRunID_MatchedType, @MJGraphExtractionEvaluationItems_PromptRunID_HumanVerdict, @MJGraphExtractionEvaluationItems_PromptRunID_PromptRunID, @MJGraphExtractionEvaluationItems_PromptRunID_Details
 
     WHILE @@FETCH_STATUS = 0
     BEGIN
@@ -13680,9 +14757,9 @@ BEGIN
         SET @MJGraphExtractionEvaluationItems_PromptRunID_PromptRunID = NULL
 
         -- Call the update SP for the related entity
-        EXEC [${flyway:defaultSchema}].[spUpdateGraphExtractionEvaluationItem] @ID = @MJGraphExtractionEvaluationItems_PromptRunIDID, @EvaluationRunID = @MJGraphExtractionEvaluationItems_PromptRunID_EvaluationRunID, @DocumentID = @MJGraphExtractionEvaluationItems_PromptRunID_DocumentID, @Domain = @MJGraphExtractionEvaluationItems_PromptRunID_Domain, @ItemKind = @MJGraphExtractionEvaluationItems_PromptRunID_ItemKind, @GoldName = @MJGraphExtractionEvaluationItems_PromptRunID_GoldName, @GoldType = @MJGraphExtractionEvaluationItems_PromptRunID_GoldType, @GoldTargetName = @MJGraphExtractionEvaluationItems_PromptRunID_GoldTargetName, @Outcome = @MJGraphExtractionEvaluationItems_PromptRunID_Outcome, @MatchedName = @MJGraphExtractionEvaluationItems_PromptRunID_MatchedName, @MatchedType = @MJGraphExtractionEvaluationItems_PromptRunID_MatchedType, @PromptRunID_Clear = 1, @PromptRunID = @MJGraphExtractionEvaluationItems_PromptRunID_PromptRunID, @Details = @MJGraphExtractionEvaluationItems_PromptRunID_Details
+        EXEC [${flyway:defaultSchema}].[spUpdateGraphExtractionEvaluationItem] @ID = @MJGraphExtractionEvaluationItems_PromptRunIDID, @EvaluationRunID = @MJGraphExtractionEvaluationItems_PromptRunID_EvaluationRunID, @DocumentKey = @MJGraphExtractionEvaluationItems_PromptRunID_DocumentKey, @Domain = @MJGraphExtractionEvaluationItems_PromptRunID_Domain, @ItemKind = @MJGraphExtractionEvaluationItems_PromptRunID_ItemKind, @ItemName = @MJGraphExtractionEvaluationItems_PromptRunID_ItemName, @ItemType = @MJGraphExtractionEvaluationItems_PromptRunID_ItemType, @TargetItemName = @MJGraphExtractionEvaluationItems_PromptRunID_TargetItemName, @Outcome = @MJGraphExtractionEvaluationItems_PromptRunID_Outcome, @MatchedName = @MJGraphExtractionEvaluationItems_PromptRunID_MatchedName, @MatchedType = @MJGraphExtractionEvaluationItems_PromptRunID_MatchedType, @HumanVerdict = @MJGraphExtractionEvaluationItems_PromptRunID_HumanVerdict, @PromptRunID_Clear = 1, @PromptRunID = @MJGraphExtractionEvaluationItems_PromptRunID_PromptRunID, @Details = @MJGraphExtractionEvaluationItems_PromptRunID_Details
 
-        FETCH NEXT FROM cascade_update_MJGraphExtractionEvaluationItems_PromptRunID_cursor INTO @MJGraphExtractionEvaluationItems_PromptRunIDID, @MJGraphExtractionEvaluationItems_PromptRunID_EvaluationRunID, @MJGraphExtractionEvaluationItems_PromptRunID_DocumentID, @MJGraphExtractionEvaluationItems_PromptRunID_Domain, @MJGraphExtractionEvaluationItems_PromptRunID_ItemKind, @MJGraphExtractionEvaluationItems_PromptRunID_GoldName, @MJGraphExtractionEvaluationItems_PromptRunID_GoldType, @MJGraphExtractionEvaluationItems_PromptRunID_GoldTargetName, @MJGraphExtractionEvaluationItems_PromptRunID_Outcome, @MJGraphExtractionEvaluationItems_PromptRunID_MatchedName, @MJGraphExtractionEvaluationItems_PromptRunID_MatchedType, @MJGraphExtractionEvaluationItems_PromptRunID_PromptRunID, @MJGraphExtractionEvaluationItems_PromptRunID_Details
+        FETCH NEXT FROM cascade_update_MJGraphExtractionEvaluationItems_PromptRunID_cursor INTO @MJGraphExtractionEvaluationItems_PromptRunIDID, @MJGraphExtractionEvaluationItems_PromptRunID_EvaluationRunID, @MJGraphExtractionEvaluationItems_PromptRunID_DocumentKey, @MJGraphExtractionEvaluationItems_PromptRunID_Domain, @MJGraphExtractionEvaluationItems_PromptRunID_ItemKind, @MJGraphExtractionEvaluationItems_PromptRunID_ItemName, @MJGraphExtractionEvaluationItems_PromptRunID_ItemType, @MJGraphExtractionEvaluationItems_PromptRunID_TargetItemName, @MJGraphExtractionEvaluationItems_PromptRunID_Outcome, @MJGraphExtractionEvaluationItems_PromptRunID_MatchedName, @MJGraphExtractionEvaluationItems_PromptRunID_MatchedType, @MJGraphExtractionEvaluationItems_PromptRunID_HumanVerdict, @MJGraphExtractionEvaluationItems_PromptRunID_PromptRunID, @MJGraphExtractionEvaluationItems_PromptRunID_Details
     END
 
     CLOSE cascade_update_MJGraphExtractionEvaluationItems_PromptRunID_cursor
@@ -14213,6 +15290,7 @@ BEGIN
     DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_ScorerVersion nvarchar(50)
     DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_ExtractorName nvarchar(255)
     DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_Tier nvarchar(30)
+    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_CountsTowardQuality bit
     DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_GraphID uniqueidentifier
     DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_AIModelID uniqueidentifier
     DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_AIConfigurationID uniqueidentifier
@@ -14226,7 +15304,7 @@ BEGIN
     DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_CompletedAt datetimeoffset
     DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_DocumentCount int
     DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_ModelCallCount int
-    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_TotalCostUSD decimal(12, 6)
+    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_TotalCostUSD decimal(19, 8)
     DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_CostUnknown bit
     DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_GoldConceptCount int
     DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_PredictedConceptCount int
@@ -14243,16 +15321,18 @@ BEGIN
     DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_NameMatchedTypeDiffersCount int
     DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_JudgedSampleSize int
     DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_JudgedPrecision decimal(5, 4)
+    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_HumanJudgedPrecision decimal(5, 4)
+    DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_HumanJudgeAgreement decimal(5, 4)
     DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_JudgedHumanVerified bit
     DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_Details nvarchar(MAX)
     DECLARE @MJGraphExtractionEvaluationRuns_AIConfigurationID_ErrorMessage nvarchar(MAX)
     DECLARE cascade_update_MJGraphExtractionEvaluationRuns_AIConfigurationID_cursor CURSOR FOR
-        SELECT [ID], [CorpusName], [CorpusVersion], [ScorerVersion], [ExtractorName], [Tier], [GraphID], [AIModelID], [AIConfigurationID], [PromptID], [PromptHash], [EffortLevel], [ScheduledJobRunID], [AuditRequestID], [Status], [StartedAt], [CompletedAt], [DocumentCount], [ModelCallCount], [TotalCostUSD], [CostUnknown], [GoldConceptCount], [PredictedConceptCount], [MatchedConceptCount], [ConceptPrecision], [ConceptRecall], [ConceptF1], [GoldEdgeCount], [PredictedEdgeCount], [MatchedEdgeCount], [EdgePrecision], [EdgeRecall], [EdgeF1], [NameMatchedTypeDiffersCount], [JudgedSampleSize], [JudgedPrecision], [JudgedHumanVerified], [Details], [ErrorMessage]
+        SELECT [ID], [CorpusName], [CorpusVersion], [ScorerVersion], [ExtractorName], [Tier], [CountsTowardQuality], [GraphID], [AIModelID], [AIConfigurationID], [PromptID], [PromptHash], [EffortLevel], [ScheduledJobRunID], [AuditRequestID], [Status], [StartedAt], [CompletedAt], [DocumentCount], [ModelCallCount], [TotalCostUSD], [CostUnknown], [GoldConceptCount], [PredictedConceptCount], [MatchedConceptCount], [ConceptPrecision], [ConceptRecall], [ConceptF1], [GoldEdgeCount], [PredictedEdgeCount], [MatchedEdgeCount], [EdgePrecision], [EdgeRecall], [EdgeF1], [NameMatchedTypeDiffersCount], [JudgedSampleSize], [JudgedPrecision], [HumanJudgedPrecision], [HumanJudgeAgreement], [JudgedHumanVerified], [Details], [ErrorMessage]
         FROM [${flyway:defaultSchema}].[GraphExtractionEvaluationRun]
         WHERE [AIConfigurationID] = @ID
 
     OPEN cascade_update_MJGraphExtractionEvaluationRuns_AIConfigurationID_cursor
-    FETCH NEXT FROM cascade_update_MJGraphExtractionEvaluationRuns_AIConfigurationID_cursor INTO @MJGraphExtractionEvaluationRuns_AIConfigurationIDID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_CorpusName, @MJGraphExtractionEvaluationRuns_AIConfigurationID_CorpusVersion, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ScorerVersion, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ExtractorName, @MJGraphExtractionEvaluationRuns_AIConfigurationID_Tier, @MJGraphExtractionEvaluationRuns_AIConfigurationID_GraphID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_AIModelID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_AIConfigurationID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_PromptID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_PromptHash, @MJGraphExtractionEvaluationRuns_AIConfigurationID_EffortLevel, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ScheduledJobRunID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_AuditRequestID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_Status, @MJGraphExtractionEvaluationRuns_AIConfigurationID_StartedAt, @MJGraphExtractionEvaluationRuns_AIConfigurationID_CompletedAt, @MJGraphExtractionEvaluationRuns_AIConfigurationID_DocumentCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ModelCallCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_TotalCostUSD, @MJGraphExtractionEvaluationRuns_AIConfigurationID_CostUnknown, @MJGraphExtractionEvaluationRuns_AIConfigurationID_GoldConceptCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_PredictedConceptCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_MatchedConceptCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ConceptPrecision, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ConceptRecall, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ConceptF1, @MJGraphExtractionEvaluationRuns_AIConfigurationID_GoldEdgeCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_PredictedEdgeCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_MatchedEdgeCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_EdgePrecision, @MJGraphExtractionEvaluationRuns_AIConfigurationID_EdgeRecall, @MJGraphExtractionEvaluationRuns_AIConfigurationID_EdgeF1, @MJGraphExtractionEvaluationRuns_AIConfigurationID_NameMatchedTypeDiffersCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_JudgedSampleSize, @MJGraphExtractionEvaluationRuns_AIConfigurationID_JudgedPrecision, @MJGraphExtractionEvaluationRuns_AIConfigurationID_JudgedHumanVerified, @MJGraphExtractionEvaluationRuns_AIConfigurationID_Details, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ErrorMessage
+    FETCH NEXT FROM cascade_update_MJGraphExtractionEvaluationRuns_AIConfigurationID_cursor INTO @MJGraphExtractionEvaluationRuns_AIConfigurationIDID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_CorpusName, @MJGraphExtractionEvaluationRuns_AIConfigurationID_CorpusVersion, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ScorerVersion, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ExtractorName, @MJGraphExtractionEvaluationRuns_AIConfigurationID_Tier, @MJGraphExtractionEvaluationRuns_AIConfigurationID_CountsTowardQuality, @MJGraphExtractionEvaluationRuns_AIConfigurationID_GraphID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_AIModelID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_AIConfigurationID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_PromptID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_PromptHash, @MJGraphExtractionEvaluationRuns_AIConfigurationID_EffortLevel, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ScheduledJobRunID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_AuditRequestID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_Status, @MJGraphExtractionEvaluationRuns_AIConfigurationID_StartedAt, @MJGraphExtractionEvaluationRuns_AIConfigurationID_CompletedAt, @MJGraphExtractionEvaluationRuns_AIConfigurationID_DocumentCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ModelCallCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_TotalCostUSD, @MJGraphExtractionEvaluationRuns_AIConfigurationID_CostUnknown, @MJGraphExtractionEvaluationRuns_AIConfigurationID_GoldConceptCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_PredictedConceptCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_MatchedConceptCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ConceptPrecision, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ConceptRecall, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ConceptF1, @MJGraphExtractionEvaluationRuns_AIConfigurationID_GoldEdgeCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_PredictedEdgeCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_MatchedEdgeCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_EdgePrecision, @MJGraphExtractionEvaluationRuns_AIConfigurationID_EdgeRecall, @MJGraphExtractionEvaluationRuns_AIConfigurationID_EdgeF1, @MJGraphExtractionEvaluationRuns_AIConfigurationID_NameMatchedTypeDiffersCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_JudgedSampleSize, @MJGraphExtractionEvaluationRuns_AIConfigurationID_JudgedPrecision, @MJGraphExtractionEvaluationRuns_AIConfigurationID_HumanJudgedPrecision, @MJGraphExtractionEvaluationRuns_AIConfigurationID_HumanJudgeAgreement, @MJGraphExtractionEvaluationRuns_AIConfigurationID_JudgedHumanVerified, @MJGraphExtractionEvaluationRuns_AIConfigurationID_Details, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ErrorMessage
 
     WHILE @@FETCH_STATUS = 0
     BEGIN
@@ -14260,9 +15340,9 @@ BEGIN
         SET @MJGraphExtractionEvaluationRuns_AIConfigurationID_AIConfigurationID = NULL
 
         -- Call the update SP for the related entity
-        EXEC [${flyway:defaultSchema}].[spUpdateGraphExtractionEvaluationRun] @ID = @MJGraphExtractionEvaluationRuns_AIConfigurationIDID, @CorpusName = @MJGraphExtractionEvaluationRuns_AIConfigurationID_CorpusName, @CorpusVersion = @MJGraphExtractionEvaluationRuns_AIConfigurationID_CorpusVersion, @ScorerVersion = @MJGraphExtractionEvaluationRuns_AIConfigurationID_ScorerVersion, @ExtractorName = @MJGraphExtractionEvaluationRuns_AIConfigurationID_ExtractorName, @Tier = @MJGraphExtractionEvaluationRuns_AIConfigurationID_Tier, @GraphID = @MJGraphExtractionEvaluationRuns_AIConfigurationID_GraphID, @AIModelID = @MJGraphExtractionEvaluationRuns_AIConfigurationID_AIModelID, @AIConfigurationID_Clear = 1, @AIConfigurationID = @MJGraphExtractionEvaluationRuns_AIConfigurationID_AIConfigurationID, @PromptID = @MJGraphExtractionEvaluationRuns_AIConfigurationID_PromptID, @PromptHash = @MJGraphExtractionEvaluationRuns_AIConfigurationID_PromptHash, @EffortLevel = @MJGraphExtractionEvaluationRuns_AIConfigurationID_EffortLevel, @ScheduledJobRunID = @MJGraphExtractionEvaluationRuns_AIConfigurationID_ScheduledJobRunID, @AuditRequestID = @MJGraphExtractionEvaluationRuns_AIConfigurationID_AuditRequestID, @Status = @MJGraphExtractionEvaluationRuns_AIConfigurationID_Status, @StartedAt = @MJGraphExtractionEvaluationRuns_AIConfigurationID_StartedAt, @CompletedAt = @MJGraphExtractionEvaluationRuns_AIConfigurationID_CompletedAt, @DocumentCount = @MJGraphExtractionEvaluationRuns_AIConfigurationID_DocumentCount, @ModelCallCount = @MJGraphExtractionEvaluationRuns_AIConfigurationID_ModelCallCount, @TotalCostUSD = @MJGraphExtractionEvaluationRuns_AIConfigurationID_TotalCostUSD, @CostUnknown = @MJGraphExtractionEvaluationRuns_AIConfigurationID_CostUnknown, @GoldConceptCount = @MJGraphExtractionEvaluationRuns_AIConfigurationID_GoldConceptCount, @PredictedConceptCount = @MJGraphExtractionEvaluationRuns_AIConfigurationID_PredictedConceptCount, @MatchedConceptCount = @MJGraphExtractionEvaluationRuns_AIConfigurationID_MatchedConceptCount, @ConceptPrecision = @MJGraphExtractionEvaluationRuns_AIConfigurationID_ConceptPrecision, @ConceptRecall = @MJGraphExtractionEvaluationRuns_AIConfigurationID_ConceptRecall, @ConceptF1 = @MJGraphExtractionEvaluationRuns_AIConfigurationID_ConceptF1, @GoldEdgeCount = @MJGraphExtractionEvaluationRuns_AIConfigurationID_GoldEdgeCount, @PredictedEdgeCount = @MJGraphExtractionEvaluationRuns_AIConfigurationID_PredictedEdgeCount, @MatchedEdgeCount = @MJGraphExtractionEvaluationRuns_AIConfigurationID_MatchedEdgeCount, @EdgePrecision = @MJGraphExtractionEvaluationRuns_AIConfigurationID_EdgePrecision, @EdgeRecall = @MJGraphExtractionEvaluationRuns_AIConfigurationID_EdgeRecall, @EdgeF1 = @MJGraphExtractionEvaluationRuns_AIConfigurationID_EdgeF1, @NameMatchedTypeDiffersCount = @MJGraphExtractionEvaluationRuns_AIConfigurationID_NameMatchedTypeDiffersCount, @JudgedSampleSize = @MJGraphExtractionEvaluationRuns_AIConfigurationID_JudgedSampleSize, @JudgedPrecision = @MJGraphExtractionEvaluationRuns_AIConfigurationID_JudgedPrecision, @JudgedHumanVerified = @MJGraphExtractionEvaluationRuns_AIConfigurationID_JudgedHumanVerified, @Details = @MJGraphExtractionEvaluationRuns_AIConfigurationID_Details, @ErrorMessage = @MJGraphExtractionEvaluationRuns_AIConfigurationID_ErrorMessage
+        EXEC [${flyway:defaultSchema}].[spUpdateGraphExtractionEvaluationRun] @ID = @MJGraphExtractionEvaluationRuns_AIConfigurationIDID, @CorpusName = @MJGraphExtractionEvaluationRuns_AIConfigurationID_CorpusName, @CorpusVersion = @MJGraphExtractionEvaluationRuns_AIConfigurationID_CorpusVersion, @ScorerVersion = @MJGraphExtractionEvaluationRuns_AIConfigurationID_ScorerVersion, @ExtractorName = @MJGraphExtractionEvaluationRuns_AIConfigurationID_ExtractorName, @Tier = @MJGraphExtractionEvaluationRuns_AIConfigurationID_Tier, @CountsTowardQuality = @MJGraphExtractionEvaluationRuns_AIConfigurationID_CountsTowardQuality, @GraphID = @MJGraphExtractionEvaluationRuns_AIConfigurationID_GraphID, @AIModelID = @MJGraphExtractionEvaluationRuns_AIConfigurationID_AIModelID, @AIConfigurationID_Clear = 1, @AIConfigurationID = @MJGraphExtractionEvaluationRuns_AIConfigurationID_AIConfigurationID, @PromptID = @MJGraphExtractionEvaluationRuns_AIConfigurationID_PromptID, @PromptHash = @MJGraphExtractionEvaluationRuns_AIConfigurationID_PromptHash, @EffortLevel = @MJGraphExtractionEvaluationRuns_AIConfigurationID_EffortLevel, @ScheduledJobRunID = @MJGraphExtractionEvaluationRuns_AIConfigurationID_ScheduledJobRunID, @AuditRequestID = @MJGraphExtractionEvaluationRuns_AIConfigurationID_AuditRequestID, @Status = @MJGraphExtractionEvaluationRuns_AIConfigurationID_Status, @StartedAt = @MJGraphExtractionEvaluationRuns_AIConfigurationID_StartedAt, @CompletedAt = @MJGraphExtractionEvaluationRuns_AIConfigurationID_CompletedAt, @DocumentCount = @MJGraphExtractionEvaluationRuns_AIConfigurationID_DocumentCount, @ModelCallCount = @MJGraphExtractionEvaluationRuns_AIConfigurationID_ModelCallCount, @TotalCostUSD = @MJGraphExtractionEvaluationRuns_AIConfigurationID_TotalCostUSD, @CostUnknown = @MJGraphExtractionEvaluationRuns_AIConfigurationID_CostUnknown, @GoldConceptCount = @MJGraphExtractionEvaluationRuns_AIConfigurationID_GoldConceptCount, @PredictedConceptCount = @MJGraphExtractionEvaluationRuns_AIConfigurationID_PredictedConceptCount, @MatchedConceptCount = @MJGraphExtractionEvaluationRuns_AIConfigurationID_MatchedConceptCount, @ConceptPrecision = @MJGraphExtractionEvaluationRuns_AIConfigurationID_ConceptPrecision, @ConceptRecall = @MJGraphExtractionEvaluationRuns_AIConfigurationID_ConceptRecall, @ConceptF1 = @MJGraphExtractionEvaluationRuns_AIConfigurationID_ConceptF1, @GoldEdgeCount = @MJGraphExtractionEvaluationRuns_AIConfigurationID_GoldEdgeCount, @PredictedEdgeCount = @MJGraphExtractionEvaluationRuns_AIConfigurationID_PredictedEdgeCount, @MatchedEdgeCount = @MJGraphExtractionEvaluationRuns_AIConfigurationID_MatchedEdgeCount, @EdgePrecision = @MJGraphExtractionEvaluationRuns_AIConfigurationID_EdgePrecision, @EdgeRecall = @MJGraphExtractionEvaluationRuns_AIConfigurationID_EdgeRecall, @EdgeF1 = @MJGraphExtractionEvaluationRuns_AIConfigurationID_EdgeF1, @NameMatchedTypeDiffersCount = @MJGraphExtractionEvaluationRuns_AIConfigurationID_NameMatchedTypeDiffersCount, @JudgedSampleSize = @MJGraphExtractionEvaluationRuns_AIConfigurationID_JudgedSampleSize, @JudgedPrecision = @MJGraphExtractionEvaluationRuns_AIConfigurationID_JudgedPrecision, @HumanJudgedPrecision = @MJGraphExtractionEvaluationRuns_AIConfigurationID_HumanJudgedPrecision, @HumanJudgeAgreement = @MJGraphExtractionEvaluationRuns_AIConfigurationID_HumanJudgeAgreement, @JudgedHumanVerified = @MJGraphExtractionEvaluationRuns_AIConfigurationID_JudgedHumanVerified, @Details = @MJGraphExtractionEvaluationRuns_AIConfigurationID_Details, @ErrorMessage = @MJGraphExtractionEvaluationRuns_AIConfigurationID_ErrorMessage
 
-        FETCH NEXT FROM cascade_update_MJGraphExtractionEvaluationRuns_AIConfigurationID_cursor INTO @MJGraphExtractionEvaluationRuns_AIConfigurationIDID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_CorpusName, @MJGraphExtractionEvaluationRuns_AIConfigurationID_CorpusVersion, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ScorerVersion, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ExtractorName, @MJGraphExtractionEvaluationRuns_AIConfigurationID_Tier, @MJGraphExtractionEvaluationRuns_AIConfigurationID_GraphID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_AIModelID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_AIConfigurationID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_PromptID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_PromptHash, @MJGraphExtractionEvaluationRuns_AIConfigurationID_EffortLevel, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ScheduledJobRunID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_AuditRequestID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_Status, @MJGraphExtractionEvaluationRuns_AIConfigurationID_StartedAt, @MJGraphExtractionEvaluationRuns_AIConfigurationID_CompletedAt, @MJGraphExtractionEvaluationRuns_AIConfigurationID_DocumentCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ModelCallCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_TotalCostUSD, @MJGraphExtractionEvaluationRuns_AIConfigurationID_CostUnknown, @MJGraphExtractionEvaluationRuns_AIConfigurationID_GoldConceptCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_PredictedConceptCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_MatchedConceptCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ConceptPrecision, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ConceptRecall, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ConceptF1, @MJGraphExtractionEvaluationRuns_AIConfigurationID_GoldEdgeCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_PredictedEdgeCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_MatchedEdgeCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_EdgePrecision, @MJGraphExtractionEvaluationRuns_AIConfigurationID_EdgeRecall, @MJGraphExtractionEvaluationRuns_AIConfigurationID_EdgeF1, @MJGraphExtractionEvaluationRuns_AIConfigurationID_NameMatchedTypeDiffersCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_JudgedSampleSize, @MJGraphExtractionEvaluationRuns_AIConfigurationID_JudgedPrecision, @MJGraphExtractionEvaluationRuns_AIConfigurationID_JudgedHumanVerified, @MJGraphExtractionEvaluationRuns_AIConfigurationID_Details, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ErrorMessage
+        FETCH NEXT FROM cascade_update_MJGraphExtractionEvaluationRuns_AIConfigurationID_cursor INTO @MJGraphExtractionEvaluationRuns_AIConfigurationIDID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_CorpusName, @MJGraphExtractionEvaluationRuns_AIConfigurationID_CorpusVersion, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ScorerVersion, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ExtractorName, @MJGraphExtractionEvaluationRuns_AIConfigurationID_Tier, @MJGraphExtractionEvaluationRuns_AIConfigurationID_CountsTowardQuality, @MJGraphExtractionEvaluationRuns_AIConfigurationID_GraphID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_AIModelID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_AIConfigurationID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_PromptID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_PromptHash, @MJGraphExtractionEvaluationRuns_AIConfigurationID_EffortLevel, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ScheduledJobRunID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_AuditRequestID, @MJGraphExtractionEvaluationRuns_AIConfigurationID_Status, @MJGraphExtractionEvaluationRuns_AIConfigurationID_StartedAt, @MJGraphExtractionEvaluationRuns_AIConfigurationID_CompletedAt, @MJGraphExtractionEvaluationRuns_AIConfigurationID_DocumentCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ModelCallCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_TotalCostUSD, @MJGraphExtractionEvaluationRuns_AIConfigurationID_CostUnknown, @MJGraphExtractionEvaluationRuns_AIConfigurationID_GoldConceptCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_PredictedConceptCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_MatchedConceptCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ConceptPrecision, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ConceptRecall, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ConceptF1, @MJGraphExtractionEvaluationRuns_AIConfigurationID_GoldEdgeCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_PredictedEdgeCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_MatchedEdgeCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_EdgePrecision, @MJGraphExtractionEvaluationRuns_AIConfigurationID_EdgeRecall, @MJGraphExtractionEvaluationRuns_AIConfigurationID_EdgeF1, @MJGraphExtractionEvaluationRuns_AIConfigurationID_NameMatchedTypeDiffersCount, @MJGraphExtractionEvaluationRuns_AIConfigurationID_JudgedSampleSize, @MJGraphExtractionEvaluationRuns_AIConfigurationID_JudgedPrecision, @MJGraphExtractionEvaluationRuns_AIConfigurationID_HumanJudgedPrecision, @MJGraphExtractionEvaluationRuns_AIConfigurationID_HumanJudgeAgreement, @MJGraphExtractionEvaluationRuns_AIConfigurationID_JudgedHumanVerified, @MJGraphExtractionEvaluationRuns_AIConfigurationID_Details, @MJGraphExtractionEvaluationRuns_AIConfigurationID_ErrorMessage
     END
 
     CLOSE cascade_update_MJGraphExtractionEvaluationRuns_AIConfigurationID_cursor
@@ -15522,6 +16602,7 @@ BEGIN
     DECLARE @MJGraphExtractionEvaluationRuns_PromptID_ScorerVersion nvarchar(50)
     DECLARE @MJGraphExtractionEvaluationRuns_PromptID_ExtractorName nvarchar(255)
     DECLARE @MJGraphExtractionEvaluationRuns_PromptID_Tier nvarchar(30)
+    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_CountsTowardQuality bit
     DECLARE @MJGraphExtractionEvaluationRuns_PromptID_GraphID uniqueidentifier
     DECLARE @MJGraphExtractionEvaluationRuns_PromptID_AIModelID uniqueidentifier
     DECLARE @MJGraphExtractionEvaluationRuns_PromptID_AIConfigurationID uniqueidentifier
@@ -15535,7 +16616,7 @@ BEGIN
     DECLARE @MJGraphExtractionEvaluationRuns_PromptID_CompletedAt datetimeoffset
     DECLARE @MJGraphExtractionEvaluationRuns_PromptID_DocumentCount int
     DECLARE @MJGraphExtractionEvaluationRuns_PromptID_ModelCallCount int
-    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_TotalCostUSD decimal(12, 6)
+    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_TotalCostUSD decimal(19, 8)
     DECLARE @MJGraphExtractionEvaluationRuns_PromptID_CostUnknown bit
     DECLARE @MJGraphExtractionEvaluationRuns_PromptID_GoldConceptCount int
     DECLARE @MJGraphExtractionEvaluationRuns_PromptID_PredictedConceptCount int
@@ -15552,16 +16633,18 @@ BEGIN
     DECLARE @MJGraphExtractionEvaluationRuns_PromptID_NameMatchedTypeDiffersCount int
     DECLARE @MJGraphExtractionEvaluationRuns_PromptID_JudgedSampleSize int
     DECLARE @MJGraphExtractionEvaluationRuns_PromptID_JudgedPrecision decimal(5, 4)
+    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_HumanJudgedPrecision decimal(5, 4)
+    DECLARE @MJGraphExtractionEvaluationRuns_PromptID_HumanJudgeAgreement decimal(5, 4)
     DECLARE @MJGraphExtractionEvaluationRuns_PromptID_JudgedHumanVerified bit
     DECLARE @MJGraphExtractionEvaluationRuns_PromptID_Details nvarchar(MAX)
     DECLARE @MJGraphExtractionEvaluationRuns_PromptID_ErrorMessage nvarchar(MAX)
     DECLARE cascade_update_MJGraphExtractionEvaluationRuns_PromptID_cursor CURSOR FOR
-        SELECT [ID], [CorpusName], [CorpusVersion], [ScorerVersion], [ExtractorName], [Tier], [GraphID], [AIModelID], [AIConfigurationID], [PromptID], [PromptHash], [EffortLevel], [ScheduledJobRunID], [AuditRequestID], [Status], [StartedAt], [CompletedAt], [DocumentCount], [ModelCallCount], [TotalCostUSD], [CostUnknown], [GoldConceptCount], [PredictedConceptCount], [MatchedConceptCount], [ConceptPrecision], [ConceptRecall], [ConceptF1], [GoldEdgeCount], [PredictedEdgeCount], [MatchedEdgeCount], [EdgePrecision], [EdgeRecall], [EdgeF1], [NameMatchedTypeDiffersCount], [JudgedSampleSize], [JudgedPrecision], [JudgedHumanVerified], [Details], [ErrorMessage]
+        SELECT [ID], [CorpusName], [CorpusVersion], [ScorerVersion], [ExtractorName], [Tier], [CountsTowardQuality], [GraphID], [AIModelID], [AIConfigurationID], [PromptID], [PromptHash], [EffortLevel], [ScheduledJobRunID], [AuditRequestID], [Status], [StartedAt], [CompletedAt], [DocumentCount], [ModelCallCount], [TotalCostUSD], [CostUnknown], [GoldConceptCount], [PredictedConceptCount], [MatchedConceptCount], [ConceptPrecision], [ConceptRecall], [ConceptF1], [GoldEdgeCount], [PredictedEdgeCount], [MatchedEdgeCount], [EdgePrecision], [EdgeRecall], [EdgeF1], [NameMatchedTypeDiffersCount], [JudgedSampleSize], [JudgedPrecision], [HumanJudgedPrecision], [HumanJudgeAgreement], [JudgedHumanVerified], [Details], [ErrorMessage]
         FROM [${flyway:defaultSchema}].[GraphExtractionEvaluationRun]
         WHERE [PromptID] = @ID
 
     OPEN cascade_update_MJGraphExtractionEvaluationRuns_PromptID_cursor
-    FETCH NEXT FROM cascade_update_MJGraphExtractionEvaluationRuns_PromptID_cursor INTO @MJGraphExtractionEvaluationRuns_PromptIDID, @MJGraphExtractionEvaluationRuns_PromptID_CorpusName, @MJGraphExtractionEvaluationRuns_PromptID_CorpusVersion, @MJGraphExtractionEvaluationRuns_PromptID_ScorerVersion, @MJGraphExtractionEvaluationRuns_PromptID_ExtractorName, @MJGraphExtractionEvaluationRuns_PromptID_Tier, @MJGraphExtractionEvaluationRuns_PromptID_GraphID, @MJGraphExtractionEvaluationRuns_PromptID_AIModelID, @MJGraphExtractionEvaluationRuns_PromptID_AIConfigurationID, @MJGraphExtractionEvaluationRuns_PromptID_PromptID, @MJGraphExtractionEvaluationRuns_PromptID_PromptHash, @MJGraphExtractionEvaluationRuns_PromptID_EffortLevel, @MJGraphExtractionEvaluationRuns_PromptID_ScheduledJobRunID, @MJGraphExtractionEvaluationRuns_PromptID_AuditRequestID, @MJGraphExtractionEvaluationRuns_PromptID_Status, @MJGraphExtractionEvaluationRuns_PromptID_StartedAt, @MJGraphExtractionEvaluationRuns_PromptID_CompletedAt, @MJGraphExtractionEvaluationRuns_PromptID_DocumentCount, @MJGraphExtractionEvaluationRuns_PromptID_ModelCallCount, @MJGraphExtractionEvaluationRuns_PromptID_TotalCostUSD, @MJGraphExtractionEvaluationRuns_PromptID_CostUnknown, @MJGraphExtractionEvaluationRuns_PromptID_GoldConceptCount, @MJGraphExtractionEvaluationRuns_PromptID_PredictedConceptCount, @MJGraphExtractionEvaluationRuns_PromptID_MatchedConceptCount, @MJGraphExtractionEvaluationRuns_PromptID_ConceptPrecision, @MJGraphExtractionEvaluationRuns_PromptID_ConceptRecall, @MJGraphExtractionEvaluationRuns_PromptID_ConceptF1, @MJGraphExtractionEvaluationRuns_PromptID_GoldEdgeCount, @MJGraphExtractionEvaluationRuns_PromptID_PredictedEdgeCount, @MJGraphExtractionEvaluationRuns_PromptID_MatchedEdgeCount, @MJGraphExtractionEvaluationRuns_PromptID_EdgePrecision, @MJGraphExtractionEvaluationRuns_PromptID_EdgeRecall, @MJGraphExtractionEvaluationRuns_PromptID_EdgeF1, @MJGraphExtractionEvaluationRuns_PromptID_NameMatchedTypeDiffersCount, @MJGraphExtractionEvaluationRuns_PromptID_JudgedSampleSize, @MJGraphExtractionEvaluationRuns_PromptID_JudgedPrecision, @MJGraphExtractionEvaluationRuns_PromptID_JudgedHumanVerified, @MJGraphExtractionEvaluationRuns_PromptID_Details, @MJGraphExtractionEvaluationRuns_PromptID_ErrorMessage
+    FETCH NEXT FROM cascade_update_MJGraphExtractionEvaluationRuns_PromptID_cursor INTO @MJGraphExtractionEvaluationRuns_PromptIDID, @MJGraphExtractionEvaluationRuns_PromptID_CorpusName, @MJGraphExtractionEvaluationRuns_PromptID_CorpusVersion, @MJGraphExtractionEvaluationRuns_PromptID_ScorerVersion, @MJGraphExtractionEvaluationRuns_PromptID_ExtractorName, @MJGraphExtractionEvaluationRuns_PromptID_Tier, @MJGraphExtractionEvaluationRuns_PromptID_CountsTowardQuality, @MJGraphExtractionEvaluationRuns_PromptID_GraphID, @MJGraphExtractionEvaluationRuns_PromptID_AIModelID, @MJGraphExtractionEvaluationRuns_PromptID_AIConfigurationID, @MJGraphExtractionEvaluationRuns_PromptID_PromptID, @MJGraphExtractionEvaluationRuns_PromptID_PromptHash, @MJGraphExtractionEvaluationRuns_PromptID_EffortLevel, @MJGraphExtractionEvaluationRuns_PromptID_ScheduledJobRunID, @MJGraphExtractionEvaluationRuns_PromptID_AuditRequestID, @MJGraphExtractionEvaluationRuns_PromptID_Status, @MJGraphExtractionEvaluationRuns_PromptID_StartedAt, @MJGraphExtractionEvaluationRuns_PromptID_CompletedAt, @MJGraphExtractionEvaluationRuns_PromptID_DocumentCount, @MJGraphExtractionEvaluationRuns_PromptID_ModelCallCount, @MJGraphExtractionEvaluationRuns_PromptID_TotalCostUSD, @MJGraphExtractionEvaluationRuns_PromptID_CostUnknown, @MJGraphExtractionEvaluationRuns_PromptID_GoldConceptCount, @MJGraphExtractionEvaluationRuns_PromptID_PredictedConceptCount, @MJGraphExtractionEvaluationRuns_PromptID_MatchedConceptCount, @MJGraphExtractionEvaluationRuns_PromptID_ConceptPrecision, @MJGraphExtractionEvaluationRuns_PromptID_ConceptRecall, @MJGraphExtractionEvaluationRuns_PromptID_ConceptF1, @MJGraphExtractionEvaluationRuns_PromptID_GoldEdgeCount, @MJGraphExtractionEvaluationRuns_PromptID_PredictedEdgeCount, @MJGraphExtractionEvaluationRuns_PromptID_MatchedEdgeCount, @MJGraphExtractionEvaluationRuns_PromptID_EdgePrecision, @MJGraphExtractionEvaluationRuns_PromptID_EdgeRecall, @MJGraphExtractionEvaluationRuns_PromptID_EdgeF1, @MJGraphExtractionEvaluationRuns_PromptID_NameMatchedTypeDiffersCount, @MJGraphExtractionEvaluationRuns_PromptID_JudgedSampleSize, @MJGraphExtractionEvaluationRuns_PromptID_JudgedPrecision, @MJGraphExtractionEvaluationRuns_PromptID_HumanJudgedPrecision, @MJGraphExtractionEvaluationRuns_PromptID_HumanJudgeAgreement, @MJGraphExtractionEvaluationRuns_PromptID_JudgedHumanVerified, @MJGraphExtractionEvaluationRuns_PromptID_Details, @MJGraphExtractionEvaluationRuns_PromptID_ErrorMessage
 
     WHILE @@FETCH_STATUS = 0
     BEGIN
@@ -15569,9 +16652,9 @@ BEGIN
         SET @MJGraphExtractionEvaluationRuns_PromptID_PromptID = NULL
 
         -- Call the update SP for the related entity
-        EXEC [${flyway:defaultSchema}].[spUpdateGraphExtractionEvaluationRun] @ID = @MJGraphExtractionEvaluationRuns_PromptIDID, @CorpusName = @MJGraphExtractionEvaluationRuns_PromptID_CorpusName, @CorpusVersion = @MJGraphExtractionEvaluationRuns_PromptID_CorpusVersion, @ScorerVersion = @MJGraphExtractionEvaluationRuns_PromptID_ScorerVersion, @ExtractorName = @MJGraphExtractionEvaluationRuns_PromptID_ExtractorName, @Tier = @MJGraphExtractionEvaluationRuns_PromptID_Tier, @GraphID = @MJGraphExtractionEvaluationRuns_PromptID_GraphID, @AIModelID = @MJGraphExtractionEvaluationRuns_PromptID_AIModelID, @AIConfigurationID = @MJGraphExtractionEvaluationRuns_PromptID_AIConfigurationID, @PromptID_Clear = 1, @PromptID = @MJGraphExtractionEvaluationRuns_PromptID_PromptID, @PromptHash = @MJGraphExtractionEvaluationRuns_PromptID_PromptHash, @EffortLevel = @MJGraphExtractionEvaluationRuns_PromptID_EffortLevel, @ScheduledJobRunID = @MJGraphExtractionEvaluationRuns_PromptID_ScheduledJobRunID, @AuditRequestID = @MJGraphExtractionEvaluationRuns_PromptID_AuditRequestID, @Status = @MJGraphExtractionEvaluationRuns_PromptID_Status, @StartedAt = @MJGraphExtractionEvaluationRuns_PromptID_StartedAt, @CompletedAt = @MJGraphExtractionEvaluationRuns_PromptID_CompletedAt, @DocumentCount = @MJGraphExtractionEvaluationRuns_PromptID_DocumentCount, @ModelCallCount = @MJGraphExtractionEvaluationRuns_PromptID_ModelCallCount, @TotalCostUSD = @MJGraphExtractionEvaluationRuns_PromptID_TotalCostUSD, @CostUnknown = @MJGraphExtractionEvaluationRuns_PromptID_CostUnknown, @GoldConceptCount = @MJGraphExtractionEvaluationRuns_PromptID_GoldConceptCount, @PredictedConceptCount = @MJGraphExtractionEvaluationRuns_PromptID_PredictedConceptCount, @MatchedConceptCount = @MJGraphExtractionEvaluationRuns_PromptID_MatchedConceptCount, @ConceptPrecision = @MJGraphExtractionEvaluationRuns_PromptID_ConceptPrecision, @ConceptRecall = @MJGraphExtractionEvaluationRuns_PromptID_ConceptRecall, @ConceptF1 = @MJGraphExtractionEvaluationRuns_PromptID_ConceptF1, @GoldEdgeCount = @MJGraphExtractionEvaluationRuns_PromptID_GoldEdgeCount, @PredictedEdgeCount = @MJGraphExtractionEvaluationRuns_PromptID_PredictedEdgeCount, @MatchedEdgeCount = @MJGraphExtractionEvaluationRuns_PromptID_MatchedEdgeCount, @EdgePrecision = @MJGraphExtractionEvaluationRuns_PromptID_EdgePrecision, @EdgeRecall = @MJGraphExtractionEvaluationRuns_PromptID_EdgeRecall, @EdgeF1 = @MJGraphExtractionEvaluationRuns_PromptID_EdgeF1, @NameMatchedTypeDiffersCount = @MJGraphExtractionEvaluationRuns_PromptID_NameMatchedTypeDiffersCount, @JudgedSampleSize = @MJGraphExtractionEvaluationRuns_PromptID_JudgedSampleSize, @JudgedPrecision = @MJGraphExtractionEvaluationRuns_PromptID_JudgedPrecision, @JudgedHumanVerified = @MJGraphExtractionEvaluationRuns_PromptID_JudgedHumanVerified, @Details = @MJGraphExtractionEvaluationRuns_PromptID_Details, @ErrorMessage = @MJGraphExtractionEvaluationRuns_PromptID_ErrorMessage
+        EXEC [${flyway:defaultSchema}].[spUpdateGraphExtractionEvaluationRun] @ID = @MJGraphExtractionEvaluationRuns_PromptIDID, @CorpusName = @MJGraphExtractionEvaluationRuns_PromptID_CorpusName, @CorpusVersion = @MJGraphExtractionEvaluationRuns_PromptID_CorpusVersion, @ScorerVersion = @MJGraphExtractionEvaluationRuns_PromptID_ScorerVersion, @ExtractorName = @MJGraphExtractionEvaluationRuns_PromptID_ExtractorName, @Tier = @MJGraphExtractionEvaluationRuns_PromptID_Tier, @CountsTowardQuality = @MJGraphExtractionEvaluationRuns_PromptID_CountsTowardQuality, @GraphID = @MJGraphExtractionEvaluationRuns_PromptID_GraphID, @AIModelID = @MJGraphExtractionEvaluationRuns_PromptID_AIModelID, @AIConfigurationID = @MJGraphExtractionEvaluationRuns_PromptID_AIConfigurationID, @PromptID_Clear = 1, @PromptID = @MJGraphExtractionEvaluationRuns_PromptID_PromptID, @PromptHash = @MJGraphExtractionEvaluationRuns_PromptID_PromptHash, @EffortLevel = @MJGraphExtractionEvaluationRuns_PromptID_EffortLevel, @ScheduledJobRunID = @MJGraphExtractionEvaluationRuns_PromptID_ScheduledJobRunID, @AuditRequestID = @MJGraphExtractionEvaluationRuns_PromptID_AuditRequestID, @Status = @MJGraphExtractionEvaluationRuns_PromptID_Status, @StartedAt = @MJGraphExtractionEvaluationRuns_PromptID_StartedAt, @CompletedAt = @MJGraphExtractionEvaluationRuns_PromptID_CompletedAt, @DocumentCount = @MJGraphExtractionEvaluationRuns_PromptID_DocumentCount, @ModelCallCount = @MJGraphExtractionEvaluationRuns_PromptID_ModelCallCount, @TotalCostUSD = @MJGraphExtractionEvaluationRuns_PromptID_TotalCostUSD, @CostUnknown = @MJGraphExtractionEvaluationRuns_PromptID_CostUnknown, @GoldConceptCount = @MJGraphExtractionEvaluationRuns_PromptID_GoldConceptCount, @PredictedConceptCount = @MJGraphExtractionEvaluationRuns_PromptID_PredictedConceptCount, @MatchedConceptCount = @MJGraphExtractionEvaluationRuns_PromptID_MatchedConceptCount, @ConceptPrecision = @MJGraphExtractionEvaluationRuns_PromptID_ConceptPrecision, @ConceptRecall = @MJGraphExtractionEvaluationRuns_PromptID_ConceptRecall, @ConceptF1 = @MJGraphExtractionEvaluationRuns_PromptID_ConceptF1, @GoldEdgeCount = @MJGraphExtractionEvaluationRuns_PromptID_GoldEdgeCount, @PredictedEdgeCount = @MJGraphExtractionEvaluationRuns_PromptID_PredictedEdgeCount, @MatchedEdgeCount = @MJGraphExtractionEvaluationRuns_PromptID_MatchedEdgeCount, @EdgePrecision = @MJGraphExtractionEvaluationRuns_PromptID_EdgePrecision, @EdgeRecall = @MJGraphExtractionEvaluationRuns_PromptID_EdgeRecall, @EdgeF1 = @MJGraphExtractionEvaluationRuns_PromptID_EdgeF1, @NameMatchedTypeDiffersCount = @MJGraphExtractionEvaluationRuns_PromptID_NameMatchedTypeDiffersCount, @JudgedSampleSize = @MJGraphExtractionEvaluationRuns_PromptID_JudgedSampleSize, @JudgedPrecision = @MJGraphExtractionEvaluationRuns_PromptID_JudgedPrecision, @HumanJudgedPrecision = @MJGraphExtractionEvaluationRuns_PromptID_HumanJudgedPrecision, @HumanJudgeAgreement = @MJGraphExtractionEvaluationRuns_PromptID_HumanJudgeAgreement, @JudgedHumanVerified = @MJGraphExtractionEvaluationRuns_PromptID_JudgedHumanVerified, @Details = @MJGraphExtractionEvaluationRuns_PromptID_Details, @ErrorMessage = @MJGraphExtractionEvaluationRuns_PromptID_ErrorMessage
 
-        FETCH NEXT FROM cascade_update_MJGraphExtractionEvaluationRuns_PromptID_cursor INTO @MJGraphExtractionEvaluationRuns_PromptIDID, @MJGraphExtractionEvaluationRuns_PromptID_CorpusName, @MJGraphExtractionEvaluationRuns_PromptID_CorpusVersion, @MJGraphExtractionEvaluationRuns_PromptID_ScorerVersion, @MJGraphExtractionEvaluationRuns_PromptID_ExtractorName, @MJGraphExtractionEvaluationRuns_PromptID_Tier, @MJGraphExtractionEvaluationRuns_PromptID_GraphID, @MJGraphExtractionEvaluationRuns_PromptID_AIModelID, @MJGraphExtractionEvaluationRuns_PromptID_AIConfigurationID, @MJGraphExtractionEvaluationRuns_PromptID_PromptID, @MJGraphExtractionEvaluationRuns_PromptID_PromptHash, @MJGraphExtractionEvaluationRuns_PromptID_EffortLevel, @MJGraphExtractionEvaluationRuns_PromptID_ScheduledJobRunID, @MJGraphExtractionEvaluationRuns_PromptID_AuditRequestID, @MJGraphExtractionEvaluationRuns_PromptID_Status, @MJGraphExtractionEvaluationRuns_PromptID_StartedAt, @MJGraphExtractionEvaluationRuns_PromptID_CompletedAt, @MJGraphExtractionEvaluationRuns_PromptID_DocumentCount, @MJGraphExtractionEvaluationRuns_PromptID_ModelCallCount, @MJGraphExtractionEvaluationRuns_PromptID_TotalCostUSD, @MJGraphExtractionEvaluationRuns_PromptID_CostUnknown, @MJGraphExtractionEvaluationRuns_PromptID_GoldConceptCount, @MJGraphExtractionEvaluationRuns_PromptID_PredictedConceptCount, @MJGraphExtractionEvaluationRuns_PromptID_MatchedConceptCount, @MJGraphExtractionEvaluationRuns_PromptID_ConceptPrecision, @MJGraphExtractionEvaluationRuns_PromptID_ConceptRecall, @MJGraphExtractionEvaluationRuns_PromptID_ConceptF1, @MJGraphExtractionEvaluationRuns_PromptID_GoldEdgeCount, @MJGraphExtractionEvaluationRuns_PromptID_PredictedEdgeCount, @MJGraphExtractionEvaluationRuns_PromptID_MatchedEdgeCount, @MJGraphExtractionEvaluationRuns_PromptID_EdgePrecision, @MJGraphExtractionEvaluationRuns_PromptID_EdgeRecall, @MJGraphExtractionEvaluationRuns_PromptID_EdgeF1, @MJGraphExtractionEvaluationRuns_PromptID_NameMatchedTypeDiffersCount, @MJGraphExtractionEvaluationRuns_PromptID_JudgedSampleSize, @MJGraphExtractionEvaluationRuns_PromptID_JudgedPrecision, @MJGraphExtractionEvaluationRuns_PromptID_JudgedHumanVerified, @MJGraphExtractionEvaluationRuns_PromptID_Details, @MJGraphExtractionEvaluationRuns_PromptID_ErrorMessage
+        FETCH NEXT FROM cascade_update_MJGraphExtractionEvaluationRuns_PromptID_cursor INTO @MJGraphExtractionEvaluationRuns_PromptIDID, @MJGraphExtractionEvaluationRuns_PromptID_CorpusName, @MJGraphExtractionEvaluationRuns_PromptID_CorpusVersion, @MJGraphExtractionEvaluationRuns_PromptID_ScorerVersion, @MJGraphExtractionEvaluationRuns_PromptID_ExtractorName, @MJGraphExtractionEvaluationRuns_PromptID_Tier, @MJGraphExtractionEvaluationRuns_PromptID_CountsTowardQuality, @MJGraphExtractionEvaluationRuns_PromptID_GraphID, @MJGraphExtractionEvaluationRuns_PromptID_AIModelID, @MJGraphExtractionEvaluationRuns_PromptID_AIConfigurationID, @MJGraphExtractionEvaluationRuns_PromptID_PromptID, @MJGraphExtractionEvaluationRuns_PromptID_PromptHash, @MJGraphExtractionEvaluationRuns_PromptID_EffortLevel, @MJGraphExtractionEvaluationRuns_PromptID_ScheduledJobRunID, @MJGraphExtractionEvaluationRuns_PromptID_AuditRequestID, @MJGraphExtractionEvaluationRuns_PromptID_Status, @MJGraphExtractionEvaluationRuns_PromptID_StartedAt, @MJGraphExtractionEvaluationRuns_PromptID_CompletedAt, @MJGraphExtractionEvaluationRuns_PromptID_DocumentCount, @MJGraphExtractionEvaluationRuns_PromptID_ModelCallCount, @MJGraphExtractionEvaluationRuns_PromptID_TotalCostUSD, @MJGraphExtractionEvaluationRuns_PromptID_CostUnknown, @MJGraphExtractionEvaluationRuns_PromptID_GoldConceptCount, @MJGraphExtractionEvaluationRuns_PromptID_PredictedConceptCount, @MJGraphExtractionEvaluationRuns_PromptID_MatchedConceptCount, @MJGraphExtractionEvaluationRuns_PromptID_ConceptPrecision, @MJGraphExtractionEvaluationRuns_PromptID_ConceptRecall, @MJGraphExtractionEvaluationRuns_PromptID_ConceptF1, @MJGraphExtractionEvaluationRuns_PromptID_GoldEdgeCount, @MJGraphExtractionEvaluationRuns_PromptID_PredictedEdgeCount, @MJGraphExtractionEvaluationRuns_PromptID_MatchedEdgeCount, @MJGraphExtractionEvaluationRuns_PromptID_EdgePrecision, @MJGraphExtractionEvaluationRuns_PromptID_EdgeRecall, @MJGraphExtractionEvaluationRuns_PromptID_EdgeF1, @MJGraphExtractionEvaluationRuns_PromptID_NameMatchedTypeDiffersCount, @MJGraphExtractionEvaluationRuns_PromptID_JudgedSampleSize, @MJGraphExtractionEvaluationRuns_PromptID_JudgedPrecision, @MJGraphExtractionEvaluationRuns_PromptID_HumanJudgedPrecision, @MJGraphExtractionEvaluationRuns_PromptID_HumanJudgeAgreement, @MJGraphExtractionEvaluationRuns_PromptID_JudgedHumanVerified, @MJGraphExtractionEvaluationRuns_PromptID_Details, @MJGraphExtractionEvaluationRuns_PromptID_ErrorMessage
     END
 
     CLOSE cascade_update_MJGraphExtractionEvaluationRuns_PromptID_cursor
@@ -15744,9 +16827,9 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] FROM [cdp_Developer]
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer];
 
-/* SQL text to insert 18 new entity field(s) */
+/* SQL text to insert 20 new entity field(s) */
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '1688012d-e231-452b-ade1-1f8557397f4e' OR (EntityID = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND Name = 'MetricTrigger')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '9d724c3d-318c-467f-b0b4-06b7667b4c87' OR (EntityID = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND Name = 'Graph')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -15779,11 +16862,11 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
          VALUES
          (
-            '1688012d-e231-452b-ade1-1f8557397f4e',
-            'F4EF10AD-BA52-4643-AC5A-0AC104423F6D', -- Entity: MJ: Graph Metric Trigger Events
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D'),
-            'MetricTrigger',
-            'Metric Trigger',
+            '9d724c3d-318c-467f-b0b4-06b7667b4c87',
+            'DF5BD994-0306-49A0-8D83-0B4DBC146160', -- Entity: MJ: Graph Metric Triggers
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'),
+            'Graph',
+            'Graph',
             NULL,
             'nvarchar',
             510,
@@ -15809,7 +16892,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '27c0b4e9-4b38-48ae-b568-b7c228d05411' OR (EntityID = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND Name = 'GraphConcept')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '2c8a559f-e687-461f-a2cf-ee7a3c50b325' OR (EntityID = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND Name = 'GraphConcept')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -15842,9 +16925,9 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
          VALUES
          (
-            '27c0b4e9-4b38-48ae-b568-b7c228d05411',
-            'F4EF10AD-BA52-4643-AC5A-0AC104423F6D', -- Entity: MJ: Graph Metric Trigger Events
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D'),
+            '2c8a559f-e687-461f-a2cf-ee7a3c50b325',
+            'DF5BD994-0306-49A0-8D83-0B4DBC146160', -- Entity: MJ: Graph Metric Triggers
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'),
             'GraphConcept',
             'Graph Concept',
             NULL,
@@ -15872,7 +16955,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '60d37b7c-f4da-4346-835d-f1fe4ea14c25' OR (EntityID = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND Name = 'Query')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '97880cdd-924b-47dc-9a73-8641dfa3f784' OR (EntityID = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND Name = 'Query')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -15905,9 +16988,9 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
          VALUES
          (
-            '60d37b7c-f4da-4346-835d-f1fe4ea14c25',
-            'F4EF10AD-BA52-4643-AC5A-0AC104423F6D', -- Entity: MJ: Graph Metric Trigger Events
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D'),
+            '97880cdd-924b-47dc-9a73-8641dfa3f784',
+            'DF5BD994-0306-49A0-8D83-0B4DBC146160', -- Entity: MJ: Graph Metric Triggers
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'),
             'Query',
             'Query',
             NULL,
@@ -15935,7 +17018,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'e2e354da-4576-451a-a75d-3126e2b7b55b' OR (EntityID = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND Name = 'ScheduledJobRun')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '76746696-79f5-4f8a-8fb2-b1b9234597eb' OR (EntityID = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND Name = 'RunAsUser')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -15968,74 +17051,11 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
          VALUES
          (
-            'e2e354da-4576-451a-a75d-3126e2b7b55b',
-            'F4EF10AD-BA52-4643-AC5A-0AC104423F6D', -- Entity: MJ: Graph Metric Trigger Events
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D'),
-            'ScheduledJobRun',
-            'Scheduled Job Run',
-            NULL,
-            'nvarchar',
-            400,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            0,
-            1,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'd0266871-bb01-4a0a-aeda-c0a602d884ed' OR (EntityID = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND Name = 'AcknowledgedByUser')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            'd0266871-bb01-4a0a-aeda-c0a602d884ed',
-            'F4EF10AD-BA52-4643-AC5A-0AC104423F6D', -- Entity: MJ: Graph Metric Trigger Events
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D'),
-            'AcknowledgedByUser',
-            'Acknowledged By User',
+            '76746696-79f5-4f8a-8fb2-b1b9234597eb',
+            'DF5BD994-0306-49A0-8D83-0B4DBC146160', -- Entity: MJ: Graph Metric Triggers
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'),
+            'RunAsUser',
+            'Run As User',
             NULL,
             'nvarchar',
             200,
@@ -16061,7 +17081,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '801b38d4-3cdd-4109-920d-be7434d3df76' OR (EntityID = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND Name = 'GraphConcept')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '1709c3b3-f7cd-4c64-b6fd-fafff3a9fdc2' OR (EntityID = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND Name = 'Action')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -16094,135 +17114,9 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
          VALUES
          (
-            '801b38d4-3cdd-4109-920d-be7434d3df76',
-            'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', -- Entity: MJ: Graph Metric Triggers
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7'),
-            'GraphConcept',
-            'Graph Concept',
-            NULL,
-            'nvarchar',
-            510,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            0,
-            1,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '97733ee8-a4a2-4fb7-9bad-6e77f2afeeee' OR (EntityID = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND Name = 'Query')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '97733ee8-a4a2-4fb7-9bad-6e77f2afeeee',
-            'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', -- Entity: MJ: Graph Metric Triggers
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7'),
-            'Query',
-            'Query',
-            NULL,
-            'nvarchar',
-            510,
-            0,
-            0,
-            1,
-            NULL,
-            0,
-            0,
-            1,
-            0,
-            NULL,
-            NULL,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            'Search',
-            GETUTCDATE(),
-            GETUTCDATE()
-         )
-      END;
-
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '8cec0212-903a-4769-8dac-76b33c64969d' OR (EntityID = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND Name = 'Action')) BEGIN
-         INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         (
-            [ID],
-            [EntityID],
-            [Sequence],
-            [Name],
-            [DisplayName],
-            [Description],
-            [Type],
-            [Length],
-            [Precision],
-            [Scale],
-            [AllowsNull],
-            [DefaultValue],
-            [AutoIncrement],
-            [AllowUpdateAPI],
-            [IsVirtual],
-            [IsComputed],
-            [RelatedEntityID],
-            [RelatedEntityFieldName],
-            [IsNameField],
-            [IncludeInUserSearchAPI],
-            [IncludeRelatedEntityNameFieldInBaseView],
-            [DefaultInView],
-            [IsPrimaryKey],
-            [IsUnique],
-            [RelatedEntityDisplayType],
-            [__mj_CreatedAt],
-            [__mj_UpdatedAt]
-         )
-         VALUES
-         (
-            '8cec0212-903a-4769-8dac-76b33c64969d',
-            'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', -- Entity: MJ: Graph Metric Triggers
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7'),
+            '1709c3b3-f7cd-4c64-b6fd-fafff3a9fdc2',
+            'DF5BD994-0306-49A0-8D83-0B4DBC146160', -- Entity: MJ: Graph Metric Triggers
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'),
             'Action',
             'Action',
             NULL,
@@ -16250,7 +17144,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '03f60260-7fae-4e94-94cd-9ddd8553ea8b' OR (EntityID = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND Name = 'NotifyUser')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '8120c317-6f9f-4e32-8169-09d3ca564456' OR (EntityID = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND Name = 'NotifyUser')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -16283,9 +17177,9 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
          VALUES
          (
-            '03f60260-7fae-4e94-94cd-9ddd8553ea8b',
-            'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', -- Entity: MJ: Graph Metric Triggers
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7'),
+            '8120c317-6f9f-4e32-8169-09d3ca564456',
+            'DF5BD994-0306-49A0-8D83-0B4DBC146160', -- Entity: MJ: Graph Metric Triggers
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'),
             'NotifyUser',
             'Notify User',
             NULL,
@@ -16313,7 +17207,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '7115f803-b3e2-4ea7-9f8a-4e3d29a7cc11' OR (EntityID = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND Name = 'NotifyRole')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '3e9b3b75-d993-4d35-95c3-a2a612f6f643' OR (EntityID = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND Name = 'NotifyRole')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -16346,9 +17240,9 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
          VALUES
          (
-            '7115f803-b3e2-4ea7-9f8a-4e3d29a7cc11',
-            'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', -- Entity: MJ: Graph Metric Triggers
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7'),
+            '3e9b3b75-d993-4d35-95c3-a2a612f6f643',
+            'DF5BD994-0306-49A0-8D83-0B4DBC146160', -- Entity: MJ: Graph Metric Triggers
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'),
             'NotifyRole',
             'Notify Role',
             NULL,
@@ -16376,7 +17270,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '1144884a-9c55-4cb4-9e4e-78cc00d541b8' OR (EntityID = 'B65A512E-D075-48E0-99A6-21BB40857534' AND Name = 'Graph')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'fa5479ff-4710-46f1-92a3-b47c01c11917' OR (EntityID = '5291692D-106B-45DA-829E-2C844B8C974C' AND Name = 'MetricTrigger')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -16409,9 +17303,72 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
          VALUES
          (
-            '1144884a-9c55-4cb4-9e4e-78cc00d541b8',
-            'B65A512E-D075-48E0-99A6-21BB40857534', -- Entity: MJ: Graph Scorecard Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534'),
+            'fa5479ff-4710-46f1-92a3-b47c01c11917',
+            '5291692D-106B-45DA-829E-2C844B8C974C', -- Entity: MJ: Graph Metric Trigger Events
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C'),
+            'MetricTrigger',
+            'Metric Trigger',
+            NULL,
+            'nvarchar',
+            510,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            0,
+            1,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'b48b332b-79a3-4c32-b7ca-1166771d4f28' OR (EntityID = '5291692D-106B-45DA-829E-2C844B8C974C' AND Name = 'Graph')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'b48b332b-79a3-4c32-b7ca-1166771d4f28',
+            '5291692D-106B-45DA-829E-2C844B8C974C', -- Entity: MJ: Graph Metric Trigger Events
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C'),
             'Graph',
             'Graph',
             NULL,
@@ -16439,7 +17396,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '19aff13b-169d-4d60-920d-f71cd7e38ab4' OR (EntityID = 'B65A512E-D075-48E0-99A6-21BB40857534' AND Name = 'ScheduledJobRun')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '6d6271bf-f65d-45b0-9b40-eb08ad2e66a6' OR (EntityID = '5291692D-106B-45DA-829E-2C844B8C974C' AND Name = 'Query')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -16472,9 +17429,72 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
          VALUES
          (
-            '19aff13b-169d-4d60-920d-f71cd7e38ab4',
-            'B65A512E-D075-48E0-99A6-21BB40857534', -- Entity: MJ: Graph Scorecard Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534'),
+            '6d6271bf-f65d-45b0-9b40-eb08ad2e66a6',
+            '5291692D-106B-45DA-829E-2C844B8C974C', -- Entity: MJ: Graph Metric Trigger Events
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C'),
+            'Query',
+            'Query',
+            NULL,
+            'nvarchar',
+            510,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            0,
+            1,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'b9935394-fd11-493c-b12b-ecd424116d0d' OR (EntityID = '5291692D-106B-45DA-829E-2C844B8C974C' AND Name = 'ScheduledJobRun')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'b9935394-fd11-493c-b12b-ecd424116d0d',
+            '5291692D-106B-45DA-829E-2C844B8C974C', -- Entity: MJ: Graph Metric Trigger Events
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C'),
             'ScheduledJobRun',
             'Scheduled Job Run',
             NULL,
@@ -16502,7 +17522,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '380330f7-4a1b-4084-8c53-da9b38b899a5' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'Graph')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '5da4241a-f108-4829-9d7f-68b36e5a4d2c' OR (EntityID = '5291692D-106B-45DA-829E-2C844B8C974C' AND Name = 'AcknowledgedByUser')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -16535,9 +17555,72 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
          VALUES
          (
-            '380330f7-4a1b-4084-8c53-da9b38b899a5',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            '5da4241a-f108-4829-9d7f-68b36e5a4d2c',
+            '5291692D-106B-45DA-829E-2C844B8C974C', -- Entity: MJ: Graph Metric Trigger Events
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C'),
+            'AcknowledgedByUser',
+            'Acknowledged By User',
+            NULL,
+            'nvarchar',
+            200,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            0,
+            1,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '4c278f3e-14b9-49ca-b218-a59b7657d39f' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'Graph')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '4c278f3e-14b9-49ca-b218-a59b7657d39f',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'Graph',
             'Graph',
             NULL,
@@ -16565,7 +17648,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '512f036a-7a4b-423d-84ab-3220675f872c' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'AIModel')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '4bc065ef-cbd1-41d9-8086-65c2f8a516de' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'AIModel')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -16598,9 +17681,9 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
          VALUES
          (
-            '512f036a-7a4b-423d-84ab-3220675f872c',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            '4bc065ef-cbd1-41d9-8086-65c2f8a516de',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'AIModel',
             'AI Model',
             NULL,
@@ -16628,7 +17711,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'd69c8522-707e-466d-881a-c4a0ba6e93c9' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'AIConfiguration')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '5b870bf4-674e-4936-8973-87d828b4df67' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'AIConfiguration')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -16661,9 +17744,9 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
          VALUES
          (
-            'd69c8522-707e-466d-881a-c4a0ba6e93c9',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            '5b870bf4-674e-4936-8973-87d828b4df67',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'AIConfiguration',
             'AI Configuration',
             NULL,
@@ -16691,7 +17774,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'e347e497-9a73-4340-9d57-ff6eb653c80a' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'Prompt')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '8a9c83b7-c9cc-4b64-8c49-86e62ccd1ba6' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'Prompt')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -16724,9 +17807,9 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
          VALUES
          (
-            'e347e497-9a73-4340-9d57-ff6eb653c80a',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            '8a9c83b7-c9cc-4b64-8c49-86e62ccd1ba6',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'Prompt',
             'Prompt',
             NULL,
@@ -16754,7 +17837,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '724a7c24-2172-4c2a-9e5f-6a3d30f91476' OR (EntityID = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND Name = 'ScheduledJobRun')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '0d25d971-dcb5-478a-bac7-14e1171ec812' OR (EntityID = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND Name = 'ScheduledJobRun')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -16787,9 +17870,9 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
          VALUES
          (
-            '724a7c24-2172-4c2a-9e5f-6a3d30f91476',
-            '6CAB2357-EA72-4111-B262-772D7275C0D5', -- Entity: MJ: Graph Extraction Evaluation Runs
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5'),
+            '0d25d971-dcb5-478a-bac7-14e1171ec812',
+            '1CFE3152-0862-4D30-AFA8-33239B22AF39', -- Entity: MJ: Graph Extraction Evaluation Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39'),
             'ScheduledJobRun',
             'Scheduled Job Run',
             NULL,
@@ -16817,7 +17900,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '92c45d11-59ff-4d22-88b9-be4eafd99e7c' OR (EntityID = '06EA2DCB-F792-44F3-923C-DF033D526B82' AND Name = 'PromptRun')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '482f0fdf-063a-4cba-8760-41231cbb6a14' OR (EntityID = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND Name = 'Graph')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -16850,9 +17933,135 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
          VALUES
          (
-            '92c45d11-59ff-4d22-88b9-be4eafd99e7c',
-            '06EA2DCB-F792-44F3-923C-DF033D526B82', -- Entity: MJ: Graph Extraction Evaluation Items
-            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '06EA2DCB-F792-44F3-923C-DF033D526B82'),
+            '482f0fdf-063a-4cba-8760-41231cbb6a14',
+            '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', -- Entity: MJ: Graph Scorecard Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'),
+            'Graph',
+            'Graph',
+            NULL,
+            'nvarchar',
+            510,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            0,
+            1,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '250a400b-6cce-4291-af64-c4eed36fb0bf' OR (EntityID = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND Name = 'ScheduledJobRun')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '250a400b-6cce-4291-af64-c4eed36fb0bf',
+            '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', -- Entity: MJ: Graph Scorecard Runs
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'),
+            'ScheduledJobRun',
+            'Scheduled Job Run',
+            NULL,
+            'nvarchar',
+            400,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            0,
+            1,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '308ceeb6-e508-4d99-b660-bb0a724f2aab' OR (EntityID = '43250E35-ECE6-4858-8D36-DF82AE953964' AND Name = 'PromptRun')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '308ceeb6-e508-4d99-b660-bb0a724f2aab',
+            '43250E35-ECE6-4858-8D36-DF82AE953964', -- Entity: MJ: Graph Extraction Evaluation Items
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '43250E35-ECE6-4858-8D36-DF82AE953964'),
             'PromptRun',
             'Prompt Run',
             NULL,
@@ -16880,37 +18089,2267 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
       END;
 
-/* SQL text to sync entity indexes (16 added, 0 updated, 0 removed) */
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '380e4a56-01fd-409f-b1bf-702951738a6f', '06EA2DCB-F792-44F3-923C-DF033D526B82', 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationItem_PromptRunID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '06EA2DCB-F792-44F3-923C-DF033D526B82' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationItem_PromptRunID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '7a1aff5b-219b-44f5-b3ad-ba29a034dab9', ei.[ID], '39B3C6EB-5544-4DC5-A939-5F4DE7030D2C', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '06EA2DCB-F792-44F3-923C-DF033D526B82' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationItem_PromptRunID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'b03b638c-6e40-4b6a-a472-51648032ed15', '6CAB2357-EA72-4111-B262-772D7275C0D5', 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationRun_AIConfigurationID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationRun_AIConfigurationID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'f32bf049-1ba6-41cc-8b50-c6db1094a08e', ei.[ID], '12193C30-9680-4CC1-A24E-606E130F017A', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationRun_AIConfigurationID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '4e1b6d4f-d145-40bb-b002-b79bab5ddc42', '6CAB2357-EA72-4111-B262-772D7275C0D5', 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationRun_AIModelID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationRun_AIModelID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'c25ab35c-fd16-40cd-9caf-883588283974', ei.[ID], '4ADE5203-968B-48E4-BED8-E37B61C52705', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationRun_AIModelID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '3b17b8ac-bb26-4e0c-9184-79c32ecad112', '6CAB2357-EA72-4111-B262-772D7275C0D5', 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationRun_AuditRequestID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationRun_AuditRequestID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '2a1d2411-2b3b-4544-bc1b-6f6dbbff3ecd', ei.[ID], '1753CD21-843A-46F9-A064-B69F9392EDD3', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationRun_AuditRequestID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'a46733ae-dc3d-4465-ab23-fcf447f83bf0', '6CAB2357-EA72-4111-B262-772D7275C0D5', 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationRun_GraphID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationRun_GraphID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'cb6040a9-d409-4160-875d-c22467854c4a', ei.[ID], '50CC4800-ABE7-434F-AC71-D6D7079F6FBB', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationRun_GraphID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'ac2db9bb-cdf1-4d0b-a43c-407313ca3999', '6CAB2357-EA72-4111-B262-772D7275C0D5', 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationRun_PromptID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationRun_PromptID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'e478d4b8-a228-4062-ad80-559f51355dbe', ei.[ID], '8C7309C9-A9AF-4A54-80E2-32ADCC577D1B', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationRun_PromptID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '8508330a-79e2-4362-87e6-4b1f1473a7e1', '6CAB2357-EA72-4111-B262-772D7275C0D5', 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationRun_ScheduledJobRunID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationRun_ScheduledJobRunID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '29b11247-e69f-4f69-b05b-b5be9c97756d', ei.[ID], '85F47930-D3D5-4027-9B67-F90D67058F6A', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '6CAB2357-EA72-4111-B262-772D7275C0D5' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationRun_ScheduledJobRunID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '0611099a-6aa2-4144-9296-05e365cfde74', 'B65A512E-D075-48E0-99A6-21BB40857534', 'IDX_AUTO_MJ_FKEY_GraphScorecardRun_ExtractionEvaluationRunID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_GraphScorecardRun_ExtractionEvaluationRunID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'e89b6716-dae7-4db8-aedb-dac63a2752be', ei.[ID], '6377C420-771F-4995-8D56-AE900EBDE2BB', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_GraphScorecardRun_ExtractionEvaluationRunID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'aedfa7d6-f52d-4c99-af3c-e8a8394f4ea8', 'B65A512E-D075-48E0-99A6-21BB40857534', 'IDX_AUTO_MJ_FKEY_GraphScorecardRun_ScheduledJobRunID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_GraphScorecardRun_ScheduledJobRunID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'a4b28cfe-5de6-49d2-af6e-17b13c7aa3f9', ei.[ID], '13F74042-5D7F-4A8D-B640-87ED5431827E', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'B65A512E-D075-48E0-99A6-21BB40857534' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_GraphScorecardRun_ScheduledJobRunID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '4bb5496d-5d14-44f1-99f3-60c9266b411e', 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', 'IDX_AUTO_MJ_FKEY_GraphMetricTrigger_ActionID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_GraphMetricTrigger_ActionID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'fa7e850f-8179-4899-a29c-3d58240f7143', ei.[ID], '0DC24890-5BAE-4EB0-B181-3C379A96F969', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_GraphMetricTrigger_ActionID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '6f355828-f783-43e9-8c8b-046c77178b97', 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', 'IDX_AUTO_MJ_FKEY_GraphMetricTrigger_NotifyRoleID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_GraphMetricTrigger_NotifyRoleID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'b25159e0-26aa-43d3-8165-97bd020d3f92', ei.[ID], '094AA2A0-25CF-429F-A219-573C98DDEC38', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_GraphMetricTrigger_NotifyRoleID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '4bd124a2-6cf6-465f-adb1-2e2a2e44ba3f', 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', 'IDX_AUTO_MJ_FKEY_GraphMetricTrigger_NotifyUserID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_GraphMetricTrigger_NotifyUserID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'b157dc15-77bf-4fd8-84de-7c7ec4187dfa', ei.[ID], '6FF53C68-92B6-47C0-B22F-35648193831E', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_GraphMetricTrigger_NotifyUserID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '63b1f3d1-8fed-4c45-a464-956d8433d392', 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7', 'IDX_AUTO_MJ_FKEY_GraphMetricTrigger_QueryID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_GraphMetricTrigger_QueryID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'ef99dffd-2041-4004-a267-2833046025a7', ei.[ID], '9228EA86-1459-4C00-81D9-0486FE5179D0', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'C7EBDD3D-6E2A-4C75-8A55-10550E4F34E7' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_GraphMetricTrigger_QueryID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '97a5aa6c-ac33-4f39-98f8-34f6f062c733', 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D', 'IDX_AUTO_MJ_FKEY_GraphMetricTriggerEvent_AcknowledgedByUserID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_GraphMetricTriggerEvent_AcknowledgedByUserID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '0b01b95b-6545-4a33-9bf7-9ff6d641d8a7', ei.[ID], '80DB4EFC-9C3F-4DF4-B4AA-8F7A8E865020', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_GraphMetricTriggerEvent_AcknowledgedByUserID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'bfde44b7-b3d4-41e6-8b43-ff497a1b5607', 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D', 'IDX_AUTO_MJ_FKEY_GraphMetricTriggerEvent_QueryID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_GraphMetricTriggerEvent_QueryID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '6fa48839-b73c-4e1f-bac2-8c51dda7cec6', ei.[ID], '85DB26F2-12C8-4987-B6C8-197769D95BE9', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_GraphMetricTriggerEvent_QueryID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '3c11723a-903f-4854-b2f9-767221fd0a7a', 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D', 'IDX_AUTO_MJ_FKEY_GraphMetricTriggerEvent_ScheduledJobRunID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_GraphMetricTriggerEvent_ScheduledJobRunID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'c7c721c6-90ec-46c8-9ed4-5dd6524964ae', ei.[ID], 'FE8C56CC-3546-4CD4-9859-FFB0D33788A3', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'F4EF10AD-BA52-4643-AC5A-0AC104423F6D' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_GraphMetricTriggerEvent_ScheduledJobRunID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+/* SQL text to sync entity indexes (17 added, 0 updated, 0 removed) */
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '3ef84686-777b-4f49-86e6-487ad3a7f9ee', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', 'IDX_AUTO_MJ_FKEY_GraphScorecardRun_ExtractionEvaluationRunID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_GraphScorecardRun_ExtractionEvaluationRunID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '7d4392f9-4eae-4248-96eb-27954b87e433', ei.[ID], '116F9D32-4FC2-4BAD-A8D5-A1250CA4B531', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_GraphScorecardRun_ExtractionEvaluationRunID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '6112a0d4-6c94-4b4d-af41-e11b16b96c1e', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', 'IDX_AUTO_MJ_FKEY_GraphScorecardRun_ScheduledJobRunID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_GraphScorecardRun_ScheduledJobRunID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '0af56c78-de1c-4312-a901-b1534b5e5968', ei.[ID], 'B2AE12E9-0125-40B6-B114-8AA8838B08C1', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_GraphScorecardRun_ScheduledJobRunID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'b991398d-b9cd-4656-83b4-9b3edc03ecb5', '1CFE3152-0862-4D30-AFA8-33239B22AF39', 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationRun_AIConfigurationID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationRun_AIConfigurationID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '377bf013-7cd2-4ec4-bd56-8699188cd8f5', ei.[ID], '9F7B3CD5-9344-408C-A7B8-5BE360ED0D83', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationRun_AIConfigurationID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '4293eabc-33dc-494e-a2a4-1bfe7162fcf7', '1CFE3152-0862-4D30-AFA8-33239B22AF39', 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationRun_AIModelID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationRun_AIModelID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'afe8232c-a378-439b-ad28-e0360e06f56d', ei.[ID], '45ED4CC3-8FBC-42F8-9FC5-D22F7D124E84', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationRun_AIModelID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '4cea5ffd-4e51-4ee1-99ad-770c05155292', '1CFE3152-0862-4D30-AFA8-33239B22AF39', 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationRun_AuditRequestID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationRun_AuditRequestID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'acf08cc2-7ea2-426a-bcaa-d5417545c65d', ei.[ID], '6C55B25F-EDD8-4241-8201-1ECEE4ACF77F', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationRun_AuditRequestID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '69057ad6-081e-4df7-889a-73232de2e786', '1CFE3152-0862-4D30-AFA8-33239B22AF39', 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationRun_GraphID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationRun_GraphID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'b1b1d7b1-a1b8-4016-a168-ef6b036307af', ei.[ID], '71B11D7E-83DA-4488-AF0E-2D093F918714', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationRun_GraphID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'a9ad92d6-49ae-4464-a33b-b93e731f7b7e', '1CFE3152-0862-4D30-AFA8-33239B22AF39', 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationRun_PromptID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationRun_PromptID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '2105cb74-c7e7-4006-a93e-349afe6b0588', ei.[ID], '002CF211-E99F-4D3C-A2BB-FED15875FC6F', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationRun_PromptID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '46a74124-adeb-4d17-a795-d435a2b50ab3', '1CFE3152-0862-4D30-AFA8-33239B22AF39', 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationRun_ScheduledJobRunID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationRun_ScheduledJobRunID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '4389f939-ac3a-4639-8e88-122716f99b69', ei.[ID], '36E1E09A-1C41-4C72-B696-CC3D9B1BBDB8', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationRun_ScheduledJobRunID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'ee16d0aa-0d0a-40d3-8adc-776304b4dde7', '43250E35-ECE6-4858-8D36-DF82AE953964', 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationItem_PromptRunID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '43250E35-ECE6-4858-8D36-DF82AE953964' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationItem_PromptRunID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'd46200af-429f-4de9-9799-4b970dc31506', ei.[ID], 'BFC01798-F0CB-4C1A-9F5A-F91F1A595DB9', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '43250E35-ECE6-4858-8D36-DF82AE953964' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_GraphExtractionEvaluationItem_PromptRunID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'dd2aed10-eef9-4f86-b268-c9dd639ac3c7', '5291692D-106B-45DA-829E-2C844B8C974C', 'IDX_AUTO_MJ_FKEY_GraphMetricTriggerEvent_AcknowledgedByUserID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_GraphMetricTriggerEvent_AcknowledgedByUserID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'f41aa907-1db7-48bc-9df3-f6bd6c896738', ei.[ID], '4EEA9A4C-8F9A-450F-B7E5-913EE9E48B71', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_GraphMetricTriggerEvent_AcknowledgedByUserID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '827772b2-bb3a-4d54-891f-750d423a5ad2', '5291692D-106B-45DA-829E-2C844B8C974C', 'IDX_AUTO_MJ_FKEY_GraphMetricTriggerEvent_QueryID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_GraphMetricTriggerEvent_QueryID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'b28ee8a6-f501-4068-96a0-b962b6aa3a17', ei.[ID], '30DF1B0B-8BB0-42AF-8849-58E1AFFDF968', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_GraphMetricTriggerEvent_QueryID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'c341af1b-d269-4a23-b4d8-bc1dba675d32', '5291692D-106B-45DA-829E-2C844B8C974C', 'IDX_AUTO_MJ_FKEY_GraphMetricTriggerEvent_ScheduledJobRunID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_GraphMetricTriggerEvent_ScheduledJobRunID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '584da030-a7a0-41d2-95b1-c7f604f77ceb', ei.[ID], 'D80B79BE-F036-41FF-B197-58A48ECA76AD', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_GraphMetricTriggerEvent_ScheduledJobRunID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'a49a721b-461e-474b-a4a6-a5ceeea93b25', 'DF5BD994-0306-49A0-8D83-0B4DBC146160', 'IDX_AUTO_MJ_FKEY_GraphMetricTrigger_ActionID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_GraphMetricTrigger_ActionID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '428cd6ef-35b0-4723-849a-f15293f282b7', ei.[ID], '4B58A8F7-238B-4563-BF55-558500F4D221', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_GraphMetricTrigger_ActionID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '295629bb-38fb-4f8a-bace-06a4772d0410', 'DF5BD994-0306-49A0-8D83-0B4DBC146160', 'IDX_AUTO_MJ_FKEY_GraphMetricTrigger_NotifyRoleID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_GraphMetricTrigger_NotifyRoleID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'c50087e6-c5b5-4051-a9f2-7e938469b749', ei.[ID], '4D100290-1A5D-48EB-8492-7633C5451017', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_GraphMetricTrigger_NotifyRoleID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '3692b4f4-eb96-4ca3-b740-4e4e2846e9a2', 'DF5BD994-0306-49A0-8D83-0B4DBC146160', 'IDX_AUTO_MJ_FKEY_GraphMetricTrigger_NotifyUserID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_GraphMetricTrigger_NotifyUserID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'e3035f32-64ab-4848-8ce6-c67282ff53f4', ei.[ID], '7752DC79-9C09-4C06-BB22-A79D6C394100', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_GraphMetricTrigger_NotifyUserID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '6d4582eb-6d2a-45c3-aa44-6cacf1e77274', 'DF5BD994-0306-49A0-8D83-0B4DBC146160', 'IDX_AUTO_MJ_FKEY_GraphMetricTrigger_QueryID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_GraphMetricTrigger_QueryID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '792318d4-93df-4621-9303-784ea5f93a7e', ei.[ID], '593E7BC3-EAC3-492A-84A9-82902C8F8FAF', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_GraphMetricTrigger_QueryID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '330154f2-3321-4d62-9947-4e59968b966f', 'DF5BD994-0306-49A0-8D83-0B4DBC146160', 'IDX_AUTO_MJ_FKEY_GraphMetricTrigger_RunAsUserID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_GraphMetricTrigger_RunAsUserID');
+INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'b06c209c-eafb-4968-bb5b-6ae5b6e6ee9f', ei.[ID], '51EBD7C0-00F1-4C2D-9A92-776D34E458D6', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND ei.[Name] = 'IDX_AUTO_MJ_FKEY_GraphMetricTrigger_RunAsUserID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
+
+/* Set field properties for entity */
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET IsNameField = 1
+               WHERE ID = '22892F6C-81BF-4549-9FBD-217B6DFD21FB'
+               AND AutoUpdateIsNameField = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '22892F6C-81BF-4549-9FBD-217B6DFD21FB'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = 'DE68D0EA-93F2-4074-9A8B-F5F5722DC35B'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '26771B8B-B395-4C45-A0E6-5CC865D20C0E'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '2DFB6DBA-6C78-4D36-9E52-CDADAE86F841'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '8FB1B0F9-47B0-4B84-8249-071541E7F286'
+               AND AutoUpdateDefaultInView = 1;
+
+/* Set field properties for entity */
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET IsNameField = 1
+               WHERE ID = 'BC971884-F92F-4C0E-8EED-3E2250EEA532'
+               AND AutoUpdateIsNameField = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = 'A24F2783-D3A3-4381-BB3B-80990EF9504C'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = 'E862AD5F-066B-4DF7-8C43-340661134AFE'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = 'A5539280-8F95-4830-8094-A78599345622'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = 'A2FFB546-0755-44A4-9BA6-91A0EEC27D8B'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = 'CCAD04A1-1D77-4F11-AE2D-1CE514F8EE84'
+               AND AutoUpdateDefaultInView = 1;
+
+/* Set field properties for entity */
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = 'F03D7DF3-B275-41FA-B1AE-0BB4817CFAE2'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '9B72662C-9CB3-4BF7-9AFE-DF0D5A78ED50'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '0011E531-A813-4F84-8362-D504913B8D14'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = 'BC35A8BB-743C-4F68-8DFC-AF0D00E9EEF3'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '4510511C-B053-45C4-9215-7730E20497EF'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = 'A9615E2E-9127-4A80-AAD9-F58150215BAE'
+               AND AutoUpdateDefaultInView = 1;
+
+/* Set field properties for entity */
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET IsNameField = 1
+               WHERE ID = 'D212E476-DF54-43E9-9A44-BDEA34ACA2E4'
+               AND AutoUpdateIsNameField = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '4DA3DA9A-CAB6-4440-8BF0-E82EAB3C81C4'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '4145764C-0762-4D7E-A02E-29ADD736DD08'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '4D6FB3CB-1758-46B3-B295-9F68905E800B'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = 'E15B82F0-DAB0-4D4A-ACDC-1D1A0B7F4850'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '2C6A9DFB-600D-4F40-B6FB-603549E21062'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = 'E24328E3-165B-490B-803F-A0245EB56E7F'
+               AND AutoUpdateDefaultInView = 1;
+
+/* Set categories for 17 fields */
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.ID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '7AFC0796-23D9-4381-88FF-F6D02039CB4C';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.EvaluationRunID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Evaluation Details',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Evaluation Run'
+WHERE 
+   ID = 'EEF916D8-FEFA-42A2-91DB-2A9338A6FCBD';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.DocumentKey 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Document Context',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '4B3E793E-856A-400C-95F3-07542B988BD2';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.Domain 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Document Context',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'DDF0B8B4-40DF-45BF-951C-BFF8907B57ED';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.ItemKind 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Evaluation Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '422AAAD7-BE82-4601-8EF5-4B1CD27FBC01';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.ItemName 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Evaluation Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '22892F6C-81BF-4549-9FBD-217B6DFD21FB';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.ItemType 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Evaluation Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'DE68D0EA-93F2-4074-9A8B-F5F5722DC35B';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.TargetItemName 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Evaluation Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'CE6C8CF4-261E-4D7C-8E67-7D682053B2D4';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.Outcome 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Evaluation Results',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '26771B8B-B395-4C45-A0E6-5CC865D20C0E';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.MatchedName 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Evaluation Results',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '2DFB6DBA-6C78-4D36-9E52-CDADAE86F841';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.MatchedType 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Evaluation Results',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'F72C07E2-29AC-4FDA-B719-1C97F89D8F37';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.HumanVerdict 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Evaluation Results',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '8FB1B0F9-47B0-4B84-8249-071541E7F286';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.PromptRunID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'BFC01798-F0CB-4C1A-9F5A-F91F1A595DB9';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.Details 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Diagnostics and Rationale',
+   GeneratedFormSection = 'Category',
+   ExtendedType = 'JSON'
+WHERE 
+   ID = '458BCC81-A8D8-4739-86BC-569AFEB540B5';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.__mj_CreatedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'F0DF2BBE-ECE6-41C3-B4EF-EE0491B57B38';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.__mj_UpdatedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'F42534C9-B0A1-45F8-B021-C29A5A4781D0';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.PromptRun 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '308CEEB6-E508-4D99-B660-BB0A724F2AAB';
+
+/* Set entity icon to fa fa-project-diagram */
+
+               UPDATE [${flyway:defaultSchema}].[Entity]
+               SET [Icon] = 'fa fa-project-diagram', [__mj_UpdatedAt] = GETUTCDATE()
+               WHERE [ID] = '43250E35-ECE6-4858-8D36-DF82AE953964';
+
+/* Insert FieldCategoryInfo setting for entity */
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = '43250E35-ECE6-4858-8D36-DF82AE953964' AND [Name] = 'FieldCategoryInfo'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
+               VALUES ('3b8818f6-eed2-5ac6-a6b9-0de826362ea5', '43250E35-ECE6-4858-8D36-DF82AE953964', 'FieldCategoryInfo', '{
+  "Diagnostics and Rationale": {
+    "description": "JSON diagnostic payloads, equivalence resolutions, and mismatch details",
+    "icon": "fa fa-code"
+  },
+  "Document Context": {
+    "description": "Information identifying the source document and domain context",
+    "icon": "fa fa-file-alt"
+  },
+  "Evaluation Details": {
+    "description": "Core attributes defining the evaluated graph extraction item, kind, and names",
+    "icon": "fa fa-tasks"
+  },
+  "Evaluation Results": {
+    "description": "Outcomes, matches, and human reviewer verdicts for the evaluation item",
+    "icon": "fa fa-check-circle"
+  },
+  "System Metadata": {
+    "description": "System-managed audit and tracking fields",
+    "icon": "fa fa-cog"
+  }
+}', GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* Insert FieldCategoryIcons setting (legacy) */
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = '43250E35-ECE6-4858-8D36-DF82AE953964' AND [Name] = 'FieldCategoryIcons'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
+               VALUES ('60a735ee-10ca-5519-971a-4b7dd800bf66', '43250E35-ECE6-4858-8D36-DF82AE953964', 'FieldCategoryIcons', '{
+  "Diagnostics and Rationale": "fa fa-code",
+  "Document Context": "fa fa-file-alt",
+  "Evaluation Details": "fa fa-tasks",
+  "Evaluation Results": "fa fa-check-circle",
+  "System Metadata": "fa fa-cog"
+}', GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* Set DefaultForNewUser=false for NEW entity (category: supporting, confidence: high) */
+
+         UPDATE [${flyway:defaultSchema}].[ApplicationEntity]
+         SET [DefaultForNewUser] = 0, [__mj_UpdatedAt] = GETUTCDATE()
+         WHERE [EntityID] = '43250E35-ECE6-4858-8D36-DF82AE953964';
+
+/* Set field properties for entity */
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET IsNameField = 1
+               WHERE ID = 'FF7232DB-E112-4334-A3ED-D7CA519B4BA8'
+               AND AutoUpdateIsNameField = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '00100B2D-8C8C-4D8F-8F27-D37753E30264'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = 'EA76DC09-AB55-4A1A-AF6A-7BA137778A55'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = 'B61CFF4B-6A13-45E7-BAB5-FEA67F9FE07B'
+               AND AutoUpdateDefaultInView = 1;
+
+/* Set field properties for entity */
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '644D511F-4FC8-4BD9-AC4C-573BED2BFC38'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '643B1776-C715-468C-9EAE-DBBCB10FF491'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = 'BD5177B8-8DD6-4A4B-9BFB-754A92B909AC'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '118AA9C0-08DB-46BE-BEA2-551D93C55CA1'
+               AND AutoUpdateDefaultInView = 1;
+
+               UPDATE [${flyway:defaultSchema}].[EntityField]
+               SET DefaultInView = 1
+               WHERE ID = '2C8A559F-E687-461F-A2CF-EE7A3C50B325'
+               AND AutoUpdateDefaultInView = 1;
+
+            UPDATE [${flyway:defaultSchema}].[Entity]
+            SET AllowUserSearchAPI = 0
+            WHERE ID = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'
+            AND AutoUpdateAllowUserSearchAPI = 1;
+
+/* Set categories for 14 fields */
+
+-- UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.ID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '4E1D03AB-A4B8-4901-A5D4-BA016AA1B98F';
+
+-- UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.ScorecardRunID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Scorecard Context',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Scorecard Run'
+WHERE 
+   ID = '9D5A5123-1369-48D2-8D79-074D9E2BEF68';
+
+-- UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.MeasureName 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Measure Definition',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'FF7232DB-E112-4334-A3ED-D7CA519B4BA8';
+
+-- UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.MeasureGroup 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Measure Definition',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '7759DFBC-CC49-4B19-BD69-B004464A27F3';
+
+-- UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.Unit 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Measure Definition',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '630E6FA2-5172-490E-9A38-3CE319F59906';
+
+-- UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.MeasuredValue 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Measurement Results',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '00100B2D-8C8C-4D8F-8F27-D37753E30264';
+
+-- UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.TargetValue 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Target Configuration',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'EA76DC09-AB55-4A1A-AF6A-7BA137778A55';
+
+-- UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.TargetOperator 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Target Configuration',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'E35EF9B2-75D6-4108-8499-3DA0C1C2769D';
+
+-- UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.TargetMet 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Measurement Results',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'B61CFF4B-6A13-45E7-BAB5-FEA67F9FE07B';
+
+-- UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.HoldsMerge 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Measurement Results',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'CBC0AB58-F6DA-4AA8-8C1D-54F69F45C7A2';
+
+-- UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.SampleSize 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Measurement Results',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'E832D99E-663F-433A-8B6E-3737EE3C7A3C';
+
+-- UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.Details 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Measurement Results',
+   GeneratedFormSection = 'Category',
+   ExtendedType = 'JSON'
+WHERE 
+   ID = 'BE5E89C4-FB10-4A20-BFC6-D41D39A87842';
+
+-- UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.__mj_CreatedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '608FE32D-310A-4CAD-8209-693ED0256DAF';
+
+-- UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.__mj_UpdatedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '05AD020A-C4D1-447A-B854-89AD78ED9E70';
+
+/* Set entity icon to fa fa-chart-bar */
+
+               UPDATE [${flyway:defaultSchema}].[Entity]
+               SET [Icon] = 'fa fa-chart-bar', [__mj_UpdatedAt] = GETUTCDATE()
+               WHERE [ID] = '959B1A71-0C03-41BC-A145-39BF2947A46F';
+
+/* Insert FieldCategoryInfo setting for entity */
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND [Name] = 'FieldCategoryInfo'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
+               VALUES ('75a92e8b-0323-5c95-9289-f30a6ec67aa2', '959B1A71-0C03-41BC-A145-39BF2947A46F', 'FieldCategoryInfo', '{
+  "Measure Definition": {
+    "description": "Naming, grouping, and unit definitions for the scorecard measure",
+    "icon": "fa fa-tag"
+  },
+  "Measurement Results": {
+    "description": "Observed values, targets met status, sample sizes, and diagnostic details",
+    "icon": "fa fa-chart-line"
+  },
+  "Scorecard Context": {
+    "description": "Association to the parent scorecard run",
+    "icon": "fa fa-link"
+  },
+  "System Metadata": {
+    "description": "System-managed audit and tracking fields",
+    "icon": "fa fa-cog"
+  },
+  "Target Configuration": {
+    "description": "Target values and evaluation operators",
+    "icon": "fa fa-bullseye"
+  }
+}', GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* Insert FieldCategoryIcons setting (legacy) */
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND [Name] = 'FieldCategoryIcons'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
+               VALUES ('00801eed-6d65-5b99-a31b-374503ecdb22', '959B1A71-0C03-41BC-A145-39BF2947A46F', 'FieldCategoryIcons', '{
+  "Measure Definition": "fa fa-tag",
+  "Measurement Results": "fa fa-chart-line",
+  "Scorecard Context": "fa fa-link",
+  "System Metadata": "fa fa-cog",
+  "Target Configuration": "fa fa-bullseye"
+}', GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* Set DefaultForNewUser=true for NEW entity (category: supporting, confidence: high) */
+
+         UPDATE [${flyway:defaultSchema}].[ApplicationEntity]
+         SET [DefaultForNewUser] = 1, [__mj_UpdatedAt] = GETUTCDATE()
+         WHERE [EntityID] = '959B1A71-0C03-41BC-A145-39BF2947A46F';
+
+/* Set categories for 23 fields */
+
+-- UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.ID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Execution & Status',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '65AF9973-2208-43FB-937D-60AD26392E75';
+
+-- UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.GraphID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Execution & Status',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Graph'
+WHERE 
+   ID = '84BFA863-5821-4C8A-AA98-33F71A4C7FFF';
+
+-- UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.ScheduledJobRunID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Execution & Status',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Scheduled Job Run'
+WHERE 
+   ID = 'B2AE12E9-0125-40B6-B114-8AA8838B08C1';
+
+-- UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.ExtractionEvaluationRunID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Execution & Status',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Extraction Evaluation Run'
+WHERE 
+   ID = '116F9D32-4FC2-4BAD-A8D5-A1250CA4B531';
+
+-- UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.Status 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Execution & Status',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'BC971884-F92F-4C0E-8EED-3E2250EEA532';
+
+-- UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.OverallHealth 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Execution & Status',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'A24F2783-D3A3-4381-BB3B-80990EF9504C';
+
+-- UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.WindowDays 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Execution & Status',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '1BF94031-C6A4-495D-A21C-10B902756870';
+
+-- UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.StartedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Execution & Status',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'E862AD5F-066B-4DF7-8C43-340661134AFE';
+
+-- UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.CompletedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Execution & Status',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'A5539280-8F95-4830-8094-A78599345622';
+
+-- UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.ErrorMessage 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Execution & Status',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'BA3F08EA-2E3C-42A3-8E9E-A71620C5FE33';
+
+-- UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.Graph 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Execution & Status',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Graph Name'
+WHERE 
+   ID = '482F0FDF-063A-4CBA-8760-41231CBB6A14';
+
+-- UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.ScheduledJobRun 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Execution & Status',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Scheduled Job Run Name'
+WHERE 
+   ID = '250A400B-6CCE-4291-AF64-C4EED36FB0BF';
+
+-- UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.StaleApprovalCount 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Governance Metrics',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'A2FFB546-0755-44A4-9BA6-91A0EEC27D8B';
+
+-- UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.UnusedMemberCount 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Governance Metrics',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '00A08627-817F-4A65-84A2-749AC5249181';
+
+-- UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.RejectedProposalCount 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Governance Metrics',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '7076030B-9076-4E09-BEFA-50707A1837C2';
+
+-- UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.OpenContradictionCount 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Governance Metrics',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'CCAD04A1-1D77-4F11-AE2D-1CE514F8EE84';
+
+-- UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.GapAlertCount 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Governance Metrics',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '192F08F7-81C4-45C7-9018-5E26702143E0';
+
+-- UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.NearDuplicateGroupCount 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Governance Metrics',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '0120EBA2-86A3-4EFE-A1CB-07443EF3864D';
+
+-- UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.PolicyReversalCount 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Governance Metrics',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '9812DC05-AB60-4B8C-8789-522A1B8F9CFB';
+
+-- UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.ReportJSON 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Narrative Reports',
+   GeneratedFormSection = 'Category',
+   ExtendedType = 'JSON'
+WHERE 
+   ID = '21609B62-1CF8-4E15-A358-56E83A106A7B';
+
+-- UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.SummaryMarkdown 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Narrative Reports',
+   GeneratedFormSection = 'Category',
+   ExtendedType = 'Markdown'
+WHERE 
+   ID = '9B07B80B-86C0-43D6-B58D-A4FEAC29B7C0';
+
+-- UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.__mj_CreatedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'B86CA517-F8D5-40C1-85D3-D895F504A4A9';
+
+-- UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.__mj_UpdatedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'B7E6A4A5-AE74-4904-9FE2-230CA2D5B702';
+
+/* Set entity icon to fa fa-chart-line */
+
+               UPDATE [${flyway:defaultSchema}].[Entity]
+               SET [Icon] = 'fa fa-chart-line', [__mj_UpdatedAt] = GETUTCDATE()
+               WHERE [ID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD';
+
+/* Insert FieldCategoryInfo setting for entity */
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND [Name] = 'FieldCategoryInfo'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
+               VALUES ('5c136ea4-2a27-5e31-b7c5-d555d3ad73f6', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', 'FieldCategoryInfo', '{
+  "Execution & Status": {
+    "description": "Run execution metadata, timing, lifecycle status, and diagnostics",
+    "icon": "fa fa-tasks"
+  },
+  "Governance Metrics": {
+    "description": "Operational governance counts and triage health metrics",
+    "icon": "fa fa-chart-bar"
+  },
+  "Narrative Reports": {
+    "description": "JSON findings and human-readable markdown summaries",
+    "icon": "fa fa-file-alt"
+  },
+  "System Metadata": {
+    "description": "System-managed audit and tracking fields",
+    "icon": "fa fa-cog"
+  }
+}', GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* Insert FieldCategoryIcons setting (legacy) */
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND [Name] = 'FieldCategoryIcons'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
+               VALUES ('26a08db5-a1ea-555e-b57d-f42a478c0d8d', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', 'FieldCategoryIcons', '{
+  "Execution & Status": "fa fa-tasks",
+  "Governance Metrics": "fa fa-chart-bar",
+  "Narrative Reports": "fa fa-file-alt",
+  "System Metadata": "fa fa-cog"
+}', GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* Set DefaultForNewUser=false for NEW entity (category: supporting, confidence: high) */
+
+         UPDATE [${flyway:defaultSchema}].[ApplicationEntity]
+         SET [DefaultForNewUser] = 0, [__mj_UpdatedAt] = GETUTCDATE()
+         WHERE [EntityID] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD';
+
+/* Set categories for 23 fields */
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.ID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '83E3F9E3-8F90-4688-9ACA-F90DC2622646';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.MetricTriggerID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Relationships and Context',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Metric Trigger'
+WHERE 
+   ID = '8A9649EA-4970-4FFA-89F8-42351E604609';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.GraphID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Relationships and Context',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Graph'
+WHERE 
+   ID = 'B9AEFBF8-4646-47E2-88EA-3246AFA76909';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.QueryID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Relationships and Context',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Query'
+WHERE 
+   ID = '30DF1B0B-8BB0-42AF-8849-58E1AFFDF968';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.ScheduledJobRunID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Relationships and Context',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Scheduled Job Run'
+WHERE 
+   ID = 'D80B79BE-F036-41FF-B197-58A48ECA76AD';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.EventType 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Event Information',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'F03D7DF3-B275-41FA-B1AE-0BB4817CFAE2';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.MeasuredValue 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Event Information',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '9B72662C-9CB3-4BF7-9AFE-DF0D5A78ED50';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.ThresholdValue 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Event Information',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '0011E531-A813-4F84-8362-D504913B8D14';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.UpperThresholdValue 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Event Information',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '75198E9F-9208-49D9-8675-011CA19F7FBE';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.ComparisonOperator 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Event Information',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '0E408ACB-E202-4BA2-8001-073F146D30B9';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.Severity 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Event Information',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'BC35A8BB-743C-4F68-8DFC-AF0D00E9EEF3';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.Status 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Event Information',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '4510511C-B053-45C4-9215-7730E20497EF';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.AcknowledgedByUserID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Acknowledgement and Resolution',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Acknowledged By User'
+WHERE 
+   ID = '4EEA9A4C-8F9A-450F-B7E5-913EE9E48B71';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.AcknowledgedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Acknowledgement and Resolution',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '795A9345-5C60-4478-AE45-3FE6811FA9D7';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.Details 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Event Information',
+   GeneratedFormSection = 'Category',
+   ExtendedType = 'JSON'
+WHERE 
+   ID = '2610969A-6D55-4580-AA3F-0B2F0F6BAC97';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.TriggeredAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Acknowledgement and Resolution',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'A9615E2E-9127-4A80-AAD9-F58150215BAE';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.__mj_CreatedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'F0770E70-9050-4124-9C7C-97EA7A614486';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.__mj_UpdatedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'A413F518-9C30-4212-AB34-C8B015D40DBF';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.MetricTrigger 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Relationships and Context',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Metric Trigger Name'
+WHERE 
+   ID = 'FA5479FF-4710-46F1-92A3-B47C01C11917';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.Graph 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Relationships and Context',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Graph Name'
+WHERE 
+   ID = 'B48B332B-79A3-4C32-B7CA-1166771D4F28';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.Query 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Relationships and Context',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Query Name'
+WHERE 
+   ID = '6D6271BF-F65D-45B0-9B40-EB08AD2E66A6';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.ScheduledJobRun 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Relationships and Context',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Scheduled Job Run Name'
+WHERE 
+   ID = 'B9935394-FD11-493C-B12B-ECD424116D0D';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.AcknowledgedByUser 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Acknowledgement and Resolution',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Acknowledged By User Name'
+WHERE 
+   ID = '5DA4241A-F108-4829-9D7F-68B36E5A4D2C';
+
+/* Set entity icon to fa fa-exclamation-triangle */
+
+               UPDATE [${flyway:defaultSchema}].[Entity]
+               SET [Icon] = 'fa fa-exclamation-triangle', [__mj_UpdatedAt] = GETUTCDATE()
+               WHERE [ID] = '5291692D-106B-45DA-829E-2C844B8C974C';
+
+/* Insert FieldCategoryInfo setting for entity */
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C' AND [Name] = 'FieldCategoryInfo'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
+               VALUES ('7c3e94c1-6b10-59da-8faa-6bb2c40543ad', '5291692D-106B-45DA-829E-2C844B8C974C', 'FieldCategoryInfo', '{
+  "Acknowledgement and Resolution": {
+    "description": "Lifecycle timestamps and user tracking for acknowledgement and resolution",
+    "icon": "fa fa-check-circle"
+  },
+  "Event Information": {
+    "description": "Core metric trigger event data including measured values, thresholds, status, and details",
+    "icon": "fa fa-info-circle"
+  },
+  "Relationships and Context": {
+    "description": "Foreign key associations and related context entities for the metric trigger event",
+    "icon": "fa fa-link"
+  },
+  "System Metadata": {
+    "description": "System-managed audit and tracking fields",
+    "icon": "fa fa-cog"
+  }
+}', GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* Insert FieldCategoryIcons setting (legacy) */
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C' AND [Name] = 'FieldCategoryIcons'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
+               VALUES ('1df95b45-810a-5ac2-b743-a251969bcebf', '5291692D-106B-45DA-829E-2C844B8C974C', 'FieldCategoryIcons', '{
+  "Acknowledgement and Resolution": "fa fa-check-circle",
+  "Event Information": "fa fa-info-circle",
+  "Relationships and Context": "fa fa-link",
+  "System Metadata": "fa fa-cog"
+}', GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* Set DefaultForNewUser=false for NEW entity (category: supporting, confidence: high) */
+
+         UPDATE [${flyway:defaultSchema}].[ApplicationEntity]
+         SET [DefaultForNewUser] = 0, [__mj_UpdatedAt] = GETUTCDATE()
+         WHERE [EntityID] = '5291692D-106B-45DA-829E-2C844B8C974C';
+
+/* Set categories for 49 fields */
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.ID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '3C6901EB-7022-43BF-922D-077F05E68160';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.CorpusName 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Run Configuration',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'DE3603D3-7975-4C56-BA90-7BC86C0E9508';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.CorpusVersion 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Run Configuration',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '740340FD-357B-48D9-9DAC-0304FBC88E8D';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.ScorerVersion 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Run Configuration',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'AE966325-1A26-40DE-8AC2-0D50A4FF59C0';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.ExtractorName 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Run Configuration',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'D212E476-DF54-43E9-9A44-BDEA34ACA2E4';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.Tier 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Run Configuration',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '4DA3DA9A-CAB6-4440-8BF0-E82EAB3C81C4';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.CountsTowardQuality 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Run Configuration',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '63B10AFB-B862-49F9-9D49-FFE18CFC9EC2';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.GraphID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'AI Configuration and Provenance',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '71B11D7E-83DA-4488-AF0E-2D093F918714';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.AIModelID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'AI Configuration and Provenance',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '45ED4CC3-8FBC-42F8-9FC5-D22F7D124E84';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.AIConfigurationID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'AI Configuration and Provenance',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '9F7B3CD5-9344-408C-A7B8-5BE360ED0D83';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.PromptID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'AI Configuration and Provenance',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '002CF211-E99F-4D3C-A2BB-FED15875FC6F';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.PromptHash 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'AI Configuration and Provenance',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '2B5B65AF-CA3F-4234-AB1B-687281EBE764';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.EffortLevel 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'AI Configuration and Provenance',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '10CDF576-973D-43F5-AD05-DECA4F94DBFB';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.ScheduledJobRunID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Run Configuration',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '36E1E09A-1C41-4C72-B696-CC3D9B1BBDB8';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.AuditRequestID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Audit and Verification',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '6C55B25F-EDD8-4241-8201-1ECEE4ACF77F';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.Status 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Run Configuration',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '4145764C-0762-4D7E-A02E-29ADD736DD08';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.StartedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Run Configuration',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '4D6FB3CB-1758-46B3-B295-9F68905E800B';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.CompletedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Run Configuration',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'D7FCA6DB-B211-4DB2-A724-AABADC7A7B97';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.DocumentCount 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Extraction and Performance Metrics',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'C6ABAB0E-053E-46AF-8FAF-7E11E15C5853';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.ModelCallCount 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Extraction and Performance Metrics',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '0CA9A937-1336-4B1F-9757-8940B7E8F152';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.TotalCostUSD 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Extraction and Performance Metrics',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Total Cost (USD)'
+WHERE 
+   ID = 'E15B82F0-DAB0-4D4A-ACDC-1D1A0B7F4850';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.CostUnknown 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Extraction and Performance Metrics',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '85CA540D-4807-4AA0-B3FB-E08D8C926AF3';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.GoldConceptCount 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Extraction and Performance Metrics',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '72EBD417-AD43-44D3-A5D5-30673EAB28D5';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.PredictedConceptCount 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Extraction and Performance Metrics',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '384CD289-F507-4AAE-8550-D01AB2D54A64';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.MatchedConceptCount 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Extraction and Performance Metrics',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '0FF27DCD-B7EE-412B-A066-79EDD6ADCB2D';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.ConceptPrecision 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Extraction and Performance Metrics',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'C8D53CCA-097E-460F-9FE1-ED88FFEDAFE6';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.ConceptRecall 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Extraction and Performance Metrics',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '2C6A9DFB-600D-4F40-B6FB-603549E21062';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.ConceptF1 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Extraction and Performance Metrics',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '240C556A-D7A4-4BBA-A9FA-DFEEB62A2323';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.GoldEdgeCount 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Extraction and Performance Metrics',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '1272DE43-9EE2-4C82-92C3-B0F058FCD995';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.PredictedEdgeCount 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Extraction and Performance Metrics',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '451A0B81-6438-425D-96B6-26D192E31CB1';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.MatchedEdgeCount 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Extraction and Performance Metrics',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'D2E2972A-4CFE-482C-A53A-D0910FC68F96';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.EdgePrecision 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Extraction and Performance Metrics',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '4B0A01A1-802A-412A-AFA1-667C811A6EEB';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.EdgeRecall 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Extraction and Performance Metrics',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'E24328E3-165B-490B-803F-A0245EB56E7F';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.EdgeF1 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Extraction and Performance Metrics',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '35CECD72-F12C-4995-8686-FF9D7E14A038';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.NameMatchedTypeDiffersCount 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Extraction and Performance Metrics',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '237CED6C-7DFD-4E28-A066-1BECAD5101C1';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.JudgedSampleSize 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Audit and Verification',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'BF8FBCE3-A806-43F8-A4FB-27BE688CAE4F';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.JudgedPrecision 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Audit and Verification',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '5F588672-52A9-4420-A266-0BB6F4DBF916';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.HumanJudgedPrecision 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Audit and Verification',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '72DA5DFD-1F74-426C-925C-8CCE8DABD6D0';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.HumanJudgeAgreement 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Audit and Verification',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '904736A4-3554-4884-9E67-10C4AD6D542F';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.JudgedHumanVerified 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Audit and Verification',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'DB704D25-3D71-4F2C-BA99-E04A7D8BDE49';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.Details 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Extraction and Performance Metrics',
+   GeneratedFormSection = 'Category',
+   ExtendedType = 'JSON'
+WHERE 
+   ID = '83D2C6C6-C535-4A53-B126-153AFDB1F7F9';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.ErrorMessage 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Extraction and Performance Metrics',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '819575BE-EA52-469B-B565-565DC9390E22';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.__mj_CreatedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '8D275DD1-5D8F-4D70-9849-3CD801BCFA38';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.__mj_UpdatedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '49365D26-B142-4F84-8E35-B2ADFABABDB8';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.Graph 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'AI Configuration and Provenance',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '4C278F3E-14B9-49CA-B218-A59B7657D39F';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.AIModel 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'AI Configuration and Provenance',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '4BC065EF-CBD1-41D9-8086-65C2F8A516DE';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.AIConfiguration 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'AI Configuration and Provenance',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '5B870BF4-674E-4936-8973-87D828B4DF67';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.Prompt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'AI Configuration and Provenance',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '8A9C83B7-C9CC-4B64-8C49-86E62CCD1BA6';
+
+-- UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.ScheduledJobRun 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Run Configuration',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '0D25D971-DCB5-478A-BAC7-14E1171EC812';
+
+/* Set categories for 27 fields */
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Triggers.ID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '4155A71B-ADC5-4684-80C2-2245FEA4AD27';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Triggers.GraphID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Graph Relationships',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Graph'
+WHERE 
+   ID = 'C4668983-B4FE-4805-8EC5-CB9DC1482CFA';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Triggers.GraphConceptID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Graph Relationships',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Graph Concept'
+WHERE 
+   ID = '285A5EF7-BE4F-4CCE-9C2E-88E5546A4CDA';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Triggers.QueryID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Graph Relationships',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Query'
+WHERE 
+   ID = '593E7BC3-EAC3-492A-84A9-82902C8F8FAF';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Triggers.RunAsUserID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Execution and Actions',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Run As User'
+WHERE 
+   ID = '51EBD7C0-00F1-4C2D-9A92-776D34E458D6';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Triggers.Name 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Trigger Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'EB5C2EF9-15AD-4F8A-B8C4-950C84EB8528';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Triggers.Description 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Trigger Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '3A982BCD-567A-48AA-A5DA-5547DB052C1A';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Triggers.ValueFieldName 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Threshold Configuration',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '82496AF8-90F4-48B4-B8D0-8607A14C598E';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Triggers.ComparisonOperator 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Threshold Configuration',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '644D511F-4FC8-4BD9-AC4C-573BED2BFC38';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Triggers.ThresholdValue 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Threshold Configuration',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '643B1776-C715-468C-9EAE-DBBCB10FF491';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Triggers.UpperThresholdValue 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Threshold Configuration',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '87287886-838C-4C97-8933-3439229D336B';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Triggers.Severity 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Trigger Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = 'BD5177B8-8DD6-4A4B-9BFB-754A92B909AC';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Triggers.CooldownMinutes 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Trigger Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '4DC967DA-DF76-4240-B102-3942EA0771C2';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Triggers.IsActive 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Trigger Details',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '118AA9C0-08DB-46BE-BEA2-551D93C55CA1';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Triggers.ActionID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Execution and Actions',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Action'
+WHERE 
+   ID = '4B58A8F7-238B-4563-BF55-558500F4D221';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Triggers.NotifyUserID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Execution and Actions',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Notify User'
+WHERE 
+   ID = '7752DC79-9C09-4C06-BB22-A79D6C394100';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Triggers.NotifyRoleID 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Execution and Actions',
+   GeneratedFormSection = 'Category',
+   DisplayName = 'Notify Role'
+WHERE 
+   ID = '4D100290-1A5D-48EB-8492-7633C5451017';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Triggers.QueryParameters 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Threshold Configuration',
+   GeneratedFormSection = 'Category',
+   ExtendedType = 'JSON'
+WHERE 
+   ID = '7B680D8F-5CE9-4BC2-B604-EAA576BAF17C';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Triggers.__mj_CreatedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '6B313B76-DB8F-4710-88FF-660C0DA10D9B';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Triggers.__mj_UpdatedAt 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'System Metadata',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '8EC93F37-7331-4ED6-B5DA-DADE3577109B';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Triggers.Graph 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Graph Relationships',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '9D724C3D-318C-467F-B0B4-06B7667B4C87';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Triggers.GraphConcept 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Graph Relationships',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '2C8A559F-E687-461F-A2CF-EE7A3C50B325';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Triggers.Query 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Graph Relationships',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '97880CDD-924B-47DC-9A73-8641DFA3F784';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Triggers.RunAsUser 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Execution and Actions',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '76746696-79F5-4F8A-8FB2-B1B9234597EB';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Triggers.Action 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Execution and Actions',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '1709C3B3-F7CD-4C64-B6FD-FAFFF3A9FDC2';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Triggers.NotifyUser 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Execution and Actions',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '8120C317-6F9F-4E32-8169-09D3CA564456';
+
+-- UPDATE Entity Field Category Info MJ: Graph Metric Triggers.NotifyRole 
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET 
+   Category = 'Execution and Actions',
+   GeneratedFormSection = 'Category'
+WHERE 
+   ID = '3E9B3B75-D993-4D35-95C3-A2A612F6F643';
+
+/* Set entity icon to fa fa-sliders-h */
+
+               UPDATE [${flyway:defaultSchema}].[Entity]
+               SET [Icon] = 'fa fa-sliders-h', [__mj_UpdatedAt] = GETUTCDATE()
+               WHERE [ID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160';
+
+/* Insert FieldCategoryInfo setting for entity */
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND [Name] = 'FieldCategoryInfo'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
+               VALUES ('a1fe75b6-3a4d-5b84-b0b9-fa99061e1c25', 'DF5BD994-0306-49A0-8D83-0B4DBC146160', 'FieldCategoryInfo', '{
+  "Execution and Actions": {
+    "description": "Execution permissions, notifications, and associated actions",
+    "icon": "fa fa-tasks"
+  },
+  "Graph Relationships": {
+    "description": "Links and references to semantic graphs, concepts, and queries",
+    "icon": "fa fa-project-diagram"
+  },
+  "System Metadata": {
+    "description": "System-managed audit and tracking fields",
+    "icon": "fa fa-cog"
+  },
+  "Threshold Configuration": {
+    "description": "Measuring query parameters and comparison threshold rules",
+    "icon": "fa fa-chart-line"
+  },
+  "Trigger Details": {
+    "description": "Core trigger identification, status, and severity settings",
+    "icon": "fa fa-bell"
+  }
+}', GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* Insert FieldCategoryIcons setting (legacy) */
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND [Name] = 'FieldCategoryIcons'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
+               VALUES ('9e155810-195d-5706-8c9b-2332b00911b6', 'DF5BD994-0306-49A0-8D83-0B4DBC146160', 'FieldCategoryIcons', '{
+  "Execution and Actions": "fa fa-tasks",
+  "Graph Relationships": "fa fa-project-diagram",
+  "System Metadata": "fa fa-cog",
+  "Threshold Configuration": "fa fa-chart-line",
+  "Trigger Details": "fa fa-bell"
+}', GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* Set DefaultForNewUser=false for NEW entity (category: system, confidence: high) */
+
+         UPDATE [${flyway:defaultSchema}].[ApplicationEntity]
+         SET [DefaultForNewUser] = 0, [__mj_UpdatedAt] = GETUTCDATE()
+         WHERE [EntityID] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160';
+
+/* Set entity icon to fa fa-chart-line */
+
+               UPDATE [${flyway:defaultSchema}].[Entity]
+               SET [Icon] = 'fa fa-chart-line', [__mj_UpdatedAt] = GETUTCDATE()
+               WHERE [ID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39';
+
+/* Insert FieldCategoryInfo setting for entity */
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND [Name] = 'FieldCategoryInfo'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
+               VALUES ('4c01ade4-8386-51d7-b8e8-3d68d70e0f42', '1CFE3152-0862-4D30-AFA8-33239B22AF39', 'FieldCategoryInfo', '{
+  "AI Configuration and Provenance": {
+    "description": "AI models, prompts, configurations, and target semantic graphs used in the run",
+    "icon": "fa fa-brain"
+  },
+  "Audit and Verification": {
+    "description": "Sample sizes, judged precision, and human audit verification metrics",
+    "icon": "fa fa-shield-alt"
+  },
+  "Extraction and Performance Metrics": {
+    "description": "Concept/edge counts, precision, recall, F1 scores, costs, and run performance details",
+    "icon": "fa fa-chart-line"
+  },
+  "Run Configuration": {
+    "description": "General parameters, corpus details, tier, and execution status of the evaluation run",
+    "icon": "fa fa-sliders-h"
+  }
+}', GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* Insert FieldCategoryIcons setting (legacy) */
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntitySetting] WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND [Name] = 'FieldCategoryIcons'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[EntitySetting] ([ID], [EntityID], [Name], [Value], [__mj_CreatedAt], [__mj_UpdatedAt])
+               VALUES ('e22a138e-3cb6-5207-af77-9c0dc9bf61a8', '1CFE3152-0862-4D30-AFA8-33239B22AF39', 'FieldCategoryIcons', '{
+  "AI Configuration and Provenance": "fa fa-brain",
+  "Audit and Verification": "fa fa-shield-alt",
+  "Extraction and Performance Metrics": "fa fa-chart-line",
+  "Run Configuration": "fa fa-sliders-h"
+}', GETUTCDATE(), GETUTCDATE())
+   END;
+
+/* Set DefaultForNewUser=false for NEW entity (category: supporting, confidence: high) */
+
+         UPDATE [${flyway:defaultSchema}].[ApplicationEntity]
+         SET [DefaultForNewUser] = 0, [__mj_UpdatedAt] = GETUTCDATE()
+         WHERE [EntityID] = '1CFE3152-0862-4D30-AFA8-33239B22AF39';
+
+/* Generated Validation Functions for MJ: Graph Extraction Evaluation Items */
+-- CHECK constraint for MJ: Graph Extraction Evaluation Items @ Table Level was newly set or modified since the last generation of the validation function, the code was regenerated and updating the GeneratedCode table with the new generated validation function
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[GeneratedCode] WHERE [CategoryID] = (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators') AND [LinkedEntityID] = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND [LinkedRecordPrimaryKey] = '43250E35-ECE6-4858-8D36-DF82AE953964' AND [Name] = 'ValidateOutcomeComparedToItemKind'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[GeneratedCode] ([ID], [CategoryID], [GeneratedByModelID], [GeneratedAt], [Language], [Status], [Source], [Code], [Description], [Name], [LinkedEntityID], [LinkedRecordPrimaryKey])
+VALUES ('4990f0fd-7deb-41e7-935f-e6a854dc8c48', (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', GETUTCDATE(), 'TypeScript', 'Approved', '(([ItemKind]=N''Gold Edge'' OR [ItemKind]=N''Gold Concept'') AND ([Outcome]=N''Name Matched Type Differs'' OR [Outcome]=N''Missed'' OR [Outcome]=N''Found'') OR ([ItemKind]=N''Predicted Edge'' OR [ItemKind]=N''Predicted Concept'') AND ([Outcome]=N''Judged Unsupported'' OR [Outcome]=N''Judged Supported''))', 'public ValidateOutcomeComparedToItemKind(result: ValidationResult) {
+	const goldOutcomes = [''Name Matched Type Differs'', ''Missed'', ''Found''];
+	const predictedOutcomes = [''Judged Unsupported'', ''Judged Supported''];
+
+	if (this.ItemKind === ''Gold Edge'' || this.ItemKind === ''Gold Concept'') {
+		if (!goldOutcomes.includes(this.Outcome)) {
+			result.Errors.push(new ValidationErrorInfo(
+				''Outcome'',
+				''For Gold Edge or Gold Concept items, Outcome must be one of: '' + goldOutcomes.join('', '') + ''.'',
+				this.Outcome,
+				ValidationErrorType.Failure
+			));
+		}
+	} else if (this.ItemKind === ''Predicted Edge'' || this.ItemKind === ''Predicted Concept'') {
+		if (!predictedOutcomes.includes(this.Outcome)) {
+			result.Errors.push(new ValidationErrorInfo(
+				''Outcome'',
+				''For Predicted Edge or Predicted Concept items, Outcome must be one of: '' + predictedOutcomes.join('', '') + ''.'',
+				this.Outcome,
+				ValidationErrorType.Failure
+			));
+		}
+	} else {
+		result.Errors.push(new ValidationErrorInfo(
+			''ItemKind'',
+			''ItemKind must be Gold Edge, Gold Concept, Predicted Edge, or Predicted Concept.'',
+			this.ItemKind,
+			ValidationErrorType.Failure
+		));
+	}
+}', 'Gold items (Gold Edge or Gold Concept) must have an outcome of Found, Missed, or Name Matched Type Differs, while Predicted items (Predicted Edge or Predicted Concept) must have an outcome of Judged Supported or Judged Unsupported.', 'ValidateOutcomeComparedToItemKind', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '43250E35-ECE6-4858-8D36-DF82AE953964')
+   END;
+
+-- CHECK constraint for MJ: Graph Extraction Evaluation Items @ Table Level was newly set or modified since the last generation of the validation function, the code was regenerated and updating the GeneratedCode table with the new generated validation function
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[GeneratedCode] WHERE [CategoryID] = (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators') AND [LinkedEntityID] = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND [LinkedRecordPrimaryKey] = '43250E35-ECE6-4858-8D36-DF82AE953964' AND [Name] = 'ValidateTargetItemNameByItemKind'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[GeneratedCode] ([ID], [CategoryID], [GeneratedByModelID], [GeneratedAt], [Language], [Status], [Source], [Code], [Description], [Name], [LinkedEntityID], [LinkedRecordPrimaryKey])
+VALUES ('3b0a41e2-f48d-4133-9813-9cc650ecf5ba', (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', GETUTCDATE(), 'TypeScript', 'Approved', '(([ItemKind]=N''Predicted Concept'' OR [ItemKind]=N''Gold Concept'') AND [TargetItemName] IS NULL OR ([ItemKind]=N''Predicted Edge'' OR [ItemKind]=N''Gold Edge'') AND [TargetItemName] IS NOT NULL)', 'public ValidateTargetItemNameByItemKind(result: ValidationResult) {
+	const isConcept = this.ItemKind === ''Predicted Concept'' || this.ItemKind === ''Gold Concept'';
+	const isEdge = this.ItemKind === ''Predicted Edge'' || this.ItemKind === ''Gold Edge'';
+	if (isConcept && this.TargetItemName != null) {
+		result.Errors.push(new ValidationErrorInfo(
+			"TargetItemName",
+			"Target item name must be empty for Predicted Concept or Gold Concept items.",
+			this.TargetItemName,
+			ValidationErrorType.Failure
+		));
+	} else if (isEdge && this.TargetItemName == null) {
+		result.Errors.push(new ValidationErrorInfo(
+			"TargetItemName",
+			"Target item name is required for Predicted Edge or Gold Edge items.",
+			this.TargetItemName,
+			ValidationErrorType.Failure
+		));
+	}
+}', 'Concept items (Predicted Concept or Gold Concept) cannot have a target item name, while edge items (Predicted Edge or Gold Edge) must have a target item name specified.', 'ValidateTargetItemNameByItemKind', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '43250E35-ECE6-4858-8D36-DF82AE953964')
+   END;
+
+/* Generated Validation Functions for MJ: Graph Extraction Evaluation Runs */
+-- CHECK constraint for MJ: Graph Extraction Evaluation Runs: Field: TotalCostUSD was newly set or modified since the last generation of the validation function, the code was regenerated and updating the GeneratedCode table with the new generated validation function
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[GeneratedCode] WHERE [CategoryID] = (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators') AND [LinkedEntityID] = 'DF238F34-2837-EF11-86D4-6045BDEE16E6' AND [LinkedRecordPrimaryKey] = 'E15B82F0-DAB0-4D4A-ACDC-1D1A0B7F4850'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[GeneratedCode] ([ID], [CategoryID], [GeneratedByModelID], [GeneratedAt], [Language], [Status], [Source], [Code], [Description], [Name], [LinkedEntityID], [LinkedRecordPrimaryKey])
+VALUES ('c4c4f36d-af16-4dc7-9213-dfc7d9067c20', (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', GETUTCDATE(), 'TypeScript', 'Approved', '([TotalCostUSD] IS NULL OR [TotalCostUSD]>=(0))', 'public ValidateTotalCostUSDNonNegative(result: ValidationResult) {
+	if (this.TotalCostUSD != null && this.TotalCostUSD < 0) {
+		result.Errors.push(new ValidationErrorInfo(
+			"TotalCostUSD",
+			"Total cost in USD must be zero or greater.",
+			this.TotalCostUSD,
+			ValidationErrorType.Failure
+		));
+	}
+}', 'Total cost in USD, when provided, must be zero or greater to prevent negative cost values.', 'ValidateTotalCostUSDNonNegative', 'DF238F34-2837-EF11-86D4-6045BDEE16E6', 'E15B82F0-DAB0-4D4A-ACDC-1D1A0B7F4850')
+   END;
+
+-- CHECK constraint for MJ: Graph Extraction Evaluation Runs @ Table Level was newly set or modified since the last generation of the validation function, the code was regenerated and updating the GeneratedCode table with the new generated validation function
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[GeneratedCode] WHERE [CategoryID] = (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators') AND [LinkedEntityID] = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND [LinkedRecordPrimaryKey] = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND [Name] = 'ValidateConceptMetricsRange'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[GeneratedCode] ([ID], [CategoryID], [GeneratedByModelID], [GeneratedAt], [Language], [Status], [Source], [Code], [Description], [Name], [LinkedEntityID], [LinkedRecordPrimaryKey])
+VALUES ('0f9a9a3a-7969-45cc-80c9-ab87419cfe60', (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', GETUTCDATE(), 'TypeScript', 'Approved', '([ConceptPrecision]>=(0) AND [ConceptPrecision]<=(1) AND [ConceptRecall]>=(0) AND [ConceptRecall]<=(1) AND [ConceptF1]>=(0) AND [ConceptF1]<=(1))', 'public ValidateConceptMetricsRange(result: ValidationResult) {
+	if (this.ConceptPrecision < 0 || this.ConceptPrecision > 1) {
+		result.Errors.push(new ValidationErrorInfo(
+			"ConceptPrecision",
+			"Concept precision must be between 0 and 1.",
+			this.ConceptPrecision,
+			ValidationErrorType.Failure
+		));
+	}
+	if (this.ConceptRecall < 0 || this.ConceptRecall > 1) {
+		result.Errors.push(new ValidationErrorInfo(
+			"ConceptRecall",
+			"Concept recall must be between 0 and 1.",
+			this.ConceptRecall,
+			ValidationErrorType.Failure
+		));
+	}
+	if (this.ConceptF1 < 0 || this.ConceptF1 > 1) {
+		result.Errors.push(new ValidationErrorInfo(
+			"ConceptF1",
+			"Concept F1 score must be between 0 and 1.",
+			this.ConceptF1,
+			ValidationErrorType.Failure
+		));
+	}
+}', 'Concept precision, recall, and F1 score must each be between 0 and 1', 'ValidateConceptMetricsRange', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '1CFE3152-0862-4D30-AFA8-33239B22AF39')
+   END;
+
+-- CHECK constraint for MJ: Graph Extraction Evaluation Runs @ Table Level was newly set or modified since the last generation of the validation function, the code was regenerated and updating the GeneratedCode table with the new generated validation function
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[GeneratedCode] WHERE [CategoryID] = (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators') AND [LinkedEntityID] = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND [LinkedRecordPrimaryKey] = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND [Name] = 'ValidateCountsNonNegative'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[GeneratedCode] ([ID], [CategoryID], [GeneratedByModelID], [GeneratedAt], [Language], [Status], [Source], [Code], [Description], [Name], [LinkedEntityID], [LinkedRecordPrimaryKey])
+VALUES ('02f1da00-8b6e-480b-9b27-94bf22bb24f4', (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', GETUTCDATE(), 'TypeScript', 'Approved', '([DocumentCount]>=(0) AND [ModelCallCount]>=(0) AND [GoldConceptCount]>=(0) AND [PredictedConceptCount]>=(0) AND [MatchedConceptCount]>=(0) AND [GoldEdgeCount]>=(0) AND [PredictedEdgeCount]>=(0) AND [MatchedEdgeCount]>=(0) AND [NameMatchedTypeDiffersCount]>=(0) AND ([JudgedSampleSize] IS NULL OR [JudgedSampleSize]>=(0)))', 'public ValidateCountsNonNegative(result: ValidationResult) {
+	if (this.DocumentCount < 0) {
+		result.Errors.push(new ValidationErrorInfo(
+			"DocumentCount",
+			"Document count must be zero or greater.",
+			this.DocumentCount,
+			ValidationErrorType.Failure
+		));
+	}
+	if (this.ModelCallCount < 0) {
+		result.Errors.push(new ValidationErrorInfo(
+			"ModelCallCount",
+			"Model call count must be zero or greater.",
+			this.ModelCallCount,
+			ValidationErrorType.Failure
+		));
+	}
+	if (this.GoldConceptCount < 0) {
+		result.Errors.push(new ValidationErrorInfo(
+			"GoldConceptCount",
+			"Gold concept count must be zero or greater.",
+			this.GoldConceptCount,
+			ValidationErrorType.Failure
+		));
+	}
+	if (this.PredictedConceptCount < 0) {
+		result.Errors.push(new ValidationErrorInfo(
+			"PredictedConceptCount",
+			"Predicted concept count must be zero or greater.",
+			this.PredictedConceptCount,
+			ValidationErrorType.Failure
+		));
+	}
+	if (this.MatchedConceptCount < 0) {
+		result.Errors.push(new ValidationErrorInfo(
+			"MatchedConceptCount",
+			"Matched concept count must be zero or greater.",
+			this.MatchedConceptCount,
+			ValidationErrorType.Failure
+		));
+	}
+	if (this.GoldEdgeCount < 0) {
+		result.Errors.push(new ValidationErrorInfo(
+			"GoldEdgeCount",
+			"Gold edge count must be zero or greater.",
+			this.GoldEdgeCount,
+			ValidationErrorType.Failure
+		));
+	}
+	if (this.PredictedEdgeCount < 0) {
+		result.Errors.push(new ValidationErrorInfo(
+			"PredictedEdgeCount",
+			"Predicted edge count must be zero or greater.",
+			this.PredictedEdgeCount,
+			ValidationErrorType.Failure
+		));
+	}
+	if (this.MatchedEdgeCount < 0) {
+		result.Errors.push(new ValidationErrorInfo(
+			"MatchedEdgeCount",
+			"Matched edge count must be zero or greater.",
+			this.MatchedEdgeCount,
+			ValidationErrorType.Failure
+		));
+	}
+	if (this.NameMatchedTypeDiffersCount < 0) {
+		result.Errors.push(new ValidationErrorInfo(
+			"NameMatchedTypeDiffersCount",
+			"Name matched type differs count must be zero or greater.",
+			this.NameMatchedTypeDiffersCount,
+			ValidationErrorType.Failure
+		));
+	}
+	if (this.JudgedSampleSize != null && this.JudgedSampleSize < 0) {
+		result.Errors.push(new ValidationErrorInfo(
+			"JudgedSampleSize",
+			"Judged sample size must be zero or greater.",
+			this.JudgedSampleSize,
+			ValidationErrorType.Failure
+		));
+	}
+}', 'All count and sample size metrics must be zero or greater to ensure accurate evaluation reporting', 'ValidateCountsNonNegative', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '1CFE3152-0862-4D30-AFA8-33239B22AF39')
+   END;
+
+-- CHECK constraint for MJ: Graph Extraction Evaluation Runs @ Table Level was newly set or modified since the last generation of the validation function, the code was regenerated and updating the GeneratedCode table with the new generated validation function
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[GeneratedCode] WHERE [CategoryID] = (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators') AND [LinkedEntityID] = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND [LinkedRecordPrimaryKey] = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND [Name] = 'ValidateCountsTowardQualityForReplayTier'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[GeneratedCode] ([ID], [CategoryID], [GeneratedByModelID], [GeneratedAt], [Language], [Status], [Source], [Code], [Description], [Name], [LinkedEntityID], [LinkedRecordPrimaryKey])
+VALUES ('edee7b11-8b03-4942-a8d1-09006e911278', (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', GETUTCDATE(), 'TypeScript', 'Approved', '([Tier]<>N''Replay'' OR [CountsTowardQuality]=(0))', 'public ValidateCountsTowardQualityForReplayTier(result: ValidationResult) {
+	if (this.Tier === "Replay" && this.CountsTowardQuality) {
+		result.Errors.push(new ValidationErrorInfo(
+			"CountsTowardQuality",
+			"Replay tier runs cannot count toward quality.",
+			this.CountsTowardQuality,
+			ValidationErrorType.Failure
+		));
+	}
+}', 'Replay tier runs cannot count toward quality metrics', 'ValidateCountsTowardQualityForReplayTier', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '1CFE3152-0862-4D30-AFA8-33239B22AF39')
+   END;
+
+-- CHECK constraint for MJ: Graph Extraction Evaluation Runs @ Table Level was newly set or modified since the last generation of the validation function, the code was regenerated and updating the GeneratedCode table with the new generated validation function
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[GeneratedCode] WHERE [CategoryID] = (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators') AND [LinkedEntityID] = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND [LinkedRecordPrimaryKey] = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND [Name] = 'ValidateEdgeMetricsRange'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[GeneratedCode] ([ID], [CategoryID], [GeneratedByModelID], [GeneratedAt], [Language], [Status], [Source], [Code], [Description], [Name], [LinkedEntityID], [LinkedRecordPrimaryKey])
+VALUES ('fdc69829-7588-491f-9ff4-b5308e1de67a', (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', GETUTCDATE(), 'TypeScript', 'Approved', '([EdgePrecision]>=(0) AND [EdgePrecision]<=(1) AND [EdgeRecall]>=(0) AND [EdgeRecall]<=(1) AND [EdgeF1]>=(0) AND [EdgeF1]<=(1))', 'public ValidateEdgeMetricsRange(result: ValidationResult) {
+	if (this.EdgePrecision < 0 || this.EdgePrecision > 1) {
+		result.Errors.push(new ValidationErrorInfo(
+			"EdgePrecision",
+			"Edge precision must be between 0 and 1.",
+			this.EdgePrecision,
+			ValidationErrorType.Failure
+		));
+	}
+	if (this.EdgeRecall < 0 || this.EdgeRecall > 1) {
+		result.Errors.push(new ValidationErrorInfo(
+			"EdgeRecall",
+			"Edge recall must be between 0 and 1.",
+			this.EdgeRecall,
+			ValidationErrorType.Failure
+		));
+	}
+	if (this.EdgeF1 < 0 || this.EdgeF1 > 1) {
+		result.Errors.push(new ValidationErrorInfo(
+			"EdgeF1",
+			"Edge F1 score must be between 0 and 1.",
+			this.EdgeF1,
+			ValidationErrorType.Failure
+		));
+	}
+}', 'Edge precision, edge recall, and edge F1 score must each be between 0 and 1 inclusive to ensure valid quality metric values.', 'ValidateEdgeMetricsRange', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '1CFE3152-0862-4D30-AFA8-33239B22AF39')
+   END;
+
+-- CHECK constraint for MJ: Graph Extraction Evaluation Runs @ Table Level was newly set or modified since the last generation of the validation function, the code was regenerated and updating the GeneratedCode table with the new generated validation function
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[GeneratedCode] WHERE [CategoryID] = (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators') AND [LinkedEntityID] = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND [LinkedRecordPrimaryKey] = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND [Name] = 'ValidateJudgedPrecisionAndAgreementRanges'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[GeneratedCode] ([ID], [CategoryID], [GeneratedByModelID], [GeneratedAt], [Language], [Status], [Source], [Code], [Description], [Name], [LinkedEntityID], [LinkedRecordPrimaryKey])
+VALUES ('45bddbe7-7a30-4fc9-96a4-7103867d4185', (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', GETUTCDATE(), 'TypeScript', 'Approved', '(([JudgedPrecision] IS NULL OR [JudgedPrecision]>=(0) AND [JudgedPrecision]<=(1)) AND ([HumanJudgedPrecision] IS NULL OR [HumanJudgedPrecision]>=(0) AND [HumanJudgedPrecision]<=(1)) AND ([HumanJudgeAgreement] IS NULL OR [HumanJudgeAgreement]>=(0) AND [HumanJudgeAgreement]<=(1)))', 'public ValidateJudgedPrecisionAndAgreementRanges(result: ValidationResult) {
+	if (this.JudgedPrecision != null && (this.JudgedPrecision < 0 || this.JudgedPrecision > 1)) {
+		result.Errors.push(new ValidationErrorInfo(
+			"JudgedPrecision",
+			"Judged precision must be between 0 and 1.",
+			this.JudgedPrecision,
+			ValidationErrorType.Failure
+		));
+	}
+	if (this.HumanJudgedPrecision != null && (this.HumanJudgedPrecision < 0 || this.HumanJudgedPrecision > 1)) {
+		result.Errors.push(new ValidationErrorInfo(
+			"HumanJudgedPrecision",
+			"Human-judged precision must be between 0 and 1.",
+			this.HumanJudgedPrecision,
+			ValidationErrorType.Failure
+		));
+	}
+	if (this.HumanJudgeAgreement != null && (this.HumanJudgeAgreement < 0 || this.HumanJudgeAgreement > 1)) {
+		result.Errors.push(new ValidationErrorInfo(
+			"HumanJudgeAgreement",
+			"Human judge agreement must be between 0 and 1.",
+			this.HumanJudgeAgreement,
+			ValidationErrorType.Failure
+		));
+	}
+}', 'Judged precision, human-judged precision, and human judge agreement must each be between 0 and 1 when provided.', 'ValidateJudgedPrecisionAndAgreementRanges', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '1CFE3152-0862-4D30-AFA8-33239B22AF39')
+   END;
+
+/* Generated Validation Functions for MJ: Graph Metric Triggers */
+-- CHECK constraint for MJ: Graph Metric Triggers: Field: CooldownMinutes was newly set or modified since the last generation of the validation function, the code was regenerated and updating the GeneratedCode table with the new generated validation function
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[GeneratedCode] WHERE [CategoryID] = (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators') AND [LinkedEntityID] = 'DF238F34-2837-EF11-86D4-6045BDEE16E6' AND [LinkedRecordPrimaryKey] = '4DC967DA-DF76-4240-B102-3942EA0771C2'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[GeneratedCode] ([ID], [CategoryID], [GeneratedByModelID], [GeneratedAt], [Language], [Status], [Source], [Code], [Description], [Name], [LinkedEntityID], [LinkedRecordPrimaryKey])
+VALUES ('822e509b-c38e-4f60-9af9-875e6236582d', (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', GETUTCDATE(), 'TypeScript', 'Approved', '([CooldownMinutes]>=(0))', 'public ValidateCooldownMinutesNonNegative(result: ValidationResult) {
+	if (this.CooldownMinutes < 0) {
+		result.Errors.push(new ValidationErrorInfo(
+			"CooldownMinutes",
+			"Cooldown minutes must be 0 or greater.",
+			this.CooldownMinutes,
+			ValidationErrorType.Failure
+		));
+	}
+}', 'Cooldown minutes must be 0 or greater to prevent negative cooldown periods', 'ValidateCooldownMinutesNonNegative', 'DF238F34-2837-EF11-86D4-6045BDEE16E6', '4DC967DA-DF76-4240-B102-3942EA0771C2')
+   END;
+
+-- CHECK constraint for MJ: Graph Metric Triggers @ Table Level was newly set or modified since the last generation of the validation function, the code was regenerated and updating the GeneratedCode table with the new generated validation function
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[GeneratedCode] WHERE [CategoryID] = (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators') AND [LinkedEntityID] = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND [LinkedRecordPrimaryKey] = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND [Name] = 'ValidateUpperThresholdValueByComparisonOperator'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[GeneratedCode] ([ID], [CategoryID], [GeneratedByModelID], [GeneratedAt], [Language], [Status], [Source], [Code], [Description], [Name], [LinkedEntityID], [LinkedRecordPrimaryKey])
+VALUES ('71cecc68-8c13-4c04-a882-496ea6b82108', (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', GETUTCDATE(), 'TypeScript', 'Approved', '(([ComparisonOperator]=N''Inside Range'' OR [ComparisonOperator]=N''Outside Range'') AND [UpperThresholdValue] IS NOT NULL AND [UpperThresholdValue]>=[ThresholdValue] OR NOT ([ComparisonOperator]=N''Inside Range'' OR [ComparisonOperator]=N''Outside Range'') AND [UpperThresholdValue] IS NULL)', 'public ValidateUpperThresholdValueByComparisonOperator(result: ValidationResult) {
+	const isRangeOperator = this.ComparisonOperator === "Inside Range" || this.ComparisonOperator === "Outside Range";
+	if (isRangeOperator) {
+		if (this.UpperThresholdValue == null) {
+			result.Errors.push(new ValidationErrorInfo(
+				"UpperThresholdValue",
+				"Upper threshold value is required when comparison operator is Inside Range or Outside Range.",
+				this.UpperThresholdValue,
+				ValidationErrorType.Failure
+			));
+		} else if (this.UpperThresholdValue < this.ThresholdValue) {
+			result.Errors.push(new ValidationErrorInfo(
+				"UpperThresholdValue",
+				"Upper threshold value must be greater than or equal to the threshold value.",
+				this.UpperThresholdValue,
+				ValidationErrorType.Failure
+			));
+		}
+	} else {
+		if (this.UpperThresholdValue != null) {
+			result.Errors.push(new ValidationErrorInfo(
+				"UpperThresholdValue",
+				"Upper threshold value must be empty unless comparison operator is Inside Range or Outside Range.",
+				this.UpperThresholdValue,
+				ValidationErrorType.Failure
+			));
+		}
+	}
+}', 'Upper threshold value is required and must be greater than or equal to the threshold value when the comparison operator is Inside Range or Outside Range, and must be left empty for all other comparison operators', 'ValidateUpperThresholdValueByComparisonOperator', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', 'DF5BD994-0306-49A0-8D83-0B4DBC146160')
+   END;
+
+/* Generated Validation Functions for MJ: Graph Scorecard Measures */
+-- CHECK constraint for MJ: Graph Scorecard Measures: Field: SampleSize was newly set or modified since the last generation of the validation function, the code was regenerated and updating the GeneratedCode table with the new generated validation function
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[GeneratedCode] WHERE [CategoryID] = (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators') AND [LinkedEntityID] = 'DF238F34-2837-EF11-86D4-6045BDEE16E6' AND [LinkedRecordPrimaryKey] = 'E832D99E-663F-433A-8B6E-3737EE3C7A3C'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[GeneratedCode] ([ID], [CategoryID], [GeneratedByModelID], [GeneratedAt], [Language], [Status], [Source], [Code], [Description], [Name], [LinkedEntityID], [LinkedRecordPrimaryKey])
+VALUES ('95ad75dd-dd03-436b-a706-68b624e7dc12', (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', GETUTCDATE(), 'TypeScript', 'Approved', '([SampleSize] IS NULL OR [SampleSize]>=(0))', 'public ValidateSampleSizeNonNegative(result: ValidationResult) {
+	if (this.SampleSize != null && this.SampleSize < 0) {
+		result.Errors.push(new ValidationErrorInfo(
+			"SampleSize",
+			"Sample size must be zero or a positive number.",
+			this.SampleSize,
+			ValidationErrorType.Failure
+		));
+	}
+}', 'Sample size, when provided, must be zero or a positive number', 'ValidateSampleSizeNonNegative', 'DF238F34-2837-EF11-86D4-6045BDEE16E6', 'E832D99E-663F-433A-8B6E-3737EE3C7A3C')
+   END;
+
+/* Generated Validation Functions for MJ: Graph Scorecard Runs */
+-- CHECK constraint for MJ: Graph Scorecard Runs @ Table Level was newly set or modified since the last generation of the validation function, the code was regenerated and updating the GeneratedCode table with the new generated validation function
+IF NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[GeneratedCode] WHERE [CategoryID] = (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators') AND [LinkedEntityID] = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND [LinkedRecordPrimaryKey] = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND [Name] = 'ValidateWindowDaysAndMetricCounts'
+   )
+   BEGIN
+      INSERT INTO [${flyway:defaultSchema}].[GeneratedCode] ([ID], [CategoryID], [GeneratedByModelID], [GeneratedAt], [Language], [Status], [Source], [Code], [Description], [Name], [LinkedEntityID], [LinkedRecordPrimaryKey])
+VALUES ('6e2b30ad-bef8-4c10-ba75-c18cada30d93', (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', GETUTCDATE(), 'TypeScript', 'Approved', '([WindowDays]>=(1) AND [StaleApprovalCount]>=(0) AND [UnusedMemberCount]>=(0) AND [RejectedProposalCount]>=(0) AND [OpenContradictionCount]>=(0) AND [GapAlertCount]>=(0) AND [NearDuplicateGroupCount]>=(0) AND [PolicyReversalCount]>=(0))', 'public ValidateWindowDaysAndMetricCounts(result: ValidationResult) {
+	if (this.WindowDays < 1) {
+		result.Errors.push(new ValidationErrorInfo(
+			"WindowDays",
+			"WindowDays must be at least 1.",
+			this.WindowDays,
+			ValidationErrorType.Failure
+		));
+	}
+	if (this.StaleApprovalCount < 0) {
+		result.Errors.push(new ValidationErrorInfo(
+			"StaleApprovalCount",
+			"StaleApprovalCount cannot be negative.",
+			this.StaleApprovalCount,
+			ValidationErrorType.Failure
+		));
+	}
+	if (this.UnusedMemberCount < 0) {
+		result.Errors.push(new ValidationErrorInfo(
+			"UnusedMemberCount",
+			"UnusedMemberCount cannot be negative.",
+			this.UnusedMemberCount,
+			ValidationErrorType.Failure
+		));
+	}
+	if (this.RejectedProposalCount < 0) {
+		result.Errors.push(new ValidationErrorInfo(
+			"RejectedProposalCount",
+			"RejectedProposalCount cannot be negative.",
+			this.RejectedProposalCount,
+			ValidationErrorType.Failure
+		));
+	}
+	if (this.OpenContradictionCount < 0) {
+		result.Errors.push(new ValidationErrorInfo(
+			"OpenContradictionCount",
+			"OpenContradictionCount cannot be negative.",
+			this.OpenContradictionCount,
+			ValidationErrorType.Failure
+		));
+	}
+	if (this.GapAlertCount < 0) {
+		result.Errors.push(new ValidationErrorInfo(
+			"GapAlertCount",
+			"GapAlertCount cannot be negative.",
+			this.GapAlertCount,
+			ValidationErrorType.Failure
+		));
+	}
+	if (this.NearDuplicateGroupCount < 0) {
+		result.Errors.push(new ValidationErrorInfo(
+			"NearDuplicateGroupCount",
+			"NearDuplicateGroupCount cannot be negative.",
+			this.NearDuplicateGroupCount,
+			ValidationErrorType.Failure
+		));
+	}
+	if (this.PolicyReversalCount < 0) {
+		result.Errors.push(new ValidationErrorInfo(
+			"PolicyReversalCount",
+			"PolicyReversalCount cannot be negative.",
+			this.PolicyReversalCount,
+			ValidationErrorType.Failure
+		));
+	}
+}', 'The analysis window must be at least 1 day, and all health metric counts (stale approvals, unused members, rejected proposals, open contradictions, gap alerts, near-duplicate groups, and policy reversals) must be zero or greater.', 'ValidateWindowDaysAndMetricCounts', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD')
+   END;
 
