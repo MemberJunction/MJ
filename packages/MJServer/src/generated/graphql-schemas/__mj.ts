@@ -99407,6 +99407,10 @@ export class MJScheduledJob_ {
     @MaxLength(20)
     MissedRunPolicy?: string;
         
+    @Field({nullable: true, description: "Chat channel that gets the failed and timed-out runs of this job. The value names the chat app, then the channel, for example teams:19:abc@thread.tacv2. When empty, the chat app uses its default alert channel."}) 
+    @MaxLength(255)
+    AlertChannel?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(100)
     JobType?: string;
@@ -99516,6 +99520,9 @@ export class CreateMJScheduledJobInput {
     @Field({ nullable: true })
     MissedRunPolicy?: string;
 
+    @Field({ nullable: true })
+    AlertChannel: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -99612,6 +99619,9 @@ export class UpdateMJScheduledJobInput {
 
     @Field({ nullable: true })
     MissedRunPolicy?: string;
+
+    @Field({ nullable: true })
+    AlertChannel?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -99971,6 +99981,10 @@ export class MJScopedNotificationConfig_ {
     @Field() 
     _mj__UpdatedAt: Date;
         
+    @Field({nullable: true, description: "The Messaging channel (a chat app direct message, such as Microsoft Teams): Allow, Deny, or NULL to leave it to the next row."}) 
+    @MaxLength(20)
+    Messaging?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(100)
     NotificationType?: string;
@@ -100025,6 +100039,9 @@ export class CreateMJScopedNotificationConfigInput {
     @Field({ nullable: true })
     Status?: string;
 
+    @Field({ nullable: true })
+    Messaging: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -100070,6 +100087,9 @@ export class UpdateMJScopedNotificationConfigInput {
 
     @Field({ nullable: true })
     Status?: string;
+
+    @Field({ nullable: true })
+    Messaging?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -111165,6 +111185,9 @@ export class MJUserNotificationPreference_ {
     @Field() 
     _mj__UpdatedAt: Date;
         
+    @Field(() => Boolean, {nullable: true, description: "User preference for chat app direct messages (Messaging channel, such as Microsoft Teams) (NULL = use default)"}) 
+    MessagingEnabled?: boolean;
+        
     @Field({nullable: true}) 
     @MaxLength(100)
     User?: string;
@@ -111204,6 +111227,9 @@ export class CreateMJUserNotificationPreferenceInput {
     @Field(() => Boolean, { nullable: true })
     Enabled?: boolean | null;
 
+    @Field(() => Boolean, { nullable: true })
+    MessagingEnabled: boolean | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -111234,6 +111260,9 @@ export class UpdateMJUserNotificationPreferenceInput {
 
     @Field(() => Boolean, { nullable: true })
     Enabled?: boolean | null;
+
+    @Field(() => Boolean, { nullable: true })
+    MessagingEnabled?: boolean | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -111385,6 +111414,9 @@ export class MJUserNotificationType_ {
     @Field() 
     _mj__UpdatedAt: Date;
         
+    @Field(() => Boolean, {nullable: true, description: "Whether chat app direct messages (Messaging channel, such as Microsoft Teams) are enabled by default for this type"}) 
+    DefaultMessaging?: boolean;
+        
     @Field({nullable: true}) 
     @MaxLength(255)
     EmailTemplate?: string;
@@ -111442,6 +111474,9 @@ export class CreateMJUserNotificationTypeInput {
     @Field(() => Int, { nullable: true })
     Priority?: number | null;
 
+    @Field(() => Boolean, { nullable: true })
+    DefaultMessaging?: boolean;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -111490,6 +111525,9 @@ export class UpdateMJUserNotificationTypeInput {
 
     @Field(() => Int, { nullable: true })
     Priority?: number | null;
+
+    @Field(() => Boolean, { nullable: true })
+    DefaultMessaging?: boolean;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];

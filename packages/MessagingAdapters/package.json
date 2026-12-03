@@ -32,6 +32,7 @@
     "@memberjunction/export-engine": "6.3.0-edge.2",
     "@memberjunction/global": "6.3.0-edge.2",
     "@memberjunction/interactive-component-types": "6.3.0-edge.2",
+    "@memberjunction/notifications": "6.3.0-edge.2",
     "@memberjunction/server-extensions-core": "6.3.0-edge.2",
     "@memberjunction/react-test-harness": "6.3.0-edge.2",
     "@memberjunction/generic-database-provider": "6.3.0-edge.2",

@@ -475,8 +475,7 @@ module.exports = {
 | `AllowedTenantIDs` | `string[]` | — | More tenant IDs whose Teams activities are accepted, for a Multi Tenant bot (Teams only) |
 | `MicrosoftAppType` | `string` | auto | `'SingleTenant'`, `'MultiTenant'`, or `'UserAssignedMsi'` |
 | `TeamsServiceUrl` | `string` | `https://smba.trafficmanager.net/teams/` | Teams service URL for messages the bot starts in a channel. Set it for a government cloud (Teams only) |
-| `JobAlertChannelID` | `string` | — | Teams channel ID (`19:...@thread.tacv2`) where failed scheduled job runs are posted, one thread per run (Teams only) |
-| `ForwardNotificationsToDM` | `boolean` | `false` | Send each new `MJ: User Notifications` record to the user's Teams DM. The user must have sent the bot a DM or installed the app (Teams only) |
+| `JobAlertChannelID` | `string` | — | Default Teams channel ID (`19:...@thread.tacv2`) where failed scheduled job runs are posted, one thread per run. A job with its own alert channel posts there instead (Teams only) |
 | `ReportPreviewImages` | `'Off' \| 'DirectMessages' \| 'AllChats'` | `'Off'` | Post a picture of a report after the reply. The picture is made on the server in a headless Chromium browser with the sender's data permissions. Everyone in the chat can see it, and the platform keeps it with the message. Needs a Playwright Chromium on the server (`npx playwright install chromium`) |
 
 ---
@@ -568,6 +567,30 @@ Mockups:
 - An agent can write a report's requirements before its code. Skip does this, and waits for the user to approve the requirements. A report with no code yet has nothing to run, so the picture shows the HTML mockup from the `## Mockup` section of its functional requirements. The caption ends with "(mockup)".
 - A mockup holds sample data that the agent wrote. It reads no data from MJ.
 - The mockup page runs no scripts and makes no network requests: a content security policy allows only inline styles and `data:` images and fonts, and the browser blocks all hosts. The picture is cropped to the mockup and to the first screen (1024 × 768). A mockup draws in about 1 second.
+
+### Notifications as Teams DMs
+
+MJ notifications have a Messaging channel next to in-app, email and SMS. When the Teams extension starts, it adds Teams as a chat app of this channel. The notification engine then sends each notification on the Messaging channel to the user's Teams DM: the title in bold, then the message.
+
+- The Messaging channel is off by default for every notification type (`DefaultMessaging` on `MJ: User Notification Types`).
+- A user can turn it on for a notification type in MJ Explorer, in the notification settings. This works only for a type that allows user preferences.
+- An administrator can allow or deny it for an application, a role or a user with a `MJ: Scoped Notification Configs` record (the `Messaging` column). A locked Deny keeps it off, also when the user turned it on.
+- A scheduled job sends a Teams DM only when the job sends in-app notifications (`NotifyViaInApp`).
+- A user gets these DMs only after the bot saved their DM conversation: the user sent the bot a DM or installed the app.
+- MJ Explorer shows the "Chat Apps" option in the notification settings only when a chat app, such as Teams, is set up in the server.
+
+### Failed Scheduled Jobs in a Teams Channel
+
+The bot posts each failed or timed-out scheduled job run as a new thread in a Teams channel. Team members can mention the bot in a reply to ask about the run.
+
+- A job can name its own channel. In MJ Explorer, open the job and set **Post failures to chat channel** in the Notifications section. The value is `teams:` and then the channel ID, for example `teams:19:abc123@thread.tacv2`. It is stored in `ScheduledJob.AlertChannel`.
+- A job with no channel posts to `JobAlertChannelID`, when that setting is set. When neither is set, the run is not posted.
+- When the job's value does not start with `teams:`, the server logs a warning and posts to `JobAlertChannelID`.
+- The channel post does not depend on "Notify on failure". That option controls the notification to the job's notify user.
+- The bot must be installed in the team of the channel.
+- Only runs that fail in the same server process as the bot are posted.
+
+To find a channel ID, open the channel menu in Teams and select **Get link to channel**. The link contains the ID in URL encoding, for example `19%3aabc123%40thread.tacv2`. Change `%3a` to `:` and `%40` to `@` to get `19:abc123@thread.tacv2`.
 
 ---
 

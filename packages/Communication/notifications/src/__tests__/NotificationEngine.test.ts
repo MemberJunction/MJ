@@ -13,7 +13,7 @@ const { mockRunView } = vi.hoisted(() => ({ mockRunView: vi.fn() }));
 const { mockUserInfoEngineInstance } = vi.hoisted(() => ({
   mockUserInfoEngineInstance: {
     Config: vi.fn().mockResolvedValue(undefined),
-    NotificationTypes: [] as Array<{ ID: string; Name: string; AllowUserPreference: boolean; DefaultInApp: boolean; DefaultEmail: boolean; DefaultSMS: boolean; EmailTemplateID: string | null; SMSTemplateID: string | null }>,
+    NotificationTypes: [] as Array<{ ID: string; Name: string; AllowUserPreference: boolean; DefaultInApp: boolean; DefaultEmail: boolean; DefaultSMS: boolean; DefaultMessaging?: boolean; EmailTemplateID: string | null; SMSTemplateID: string | null }>,
     GetUserPreferenceForType: vi.fn().mockReturnValue(null),
   },
 }));
@@ -340,7 +340,7 @@ describe('NotificationEngine', () => {
       });
 
       const result = await send({ inApp: true, email: true, sms: true });
-      expect(result.deliveryChannels).toEqual({ inApp: false, email: false, sms: false });
+      expect(result.deliveryChannels).toEqual({ inApp: false, email: false, sms: false, messaging: false });
     });
 
     it('applies over forceDeliveryChannels too — a ceiling is a ceiling', async () => {
@@ -367,7 +367,7 @@ describe('NotificationEngine', () => {
 
     it('changes nothing when absent', async () => {
       const result = await send(undefined);
-      expect(result.deliveryChannels).toEqual({ inApp: true, email: true, sms: false });
+      expect(result.deliveryChannels).toEqual({ inApp: true, email: true, sms: false, messaging: false });
     });
   });
 });
@@ -475,5 +475,169 @@ describe('NotificationEngine — scoped configs for locked Denies and uncached r
   it('does not query for a cached recipient', async () => {
     await send('user-1');
     expect(mockRunView).not.toHaveBeenCalled();
+  });
+});
+
+describe('NotificationEngine — chat app direct messages (Messaging channel)', () => {
+  const contextUser = { ID: 'user-1' } as InstanceType<typeof import('@memberjunction/core').UserInfo>;
+  let engine: NotificationEngine;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    engine = new NotificationEngine();
+    (engine as unknown as Record<string, boolean>)['_loaded'] = true;
+    mockUserInfoEngineInstance.NotificationTypes = [
+      { ID: 'type-1', Name: 'Agent Completion', AllowUserPreference: true, DefaultInApp: true, DefaultEmail: false, DefaultSMS: false, EmailTemplateID: null, SMSTemplateID: null },
+    ];
+    mockUserInfoEngineInstance.GetUserPreferenceForType.mockReturnValue(null);
+  });
+
+  const chatApp = (platformName = 'Teams') => ({ PlatformName: platformName, SendNotification: vi.fn().mockResolvedValue(true) });
+
+  /** Sends on the Messaging channel only. */
+  const sendToChatApps = (allowedDeliveryChannels?: SendNotificationParams['allowedDeliveryChannels']) =>
+    engine.SendNotification(
+      {
+        userId: 'user-1',
+        typeNameOrId: 'Agent Completion',
+        title: 'Report shared with you',
+        message: 'Bob shared "Q3 membership" with you.',
+        forceDeliveryChannels: { inApp: false, email: false, sms: false, messaging: true },
+        allowedDeliveryChannels,
+      },
+      contextUser,
+    );
+
+  /** Lets the sends that the engine does not wait for finish. */
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  it('sends the notification to each registered chat app as a direct message', async () => {
+    const teams = chatApp();
+    engine.RegisterMessagingSender(teams);
+
+    const result = await sendToChatApps();
+    await settle();
+
+    expect(result.messagingSent).toBe(true);
+    expect(teams.SendNotification).toHaveBeenCalledTimes(1);
+    const [user, notification] = teams.SendNotification.mock.calls[0];
+    expect(user.ID).toBe('user-1');
+    expect(notification).toEqual({ Title: 'Report shared with you', Message: 'Bob shared "Q3 membership" with you.', TypeName: 'Agent Completion' });
+  });
+
+  it('reports no direct message sent when no chat app is registered', async () => {
+    const result = await sendToChatApps();
+
+    expect(result.deliveryChannels.messaging).toBe(true);
+    expect(result.messagingSent).toBe(false);
+  });
+
+  it('does not send a direct message when the ceiling closes the Messaging channel', async () => {
+    const teams = chatApp();
+    engine.RegisterMessagingSender(teams);
+
+    const result = await sendToChatApps({ messaging: false });
+    await settle();
+
+    expect(result.deliveryChannels.messaging).toBe(false);
+    expect(teams.SendNotification).not.toHaveBeenCalled();
+  });
+
+  it('stops sending to a chat app after it is unregistered', async () => {
+    const teams = chatApp();
+    engine.RegisterMessagingSender(teams);
+    engine.UnregisterMessagingSender('Teams');
+
+    const result = await sendToChatApps();
+    await settle();
+
+    expect(result.messagingSent).toBe(false);
+    expect(teams.SendNotification).not.toHaveBeenCalled();
+  });
+
+  it('keeps one sender for each chat app: a second registration replaces the first', async () => {
+    const first = chatApp();
+    const second = chatApp();
+    engine.RegisterMessagingSender(first);
+    engine.RegisterMessagingSender(second);
+
+    await sendToChatApps();
+    await settle();
+
+    expect(first.SendNotification).not.toHaveBeenCalled();
+    expect(second.SendNotification).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the notification successful when a chat app fails to send', async () => {
+    const teams = { PlatformName: 'Teams', SendNotification: vi.fn().mockRejectedValue(new Error('Teams is down')) };
+    engine.RegisterMessagingSender(teams);
+
+    const result = await sendToChatApps();
+    await settle();
+
+    expect(result.success).toBe(true);
+    const { LogError } = await import('@memberjunction/core');
+    expect(LogError).toHaveBeenCalledWith(expect.stringContaining('Teams is down'));
+  });
+});
+
+describe('NotificationEngine — resolving the Messaging channel', () => {
+  const contextUser = { ID: 'user-1' } as InstanceType<typeof import('@memberjunction/core').UserInfo>;
+  let engine: NotificationEngine;
+
+  const messagingType = (over: { DefaultMessaging?: boolean; AllowUserPreference?: boolean } = {}) => ({
+    ID: 'type-1', Name: 'Agent Completion', AllowUserPreference: true, DefaultInApp: true, DefaultEmail: false, DefaultSMS: false,
+    DefaultMessaging: false, EmailTemplateID: null, SMSTemplateID: null, ...over,
+  });
+  const preference = (MessagingEnabled: boolean | null) => ({ Enabled: true, InAppEnabled: null, EmailEnabled: null, SMSEnabled: null, MessagingEnabled });
+  const scopedMessaging = (Messaging: 'Allow' | 'Deny', IsLocked = false) => ({
+    ID: 'cfg-messaging', NotificationTypeID: 'type-1', PrimaryScopeEntityID: null, PrimaryScopeRecordID: null, SecondaryScopes: null,
+    InApp: null, Email: null, SMS: null, Messaging, IsLocked, Priority: 0, Status: 'Active',
+  });
+  const setScoped = (rows: unknown[]) => { (engine as unknown as { _scopedConfigs: unknown[] })._scopedConfigs = rows; };
+  const send = () => engine.SendNotification({ userId: 'user-1', typeNameOrId: 'Agent Completion', title: 't', message: 'm' }, contextUser);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    engine = new NotificationEngine();
+    (engine as unknown as Record<string, boolean>)['_loaded'] = true;
+    mockUserInfoEngineInstance.GetUserPreferenceForType.mockReturnValue(null);
+    setScoped([]);
+  });
+
+  it('uses the type default', async () => {
+    mockUserInfoEngineInstance.NotificationTypes = [messagingType({ DefaultMessaging: true })];
+    expect((await send()).deliveryChannels.messaging).toBe(true);
+  });
+
+  it('follows the user preference when the type allows one', async () => {
+    mockUserInfoEngineInstance.NotificationTypes = [messagingType()];
+    mockUserInfoEngineInstance.GetUserPreferenceForType.mockReturnValue(preference(true));
+    expect((await send()).deliveryChannels.messaging).toBe(true);
+  });
+
+  it('turns on for a scoped Allow', async () => {
+    mockUserInfoEngineInstance.NotificationTypes = [messagingType()];
+    setScoped([scopedMessaging('Allow')]);
+    expect((await send()).deliveryChannels.messaging).toBe(true);
+  });
+
+  it('stays off for a role-scoped locked Deny when the roles of the recipient cannot be read', async () => {
+    mockUserInfoEngineInstance.NotificationTypes = [messagingType({ DefaultMessaging: true })];
+    setScoped([{ ...scopedMessaging('Deny', true), PrimaryScopeEntityID: 'roles-entity-id', PrimaryScopeRecordID: 'role-restricted' }]);
+    mockRunView.mockResolvedValueOnce({ Success: false, Results: [], ErrorMessage: 'db down' });
+
+    const result = await engine.SendNotification({ userId: 'user-not-cached', typeNameOrId: 'Agent Completion', title: 't', message: 'm' }, contextUser);
+
+    expect(result.deliveryChannels.messaging).toBe(false);
+  });
+
+  it('stays off against the user preference when a scoped config locks it with a Deny', async () => {
+    mockUserInfoEngineInstance.NotificationTypes = [messagingType()];
+    mockUserInfoEngineInstance.GetUserPreferenceForType.mockReturnValue(preference(true));
+    expect((await send()).deliveryChannels.messaging).toBe(true);
+
+    setScoped([scopedMessaging('Deny', true)]);
+    expect((await send()).deliveryChannels.messaging).toBe(false);
   });
 });

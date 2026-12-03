@@ -6,7 +6,7 @@
  *
  * Features:
  * - Cached notification types (loaded once, auto-refreshed on changes)
- * - User delivery preferences (In-App, Email, SMS per channel)
+ * - User delivery preferences (In-App, Email, SMS and chat app direct messages per channel)
  * - Template-based email/SMS formatting
  * - Integration with CommunicationEngine for external delivery
  * - Automatic in-app notification creation
@@ -33,7 +33,7 @@
  */
 
 export { NotificationEngine } from './NotificationEngine';
-export { SendNotificationParams, NotificationResult, DeliveryChannels } from './types';
+export { SendNotificationParams, NotificationResult, DeliveryChannels, MessagingNotification, NotificationMessagingSender } from './types';
 export {
     RegisterResourceSharedNotificationHandler,
     CreateResourceSharedHandler, createResourceSharedHandler

@@ -582,6 +582,15 @@ export interface GraphFindPathOutput {
     Message?: string;
 }
 
+/** Input of `Notifications.ListChatApps`. The operation takes no values. */
+export interface NotificationsListChatAppsInput {}
+
+/** Output of `Notifications.ListChatApps`. */
+export interface NotificationsListChatAppsOutput {
+  /** Names of the chat apps that send notifications on the Messaging channel, for example `Teams`. Empty when none is set up. */
+  PlatformNames: string[];
+}
+
 /** The control action to apply to a running/paused experiment session. */
 export type PredictiveStudioExperimentSessionAction = 'pause' | 'resume' | 'cancel';
 
@@ -2810,6 +2819,22 @@ export class GraphFindPathOperation extends BaseRemotableOperation<GraphFindPath
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
     public readonly ContractFingerprint = "ro_fp_75cf012a87110c1f";
+}
+
+// ============================================================
+// Notifications.ListChatApps — List Notification Chat Apps
+// ============================================================
+/**
+ * List Notification Chat Apps
+ * Returns the names of the chat apps, such as Teams, that send notifications on the Messaging channel in this server. The notification settings page shows the Chat Apps option only when the list is not empty. Implemented by NotificationsListChatAppsServerOperation in @memberjunction/server.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Notifications.ListChatApps'. This generated base provides the typed contract only (client-safe).
+ */
+export class NotificationsListChatAppsOperation extends BaseRemotableOperation<NotificationsListChatAppsInput, NotificationsListChatAppsOutput> {
+    public readonly OperationKey = "Notifications.ListChatApps";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_41dcf7ed4a6a056f";
 }
 
 // ============================================================

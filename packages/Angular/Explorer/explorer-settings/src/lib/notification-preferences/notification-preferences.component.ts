@@ -1,6 +1,11 @@
-import { Component, OnInit } from '@angular/core';
-import { Metadata } from '@memberjunction/core';
-import { MJUserNotificationTypeEntity, MJUserNotificationPreferenceEntity, UserInfoEngine } from '@memberjunction/core-entities';
+import { ChangeDetectorRef, Component, OnInit, inject } from '@angular/core';
+import { LogError, Metadata } from '@memberjunction/core';
+import {
+  MJUserNotificationTypeEntity,
+  MJUserNotificationPreferenceEntity,
+  NotificationsListChatAppsOperation,
+  UserInfoEngine,
+} from '@memberjunction/core-entities';
 import { SharedService } from '@memberjunction/ng-shared';
 import { UUIDsEqual } from '@memberjunction/global';
 
@@ -20,6 +25,8 @@ interface NotificationPreferenceViewModel {
   emailEnabled: boolean;
   /** Current state: SMS notifications enabled */
   smsEnabled: boolean;
+  /** Current state: chat app direct messages (Messaging channel) enabled */
+  messagingEnabled: boolean;
   /** Whether this preference has been modified by the user */
   changed: boolean;
   /** Original value for rollback: In-app enabled state */
@@ -28,18 +35,21 @@ interface NotificationPreferenceViewModel {
   originalEmailEnabled: boolean;
   /** Original value for rollback: SMS enabled state */
   originalSmsEnabled: boolean;
+  /** Original value for rollback: chat app direct messages enabled state */
+  originalMessagingEnabled: boolean;
 }
 
 /**
  * Component for managing user notification preferences.
  *
- * Displays notification types with configurable delivery channels (in-app, email, SMS).
+ * Displays notification types with configurable delivery channels (in-app, email, SMS, chat app direct messages).
  * Users can customize which channels they want to receive notifications through,
  * unless the notification type restricts user customization.
  *
  * Uses Material Design 3 (MD3) styling principles for consistent, accessible UI.
  *
  * Data flow:
+ * - Asks the server which chat apps send notifications; the Chat Apps channel shows only when there is one
  * - Loads notification types from UserInfoEngine (global cache)
  * - Loads user preferences from UserInfoEngine (per-user cache)
  * - Saves preferences using transaction groups for batch updates
@@ -74,6 +84,14 @@ export class NotificationPreferencesComponent extends BaseAngularComponent imple
   }
   HasChanges = false;
 
+  /** Names of the chat apps that the server sends notifications with, for example `Teams`. */
+  ChatAppNames: string[] = [];
+
+  /** True when the server has a chat app, so the Chat Apps channel is shown. */
+  get ShowChatApps(): boolean {
+    return this.ChatAppNames.length > 0;
+  }
+
   /** @deprecated Use {@link HasChanges}. */
   get hasChanges() {
     return this.HasChanges;
@@ -82,6 +100,8 @@ export class NotificationPreferencesComponent extends BaseAngularComponent imple
   set hasChanges(value) {
     this.HasChanges = value;
   }
+
+  private readonly cdr = inject(ChangeDetectorRef);
 
   constructor(private sharedService: SharedService) {
     super();}
@@ -102,6 +122,7 @@ export class NotificationPreferencesComponent extends BaseAngularComponent imple
   private async loadData(): Promise<void> {
     try {
       this.Loading = true;
+      const chatAppNames = this.loadChatAppNames();
 
       // UserInfoEngine is auto-configured via @RegisterForStartup()
       // NotificationEngine (server-side) loads notification types into global cache
@@ -128,6 +149,7 @@ export class NotificationPreferencesComponent extends BaseAngularComponent imple
         const inAppEnabled = existingPref?.InAppEnabled ?? type.DefaultInApp ?? true;
         const emailEnabled = existingPref?.EmailEnabled ?? type.DefaultEmail ?? false;
         const smsEnabled = existingPref?.SMSEnabled ?? type.DefaultSMS ?? false;
+        const messagingEnabled = existingPref?.MessagingEnabled ?? type.DefaultMessaging ?? false;
 
         return {
           type,
@@ -135,18 +157,38 @@ export class NotificationPreferencesComponent extends BaseAngularComponent imple
           inAppEnabled,
           emailEnabled,
           smsEnabled,
+          messagingEnabled,
           changed: false,
           originalInAppEnabled: inAppEnabled,
           originalEmailEnabled: emailEnabled,
           originalSmsEnabled: smsEnabled,
+          originalMessagingEnabled: messagingEnabled,
         };
       });
 
+      this.ChatAppNames = await chatAppNames;
       this.Loading = false;
     } catch (error: unknown) {
       this.Loading = false;
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.sharedService.CreateSimpleNotification(`Failed to load notification preferences: ${message}`, 'error', 3000);
+    } finally {
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Asks the server which chat apps send notifications. Returns an empty list when the server cannot tell. */
+  private async loadChatAppNames(): Promise<string[]> {
+    try {
+      const result = await new NotificationsListChatAppsOperation().Execute({}, { provider: this.ProviderToUse });
+      if (!result.Success) {
+        LogError(`Could not list the notification chat apps: ${result.ErrorMessage ?? 'unknown error'}`);
+        return [];
+      }
+      return result.Output?.PlatformNames ?? [];
+    } catch (error: unknown) {
+      LogError(`Could not list the notification chat apps: ${error instanceof Error ? error.message : String(error)}`);
+      return [];
     }
   }
 
@@ -157,7 +199,11 @@ export class NotificationPreferencesComponent extends BaseAngularComponent imple
    * @param vm The view model for the notification type being modified
    */
   OnChannelChange(vm: NotificationPreferenceViewModel): void {
-    vm.changed = vm.inAppEnabled !== vm.originalInAppEnabled || vm.emailEnabled !== vm.originalEmailEnabled || vm.smsEnabled !== vm.originalSmsEnabled;
+    vm.changed =
+      vm.inAppEnabled !== vm.originalInAppEnabled ||
+      vm.emailEnabled !== vm.originalEmailEnabled ||
+      vm.smsEnabled !== vm.originalSmsEnabled ||
+      vm.messagingEnabled !== vm.originalMessagingEnabled;
     this.HasChanges = this.ViewModels.some((v) => v.changed);
   }
 
@@ -194,12 +240,13 @@ export class NotificationPreferencesComponent extends BaseAngularComponent imple
         }
 
         // Set Enabled based on whether any channel is enabled
-        pref.Enabled = vm.inAppEnabled || vm.emailEnabled || vm.smsEnabled;
+        pref.Enabled = vm.inAppEnabled || vm.emailEnabled || vm.smsEnabled || vm.messagingEnabled;
 
         // Set the boolean channel fields
         pref.InAppEnabled = vm.inAppEnabled;
         pref.EmailEnabled = vm.emailEnabled;
         pref.SMSEnabled = vm.smsEnabled;
+        pref.MessagingEnabled = vm.messagingEnabled;
         pref.TransactionGroup = transGroup;
         // Don't await - Save() with transaction group queues immediately
         pref.Save();
@@ -216,6 +263,7 @@ export class NotificationPreferencesComponent extends BaseAngularComponent imple
           vm.originalInAppEnabled = vm.inAppEnabled;
           vm.originalEmailEnabled = vm.emailEnabled;
           vm.originalSmsEnabled = vm.smsEnabled;
+          vm.originalMessagingEnabled = vm.messagingEnabled;
           vm.changed = false;
         });
 
@@ -243,6 +291,7 @@ export class NotificationPreferencesComponent extends BaseAngularComponent imple
       vm.inAppEnabled = vm.originalInAppEnabled;
       vm.emailEnabled = vm.originalEmailEnabled;
       vm.smsEnabled = vm.originalSmsEnabled;
+      vm.messagingEnabled = vm.originalMessagingEnabled;
       vm.changed = false;
     });
     this.HasChanges = false;

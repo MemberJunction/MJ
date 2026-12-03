@@ -79,12 +79,20 @@ vi.mock('@slack/web-api', () => ({
     WebClient: vi.fn()
 }));
 
+const notificationEngine = vi.hoisted(() => ({
+    RegisterMessagingSender: vi.fn(),
+    UnregisterMessagingSender: vi.fn(),
+}));
+
+vi.mock('@memberjunction/notifications', () => ({
+    NotificationEngine: { get Instance() { return notificationEngine; } },
+}));
+
 // ─── Import after mocks ─────────────────────────────────────────────────────
 
 import { TeamsMessagingExtension } from '../teams/TeamsMessagingExtension.js';
 import { TeamsAdapter } from '../teams/TeamsAdapter.js';
 import { TeamsJobAlerts } from '../teams/TeamsJobAlerts.js';
-import { TeamsNotificationForwarder } from '../teams/TeamsNotificationForwarder.js';
 import { ServerExtensionConfig } from '@memberjunction/server-extensions-core';
 
 // ─── Test helpers ────────────────────────────────────────────────────────────
@@ -265,15 +273,22 @@ describe('TeamsMessagingExtension', () => {
             expect(stop).toHaveBeenCalledTimes(1);
         });
 
-        it('forwards new user notifications to Teams DMs when turned on, and stops on shutdown', async () => {
-            const start = vi.spyOn(TeamsNotificationForwarder.prototype, 'Start').mockImplementation(() => undefined);
-            const stop = vi.spyOn(TeamsNotificationForwarder.prototype, 'Stop').mockImplementation(() => undefined);
+        it('watches for failed job runs when no default alert channel is set, so a job can name its own channel', async () => {
+            const start = vi.spyOn(TeamsJobAlerts.prototype, 'Start').mockImplementation(() => undefined);
 
-            await extension.Initialize(createMockApp(), createConfig({ ForwardNotificationsToDM: true }));
+            await extension.Initialize(createMockApp(), createConfig());
+
             expect(start).toHaveBeenCalledTimes(1);
+        });
+    });
+
+    describe('notifications', () => {
+        it('adds Teams as a chat app of the Messaging notification channel, and removes it on shutdown', async () => {
+            await extension.Initialize(createMockApp(), createConfig());
+            expect(notificationEngine.RegisterMessagingSender).toHaveBeenCalledWith(expect.objectContaining({ PlatformName: 'Teams' }));
 
             await extension.Shutdown();
-            expect(stop).toHaveBeenCalledTimes(1);
+            expect(notificationEngine.UnregisterMessagingSender).toHaveBeenCalledWith('Teams');
         });
     });
 

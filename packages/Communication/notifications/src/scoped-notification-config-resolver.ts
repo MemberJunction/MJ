@@ -36,6 +36,8 @@ export interface ScopedNotificationConfigRow {
   InApp: ChannelAccess;
   Email: ChannelAccess;
   SMS: ChannelAccess;
+  /** The Messaging channel: a direct message from each registered chat app, such as Microsoft Teams. */
+  Messaging: ChannelAccess;
   IsLocked: boolean;
   /**
    * Reserved. Rows are sorted by it inside a specificity level, but `decide()` gives Deny the win over Allow at
@@ -64,6 +66,7 @@ export interface ScopedChannelDecisions {
   inApp: ScopedChannelDecision;
   email: ScopedChannelDecision;
   sms: ScopedChannelDecision;
+  messaging: ScopedChannelDecision;
   /** The rows that took part, most specific first, for logging and tests. */
   rows: ScopedNotificationConfigRow[];
 }
@@ -109,6 +112,7 @@ export class ScopedNotificationConfigResolver {
       inApp: this.decide(inScope, (c) => c.InApp),
       email: this.decide(inScope, (c) => c.Email),
       sms: this.decide(inScope, (c) => c.SMS),
+      messaging: this.decide(inScope, (c) => c.Messaging),
       rows: inScope,
     };
   }

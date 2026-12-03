@@ -219,20 +219,12 @@ export interface MessagingAdapterSettings {
     TeamsServiceUrl?: string;
 
     /**
-     * Teams channel ID (`19:...@thread.tacv2`) where failed scheduled job runs are posted, one
-     * thread per run. The team ID is the ID of its General channel. When omitted, no alerts are posted.
+     * Default Teams channel ID (`19:...@thread.tacv2`) where failed scheduled job runs are posted, one
+     * thread per run. A job that sets `AlertChannel` to `teams:<channel id>` posts to that channel instead.
+     * The team ID is the ID of its General channel. When omitted, only jobs that name a channel are posted.
      * Only runs that fail in the same server process are seen. Only needed for Teams adapters.
      */
     JobAlertChannelID?: string;
-
-    /**
-     * Send each new `MJ: User Notifications` record to the user's Teams DM. A user gets these DMs
-     * only after sending the bot a DM or installing the app. Only notifications created in the same
-     * server process are seen. Only needed for Teams adapters.
-     *
-     * @default false
-     */
-    ForwardNotificationsToDM?: boolean;
 
     /**
      * Where the bot posts a picture of a report (a Component or Report artifact) or of an HTML, SVG

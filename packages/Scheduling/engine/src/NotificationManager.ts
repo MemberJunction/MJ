@@ -93,10 +93,10 @@ export class NotificationManager {
             }, ContextUser);
 
             if (result.success) {
-                const { inApp, email, sms } = result.deliveryChannels;
+                const { inApp, email, sms, messaging } = result.deliveryChannels;
                 // All-false here means the recipient opted out (or the type disables every
                 // channel). That is a decision, not a failure — no fallback.
-                return inApp || email || sms;
+                return inApp || email || sms || messaging === true;
             }
             LogStatus(
                 `[NotificationManager] NotificationEngine could not deliver "${Content.Subject}" ` +
@@ -121,13 +121,16 @@ export class NotificationManager {
      * A channel the job did not list is explicitly `false` — the ceiling has to be closed, not
      * merely silent, or a type default would deliver on a channel nobody asked for. SMS is always
      * closed: a scheduled job has no way to request it today, so leaving it open would let a type
-     * default text someone about a nightly sync.
+     * default text someone about a nightly sync. A chat app direct message (the Messaging channel)
+     * follows in-app: a job has no toggle of its own for it.
      */
-    private static channelCeiling(channels: NotificationChannel[]): { inApp: boolean; email: boolean; sms: boolean } {
+    private static channelCeiling(channels: NotificationChannel[]): { inApp: boolean; email: boolean; sms: boolean; messaging: boolean } {
+        const inApp = channels.includes('InApp');
         return {
-            inApp: channels.includes('InApp'),
+            inApp,
             email: channels.includes('Email'),
             sms: false,
+            messaging: inApp,
         };
     }
 

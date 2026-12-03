@@ -3,7 +3,7 @@
  * thread, and the thread is saved as an MJ conversation linked to the run.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { BaseEntity, BaseEntityEvent, UserInfo } from '@memberjunction/core';
+import { BaseEntity, BaseEntityEvent, LogWarning, UserInfo } from '@memberjunction/core';
 import { MJEventType, MJGlobal } from '@memberjunction/global';
 import type { MJScheduledJobRunEntity } from '@memberjunction/core-entities';
 
@@ -28,6 +28,7 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
         },
         LogError: vi.fn(),
         LogStatus: vi.fn(),
+        LogWarning: vi.fn(),
     };
 });
 
@@ -36,6 +37,7 @@ import { TeamsJobAlerts } from '../teams/TeamsJobAlerts.js';
 const serviceAccount = { ID: 'svc-1', Email: 'bot@company.com', Name: 'Service Account' } as UserInfo;
 const alertChannelId = '19:alerts@thread.tacv2';
 const alertThreadId = `${alertChannelId};messageid=1700000000001`;
+const jobChannelId = '19:job@thread.tacv2';
 
 /** Minimal stand-in for a saved `MJ: Scheduled Job Runs` record. */
 function jobRun(status: MJScheduledJobRunEntity['Status'], jobName: string | null = 'Nightly sync'): MJScheduledJobRunEntity {
@@ -162,10 +164,72 @@ describe('TeamsJobAlerts', () => {
 
         expect(handled).toHaveBeenCalledTimes(1);
     });
+
+    describe('channel of the job', () => {
+        it.each([`teams:${jobChannelId}`, `Teams:${jobChannelId}`, ` teams:${jobChannelId} `])(
+            'posts to the channel the job names in %j',
+            async (alertChannel) => {
+                const poster = fakePoster();
+                data.getEntityObject.mockResolvedValue(conversationRow());
+                lookupResults([], [{ ID: 'job-1', Name: 'Nightly sync', AlertChannel: alertChannel }]);
+                alerts = new TeamsJobAlerts(poster, alertChannelId, serviceAccount);
+
+                await alerts.HandleRunSaved(jobRun('Failed'));
+
+                expect(poster.StartChannelThread).toHaveBeenCalledTimes(1);
+                expect(poster.StartChannelThread.mock.calls[0][0]).toBe(jobChannelId);
+                const [batch] = data.runViews.mock.calls[0] as [Array<{ EntityName: string; Fields: string[] }>];
+                expect(batch[1].EntityName).toBe('MJ: Scheduled Jobs');
+                expect(batch[1].Fields).toContain('AlertChannel');
+            }
+        );
+
+        it('posts to the channel the job names when the server has no default channel', async () => {
+            const poster = fakePoster();
+            data.getEntityObject.mockResolvedValue(conversationRow());
+            lookupResults([], [{ ID: 'job-1', Name: 'Nightly sync', AlertChannel: `teams:${jobChannelId}` }]);
+            alerts = new TeamsJobAlerts(poster, null, serviceAccount);
+
+            await alerts.HandleRunSaved(jobRun('Failed'));
+
+            expect(poster.StartChannelThread).toHaveBeenCalledTimes(1);
+            expect(poster.StartChannelThread.mock.calls[0][0]).toBe(jobChannelId);
+        });
+
+        it('does not post when neither the job nor the server names a channel', async () => {
+            const poster = fakePoster();
+            lookupResults([], [{ ID: 'job-1', Name: 'Nightly sync', AlertChannel: null }]);
+            alerts = new TeamsJobAlerts(poster, null, serviceAccount);
+
+            await alerts.HandleRunSaved(jobRun('Failed'));
+
+            expect(poster.StartChannelThread).not.toHaveBeenCalled();
+            expect(data.getEntityObject).not.toHaveBeenCalled();
+        });
+
+        it.each(['slack:C0123ABCD', jobChannelId, 'teams:', 'teams:   '])(
+            'posts to the default channel and logs a warning when Teams cannot use %j',
+            async (alertChannel) => {
+                const poster = fakePoster();
+                data.getEntityObject.mockResolvedValue(conversationRow());
+                lookupResults([], [{ ID: 'job-1', Name: 'Nightly sync', AlertChannel: alertChannel }]);
+                alerts = new TeamsJobAlerts(poster, alertChannelId, serviceAccount);
+
+                await alerts.HandleRunSaved(jobRun('Failed'));
+
+                expect(poster.StartChannelThread).toHaveBeenCalledTimes(1);
+                expect(poster.StartChannelThread.mock.calls[0][0]).toBe(alertChannelId);
+                expect(LogWarning).toHaveBeenCalledWith(expect.stringContaining('job-1'));
+            }
+        );
+    });
 });
 
 /** Results of the alert lookup: existing alert conversations of the run, then the run's job. */
-function lookupResults(alertConversations: Array<{ ID: string }>, jobs: Array<{ ID: string; Name: string }>): void {
+function lookupResults(
+    alertConversations: Array<{ ID: string }>,
+    jobs: Array<{ ID: string; Name: string; AlertChannel?: string | null }>
+): void {
     data.runViews.mockResolvedValue([
         { Success: true, Results: alertConversations },
         { Success: true, Results: jobs },

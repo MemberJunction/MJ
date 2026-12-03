@@ -114,6 +114,12 @@
                     Notify on failure
                 </label>
             </div>
+            <div class="form-group">
+                <label for="jobAlertChannel">Post failures to chat channel</label>
+                <input id="jobAlertChannel" type="text" [(ngModel)]="AlertChannel"
+                       placeholder="teams:19:...@thread.tacv2" />
+                <div class="hint">Leave empty to use the default alert channel.</div>
+            </div>
         </div>
 
         <!-- Statistics (edit mode only) -->

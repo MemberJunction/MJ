@@ -57,9 +57,9 @@ const params = (over: Partial<ScheduledJobNotificationParams> = {}): ScheduledJo
 });
 
 /** The engine delivered on exactly these channels. */
-const delivered = (over: Partial<{ inApp: boolean; email: boolean; sms: boolean }> = {}) => ({
+const delivered = (over: Partial<{ inApp: boolean; email: boolean; sms: boolean; messaging: boolean }> = {}) => ({
     success: true,
-    deliveryChannels: { inApp: true, email: false, sms: false, ...over },
+    deliveryChannels: { inApp: true, email: false, sms: false, messaging: false, ...over },
 });
 
 const sentParams = (): SendNotificationParams => sendNotification.mock.calls[0][0];
@@ -105,12 +105,18 @@ describe('the job\'s channel toggles are a ceiling, never an escalation', () => 
         // Not merely silent — closed. A silent channel would let the notification TYPE's default
         // deliver an email for a job whose author explicitly left email off.
         await NotificationManager.SendScheduledJobNotification(params({ Channels: ['InApp'] }));
-        expect(sentParams().allowedDeliveryChannels).toEqual({ inApp: true, email: false, sms: false });
+        expect(sentParams().allowedDeliveryChannels).toEqual({ inApp: true, email: false, sms: false, messaging: true });
     });
 
     it('opens both when the job asked for both', async () => {
         await NotificationManager.SendScheduledJobNotification(params({ Channels: ['Email', 'InApp'] }));
-        expect(sentParams().allowedDeliveryChannels).toEqual({ inApp: true, email: true, sms: false });
+        expect(sentParams().allowedDeliveryChannels).toEqual({ inApp: true, email: true, sms: false, messaging: true });
+    });
+
+    it('lets chat app direct messages through only when the job asked for in-app', async () => {
+        // A job has no own toggle for chat apps; a direct message is an in-app message in the chat app.
+        await NotificationManager.SendScheduledJobNotification(params({ Channels: ['Email'] }));
+        expect(sentParams().allowedDeliveryChannels?.messaging).toBe(false);
     });
 
     it('always closes SMS — a job has no way to ask for it', async () => {
@@ -145,6 +151,11 @@ describe('an opted-out recipient is a decision, not a failure', () => {
     it('reports delivered when any single channel got through', async () => {
         sendNotification.mockResolvedValue(delivered({ inApp: false, email: true }));
         expect(await NotificationManager.SendScheduledJobNotification(params({ Channels: ['Email'] }))).toBe(true);
+    });
+
+    it('reports delivered when only a chat app direct message got through', async () => {
+        sendNotification.mockResolvedValue(delivered({ inApp: false, messaging: true }));
+        expect(await NotificationManager.SendScheduledJobNotification(params())).toBe(true);
     });
 });
 

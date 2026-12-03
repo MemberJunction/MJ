@@ -111820,6 +111820,19 @@ export class MJScheduledJobEntity extends BaseEntity<MJScheduledJobEntityType> {
     }
 
     /**
+    * * Field Name: AlertChannel
+    * * Display Name: Alert Channel
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Chat channel that gets the failed and timed-out runs of this job. The value names the chat app, then the channel, for example teams:19:abc@thread.tacv2. When empty, the chat app uses its default alert channel.
+    */
+    get AlertChannel(): string | null {
+        return this.Get('AlertChannel');
+    }
+    set AlertChannel(value: string | null) {
+        this.Set('AlertChannel', value);
+    }
+
+    /**
     * * Field Name: JobType
     * * Display Name: Job Type
     * * SQL Data Type: nvarchar(100)
@@ -112285,6 +112298,23 @@ export class MJScopedNotificationConfigEntity extends BaseEntity<MJScopedNotific
     */
     get __mj_UpdatedAt(): Date {
         return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: Messaging
+    * * Display Name: Messaging
+    * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Allow
+    *   * Deny
+    * * Description: The Messaging channel (a chat app direct message, such as Microsoft Teams): Allow, Deny, or NULL to leave it to the next row.
+    */
+    get Messaging(): 'Allow' | 'Deny' | null {
+        return this.Get('Messaging');
+    }
+    set Messaging(value: 'Allow' | 'Deny' | null) {
+        this.Set('Messaging', value);
     }
 
     /**
@@ -123619,6 +123649,19 @@ export class MJUserNotificationPreferenceEntity extends BaseEntity<MJUserNotific
     }
 
     /**
+    * * Field Name: MessagingEnabled
+    * * Display Name: Messaging Enabled
+    * * SQL Data Type: bit
+    * * Description: User preference for chat app direct messages (Messaging channel, such as Microsoft Teams) (NULL = use default)
+    */
+    get MessagingEnabled(): boolean | null {
+        return this.Get('MessagingEnabled');
+    }
+    set MessagingEnabled(value: boolean | null) {
+        this.Set('MessagingEnabled', value);
+    }
+
+    /**
     * * Field Name: User
     * * Display Name: User Name
     * * SQL Data Type: nvarchar(100)
@@ -123855,6 +123898,20 @@ export class MJUserNotificationTypeEntity extends BaseEntity<MJUserNotificationT
     */
     get __mj_UpdatedAt(): Date {
         return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: DefaultMessaging
+    * * Display Name: Default Messaging
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether chat app direct messages (Messaging channel, such as Microsoft Teams) are enabled by default for this type
+    */
+    get DefaultMessaging(): boolean {
+        return this.Get('DefaultMessaging');
+    }
+    set DefaultMessaging(value: boolean) {
+        this.Set('DefaultMessaging', value);
     }
 
     /**

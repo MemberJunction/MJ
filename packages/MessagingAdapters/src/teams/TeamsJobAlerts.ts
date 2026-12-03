@@ -3,19 +3,25 @@
  * @description Posts failed scheduled job runs to a Teams channel.
  */
 
-import { IMetadataProvider, IRunViewProvider, LogError, LogStatus, Metadata, RunView, UserInfo } from '@memberjunction/core';
-import { MJConversationEntity, MJScheduledJobRunEntity } from '@memberjunction/core-entities';
+import { IMetadataProvider, IRunViewProvider, LogError, LogStatus, LogWarning, Metadata, RunView, UserInfo } from '@memberjunction/core';
+import { MJConversationEntity, MJScheduledJobEntity, MJScheduledJobRunEntity } from '@memberjunction/core-entities';
 import { EscapeSQLString, UUIDSet } from '@memberjunction/global';
 import { TeamsAdapter, TeamsChannelThread } from './TeamsAdapter.js';
 import { OnEntitySaved } from './entity-save-events.js';
 
 const JOB_RUNS_ENTITY = 'MJ: Scheduled Job Runs';
 
+/** Start of a `ScheduledJob.AlertChannel` value that names a Teams channel, for example `teams:19:abc@thread.tacv2`. */
+const TEAMS_CHANNEL_PREFIX = 'teams:';
+
 /** Run statuses that are posted as alerts. */
 const ALERT_STATUSES: ReadonlySet<MJScheduledJobRunEntity['Status']> = new Set<MJScheduledJobRunEntity['Status']>(['Failed', 'Timeout']);
 
 /**
  * Posts each failed scheduled job run as a new thread in a Teams channel.
+ *
+ * The channel is the job's `AlertChannel` when it holds a Teams value (`teams:<channel id>`).
+ * Otherwise it is the default alert channel. A run is not posted when there is neither.
  *
  * Each alert thread is saved as an `MJ: Conversations` record owned by the alert user:
  * `ExternalID` is the Teams thread ID, `Description` is the alert text, and
@@ -33,13 +39,13 @@ export class TeamsJobAlerts {
 
     /**
      * @param poster - Teams adapter that starts the alert threads.
-     * @param channelId - Teams channel for the alerts (`19:...@thread.tacv2`).
+     * @param defaultChannelId - Teams channel (`19:...@thread.tacv2`) for jobs that do not name one, or `null` for none.
      * @param alertUser - MJ user that owns the alert conversations, normally the bot's service account.
      * @param provider - Data provider to use. Defaults to the process default provider.
      */
     constructor(
         private readonly poster: Pick<TeamsAdapter, 'StartChannelThread'>,
-        private readonly channelId: string,
+        private readonly defaultChannelId: string | null,
         private readonly alertUser: UserInfo,
         private readonly provider?: IMetadataProvider & IRunViewProvider
     ) {}
@@ -78,8 +84,12 @@ export class TeamsJobAlerts {
             if (lookup.AlreadyAlerted) {
                 return;
             }
+            const channelId = this.resolveChannel(run.ScheduledJobID, lookup.AlertChannel);
+            if (!channelId) {
+                return;
+            }
             const markdown = this.formatAlert(run, lookup.JobName);
-            const thread = await this.poster.StartChannelThread(this.channelId, markdown);
+            const thread = await this.poster.StartChannelThread(channelId, markdown);
             if (thread) {
                 await this.saveAlertThread(run, lookup.JobName, thread, markdown, jobRunsEntityId, recordId);
             }
@@ -93,15 +103,42 @@ export class TeamsJobAlerts {
     }
 
     /**
-     * Finds whether the run already has an alert conversation, and the name of its job (a saved run
-     * does not always carry the job name). Throws when the alert lookup fails.
+     * Returns the Teams channel for a run of the job: the job's own channel, else the default channel.
+     * Logs a warning when the job names a channel that Teams cannot use.
+     */
+    private resolveChannel(jobId: string, alertChannel: MJScheduledJobEntity['AlertChannel']): string | null {
+        const value = alertChannel?.trim();
+        if (!value) {
+            return this.defaultChannelId;
+        }
+        const channelId = TeamsJobAlerts.parseTeamsChannel(value);
+        if (channelId) {
+            return channelId;
+        }
+        const fallback = this.defaultChannelId ? 'the alert goes to the default alert channel' : 'the alert is not posted';
+        LogWarning(`Teams: job ${jobId} has alert channel "${value}", which is not a Teams value (${TEAMS_CHANNEL_PREFIX}<channel id>), so ${fallback}`);
+        return this.defaultChannelId;
+    }
+
+    /** Returns the channel ID of a `teams:<channel id>` value, or `null` when the value is not one. */
+    private static parseTeamsChannel(value: string): string | null {
+        if (value.slice(0, TEAMS_CHANNEL_PREFIX.length).toLowerCase() !== TEAMS_CHANNEL_PREFIX) {
+            return null;
+        }
+        return value.slice(TEAMS_CHANNEL_PREFIX.length).trim() || null;
+    }
+
+    /**
+     * Finds whether the run already has an alert conversation, and the name and alert channel of its
+     * job (a saved run does not always carry the job name). Throws when the alert lookup fails.
      */
     private async lookUpRun(
         run: MJScheduledJobRunEntity,
         jobRunsEntityId: string,
         recordId: string
-    ): Promise<{ AlreadyAlerted: boolean; JobName: string }> {
-        const [alerts, jobs] = await new RunView(this.provider ?? null).RunViews<{ ID: string; Name?: string | null }>([
+    ): Promise<{ AlreadyAlerted: boolean; JobName: string; AlertChannel: MJScheduledJobEntity['AlertChannel'] }> {
+        type LookupRow = { ID: string; Name?: string | null; AlertChannel?: MJScheduledJobEntity['AlertChannel'] };
+        const [alerts, jobs] = await new RunView(this.provider ?? null).RunViews<LookupRow>([
             {
                 EntityName: 'MJ: Conversations',
                 ExtraFilter: `UserID='${EscapeSQLString(this.alertUser.ID)}' AND LinkedEntityID='${EscapeSQLString(jobRunsEntityId)}' ` +
@@ -113,7 +150,7 @@ export class TeamsJobAlerts {
             {
                 EntityName: 'MJ: Scheduled Jobs',
                 ExtraFilter: `ID='${EscapeSQLString(run.ScheduledJobID)}'`,
-                Fields: ['ID', 'Name'],
+                Fields: ['ID', 'Name', 'AlertChannel'],
                 ResultType: 'simple',
                 MaxRows: 1,
             },
@@ -121,8 +158,9 @@ export class TeamsJobAlerts {
         if (!alerts?.Success) {
             throw new Error(alerts?.ErrorMessage ?? 'Conversations lookup failed');
         }
-        const jobName = run.ScheduledJob ?? (jobs?.Success ? jobs.Results[0]?.Name : null) ?? run.ScheduledJobID;
-        return { AlreadyAlerted: alerts.Results.length > 0, JobName: jobName };
+        const job = jobs?.Success ? jobs.Results[0] : undefined;
+        const jobName = run.ScheduledJob ?? job?.Name ?? run.ScheduledJobID;
+        return { AlreadyAlerted: alerts.Results.length > 0, JobName: jobName, AlertChannel: job?.AlertChannel ?? null };
     }
 
     /** The alert text, in Markdown. */
