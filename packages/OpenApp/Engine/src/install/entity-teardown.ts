@@ -174,7 +174,12 @@ export async function EnumerateMjEntityFkGraph(
   callbacks?: AppInstallCallbacks,
 ): Promise<FkEdge[]> {
   const sql = dbProvider.Dialect.ForeignKeyGraphSQL(mjSchema);
-  const rows = await dbProvider.ExecuteSQL<Record<string, unknown>>(sql);
+  const rows = await dbProvider.ExecuteSQL<Record<string, unknown>>(
+    sql,
+    undefined,
+    { description: 'OpenApp enumerate FK graph' },
+    dbProvider.CurrentUser,
+  );
   const edges: FkEdge[] = [];
   const composite = new Set<string>();
   for (const r of rows ?? []) {
@@ -218,6 +223,9 @@ export async function ReportTeardownPlan(
     try {
       const rows = await dbProvider.ExecuteSQL<Record<string, unknown>>(
         `SELECT COUNT(*) AS n FROM ${dialect.QuoteSchema(mjSchema, p.table)} WHERE ${p.where}`,
+        undefined,
+        { description: `OpenApp teardown count ${p.table}` },
+        dbProvider.CurrentUser,
       );
       const n = rows && rows[0] ? Number(rows[0].n) : 0;
       if (n > 0) {
@@ -262,7 +270,12 @@ export async function ExecTeardownBatch(
 ): Promise<void> {
   const script = BuildTeardownBatchScript(dialect, statements);
   if (!script) return;
-  await dbProvider.ExecuteSQL<Record<string, unknown>>(script);
+  await dbProvider.ExecuteSQL<Record<string, unknown>>(
+    script,
+    undefined,
+    { isMutation: true, description: 'OpenApp entity metadata teardown batch' },
+    dbProvider.CurrentUser,
+  );
 }
 
 /**

@@ -30,6 +30,11 @@ vi.mock('@memberjunction/core', () => ({
             },
         },
     },
+    RLSSessionContext: {
+        Instance: {
+            RunWithUser: <T>(_user: object | null | undefined, fn: () => T): T => fn(),
+        },
+    },
     UserInfo: class {
         ID: string;
         Name: string;

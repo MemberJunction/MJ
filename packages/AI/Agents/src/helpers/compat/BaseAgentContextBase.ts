@@ -577,6 +577,8 @@ export abstract class BaseAgentContextBase extends BaseAgentDeprecatedDelegates 
             set InjectedMemory(v) { self._injectedMemory = v; },
             get InjectedRAG() { return self._injectedRAG; },
             set InjectedRAG(v) { self._injectedRAG = v; },
+            get CanonContext() { return self._canonContext; },
+            set CanonContext(v) { self._canonContext = v; },
             get OpeningRequest() { return self._openingRequest; },
             set OpeningRequest(v) { self._openingRequest = v; },
             get IsOpeningTurn() { return self._isOpeningTurn; },
