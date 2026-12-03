@@ -923,6 +923,9 @@ export abstract class BaseMessagingAdapter {
         threadHistory: IncomingMessage[] = [],
         rememberedAgentId?: string
     ): Promise<ResolveAgentResult> {
+        if (this.settings.LockToDefaultAgent) {
+            return this.resolveLockedAgent(contextUser, rememberedAgentId);
+        }
         const mentionedNames = message.MentionedAgentNames ?? [];
 
         if (mentionedNames.length === 0) {
@@ -956,6 +959,20 @@ export abstract class BaseMessagingAdapter {
             }
             if (rememberedOutcome.refusalMessage) {
                 return { agent: null, multiAgentNote: null, refusalMessage: rememberedOutcome.refusalMessage };
+            }
+        }
+        return this.authorizeDefaultAgent(contextUser, null);
+    }
+
+    /** The agent of a locked adapter: the thread's remembered agent, else the default agent. */
+    private async resolveLockedAgent(contextUser: UserInfo, rememberedAgentId?: string): Promise<ResolveAgentResult> {
+        if (rememberedAgentId) {
+            const remembered = await this.resolveRememberedAgent(rememberedAgentId, contextUser);
+            if (remembered.agent) {
+                return { agent: remembered.agent, multiAgentNote: null };
+            }
+            if (remembered.refusalMessage) {
+                return { agent: null, multiAgentNote: null, refusalMessage: remembered.refusalMessage };
             }
         }
         return this.authorizeDefaultAgent(contextUser, null);

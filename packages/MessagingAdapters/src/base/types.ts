@@ -165,6 +165,14 @@ export interface MessagingAdapterSettings {
     DisableDelegation?: boolean;
 
     /**
+     * Pins the adapter to {@link DefaultAgentName}. A message with no thread agent goes to the default
+     * agent, and agent names in the message or the thread never select an agent. A thread follow-up
+     * goes to the agent that last answered in the thread, so after a handoff the agent that took over
+     * continues. Agent bots, which serve one agent, set it to true.
+     */
+    LockToDefaultAgent?: boolean;
+
+    /**
      * Slash command to agent name mapping for Slack.
      * Keys are command names (e.g., `/research`), values are MJ Agent names.
      *

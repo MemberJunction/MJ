@@ -263,10 +263,11 @@ class TestAdapter extends BaseMessagingAdapter {
     public async testResolveAgent(
         msg: IncomingMessage,
         threadHistory: IncomingMessage[] = [],
-        user?: UserInfo
+        user?: UserInfo,
+        rememberedAgentId?: string,
     ): Promise<ResolveAgentResult> {
         // Use specified user or fallbackContextUser for testing; Initialize() must be called first
-        return this.resolveAgent(msg, user ?? this.fallbackContextUser!, threadHistory);
+        return this.resolveAgent(msg, user ?? this.fallbackContextUser!, threadHistory, rememberedAgentId);
     }
 
     public testMatchAgentMentions(text: string): string[] {
@@ -1220,6 +1221,38 @@ describe('BaseMessagingAdapter', () => {
             const result = await adapter.testResolveAgent(msg, threadHistory);
             // Should use default agent (first result from loadDefaultAgent mock)
             expect((result.agent as Record<string, unknown>).Name).toBe('Default Agent');
+        });
+    });
+
+    describe('LockToDefaultAgent', () => {
+        let locked: TestAdapter;
+
+        beforeEach(async () => {
+            locked = new TestAdapter({ ...defaultSettings, LockToDefaultAgent: true });
+            await locked.Initialize();
+        });
+
+        it('does not switch agents when the message names another agent', async () => {
+            const result = await locked.testResolveAgent(createMessage({ MentionedAgentNames: ['Research Bot'] }));
+            expect((result.agent as Record<string, unknown>).Name).toBe('Default Agent');
+            expect(result.multiAgentNote).toBeNull();
+        });
+
+        it('does not switch agents when the thread history names another agent', async () => {
+            const history = [createMessage({ Text: 'Research Bot, find the numbers', MentionedAgentNames: ['Research Bot'] })];
+            const result = await locked.testResolveAgent(createMessage({ MentionedAgentNames: [] }), history);
+            expect((result.agent as Record<string, unknown>).Name).toBe('Default Agent');
+        });
+
+        it('sends a thread follow-up to the agent that last answered, even when the message names another agent', async () => {
+            const research = defaultTestAgents.find((agent) => agent.Name === 'Research Bot');
+            const result = await locked.testResolveAgent(
+                createMessage({ MentionedAgentNames: ['Marketing Agent'] }),
+                [],
+                undefined,
+                String(research?.ID),
+            );
+            expect((result.agent as Record<string, unknown>).Name).toBe('Research Bot');
         });
     });
 
