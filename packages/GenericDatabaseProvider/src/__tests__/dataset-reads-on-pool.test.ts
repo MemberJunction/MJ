@@ -66,9 +66,10 @@ describe('dataset reads and the ambient transaction (MJ#4514)', () => {
         expect(provider.batchOptions.map(o => o?.ignoreAmbientTransaction)).toEqual([true]);
     });
 
-    it('MJ_Metadata: the status read runs on the pool too', async () => {
+    it('MJ_Metadata: the status items read and the status batch both run on the pool too', async () => {
         await provider.GetDatasetStatusByName('MJ_Metadata', undefined, user);
         expect(provider.sqlOptions.map(o => o?.ignoreAmbientTransaction)).toEqual([true]);
+        expect(provider.batchOptions.map(o => o?.ignoreAmbientTransaction)).toEqual([true]);
     });
 
     it('any other dataset keeps joining the ambient transaction', async () => {
