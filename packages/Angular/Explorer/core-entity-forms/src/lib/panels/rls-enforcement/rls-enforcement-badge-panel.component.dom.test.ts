@@ -35,13 +35,14 @@ describe('RLSEnforcementBadgePanel (DOM)', () => {
         expect(badge.textContent).toContain('Native DB RLS');
         expect(badge.className).toContain('rls-badge--native');
         expect(fixture.nativeElement.querySelector('[data-testid="rls-application-warning"]')).toBeNull();
+        expect(fixture.nativeElement.querySelector('[data-testid="rls-view-note"]')).toBeNull();
     });
 
-    it('renders View badge and surfaces deterministic reasons in hover title', () => {
+    it('renders View badge, surfaces deterministic reasons in hover title, and shows plain write-scope note', () => {
         const fixture = renderPanel({
             EnforcementLayer: 'View',
             EnforcementAnalysis: JSON.stringify({
-                ClassifierVersion: '1.0.0',
+                ClassifierVersion: '1.1.0',
                 Platforms: {
                     sqlserver: { Layer: 'View', Reasons: ['Column RootParentID is a view-only field'] },
                     postgresql: { Layer: 'View', Reasons: ['Column RootParentID is a view-only field'] },
@@ -53,6 +54,9 @@ describe('RLSEnforcementBadgePanel (DOM)', () => {
         expect(badge.textContent).toContain('Filtered View Wrapper');
         expect(badge.getAttribute('title')).toContain('RootParentID');
         expect(fixture.nativeElement.querySelector('[data-testid="rls-application-warning"]')).toBeNull();
+        const viewNote = fixture.nativeElement.querySelector('[data-testid="rls-view-note"]') as HTMLElement;
+        expect(viewNote).not.toBeNull();
+        expect(viewNote.textContent).toContain('application-layer enforced');
     });
 
     it('renders Application-Only warning badge and role="alert" banner for Application layer', () => {

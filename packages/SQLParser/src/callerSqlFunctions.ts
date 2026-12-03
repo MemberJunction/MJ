@@ -259,3 +259,249 @@ function unquote(text: string): string {
 function matches(name: string, pattern: string): boolean {
     return pattern.endsWith('*') ? name.startsWith(pattern.slice(0, -1)) : name === pattern;
 }
+
+/**
+ * Finds references in caller-supplied SQL to database objects that bypass Row-Level Security
+ * enforcement:
+ * 1. Any `*_Unfiltered` view wrapper (always forbidden in caller SQL on every dialect).
+ * 2. Any base table belonging to an RLS-protected entity listed in `protectedBaseTables`
+ *    (normalized lowercased `table` and/or `schema.table` entries), when referenced as a
+ *    table/view source (`FROM`, `JOIN`, `APPLY`, or comma-separated `FROM` list).
+ *
+ * Works purely from tokens (including PostgreSQL `U&"..."` Unicode-escaped identifiers) so
+ * T-SQL/PostgreSQL syntax quirks cannot bypass the check via parser fallback.
+ */
+export function FindForbiddenRLSObjectReferences(
+    sql: string,
+    dialect: SQLParserDialect,
+    protectedBaseTables?: ReadonlySet<string>
+): string[] {
+    const tokens = SignificantTokens(LexSQL(sql, dialect));
+    const found = new Set<string>();
+
+    const extractIdentifierCandidates = (index: number): { Names: string[]; NextIndex: number } => {
+        const token = tokens[index];
+        if (!token) return { Names: [], NextIndex: index + 1 };
+        if (token.Kind === 'word') {
+            return { Names: [token.Text], NextIndex: index + 1 };
+        }
+        if (token.Kind === 'identifier') {
+            if (isPostgreSQLUnicodeIdentifierPrefix(tokens, index)) {
+                const raw = unquote(token.Text);
+                const uescape = readOptionalUescapeClause(sql, tokens, index + 1);
+                const names = uescape.EscapeChar !== null
+                    ? [decodeUnicodeEscapes(raw, uescape.EscapeChar)]
+                    : decodeWithAllCandidateEscapes(raw);
+                return { Names: names, NextIndex: uescape.NextIndex };
+            }
+            return { Names: [unquote(token.Text)], NextIndex: index + 1 };
+        }
+        return { Names: [], NextIndex: index + 1 };
+    };
+
+    const FROM_EXIT_KEYWORDS = new Set([
+        'WHERE', 'GROUP', 'HAVING', 'ORDER', 'UNION', 'EXCEPT', 'INTERSECT',
+        'LIMIT', 'OFFSET', 'FETCH', 'FOR', 'OPTION', 'SELECT', 'SET', 'VALUES', 'ON', 'USING',
+    ]);
+    const RELATION_CLAUSE_KEYWORDS = new Set(['FROM', 'JOIN', 'APPLY', 'INTO', 'UPDATE']);
+    const TRANSPARENT_RELATION_MODIFIERS = new Set(['ONLY', 'LATERAL']);
+
+    // Track per-paren-depth whether we are in a FROM/JOIN table-source context.
+    // A `(` immediately after FROM/JOIN/APPLY or `,` in a FROM clause opens either a
+    // parenthesized join group `FROM ("Conversation" c JOIN ...)` or a subquery `FROM (SELECT ...)`.
+    // Pushing `true` on relation-clause `(` and letting `SELECT`/`WITH`/`VALUES` flip it to `false`
+    // handles both cleanly.
+    const fromClauseStack: boolean[] = [false];
+    const parenIsRelationGroupStack: boolean[] = [false];
+
+    const isRelationClauseStart = (index: number): boolean => {
+        let cursor = index - 1;
+        while (cursor >= 0) {
+            const prev = tokens[cursor];
+            if (prev.Kind === 'word' && TRANSPARENT_RELATION_MODIFIERS.has(prev.Text.toUpperCase())) {
+                cursor--;
+                continue;
+            }
+            if (prev.Kind === 'open') {
+                // Parenthesized join group: `FROM ("Conversation" c JOIN ...)` -> look before `(`
+                cursor--;
+                continue;
+            }
+            if (prev.Kind === 'word' && RELATION_CLAUSE_KEYWORDS.has(prev.Text.toUpperCase())) {
+                return true;
+            }
+            if (prev.Kind === 'comma' && fromClauseStack[fromClauseStack.length - 1]) {
+                return true;
+            }
+            return false;
+        }
+        return false;
+    };
+
+    const readIdentifierPartAt = (pos: number): { Names: string[]; NextIndex: number } | null => {
+        let idx = pos;
+        if (
+            tokens[idx]?.Kind === 'word' &&
+            tokens[idx].Text.toUpperCase() === 'U' &&
+            tokens[idx + 1]?.Text === '&' &&
+            tokens[idx + 2]?.Kind === 'identifier'
+        ) {
+            idx += 2;
+        }
+        const t = tokens[idx];
+        if (!t || (t.Kind !== 'word' && t.Kind !== 'identifier')) {
+            return null;
+        }
+        const extracted = extractIdentifierCandidates(idx);
+        return extracted.Names.length > 0 ? extracted : null;
+    };
+
+    for (let i = 0; i < tokens.length; i++) {
+        const tok = tokens[i];
+        if (tok.Kind === 'open') {
+            const opensRelationGroup = isRelationClauseStart(i);
+            fromClauseStack.push(opensRelationGroup);
+            parenIsRelationGroupStack.push(opensRelationGroup);
+            continue;
+        }
+        if (tok.Kind === 'close') {
+            if (fromClauseStack.length > 1) {
+                fromClauseStack.pop();
+                parenIsRelationGroupStack.pop();
+            }
+            continue;
+        }
+        if (tok.Kind === 'word') {
+            const upper = tok.Text.toUpperCase();
+            if (upper === 'FROM') {
+                fromClauseStack[fromClauseStack.length - 1] = true;
+                continue;
+            }
+            if (FROM_EXIT_KEYWORDS.has(upper) || upper === 'WITH') {
+                fromClauseStack[fromClauseStack.length - 1] = false;
+                continue;
+            }
+            if (RELATION_CLAUSE_KEYWORDS.has(upper) || TRANSPARENT_RELATION_MODIFIERS.has(upper)) {
+                continue;
+            }
+        }
+        // Skip the `U` and `&` prefix of `U&"..."` so we inspect the identifier token itself.
+        if (tok.Kind === 'word' && tok.Text.toUpperCase() === 'U' && tokens[i + 1]?.Text === '&' && tokens[i + 2]?.Kind === 'identifier') {
+            continue;
+        }
+
+        // Start a dot-separated identifier chain at either:
+        //  (a) a word/identifier token not preceded by `.`, or
+        //  (b) a leading `.` at a relation-clause position (e.g. T-SQL `FROM ..[Conversation]`).
+        const isLeadingDotChain = tok.Kind === 'dot' && isRelationClauseStart(i);
+        if (!isLeadingDotChain && tok.Kind !== 'word' && tok.Kind !== 'identifier') {
+            continue;
+        }
+
+        const startIdx = isLeadingDotChain ? i : (isPostgreSQLUnicodeIdentifierPrefix(tokens, i) ? i - 2 : i);
+        if (!isLeadingDotChain && tokens[startIdx - 1]?.Kind === 'dot') {
+            continue;
+        }
+
+        // Parse the full dot-separated chain (1-part, 2-part `schema.obj`, 3-part `db.schema.obj`,
+        // T-SQL omitted-schema `db..obj` / `..obj`, or 4-part `srv.db.schema.obj`).
+        const segments: string[][] = [];
+        let cursor = i;
+        if (isLeadingDotChain) {
+            segments.push([]);
+            while (tokens[cursor]?.Kind === 'dot') {
+                cursor++;
+                const part = readIdentifierPartAt(cursor);
+                if (part) {
+                    segments.push(part.Names);
+                    cursor = part.NextIndex;
+                } else {
+                    segments.push([]);
+                }
+            }
+        } else {
+            const first = extractIdentifierCandidates(i);
+            if (first.Names.length === 0) continue;
+            segments.push(first.Names);
+            cursor = first.NextIndex;
+            while (tokens[cursor]?.Kind === 'dot') {
+                cursor++;
+                const part = readIdentifierPartAt(cursor);
+                if (part) {
+                    segments.push(part.Names);
+                    cursor = part.NextIndex;
+                } else {
+                    segments.push([]);
+                }
+            }
+        }
+
+        const chainEnd = cursor;
+        const isFunctionCall = tokens[chainEnd]?.Kind === 'open';
+        const isTablePosition = isRelationClauseStart(startIdx);
+
+        // Rule 1: ANY identifier segment ending in `_unfiltered` is unconditionally forbidden
+        // anywhere in caller SQL (table ref, qualified ref, subquery, etc.).
+        for (let segIdx = 0; segIdx < segments.length; segIdx++) {
+            for (const name of segments[segIdx]) {
+                if (name.toLowerCase().endsWith('_unfiltered')) {
+                    const prevSeg = segIdx > 0 ? segments[segIdx - 1] : [];
+                    if (prevSeg.length > 0) {
+                        for (const s of prevSeg) {
+                            found.add(`${s}.${name}`);
+                        }
+                    } else {
+                        found.add(name);
+                    }
+                }
+            }
+        }
+
+        // Rule 2: Protected base table check.
+        if (protectedBaseTables && protectedBaseTables.size > 0 && !isFunctionCall) {
+            const lastNames = segments[segments.length - 1] ?? [];
+            const prevNames = segments.length >= 2 ? (segments[segments.length - 2] ?? []) : [];
+
+            if (isTablePosition) {
+                for (const t of lastNames) {
+                    const tLower = t.toLowerCase();
+                    let matchedQualified = false;
+                    for (const s of prevNames) {
+                        const qual = `${s.toLowerCase()}.${tLower}`;
+                        if (protectedBaseTables.has(qual)) {
+                            found.add(`${s}.${t}`);
+                            matchedQualified = true;
+                        }
+                    }
+                    if (!matchedQualified && protectedBaseTables.has(tLower)) {
+                        if (prevNames.length > 0) {
+                            for (const s of prevNames) {
+                                found.add(`${s}.${t}`);
+                            }
+                        } else {
+                            found.add(t);
+                        }
+                    }
+                }
+            } else if (segments.length === 2 && prevNames.length > 0 && lastNames.length > 0) {
+                // Outside FROM/JOIN (e.g. qualified reference), only flag exact `schema.BaseTable`
+                // pairs — never flag 3-part `schema.view.Column` (e.g. `[__mj].[vwComments].[Comment]`).
+                for (const s of prevNames) {
+                    for (const t of lastNames) {
+                        const qual = `${s.toLowerCase()}.${t.toLowerCase()}`;
+                        if (protectedBaseTables.has(qual)) {
+                            found.add(`${s}.${t}`);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Advance past the entire dot-separated chain we just processed.
+        if (chainEnd - 1 > i) {
+            i = chainEnd - 1;
+        }
+    }
+
+    return [...found];
+}

@@ -48,6 +48,10 @@ export class RLSEnforcementBadgePanel extends BaseFormPanel<MJRowLevelSecurityFi
         return this.ActiveLayer === 'Application';
     }
 
+    public get IsViewLayer(): boolean {
+        return this.ActiveLayer === 'View';
+    }
+
     public get BadgeLabel(): string {
         switch (this.ActiveLayer) {
             case 'Native':

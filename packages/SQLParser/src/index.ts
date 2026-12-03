@@ -13,7 +13,7 @@ export type { LeadingCTEs, LeadingCTEDefinition, ReadOnlyQueryCheck } from './sq
 export { IsBalancedSQLFragment, SplitTopLevelAndTerms } from './balancedFragment.js';
 export type { BalancedFragmentCheck, BalancedFragmentOptions } from './balancedFragment.js';
 export { AnalyzePagingShape } from './pagingShape.js';
-export { FindForbiddenFunctionCalls } from './callerSqlFunctions.js';
+export { FindForbiddenFunctionCalls, FindForbiddenRLSObjectReferences } from './callerSqlFunctions.js';
 // Screen for a caller-supplied RunView aggregate expression
 export { CheckAggregateExpression } from './aggregateExpression.js';
 export type { AggregateExpressionCheck } from './aggregateExpression.js';
@@ -258,6 +258,7 @@ export type {
 export {
     RLS_FILTER_CLASSIFIER_VERSION,
     RLS_STAMPED_TOKEN_MAP,
+    RLS_PLATFORM_PROFILES,
     MostRestrictiveRLSLayer,
     ClassifyRowLevelSecurityFilter,
     ClassifyRowLevelSecurityFilterForPlatform,
@@ -266,6 +267,9 @@ export {
 export type {
     RLSFilterPlatform,
     RLSFilterEnforcementLayer,
+    RLSFilterColumnValueKind,
+    RLSFilterKnownView,
+    RLSPlatformProfile,
     RLSFilterParentTableSchema,
     RLSFilterEntitySchema,
     RLSFilterCatalog,

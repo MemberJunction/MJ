@@ -25,6 +25,10 @@ COMMENT ON COLUMN __mj."RowLevelSecurityFilter"."EnforcementLayer" IS 'Effective
 
 COMMENT ON COLUMN __mj."RowLevelSecurityFilter"."EnforcementAnalyzedAt" IS 'UTC timestamp when the deterministic RLS filter classifier last analyzed this filter.';
 
+-- Harden vwUserHeldAuthorizations with security_invoker/security_barrier so native RLS policies
+-- referencing it (e.g. Model Predictions View Gate) evaluate under the caller's session identity.
+ALTER VIEW __mj."vwUserHeldAuthorizations" SET (security_invoker = true, security_barrier = true);
+
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'bbd41256-6e6e-438f-85ba-6c6ad465562c' OR ("EntityID" = 'F7238F34-2837-EF11-86D4-6045BDEE16E6' AND "Name" = 'EnforcementAnalysis')) THEN

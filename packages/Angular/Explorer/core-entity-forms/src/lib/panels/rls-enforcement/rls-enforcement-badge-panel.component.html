@@ -26,5 +26,13 @@
         </span>
       </div>
     }
+    @if (IsViewLayer) {
+      <div class="rls-view-note" data-testid="rls-view-note">
+        <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+        <span>
+          View wrapper enforces SELECT reads through the entity base view; Create, Update, and Delete operations without native base-table policies remain application-layer enforced.
+        </span>
+      </div>
+    }
   </div>
 }

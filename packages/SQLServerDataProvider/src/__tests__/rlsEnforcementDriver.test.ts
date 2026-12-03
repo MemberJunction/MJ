@@ -142,8 +142,29 @@ describe('SQLServerRLSEnforcementDriver', () => {
         expect(plan.EffectiveLayer).toBe('View');
         expect(plan.EnforcementDDL).toContain('CREATE OR ALTER VIEW [__mj].[vwConversations_Unfiltered]');
         expect(plan.EnforcementDDL).toContain('CREATE OR ALTER VIEW [__mj].[vwConversations]');
-        expect(plan.EnforcementDDL).toContain('DROP SECURITY POLICY IF EXISTS [__mj].[sp_rls_Conversation];');
         expect(plan.EnforcementDDL).toContain("SESSION_CONTEXT(N'mj.user_email')");
+        // Per-operation retention (B2): Read is View while Create/Update/Delete stay Native on the base table!
+        expect(plan.NativeOperations).toEqual(['Create', 'Update', 'Delete']);
+        expect(plan.EnforcementDDL).toContain('ADD BLOCK PREDICATE [__mj].[fn_rls_Conversation_create]');
+        expect(plan.EnforcementDDL).not.toContain('ADD FILTER PREDICATE');
+    });
+
+    it('emits NOT role-match guard for Deny permission rows (B1) and never treats Deny as exempt', () => {
+        const ROLE_DENY = '99999999-9999-4999-8999-999999999999';
+        const perms = [
+            new EntityPermissionInfo({ EntityID: CONV_ID, RoleID: ROLE_ADMIN, Type: 'Allow', CanRead: true }),
+            new EntityPermissionInfo({ EntityID: CONV_ID, RoleID: ROLE_UI, Type: 'Allow', CanRead: true, ReadRLSFilterID: FILTER_OWN_ID }),
+            new EntityPermissionInfo({ EntityID: CONV_ID, RoleID: ROLE_DENY, Type: 'Deny', CanRead: true }),
+        ];
+        const plan = GenerateEntityRLSEnforcementPlan(
+            driver,
+            convEntity,
+            perms,
+            new Map([[FILTER_OWN_ID, ownFilter]]),
+            catalog,
+            { Mode: 'sensitive' }
+        );
+        expect(plan.EnforcementDDL).toContain(`NOT (EXISTS (SELECT 1 FROM STRING_SPLIT(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N',') AS [_r] WHERE LOWER(LTRIM(RTRIM([_r].[value]))) IN (N'${ROLE_DENY}')))`);
     });
 
     it('preserves cross-entity vw* -> BaseTable rewrites inside WITH SCHEMABINDING inline TVF alongside outer column params', () => {

@@ -113,6 +113,7 @@ import {
     IsPostRunViewProtectedEntity,
     GetRecordChangeQueryRowFilter,
     WellKnownUserSource,
+    type RLSEnforcementRolloutConfig,
     type RLSStampAttachment,
     type RLSStampScope,
     type RLSStampSQLParts,
@@ -193,6 +194,10 @@ import {
     type SameBatchRLSStampResult,
     type TransactionLocalRLSExecutionParams,
 } from './rlsStampingTemplate.js';
+import {
+    BuildProtectedRLSBaseTableSet,
+    ValidateRLSRolloutAtStartup,
+} from './rlsEnforcementDriver.js';
 
 // Install Node AsyncLocalStorage-backed authority scope tracker on server startup so concurrent
 // in-flight requests / remote operations maintain isolated ServerOperationScopeFrame stacks.
@@ -639,6 +644,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     public OnUnstampedRLSStatement?: (callerLabel: string) => void;
 
     /**
+     * Database-level RLS rollout configuration (`Mode: 'off'` by default). When entities are
+     * enabled here, caller-SQL screens refuse direct reads of their underlying base tables (B2)
+     * and startup validation warns if any enabled entity has `'Application'`-layer filters (S5).
+     */
+    public RLSEnforcementRolloutConfig: RLSEnforcementRolloutConfig = { Mode: 'off' };
+
+    /**
      * Copies process-wide native RLS session-stamping configuration from `source` onto this
      * provider (used by per-request, read-only, and independent provider factories so they
      * share identical stamping settings over a shared pool).
@@ -647,6 +659,32 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         this.EnableRLSSessionStamping = source.EnableRLSSessionStamping;
         this.LogUnstampedRLSStatements = source.LogUnstampedRLSStatements;
         this.OnUnstampedRLSStatement = source.OnUnstampedRLSStatement;
+        this.RLSEnforcementRolloutConfig = source.RLSEnforcementRolloutConfig;
+    }
+
+    /**
+     * Validates configured RLS rollout rules against loaded entity metadata and logs a startup
+     * warning for any enabled entity (including `EntityOverrides = 'on'`) whose effective layer
+     * is `'Application'` (S5).
+     */
+    public ValidateRLSEnforcementRolloutAtStartup(
+        warnFn?: (message: string) => void
+    ): string[] {
+        return ValidateRLSRolloutAtStartup(
+            this.Entities ?? [],
+            this.RowLevelSecurityFilters ?? [],
+            this.RLSEnforcementRolloutConfig,
+            this.PlatformKey,
+            warnFn
+        );
+    }
+
+    /**
+     * Returns the set of lowercased `table` / `schema.table` names belonging to RLS-enforced
+     * entities so caller-SQL screens refuse direct reads of their base tables (B2).
+     */
+    public GetProtectedRLSBaseTables(): ReadonlySet<string> {
+        return BuildProtectedRLSBaseTableSet(this.Entities ?? [], this.RLSEnforcementRolloutConfig);
     }
 
     /**
@@ -675,11 +713,15 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
     /**
      * Builds the dialect-specific SQL payload that stamps all 8 `mj.*` session keys for `stamp`.
-     * Concrete providers supply ONLY their SQL here; the generic template owns resolution, skip
-     * narrowing, length validation, transaction wrapping, and rollback/discard failure handling.
+     * Concrete providers MUST override this method before enabling `EnableRLSSessionStamping`;
+     * the default fails closed by throwing so a provider that forgets to override can never
+     * silently execute unstamped SQL while the switch is on (B5).
      */
     public BuildRLSSessionStampSQL(_stamp: RLSSessionStamp, _scope: RLSStampScope): RLSStampSQLParts {
-        return {};
+        throw new Error(
+            `${this.constructor.name} has EnableRLSSessionStamping enabled but did not override BuildRLSSessionStampSQL(). ` +
+            'Refusing to execute unstamped SQL.'
+        );
     }
 
     /**
@@ -760,7 +802,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         if (data?.DeltaUpdates !== undefined) {
             this.DeltaUpdates = data.DeltaUpdates;
         }
-        return super.Config(data, providerToUse);
+        const configured = await super.Config(data, providerToUse);
+        if (configured && !providerToUse) {
+            this.ValidateRLSEnforcementRolloutAtStartup();
+        }
+        return configured;
     }
 
     /**
@@ -7185,7 +7231,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             return null;
         }
         try {
-            ClientClauseScreen.ResolveStatementEntities(trimmed, this.Entities, this.Dialect, `query '${query.Name}'`);
+            ClientClauseScreen.ResolveStatementEntities(
+                trimmed,
+                this.Entities,
+                this.Dialect,
+                `query '${query.Name}'`,
+                this.GetProtectedRLSBaseTables(),
+            );
             return null;
         } catch (e) {
             return e instanceof Error ? e.message : String(e);
@@ -8805,6 +8857,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             Platform: this.PlatformKey as DatabasePlatform,
             ContextUser: contextUser,
             RequireReadStatement: true,
+            ProtectedBaseTables: this.GetProtectedRLSBaseTables(),
             ...(usePaging ? { Paging: { StartRow: startRow, MaxRows: params.MaxRows! } } : {}),
         });
         this.AssertAdhocReadAllowed(rendered.Trace.AfterTemplates, contextUser);
@@ -8929,6 +8982,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     UsesTemplate: query.UsesTemplate ?? false,
                     Parameters: query.QueryParameters,
                 },
+                ProtectedBaseTables: this.GetProtectedRLSBaseTables(),
             }
         );
 
@@ -9163,6 +9217,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 OriginalSQL: spec.SQL,
                 MaxRows: spec.MaxRows,
                 RequireReadStatement: true,
+                ProtectedBaseTables: this.GetProtectedRLSBaseTables(),
             }
         );
 

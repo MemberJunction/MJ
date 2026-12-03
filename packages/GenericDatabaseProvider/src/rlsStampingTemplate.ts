@@ -109,8 +109,13 @@ export function PrepareSameBatchRLSStampForProvider(
         // Narrow-only rule: non-DDL / clear-only skips MUST still overwrite all 8 session keys
         // with fail-closed empty values so a pooled connection never inherits the prior borrower.
         const clearParts = provider.BuildRLSSessionStampSQL(EMPTY_RLS_SESSION_STAMP, 'statement');
+        if (!clearParts.PrefixSQL || clearParts.PrefixSQL.trim().length === 0) {
+            throw new Error(
+                'Native RLS session stamping is enabled, but provider BuildRLSSessionStampSQL() returned empty PrefixSQL for clear-only stamp. Refusing to execute unstamped SQL.'
+            );
+        }
         return {
-            SQL: `${clearParts.PrefixSQL ?? ''}${sql}`,
+            SQL: `${clearParts.PrefixSQL}${sql}`,
             Parameters: clearParts.Parameters ?? [],
             Stamped: true,
         };
@@ -130,8 +135,13 @@ export function PrepareSameBatchRLSStampForProvider(
     }
 
     const parts = provider.BuildRLSSessionStampSQL(stamp, 'statement');
+    if (!parts.PrefixSQL || parts.PrefixSQL.trim().length === 0) {
+        throw new Error(
+            'Native RLS session stamping is enabled, but provider BuildRLSSessionStampSQL() returned empty PrefixSQL. Refusing to execute unstamped SQL.'
+        );
+    }
     return {
-        SQL: `${parts.PrefixSQL ?? ''}${sql}`,
+        SQL: `${parts.PrefixSQL}${sql}`,
         Parameters: parts.Parameters ?? [],
         Stamped: true,
     };
@@ -177,14 +187,20 @@ export async function ExecuteWithTransactionLocalRLSStampForProvider<
                     ValidateRLSSessionStampLengths(stamp, provider.MaxRLSSessionValueLength);
                 }
                 const parts = provider.BuildRLSSessionStampSQL(stamp, 'transaction-local');
-                if (parts.StandaloneSQL) {
-                    await client.query(parts.StandaloneSQL, [...(parts.StandaloneParams ?? [])]);
+                if (!parts.StandaloneSQL || parts.StandaloneSQL.trim().length === 0) {
+                    throw new Error(
+                        'Native RLS session stamping is enabled, but provider BuildRLSSessionStampSQL() returned empty StandaloneSQL in ambient transaction. Refusing to execute unstamped SQL.'
+                    );
                 }
+                await client.query(parts.StandaloneSQL, [...(parts.StandaloneParams ?? [])]);
             } else if (skipMode === 'clear-only') {
                 const clearParts = provider.BuildRLSSessionStampSQL(EMPTY_RLS_SESSION_STAMP, 'transaction-local');
-                if (clearParts.StandaloneSQL) {
-                    await client.query(clearParts.StandaloneSQL, [...(clearParts.StandaloneParams ?? [])]);
+                if (!clearParts.StandaloneSQL || clearParts.StandaloneSQL.trim().length === 0) {
+                    throw new Error(
+                        'Native RLS session stamping is enabled, but provider BuildRLSSessionStampSQL() returned empty StandaloneSQL for clear-only stamp. Refusing to execute unstamped SQL.'
+                    );
                 }
+                await client.query(clearParts.StandaloneSQL, [...(clearParts.StandaloneParams ?? [])]);
             }
         }
         return params.RunWork(client);
@@ -213,6 +229,11 @@ export async function ExecuteWithTransactionLocalRLSStampForProvider<
         ValidateRLSSessionStampLengths(stamp, provider.MaxRLSSessionValueLength);
     }
     const parts = stamp ? provider.BuildRLSSessionStampSQL(stamp, 'transaction-local') : null;
+    if (stamp && !parts?.FoldedBeginAndStampSQL && (!parts?.StandaloneSQL || parts.StandaloneSQL.trim().length === 0)) {
+        throw new Error(
+            'Native RLS session stamping is enabled, but provider BuildRLSSessionStampSQL() returned neither FoldedBeginAndStampSQL nor StandaloneSQL. Refusing to execute unstamped SQL.'
+        );
+    }
 
     const client = await params.AcquireClient();
     let txOpen = false;

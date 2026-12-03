@@ -3,19 +3,22 @@ import {
     EntityInfo,
     EntityPermissionInfo,
     RowLevelSecurityFilterInfo,
-    type RLSSessionStamp,
-    type RLSStampSQLParts,
 } from '@memberjunction/core';
-import { ClassifyRowLevelSecurityFilterForPlatform, type RLSFilterCatalog } from '@memberjunction/sql-parser';
+import type { RLSFilterCatalog } from '@memberjunction/sql-parser';
 import {
+    BuildProtectedRLSBaseTableSet,
     BuildRLSFilterCatalogFromMetadata,
     ClassifyRLSFilterRecord,
     CompileRLSEntityEnforcementRules,
     EvaluateRLSEntityRollout,
+    FindDependentViewsForEntity,
     GenerateEntityRLSEnforcementPlan,
+    ValidateRLSRolloutAtStartup,
     type IRowLevelSecurityEnforcementDriver,
     type RLSEntityEnforcementRules,
 } from '../rlsEnforcementDriver.js';
+import { SafetyGate } from '../composition/safetyGate.js';
+import { GetDialect } from '@memberjunction/sql-dialect';
 
 function makeEntity(init: {
     ID: string;
@@ -104,15 +107,13 @@ function makeFakeDriver(platform: 'sqlserver' | 'postgresql'): IRowLevelSecurity
             SupportsBypassRole: true,
             SupportsSecurityInvokerViews: platform === 'postgresql',
         },
-        Classify(filter, entity, cat) {
-            return ClassifyRowLevelSecurityFilterForPlatform(filter.FilterText, platform, entity ? cat.Entities.find(e => e.EntityName === entity.Name) ?? null : null, cat);
-        },
-        GenerateNativeEnforcement: vi.fn((_e: EntityInfo, rules: RLSEntityEnforcementRules) => `-- NATIVE ${platform} ${rules.BaseTable}`),
-        GenerateViewWrapper: vi.fn((_e: EntityInfo, rules: RLSEntityEnforcementRules) => `-- VIEW ${platform} ${rules.BaseView}`),
+        GenerateNativeEnforcement: vi.fn((_e: EntityInfo, rules: RLSEntityEnforcementRules, opts) =>
+            `-- NATIVE ${platform} ${rules.BaseTable} [${(opts?.NativeOperations ?? []).join(',')}]`
+        ),
+        GenerateViewWrapper: vi.fn((_e: EntityInfo, rules: RLSEntityEnforcementRules, opts) =>
+            `-- VIEW ${platform} ${rules.BaseView} [keepWrite=${Boolean(opts?.KeepNativeWritePolicies)}]`
+        ),
         GenerateRequiredIndexes: vi.fn((_e: EntityInfo, rules: RLSEntityEnforcementRules) => `-- IDX ${rules.RequiredIndexes.length}`),
-        BuildIdentityStamp(_identity: RLSSessionStamp): RLSStampSQLParts {
-            return { PrefixSQL: '-- stamp' };
-        },
     };
 }
 
@@ -199,5 +200,115 @@ describe('Generic RLS Enforcement Orchestrator', () => {
         expect(analysis.Platforms.sqlserver.Layer).toBe('View');
         expect(analysis.Platforms.postgresql.Layer).toBe('View');
         expect(analysis.BoundEntities).toEqual(['MJ: Conversations']);
+    });
+
+    it('B1: treats Deny permission rows (with or without a filter) as denials, NEVER grants or exemptions', () => {
+        const ROLE_DENY_NO_FILTER = '99999999-1111-1111-1111-111111111111';
+        const ROLE_DENY_WITH_FILTER = '99999999-2222-2222-2222-222222222222';
+        const perms = [
+            new EntityPermissionInfo({ EntityID: CONV_ID, RoleID: ROLE_ADMIN, Type: 'Allow', CanRead: true }),
+            new EntityPermissionInfo({ EntityID: CONV_ID, RoleID: ROLE_UI, Type: 'Allow', CanRead: true, ReadRLSFilterID: FILTER_OWN_ID }),
+            new EntityPermissionInfo({ EntityID: CONV_ID, RoleID: ROLE_DENY_NO_FILTER, Type: 'Deny', CanRead: true }),
+            new EntityPermissionInfo({ EntityID: CONV_ID, RoleID: ROLE_DENY_WITH_FILTER, Type: 'Deny', CanRead: true, ReadRLSFilterID: FILTER_OWN_ID }),
+        ];
+        const rules = CompileRLSEntityEnforcementRules(convEntity, perms, new Map([[FILTER_OWN_ID, ownFilter]]), catalog, 'sqlserver');
+        expect(rules.Operations.Read.ExemptRoleIDs).toEqual([ROLE_ADMIN]);
+        expect(rules.Operations.Read.FilteredRoles.map(r => r.RoleID)).toEqual([ROLE_UI]);
+        expect(rules.Operations.Read.DeniedRoleIDs).toEqual([ROLE_DENY_NO_FILTER, ROLE_DENY_WITH_FILTER]);
+    });
+
+    it('B2: keeps native write policies alongside a Read View wrapper when Read is View and writes are Native', () => {
+        const driver = makeFakeDriver('sqlserver');
+        const filters = new Map([
+            [FILTER_OWN_ID, ownFilter],
+            [FILTER_VIEW_ID, viewFilter],
+        ]);
+        const hybridPerms = [
+            new EntityPermissionInfo({
+                EntityID: CONV_ID,
+                RoleID: ROLE_UI,
+                CanRead: true,
+                ReadRLSFilterID: FILTER_VIEW_ID,
+                CanCreate: true,
+                CreateRLSFilterID: FILTER_OWN_ID,
+                CanUpdate: true,
+                UpdateRLSFilterID: FILTER_OWN_ID,
+                CanDelete: true,
+                DeleteRLSFilterID: FILTER_OWN_ID,
+            }),
+        ];
+        const plan = GenerateEntityRLSEnforcementPlan(driver, convEntity, hybridPerms, filters, catalog, { Mode: 'sensitive' });
+        expect(plan.EffectiveLayer).toBe('View');
+        expect(plan.NativeOperations).toEqual(['Create', 'Update', 'Delete']);
+        expect(plan.EnforcementDDL).toContain('-- NATIVE sqlserver Conversation [Create,Update,Delete]');
+        expect(plan.EnforcementDDL).toContain('-- VIEW sqlserver vwConversations [keepWrite=true]');
+    });
+
+    it('B2/S1: SafetyGate refuses *_Unfiltered, enforced base tables, and fn_rls_* on both SQL Server and PostgreSQL', () => {
+        const protectedSet = BuildProtectedRLSBaseTableSet([convEntity], { Mode: 'sensitive' });
+        expect(protectedSet.has('__mj.conversation')).toBe(true);
+
+        for (const plat of ['sqlserver', 'postgresql'] as const) {
+            const dialect = GetDialect(plat);
+            expect(() => SafetyGate.AssertSafeToExecute('SELECT * FROM __mj.vwConversations_Unfiltered', dialect, true)).toThrow(/_Unfiltered/);
+            expect(() => SafetyGate.AssertSafeToExecute('SELECT * FROM __mj.Conversation', dialect, true, { ProtectedBaseTables: protectedSet })).toThrow(/Conversation/);
+            expect(() => SafetyGate.AssertSafeToExecute('SELECT __mj.fn_rls_conversation_read(1)', dialect, true)).toThrow(/fn_rls_conversation_read/);
+            expect(() => SafetyGate.AssertSafeToExecute('SELECT ID FROM __mj.vwConversations', dialect, true, { ProtectedBaseTables: protectedSet })).not.toThrow();
+        }
+    });
+
+    it('B3: FindDependentViewsForEntity discovers own BaseView plus other entities with FK/IS-A joins', () => {
+        const detailEntity = makeEntity({
+            ID: '33333333-3333-3333-3333-333333333333',
+            Name: 'MJ: Conversation Details',
+            SchemaName: '__mj',
+            BaseTable: 'ConversationDetail',
+            BaseView: 'vwConversationDetails',
+            Fields: [{ Name: 'ID', IsPrimaryKey: true }, { Name: 'ConversationID' }],
+        });
+        Object.defineProperty(detailEntity.Fields[1], 'RelatedEntityID', { value: CONV_ID });
+        const deps = FindDependentViewsForEntity(convEntity, [convEntity, detailEntity, usersEntity]);
+        expect(deps.map(d => `${d.SchemaName}.${d.ViewName}`)).toEqual([
+            '__mj.vwConversationDetails',
+            '__mj.vwConversations',
+        ]);
+    });
+
+    it('S5: warns at startup when EntityOverrides = on enables an Application-layer entity', () => {
+        const badFilter = new RowLevelSecurityFilterInfo({
+            ID: '12341234-1234-4234-8234-123412341234',
+            Name: 'Unmapped Token Filter',
+            FilterText: 'ID IN ({{ActingCompanyIDs}})',
+        });
+        Object.defineProperty(convEntity, 'Permissions', {
+            value: [new EntityPermissionInfo({ EntityID: CONV_ID, RoleID: ROLE_UI, CanRead: true, ReadRLSFilterID: badFilter.ID })],
+            configurable: true,
+        });
+        const logged: string[] = [];
+        const warnings = ValidateRLSRolloutAtStartup(
+            [convEntity],
+            [badFilter],
+            { Mode: 'off', EntityOverrides: { 'MJ: Conversations': 'on' } },
+            'sqlserver',
+            msg => logged.push(msg)
+        );
+        expect(warnings).toHaveLength(1);
+        expect(logged[0]).toContain("effective enforcement layer is 'Application'");
+    });
+
+    it('B2 VirtualEntity: skips virtual entities in BuildProtectedRLSBaseTableSet so BaseView is not refused', () => {
+        const virtualEntity = makeEntity({
+            ID: '99999999-9999-4999-8999-999999999999',
+            Name: 'MJ: Latest Feature Values',
+            SchemaName: '__mj',
+            BaseTable: 'vwLatestFeatureValues',
+            BaseView: 'vwLatestFeatureValues',
+            Fields: [{ Name: 'ID', IsPrimaryKey: true }],
+        });
+        Object.defineProperty(virtualEntity, 'VirtualEntity', { value: true, configurable: true });
+        const protectedSet = BuildProtectedRLSBaseTableSet([convEntity, virtualEntity], { Mode: 'all' });
+        expect(protectedSet.has('conversation')).toBe(true);
+        expect(protectedSet.has('vwlatestfeaturevalues')).toBe(false);
+        expect(protectedSet.has('__mj.vwlatestfeaturevalues')).toBe(false);
     });
 });

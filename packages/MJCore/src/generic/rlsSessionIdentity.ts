@@ -127,7 +127,11 @@ export function AssertEntityEligibleForRLSEnforcement(
  * SQL Server's 4,000-character `sql_variant` ceiling, ~108 UUID roles). Fails closed with an
  * error naming the exact user (`userId`, `email`) rather than silently truncating role membership.
  */
-export function ValidateRLSSessionStampLengths(stamp: RLSSessionStamp, maxChars: number): void {
+export function ValidateRLSSessionStampLengths(
+    stamp: RLSSessionStamp,
+    maxChars: number,
+    limitDescription = 'provider'
+): void {
     const entries: ReadonlyArray<[RLSSessionKeyName, string | null]> = [
         [RLS_SESSION_KEYS.UserID, stamp.UserID],
         [RLS_SESSION_KEYS.RoleIDs, stamp.RoleIDsCSV],
@@ -143,7 +147,7 @@ export function ValidateRLSSessionStampLengths(stamp: RLSSessionStamp, maxChars:
             const userDesc = `userId=${stamp.UserID ?? 'unknown'}, email=${stamp.UserEmail ?? 'unknown'}`;
             const roleHint = maxChars === 4000 ? ', ~108 UUID roles' : ''; // 4000-char SQL Server sql_variant limit fits ~108 36-char UUIDs + commas
             throw new Error(
-                `RLS session context value for key '${key}' (${userDesc}) exceeds provider limit ` +
+                `RLS session context value for key '${key}' (${userDesc}) exceeds ${limitDescription} limit ` +
                 `(${value.length} > ${maxChars} characters${roleHint}). Refusing to truncate.`
             );
         }

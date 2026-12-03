@@ -1,5 +1,12 @@
 import type { SQLDialect } from '@memberjunction/sql-dialect';
-import { FindForbiddenFunctionCalls, IsReadOnlyQuery, LexSQL, SignificantTokens, UNREADABLE_WITH_CLAUSE_REASON } from '@memberjunction/sql-parser';
+import {
+    FindForbiddenFunctionCalls,
+    FindForbiddenRLSObjectReferences,
+    IsReadOnlyQuery,
+    LexSQL,
+    SignificantTokens,
+    UNREADABLE_WITH_CLAUSE_REASON,
+} from '@memberjunction/sql-parser';
 
 /**
  * The refusal {@link SafetyGate} throws: the SQL is not a single read query, or it calls a
@@ -50,7 +57,12 @@ export class SafetyGate {
      * @param refuseEmpty - Whether SQL with no statement is refused too.
      * @throws QuerySafetyError saying why `sql` may not run.
      */
-    static AssertSafeToExecute(sql: string, dialect: SQLDialect, refuseEmpty: boolean): void {
+    static AssertSafeToExecute(
+        sql: string,
+        dialect: SQLDialect,
+        refuseEmpty: boolean,
+        options?: { readonly ProtectedBaseTables?: ReadonlySet<string> }
+    ): void {
         if (!refuseEmpty && SafetyGate.IsEmpty(sql, dialect)) return;
         const check = IsReadOnlyQuery(sql, dialect);
         if (!check.IsReadOnly) {
@@ -62,6 +74,13 @@ export class SafetyGate {
             throw new QuerySafetyError(
                 `RenderPipeline: a query may not call ${forbidden.join(', ')}. These functions run SQL ` +
                 'given as a string, or read files or other databases, so what they read cannot be checked.',
+            );
+        }
+        const forbiddenRLSObjects = FindForbiddenRLSObjectReferences(sql, dialect, options?.ProtectedBaseTables);
+        if (forbiddenRLSObjects.length > 0) {
+            throw new QuerySafetyError(
+                `RenderPipeline: caller SQL may not reference ${forbiddenRLSObjects.join(', ')}. ` +
+                'Unfiltered RLS wrapper views (*_Unfiltered) and RLS-protected base tables cannot be queried directly; query the entity base view instead.',
             );
         }
     }

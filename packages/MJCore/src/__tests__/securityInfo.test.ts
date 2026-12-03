@@ -568,6 +568,58 @@ describe('RowLevelSecurityFilterInfo — $ in substituted values (#3171)', () =>
         });
     });
 
+    describe('Unified empty-identity rule (B4.7)', () => {
+        it('substitutes SQL NULL for empty UserEmail and absent ScopeResourceID so negation predicates fail closed like native RLS', () => {
+            const emailFilter = new RowLevelSecurityFilterInfo({
+                FilterText: "Email <> '{{UserEmail}}'",
+            });
+            const emptyEmailUser = new UserInfo(null, { ID: 'u-1', Email: '' });
+            expect(emailFilter.MarkupFilterText(emptyEmailUser)).toBe('Email <> NULL');
+
+            const scopeFilter = new RowLevelSecurityFilterInfo({
+                FilterText: "ID <> '{{ScopeResourceID}}'",
+            });
+            const noScopeUser = new UserInfo(null, { ID: 'u-1', Email: 'a@example.com' });
+            expect(scopeFilter.MarkupFilterText(noScopeUser)).toBe('ID <> NULL');
+
+            const bound: Array<{ token: string; value: string }> = [];
+            const binder = {
+                Bind: (token: string, value: string): string => {
+                    bound.push({ token, value });
+                    return `@p${bound.length - 1}`;
+                },
+            };
+            expect(emailFilter.MarkupFilterParameterized(emptyEmailUser, binder)).toBe('Email <> NULL');
+            expect(scopeFilter.MarkupFilterParameterized(noScopeUser, binder)).toBe('ID <> NULL');
+            expect(bound).toEqual([]);
+        });
+
+        it('does not break out of larger string literals containing escaped quotes around empty tokens', () => {
+            const likeFilter = new RowLevelSecurityFilterInfo({
+                FilterText: "Notes LIKE '%''{{ScopeResourceID}}''%'",
+            });
+            const noScopeUser = new UserInfo(null, { ID: 'u-1', Email: 'a@example.com' });
+            expect(likeFilter.MarkupFilterText(noScopeUser)).toBe("Notes LIKE '%''''%'");
+        });
+
+        it('binds whole-literal tokens inside PostgreSQL ARRAY[...] expressions', () => {
+            const pgArrayFilter = new RowLevelSecurityFilterInfo({
+                FilterText: `OwnerID = ANY(ARRAY['{{UserID}}']::uuid[])`,
+            });
+            const user = new UserInfo(null, { ID: '11111111-1111-4111-8111-111111111111' });
+            const bound: Array<{ token: string; value: string }> = [];
+            const binder = {
+                Bind: (token: string, value: string): string => {
+                    bound.push({ token, value });
+                    return `$${bound.length}`;
+                },
+            };
+            expect(pgArrayFilter.MarkupFilterParameterized(user, binder, { platform: 'postgresql' }))
+                .toBe('OwnerID = ANY(ARRAY[$1]::uuid[])');
+            expect(bound).toEqual([{ token: 'UserID', value: '11111111-1111-4111-8111-111111111111' }]);
+        });
+    });
+
     describe('UserInfo LinkedEntityID and LinkedEntityRecordID typing', () => {
         it('accepts UUID strings and null on LinkedEntityID and LinkedEntityRecordID', () => {
             const linkedEntityId: string | null = '11111111-1111-1111-1111-111111111111';

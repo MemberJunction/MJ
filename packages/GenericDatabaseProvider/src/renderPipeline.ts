@@ -118,6 +118,8 @@ export interface RenderContext {
      *  directly to processQueryTemplate for parameter validation. When omitted,
      *  a synthetic QueryTemplateInput is built from OriginalSQL + ParameterDefinitions. */
     QueryInfo?: QueryTemplateInput;
+    /** Optional lowercased base-table names (`table` / `schema.table`) of RLS-enforced entities refused in caller SQL. */
+    ProtectedBaseTables?: ReadonlySet<string>;
     /** Paging parameters (omit to skip paging). Mutually exclusive with {@link MaxRows}. */
     Paging?: { StartRow: number; MaxRows: number };
     /** MaxRows safety limit. Mutually exclusive with {@link Paging}. */
@@ -199,7 +201,9 @@ export class RenderPipeline {
         const render = NewCompositionRender(ctx, dialect, context, false);
         const outer = render.RenderOuter(OuterRenderRequest(sql, ctx));
         const assembled = AssembleComposition(outer.SQL, render.Instances, dialect);
-        SafetyGate.AssertSafeToExecute(assembled.SQL, dialect, ctx.RequireReadStatement === true);
+        SafetyGate.AssertSafeToExecute(assembled.SQL, dialect, ctx.RequireReadStatement === true, {
+            ProtectedBaseTables: ctx.ProtectedBaseTables,
+        });
 
         let currentSQL = assembled.SQL;
         let rowCap: RowCapOutcome | null = null;

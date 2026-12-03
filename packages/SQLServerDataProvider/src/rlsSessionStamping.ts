@@ -124,7 +124,7 @@ export function IsSQLServerTransactionControlSQL(query: string): boolean {
  * absent so pooled SQL Server connections never leak identity across consecutive borrowers.
  */
 export function BuildSQLServerSessionStampPrefix(stamp: RLSSessionStamp): SQLServerRLSSessionStampBatch {
-  ValidateRLSSessionStampLengths(stamp, MAX_SQLSERVER_SESSION_CONTEXT_CHARS);
+  ValidateRLSSessionStampLengths(stamp, MAX_SQLSERVER_SESSION_CONTEXT_CHARS, 'SQL Server sql_variant');
   const parameters: SQLServerRLSSessionParameter[] = [
     {
       Name: SQLSERVER_RLS_PARAM_NAMES.UserID,

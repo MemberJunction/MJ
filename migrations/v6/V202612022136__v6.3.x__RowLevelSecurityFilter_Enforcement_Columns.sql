@@ -2,7 +2,7 @@
 -- v6.3.x — RowLevelSecurityFilter enforcement classification columns (Wave 2b)
 --
 -- Adds deterministic SQL-parser classification metadata to
--- __mj.RowLevelSecurityFilter so MemberJunction can record, per platform,
+-- ${flyway:defaultSchema}.RowLevelSecurityFilter so MemberJunction can record, per platform,
 -- whether each row-level security filter is enforceable natively in the
 -- database ('Native'), via a generated view wrapper ('View'), or only in the
 -- application layer ('Application').
@@ -41,6 +41,42 @@ EXEC sp_addextendedproperty
     @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
     @level1type = N'TABLE', @level1name = 'RowLevelSecurityFilter',
     @level2type = N'COLUMN', @level2name = 'EnforcementAnalyzedAt';
+GO
+
+-- Re-create vwUserHeldAuthorizations WITH SCHEMABINDING so SQL Server native RLS inline TVFs
+-- (e.g. Model Predictions View Gate on MJ: Feature Values) can bind directly to it natively.
+CREATE OR ALTER VIEW [${flyway:defaultSchema}].[vwUserHeldAuthorizations] WITH SCHEMABINDING AS
+WITH [AuthorizationChain] AS (
+    SELECT a.[ID] AS [AuthorizationID], a.[ID] AS [NodeID], a.[ParentID] AS [NextID],
+           CAST(N'|' + CAST(a.[ID] AS NVARCHAR(36)) + N'|' AS NVARCHAR(MAX)) AS [Visited]
+    FROM [${flyway:defaultSchema}].[Authorization] a
+    UNION ALL
+    SELECT c.[AuthorizationID], parent.[ID], parent.[ParentID],
+           c.[Visited] + CAST(parent.[ID] AS NVARCHAR(36)) + N'|'
+    FROM [AuthorizationChain] c
+    JOIN [${flyway:defaultSchema}].[Authorization] parent ON parent.[ID] = c.[NextID]
+    WHERE CHARINDEX(N'|' + CAST(parent.[ID] AS NVARCHAR(36)) + N'|', c.[Visited]) = 0
+),
+[UserGrant] AS (
+    SELECT ur.[UserID], ar.[AuthorizationID],
+           MAX(CASE WHEN LTRIM(RTRIM(ar.[Type])) = N'Allow' THEN 1 ELSE 0 END) AS [HasAllow],
+           MAX(CASE WHEN LTRIM(RTRIM(ar.[Type])) = N'Allow' THEN 0 ELSE 1 END) AS [HasDeny]
+    FROM [${flyway:defaultSchema}].[UserRole] ur
+    JOIN [${flyway:defaultSchema}].[AuthorizationRole] ar ON ar.[RoleID] = ur.[RoleID]
+    GROUP BY ur.[UserID], ar.[AuthorizationID]
+)
+SELECT u.[ID] AS [UserID], a.[ID] AS [AuthorizationID]
+FROM [${flyway:defaultSchema}].[User] u
+CROSS JOIN [${flyway:defaultSchema}].[Authorization] a
+WHERE LTRIM(RTRIM(u.[Type])) = N'Owner'
+UNION
+SELECT g.[UserID], c.[AuthorizationID]
+FROM [AuthorizationChain] c
+JOIN [${flyway:defaultSchema}].[Authorization] linked ON linked.[ID] = c.[AuthorizationID] AND linked.[IsActive] = 1
+JOIN [${flyway:defaultSchema}].[Authorization] node ON node.[ID] = c.[NodeID] AND node.[IsActive] = 1
+JOIN [UserGrant] g ON g.[AuthorizationID] = c.[NodeID] AND g.[HasAllow] = 1 AND g.[HasDeny] = 0
+WHERE NOT EXISTS (SELECT 1 FROM [UserGrant] d
+                  WHERE d.[UserID] = g.[UserID] AND d.[AuthorizationID] = c.[AuthorizationID] AND d.[HasDeny] = 1);
 GO
 
 

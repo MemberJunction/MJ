@@ -1,26 +1,14 @@
+import { EntityInfo, type DatabasePlatform } from '@memberjunction/core';
 import {
-    EntityInfo,
-    RowLevelSecurityFilterInfo,
-    type DatabasePlatform,
-    type RLSSessionStamp,
-    type RLSStampScope,
-    type RLSStampSQLParts,
-} from '@memberjunction/core';
-import {
-    ClassifyRLSFilterForDriver,
+    BuildRLSAllowedExpression,
     DEFAULT_RLS_BYPASS_ROLE,
-    RewriteRLSFilterWithOuterColumnMap,
     type IRowLevelSecurityEnforcementDriver,
+    type RLSDialectPrimitives,
     type RLSEnforcementDDLOptions,
     type RLSEnforcementDriverCapabilities,
     type RLSEntityEnforcementRules,
-    type RLSOperationEnforcementRule,
     type RLSOperationType,
 } from '@memberjunction/generic-database-provider';
-import { BuildSQLServerSessionStampPrefix } from './rlsSessionStamping';
-
-type DriverFilterCatalog = Parameters<IRowLevelSecurityEnforcementDriver['Classify']>[2];
-type DriverPlatformClassification = ReturnType<IRowLevelSecurityEnforcementDriver['Classify']>;
 
 const SQLSERVER_RLS_CAPABILITIES: RLSEnforcementDriverCapabilities = Object.freeze({
     SupportsNativeBaseTableRLS: true,
@@ -30,33 +18,68 @@ const SQLSERVER_RLS_CAPABILITIES: RLSEnforcementDriverCapabilities = Object.free
     SupportsSecurityInvokerViews: false,
 });
 
+const SQLSERVER_RLS_PRIMITIVES: RLSDialectPrimitives = Object.freeze({
+    Platform: 'sqlserver',
+    RenderBypassRoleCheck: (bypassRoleName: string): string =>
+        `IS_MEMBER(N'${escapeTSQLString(bypassRoleName)}') = 1`,
+    RenderUserPresentCheck: (): string =>
+        `NULLIF(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.user_id')), N'') IS NOT NULL`,
+    RenderAnyRoleMatch: (roleIds: readonly string[]): string => {
+        const literals = roleIds.map(id => `N'${escapeTSQLString(id.toLowerCase())}'`).join(', ');
+        return `EXISTS (SELECT 1 FROM STRING_SPLIT(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N',') AS [_r] WHERE LOWER(LTRIM(RTRIM([_r].[value]))) IN (${literals}))`;
+    },
+    RenderSingleRoleMatch: (roleId: string): string =>
+        `EXISTS (SELECT 1 FROM STRING_SPLIT(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N',') AS [_r] WHERE LOWER(LTRIM(RTRIM([_r].[value]))) = N'${escapeTSQLString(roleId.toLowerCase())}')`,
+    RenderNullSafeAllow: (expr: string): string =>
+        `(CASE WHEN (${expr}) THEN 1 ELSE 0 END) = 1`,
+    QuoteIdent: quoteTSQLIdent,
+});
+
+const SQLSERVER_OP_SPECS: ReadonlyArray<{
+    readonly Op: RLSOperationType;
+    readonly FnSuffix: string;
+    readonly Clauses: ReadonlyArray<string>;
+}> = Object.freeze([
+    { Op: 'Read', FnSuffix: 'read', Clauses: ['ADD FILTER PREDICATE {fn} ON {tbl}'] },
+    { Op: 'Create', FnSuffix: 'create', Clauses: ['ADD BLOCK PREDICATE {fn} ON {tbl} AFTER INSERT'] },
+    {
+        Op: 'Update',
+        FnSuffix: 'update',
+        Clauses: [
+            'ADD BLOCK PREDICATE {fn} ON {tbl} BEFORE UPDATE',
+            'ADD BLOCK PREDICATE {fn} ON {tbl} AFTER UPDATE',
+        ],
+    },
+    { Op: 'Delete', FnSuffix: 'delete', Clauses: ['ADD BLOCK PREDICATE {fn} ON {tbl} BEFORE DELETE'] },
+]);
+
 /**
  * SQL Server implementation of {@link IRowLevelSecurityEnforcementDriver}.
  *
  * Emits ONLY SQL Server dialect DDL (`WITH SCHEMABINDING` inline TVFs, `CREATE SECURITY POLICY`
  * with `FILTER` + `BLOCK` predicates using 3-valued-logic-safe `CASE WHEN`, `vwX_Unfiltered` +
- * filtered `vwX` wrappers, and idempotent non-clustered indexes) and SQL Server `sp_set_session_context`
- * stamping parts. All rollout, bootstrap guard, and classification orchestration live in
+ * filtered `vwX` wrappers, and idempotent non-clustered indexes). All rollout, classification,
+ * permission/deny compilation, and boolean expression building live in
  * `@memberjunction/generic-database-provider` and `@memberjunction/sql-parser`.
  */
 export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforcementDriver {
     public readonly Platform: DatabasePlatform = 'sqlserver';
     public readonly Capabilities: RLSEnforcementDriverCapabilities = SQLSERVER_RLS_CAPABILITIES;
 
-    public Classify(
-        filter: RowLevelSecurityFilterInfo,
-        entity: EntityInfo | null,
-        catalog: DriverFilterCatalog
-    ): DriverPlatformClassification {
-        return ClassifyRLSFilterForDriver(filter, 'sqlserver', entity, catalog);
-    }
-
     public GenerateNativeEnforcement(
         entity: EntityInfo,
         rules: RLSEntityEnforcementRules,
         options?: RLSEnforcementDDLOptions
     ): string {
-        const bypassRole = escapeTSQLString(options?.BypassRoleName ?? DEFAULT_RLS_BYPASS_ROLE);
+        const bypassRole = options?.BypassRoleName ?? DEFAULT_RLS_BYPASS_ROLE;
+        const targetOps = options?.NativeOperations
+            ? new Set<RLSOperationType>(options.NativeOperations)
+            : new Set<RLSOperationType>(['Read', 'Create', 'Update', 'Delete']);
+        const activeSpecs = SQLSERVER_OP_SPECS.filter(s => targetOps.has(s.Op));
+        if (activeSpecs.length === 0) {
+            return '';
+        }
+
         const schemaQ = quoteTSQLIdent(rules.SchemaName);
         const tableQ = quoteTSQLIdent(rules.BaseTable);
         const policyName = `sp_rls_${sanitizeIdent(rules.BaseTable)}`;
@@ -69,6 +92,7 @@ export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforceme
         for (const col of paramCols) {
             outerColMap[col.toLowerCase()] = `@${sanitizeParam(col)}`;
         }
+
         // Map any IS-A parent columns to their joined parent table alias `_isa_<idx>.[Col]`.
         const parentJoinClauses: string[] = [];
         const pkCol = entity.FirstPrimaryKey?.Name ?? 'ID'; // first-pk-ok: IS-A parent-child join uses MJ single-column shared primary key
@@ -92,50 +116,27 @@ export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforceme
             });
         }
 
-        const catalog = rules.Catalog;
-
         const blocks: string[] = [];
-        blocks.push(`-- Native SQL Server RLS enforcement for ${rules.EntityName} (${rules.SchemaName}.${rules.BaseTable})`);
+        blocks.push(`-- Native SQL Server RLS enforcement for ${rules.EntityName} (${rules.SchemaName}.${rules.BaseTable}) [ops: ${activeSpecs.map(s => s.Op).join(', ')}]`);
         blocks.push(`DROP SECURITY POLICY IF EXISTS ${policyQ};`);
-
-        const ops: ReadonlyArray<{
-            Op: RLSOperationType;
-            FnSuffix: string;
-            Mode: 'FILTER' | 'BLOCK';
-            Clauses: ReadonlyArray<string>;
-        }> = [
-            { Op: 'Read', FnSuffix: 'read', Mode: 'FILTER', Clauses: ['ADD FILTER PREDICATE {fn} ON {tbl}'] },
-            { Op: 'Create', FnSuffix: 'create', Mode: 'BLOCK', Clauses: ['ADD BLOCK PREDICATE {fn} ON {tbl} AFTER INSERT'] },
-            {
-                Op: 'Update',
-                FnSuffix: 'update',
-                Mode: 'BLOCK',
-                Clauses: [
-                    'ADD BLOCK PREDICATE {fn} ON {tbl} BEFORE UPDATE',
-                    'ADD BLOCK PREDICATE {fn} ON {tbl} AFTER UPDATE',
-                ],
-            },
-            { Op: 'Delete', FnSuffix: 'delete', Mode: 'BLOCK', Clauses: ['ADD BLOCK PREDICATE {fn} ON {tbl} BEFORE DELETE'] },
-        ];
 
         const policyPredicates: string[] = [];
 
-        for (const spec of ops) {
+        for (const spec of activeSpecs) {
             const opRule = rules.Operations[spec.Op];
             const fnName = `fn_rls_${sanitizeIdent(rules.BaseTable)}_${spec.FnSuffix}`;
             const fnQ = `${schemaQ}.${quoteTSQLIdent(fnName)}`;
-            const allowedExpr = buildTSQLAllowedExpression(
-                opRule,
-                bypassRole,
-                rules,
-                catalog,
-                outerColMap,
-                false
-            );
+            const allowedExpr = BuildRLSAllowedExpression(SQLSERVER_RLS_PRIMITIVES, {
+                Entity: entity,
+                Rules: rules,
+                OperationRule: opRule,
+                BypassRoleName: bypassRole,
+                OuterColumnMap: outerColMap,
+                PreserveViews: false,
+            });
+
             // SQL Server FILTER and BLOCK predicates are BOTH positive-allow predicates:
             // returning a row ALLOWS the read/write; returning 0 rows HIDES (FILTER) or BLOCKS (BLOCK).
-            // Wrapping in CASE WHEN (...) THEN 1 ELSE 0 END = 1 guarantees fail-closed 3-valued logic
-            // when any row column is NULL (UNKNOWN -> ELSE 0 -> hidden/blocked).
             const fromClause = parentJoinClauses.length > 0
                 ? `\n    FROM (SELECT 1 AS [_rls_seed]) AS [_seed]\n    ${parentJoinClauses.join('\n    ')}`
                 : '';
@@ -148,7 +149,7 @@ export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforceme
                     `AS`,
                     `RETURN (`,
                     `    SELECT 1 AS [fn_rls_result]${fromClause}`,
-                    `    WHERE (CASE WHEN (${allowedExpr}) THEN 1 ELSE 0 END) = 1`,
+                    `    WHERE ${SQLSERVER_RLS_PRIMITIVES.RenderNullSafeAllow(allowedExpr)}`,
                     `);`,
                 ].join('\n')
             );
@@ -157,7 +158,7 @@ export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforceme
             const tblRef = `${schemaQ}.${tableQ}`;
             for (const clauseTemplate of spec.Clauses) {
                 policyPredicates.push(
-                    `    ${clauseTemplate.replace('{fn}', fnCall).replace('{tbl}', tblRef)}`
+                    `    ${clauseTemplate.replace('{fn}', () => fnCall).replace('{tbl}', () => tblRef)}`
                 );
             }
         }
@@ -174,11 +175,11 @@ export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforceme
     }
 
     public GenerateViewWrapper(
-        _entity: EntityInfo,
+        entity: EntityInfo,
         rules: RLSEntityEnforcementRules,
         options?: RLSEnforcementDDLOptions
     ): string {
-        const bypassRole = escapeTSQLString(options?.BypassRoleName ?? DEFAULT_RLS_BYPASS_ROLE);
+        const bypassRole = options?.BypassRoleName ?? DEFAULT_RLS_BYPASS_ROLE;
         const schemaQ = quoteTSQLIdent(rules.SchemaName);
         const policyQ = `${schemaQ}.${quoteTSQLIdent(`sp_rls_${sanitizeIdent(rules.BaseTable)}`)}`;
         const unfilteredViewQ = `${schemaQ}.${quoteTSQLIdent(`${rules.BaseView}_Unfiltered`)}`;
@@ -187,21 +188,25 @@ export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforceme
             ? options.BaseViewSelectSQL.trim()
             : `SELECT * FROM ${schemaQ}.${quoteTSQLIdent(rules.BaseTable)}`;
 
-        const readAllowed = buildTSQLAllowedExpression(
-            rules.Operations.Read,
-            bypassRole,
-            rules,
-            rules.Catalog,
-            {},
-            true
-        );
+        const readAllowed = BuildRLSAllowedExpression(SQLSERVER_RLS_PRIMITIVES, {
+            Entity: entity,
+            Rules: rules,
+            OperationRule: rules.Operations.Read,
+            BypassRoleName: bypassRole,
+            PreserveViews: true,
+        });
 
-        return [
+        const blocks: string[] = [
             `-- Filtered View Wrapper RLS enforcement for ${rules.EntityName} (${rules.SchemaName}.${rules.BaseView})`,
-            `DROP SECURITY POLICY IF EXISTS ${policyQ};`,
+        ];
+        if (!options?.KeepNativeWritePolicies) {
+            blocks.push(`DROP SECURITY POLICY IF EXISTS ${policyQ};`);
+        }
+        blocks.push(
             `CREATE OR ALTER VIEW ${unfilteredViewQ}\nAS\n${innerSelect};`,
-            `CREATE OR ALTER VIEW ${publicViewQ}\nAS\nSELECT *\nFROM ${unfilteredViewQ}\nWHERE (CASE WHEN (${readAllowed}) THEN 1 ELSE 0 END) = 1;`,
-        ].join('\nGO\n');
+            `CREATE OR ALTER VIEW ${publicViewQ}\nAS\nSELECT *\nFROM ${unfilteredViewQ}\nWHERE ${SQLSERVER_RLS_PRIMITIVES.RenderNullSafeAllow(readAllowed)};`,
+        );
+        return blocks.join('\nGO\n');
     }
 
     public GenerateRequiredIndexes(
@@ -230,65 +235,11 @@ export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforceme
         }
         return statements.join('\nGO\n');
     }
-
-    public BuildIdentityStamp(identity: RLSSessionStamp, _scope?: RLSStampScope): RLSStampSQLParts {
-        const batch = BuildSQLServerSessionStampPrefix(identity);
-        return {
-            PrefixSQL: batch.PrefixSQL,
-            Parameters: batch.Parameters,
-        };
-    }
 }
 
 // ---------------------------------------------------------------------------
 // Internal SQL Server DDL formatting helpers
 // ---------------------------------------------------------------------------
-
-function buildTSQLAllowedExpression(
-    opRule: RLSOperationEnforcementRule,
-    escapedBypassRole: string,
-    rules: RLSEntityEnforcementRules,
-    catalog: DriverFilterCatalog,
-    outerColMap: Readonly<Record<string, string>>,
-    preserveViews: boolean
-): string {
-    const bypassBranch = `IS_MEMBER(N'${escapedBypassRole}') = 1`;
-    if (!opRule.HasAnyGrant) {
-        return bypassBranch;
-    }
-
-    const roleBranches: string[] = [];
-    if (opRule.ExemptRoleIDs.length > 0) {
-        const roleLiterals = opRule.ExemptRoleIDs.map(id => `N'${escapeTSQLString(id.toLowerCase())}'`).join(', ');
-        roleBranches.push(
-            `EXISTS (SELECT 1 FROM STRING_SPLIT(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N',') AS [_r] WHERE LOWER(LTRIM(RTRIM([_r].[value]))) IN (${roleLiterals}))`
-        );
-    }
-
-    for (const clause of opRule.FilteredRoles) {
-        const filterSQL = Object.keys(outerColMap).length > 0
-            ? RewriteRLSFilterWithOuterColumnMap(
-                clause.RawFilterText,
-                'sqlserver',
-                rules.EntitySchema,
-                catalog,
-                outerColMap,
-                preserveViews
-            )
-            : (preserveViews ? clause.ViewWrapperFilterSQL : clause.RewrittenFilterSQL);
-
-        const roleLiteral = `N'${escapeTSQLString(clause.RoleID.toLowerCase())}'`;
-        roleBranches.push(
-            `(EXISTS (SELECT 1 FROM STRING_SPLIT(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N',') AS [_r] WHERE LOWER(LTRIM(RTRIM([_r].[value]))) = ${roleLiteral}) AND (${filterSQL}))`
-        );
-    }
-
-    if (roleBranches.length === 0) {
-        return bypassBranch;
-    }
-
-    return `${bypassBranch} OR (NULLIF(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.user_id')), N'') IS NOT NULL AND (${roleBranches.join(' OR ')}))`;
-}
 
 function resolveTVFColumns(entity: EntityInfo, rules: RLSEntityEnforcementRules): string[] {
     const cols = new Set<string>(rules.BaseTableColumnsUsed);

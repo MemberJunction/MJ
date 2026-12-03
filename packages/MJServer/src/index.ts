@@ -653,6 +653,26 @@ const setupComplete$ = new ReplaySubject(1);
   const warmupLeaseMs = WarmupLeaseMsFromSettings(configInfo.cacheSettings);
 
 /**
+ * Applies `mj.config.cjs` `rlsEnforcement` rollout settings onto the global server provider,
+ * enables session stamping when enforcement is active, and runs startup validation warnings (B2/S5).
+ */
+function configureRLSEnforcementOnServerProvider(provider: GenericDatabaseProvider): void {
+  const rlsCfg = configInfo.rlsEnforcement;
+  if (rlsCfg) {
+    provider.RLSEnforcementRolloutConfig = {
+      Mode: rlsCfg.mode,
+      EntityOverrides: rlsCfg.entityOverrides,
+      AllowBootstrapEntities: rlsCfg.allowBootstrapEntities,
+    };
+    const hasEnabledOverride = Object.values(rlsCfg.entityOverrides ?? {}).some(v => v === 'on');
+    if (rlsCfg.mode !== 'off' || hasEnabledOverride) {
+      provider.EnableRLSSessionStamping = true;
+    }
+    provider.ValidateRLSEnforcementRolloutAtStartup();
+  }
+}
+
+/**
  * Arms per-statement RLS session stamping + unstamped-caller telemetry on the server's
  * global provider when `MJ_RLS_STAMPING_CENSUS=1` is set (CI census gate).
  */
@@ -760,6 +780,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     if (!(await provider.ConfigWithSharedPool(pgConfigData, pgPool))) {
       throw new Error('PostgreSQL provider configuration failed; see the error logged above.');
     }
+    configureRLSEnforcementOnServerProvider(provider);
     armRLSStampingCensusOnServerProvider(provider);
     SetProvider(provider);
 
@@ -997,6 +1018,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     await setupSQLServerClient(config, { mode: startupMode.mode, cacheManagerConfig, warmupLeaseMs });
     const installedSqlServerProvider = Metadata.Provider; // global-provider-ok: bootstrap arms optional CI RLS stamping census on the single installed global provider
     if (installedSqlServerProvider instanceof GenericDatabaseProvider) {
+      configureRLSEnforcementOnServerProvider(installedSqlServerProvider);
       armRLSStampingCensusOnServerProvider(installedSqlServerProvider);
     }
 

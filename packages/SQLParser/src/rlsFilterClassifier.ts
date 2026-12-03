@@ -1,5 +1,6 @@
 import { PostgreSQLDialect, SQLServerDialect } from '@memberjunction/sql-dialect';
 import { FindForbiddenFunctionCalls } from './callerSqlFunctions.js';
+import { LexSQL, SignificantTokens } from './sqlLexer.js';
 import { SqlDocument } from './sql/sqlDocument.js';
 import type { ColumnReference, TableReference } from './sql/analyses/analysisTypes.js';
 
@@ -7,7 +8,7 @@ import type { ColumnReference, TableReference } from './sql/analyses/analysisTyp
  * Current deterministic RLS filter classifier version recorded in
  * `MJ: Row Level Security Filters.EnforcementAnalysis`.
  */
-export const RLS_FILTER_CLASSIFIER_VERSION = '1.0.0';
+export const RLS_FILTER_CLASSIFIER_VERSION = '1.1.0';
 
 /**
  * Supported target database platforms for deterministic RLS filter classification.
@@ -21,6 +22,13 @@ export type RLSFilterPlatform = 'sqlserver' | 'postgresql';
  * - `'Application'`: cannot be enforced in SQL on this platform; remains server-enforced only (surfaced as a warning in UI).
  */
 export type RLSFilterEnforcementLayer = 'Native' | 'View' | 'Application';
+
+/**
+ * Normalized physical column value kind used to keep token comparisons type-safe across SQL Server
+ * and PostgreSQL (for example, comparing a text column like `LinkedEntityRecordID` to `{{UserID}}`
+ * as text rather than casting to `uuid`).
+ */
+export type RLSFilterColumnValueKind = 'uuid' | 'text' | 'numeric' | 'boolean' | 'datetime' | 'other';
 
 /**
  * Mapping from canonical row-filter `{{Token}}` names to their stamped database session key
@@ -39,12 +47,6 @@ export const RLS_STAMPED_TOKEN_MAP: Readonly<
     ActingScopeID: { SessionKey: 'mj.acting_scope_id', ValueKind: 'text' },
 });
 
-/** Built-in table-valued functions that are schema-bindable / safe inside native RLS predicates. */
-const SAFE_BUILTIN_TVFS: Readonly<Record<RLSFilterPlatform, ReadonlySet<string>>> = Object.freeze({
-    sqlserver: new Set(['string_split', 'openjson']),
-    postgresql: new Set(['unnest', 'jsonb_array_elements', 'jsonb_array_elements_text', 'json_array_elements', 'json_array_elements_text', 'regexp_split_to_table']),
-});
-
 /**
  * Parent table link in an IS-A inheritance chain for a target entity.
  */
@@ -54,6 +56,8 @@ export interface RLSFilterParentTableSchema {
     readonly BaseTable: string;
     readonly JoinColumn: string;
     readonly BaseTableColumns: readonly string[];
+    /** Optional lowercased column-name -> value-kind map for type-safe token comparison. */
+    readonly ColumnTypes?: Readonly<Record<string, RLSFilterColumnValueKind>>;
 }
 
 /**
@@ -68,17 +72,37 @@ export interface RLSFilterEntitySchema {
     readonly BaseTableColumns: readonly string[];
     /** Virtual / denormalized / related-entity columns present on `BaseView` but NOT on `BaseTable`. */
     readonly ViewOnlyColumns: readonly string[];
+    /** Optional lowercased column-name -> value-kind map for type-safe token comparison. */
+    readonly ColumnTypes?: Readonly<Record<string, RLSFilterColumnValueKind>>;
     /** Optional IS-A parent chain (nearest parent first). */
     readonly ParentChain?: readonly RLSFilterParentTableSchema[];
+    /** True for virtual view-backed entities that have no physical base table. */
+    readonly IsVirtualEntity?: boolean;
 }
 
 /**
- * Catalog of known entities used to resolve `vw*` base-view references inside subqueries
- * so eligible view reads can be deterministically rewritten to base tables.
+ * A non-entity helper view verified to be safe for native RLS predicates (e.g. a SQL Server
+ * `WITH SCHEMABINDING` view such as `__mj.vwUserHeldAuthorizations`, and pure base-table views
+ * on PostgreSQL).
+ */
+export interface RLSFilterKnownView {
+    readonly SchemaName: string;
+    readonly ViewName: string;
+    /** Platforms on which this helper view is verified bindable for native RLS. Defaults to both. */
+    readonly Platforms?: readonly RLSFilterPlatform[];
+    /** Optional lowercased column-name -> value-kind map. */
+    readonly ColumnTypes?: Readonly<Record<string, RLSFilterColumnValueKind>>;
+}
+
+/**
+ * Catalog of known entities and verified schema-bound helper views used to resolve object
+ * references deterministically during RLS filter classification and rewriting.
  */
 export interface RLSFilterCatalog {
     readonly DefaultSchema?: string;
     readonly Entities: readonly RLSFilterEntitySchema[];
+    /** Verified non-entity schema-bound helper views safe for native RLS predicates. */
+    readonly SchemaBoundViews?: readonly RLSFilterKnownView[];
 }
 
 /**
@@ -139,6 +163,8 @@ export interface IRowLevelSecurityPlatformClassification {
     readonly RewritableViews: readonly RLSFilterViewRewrite[];
     readonly RequiredIndexes: readonly RLSFilterRequiredIndex[];
     readonly RequiresSelfReferenceHelper: boolean;
+    /** True when the filter had no bound target entity so base-table column resolution could not be verified. */
+    readonly IsUnverified?: boolean;
 }
 
 /**
@@ -163,7 +189,7 @@ export interface RLSFilterClassificationInput {
     readonly PlatformFilterText?: Readonly<Partial<Record<RLSFilterPlatform, string | null | undefined>>>;
     /** Target entity metadata when classifying against a specific entity; omit for unbound filters. */
     readonly Entity?: RLSFilterEntitySchema | null;
-    /** Catalog of all entities in the workspace/metadata for `vw*` base-view resolution. */
+    /** Catalog of all entities in the workspace/metadata for deterministic object resolution. */
     readonly Catalog?: RLSFilterCatalog | null;
     /** Optional timestamp override for deterministic tests. */
     readonly AnalyzedAt?: string;
@@ -191,24 +217,59 @@ const PLACEHOLDER_UUID = '00000000-0000-0000-0000-000000000000';
 const SQL_SERVER_DIALECT = new SQLServerDialect();
 const POSTGRESQL_DIALECT = new PostgreSQLDialect();
 
-interface RLSPlatformProfile {
+/** SQL keywords that can precede `(` in valid SQL predicates without being scalar UDF calls. */
+const SQL_NON_FUNCTION_KEYWORDS: ReadonlySet<string> = new Set([
+    'select', 'in', 'exists', 'not', 'and', 'or', 'where', 'on', 'when', 'then', 'else', 'case',
+    'from', 'join', 'values', 'over', 'partition', 'order', 'group', 'having', 'with', 'as',
+    'any', 'all', 'some', 'array', 'row', 'using', 'unique', 'check', 'filter', 'within',
+    'distinct', 'union', 'except', 'intersect', 'between', 'like', 'ilike', 'similar', 'is',
+    'cast', 'try_cast', 'convert', 'try_convert', 'extract', 'position', 'overlay', 'treat',
+    'coalesce', 'nullif', 'greatest', 'least', 'trim', 'substring',
+    // Common SQL data-type keywords that appear with length/precision arguments inside CAST/CONVERT
+    'nvarchar', 'varchar', 'nchar', 'char', 'varbinary', 'binary', 'decimal', 'numeric',
+    'datetime2', 'datetimeoffset', 'time', 'float', 'character', 'varying', 'timestamp',
+]);
+
+/**
+ * All dialect-specific facts consumed by the classifier and rewriter live in one declarative table
+ * (no inline platform-string branching in classifier logic).
+ */
+export interface RLSPlatformProfile {
     readonly Dialect: SQLServerDialect | PostgreSQLDialect;
     readonly CrossDatabaseLayer: RLSFilterEnforcementLayer;
     readonly SupportsSelfReferenceHelper: boolean;
     readonly SelfReferenceReason: (schema: string, objectName: string) => string;
+    /** Characters that open a quoted identifier in this dialect (`[` is an identifier quote ONLY on SQL Server, NOT PostgreSQL). */
+    readonly IdentifierOpenQuotes: readonly ('[' | '"')[];
+    /** Built-in table-valued functions safe inside native RLS predicates. */
+    readonly SafeBuiltinTVFs: ReadonlySet<string>;
+    /** Built-in scalar/aggregate functions safe inside native RLS predicates (unqualified only). */
+    readonly SafeBuiltinScalarFunctions: ReadonlySet<string>;
+    /** Regex pattern used to guard UUID casts where applicable. */
+    readonly UuidRegex: string;
     readonly FormatSessionExpr: (sessionKey: string, valueKind: 'uuid' | 'text' | 'csv') => string;
     readonly QuoteIdent: (name: string) => string;
 }
 
-const PG_UUID_REGEX = '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
-
-const RLS_PLATFORM_PROFILES: Readonly<Record<RLSFilterPlatform, RLSPlatformProfile>> = Object.freeze({
+export const RLS_PLATFORM_PROFILES: Readonly<Record<RLSFilterPlatform, RLSPlatformProfile>> = Object.freeze({
     sqlserver: {
         Dialect: SQL_SERVER_DIALECT,
         CrossDatabaseLayer: 'View',
         SupportsSelfReferenceHelper: false,
         SelfReferenceReason: (schema, objectName) =>
             `SQL Server security policy predicates cannot self-reference protected table '${schema}.${objectName}' (error 33503); enforced via filtered view wrapper.`,
+        IdentifierOpenQuotes: Object.freeze(['[', '"'] as const),
+        SafeBuiltinTVFs: new Set(['string_split', 'openjson']),
+        SafeBuiltinScalarFunctions: new Set([
+            'lower', 'upper', 'ltrim', 'rtrim', 'trim', 'coalesce', 'isnull', 'nullif',
+            'cast', 'try_cast', 'convert', 'try_convert', 'len', 'datalength', 'substring',
+            'charindex', 'patindex', 'left', 'right', 'replace', 'concat', 'concat_ws',
+            'abs', 'round', 'floor', 'ceiling', 'sign', 'datediff', 'dateadd', 'datepart',
+            'year', 'month', 'day', 'getdate', 'getutcdate', 'sysutcdatetime',
+            'count', 'sum', 'min', 'max', 'avg', 'iif', 'choose', 'json_value', 'json_query', 'isjson',
+            'session_context', 'is_member',
+        ]),
+        UuidRegex: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
         FormatSessionExpr: (sessionKey, valueKind) =>
             valueKind === 'uuid'
                 ? `TRY_CONVERT(UNIQUEIDENTIFIER, SESSION_CONTEXT(N'${sessionKey}'))`
@@ -221,10 +282,27 @@ const RLS_PLATFORM_PROFILES: Readonly<Record<RLSFilterPlatform, RLSPlatformProfi
         SupportsSelfReferenceHelper: true,
         SelfReferenceReason: (schema, objectName) =>
             `Self-reference to '${formatObjName(schema, objectName)}' requires a generated SECURITY DEFINER helper function on PostgreSQL.`,
+        IdentifierOpenQuotes: Object.freeze(['"'] as const),
+        SafeBuiltinTVFs: new Set([
+            'unnest', 'jsonb_array_elements', 'jsonb_array_elements_text',
+            'json_array_elements', 'json_array_elements_text', 'regexp_split_to_table',
+        ]),
+        SafeBuiltinScalarFunctions: new Set([
+            'lower', 'upper', 'btrim', 'ltrim', 'rtrim', 'trim', 'coalesce', 'nullif', 'cast',
+            'length', 'char_length', 'character_length', 'octet_length', 'substring', 'substr',
+            'strpos', 'position', 'left', 'right', 'replace', 'concat', 'concat_ws',
+            'split_part', 'string_to_array', 'array_to_string', 'array_length', 'cardinality',
+            'abs', 'round', 'floor', 'ceil', 'ceiling', 'sign', 'extract', 'date_part', 'date_trunc',
+            'now', 'current_timestamp', 'current_date', 'count', 'sum', 'min', 'max', 'avg',
+            'jsonb_extract_path_text', 'json_extract_path_text', 'to_char', 'to_timestamp', 'to_date',
+            'regexp_match', 'regexp_replace', 'current_setting', 'pg_has_role', 'unnest',
+        ]),
+        UuidRegex: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
         FormatSessionExpr: (sessionKey, valueKind) => {
             const base = `NULLIF(current_setting('${sessionKey}', true), '')`;
             if (valueKind === 'uuid') {
-                return `(CASE WHEN ${base} ~* '${PG_UUID_REGEX}' THEN (${base})::uuid ELSE NULL END)`;
+                const uuidPattern = RLS_PLATFORM_PROFILES.postgresql.UuidRegex;
+                return `(CASE WHEN ${base} ~* '${uuidPattern}' THEN (${base})::uuid ELSE NULL END)`;
             }
             return base;
         },
@@ -279,6 +357,9 @@ export function ClassifyRowLevelSecurityFilter(
 
 /**
  * Classifies a single filter SQL fragment for one database platform (`'sqlserver'` or `'postgresql'`).
+ *
+ * Fail-closed rule: anything the classifier cannot deterministically prove safe for base-table
+ * execution is NEVER classified as `'Native'`.
  */
 export function ClassifyRowLevelSecurityFilterForPlatform(
     filterText: string,
@@ -300,6 +381,7 @@ export function ClassifyRowLevelSecurityFilterForPlatform(
             RewritableViews: [],
             RequiredIndexes: [],
             RequiresSelfReferenceHelper: false,
+            ...(entity === null ? { IsUnverified: true } : {}),
         };
     }
 
@@ -314,8 +396,9 @@ export function ClassifyRowLevelSecurityFilterForPlatform(
         }
     };
 
-    // 1. Scan {{Token}} occurrences (outside SQL comments) and verify against stamped session keys.
-    const placeholderScan = buildSpanTrackedPlaceholderSQL(trimmed);
+    // 1. Scan {{Token}} occurrences using dialect-specific identifier quote rules (e.g. `[` is
+    //    NOT an identifier quote on PostgreSQL so `ARRAY['{{UserID}}']` is scanned properly).
+    const placeholderScan = buildSpanTrackedPlaceholderSQL(trimmed, profile.IdentifierOpenQuotes);
     const tokens: string[] = [];
     const seenTokens = new Set<string>();
     for (const span of placeholderScan.TokenSpans) {
@@ -381,6 +464,7 @@ export function ClassifyRowLevelSecurityFilterForPlatform(
             RewritableViews: [],
             RequiredIndexes: [],
             RequiresSelfReferenceHelper: false,
+            ...(entity === null ? { IsUnverified: true } : {}),
         };
     }
 
@@ -392,7 +476,7 @@ export function ClassifyRowLevelSecurityFilterForPlatform(
         elevate('Application', `Filter is not read-only: ${readOnly.Reason ?? 'write construct detected'}.`);
     }
 
-    // Build fast catalog lookup maps.
+    // Build strict catalog lookup maps (honouring explicit schema names and ambiguity sentinels).
     const catalogIndex = buildCatalogIndex(catalog, entity);
 
     // 5. Analyze table, view, and function references inside the filter span.
@@ -409,9 +493,7 @@ export function ClassifyRowLevelSecurityFilterForPlatform(
     const seenRewrites = new Set<string>();
     let requiresSelfRefHelper = false;
 
-    // Map each subquery ScopeSource (alias or table name in a subquery) to its resolved catalog entity if any.
-    const aliasToViewEntity = new Map<string, { Entity: RLSFilterEntitySchema; Ref: TableReference }>();
-
+    const tvfNamesLower = new Set<string>();
     for (const ref of allTableRefs) {
         const parts = ref.Name.Parts.map(p => p.Value);
         const objectName = parts[parts.length - 1] ?? '';
@@ -430,13 +512,14 @@ export function ClassifyRowLevelSecurityFilterForPlatform(
         }
 
         if (ref.Kind === 'Function') {
+            tvfNamesLower.add(objectName.toLowerCase());
             recordUniqueObject(referencedObjects, seenObjectKeys, {
                 Schema: schemaName,
                 Name: objectName,
                 Kind: 'Function',
                 IsSelfReference: false,
             });
-            if (!SAFE_BUILTIN_TVFS[platform].has(objectName.toLowerCase())) {
+            if (schemaName !== null || !profile.SafeBuiltinTVFs.has(objectName.toLowerCase())) {
                 elevate(
                     'View',
                     `Table-valued function '${formatObjName(schemaName, objectName)}' cannot be verified as schema-bindable for native ${platform} RLS.`
@@ -460,9 +543,9 @@ export function ClassifyRowLevelSecurityFilterForPlatform(
         }
 
         const isSelfRef = entity !== null && isReferenceToEntity(effectiveSchema, objectName, entity);
-        const viewEntity = lookupEntityByView(catalogIndex, effectiveSchema, objectName);
-        const tableEntity = lookupEntityByTable(catalogIndex, effectiveSchema, objectName);
-        const looksLikeView = viewEntity !== null || /^vw[A-Z_]/i.test(objectName);
+        const viewEntity = lookupEntityByView(catalogIndex, schemaName, defaultSchema, objectName);
+        const schemaBoundView = lookupSchemaBoundView(catalogIndex, schemaName, defaultSchema, objectName, platform);
+        const tableEntity = lookupEntityByTable(catalogIndex, schemaName, defaultSchema, objectName);
 
         if (isSelfRef && entity) {
             if (profile.SupportsSelfReferenceHelper) {
@@ -473,49 +556,17 @@ export function ClassifyRowLevelSecurityFilterForPlatform(
             }
         }
 
-        if (looksLikeView) {
-            if (viewEntity) {
-                const sourceAlias = ref.Source.Kind === 'Table' && ref.Source.Alias
-                    ? ref.Source.Alias.Value
-                    : objectName;
-                aliasToViewEntity.set(sourceAlias.toLowerCase(), { Entity: viewEntity, Ref: ref });
-                aliasToViewEntity.set(objectName.toLowerCase(), { Entity: viewEntity, Ref: ref });
-
-                // Verify every column read from this view exists on its BaseTable (not ViewOnlyColumns).
-                const viewOnlyColsRead = findViewOnlyColumnsForSource(allColumnRefs, ref, viewEntity);
-                if (viewOnlyColsRead.length > 0) {
-                    recordUniqueObject(referencedObjects, seenObjectKeys, {
-                        Schema: schemaName,
-                        Name: objectName,
-                        Kind: 'View',
-                        IsSelfReference: isSelfRef,
-                    });
-                    elevate(
-                        'View',
-                        `Subquery reads view-only column(s) [${viewOnlyColsRead.join(', ')}] from '${formatObjName(schemaName, objectName)}' which do not exist on base table '${viewEntity.SchemaName}.${viewEntity.BaseTable}'.`
-                    );
-                } else {
-                    const rewrittenTarget = `${viewEntity.SchemaName}.${viewEntity.BaseTable}`;
-                    recordUniqueObject(referencedObjects, seenObjectKeys, {
-                        Schema: schemaName,
-                        Name: objectName,
-                        Kind: 'View',
-                        IsSelfReference: isSelfRef,
-                        RewrittenBaseTable: rewrittenTarget,
-                    });
-                    const rewriteKey = `${(schemaName ?? '').toLowerCase()}.${objectName.toLowerCase()}->${rewrittenTarget.toLowerCase()}`;
-                    if (!seenRewrites.has(rewriteKey)) {
-                        seenRewrites.add(rewriteKey);
-                        rewritableViews.push({
-                            FromSchema: schemaName,
-                            FromName: objectName,
-                            ToSchema: viewEntity.SchemaName,
-                            ToTable: viewEntity.BaseTable,
-                            EntityName: viewEntity.EntityName,
-                        });
-                    }
-                }
-            } else {
+        if (viewEntity) {
+            // Verify every column read from this view (including unqualified columns in multi-source
+            // subqueries) exists on its BaseTable and is not a ViewOnlyColumn.
+            const viewOnlyColsRead = findViewOnlyColumnsForSource(
+                allColumnRefs,
+                ref,
+                viewEntity,
+                catalogIndex,
+                defaultSchema
+            );
+            if (viewOnlyColsRead.length > 0) {
                 recordUniqueObject(referencedObjects, seenObjectKeys, {
                     Schema: schemaName,
                     Name: objectName,
@@ -524,17 +575,79 @@ export function ClassifyRowLevelSecurityFilterForPlatform(
                 });
                 elevate(
                     'View',
-                    `Referenced view '${formatObjName(schemaName, objectName)}' does not map to a known entity base table and cannot be schema-bound for native ${platform} RLS.`
+                    `Subquery reads view-only column(s) [${viewOnlyColsRead.join(', ')}] from '${formatObjName(schemaName, objectName)}' which do not exist on base table '${viewEntity.SchemaName}.${viewEntity.BaseTable}'.`
                 );
+            } else {
+                const rewrittenTarget = `${viewEntity.SchemaName}.${viewEntity.BaseTable}`;
+                recordUniqueObject(referencedObjects, seenObjectKeys, {
+                    Schema: schemaName,
+                    Name: objectName,
+                    Kind: 'View',
+                    IsSelfReference: isSelfRef,
+                    RewrittenBaseTable: rewrittenTarget,
+                });
+                const rewriteKey = `${(schemaName ?? '').toLowerCase()}.${objectName.toLowerCase()}->${rewrittenTarget.toLowerCase()}`;
+                if (!seenRewrites.has(rewriteKey)) {
+                    seenRewrites.add(rewriteKey);
+                    rewritableViews.push({
+                        FromSchema: schemaName,
+                        FromName: objectName,
+                        ToSchema: viewEntity.SchemaName,
+                        ToTable: viewEntity.BaseTable,
+                        EntityName: viewEntity.EntityName,
+                    });
+                }
             }
-        } else {
+        } else if (schemaBoundView) {
+            // Explicitly verified schema-bound helper view (e.g. __mj.vwUserHeldAuthorizations).
             recordUniqueObject(referencedObjects, seenObjectKeys, {
-                Schema: schemaName ?? tableEntity?.SchemaName ?? null,
+                Schema: schemaName ?? schemaBoundView.SchemaName,
+                Name: objectName,
+                Kind: 'View',
+                IsSelfReference: false,
+            });
+        } else if (tableEntity) {
+            recordUniqueObject(referencedObjects, seenObjectKeys, {
+                Schema: schemaName ?? tableEntity.SchemaName,
                 Name: objectName,
                 Kind: 'Table',
                 IsSelfReference: isSelfRef,
             });
+        } else {
+            // Unknown object not in the entity or schema-bound-view catalog: fail closed — could be
+            // an unverified view (with any naming convention) or external object, so NEVER Native.
+            const looksLikeView = /^vw[A-Z_]/i.test(objectName);
+            recordUniqueObject(referencedObjects, seenObjectKeys, {
+                Schema: schemaName,
+                Name: objectName,
+                Kind: looksLikeView ? 'View' : 'Table',
+                IsSelfReference: isSelfRef,
+            });
+            elevate(
+                'View',
+                looksLikeView
+                    ? `Referenced view '${formatObjName(schemaName, objectName)}' does not map to a known entity base table or verified schema-bound view and cannot be schema-bound for native ${platform} RLS.`
+                    : `Referenced object '${formatObjName(schemaName, objectName)}' is not in the entity catalog (could be an unverified view or external object) and cannot be proven safe for native ${platform} RLS.`
+            );
         }
+    }
+
+    // 5b. Screen ALL scalar (and schema-qualified) function calls in the filter text!
+    //     SqlDocument.TableReferences() only captures FROM-clause TVFs; scalar UDFs like
+    //     `dbo.fnCanSee(ID, '{{UserID}}') = 1` are unbindable on SQL Server and can hide
+    //     recursion on PostgreSQL, so any non-builtin or schema-qualified function is never Native.
+    const nonBuiltinCalls = findNonBuiltinFunctionCalls(substituted, profile, tvfNamesLower);
+    for (const fnCall of nonBuiltinCalls) {
+        recordUniqueObject(referencedObjects, seenObjectKeys, {
+            Schema: fnCall.Schema,
+            Name: fnCall.Name,
+            Kind: 'Function',
+            IsSelfReference: false,
+        });
+        elevate(
+            'View',
+            `Function '${formatObjName(fnCall.Schema, fnCall.Name)}' is not a verified built-in function and cannot be proven schema-bindable or recursion-free for native ${platform} RLS.`
+        );
     }
 
     // 6. Analyze column references against entity BaseTable / ParentChain / ViewOnlyColumns.
@@ -573,6 +686,99 @@ export function ClassifyRowLevelSecurityFilterForPlatform(
             ? colRef.Qualifier.map(q => q.Value).join('.')
             : null;
 
+        // Multi-source subquery unqualified column resolution (both directions):
+        // check inner sources' base/view-only columns AND outer entity columns so an unqualified
+        // column in a multi-table subquery can never slip past view-only checks.
+        if (
+            colRef.Binding === null &&
+            colRef.Qualifier.length === 0 &&
+            colRef.Scope !== null &&
+            colRef.Scope.Parent !== null &&
+            colRef.Scope.Sources.length > 1
+        ) {
+            const multiResolution = resolveUnqualifiedMultiSourceColumn(
+                colRef,
+                entity,
+                catalogIndex,
+                defaultSchema
+            );
+            if (multiResolution.Kind === 'InnerBase') {
+                referencedColumns.push({
+                    TableOrAlias: qualifierText,
+                    Column: colName,
+                    TargetScope: 'SubqueryObject',
+                });
+                if (multiResolution.InnerTable && (colRef.Clause === 'Where' || colRef.Clause === 'Join')) {
+                    addIndexCandidate(
+                        indexCandidates,
+                        multiResolution.InnerTable.SchemaName,
+                        multiResolution.InnerTable.TableName,
+                        colName,
+                        'Subquery filter/join column in RLS predicate'
+                    );
+                }
+                continue;
+            }
+            if (multiResolution.Kind === 'InnerViewOnly') {
+                referencedColumns.push({
+                    TableOrAlias: qualifierText,
+                    Column: colName,
+                    TargetScope: 'SubqueryObject',
+                });
+                elevate(
+                    'View',
+                    `Unqualified column '${colName}' in multi-source subquery references view-only column on '${multiResolution.ViewName ?? 'view'}' and cannot be rewritten to base tables.`
+                );
+                continue;
+            }
+            if (multiResolution.Kind === 'OuterViewOnly' && entity) {
+                referencedColumns.push({
+                    TableOrAlias: qualifierText,
+                    Column: colName,
+                    TargetScope: 'EntityViewOnly',
+                });
+                elevate(
+                    'View',
+                    `Unqualified correlated column '${colName}' is a view-only/virtual field on '${entity.BaseView}' and does not exist on base table '${entity.SchemaName}.${entity.BaseTable}'.`
+                );
+                continue;
+            }
+            if (multiResolution.Kind === 'OuterBase' && entity) {
+                const canonical = baseColMap.get(colLower) ?? colName;
+                referencedColumns.push({
+                    TableOrAlias: qualifierText,
+                    Column: canonical,
+                    TargetScope: 'EntityBaseTable',
+                });
+                baseTableColsUsedSet.add(canonical);
+                addIndexCandidate(indexCandidates, entity.SchemaName, entity.BaseTable, canonical, `Filtered by RLS predicate on '${entity.EntityName}'`);
+                continue;
+            }
+            if (multiResolution.Kind === 'OuterParent' && entity) {
+                const parentHit = parentColMap.get(colLower);
+                if (parentHit) {
+                    referencedColumns.push({
+                        TableOrAlias: qualifierText,
+                        Column: parentHit.ColumnName,
+                        TargetScope: 'EntityParentTable',
+                    });
+                    requiredParentJoinsSet.add(`${parentHit.Parent.SchemaName}.${parentHit.Parent.BaseTable}`);
+                    continue;
+                }
+            }
+            // Ambiguous or unknown inner source: fail closed (cannot prove safe for Native).
+            referencedColumns.push({
+                TableOrAlias: qualifierText,
+                Column: colName,
+                TargetScope: 'Unknown',
+            });
+            elevate(
+                'View',
+                `Unqualified column '${colName}' inside a multi-source subquery could not be deterministically resolved to a known base-table column.`
+            );
+            continue;
+        }
+
         const boundToOuterTarget = isColumnBoundToOuterTarget(colRef, entity, catalogIndex, defaultSchema);
 
         if (boundToOuterTarget) {
@@ -594,7 +800,9 @@ export function ClassifyRowLevelSecurityFilterForPlatform(
                     TargetScope: 'EntityBaseTable',
                 });
                 baseTableColsUsedSet.add(baseCol);
-                addIndexCandidate(indexCandidates, entity.SchemaName, entity.BaseTable, baseCol, `Filtered by RLS predicate on '${entity.EntityName}'`);
+                if (!entity.IsVirtualEntity) {
+                    addIndexCandidate(indexCandidates, entity.SchemaName, entity.BaseTable, baseCol, `Filtered by RLS predicate on '${entity.EntityName}'`);
+                }
                 continue;
             }
 
@@ -630,17 +838,6 @@ export function ClassifyRowLevelSecurityFilterForPlatform(
                 continue;
             }
 
-            // Column not bound to a known field on target entity — could be an unqualified column
-            // in a multi-table subquery (where Binding is null) vs genuinely missing on entity.
-            if (colRef.Binding === null && colRef.Scope !== null && colRef.Scope.Sources.length > 1) {
-                referencedColumns.push({
-                    TableOrAlias: qualifierText,
-                    Column: colName,
-                    TargetScope: 'SubqueryObject',
-                });
-                continue;
-            }
-
             referencedColumns.push({
                 TableOrAlias: qualifierText,
                 Column: colName,
@@ -658,7 +855,6 @@ export function ClassifyRowLevelSecurityFilterForPlatform(
                 TargetScope: 'SubqueryObject',
             });
 
-            // Collect index candidate on the subquery table when column is used in WHERE / JOIN.
             if (colRef.Clause === 'Where' || colRef.Clause === 'Join') {
                 const targetTable = resolveSubqueryTableForColumn(colRef, catalogIndex, defaultSchema);
                 if (targetTable) {
@@ -667,10 +863,37 @@ export function ClassifyRowLevelSecurityFilterForPlatform(
                         targetTable.SchemaName,
                         targetTable.TableName,
                         colName,
-                        `Subquery filter/join column in RLS predicate`
+                        'Subquery filter/join column in RLS predicate'
                     );
                 }
             }
+        }
+    }
+
+    // 6b. Token comparison & type compatibility checks:
+    //     - `IN ('{{RoleIDs}}')` compares against a single CSV string (invalid; elevate to Application).
+    //     - Comparing a UUID token to a non-UUID/non-text column (numeric/boolean/datetime) is invalid.
+    const tokenContexts = analyzeTokenComparisonContexts(
+        substituted,
+        placeholderScan.TokenSpans,
+        allColumnRefs,
+        filterStartOffset,
+        entity,
+        catalogIndex,
+        defaultSchema,
+        profile
+    );
+    for (const ctx of tokenContexts) {
+        if (ctx.InvalidCsvInList) {
+            elevate(
+                'Application',
+                `Token '{{${ctx.Span.Token}}}' is a comma-separated list and cannot be used directly inside IN ('{{${ctx.Span.Token}}}'); split it with STRING_SPLIT / string_to_array or use role permissions.`
+            );
+        } else if (ctx.IncompatibleColumnType) {
+            elevate(
+                'Application',
+                `Token '{{${ctx.Span.Token}}}' is compared against column '${ctx.ComparedColumn ?? 'unknown'}' of incompatible type '${ctx.IncompatibleColumnType}'.`
+            );
         }
     }
 
@@ -691,8 +914,23 @@ export function ClassifyRowLevelSecurityFilterForPlatform(
         `${a.SchemaName}.${a.TableName}`.localeCompare(`${b.SchemaName}.${b.TableName}`)
     );
 
-    if (entity === null && layer === 'Native') {
-        reasons.push('Classified without target entity bindings; base-table column resolution is deferred until bound to an entity.');
+    // 8. Virtual-entity & unbound-filter rules:
+    //    - Virtual (view-backed) entities have no physical base table and cannot receive native
+    //      base-table RLS policies or indexes; enforce via filtered view wrapper ('View').
+    //    - Unbound filters cannot be verified against a target entity's base-table schema and
+    //      MUST NOT be classified as 'Native'.
+    if (entity?.IsVirtualEntity) {
+        elevate(
+            'View',
+            `Entity '${entity.EntityName}' is a virtual view-backed entity without a physical base table; enforced via filtered view wrapper.`
+        );
+    }
+    const isUnverified = entity === null;
+    if (isUnverified && layer === 'Native') {
+        elevate(
+            'Application',
+            'Filter is not bound to any entity; base-table column resolution is unverified and cannot be classified as Native.'
+        );
     }
 
     return {
@@ -707,6 +945,7 @@ export function ClassifyRowLevelSecurityFilterForPlatform(
         RewritableViews: rewritableViews,
         RequiredIndexes: requiredIndexes,
         RequiresSelfReferenceHelper: requiresSelfRefHelper,
+        ...(isUnverified ? { IsUnverified: true } : {}),
     };
 }
 
@@ -716,8 +955,9 @@ export function ClassifyRowLevelSecurityFilterForPlatform(
  * 1. Replaces rewritable `vw*` base-view references with their underlying `BaseTable` (via exact
  *    `SqlDocument` spans, skipping comments and string literals).
  * 2. Replaces every stamped `{{Token}}` (including surrounding quotes when written as `'{{Token}}'`)
- *    with the dialect's session-variable expression (`SESSION_CONTEXT` on SQL Server;
- *    `NULLIF(current_setting('mj.*', true), '')` on PostgreSQL).
+ *    with the dialect's type-matched session-variable expression (`SESSION_CONTEXT` on SQL Server;
+ *    `NULLIF(current_setting('mj.*', true), '')` on PostgreSQL — emitting text comparison when
+ *    comparing a UUID token against a known text column like `LinkedEntityRecordID`).
  */
 export function RewriteFilterForNativeEnforcement(
     filterText: string,
@@ -732,18 +972,14 @@ export function RewriteFilterForNativeEnforcement(
     }
 ): RLSFilterNativeRewriteResult {
     const trimmed = filterText.trim();
-    const dialect = RLS_PLATFORM_PROFILES[platform].Dialect;
+    const profile = RLS_PLATFORM_PROFILES[platform];
+    const dialect = profile.Dialect;
     const defaultSchema = entity?.SchemaName ?? catalog?.DefaultSchema ?? '__mj';
     const targetTableName = entity?.BaseTable ?? '__mj_rls_synthetic_entity__';
     const quotedTarget = quoteQualified(defaultSchema, targetTableName, platform);
     const prefix = `SELECT 1 FROM ${quotedTarget} AS ${quoteIdent(SYNTHETIC_TARGET_ALIAS, platform)} WHERE (`;
 
-    // Substitute tokens with same-length placeholders ONLY if we don't map spans back — instead,
-    // first rewrite views & outer column references on the original text with span-preserving
-    // placeholder substitution, OR replace tokens cleanly after span edits!
-    // To keep exact byte offsets identical between `trimmed` and the parsed text, we pad/map
-    // token spans carefully via a delta map.
-    const { Substituted, TokenSpans } = buildSpanTrackedPlaceholderSQL(trimmed);
+    const { Substituted, TokenSpans } = buildSpanTrackedPlaceholderSQL(trimmed, profile.IdentifierOpenQuotes);
     const syntheticSQL = `${prefix}${Substituted})`;
     const filterStartOffset = prefix.length;
     const filterEndOffset = prefix.length + Substituted.length;
@@ -760,25 +996,26 @@ export function RewriteFilterForNativeEnforcement(
     const edits: SpanReplacement[] = [];
     const rewrittenViews: RLSFilterViewRewrite[] = [];
     const seenRewrites = new Set<string>();
+    let allColRefs: readonly ColumnReference[] = [];
 
     if (doc.IsComplete) {
+        allColRefs = doc.ColumnReferences().Value.filter(
+            ref => ref.Span.Start >= filterStartOffset && ref.Span.End <= filterEndOffset
+        );
+
         // 1. Rewrite eligible base-view references in subqueries.
         if (!options?.PreserveViews) {
             const tableRefs = doc.TableReferences().Value.filter(
                 ref => ref.Span.Start >= filterStartOffset && ref.Span.End <= filterEndOffset && ref.Kind === 'Table'
-            );
-            const colRefs = doc.ColumnReferences().Value.filter(
-                ref => ref.Span.Start >= filterStartOffset && ref.Span.End <= filterEndOffset
             );
             for (const ref of tableRefs) {
                 const parts = ref.Name.Parts.map(p => p.Value);
                 if (parts.length >= 3) continue;
                 const objectName = parts[parts.length - 1] ?? '';
                 const schemaName = ref.Schema ?? (parts.length >= 2 ? parts[parts.length - 2] : null);
-                const effectiveSchema = schemaName ?? defaultSchema;
-                const viewEntity = lookupEntityByView(catalogIndex, effectiveSchema, objectName);
+                const viewEntity = lookupEntityByView(catalogIndex, schemaName, defaultSchema, objectName);
                 if (!viewEntity) continue;
-                if (findViewOnlyColumnsForSource(colRefs, ref, viewEntity).length > 0) continue;
+                if (findViewOnlyColumnsForSource(allColRefs, ref, viewEntity, catalogIndex, defaultSchema).length > 0) continue;
 
                 edits.push({
                     Start: ref.Name.Span.Start - filterStartOffset,
@@ -802,10 +1039,7 @@ export function RewriteFilterForNativeEnforcement(
         // 2. Rewrite outer target entity columns if requested (e.g. SQL Server inline TVF parameters `@Col`).
         const outerReplacements = options?.OuterColumnReplacements;
         if (outerReplacements && Object.keys(outerReplacements).length > 0) {
-            const colRefs = doc.ColumnReferences().Value.filter(
-                ref => ref.Span.Start >= filterStartOffset && ref.Span.End <= filterEndOffset
-            );
-            for (const colRef of colRefs) {
+            for (const colRef of allColRefs) {
                 if (!isColumnBoundToOuterTarget(colRef, entity, catalogIndex, defaultSchema)) continue;
                 const replacement = outerReplacements[colRef.Column.Value.toLowerCase()];
                 if (!replacement) continue;
@@ -818,7 +1052,23 @@ export function RewriteFilterForNativeEnforcement(
         }
     }
 
-    // 3. Rewrite all standalone stamped tokens (`'{{Token}}'` or bare `{{Token}}`).
+    // 3. Rewrite all standalone stamped tokens (`'{{Token}}'` or bare `{{Token}}`), matching the
+    //    compared column's physical type when known (e.g. text column = '{{UserID}}' uses text expr).
+    const tokenContexts = analyzeTokenComparisonContexts(
+        Substituted,
+        TokenSpans,
+        allColRefs,
+        filterStartOffset,
+        entity,
+        catalogIndex,
+        defaultSchema,
+        profile
+    );
+    const contextBySpan = new Map<TrackedTokenSpan, TokenComparisonContext>();
+    for (const ctx of tokenContexts) {
+        contextBySpan.set(ctx.Span, ctx);
+    }
+
     const replacedTokens: string[] = [];
     const unmappedTokens: string[] = [];
     for (const span of TokenSpans) {
@@ -833,7 +1083,6 @@ export function RewriteFilterForNativeEnforcement(
             if (!unmappedTokens.includes(span.Token)) {
                 unmappedTokens.push(span.Token);
             }
-            // Restore original token text verbatim
             edits.push({
                 Start: span.SubstitutedStart,
                 End: span.SubstitutedEnd,
@@ -844,10 +1093,15 @@ export function RewriteFilterForNativeEnforcement(
         if (!replacedTokens.includes(span.Token)) {
             replacedTokens.push(span.Token);
         }
+        const ctx = contextBySpan.get(span);
+        const effectiveValueKind: 'uuid' | 'text' | 'csv' =
+            mapping.ValueKind === 'uuid' && ctx?.EffectiveValueKind === 'text'
+                ? 'text'
+                : mapping.ValueKind;
         edits.push({
             Start: span.SubstitutedStart,
             End: span.SubstitutedEnd,
-            Replacement: buildSessionKeyExpression(mapping.SessionKey, mapping.ValueKind, platform),
+            Replacement: buildSessionKeyExpression(mapping.SessionKey, effectiveValueKind, platform),
         });
     }
 
@@ -916,9 +1170,13 @@ function recordUniqueObject(
 
 interface CatalogIndex {
     readonly ByQualifiedView: Map<string, RLSFilterEntitySchema>;
-    readonly ByUnqualifiedView: Map<string, RLSFilterEntitySchema>;
+    /** Maps bare lowercased view name -> unique entity, or `null` when ambiguous across schemas. */
+    readonly ByUnqualifiedView: Map<string, RLSFilterEntitySchema | null>;
     readonly ByQualifiedTable: Map<string, RLSFilterEntitySchema>;
-    readonly ByUnqualifiedTable: Map<string, RLSFilterEntitySchema>;
+    /** Maps bare lowercased table name -> unique entity, or `null` when ambiguous across schemas. */
+    readonly ByUnqualifiedTable: Map<string, RLSFilterEntitySchema | null>;
+    readonly ByQualifiedSchemaBoundView: Map<string, RLSFilterKnownView>;
+    readonly ByUnqualifiedSchemaBoundView: Map<string, RLSFilterKnownView | null>;
 }
 
 function buildCatalogIndex(
@@ -926,9 +1184,11 @@ function buildCatalogIndex(
     targetEntity: RLSFilterEntitySchema | null
 ): CatalogIndex {
     const byQualifiedView = new Map<string, RLSFilterEntitySchema>();
-    const byUnqualifiedView = new Map<string, RLSFilterEntitySchema>();
+    const byUnqualifiedView = new Map<string, RLSFilterEntitySchema | null>();
     const byQualifiedTable = new Map<string, RLSFilterEntitySchema>();
-    const byUnqualifiedTable = new Map<string, RLSFilterEntitySchema>();
+    const byUnqualifiedTable = new Map<string, RLSFilterEntitySchema | null>();
+    const byQualifiedSchemaBoundView = new Map<string, RLSFilterKnownView>();
+    const byUnqualifiedSchemaBoundView = new Map<string, RLSFilterKnownView | null>();
 
     const allEntities: RLSFilterEntitySchema[] = [...(catalog?.Entities ?? [])];
     if (targetEntity && !allEntities.some(e => e.EntityName.toLowerCase() === targetEntity.EntityName.toLowerCase())) {
@@ -936,20 +1196,43 @@ function buildCatalogIndex(
     }
 
     for (const e of allEntities) {
+        // Virtual entities have no physical base table — never register them as physical tables or
+        // view->base-table rewrite targets in the catalog index.
+        if (e.IsVirtualEntity) {
+            continue;
+        }
         const schema = e.SchemaName.toLowerCase();
         if (e.BaseView) {
             const view = e.BaseView.toLowerCase();
             byQualifiedView.set(`${schema}.${view}`, e);
-            if (!byUnqualifiedView.has(view)) {
+            const existing = byUnqualifiedView.get(view);
+            if (existing === undefined) {
                 byUnqualifiedView.set(view, e);
+            } else if (existing !== e && existing?.EntityName.toLowerCase() !== e.EntityName.toLowerCase()) {
+                byUnqualifiedView.set(view, null); // ambiguous across schemas
             }
         }
         if (e.BaseTable) {
             const table = e.BaseTable.toLowerCase();
             byQualifiedTable.set(`${schema}.${table}`, e);
-            if (!byUnqualifiedTable.has(table)) {
+            const existing = byUnqualifiedTable.get(table);
+            if (existing === undefined) {
                 byUnqualifiedTable.set(table, e);
+            } else if (existing !== e && existing?.EntityName.toLowerCase() !== e.EntityName.toLowerCase()) {
+                byUnqualifiedTable.set(table, null); // ambiguous across schemas
             }
+        }
+    }
+
+    for (const v of catalog?.SchemaBoundViews ?? []) {
+        const schema = v.SchemaName.toLowerCase();
+        const view = v.ViewName.toLowerCase();
+        byQualifiedSchemaBoundView.set(`${schema}.${view}`, v);
+        const existing = byUnqualifiedSchemaBoundView.get(view);
+        if (existing === undefined) {
+            byUnqualifiedSchemaBoundView.set(view, v);
+        } else if (existing !== v) {
+            byUnqualifiedSchemaBoundView.set(view, null);
         }
     }
 
@@ -958,31 +1241,72 @@ function buildCatalogIndex(
         ByUnqualifiedView: byUnqualifiedView,
         ByQualifiedTable: byQualifiedTable,
         ByUnqualifiedTable: byUnqualifiedTable,
+        ByQualifiedSchemaBoundView: byQualifiedSchemaBoundView,
+        ByUnqualifiedSchemaBoundView: byUnqualifiedSchemaBoundView,
     };
 }
 
+/**
+ * Strict catalog lookup for views: when `explicitSchema` is written in SQL (e.g. `crm.vwUsers`),
+ * ONLY that exact schema is matched — never falls back to another schema's unqualified view name!
+ */
 function lookupEntityByView(
     index: CatalogIndex,
-    schema: string,
+    explicitSchema: string | null,
+    defaultSchema: string,
     viewName: string
 ): RLSFilterEntitySchema | null {
+    const lowerName = viewName.toLowerCase();
+    if (explicitSchema !== null) {
+        return index.ByQualifiedView.get(`${explicitSchema.toLowerCase()}.${lowerName}`) ?? null;
+    }
     return (
-        index.ByQualifiedView.get(`${schema.toLowerCase()}.${viewName.toLowerCase()}`) ??
-        index.ByUnqualifiedView.get(viewName.toLowerCase()) ??
+        index.ByQualifiedView.get(`${defaultSchema.toLowerCase()}.${lowerName}`) ??
+        index.ByUnqualifiedView.get(lowerName) ??
         null
     );
 }
 
+/**
+ * Strict catalog lookup for base tables: explicit schema must match exactly.
+ */
 function lookupEntityByTable(
     index: CatalogIndex,
-    schema: string,
+    explicitSchema: string | null,
+    defaultSchema: string,
     tableName: string
 ): RLSFilterEntitySchema | null {
+    const lowerName = tableName.toLowerCase();
+    if (explicitSchema !== null) {
+        return index.ByQualifiedTable.get(`${explicitSchema.toLowerCase()}.${lowerName}`) ?? null;
+    }
     return (
-        index.ByQualifiedTable.get(`${schema.toLowerCase()}.${tableName.toLowerCase()}`) ??
-        index.ByUnqualifiedTable.get(tableName.toLowerCase()) ??
+        index.ByQualifiedTable.get(`${defaultSchema.toLowerCase()}.${lowerName}`) ??
+        index.ByUnqualifiedTable.get(lowerName) ??
         null
     );
+}
+
+function lookupSchemaBoundView(
+    index: CatalogIndex,
+    explicitSchema: string | null,
+    defaultSchema: string,
+    viewName: string,
+    platform: RLSFilterPlatform
+): RLSFilterKnownView | null {
+    const lowerName = viewName.toLowerCase();
+    const hit = explicitSchema !== null
+        ? index.ByQualifiedSchemaBoundView.get(`${explicitSchema.toLowerCase()}.${lowerName}`) ?? null
+        : index.ByQualifiedSchemaBoundView.get(`${defaultSchema.toLowerCase()}.${lowerName}`) ??
+          index.ByUnqualifiedSchemaBoundView.get(lowerName) ??
+          null;
+    if (!hit) {
+        return null;
+    }
+    if (hit.Platforms && !hit.Platforms.includes(platform)) {
+        return null;
+    }
+    return hit;
 }
 
 function isReferenceToEntity(schema: string, objectName: string, entity: RLSFilterEntitySchema): boolean {
@@ -991,6 +1315,134 @@ function isReferenceToEntity(schema: string, objectName: string, entity: RLSFilt
     }
     const lower = objectName.toLowerCase();
     return lower === entity.BaseTable.toLowerCase() || lower === entity.BaseView.toLowerCase();
+}
+
+function findNonBuiltinFunctionCalls(
+    sql: string,
+    profile: RLSPlatformProfile,
+    alreadyCheckedTVFs: ReadonlySet<string>
+): Array<{ Schema: string | null; Name: string }> {
+    const tokens = SignificantTokens(LexSQL(sql, profile.Dialect));
+    const found: Array<{ Schema: string | null; Name: string }> = [];
+    const seen = new Set<string>();
+
+    const unquoteToken = (text: string): string => {
+        if (text.length >= 2) {
+            if (text.startsWith('[') && text.endsWith(']')) {
+                return text.slice(1, -1).replace(/\]\]/g, ']');
+            }
+            if (text.startsWith('"') && text.endsWith('"')) {
+                return text.slice(1, -1).replace(/""/g, '"');
+            }
+        }
+        return text;
+    };
+
+    for (let i = 0; i < tokens.length - 1; i++) {
+        const tok = tokens[i];
+        const next = tokens[i + 1];
+        if (next.Kind !== 'open') {
+            continue;
+        }
+        if (tok.Kind !== 'word' && tok.Kind !== 'identifier') {
+            continue;
+        }
+        const rawName = tok.Kind === 'identifier' ? unquoteToken(tok.Text) : tok.Text;
+        const lowerName = rawName.toLowerCase();
+        const prevIsDot = i >= 2 && tokens[i - 1].Kind === 'dot';
+        const schemaTok = prevIsDot ? tokens[i - 2] : null;
+        const schema = schemaTok && (schemaTok.Kind === 'word' || schemaTok.Kind === 'identifier')
+            ? (schemaTok.Kind === 'identifier' ? unquoteToken(schemaTok.Text) : schemaTok.Text)
+            : null;
+
+        if (!schema && SQL_NON_FUNCTION_KEYWORDS.has(lowerName)) {
+            continue;
+        }
+        if (!schema && (profile.SafeBuiltinScalarFunctions.has(lowerName) || profile.SafeBuiltinTVFs.has(lowerName))) {
+            continue;
+        }
+        if (!schema && alreadyCheckedTVFs.has(lowerName)) {
+            continue;
+        }
+        const key = `${(schema ?? '').toLowerCase()}.${lowerName}`;
+        if (!seen.has(key)) {
+            seen.add(key);
+            found.push({ Schema: schema, Name: rawName });
+        }
+    }
+    return found;
+}
+
+interface MultiSourceColumnResolution {
+    readonly Kind: 'InnerBase' | 'InnerViewOnly' | 'OuterBase' | 'OuterParent' | 'OuterViewOnly' | 'Ambiguous';
+    readonly InnerTable?: { SchemaName: string; TableName: string };
+    readonly ViewName?: string;
+}
+
+function resolveUnqualifiedMultiSourceColumn(
+    colRef: ColumnReference,
+    entity: RLSFilterEntitySchema | null,
+    catalogIndex: CatalogIndex,
+    defaultSchema: string
+): MultiSourceColumnResolution {
+    const colLower = colRef.Column.Value.toLowerCase();
+    const sources = colRef.Scope?.Sources ?? [];
+    let innerBaseTable: { SchemaName: string; TableName: string } | undefined;
+    let innerBaseMatchCount = 0;
+    let innerViewOnlySource: string | undefined;
+    let hasUnknownSource = false;
+
+    for (const src of sources) {
+        if (src.Kind !== 'Table' || src.Source.Kind !== 'Table') {
+            hasUnknownSource = true;
+            continue;
+        }
+        const parts = src.Source.Name.Parts.map(p => p.Value);
+        const objName = parts[parts.length - 1] ?? '';
+        const explicitSchema = parts.length >= 2 ? parts[parts.length - 2] : null;
+        const viewEnt = lookupEntityByView(catalogIndex, explicitSchema, defaultSchema, objName);
+        const tableEnt = viewEnt ? null : lookupEntityByTable(catalogIndex, explicitSchema, defaultSchema, objName);
+        const resolved = viewEnt ?? tableEnt;
+        if (!resolved) {
+            hasUnknownSource = true;
+            continue;
+        }
+        const inBase = resolved.BaseTableColumns.some(c => c.toLowerCase() === colLower);
+        const inViewOnly = viewEnt !== null && resolved.ViewOnlyColumns.some(c => c.toLowerCase() === colLower) && !inBase;
+        if (inBase) {
+            innerBaseMatchCount++;
+            innerBaseTable = { SchemaName: resolved.SchemaName, TableName: resolved.BaseTable };
+        } else if (inViewOnly) {
+            innerViewOnlySource = formatObjName(explicitSchema, objName);
+        }
+    }
+
+    if (innerViewOnlySource && innerBaseMatchCount === 0) {
+        return { Kind: 'InnerViewOnly', ViewName: innerViewOnlySource };
+    }
+    if (innerBaseMatchCount > 0 && !innerViewOnlySource) {
+        return { Kind: 'InnerBase', InnerTable: innerBaseTable };
+    }
+
+    // No inner source owns this column -> check if it is a correlated reference to the outer entity.
+    if (entity && !hasUnknownSource) {
+        if (entity.BaseTableColumns.some(c => c.toLowerCase() === colLower)) {
+            return { Kind: 'OuterBase' };
+        }
+        for (const parent of entity.ParentChain ?? []) {
+            if (parent.BaseTableColumns.some(c => c.toLowerCase() === colLower)) {
+                return { Kind: 'OuterParent' };
+            }
+        }
+        if (entity.ViewOnlyColumns.some(c => c.toLowerCase() === colLower)) {
+            return { Kind: 'OuterViewOnly' };
+        }
+    } else if (entity && entity.ViewOnlyColumns.some(c => c.toLowerCase() === colLower)) {
+        // Conservative fail-closed: could be reading outer entity's view-only column.
+        return { Kind: 'OuterViewOnly' };
+    }
+
+    return { Kind: 'Ambiguous' };
 }
 
 function isColumnBoundToOuterTarget(
@@ -1003,10 +1455,7 @@ function isColumnBoundToOuterTarget(
         if ((colRef.Binding.Source.Name ?? '').toLowerCase() === SYNTHETIC_TARGET_ALIAS.toLowerCase()) {
             return true;
         }
-        // Catalog-aware correlated subquery check: SqlDocument binds unqualified columns in a
-        // 1-source subquery via 'OnlySource' without knowing the table schema. If that inner table
-        // is in our entity catalog and does NOT have this column, while the outer entity DOES,
-        // the column is a correlated reference to the outer entity.
+        // Catalog-aware correlated subquery check for single-source subqueries.
         if (
             entity !== null &&
             colRef.Binding.Via === 'OnlySource' &&
@@ -1016,10 +1465,10 @@ function isColumnBoundToOuterTarget(
         ) {
             const parts = colRef.Binding.Source.Source.Name.Parts.map(p => p.Value);
             const innerObj = parts[parts.length - 1];
-            const innerSchema = parts.length >= 2 ? parts[parts.length - 2] : defaultSchema;
+            const explicitSchema = parts.length >= 2 ? parts[parts.length - 2] : null;
             const innerEntity =
-                lookupEntityByTable(catalogIndex, innerSchema, innerObj) ??
-                lookupEntityByView(catalogIndex, innerSchema, innerObj);
+                lookupEntityByTable(catalogIndex, explicitSchema, defaultSchema, innerObj) ??
+                lookupEntityByView(catalogIndex, explicitSchema, defaultSchema, innerObj);
             if (innerEntity) {
                 const colLower = colRef.Column.Value.toLowerCase();
                 const innerHasCol =
@@ -1038,8 +1487,6 @@ function isColumnBoundToOuterTarget(
         if (lastQual === SYNTHETIC_TARGET_ALIAS.toLowerCase()) {
             return true;
         }
-        // Resolve explicit BaseTable / BaseView qualifiers (e.g. `[Conversation].[UserID]` or `[vwConversations].[UserID]`)
-        // when not shadowed by an inner scope source of the same name.
         if (
             entity !== null &&
             (lastQual === entity.BaseTable.toLowerCase() || lastQual === entity.BaseView.toLowerCase())
@@ -1052,6 +1499,12 @@ function isColumnBoundToOuterTarget(
             }
         }
         return false;
+    }
+
+    // Unqualified column in multi-source subquery correlated to outer entity (for rewriter).
+    if (colRef.Scope && colRef.Scope.Parent !== null && colRef.Scope.Sources.length > 1) {
+        const res = resolveUnqualifiedMultiSourceColumn(colRef, entity, catalogIndex, defaultSchema);
+        return res.Kind === 'OuterBase' || res.Kind === 'OuterParent' || res.Kind === 'OuterViewOnly';
     }
 
     // Unqualified column with a single outer scope -> belongs to the outer target.
@@ -1073,7 +1526,9 @@ function entityHasColumn(entity: RLSFilterEntitySchema, colLower: string): boole
 function findViewOnlyColumnsForSource(
     allColumnRefs: readonly ColumnReference[],
     tableRef: TableReference,
-    viewEntity: RLSFilterEntitySchema
+    viewEntity: RLSFilterEntitySchema,
+    catalogIndex: CatalogIndex,
+    defaultSchema: string
 ): string[] {
     const baseCols = new Set(viewEntity.BaseTableColumns.map(c => c.toLowerCase()));
     const viewOnlyCols = new Set(viewEntity.ViewOnlyColumns.map(c => c.toLowerCase()));
@@ -1091,15 +1546,208 @@ function findViewOnlyColumnsForSource(
             colRef.Qualifier.length > 0 &&
             colRef.Qualifier[colRef.Qualifier.length - 1].Value.toLowerCase() === sourceAlias;
 
-        if (!matchesThisSource && !matchesByQualifier) {
+        // Also check unqualified columns in the SAME multi-source scope as `tableRef`!
+        const matchesUnqualifiedInMultiSourceScope =
+            !boundSource &&
+            colRef.Qualifier.length === 0 &&
+            colRef.Scope !== null &&
+            colRef.Scope.Sources.some(s => s.Source === tableRef.Source);
+
+        if (!matchesThisSource && !matchesByQualifier && !matchesUnqualifiedInMultiSourceScope) {
             continue;
         }
         const colLower = colRef.Column.Value.toLowerCase();
-        if (viewOnlyCols.has(colLower) && !baseCols.has(colLower) && !hit.includes(colRef.Column.Value)) {
+        if (!viewOnlyCols.has(colLower) || baseCols.has(colLower)) {
+            continue;
+        }
+        if (matchesUnqualifiedInMultiSourceScope && colRef.Scope) {
+            // Only skip if a sibling source in the same scope provably owns this column on its base table.
+            const ownedBySiblingBase = colRef.Scope.Sources.some(s => {
+                if (s.Source === tableRef.Source || s.Kind !== 'Table' || s.Source.Kind !== 'Table') {
+                    return false;
+                }
+                const parts = s.Source.Name.Parts.map(p => p.Value);
+                const obj = parts[parts.length - 1] ?? '';
+                const expSchema = parts.length >= 2 ? parts[parts.length - 2] : null;
+                const ent =
+                    lookupEntityByView(catalogIndex, expSchema, defaultSchema, obj) ??
+                    lookupEntityByTable(catalogIndex, expSchema, defaultSchema, obj);
+                return ent ? ent.BaseTableColumns.some(c => c.toLowerCase() === colLower) : false;
+            });
+            if (ownedBySiblingBase) {
+                continue;
+            }
+        }
+        if (!hit.includes(colRef.Column.Value)) {
             hit.push(colRef.Column.Value);
         }
     }
     return hit;
+}
+
+interface TokenComparisonContext {
+    readonly Span: TrackedTokenSpan;
+    readonly EffectiveValueKind: 'uuid' | 'text' | 'csv';
+    readonly InvalidCsvInList: boolean;
+    readonly ComparedColumn?: string;
+    readonly IncompatibleColumnType?: RLSFilterColumnValueKind;
+}
+
+/**
+ * Inspects each stamped token's surrounding comparison context in `substitutedSQL` to:
+ * 1. Reject `IN ('{{RoleIDs}}')` (single CSV literal in an `IN` list).
+ * 2. Resolve the physical column type of `<col> = '{{UserID}}'` / `'{{UserID}}' = <col>` so
+ *    comparing a UUID token against a text column (`LinkedEntityRecordID`) renders a text
+ *    expression instead of casting to `uuid`, and comparing against incompatible numeric/boolean
+ *    columns elevates to `'Application'`.
+ */
+function analyzeTokenComparisonContexts(
+    substitutedSQL: string,
+    tokenSpans: readonly TrackedTokenSpan[],
+    allColRefs: readonly ColumnReference[],
+    filterStartOffset: number,
+    entity: RLSFilterEntitySchema | null,
+    catalogIndex: CatalogIndex,
+    defaultSchema: string,
+    profile: RLSPlatformProfile
+): TokenComparisonContext[] {
+    if (tokenSpans.length === 0) {
+        return [];
+    }
+    const tokens = SignificantTokens(LexSQL(substitutedSQL, profile.Dialect));
+    const results: TokenComparisonContext[] = [];
+
+    for (const span of tokenSpans) {
+        if (span.EmbeddedInLiteral) {
+            continue;
+        }
+        const mapping = RLS_STAMPED_TOKEN_MAP[span.Token];
+        if (!mapping) {
+            continue;
+        }
+        const tokIdx = tokens.findIndex(t => t.Start === span.SubstitutedStart);
+        if (tokIdx < 0) {
+            results.push({ Span: span, EffectiveValueKind: mapping.ValueKind, InvalidCsvInList: false });
+            continue;
+        }
+
+        // Check `IN ('{{RoleIDs}}')` — CSV token directly inside an IN list
+        if (mapping.ValueKind === 'csv') {
+            const prev1 = tokens[tokIdx - 1];
+            const prev2 = tokens[tokIdx - 2];
+            const isDirectInList =
+                prev1?.Kind === 'open' &&
+                prev2?.Kind === 'word' &&
+                prev2.Text.toUpperCase() === 'IN';
+            results.push({
+                Span: span,
+                EffectiveValueKind: 'csv',
+                InvalidCsvInList: isDirectInList,
+            });
+            continue;
+        }
+
+        // Check `<col> <op> '{{Token}}'` or `'{{Token}}' <op> <col>` or `<col> IN ('{{Token}}')`
+        let comparedColRef: ColumnReference | null = null;
+        const prev = tokens[tokIdx - 1];
+        const next = tokens[tokIdx + 1];
+
+        const isEqualityOp = (t: { Kind: string; Text: string } | undefined): boolean =>
+            Boolean(t && (t.Text === '=' || t.Text === '<>' || t.Text === '!='));
+
+        if (isEqualityOp(prev) && tokIdx >= 2) {
+            const colTok = tokens[tokIdx - 2];
+            comparedColRef = findColumnRefEndingAt(allColRefs, filterStartOffset + colTok.End);
+        } else if (isEqualityOp(next) && tokIdx + 2 < tokens.length) {
+            const colTok = tokens[tokIdx + 2];
+            comparedColRef = findColumnRefStartingAt(allColRefs, filterStartOffset + colTok.Start);
+        } else if (
+            prev?.Kind === 'open' &&
+            tokens[tokIdx - 2]?.Kind === 'word' &&
+            tokens[tokIdx - 2].Text.toUpperCase() === 'IN' &&
+            tokIdx >= 3
+        ) {
+            const colTok = tokens[tokIdx - 3];
+            comparedColRef = findColumnRefEndingAt(allColRefs, filterStartOffset + colTok.End);
+        }
+
+        if (!comparedColRef) {
+            results.push({ Span: span, EffectiveValueKind: mapping.ValueKind, InvalidCsvInList: false });
+            continue;
+        }
+
+        const colType = resolveColumnValueKind(comparedColRef, entity, catalogIndex, defaultSchema);
+        if (mapping.ValueKind === 'uuid') {
+            if (colType === 'text') {
+                results.push({
+                    Span: span,
+                    EffectiveValueKind: 'text',
+                    InvalidCsvInList: false,
+                    ComparedColumn: comparedColRef.Column.Value,
+                });
+                continue;
+            }
+            if (colType && colType !== 'uuid') {
+                results.push({
+                    Span: span,
+                    EffectiveValueKind: 'uuid',
+                    InvalidCsvInList: false,
+                    ComparedColumn: comparedColRef.Column.Value,
+                    IncompatibleColumnType: colType,
+                });
+                continue;
+            }
+        }
+
+        results.push({
+            Span: span,
+            EffectiveValueKind: mapping.ValueKind,
+            InvalidCsvInList: false,
+            ComparedColumn: comparedColRef.Column.Value,
+        });
+    }
+
+    return results;
+}
+
+function findColumnRefEndingAt(allColRefs: readonly ColumnReference[], absEnd: number): ColumnReference | null {
+    return allColRefs.find(c => c.Span.End === absEnd) ?? null;
+}
+
+function findColumnRefStartingAt(allColRefs: readonly ColumnReference[], absStart: number): ColumnReference | null {
+    return allColRefs.find(c => c.Span.Start === absStart) ?? null;
+}
+
+function resolveColumnValueKind(
+    colRef: ColumnReference,
+    entity: RLSFilterEntitySchema | null,
+    catalogIndex: CatalogIndex,
+    defaultSchema: string
+): RLSFilterColumnValueKind | null {
+    const colLower = colRef.Column.Value.toLowerCase();
+    if (isColumnBoundToOuterTarget(colRef, entity, catalogIndex, defaultSchema) && entity) {
+        const direct = entity.ColumnTypes?.[colLower];
+        if (direct) return direct;
+        for (const parent of entity.ParentChain ?? []) {
+            const pType = parent.ColumnTypes?.[colLower];
+            if (pType) return pType;
+        }
+        return null;
+    }
+
+    const bound = colRef.Binding?.Source;
+    if (bound && bound.Kind === 'Table' && bound.Source.Kind === 'Table') {
+        const parts = bound.Source.Name.Parts.map(p => p.Value);
+        const obj = parts[parts.length - 1] ?? '';
+        const expSchema = parts.length >= 2 ? parts[parts.length - 2] : null;
+        const ent =
+            lookupEntityByView(catalogIndex, expSchema, defaultSchema, obj) ??
+            lookupEntityByTable(catalogIndex, expSchema, defaultSchema, obj);
+        if (ent?.ColumnTypes?.[colLower]) {
+            return ent.ColumnTypes[colLower];
+        }
+    }
+    return null;
 }
 
 function resolveSubqueryTableForColumn(
@@ -1116,16 +1764,18 @@ function resolveSubqueryTableForColumn(
         return null;
     }
     const objName = parts[parts.length - 1];
-    const schema = parts.length >= 2 ? parts[parts.length - 2] : defaultSchema;
-    const viewEntity = lookupEntityByView(catalogIndex, schema, objName);
-    if (viewEntity) {
+    const explicitSchema = parts.length >= 2 ? parts[parts.length - 2] : null;
+    const viewEntity = lookupEntityByView(catalogIndex, explicitSchema, defaultSchema, objName);
+    if (viewEntity && !viewEntity.IsVirtualEntity) {
         return { SchemaName: viewEntity.SchemaName, TableName: viewEntity.BaseTable };
     }
-    const tableEntity = lookupEntityByTable(catalogIndex, schema, objName);
-    if (tableEntity) {
+    const tableEntity = lookupEntityByTable(catalogIndex, explicitSchema, defaultSchema, objName);
+    if (tableEntity && !tableEntity.IsVirtualEntity) {
         return { SchemaName: tableEntity.SchemaName, TableName: tableEntity.BaseTable };
     }
-    return { SchemaName: schema, TableName: objName };
+    // Never recommend physical table indexes on helper views (e.g. vwUserHeldAuthorizations)
+    // or unknown / virtual views.
+    return null;
 }
 
 function addIndexCandidate(
@@ -1155,13 +1805,15 @@ interface TrackedTokenSpan {
 }
 
 /**
- * Scans `sql` skipping `--` line comments, `/* ... *\/` block comments, and `[...]` / `"..."`
- * identifiers, replacing either `'{{Token}}'` (including optional `N` prefix) or bare `{{Token}}`
- * with a valid SQL placeholder literal (`'00000000-0000-0000-0000-000000000000'`) while recording
- * exact spans in the substituted output so downstream rewrites can restore or replace them.
- * Also detects any `{{Token}}` embedded inside a larger string literal (e.g. `'%{{UserEmail}}%'`).
+ * Scans `sql` skipping `--` line comments, `/* ... *\/` block comments, and dialect-configured
+ * identifier quotes (`[...]` / `"..."` on SQL Server; ONLY `"..."` on PostgreSQL so `ARRAY['{{UserID}}']`
+ * is scanned inside the array brackets!). Replaces `'{{Token}}'` (including optional `N` prefix) or
+ * bare `{{Token}}` with a valid SQL placeholder literal while recording exact spans.
  */
-function buildSpanTrackedPlaceholderSQL(sql: string): {
+function buildSpanTrackedPlaceholderSQL(
+    sql: string,
+    identifierOpenQuotes: readonly ('[' | '"')[]
+): {
     Substituted: string;
     TokenSpans: readonly TrackedTokenSpan[];
 } {
@@ -1187,8 +1839,8 @@ function buildSpanTrackedPlaceholderSQL(sql: string): {
             i = end;
             continue;
         }
-        // Bracketed or double-quoted identifier
-        if (ch === '[' || ch === '"') {
+        // Dialect-specific quoted identifier (never treat `[` as identifier quote on PostgreSQL)
+        if ((ch === '[' || ch === '"') && identifierOpenQuotes.includes(ch)) {
             const closeChar = ch === '[' ? ']' : '"';
             let close = sql.indexOf(closeChar, i + 1);
             while (close >= 0 && sql[close + 1] === closeChar) {

@@ -5,8 +5,8 @@
 Wave 2b implements the complete, deterministic, database-level Row-Level Security (RLS) enforcement layer across **SQL Server** and **PostgreSQL**, shipped **switched off by default** (`rlsEnforcement.mode = 'off'`, `EnableRLSSessionStamping = false`).
 
 ### Live Dual-DB Verification (`IT217` — `NRP1` through `NRP11`)
-- **SQL Server 2022 (`1439` / `MJ_SF_COS`):** **11/11 PASS** (0 failed) — includes `NRP11` executing actual `SQLServerRLSEnforcementDriver` DDL verbatim for Native base-table RLS + missing indexes + 6-persona App-vs-DB parity + 3-valued-logic `NULL`-owner write block + View wrapper (`vwX_Unfiltered` / `vwX`).
-- **PostgreSQL 16 (`5441` / `mj_sf_cos`):** **11/11 PASS** (0 failed) — includes `NRP11` executing actual `PostgreSQLRLSEnforcementDriver` DDL verbatim for Native RLS (`ENABLE` + `FORCE`) + missing indexes + 6-persona parity + `NULL`-owner write block + View wrapper + `SECURITY DEFINER` self-referencing helper (0 infinite recursion).
+- **SQL Server 2022 (`1439` / `MJ_SF_COS`):** **11/11 PASS** (0 failed) — includes `NRP11` executing actual `SQLServerRLSEnforcementDriver` DDL verbatim for Native base-table RLS, Deny-row subtraction (with & without filter), per-operation write parity (`INSERT`/`UPDATE`/`DELETE`/reparent/no-write-grant/bypass), 3-valued-logic `NULL`-owner write block, View wrapper (`vwX_Unfiltered` / `vwX`) with per-operation native Create policy retention, caller-SQL refusal of `*_Unfiltered`, protected base tables, and `fn_rls_*`, cross-table enforced policy composition (S3a + S3b), and missing indexes.
+- **PostgreSQL 16 (`5441` / `mj_sf_cos`):** **11/11 PASS** (0 failed) — includes `NRP11` executing actual `PostgreSQLRLSEnforcementDriver` DDL verbatim for Native RLS (`ENABLE` + `FORCE`), Deny-row subtraction, per-operation write parity, `NULL`-owner write block, View wrapper + per-operation native Create retention, caller-SQL refusal of `*_Unfiltered`, protected base tables, and `fn_rls_*`, dependent joining-view `pg_depend` `security_invoker` propagation (`vwDriverChildItems`), `SECURITY DEFINER` self-referencing helper owned by `mj_rls_bypass` with the non-bypass service login owning the table (0 infinite recursion), cross-table enforced policy composition (S3a + S3b), and missing indexes.
 
 ### Carry-Over Items Closed in Wave 2b
 1. **CI Unstamped-Caller Census Gate:** Added `MJ_RLS_STAMPING_CENSUS=1` (`ArmRLSStampingCensus` in `@memberjunction/testing-integration`), wired into both SQL Server and PostgreSQL lanes of `.github/workflows/integration.yml`.
@@ -31,29 +31,39 @@ Scanned all **72** `extends BaseEngine` subclasses across `MJ/packages`, `bizapp
 
 ---
 
-## 3. Workspace-Wide RLS Filter Classification Audit (52 Filters)
+## 3. Workspace-Wide RLS Filter Classification Audit (52 Filters, Classifier v1.1.0)
 
-Run deterministically via `ClassifyRowLevelSecurityFilter` (`@memberjunction/sql-parser`) against live metadata across **MJ Core** + **bizapps-common** + **bizapps-tasks** + **bizapps-tasks-github** + **bizapps-software-factory**:
+Run deterministically via `ClassifyRLSFilterRecord` (`@memberjunction/sql-parser` v1.1.0 + `BuildRLSFilterCatalogFromMetadata`) against live metadata across **MJ Core** + **bizapps-common** + **bizapps-tasks** + **bizapps-tasks-github** + **bizapps-software-factory**:
 
-| Platform | `Native` | `View` | `Application` | Total |
-| --- | ---: | ---: | ---: | ---: |
-| **SQL Server** | **34** | **18** | **0** | **52** |
-| **PostgreSQL** | **33** | **13** | **6** | **52** |
+| Platform | `Native` | `View` | `Application` | `Unverified (Unbound)` | Total |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **SQL Server** | **33** | **17** *(down from 18)* | **0** | **2** | **52** |
+| **PostgreSQL** | **32** | **12** *(down from 13)* | **6** | **2** | **52** |
 
-> **Finding surfaced by classifier:** On PostgreSQL, 6 filters (`UI: Own or Shared Projects`, `UI: Own Rubric Evaluations`, `UI: Own Rubric Evaluation Scores`, and 3 `Software Factory: *Task Reach` filters) currently have T-SQL `[bracket]` syntax with `PlatformVariants = NULL`. The deterministic classifier honestly reports them as `Application` on PostgreSQL (triggering the UI warning badge) until PostgreSQL `PlatformVariants` are authored — zero silent misclassifications.
+> **Classifier & `View`-Count Notes:**
+> - **Schema-bound helper view promotion (`MJ: Feature Values`: `View -> Native` on both DBs):** `__mj.vwUserHeldAuthorizations` is now created `WITH SCHEMABINDING` on SQL Server and `security_invoker = true, security_barrier = true` on PostgreSQL and registered in `DEFAULT_SCHEMA_BOUND_HELPER_VIEWS`. For **`Model Predictions View Gate`**:
+>   - On physical entity **`MJ: Feature Values`** (`__mj.FeatureValue`), per-entity enforcement is promoted from `View` to **`Native`** on both SQL Server and PostgreSQL!
+>   - On virtual view-backed entity **`MJ: Latest Feature Values`** (`VirtualEntity = true`, `vwLatestFeatureValues`), per-entity enforcement remains **`View`** (no physical base table; zero invalid `ALTER TABLE` or `CREATE INDEX` emitted on views), so the filter's worst-case multi-entity badge displays `View` while `MJ: Feature Values` compiles **`Native`** during reconciliation.
+> - **Unbound filters counted as `Unverified` (never `Native`):** The 2 unbound demo/sample filters (`Accounts Linked to User's Company` and `Demo - Last Starts w/ A, B, or C`) are classified `Application` with `IsUnverified: true` until bound to a concrete entity.
+> - **Remaining `View` filters (17 SQL Server / 12 PostgreSQL):**
+>   - **1 mixed-entity core filter (`Model Predictions View Gate`):** **`Native`** on physical `MJ: Feature Values`, **`View`** only because its second binding (`MJ: Latest Feature Values`) is a virtual entity.
+>   - **11 `bizapps-tasks` filters** reference `__mj_BizAppsCommon.vwPersonReportingChain` (owned by the `bizapps-common` repo, outside `MJ` core) and 9 of those also read the view-only column `vwTasks.RootParentID` (`bizapps-tasks` repo). Promoting these requires schema-binding `vwPersonReportingChain` in `bizapps-common` and materializing/rewriting `RootParentID` in `bizapps-tasks` (tracked for Wave 6).
+>   - **3 `bizapps-software-factory` filters** invoke non-schemabound TVF `__mj_BizAppsSoftwareFactory.fn_UserTaskReach` (`View` on SQL Server, `Application` on PostgreSQL pending PG `PlatformVariants`).
+>   - **2 MJ core self-referencing filters** (`Graph: Accessible Permissions` on `__mj.GraphPermission`, `UI: Agent Channel Participants - Participants Only` on `__mj.AgentChannelParticipant`) are **`Native`** on PostgreSQL (via `SECURITY DEFINER` helper owned by `mj_rls_bypass`) and **`View`** on SQL Server (SQL Server error 33503 forbids self-referencing security policy TVFs).
+> - **PostgreSQL `Application` (6 filters):** `UI: Own or Shared Projects`, `UI: Own Rubric Evaluations`, `UI: Own Rubric Evaluation Scores`, and 3 `Software Factory: *Task Reach` filters currently have T-SQL `[bracket]` syntax with `PlatformVariants = NULL`. The classifier honestly reports them as `Application` on PostgreSQL (triggering the UI warning badge and startup warning if overridden to `'on'`) until PostgreSQL `PlatformVariants` are authored.
 
 ### Complete Filter-by-Filter Classification Table
 
 | Filter Name | Bound Entities | SQL Server | PostgreSQL | Key Required Indexes | Deterministic Notes |
 | --- | --- | :---: | :---: | --- | --- |
-| Accounts Linked to User's Company | _(unbound)_ | `View` | `View` | __mj.Employee(CompanyID), __mj.User(Email,EmployeeID), __mj.vwAccountCompanyIntegrations(CompanyID) | Referenced view 'vwAccountCompanyIntegrations' does not map to a known entity base table and cannot be schema-bound for native sqlserver RLS.; Referenced view 'vwAccountCompanyIntegrations' does not map to a known entity base table and cannot be schema-bound for native postgresql RLS. |
-| Demo - Last Starts w/ A, B, or C | _(unbound)_ | `Native` | `Native` | — | Classified without target entity bindings; base-table column resolution is deferred until bound to an entity. |
+| Accounts Linked to User's Company | _(unbound)_ | `Application (Unverified)` | `Application (Unverified)` | __mj.Employee(CompanyID), __mj.User(Email,EmployeeID) | Unbound filter (unverified); referenced view 'vwAccountCompanyIntegrations' does not map to a known entity base table or verified schema-bound view; unqualified column 'AccountID' inside multi-source subquery. |
+| Demo - Last Starts w/ A, B, or C | _(unbound)_ | `Application (Unverified)` | `Application (Unverified)` | — | Filter is not bound to any entity; base-table column resolution is unverified and cannot be classified as Native. |
 | Graph: Accessible Concepts | MJ: Graph Concepts | `Native` | `Native` | __mj.GraphConcept(GraphID), __mj.GraphPermission(PermissionLevel,RoleID,UserID), __mj.Role(Name), __mj.User(Type) | Direct base-table / rewritable view predicate |
 | Graph: Accessible Edges | MJ: Graph Edges | `Native` | `Native` | __mj.GraphEdge(GraphID), __mj.GraphPermission(PermissionLevel,RoleID,UserID), __mj.Role(Name), __mj.User(Type) | Direct base-table / rewritable view predicate |
 | Graph: Accessible Permissions | MJ: Graph Permissions | `View` | `Native` | __mj.Authorization(IsActive,Name), __mj.AuthorizationRole(AuthorizationID,RoleID,Type), __mj.GraphPermission(GraphID,PermissionLevel,RoleID,UserID), __mj.Role(Name) | SQL Server security policy predicates cannot self-reference protected table '__mj.GraphPermission' (error 33503); enforced via filtered view wrapper.; Self-reference to '__mj.GraphPermission' requires a generated SECURITY DEFINER helper function on PostgreSQL. |
 | Magic Link: Own Application Roles | MJ: Application Roles | `Native` | `Native` | __mj.ApplicationRole(RoleID), __mj.UserRole(UserID) | Direct base-table / rewritable view predicate |
-| Magic Link: Own Rows by UserID | MJ: User Applications, MJ: User Favorites, MJ: User Notification Preferences, MJ: User Notifications, MJ: User Record Logs, MJ: User Roles, MJ: User Settings, MJ: Workspaces | `Native` | `Native` | __mj.UserApplication(UserID), __mj.UserRecordLog(UserID), __mj.UserFavorite(UserID), __mj.UserSetting(UserID) | Direct base-table / rewritable view predicate |
-| Model Predictions View Gate | MJ: Feature Values, MJ: Latest Feature Values | `View` | `View` | __mj.FeatureValue(MLModelScoringBindingID,Source), __mj.MLModelScoringBinding(ViewAuthorizationID), __mj.vwUserHeldAuthorizations(AuthorizationID,UserID), __mj.vwLatestFeatureValues(MLModelScoringBindingID,Source) | Referenced view '__mj.vwUserHeldAuthorizations' does not map to a known entity base table and cannot be schema-bound for native sqlserver RLS.; Referenced view '__mj.vwUserHeldAuthorizations' does not map to a known entity base table and cannot be schema-bound for native postgresql RLS. |
+| Magic Link: Own Rows by UserID | MJ: User Applications, MJ: User Favorites, MJ: User Notification Preferences, MJ: User Notifications, MJ: User Record Logs, MJ: User Roles, MJ: User Settings, MJ: Workspaces | `Native` | `Native` | __mj.UserApplication(UserID), __mj.UserFavorite(UserID), __mj.UserNotification(UserID), __mj.UserNotificationPreference(UserID) | Direct base-table / rewritable view predicate |
+| Model Predictions View Gate | MJ: Feature Values (`Native`), MJ: Latest Feature Values (`View` — virtual) | `View` *(worst-case; `Native` on `MJ: Feature Values`)* | `View` *(worst-case; `Native` on `MJ: Feature Values`)* | __mj.FeatureValue(MLModelScoringBindingID,Source), __mj.MLModelScoringBinding(ViewAuthorizationID) | `__mj.vwUserHeldAuthorizations` is schema-bound (`WITH SCHEMABINDING` / PG `security_invoker + security_barrier`), so physical entity `MJ: Feature Values` compiles `Native` on both DBs; virtual entity `MJ: Latest Feature Values` has no physical base table and uses `View` wrapper. |
 | Software Factory: Epic Task Reach | MJ_BizApps_Software_Factory: Factory Runs | `View` | `Application` | __mj_BizAppsSoftwareFactory.FactoryRun(EpicTaskID) | Table-valued function '__mj_BizAppsSoftwareFactory.fn_UserTaskReach' cannot be verified as schema-bindable for native sqlserver RLS.; Filter SQL could not be parsed cleanly for postgresql: Expected a table, function or subquery here.; This part of the SELECT is not a clause the parser knows.. |
 | Software Factory: Slice Task Reach | MJ_BizApps_Software_Factory: Factory Refinery Queues | `View` | `Application` | __mj_BizAppsSoftwareFactory.FactoryRefineryQueue(SliceTaskID) | Table-valued function '__mj_BizAppsSoftwareFactory.fn_UserTaskReach' cannot be verified as schema-bindable for native sqlserver RLS.; Filter SQL could not be parsed cleanly for postgresql: Expected a table, function or subquery here.; This part of the SELECT is not a clause the parser knows.. |
 | Software Factory: Task Reach | MJ_BizApps_Software_Factory: Factory Plans, MJ_BizApps_Software_Factory: Factory Post Ship Retros, MJ_BizApps_Software_Factory: Factory Run Attempts, MJ_BizApps_Software_Factory: Factory Spend Ledgers, MJ_BizApps_Software_Factory: Factory Validation Reports | `View` | `Application` | __mj_BizAppsSoftwareFactory.FactoryPlan(TaskID), __mj_BizAppsSoftwareFactory.FactoryValidationReport(TaskID), __mj_BizAppsSoftwareFactory.FactoryRunAttempt(TaskID), __mj_BizAppsSoftwareFactory.FactorySpendLedger(TaskID) | Table-valued function '__mj_BizAppsSoftwareFactory.fn_UserTaskReach' cannot be verified as schema-bindable for native sqlserver RLS.; Filter SQL could not be parsed cleanly for postgresql: Expected a table, function or subquery here.; This part of the SELECT is not a clause the parser knows.. |
@@ -98,3 +108,25 @@ Run deterministically via `ClassifyRowLevelSecurityFilter` (`@memberjunction/sql
 | Widget Guest: Own Conversations | MJ: Conversations | `Native` | `Native` | __mj.Conversation(ExternalID) | Direct base-table / rewritable view predicate |
 | Widget Guest: Own Prompt Runs | MJ: AI Prompt Runs | `Native` | `Native` | __mj.AIAgentRun(ConversationID), __mj.AIAgentRunStep(AgentRunID,StepType,TargetLogID), __mj.Conversation(ExternalID) | Direct base-table / rewritable view predicate |
 | Widget Guest: Widget-Pinned Agents | MJ: AI Agents | `Native` | `Native` | __mj.ConversationWidgetInstance(PinnedAgentID,Status) | Direct base-table / rewritable view predicate |
+
+---
+
+## 4. Sensitive Entity Set Status (`SENSITIVE_RLS_ENTITY_NAMES`, 14 Entities — Wave 3 Prerequisite)
+
+Entities without RLS filter rows are skipped by database-RLS reconciliation. Auditing the 14 entities in `SENSITIVE_RLS_ENTITY_NAMES` (Master Plan §5.2) against current metadata shows that **`mode: 'sensitive'` does NOT yet protect the full sensitive set — Wave 3 (Phase 1b) MUST author the missing filters before switching `sensitive` on**:
+
+| Coverage Tier | Count | Entities | Current RLS Filter Coverage |
+| --- | ---: | --- | --- |
+| **No RLS filters on any role** | **6 / 14** | `MJ: Comments`, `MJ: Conversation Artifacts`, `MJ: Conversation Branches`, `MJ: Conversation Detail Attachments`, `MJ: Conversation Detail Ratings`, `MJ: Field Suggestions` | **0 filters** — skipped completely until Wave 3 authors filters |
+| **`Widget Guest` role only** | **3 / 14** | `MJ: Conversations`, `MJ: Conversation Details`, `MJ: Conversation Detail Artifacts` | Filtered for `Widget Guest` only; `UI` / `Developer` / `Integration` currently unprotected by DB RLS (hook-protected in app layer since Wave 1) until Wave 3 authors `UI`/standard-role filters |
+| **Partial `UI` Read/Update filters** | **5 / 14** | `MJ: Agent Channels`, `MJ: Agent Channel Participants`, `MJ: AI Agent Runs`, `MJ: AI Agent Run Steps`, `MJ: AI Prompt Runs` | `UI` Read (and selected Update) filters exist; Create/Delete and non-UI roles require Wave 3 review and completion |
+
+---
+
+## 5. Cross-Table Enforced Policy Composition Semantics (Verified Live in `NRP11` S3)
+
+When Policy A (on `TableA`) contains a subquery reading `TableB`, and `TableB` is itself RLS-enforced:
+
+1. **Intended MJ Semantics (Self-Contained Filters Required):** Every RLS filter MUST declare its own complete authorization predicate on referenced tables (e.g., `ParentBID IN (SELECT b.ID FROM TableB b WHERE b.OwnerUserID = '{{UserID}}')`) and MUST NEVER rely on implicit cascading from `TableB`'s RLS policy. Neither MJ's application layer nor SQL Server's `SECURITY POLICY` evaluates `TableB`'s policy inside `fn_rls_TableA`.
+2. **Verified Parity (`NRP11` S3a):** With a self-contained filter on `DriverEnforcedA` reading enforced `DriverEnforcedB`, **SQL Server (`1439`) and PostgreSQL (`5441`) both return 100% identical rows** (Alice -> 1 row, Bob -> 1 row, Exempt -> 2 rows).
+3. **Documented Engine Boundary (`NRP11` S3b):** For a bare non-self-contained subquery `ParentBID IN (SELECT b.ID FROM DriverEnforcedB b)`, live dual-DB testing proves SQL Server returns all 2 rows (does not cascade `sp_rls_DriverEnforcedB` inside `fn_rls_A`, matching MJ application layer), whereas PostgreSQL inline `CREATE POLICY` returns 1 row (intersects `DriverEnforcedB`'s policy fail-closed).

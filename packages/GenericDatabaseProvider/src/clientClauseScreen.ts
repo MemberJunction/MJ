@@ -1,6 +1,7 @@
 import { CurrentFieldSecurityGeneration, EntityPermissionType, IsPlatformSQL, IsPostRunViewProtectedEntity, type EntityInfo, type PlatformSQL, type UserInfo } from '@memberjunction/core';
 import {
     FindForbiddenFunctionCalls,
+    FindForbiddenRLSObjectReferences,
     IsKeyword,
     LexSQL,
     SignificantTokens,
@@ -164,6 +165,7 @@ export class ClientClauseScreen {
         const fragment = ClientClauseScreen.toDialectQuoting(clause, dialect);
         ClientClauseScreen.AssertNoIdentifierAliasNames(fragment, dialect, label);
         ClientClauseScreen.AssertNoForbiddenFunctionCalls(fragment, dialect, label);
+        ClientClauseScreen.AssertNoForbiddenRLSObjects(fragment, dialect, label);
         const result =
             label === 'OrderBy'
                 ? StrictFragmentValidator.ValidateOrderBy(fragment, dialect, { CollectReads: true })
@@ -195,6 +197,7 @@ export class ClientClauseScreen {
         }
         ClientClauseScreen.AssertNoIdentifierAliasNames(sqlText, dialect, label);
         ClientClauseScreen.AssertNoForbiddenFunctionCalls(sqlText, dialect, label);
+        ClientClauseScreen.AssertNoForbiddenRLSObjects(sqlText, dialect, label);
         const reads = ClientClauseScreen.readOnlyStatementReads(sqlText, dialect, label);
         ClientClauseScreen.AssertEverySelectAccountedFor(sqlText, dialect, reads, label);
         const allowed = ClientClauseScreen.BuildEntityBaseViewAllowList(entities);
@@ -268,6 +271,24 @@ export class ClientClauseScreen {
         if (forbidden.length > 0) {
             throw new Error(
                 `Invalid ${label}: may not call ${forbidden.join(', ')} — such a function runs SQL given as a string, reads files or other databases, acts on the server, or pauses the query, so what it reads cannot be checked`,
+            );
+        }
+    }
+
+    /**
+     * Refuses references in caller-supplied SQL to unfiltered RLS view wrappers (`*_Unfiltered`)
+     * and to base tables of RLS-enforced entities listed in `protectedBaseTables` (B2).
+     */
+    public static AssertNoForbiddenRLSObjects(
+        sql: string,
+        dialect: SQLParserDialect,
+        label: string,
+        protectedBaseTables?: ReadonlySet<string>,
+    ): void {
+        const forbidden = FindForbiddenRLSObjectReferences(sql, dialect, protectedBaseTables);
+        if (forbidden.length > 0) {
+            throw new Error(
+                `Invalid ${label}: may not reference ${forbidden.join(', ')} — unfiltered RLS wrapper views (*_Unfiltered) and enforced base tables cannot be read directly; use the entity base view`,
             );
         }
     }
@@ -427,6 +448,7 @@ export class ClientClauseScreen {
         label: string,
     ): void {
         ClientClauseScreen.AssertNoIdentifierAliasNames(sql, dialect, label);
+        ClientClauseScreen.AssertNoForbiddenRLSObjects(sql, dialect, label);
         const reads = ClientClauseScreen.readOnlyStatementReads(sql, dialect, label);
         ClientClauseScreen.AssertEverySelectAccountedFor(sql, dialect, reads, label);
         const allowed = ClientClauseScreen.BuildEntityBaseViewAllowList(entities);
@@ -449,9 +471,11 @@ export class ClientClauseScreen {
         entities: readonly EntityInfo[],
         dialect: SQLParserDialect,
         label = 'SQL',
+        protectedBaseTables?: ReadonlySet<string>,
     ): EntityInfo[] {
         ClientClauseScreen.AssertNoIdentifierAliasNames(sql, dialect, label);
         ClientClauseScreen.AssertNoForbiddenFunctionCalls(sql, dialect, label);
+        ClientClauseScreen.AssertNoForbiddenRLSObjects(sql, dialect, label, protectedBaseTables);
         const reads = ClientClauseScreen.readOnlyStatementReads(sql, dialect, label);
         ClientClauseScreen.AssertEverySelectAccountedFor(sql, dialect, reads, label);
         const viewAllowList = ClientClauseScreen.BuildEntityBaseViewAllowList(entities);
@@ -638,6 +662,7 @@ export class ClientClauseScreen {
         const fragment = ClientClauseScreen.toDialectQuoting(clause, dialect);
         ClientClauseScreen.AssertNoIdentifierAliasNames(fragment, dialect, label);
         ClientClauseScreen.AssertNoForbiddenFunctionCalls(fragment, dialect, label);
+        ClientClauseScreen.AssertNoForbiddenRLSObjects(fragment, dialect, label);
         const result =
             label === 'OrderBy'
                 ? StrictFragmentValidator.ValidateOrderBy(fragment, dialect, { CollectReads: true })

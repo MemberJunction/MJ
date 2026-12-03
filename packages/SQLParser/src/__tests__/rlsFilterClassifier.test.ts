@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { PostgreSQLDialect, SQLServerDialect } from '@memberjunction/sql-dialect';
+import { FindForbiddenFunctionCalls, FindForbiddenRLSObjectReferences } from '../callerSqlFunctions.js';
 import {
     ClassifyRowLevelSecurityFilter,
     ClassifyRowLevelSecurityFilterForPlatform,
@@ -290,5 +292,248 @@ describe('RLS Deterministic SQL Filter Classifier', () => {
         const pg = RewriteFilterForNativeEnforcement("UserID = '{{UserID}}'", 'postgresql', CONVERSATION_ENTITY, TEST_CATALOG);
         expect(pg.SQL).toContain('CASE WHEN');
         expect(pg.SQL).toContain('::uuid ELSE NULL END');
+    });
+
+    // --- B4 regression suite ---
+
+    it('B4.1: scans {{UserID}} inside PostgreSQL ARRAY[...] syntax instead of treating [ as an identifier quote', () => {
+        const pgClass = ClassifyRowLevelSecurityFilterForPlatform(
+            `UserID = ANY(ARRAY['{{UserID}}']::uuid[])`,
+            'postgresql',
+            CONVERSATION_ENTITY,
+            TEST_CATALOG
+        );
+        expect(pgClass.Tokens).toEqual(['UserID']);
+        expect(pgClass.Layer).toBe('Native');
+
+        const pgRewrite = RewriteFilterForNativeEnforcement(
+            `UserID = ANY(ARRAY['{{UserID}}']::uuid[])`,
+            'postgresql',
+            CONVERSATION_ENTITY,
+            TEST_CATALOG
+        );
+        expect(pgRewrite.ReplacedTokens).toEqual(['UserID']);
+        expect(pgRewrite.SQL).not.toContain('{{UserID}}');
+        expect(pgRewrite.SQL).toContain("current_setting('mj.user_id', true)");
+    });
+
+    it('B4.2: never classifies scalar UDF calls (e.g. dbo.fnCanSee) as Native', () => {
+        const ss = ClassifyRowLevelSecurityFilterForPlatform(
+            `dbo.fnCanSee(ID, '{{UserID}}') = 1`,
+            'sqlserver',
+            CONVERSATION_ENTITY,
+            TEST_CATALOG
+        );
+        expect(ss.Layer).not.toBe('Native');
+        expect(ss.ReferencedObjects.some(o => o.Kind === 'Function' && o.Name === 'fnCanSee')).toBe(true);
+
+        const pg = ClassifyRowLevelSecurityFilterForPlatform(
+            `public.fn_can_see("ID", '{{UserID}}') = true`,
+            'postgresql',
+            CONVERSATION_ENTITY,
+            TEST_CATALOG
+        );
+        expect(pg.Layer).not.toBe('Native');
+    });
+
+    it('B4.3: never classifies unknown objects outside the catalog (e.g. ActiveMembers) as Native', () => {
+        const ss = ClassifyRowLevelSecurityFilterForPlatform(
+            `ID IN (SELECT MemberID FROM ActiveMembers)`,
+            'sqlserver',
+            CONVERSATION_ENTITY,
+            TEST_CATALOG
+        );
+        expect(ss.Layer).not.toBe('Native');
+        expect(ss.Reasons.some(r => r.includes('ActiveMembers') && r.includes('not in the entity catalog'))).toBe(true);
+
+        const pg = ClassifyRowLevelSecurityFilterForPlatform(
+            `"ID" IN (SELECT "MemberID" FROM "ActiveMembers")`,
+            'postgresql',
+            CONVERSATION_ENTITY,
+            TEST_CATALOG
+        );
+        expect(pg.Layer).not.toBe('Native');
+    });
+
+    it('B4.4: does not fall back to unqualified view names when an explicit schema misses the catalog (crm.vwUsers)', () => {
+        const usersEntity: RLSFilterEntitySchema = {
+            EntityName: 'MJ: Users',
+            SchemaName: '__mj',
+            BaseTable: 'User',
+            BaseView: 'vwUsers',
+            BaseTableColumns: ['ID', 'Email'],
+            ViewOnlyColumns: [],
+        };
+        const catalogWithUsers: RLSFilterCatalog = {
+            DefaultSchema: '__mj',
+            Entities: [...TEST_CATALOG.Entities, usersEntity],
+        };
+        const ss = ClassifyRowLevelSecurityFilterForPlatform(
+            `UserID IN (SELECT ID FROM crm.vwUsers)`,
+            'sqlserver',
+            CONVERSATION_ENTITY,
+            catalogWithUsers
+        );
+        expect(ss.Layer).not.toBe('Native');
+        expect(ss.RewritableViews).toHaveLength(0);
+
+        const rewritten = RewriteFilterForNativeEnforcement(
+            `UserID IN (SELECT ID FROM crm.vwUsers)`,
+            'sqlserver',
+            CONVERSATION_ENTITY,
+            catalogWithUsers
+        );
+        expect(rewritten.SQL).toContain('crm.vwUsers');
+        expect(rewritten.SQL).not.toContain('[__mj].[User]');
+    });
+
+    it('B4.5: catches unqualified view-only columns inside multi-source subqueries in both directions', () => {
+        // Direction 1: inner multi-source subquery reads unqualified view-only column `Conversation` from vwConversationDetails
+        const innerViewOnly = ClassifyRowLevelSecurityFilterForPlatform(
+            `EXISTS (SELECT 1 FROM __mj.vwConversationDetails d JOIN __mj.GraphPermission gp ON gp.UserID = d.UserID WHERE Conversation = 'x')`,
+            'sqlserver',
+            CONVERSATION_ENTITY,
+            TEST_CATALOG
+        );
+        expect(innerViewOnly.Layer).not.toBe('Native');
+
+        // Direction 2: multi-source subquery reads unqualified view-only column `Environment` from outer Conversation entity
+        const outerViewOnly = ClassifyRowLevelSecurityFilterForPlatform(
+            `EXISTS (SELECT 1 FROM __mj.ConversationDetail d JOIN __mj.GraphPermission gp ON gp.UserID = d.UserID WHERE Environment = 'prod')`,
+            'sqlserver',
+            CONVERSATION_ENTITY,
+            TEST_CATALOG
+        );
+        expect(outerViewOnly.Layer).not.toBe('Native');
+    });
+
+    it('B4.6: respects column types for text=UserID comparisons and rejects IN (\'{{RoleIDs}}\')', () => {
+        const textOwnerEntity: RLSFilterEntitySchema = {
+            EntityName: 'MJ: Linked Records',
+            SchemaName: '__mj',
+            BaseTable: 'LinkedRecord',
+            BaseView: 'vwLinkedRecords',
+            BaseTableColumns: ['ID', 'LinkedEntityRecordID', 'RoleID', 'Score'],
+            ViewOnlyColumns: [],
+            ColumnTypes: {
+                id: 'uuid',
+                linkedentityrecordid: 'text',
+                roleid: 'uuid',
+                score: 'numeric',
+            },
+        };
+        const textCatalog: RLSFilterCatalog = { DefaultSchema: '__mj', Entities: [textOwnerEntity] };
+
+        const textRewritePG = RewriteFilterForNativeEnforcement(
+            `LinkedEntityRecordID = '{{UserID}}'`,
+            'postgresql',
+            textOwnerEntity,
+            textCatalog
+        );
+        expect(textRewritePG.SQL).toBe(`LinkedEntityRecordID = NULLIF(current_setting('mj.user_id', true), '')`);
+        expect(textRewritePG.SQL).not.toContain('::uuid');
+
+        const textRewriteSS = RewriteFilterForNativeEnforcement(
+            `LinkedEntityRecordID = '{{UserID}}'`,
+            'sqlserver',
+            textOwnerEntity,
+            textCatalog
+        );
+        expect(textRewriteSS.SQL).toBe(`LinkedEntityRecordID = NULLIF(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.user_id')), N'')`);
+        expect(textRewriteSS.SQL).not.toContain('UNIQUEIDENTIFIER');
+
+        const csvIn = ClassifyRowLevelSecurityFilterForPlatform(
+            `RoleID IN ('{{RoleIDs}}')`,
+            'sqlserver',
+            textOwnerEntity,
+            textCatalog
+        );
+        expect(csvIn.Layer).toBe('Application');
+        expect(csvIn.Reasons.some(r => r.includes('comma-separated'))).toBe(true);
+
+        const numericMismatch = ClassifyRowLevelSecurityFilterForPlatform(
+            `Score = '{{UserID}}'`,
+            'postgresql',
+            textOwnerEntity,
+            textCatalog
+        );
+        expect(numericMismatch.Layer).toBe('Application');
+    });
+
+    it('B4 unbound: never classifies unbound filters as Native and marks them IsUnverified', () => {
+        const unbound = ClassifyRowLevelSecurityFilter({
+            FilterText: `Name LIKE 'A%'`,
+            Entity: null,
+            Catalog: TEST_CATALOG,
+        });
+        expect(unbound.Platforms.sqlserver.Layer).toBe('Application');
+        expect(unbound.Platforms.sqlserver.IsUnverified).toBe(true);
+        expect(unbound.Platforms.postgresql.Layer).toBe('Application');
+        expect(unbound.Platforms.postgresql.IsUnverified).toBe(true);
+    });
+
+    it('B2 schema-bound helper view: allows verified SchemaBoundViews (e.g. vwUserHeldAuthorizations) as Native', () => {
+        const catalogWithBoundView: RLSFilterCatalog = {
+            DefaultSchema: '__mj',
+            Entities: [CONVERSATION_ENTITY],
+            SchemaBoundViews: [{ SchemaName: '__mj', ViewName: 'vwUserHeldAuthorizations' }],
+        };
+        const res = ClassifyRowLevelSecurityFilter({
+            FilterText: `UserID IN (SELECT a.UserID FROM __mj.vwUserHeldAuthorizations a WHERE a.UserID = '{{UserID}}')`,
+            Entity: CONVERSATION_ENTITY,
+            Catalog: catalogWithBoundView,
+        });
+        expect(res.Platforms.sqlserver.Layer).toBe('Native');
+        expect(res.Platforms.postgresql.Layer).toBe('Native');
+    });
+
+    it('VirtualEntity: classifies view-backed virtual entity as View (never Native) and emits no table indexes on the view', () => {
+        const virtualEntity: RLSFilterEntitySchema = {
+            EntityName: 'MJ: Latest Feature Values',
+            SchemaName: '__mj',
+            BaseTable: 'vwLatestFeatureValues',
+            BaseView: 'vwLatestFeatureValues',
+            BaseTableColumns: ['ID', 'MLModelScoringBindingID', 'Source'],
+            ViewOnlyColumns: [],
+            IsVirtualEntity: true,
+        };
+        const catalogWithVirtual: RLSFilterCatalog = {
+            DefaultSchema: '__mj',
+            Entities: [CONVERSATION_ENTITY, virtualEntity],
+            SchemaBoundViews: [{ SchemaName: '__mj', ViewName: 'vwUserHeldAuthorizations' }],
+        };
+        const res = ClassifyRowLevelSecurityFilter({
+            FilterText: `Source <> 'ML' OR EXISTS (SELECT 1 FROM __mj.vwUserHeldAuthorizations a WHERE a.UserID = '{{UserID}}')`,
+            Entity: virtualEntity,
+            Catalog: catalogWithVirtual,
+        });
+        expect(res.Platforms.sqlserver.Layer).toBe('View');
+        expect(res.Platforms.postgresql.Layer).toBe('View');
+        expect(res.Platforms.sqlserver.Reasons.some(r => r.includes('virtual view-backed entity'))).toBe(true);
+        expect(res.Platforms.sqlserver.RequiredIndexes).toEqual([]);
+        expect(res.Platforms.postgresql.RequiredIndexes).toEqual([]);
+    });
+
+    it('B2/S1 caller-SQL screens refuse fn_rls_*, *_Unfiltered views, and protected base tables across PG/T-SQL edge forms without 3-part column false positives', () => {
+        const tsql = new SQLServerDialect();
+        const pg = new PostgreSQLDialect();
+        const protectedTables = new Set(['__mj.conversation', 'conversation', '__mj.comment', 'comment']);
+
+        expect(FindForbiddenFunctionCalls(`SELECT __mj.fn_rls_conversation_read(ID)`, tsql)).toEqual(['fn_rls_conversation_read']);
+        expect(FindForbiddenFunctionCalls(`SELECT "__mj"."fn_rls_conversation_select_check"('00000000-0000-0000-0000-000000000000')`, pg)).toEqual(['fn_rls_conversation_select_check']);
+
+        expect(FindForbiddenRLSObjectReferences(`SELECT * FROM [__mj].[vwConversations_Unfiltered]`, tsql)).toEqual(['__mj.vwConversations_Unfiltered']);
+        expect(FindForbiddenRLSObjectReferences(`SELECT * FROM "__mj"."vwConversations_Unfiltered"`, pg)).toEqual(['__mj.vwConversations_Unfiltered']);
+        expect(FindForbiddenRLSObjectReferences(`SELECT * FROM [__mj].[Conversation]`, tsql, protectedTables)).toEqual(['__mj.Conversation']);
+        expect(FindForbiddenRLSObjectReferences(`SELECT * FROM "__mj"."Conversation"`, pg, protectedTables)).toEqual(['__mj.Conversation']);
+        // PG FROM ONLY, parenthesized joins, and T-SQL 3/4-part & omitted-schema names:
+        expect(FindForbiddenRLSObjectReferences(`SELECT * FROM ONLY "Conversation"`, pg, protectedTables)).toEqual(['Conversation']);
+        expect(FindForbiddenRLSObjectReferences(`SELECT * FROM ("Conversation" c JOIN "__mj"."vwUsers" u ON c."ID" = u."ID")`, pg, protectedTables)).toEqual(['Conversation']);
+        expect(FindForbiddenRLSObjectReferences(`SELECT * FROM [MJ]..[Conversation]`, tsql, protectedTables)).toEqual(['Conversation']);
+        expect(FindForbiddenRLSObjectReferences(`SELECT * FROM ..[Conversation]`, tsql, protectedTables)).toEqual(['Conversation']);
+        expect(FindForbiddenRLSObjectReferences(`SELECT * FROM [srv].[MJ].[__mj].[Conversation]`, tsql, protectedTables)).toEqual(['__mj.Conversation']);
+        // Safe queries against entity base views (including columns sharing a table name, even 3-part schema.view.Column):
+        expect(FindForbiddenRLSObjectReferences(`SELECT ID, Conversation FROM [__mj].[vwConversations]`, tsql, protectedTables)).toEqual([]);
+        expect(FindForbiddenRLSObjectReferences(`SELECT [__mj].[vwComments].[Comment] FROM [__mj].[vwComments]`, tsql, protectedTables)).toEqual([]);
     });
 });

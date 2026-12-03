@@ -154,12 +154,13 @@ export async function ReconcileRLSEnforcement(
                     {
                         BypassRoleName: effectiveConfig.bypassRoleName,
                         ...(baseViewSelectSQL ? { BaseViewSelectSQL: baseViewSelectSQL } : {}),
-                    }
+                    },
+                    entities
                 );
                 if (!plan.Enabled) {
                     continue;
                 }
-                if (plan.EffectiveLayer === 'View' && !baseViewSelectSQL) {
+                if (plan.Rules.Operations.Read.EffectiveLayer === 'View' && !baseViewSelectSQL) {
                     const missingViewMsg =
                         `Entity '${entity.Name}' requires a View-layer RLS wrapper, but its unfiltered base-view SELECT body ` +
                         `could not be extracted from '${entity.SchemaName}/${entity.BaseView}.view.generated.sql'; skipping wrapper ` +
@@ -183,7 +184,12 @@ export async function ReconcileRLSEnforcement(
                     const schemaDir = path.join(sqlOutputDir, entity.SchemaName);
                     fs.mkdirSync(schemaDir, { recursive: true });
                     const filePath = path.join(schemaDir, `_rls_enforcement.${entity.BaseTable}.sql`);
-                    const existing = fs.existsSync(filePath) ? fs.readFileSync(filePath, 'utf8') : null;
+                    let existing: string | null = null;
+                    try {
+                        existing = fs.readFileSync(filePath, 'utf8');
+                    } catch {
+                        existing = null;
+                    }
                     if (existing !== combinedDDL) {
                         fs.writeFileSync(filePath, combinedDDL, 'utf8');
                         filesWritten.push(filePath);
@@ -232,10 +238,12 @@ function extractGeneratedBaseViewSelectBody(
     entity: Pick<EntityInfo, 'SchemaName' | 'BaseView'>
 ): string | undefined {
     const viewPath = path.join(sqlOutputDir, entity.SchemaName, `${entity.BaseView}.view.generated.sql`);
-    if (!fs.existsSync(viewPath)) {
+    let content: string;
+    try {
+        content = fs.readFileSync(viewPath, 'utf8');
+    } catch {
         return undefined;
     }
-    const content = fs.readFileSync(viewPath, 'utf8');
     // Match the CREATE [OR REPLACE|OR ALTER] VIEW ... AS <body up to PG $vsql$, SQL Server GO, or trailing semicolon>
     const createMatch = /CREATE\s+(?:OR\s+(?:ALTER|REPLACE)\s+)?VIEW\s+[\s\S]*?\bAS\b\s*([\s\S]*?)(?:\s*\$vsql\$|\r?\n\s*GO\b|;\s*(?:\r?\n|$)|$)/i.exec(content);
     const body = createMatch?.[1]?.trim();

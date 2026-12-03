@@ -131,11 +131,12 @@ describe('PostgreSQLRLSEnforcementDriver', () => {
         expect(plan.EnforcementDDL).toContain('FOR INSERT WITH CHECK');
         expect(plan.EnforcementDDL).toContain('FOR UPDATE USING');
         expect(plan.EnforcementDDL).toContain('FOR DELETE USING');
-        expect(plan.EnforcementDDL).toContain('ALTER VIEW "__mj"."vwConversations" SET (security_invoker = true, security_barrier = true);');
+        expect(plan.EnforcementDDL).toContain('ALTER VIEW IF EXISTS "__mj"."vwConversations" SET (security_invoker = true, security_barrier = true);');
+        expect(plan.EnforcementDDL).toContain('pg_catalog.pg_depend');
         expect(plan.IndexDDL).toContain('CREATE INDEX IF NOT EXISTS "idx_rls_conversation_userid"');
     });
 
-    it('emits SECURITY DEFINER helper function when a Native PostgreSQL filter self-references its table', () => {
+    it('emits SECURITY DEFINER helper function owned by bypassRole when a Native PostgreSQL filter self-references its table (S1)', () => {
         const perms = [
             new EntityPermissionInfo({
                 EntityID: GP_ID,
@@ -157,11 +158,12 @@ describe('PostgreSQLRLSEnforcementDriver', () => {
         expect(plan.EffectiveLayer).toBe('Native');
         expect(plan.Rules.RequiresSelfReferenceHelper).toBe(true);
         expect(plan.EnforcementDDL).toContain('SECURITY DEFINER');
-        expect(plan.EnforcementDDL).toContain('SET search_path = "__mj", pg_temp');
+        expect(plan.EnforcementDDL).toContain('SET search_path = pg_catalog, "__mj", pg_temp');
         expect(plan.EnforcementDDL).toContain('fn_rls_graphpermission_select_check');
+        expect(plan.EnforcementDDL).toContain('OWNER TO "mj_rls_bypass"');
     });
 
-    it('emits vwX_Unfiltered + security_barrier filtered vwX wrapper for View-layer filters', () => {
+    it('emits vwX_Unfiltered + security_barrier filtered vwX wrapper alongside native write policies (B2)', () => {
         const perms = [
             new EntityPermissionInfo({
                 EntityID: CONV_ID,
@@ -181,10 +183,41 @@ describe('PostgreSQLRLSEnforcementDriver', () => {
 
         expect(plan.Enabled).toBe(true);
         expect(plan.EffectiveLayer).toBe('View');
+        expect(plan.NativeOperations).toEqual(['Create', 'Update', 'Delete']);
         expect(plan.EnforcementDDL).toContain('CREATE OR REPLACE VIEW "__mj"."vwConversations_Unfiltered"');
         expect(plan.EnforcementDDL).toContain('CREATE OR REPLACE VIEW "__mj"."vwConversations" WITH (security_barrier = true)');
-        expect(plan.EnforcementDDL).toContain('NO FORCE ROW LEVEL SECURITY');
         expect(plan.EnforcementDDL).toContain("pg_has_role(current_user, 'mj_rls_bypass', 'MEMBER')");
+    });
+
+    it('B1/B3: subtracts Deny roles and switches dependent joining views to security_invoker = true', () => {
+        const ROLE_DENY = '99999999-9999-4999-8999-999999999999';
+        const childEntity = makeEntity({
+            ID: '66666666-6666-4666-8666-666666666666',
+            Name: 'MJ: Conversation Details',
+            SchemaName: '__mj',
+            BaseTable: 'ConversationDetail',
+            BaseView: 'vwConversationDetails',
+            Fields: [{ Name: 'ID', IsPrimaryKey: true }, { Name: 'ConversationID' }],
+        });
+        Object.defineProperty(childEntity.Fields[1], 'RelatedEntityID', { value: CONV_ID });
+        const perms = [
+            new EntityPermissionInfo({ EntityID: CONV_ID, RoleID: ROLE_ADMIN, Type: 'Allow', CanRead: true }),
+            new EntityPermissionInfo({ EntityID: CONV_ID, RoleID: ROLE_UI, Type: 'Allow', CanRead: true, ReadRLSFilterID: FILTER_OWN_ID }),
+            new EntityPermissionInfo({ EntityID: CONV_ID, RoleID: ROLE_DENY, Type: 'Deny', CanRead: true }),
+        ];
+        const fullCat = BuildRLSFilterCatalogFromMetadata([convEntity, childEntity]);
+        const plan = GenerateEntityRLSEnforcementPlan(
+            driver,
+            convEntity,
+            perms,
+            new Map([[FILTER_OWN_ID, ownFilter]]),
+            fullCat,
+            { Mode: 'sensitive' },
+            undefined,
+            [convEntity, childEntity]
+        );
+        expect(plan.EnforcementDDL).toContain(`NOT (string_to_array(LOWER(COALESCE(current_setting('mj.role_ids', true), '')), ',') && ARRAY['${ROLE_DENY}']::text[])`);
+        expect(plan.EnforcementDDL).toContain('ALTER VIEW IF EXISTS "__mj"."vwConversationDetails" SET (security_invoker = true, security_barrier = true);');
     });
 
     it('maps MJ SQL Server field types cleanly to PostgreSQL parameter types in SECURITY DEFINER helpers', () => {
