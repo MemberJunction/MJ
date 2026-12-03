@@ -1,4 +1,5 @@
 import {
+    AttachServerSecurityPredicate,
     BaseEntity,
     GetDataHooks,
     IMetadataProvider,
@@ -26,12 +27,21 @@ import {
     ResourcePermissionEngine,
     type MJConversationEntity
 } from '@memberjunction/core-entities';
-import { UserCache } from '@memberjunction/generic-database-provider';
+import { ClientClauseScreen, UserCache } from '@memberjunction/generic-database-provider';
 import { EscapeSQLString, IsValidUUID, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { ResolveTargetEntityNameAsync } from './ArtifactSecurityHookHelpers';
 import {
+    AttachSupportComplianceAccessContext,
+    ConversationMatchesSupportScope,
+    GetResolvedSupportComplianceScope,
     RecordConversationSupportReadAudit,
+    RecordConversationSupportReadAuditBatch,
+    ResolveSupportComplianceReadScope,
+    SetResolvedSupportComplianceScope,
     UserHasSupportComplianceRole,
+    type SupportComplianceAccessContext,
+    type SupportComplianceAuditEntry,
+    type SupportComplianceReadScope,
 } from './ConversationSupportAuditHelper';
 import {
     ClassifyConversationEntity,
@@ -41,18 +51,23 @@ import {
     CONVERSATION_READ_PROTECTED_ENTITIES,
     FilterReadableConversationChildren,
     IsConversationProtectedEntity,
+    IsConversationSqlScopedExact,
     IsInternalConversationSecurityQuery,
+    MarkConversationSqlScopedExact,
     MarkInternalConversationSecurityQuery,
     type ConversationEntityKind,
 } from './ConversationChildReadHelpers';
+import { BuildConversationReadableSqlPredicate } from './ConversationSqlPredicateBuilder';
 
 export {
+    AttachSupportComplianceAccessContext,
     CONVERSATION_DIRECT_CHILD_ENTITIES,
     CONVERSATION_DETAIL_CHILD_ENTITIES,
     CONVERSATION_FAMILY_ENTITIES,
     CONVERSATION_READ_PROTECTED_ENTITIES,
     IsConversationProtectedEntity,
     MarkInternalConversationSecurityQuery,
+    type SupportComplianceAccessContext,
 };
 
 /** `MJ: Resource Types.ID` for `MJ: Projects` (conversation folders). */
@@ -168,12 +183,15 @@ interface BatchReadContext {
     AgentChannelIDs: Set<string>;
     PublicFolderIDs: Set<string>;
     AuditedSupportKeys: Set<string>;
+    SupportScope: SupportComplianceReadScope | null;
+    PendingSupportAudits: SupportComplianceAuditEntry[];
 }
 
 async function buildBatchReadContext(
     provider: IMetadataProvider,
     user: UserInfo,
-    rows: readonly ConversationSecurityRow[]
+    rows: readonly ConversationSecurityRow[],
+    supportScope: SupportComplianceReadScope | null = null
 ): Promise<BatchReadContext> {
     const now = new Date();
     const sharedConversationIDs = new Set<string>();
@@ -225,6 +243,8 @@ async function buildBatchReadContext(
         AgentChannelIDs: agentChannelIDs,
         PublicFolderIDs: publicFolderIDs,
         AuditedSupportKeys: new Set<string>(),
+        SupportScope: supportScope,
+        PendingSupportAudits: [],
     };
 }
 
@@ -346,9 +366,6 @@ export async function UserCanReadConversation(
     if (user.IsMagicLinkAnonymous) {
         return isAnonymousConversationAccessAllowed(provider, user, row);
     }
-    if (row.UserID && UUIDsEqual(row.UserID, user.ID)) {
-        return true;
-    }
     if (row.AnchorType && row.LinkedEntityID && row.LinkedRecordID) {
         const allowed = await FilterAnchoredConversationsForUser(provider, user, [
             {
@@ -363,21 +380,15 @@ export async function UserCanReadConversation(
         ]);
         return allowed.length > 0;
     }
+    if (row.UserID && UUIDsEqual(row.UserID, user.ID)) {
+        return true;
+    }
     const ctx = batchContext ?? (await buildBatchReadContext(provider, user, [row]));
     if (row.TypeID && UUIDsEqual(row.TypeID, BUILT_IN_CONVERSATION_TYPE_IDS.AGENT_CHANNEL)) {
         if (ctx.AgentChannelIDs.has(NormalizeUUID(row.ID))) {
             return true;
         }
-        if (UserHasSupportComplianceRole(user)) {
-            return RecordConversationSupportReadAudit(
-                provider,
-                user,
-                row.ID,
-                row.UserID,
-                batchContext?.AuditedSupportKeys
-            );
-        }
-        return false;
+        return authorizeSupportComplianceRead(provider, user, row, batchContext);
     }
     if (ctx.SharedConversationIDs.has(NormalizeUUID(row.ID))) {
         return true;
@@ -389,17 +400,38 @@ export async function UserCanReadConversation(
             return true;
         }
     }
-    // Support & Compliance role: permitted only for read paths with an audited MJ: Audit Logs entry
-    if (UserHasSupportComplianceRole(user)) {
-        return RecordConversationSupportReadAudit(
-            provider,
-            user,
-            row.ID,
-            row.UserID,
-            batchContext?.AuditedSupportKeys
-        );
+    // Support & Compliance role: permitted only when explicitly scoped (never ambient) and audited
+    return authorizeSupportComplianceRead(provider, user, row, batchContext);
+}
+
+async function authorizeSupportComplianceRead(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    row: ConversationSecurityRow,
+    batchContext?: BatchReadContext
+): Promise<boolean> {
+    if (!row.ID || !UserHasSupportComplianceRole(user)) {
+        return false;
     }
-    return false;
+    if (batchContext) {
+        if (!batchContext.SupportScope || !ConversationMatchesSupportScope(row, batchContext.SupportScope)) {
+            return false;
+        }
+        batchContext.PendingSupportAudits.push({
+            ConversationID: row.ID,
+            OwnerUserID: row.UserID,
+        });
+        return true;
+    }
+    // Direct single-record call (Load / InnerLoad / UserCanReadConversation): scoped to row.ID
+    return RecordConversationSupportReadAudit(
+        provider,
+        user,
+        row.ID,
+        row.UserID,
+        undefined,
+        'Direct Support & Compliance single-record read'
+    );
 }
 
 /**
@@ -589,10 +621,13 @@ function requiredFieldsForKind(kind: ConversationEntityKind): readonly string[] 
 
 /**
  * `PreRunView` hook that:
- * 1. Augments narrow `Fields` selections with the security columns needed by `PostRunView`.
- * 2. Converts `ResultType: 'count_only'` on conversation-family and child entities into a
- *    minimal security-field query so `PostRunView` computes the exact authorized count rather
- *    than leaking unfiltered database counts.
+ * 1. Attaches the SQL readable-set predicate via `AttachServerSecurityPredicate` so SQL paging
+ *    and `COUNT(*)` (`count_only` and paged `TotalRowCount`) operate strictly over authorized rows.
+ * 2. Preserves real SQL `ResultType: 'count_only'` whenever the predicate is exact (fixing counts
+ *    above `UserViewMaxRows` without loading rows), falling back to minimal-field post-counting
+ *    only if exact SQL pre-resolution could not complete.
+ * 3. Augments narrow `Fields` selections with the security columns needed by `PostRunView` so
+ *    `ConversationPostRunViewHook` continues to act as a defense-in-depth second check.
  */
 export const ConversationPreRunViewHook: PreRunViewHook = async (
     params: RunViewParams,
@@ -617,34 +652,58 @@ export const ConversationPreRunViewHook: PreRunViewHook = async (
         return params;
     }
 
+    const predicate = await BuildConversationReadableSqlPredicate(
+        resolvedProvider,
+        contextUser,
+        entityName,
+        kind,
+        params
+    );
     const reqFields = requiredFieldsForKind(kind);
 
     if (params.ResultType === 'count_only') {
-        const updated: RunViewParams = {
+        if (predicate.IsExact) {
+            const scoped = AttachServerSecurityPredicate(params, predicate.SQL);
+            MarkConversationSqlScopedExact(scoped);
+            SetResolvedSupportComplianceScope(scoped, predicate.SupportScope);
+            return scoped;
+        }
+        const fallback: RunViewParams = {
             ...params,
             ResultType: 'simple',
             Fields: [...reqFields],
             MaxRows: undefined,
             StartRow: undefined,
         };
-        markCountOnlyConverted(updated);
-        return updated;
+        const scopedFallback = AttachServerSecurityPredicate(fallback, predicate.SQL);
+        markCountOnlyConverted(scopedFallback);
+        SetResolvedSupportComplianceScope(scopedFallback, predicate.SupportScope);
+        return scopedFallback;
     }
 
+    let nextParams: RunViewParams = params;
+    let originalFieldsToKeep: string[] | undefined;
     if (Array.isArray(params.Fields) && params.Fields.length > 0) {
         const existingLower = new Set(params.Fields.map((f) => f.trim().toLowerCase()));
         const missing = reqFields.filter((f) => !existingLower.has(f.toLowerCase()));
         if (missing.length > 0) {
-            const originalFields = [...params.Fields];
-            const updated: RunViewParams = {
+            originalFieldsToKeep = [...params.Fields];
+            nextParams = {
                 ...params,
                 Fields: [...params.Fields, ...missing],
             };
-            setOriginalFields(updated, originalFields);
-            return updated;
         }
     }
-    return params;
+
+    const scoped = AttachServerSecurityPredicate(nextParams, predicate.SQL);
+    if (originalFieldsToKeep) {
+        setOriginalFields(scoped, originalFieldsToKeep);
+    }
+    if (predicate.IsExact) {
+        MarkConversationSqlScopedExact(scoped);
+    }
+    SetResolvedSupportComplianceScope(scoped, predicate.SupportScope);
+    return scoped;
 };
 
 /**
@@ -676,10 +735,24 @@ export const ConversationPostRunViewHook: PostRunViewHook = async (
     }
 
     const wasCountOnly = isCountOnlyConverted(params);
+    const sqlScopedExact = IsConversationSqlScopedExact(params);
+    const preResolvedSupportScope = GetResolvedSupportComplianceScope(params);
+    const supportScope =
+        preResolvedSupportScope !== undefined
+            ? preResolvedSupportScope
+            : UserHasSupportComplianceRole(contextUser)
+                ? ResolveSupportComplianceReadScope(params, ClientClauseScreen.DialectFor(resolvedProvider), kind)
+                : null;
 
-    // Empty Results with non-zero TotalRowCount (e.g. direct count_only without PreRunView
-    // conversion) must never return an unfiltered count.
+    // Empty Results: when PreRunView attached an exact SQL readable-set predicate (and NOT under
+    // Support & Compliance cross-user scope, which must never disclose TotalRowCount without an audit row),
+    // real SQL `count_only` (Results: [], TotalRowCount: N) and empty pages preserve the exact DB count.
+    // Otherwise (e.g. PreRunView bypassed, non-exact fallback, or unaudited empty Support page),
+    // never return a non-zero TotalRowCount.
     if (!Array.isArray(results.Results) || results.Results.length === 0) {
+        if (sqlScopedExact && !wasCountOnly && !supportScope) {
+            return results;
+        }
         if ((results.TotalRowCount ?? 0) > 0 || params.ResultType === 'count_only' || wasCountOnly) {
             return {
                 ...results,
@@ -692,9 +765,10 @@ export const ConversationPostRunViewHook: PostRunViewHook = async (
     }
 
     try {
+        let childSupportAuditRecorded = false;
         const filtered =
             kind === 'family'
-                ? await filterReadableConversations(params, results, resolvedProvider, contextUser)
+                ? await filterReadableConversations(params, results, resolvedProvider, contextUser, supportScope, sqlScopedExact)
                 : await FilterReadableConversationChildren<ConversationReadRow>(
                       results,
                       resolvedProvider,
@@ -707,7 +781,7 @@ export const ConversationPostRunViewHook: PostRunViewHook = async (
                           const parentList = [...parentRows.values()];
                           const batchContext =
                               parentList.length > 0
-                                  ? await buildBatchReadContext(resolvedProvider, contextUser, parentList)
+                                  ? await buildBatchReadContext(resolvedProvider, contextUser, parentList, supportScope)
                                   : undefined;
                           const readableNormIds = new Set<string>();
                           for (const parent of parentList) {
@@ -715,20 +789,46 @@ export const ConversationPostRunViewHook: PostRunViewHook = async (
                                   readableNormIds.add(NormalizeUUID(parent.ID));
                               }
                           }
+                          if (batchContext && batchContext.PendingSupportAudits.length > 0 && batchContext.SupportScope) {
+                              const auditOk = await RecordConversationSupportReadAuditBatch(
+                                  resolvedProvider,
+                                  contextUser,
+                                  batchContext.PendingSupportAudits,
+                                  batchContext.SupportScope
+                              );
+                              if (auditOk) {
+                                  childSupportAuditRecorded = true;
+                              } else {
+                                  for (const audited of batchContext.PendingSupportAudits) {
+                                      readableNormIds.delete(NormalizeUUID(audited.ConversationID));
+                                  }
+                              }
+                          }
                           return readableNormIds;
-                      }
+                      },
+                      sqlScopedExact
                   );
 
+        // Under Support & Compliance scope on child entities, never preserve a paged TotalRowCount
+        // exceeding returned rows unless a Support & Compliance audit row was actually written.
+        const finalFiltered =
+            kind !== 'family' &&
+            supportScope &&
+            !childSupportAuditRecorded &&
+            (filtered.TotalRowCount ?? 0) > (filtered.Results?.length ?? 0)
+                ? { ...filtered, TotalRowCount: filtered.Results?.length ?? 0 }
+                : filtered;
+
         if (wasCountOnly) {
-            const count = Array.isArray(filtered.Results) ? filtered.Results.length : 0;
+            const count = Array.isArray(finalFiltered.Results) ? finalFiltered.Results.length : 0;
             return {
-                ...filtered,
+                ...finalFiltered,
                 Results: [],
                 RowCount: 0,
                 TotalRowCount: count,
             };
         }
-        return filtered;
+        return finalFiltered;
     } catch (error) {
         LogError(
             `ConversationPostRunViewHook failed on ${entityName}: ${
@@ -748,7 +848,9 @@ async function filterReadableConversations(
     params: RunViewParams,
     results: RunViewResult,
     provider: IMetadataProvider,
-    contextUser: UserInfo
+    contextUser: UserInfo,
+    supportScope: SupportComplianceReadScope | null,
+    sqlScopedExact: boolean
 ): Promise<RunViewResult> {
     const rawRows: ConversationReadRow[] = Array.isArray(results.Results) ? (results.Results as ConversationReadRow[]) : [];
     const missingIds: string[] = [];
@@ -772,7 +874,7 @@ async function filterReadableConversations(
         candidates.push(meta);
     }
 
-    const batchContext = await buildBatchReadContext(provider, contextUser, candidates);
+    const batchContext = await buildBatchReadContext(provider, contextUser, candidates, supportScope);
     const originalFields = getOriginalFields(params);
     const candidateById = new Map<string, ConversationSecurityRow>();
     for (const c of candidates) {
@@ -781,7 +883,7 @@ async function filterReadableConversations(
         }
     }
 
-    const readablePairs: Array<{ row: ConversationReadRow; candidate: ConversationSecurityRow }> = [];
+    let readablePairs: Array<{ row: ConversationReadRow; candidate: ConversationSecurityRow }> = [];
     const readableIds = new Set<string>();
     for (const row of rawRows) {
         const parsed = toConversationSecurityRow(row);
@@ -792,6 +894,26 @@ async function filterReadableConversations(
         if (await UserCanReadConversation(provider, contextUser, candidate, batchContext)) {
             readableIds.add(NormalizeUUID(candidate.ID!));
             readablePairs.push({ row, candidate });
+        }
+    }
+
+    // Flush all Support & Compliance cross-user reads in ONE batched audit log record; fail closed on error.
+    let supportAuditRecorded = false;
+    if (batchContext.PendingSupportAudits.length > 0 && batchContext.SupportScope) {
+        const auditOk = await RecordConversationSupportReadAuditBatch(
+            provider,
+            contextUser,
+            batchContext.PendingSupportAudits,
+            batchContext.SupportScope
+        );
+        if (auditOk) {
+            supportAuditRecorded = true;
+        } else {
+            const revoked = new Set(batchContext.PendingSupportAudits.map((e) => NormalizeUUID(e.ConversationID)));
+            for (const id of revoked) {
+                readableIds.delete(id);
+            }
+            readablePairs = readablePairs.filter((pair) => !pair.candidate.ID || !revoked.has(NormalizeUUID(pair.candidate.ID)));
         }
     }
 
@@ -816,16 +938,20 @@ async function filterReadableConversations(
 
     const isPaged = (results.TotalRowCount ?? rawRows.length) > rawRows.length;
     const removedCount = rawRows.length - keptRows.length;
-    if (removedCount === 0 && !originalFields && !anyRedacted && !isPaged) {
+    const preserveExactTotal = sqlScopedExact && removedCount === 0 && (!supportScope || supportAuditRecorded);
+    if (removedCount === 0 && !originalFields && !anyRedacted && (!isPaged || preserveExactTotal)) {
         return results;
     }
+    const nextTotalRowCount = preserveExactTotal
+        ? (results.TotalRowCount ?? keptRows.length)
+        : isPaged
+            ? keptRows.length
+            : Math.max(0, (results.TotalRowCount ?? results.RowCount ?? rawRows.length) - removedCount);
     return {
         ...results,
         Results: keptRows,
         RowCount: keptRows.length,
-        TotalRowCount: isPaged
-            ? keptRows.length
-            : Math.max(0, (results.TotalRowCount ?? results.RowCount ?? rawRows.length) - removedCount),
+        TotalRowCount: nextTotalRowCount,
     };
 }
 
@@ -883,7 +1009,7 @@ async function resolveReadableAncestorIds(
     if (rowsToEvaluate.length === 0) {
         return readable;
     }
-    const ancestorBatchContext = await buildBatchReadContext(provider, contextUser, rowsToEvaluate);
+    const ancestorBatchContext = await buildBatchReadContext(provider, contextUser, rowsToEvaluate, null);
     for (const ancestor of rowsToEvaluate) {
         if (ancestor.ID && (await UserCanReadConversation(provider, contextUser, ancestor, ancestorBatchContext))) {
             readable.add(NormalizeUUID(ancestor.ID));

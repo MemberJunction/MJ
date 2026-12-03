@@ -11,6 +11,7 @@ import { UserCache } from '@memberjunction/generic-database-provider';
 import { EscapeSQLString, IsValidUUID, NormalizeUUID } from '@memberjunction/global';
 
 const INTERNAL_CONVERSATION_SECURITY_SYMBOL = Symbol.for('__MJ_INTERNAL_CONVERSATION_SECURITY_PARAMS__');
+const CONVERSATION_SQL_SCOPED_EXACT_SYMBOL = Symbol.for('__MJ_CONVERSATION_SQL_SCOPED_EXACT__');
 const IN_CLAUSE_CHUNK = 100;
 
 /** Conversation-family root and IS-A descendant entities. */
@@ -56,6 +57,23 @@ export function IsInternalConversationSecurityQuery(params: object | null | unde
 /** Marks an internal lookup `RunViewParams` so security hooks do not recurse into themselves. */
 export function MarkInternalConversationSecurityQuery(params: object): void {
     (params as Record<symbol, boolean>)[INTERNAL_CONVERSATION_SECURITY_SYMBOL] = true;
+}
+
+/**
+ * Marks `params` as having an exact server-authored SQL readable-set predicate attached via
+ * `AttachServerSecurityPredicate`, so `PostRunView` hooks preserve exact DB `count_only` and
+ * paged `TotalRowCount` whenever zero rows are removed by the post-filter second check.
+ */
+export function MarkConversationSqlScopedExact(params: object): void {
+    (params as Record<symbol, boolean>)[CONVERSATION_SQL_SCOPED_EXACT_SYMBOL] = true;
+}
+
+/** Returns true when `ConversationPreRunViewHook` attached an exact SQL readable-set predicate. */
+export function IsConversationSqlScopedExact(params: object | null | undefined): boolean {
+    if (!params || typeof params !== 'object') {
+        return false;
+    }
+    return Boolean((params as Record<symbol, boolean | undefined>)[CONVERSATION_SQL_SCOPED_EXACT_SYMBOL]);
 }
 
 export function ClassifyConversationEntity(
@@ -211,7 +229,8 @@ export async function FilterReadableConversationChildren<TRow>(
     entityName: string,
     kind: 'direct-child' | 'detail-child',
     originalFields: string[] | undefined,
-    resolveReadableConversationIds: (conversationIds: readonly string[]) => Promise<Set<string>>
+    resolveReadableConversationIds: (conversationIds: readonly string[]) => Promise<Set<string>>,
+    isSqlScopedExact = false
 ): Promise<RunViewResult> {
     const rawRows: TRow[] = Array.isArray(results.Results) ? (results.Results as TRow[]) : [];
     const rowConvIds: Array<string | null> = new Array<string | null>(rawRows.length).fill(null);
@@ -293,15 +312,19 @@ export async function FilterReadableConversationChildren<TRow>(
 
     const isPaged = (results.TotalRowCount ?? rawRows.length) > rawRows.length;
     const removedCount = rawRows.length - keptRows.length;
-    if (removedCount === 0 && !originalFields && !isPaged) {
+    const preserveExactTotal = isSqlScopedExact && removedCount === 0;
+    if (removedCount === 0 && !originalFields && (!isPaged || preserveExactTotal)) {
         return results;
     }
+    const nextTotalRowCount = preserveExactTotal
+        ? (results.TotalRowCount ?? keptRows.length)
+        : isPaged
+            ? keptRows.length
+            : Math.max(0, (results.TotalRowCount ?? rawRows.length) - removedCount);
     return {
         ...results,
         Results: keptRows,
         RowCount: keptRows.length,
-        TotalRowCount: isPaged
-            ? keptRows.length
-            : Math.max(0, (results.TotalRowCount ?? rawRows.length) - removedCount),
+        TotalRowCount: nextTotalRowCount,
     };
 }
