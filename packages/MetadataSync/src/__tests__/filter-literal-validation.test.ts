@@ -78,7 +78,7 @@ describe('MetadataSync security fix for SQL filter literals', () => {
             const engine = createEngine(numericPkEntity);
 
             await expect(
-                engine.resolveLookup(numericPkEntity.Name, [{ fieldName: 'Sequence', fieldValue: '1 OR 1=1' }]),
+                engine.resolveLookup(numericPkEntity.Name, [{ fieldName: 'Sequence', fieldValue: '1 two' }]),
             ).rejects.toThrow(/must be a numeric or boolean literal/);
 
             await expect(
@@ -108,7 +108,7 @@ describe('MetadataSync security fix for SQL filter literals', () => {
         it('refuses non-literal strings, non-finite numbers, arrays, and objects for unquoted primary keys', async () => {
             const engine = createEngine(numericPkEntity);
 
-            await expect(engine.loadEntity(numericPkEntity.Name, { ID: '1 OR 1=1' })).rejects.toThrow(
+            await expect(engine.loadEntity(numericPkEntity.Name, { ID: '1 two' })).rejects.toThrow(
                 /must be a numeric or boolean literal/,
             );
             await expect(engine.loadEntity(numericPkEntity.Name, { ID: ['1'] })).rejects.toThrow(

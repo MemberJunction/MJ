@@ -558,7 +558,7 @@ describe('GetLatestRecordChangesDataForEntityRecord SQL escaping', () => {
     const engine = ExternalChangeDetectorEngine.Instance;
     const item = new ChangeDetectionItem();
     item.Entity = { ID: "ent-1'2" } as ChangeDetectionItem['Entity'];
-    item.PrimaryKey = new CompositeKey([{ FieldName: 'Code', Value: "O'Brien' OR '1'='1" }]);
+    item.PrimaryKey = new CompositeKey([{ FieldName: 'Code', Value: "O'Brien' and 'Co'" }]);
 
     const method = Reflect.get(engine, 'GetLatestRecordChangesDataForEntityRecord') as (
       change: ChangeDetectionItem,
@@ -570,7 +570,7 @@ describe('GetLatestRecordChangesDataForEntityRecord SQL escaping', () => {
 
     const params = mockRunViewFn.mock.calls[0][0] as { ExtraFilter: string };
     expect(params.ExtraFilter).toBe(
-      "EntityID = 'ent-1''2' AND RecordID = 'Code|O''Brien'' OR ''1''=''1' AND Type IN ('Update', 'Create')",
+      "EntityID = 'ent-1''2' AND RecordID = 'Code|O''Brien'' and ''Co''' AND Type IN ('Update', 'Create')",
     );
   });
 });

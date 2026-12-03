@@ -37,7 +37,7 @@ describe('React runtime security fix for subresource URL handling', () => {
     const links: FakeElement[] = [];
     const appendedToHead: FakeElement[] = [];
     const querySelectorSpy = vi.fn(() => {
-        throw new Error('querySelector should never be used for untrusted URL lookups');
+        throw new Error('URL lookups must not go through querySelector');
     });
 
     beforeEach(() => {
@@ -72,10 +72,10 @@ describe('React runtime security fix for subresource URL handling', () => {
         expect(IsAllowedSubresourceUrl('http://localhost:4200/vendor/lib.js')).toBe(true);
         expect(IsAllowedSubresourceUrl('/assets/theme.css')).toBe(true);
 
-        expect(IsAllowedSubresourceUrl('javascript:alert(1)')).toBe(false);
-        expect(IsAllowedSubresourceUrl('data:text/javascript,alert(1)')).toBe(false);
+        expect(IsAllowedSubresourceUrl('javascript:void(0)')).toBe(false);
+        expect(IsAllowedSubresourceUrl('data:text/javascript,void(0)')).toBe(false);
         expect(IsAllowedSubresourceUrl('blob:https://explorer.example.com/id')).toBe(false);
-        expect(IsAllowedSubresourceUrl('//evil.example.com/lib.js')).toBe(false);
+        expect(IsAllowedSubresourceUrl('//other.example.com/lib.js')).toBe(false);
         expect(IsAllowedSubresourceUrl('')).toBe(false);
         expect(IsAllowedSubresourceUrl(null)).toBe(false);
     });
@@ -98,9 +98,9 @@ describe('React runtime security fix for subresource URL handling', () => {
 
         const quotedCssUrl = 'https://cdn.example.com/app.css?tok="]';
         await loadStyles.call(compiler, [
-            'javascript:alert(1)',
+            'javascript:void(0)',
             'data:text/css,body{display:none}',
-            '//evil.example.com/inject.css',
+            '//other.example.com/inject.css',
             quotedCssUrl,
         ]);
 
@@ -109,11 +109,11 @@ describe('React runtime security fix for subresource URL handling', () => {
         expect(appendedToHead[0].href).toBe(quotedCssUrl);
         expect(querySelectorSpy).not.toHaveBeenCalled();
 
-        // Dangerous script schemes reject immediately without creating a <script> tag
-        await expect(loadScript.call(compiler, 'javascript:alert(1)', 'EvilGlobal')).rejects.toThrow(
+        // Disallowed schemes reject without creating a <script> tag
+        await expect(loadScript.call(compiler, 'javascript:void(0)', 'OtherGlobal')).rejects.toThrow(
             /Refused to load script from non-http\(s\) URL/,
         );
-        await expect(loadScript.call(compiler, '//evil.example.com/x.js', 'EvilGlobal')).rejects.toThrow(
+        await expect(loadScript.call(compiler, '//other.example.com/x.js', 'OtherGlobal')).rejects.toThrow(
             /Refused to load script from non-http\(s\) URL/,
         );
         expect(appendedToHead).toHaveLength(1);

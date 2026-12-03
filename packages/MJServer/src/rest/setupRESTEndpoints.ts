@@ -46,7 +46,7 @@ export interface RESTApiOptions {
 /**
  * Default REST API configuration. Disabled by default (matching the documented default and
  * MJServer's own config default): mounting a full-entity REST API must be an explicit decision,
- * never a side effect of calling SetupRESTEndpoints with no options.
+ * never a side effect of calling setupRESTEndpoints with no options.
  */
 export const DEFAULT_REST_API_OPTIONS: RESTApiOptions = {
     enabled: false,
@@ -93,7 +93,7 @@ export function setupRESTEndpoints(
         // UNauthenticated entity CRUD API — say so loudly.
         LogStatusEx({
             message: `REST API mounted at ${basePath} WITHOUT a route-level auth middleware. ` +
-                `Ensure an authentication middleware runs globally before this mount, or pass one to SetupRESTEndpoints.`,
+                `Ensure an authentication middleware runs globally before this mount, or pass one to setupRESTEndpoints.`,
         });
         app.use(basePath, BodyParser.json({ limit: '50mb' }), restHandler.getRouter());
     }

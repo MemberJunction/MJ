@@ -686,7 +686,7 @@ export class SyncEngine {
           filterParts.push(`${dialect.LowerCase(fieldName)} = ${dialect.LowerCase(`'${escaped}'`)}`);
         } else {
           // An unquoted value is spliced into the SQL verbatim, so it must be a pure
-          // numeric/boolean token — anything else (e.g. `1 OR 1=1`) would rewrite the lookup.
+          // numeric/boolean token — anything else would be read as SQL, not a value.
           const trimmedLookupVal = fieldValue.trim();
           if (!quotes && !/^-?\d+(\.\d+)?$/.test(trimmedLookupVal) && !/^(true|false)$/i.test(trimmedLookupVal)) {
             throw new Error(`Lookup value '${fieldValue}' for non-string field '${fieldName}' on entity '${entityName}' must be a numeric or boolean literal`);
