@@ -2770,14 +2770,31 @@ export abstract class BaseModelRunner {
       }
     }
 
-    // Queue the force-persisted UPDATE chained after the initial INSERT. If the INSERT was still in
-    // flight when FinalizeRunRecord ran, its finalizeSave reload will revert in-memory fields back to
-    // the inserted 'Running' snapshot; re-applying `pendingFailover` and `finalizedEntries` inside this
-    // post-INSERT task restores every finalized field right before the UPDATE save executes.
+    // Queue the force-persisted UPDATE chained after the initial INSERT. Two races can occur if the
+    // INSERT was still in flight when FinalizeRunRecord ran:
+    //  1. `full` reload mode reverts in-memory fields back to the inserted 'Running' snapshot.
+    //  2. `datestamps_only` mode leaves the finalized in-memory values intact AND calls
+    //     `ResetOldValues()`, setting `field.OldValue = field.Value` (`field.Dirty === false`), so
+    //     re-assigning `runRecord[key] = value` is a no-op on dirty tracking and downstream
+    //     `Save()` overrides (such as `MJAIPromptRunEntityServer.ShouldCalculateCost()`) see zero
+    //     dirty completion/token fields.
+    // Re-applying `pendingFailover` and `finalizedEntries`, and restoring `OldValue` to the
+    // pre-finalize baseline whenever a changed field is no longer dirty, handles both modes cleanly.
     this._promptRunQueue.Update(promptRun, () => {
       try {
         pendingFailover?.(promptRun);
+        const getField =
+          typeof promptRun.GetFieldByName === 'function'
+            ? (name: string) => promptRun.GetFieldByName(name)
+            : null;
         for (const [key, value] of finalizedEntries) {
+          if (getField && beforeValues.has(key)) {
+            const field = getField(key);
+            const beforeVal = beforeValues.get(key);
+            if (field && !field.Dirty && !Object.is(value, beforeVal)) {
+              field.RestoreOldValue(beforeVal);
+            }
+          }
           runRecord[key] = value;
         }
         if (promptRun.RunType !== 'ParallelParent' && promptRun.Cost != null) {

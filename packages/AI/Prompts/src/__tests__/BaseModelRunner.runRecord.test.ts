@@ -518,6 +518,137 @@ describe('BaseModelRunner run record lifecycle', () => {
     await new Promise((r) => setTimeout(r, 10));
     expect(runner.TrackedPromptRunCount).toBe(0);
   });
+
+  it('restores dirty flags before the queued UPDATE when an in-flight INSERT settles in datestamps_only mode', async () => {
+    // Reproduces the real saveReturnMode: 'datestamps_only' ordering through BaseEntitySaveQueue:
+    //  1. CreateRunRecord queues the INSERT (in flight).
+    //  2. FinalizeRunRecord writes CompletedAt/Status/TokensPrompt/TokensCompletion in memory and
+    //     queues the UPDATE behind the INSERT.
+    //  3. The INSERT settles in datestamps_only mode: it does NOT revert in-memory values, but it
+    //     calls ResetOldValue() on every field so OldValue === Value and Dirty === false.
+    //  4. When the queued UPDATE runs, re-assigning identical values alone would leave Dirty === false,
+    //     causing MJAIPromptRunEntityServer.ShouldCalculateCost() to skip cost calculation.
+    //     Restoring OldValue from the pre-finalize baseline guarantees the UPDATE sees Dirty === true.
+    interface TrackedField {
+      Name: string;
+      Value: unknown;
+      OldValue: unknown;
+      readonly Dirty: boolean;
+      ResetOldValue: () => void;
+      RestoreOldValue: (v: unknown) => void;
+    }
+
+    const makeTrackedField = (name: string, initial: unknown): TrackedField => ({
+      Name: name,
+      Value: initial,
+      OldValue: initial,
+      get Dirty(): boolean {
+        if (this.Value instanceof Date && this.OldValue instanceof Date) {
+          return this.Value.getTime() !== this.OldValue.getTime();
+        }
+        return !Object.is(this.Value, this.OldValue);
+      },
+      ResetOldValue(): void {
+        this.OldValue = this.Value;
+      },
+      RestoreOldValue(v: unknown): void {
+        this.OldValue = v;
+      },
+    });
+
+    const fieldsMap = new Map<string, TrackedField>([
+      ['Status', makeTrackedField('Status', null)],
+      ['Success', makeTrackedField('Success', null)],
+      ['CompletedAt', makeTrackedField('CompletedAt', null)],
+      ['ExecutionTimeMS', makeTrackedField('ExecutionTimeMS', null)],
+      ['TokensPrompt', makeTrackedField('TokensPrompt', null)],
+      ['TokensCompletion', makeTrackedField('TokensCompletion', null)],
+      ['TokensUsed', makeTrackedField('TokensUsed', null)],
+      ['TokensPromptRollup', makeTrackedField('TokensPromptRollup', null)],
+      ['TokensCompletionRollup', makeTrackedField('TokensCompletionRollup', null)],
+      ['TokensUsedRollup', makeTrackedField('TokensUsedRollup', null)],
+      ['Result', makeTrackedField('Result', null)],
+    ]);
+
+    let releaseInsert!: () => void;
+    const insertGate = new Promise<void>((resolve) => {
+      releaseInsert = resolve;
+    });
+
+    const dirtySnapshotsOnUpdate: Record<string, boolean> = {};
+    let saveCalls = 0;
+
+    const runObj: Record<string, unknown> = {
+      ID: '',
+      Fields: Array.from(fieldsMap.values()),
+      GetFieldByName: (name: string) => fieldsMap.get(name) ?? null,
+      NewRecord: () => {
+        runObj['ID'] = 'datestamps-only-race-run-1';
+        return true;
+      },
+      Save: async () => {
+        saveCalls++;
+        if (saveCalls === 1) {
+          // INSERT still in flight while FinalizeRunRecord runs; settles in datestamps_only mode
+          // (keeps finalized in-memory Values intact, but resets every field's OldValue = Value).
+          await insertGate;
+          for (const field of fieldsMap.values()) {
+            field.ResetOldValue();
+          }
+          runObj['IsSaved'] = true;
+          return true;
+        }
+        // Queued UPDATE executes here — capture Dirty flags as MJAIPromptRunEntityServer.Save sees them.
+        for (const [name, field] of fieldsMap.entries()) {
+          dirtySnapshotsOnUpdate[name] = field.Dirty;
+        }
+        return true;
+      },
+    };
+
+    for (const [name, field] of fieldsMap.entries()) {
+      Object.defineProperty(runObj, name, {
+        enumerable: true,
+        configurable: true,
+        get: () => field.Value,
+        set: (v: unknown) => {
+          field.Value = v;
+        },
+      });
+    }
+
+    const runner = new TestModelRunner();
+    const prompt = createMockPrompt();
+    const model = createMockModel();
+    const provider: IMetadataProvider = {
+      GetEntityObject: vi.fn(async () => runObj),
+    } as unknown as IMetadataProvider;
+
+    const created = await runner.invokeCreateRunRecord(prompt, model, { prompt, provider }, new Date('2026-12-03T12:00:00Z'));
+
+    // Finalize synchronously while INSERT is still blocked on insertGate
+    const endTime = new Date('2026-12-03T12:00:02Z');
+    await runner.invokeFinalizeRunRecord(created, true, endTime, 2000, (r) => {
+      r.TokensPrompt = 350;
+      r.TokensCompletion = 125;
+      r.TokensUsed = 475;
+      r.Result = 'done';
+    });
+
+    // Release the datestamps_only INSERT and flush the queued UPDATE
+    releaseInsert();
+    await runner.FlushPendingSaves();
+
+    expect(saveCalls).toBe(2);
+    expect(dirtySnapshotsOnUpdate['CompletedAt']).toBe(true);
+    expect(dirtySnapshotsOnUpdate['TokensPrompt']).toBe(true);
+    expect(dirtySnapshotsOnUpdate['TokensCompletion']).toBe(true);
+    expect(dirtySnapshotsOnUpdate['TokensUsed']).toBe(true);
+    expect(dirtySnapshotsOnUpdate['Status']).toBe(true);
+    expect(dirtySnapshotsOnUpdate['Success']).toBe(true);
+    expect(dirtySnapshotsOnUpdate['ExecutionTimeMS']).toBe(true);
+    expect(dirtySnapshotsOnUpdate['Result']).toBe(true);
+  });
 });
 
 /** The prompt-run members FinalizeRunRecord's cost handling reads and writes, plus the save it queues. */
