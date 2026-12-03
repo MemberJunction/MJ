@@ -28,6 +28,7 @@ import {
     ValidationErrorInfo,
     ValidationErrorType,
     ValidationResult,
+    WellKnownUserSource,
 } from '@memberjunction/core';
 import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { MJGraphDecisionClassEntity } from '@memberjunction/core-entities';
@@ -181,13 +182,25 @@ export class MJGraphDecisionClassEntityServer extends MJGraphDecisionClassEntity
     }
 
     private async evaluateCaseInsensitiveUniquenessAsync(): Promise<ValidationErrorInfo | null> {
+        // Finding 982: fail closed if metadata/provider or system user is unavailable, and query
+        // with server system-user authority so rows unreadable to the caller cannot hide duplicates.
         const provider = IsGraphLinkMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
         if (!provider || !provider.EntityByName?.('MJ: Graph Decision Classes')) {
-            return null;
+            return new ValidationErrorInfo(
+                'DecisionClass',
+                `Cannot verify case-insensitive uniqueness for DecisionClass '${this.DecisionClass}' because 'MJ: Graph Decision Classes' metadata provider is unavailable (Finding 982).`,
+                this.DecisionClass,
+                ValidationErrorType.Failure,
+            );
         }
-        const user = this.ContextCurrentUser;
-        if (!user) {
-            return null;
+        const sysUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
+        if (!sysUser) {
+            return new ValidationErrorInfo(
+                'DecisionClass',
+                `Cannot verify case-insensitive uniqueness for DecisionClass '${this.DecisionClass}' because the MJ system user could not be resolved (Finding 982).`,
+                this.DecisionClass,
+                ValidationErrorType.Failure,
+            );
         }
         const normalizedTarget = this.DecisionClass.trim().toLowerCase();
         const rv = RunView.FromMetadataProvider(provider);
@@ -200,7 +213,7 @@ export class MJGraphDecisionClassEntityServer extends MJGraphDecisionClassEntity
                 IgnoreMaxRows: true,
                 BypassCache: true,
             },
-            user,
+            sysUser,
         );
         if (!res.Success) {
             return new ValidationErrorInfo(

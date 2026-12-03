@@ -761,7 +761,7 @@ import {
     RubricEngineBase,
 } from '@memberjunction/rubrics-base';
 
-// @memberjunction/ng-core-entity-forms (88 classes)
+// @memberjunction/ng-core-entity-forms (89 classes)
 import {
     AIAgentCategoryHeaderPanel,
     AIAgentCategoryHierarchyPanel,
@@ -802,6 +802,7 @@ import {
     MJActionExecutionLogFormComponentExtended,
     MJActionFormComponentExtended,
     MJContentItemFormComponentExtended,
+    MJContentSourceFormComponentExtended,
     MJEntityActionFormComponentExtended,
     MJEntityFormComponentExtended,
     MJFileFormComponentExtended,
@@ -1741,6 +1742,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJActionExecutionLogFormComponentExtended,
     MJActionFormComponentExtended,
     MJContentItemFormComponentExtended,
+    MJContentSourceFormComponentExtended,
     MJEntityActionFormComponentExtended,
     MJEntityFormComponentExtended,
     MJFileFormComponentExtended,
@@ -1835,11 +1837,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     CredentialsAuditResourceComponent,
     CredentialsCategoriesResourceComponent,
     CredentialsDashboardComponent,
-    CredentialsListResourceComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    CredentialsListResourceComponent,
     CredentialsOverviewResourceComponent,
     CredentialsTypesResourceComponent,
     DashboardBrowserResourceComponent,
@@ -1959,7 +1961,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 904;
+export const CLASS_REGISTRATIONS_COUNT = 905;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

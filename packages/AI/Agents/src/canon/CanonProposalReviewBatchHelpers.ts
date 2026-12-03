@@ -11,12 +11,10 @@ import {
     RunInEntityTransaction,
     RunView,
     ServerOperationScopeManager,
-    WellKnownUserSource,
     type IMetadataProvider,
     type UserInfo,
 } from '@memberjunction/core';
 import {
-    AGENT_REQUESTS_ENTITY,
     GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
     InsertBlindReviewInTx,
     LockAndReadProposalRowInTx,
@@ -26,7 +24,6 @@ import {
     RunWithInMemoryProposalLock,
     type MJAIAgentLearningCycleProposalEntity,
     type MJAIAgentLearningCycleProposalSourceEntity,
-    type MJAIAgentRequestEntity,
     type MJApplicationEntity,
     type MJApplicationSettingEntity,
     type MJGraphConceptEntity,
@@ -49,7 +46,7 @@ const GRAPH_EDGES_ENTITY = 'MJ: Graph Edges';
 const CONTENT_ITEM_CHUNKS_ENTITY = 'MJ: Content Item Chunks';
 const CONTENT_ITEMS_ENTITY = 'MJ: Content Items';
 const AGENT_NOTES_ENTITY = 'MJ: AI Agent Notes';
-const SQL_IN_CHUNK_SIZE = 100;
+const SQL_IN_CHUNK_SIZE = 100; // Bounds SQL IN clause width for dependent concept hydration
 
 /** Named Knowledge Hub setting keys controlling AI Review batch caps (Findings 731, 733 & 833). */
 export const CANON_AI_REVIEW_BATCH_SETTING_KEYS = {
@@ -470,62 +467,6 @@ function toTransactableProvider(provider: IMetadataProvider | undefined): Transa
 }
 
 /**
- * Loads IDs of `MJ: AI Agent Requests` rows settled by a real human (`ResponseByUserID IS NOT NULL`
- * and NOT the MJ system user). Fails closed (throws) on read error and chunks large `IN (...)` lists
- * (Findings 753 & 787).
- */
-export async function LoadHumanSettledRequestIds(
-    requestIds: readonly string[],
-    contextUser: UserInfo,
-    provider: IMetadataProvider,
-): Promise<UUIDSet> {
-    const humanIds = new UUIDSet();
-    const uniqueIds = Array.from(new UUIDSet(requestIds.filter((id) => typeof id === 'string' && id.trim().length > 0)));
-    if (uniqueIds.length === 0) {
-        return humanIds;
-    }
-    if (!provider.EntityByName?.(AGENT_REQUESTS_ENTITY)) {
-        throw new Error(
-            `LoadHumanSettledRequestIds: '${AGENT_REQUESTS_ENTITY}' entity metadata is unavailable; cannot verify human settlement (Finding 787).`,
-        );
-    }
-    // Finding 839: fail closed if the system user cannot be resolved — never silently treat system settlements as human.
-    const sysUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
-    if (!sysUser?.ID) {
-        throw new Error(
-            `LoadHumanSettledRequestIds: failed resolving MJ system user; cannot distinguish human vs system settlements (Finding 839).`,
-        );
-    }
-    const systemUserId = sysUser.ID;
-    const rv = RunView.FromMetadataProvider(provider);
-    for (let offset = 0; offset < uniqueIds.length; offset += SQL_IN_CHUNK_SIZE) {
-        const chunk = uniqueIds.slice(offset, offset + SQL_IN_CHUNK_SIZE);
-        const res = await rv.RunView<Pick<MJAIAgentRequestEntity, 'ID' | 'ResponseByUserID'>>(
-            {
-                EntityName: AGENT_REQUESTS_ENTITY,
-                Fields: ['ID', 'ResponseByUserID'],
-                ExtraFilter: `[ID] IN (${chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',')}) AND [ResponseByUserID] IS NOT NULL`,
-                MaxRows: chunk.length,
-                ResultType: 'simple',
-                BypassCache: true,
-            },
-            contextUser,
-        );
-        if (!res.Success) {
-            throw new Error(
-                `LoadHumanSettledRequestIds: failed loading human settlement request flags: ${res.ErrorMessage ?? 'unknown error'}`,
-            );
-        }
-        for (const r of res.Results ?? []) {
-            if (!r.ID || !r.ResponseByUserID?.trim()) continue;
-            if (systemUserId && UUIDsEqual(r.ResponseByUserID, systemUserId)) continue;
-            humanIds.Add(r.ID);
-        }
-    }
-    return humanIds;
-}
-
-/**
  * Decision A50 + Findings 754 & 781: fails closed unless a transactable provider is available (and
  * when blind-sampled, `MJ: AI Agent Proposal Blind Reviews` entity metadata resolves). Atomically
  * locks the proposal row inside `RunInEntityTransaction`, verifies `Status === 'Awaiting Approval'`
@@ -653,39 +594,4 @@ export async function PersistCanonAIReviewStampAtomically(params: {
         `Proposal '${proposal.ID}' is already being reviewed or settled concurrently.`,
         () => RunInEntityTransaction(txProvider, executeInLock),
     );
-}
-
-/** Shared chunked loader mapping `MJ: Graph Concepts` IDs to their `ConceptType` label (Finding 788). */
-export async function LoadConceptTypesById(
-    conceptIds: readonly string[],
-    contextUser: UserInfo,
-    provider: IMetadataProvider,
-): Promise<UUIDMap<string>> {
-    const map = new UUIDMap<string>();
-    const uniqueIds = Array.from(new UUIDSet(conceptIds.filter((id) => typeof id === 'string' && id.trim().length > 0)));
-    if (uniqueIds.length === 0 || !provider.EntityByName?.(GRAPH_CONCEPTS_ENTITY)) {
-        return map;
-    }
-    const rv = RunView.FromMetadataProvider(provider);
-    for (let offset = 0; offset < uniqueIds.length; offset += SQL_IN_CHUNK_SIZE) {
-        const chunk = uniqueIds.slice(offset, offset + SQL_IN_CHUNK_SIZE);
-        const res = await rv.RunView<Pick<MJGraphConceptEntity, 'ID' | 'ConceptType'>>(
-            {
-                EntityName: GRAPH_CONCEPTS_ENTITY,
-                Fields: ['ID', 'ConceptType'],
-                ExtraFilter: `[ID] IN (${chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
-                MaxRows: chunk.length,
-                ResultType: 'simple',
-                BypassCache: true,
-            },
-            contextUser,
-        );
-        if (!res.Success) {
-            throw new Error(`Failed loading concept types for decision-class key resolution: ${res.ErrorMessage ?? 'unknown error'}`);
-        }
-        for (const c of res.Results ?? []) {
-            if (c.ID && c.ConceptType) map.Set(c.ID, c.ConceptType);
-        }
-    }
-    return map;
 }

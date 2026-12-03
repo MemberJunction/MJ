@@ -67,7 +67,11 @@
           <div class="batch-groups-section">
             <div class="section-heading">
               <i class="fa-solid fa-layer-group"></i>
-              Similar Request Batches (Suggestion Only — D67)
+              Similar Request Batches (Grouped by {{ GroupingBasis }}
+              @if (EffectiveEpsilon !== null && EffectiveMinPoints !== null) {
+                — epsilon {{ EffectiveEpsilon }}, min {{ EffectiveMinPoints }}
+              }
+              ; Suggestion Only — D67)
             </div>
             @for (group of BatchGroups; track group.GroupID) {
               <div class="batch-group-card">
@@ -76,7 +80,7 @@
                     <i class="fa-solid" [class.fa-chevron-down]="ExpandedGroupIDs.has(group.GroupID)" [class.fa-chevron-right]="!ExpandedGroupIDs.has(group.GroupID)"></i>
                     <span class="batch-group-label">{{ group.Label }}</span>
                   </button>
-                  @if (group.BatchEligible) {
+                  @if (CanBatchApproveGroup(group)) {
                     <button
                       mjButton
                       variant="primary"
@@ -86,12 +90,14 @@
                       <i class="fa-solid fa-check-double"></i>
                       Approve All ({{ group.Items.length }})
                     </button>
+                  } @else if (group.BatchEligible) {
+                    <span class="batch-manual-tag">Approve Permission Required</span>
                   } @else {
                     <span class="batch-manual-tag">Review Individually</span>
                   }
                 </div>
                 <div class="batch-group-note">
-                  Suggested cluster — each request is recorded singly on approval; nothing is auto-merged.
+                  Suggested cluster grouped by wording — each request is recorded singly on approval; nothing is auto-merged.
                 </div>
                 @if (ExpandedGroupIDs.has(group.GroupID)) {
                   <div class="batch-group-members">
@@ -334,20 +340,24 @@
               [(ngModel)]="HumanOverruleReasonInput"
               placeholder="Explain why you agree, modify, or overrule the AI reviewer recommendation..."></textarea>
 
-            <div class="decision-actions">
-              <button mjButton variant="primary" size="sm" [disabled]="IsSettling" (click)="SettleSingleItem(active, 'Approved')">
-                <i class="fa-solid fa-check"></i>
-                Approve
-              </button>
-              <button mjButton variant="outline" size="sm" [disabled]="IsSettling" (click)="SettleSingleItem(active, 'Provisional')">
-                <i class="fa-solid fa-clock"></i>
-                {{ IsRatificationProposal(active) ? 'Extend Provisional' : 'Mark Provisional' }}
-              </button>
-              <button mjButton variant="danger" size="sm" [disabled]="IsSettling" (click)="SettleSingleItem(active, 'Rejected')">
-                <i class="fa-solid fa-xmark"></i>
-                Reject
-              </button>
-            </div>
+            @if (active.CanApprove) {
+              <div class="decision-actions">
+                <button mjButton variant="primary" size="sm" [disabled]="IsSettling" (click)="SettleSingleItem(active, 'Approved')">
+                  <i class="fa-solid fa-check"></i>
+                  Approve
+                </button>
+                <button mjButton variant="outline" size="sm" [disabled]="IsSettling" (click)="SettleSingleItem(active, 'Provisional')">
+                  <i class="fa-solid fa-clock"></i>
+                  {{ IsRatificationProposal(active) ? 'Extend Provisional' : 'Mark Provisional' }}
+                </button>
+                <button mjButton variant="danger" size="sm" [disabled]="IsSettling" (click)="SettleSingleItem(active, 'Rejected')">
+                  <i class="fa-solid fa-xmark"></i>
+                  Reject
+                </button>
+              </div>
+            } @else {
+              <div class="brief-muted">Read-only view: Approve permission on {{ active.GraphName }} is required to settle this request.</div>
+            }
           </div>
         </section>
       }

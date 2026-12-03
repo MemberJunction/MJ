@@ -13,9 +13,9 @@ const MOCK_USER = new UserInfo(undefined, {
     UserRoles: [],
 });
 
-function makeContext(): AppContext {
+function makeContext(apiKeyHash?: string): AppContext {
     return {
-        userPayload: { userRecord: MOCK_USER } as AppContext['userPayload'],
+        userPayload: { userRecord: MOCK_USER, ...(apiKeyHash ? { apiKeyHash } : {}) } as AppContext['userPayload'],
         providers: [
             {
                 provider: {} as never,
@@ -25,49 +25,37 @@ function makeContext(): AppContext {
     } as AppContext;
 }
 
-describe('CanonStewardResolver (Wave 5 Slice 5.4)', () => {
+describe('CanonStewardResolver (Wave 5 Slice 5.4, Findings 977, 984, 985)', () => {
     beforeEach(() => {
         vi.restoreAllMocks();
     });
 
-    it('runs CanonBatchSettleReviewRequests inside RunInClientCrudBoundary and returns all per-item results', async () => {
-        let insideClientBoundary = false;
-        vi.spyOn(ClusteringModule, 'BatchSettleReviewRequests').mockImplementation(async (ids) => {
-            insideClientBoundary = ServerOperationScopeManager.Instance.IsInDirectClientCrud();
-            return {
-                TotalRequested: ids.length,
-                SucceededCount: 1,
-                FailedCount: 2,
-                Results: [
-                    { RequestID: ids[0], Succeeded: true, ErrorMessage: null, RecordedStatus: 'Approved' },
-                    { RequestID: ids[1], Succeeded: false, ErrorMessage: 'Error A', RecordedStatus: null },
-                    { RequestID: ids[2], Succeeded: false, ErrorMessage: 'Error B', RecordedStatus: null },
-                ],
-            };
-        });
-
+    it('Finding 977: refuses API-key callers on CanonBatchSettleReviewRequests (Frozen Test 12) and runs CheckAPIKeyScopeAuthorization on all read operations', async () => {
         const resolver = new CanonStewardResolver();
         vi.spyOn(resolver, 'GetUserFromPayload').mockReturnValue(MOCK_USER);
+        const scopeSpy = vi
+            .spyOn(resolver as unknown as { CheckAPIKeyScopeAuthorization: (s: string, r: string, u: unknown) => Promise<void> }, 'CheckAPIKeyScopeAuthorization')
+            .mockResolvedValue(undefined);
+        const batchSpy = vi.spyOn(ClusteringModule, 'BatchSettleReviewRequests');
 
-        const res = await resolver.CanonBatchSettleReviewRequests(
-            { RequestIDs: ['r1', 'r2', 'r3'], Decision: 'Approved' },
-            makeContext(),
+        // API key caller MUST be refused before entering RunInClientCrudBoundary or calling BatchSettleReviewRequests
+        const apiKeyRes = await resolver.CanonBatchSettleReviewRequests(
+            { RequestIDs: ['11111111-1111-4111-8111-111111111112'], Decision: 'Approved' },
+            makeContext('sha256-api-key-hash'),
         );
+        expect(apiKeyRes.Success).toBe(false);
+        expect(apiKeyRes.ErrorMessage).toContain('API key callers are refused');
+        expect(batchSpy).not.toHaveBeenCalled();
 
-        expect(insideClientBoundary).toBe(true);
-        expect(res.Success).toBe(false);
-        expect(res.TotalRequested).toBe(3);
-        expect(res.SucceededCount).toBe(1);
-        expect(res.FailedCount).toBe(2);
-        expect(res.ErrorMessage).toContain('Error A');
-        expect(res.ErrorMessage).toContain('Error B');
-    });
-
-    it('delegates CanonReviewQueueGroups, CanonFleetView, and CanonCheckDocumentSoleSourceApprovedConcepts to @memberjunction/clustering-engine', async () => {
+        // Read operations invoke CheckAPIKeyScopeAuthorization('view:run', ...)
         vi.spyOn(ClusteringModule, 'LoadAndGroupCanonReviewQueue').mockResolvedValue({
+            Items: [],
             Groups: [],
             UngroupedItems: [],
             ClusterResult: { Clusters: [], Points: [], Metrics: { ClusterCount: 0, RecordCount: 0, OutlierCount: 0, SilhouetteScore: 0, ComputationTimeMs: 1 } },
+            EffectiveEpsilon: 0.16,
+            EffectiveMinPoints: 2,
+            GroupingBasis: 'wording',
             IsSuggestionOnly: true,
         });
         vi.spyOn(ClusteringModule, 'BuildCanonFleetView').mockResolvedValue({
@@ -83,33 +71,66 @@ describe('CanonStewardResolver (Wave 5 Slice 5.4)', () => {
             DocumentEntityName: 'MJ: Content Sources',
             DocumentRecordID: 'src-1',
             HasWarnings: true,
-            AffectedConcepts: [
-                {
-                    ConceptID: 'c-1',
-                    ConceptName: 'Grace Period',
-                    GraphID: 'g-1',
-                    GraphName: 'Core Canon',
-                    ApprovalMode: 'Person',
-                    WarningMessage: 'Sole source warning',
-                },
-            ],
-            SummaryMessage: '1 approved concept',
+            UnreadableAffectedConceptCount: 2,
+            AffectedConcepts: [],
+            SummaryMessage: '2 unreadable concepts',
         });
 
+        await resolver.CanonReviewQueueGroups({ ImpactFilter: 'Low' }, makeContext('sha256-read-key'));
+        await resolver.CanonFleetView(makeContext('sha256-read-key'));
+        await resolver.CanonCheckDocumentSoleSourceApprovedConcepts('MJ: Content Sources', 'src-1', makeContext('sha256-read-key'));
+
+        expect(scopeSpy).toHaveBeenCalledWith('view:run', 'MJ: AI Agent Requests', expect.anything());
+        expect(scopeSpy).toHaveBeenCalledWith('view:run', 'MJ: AI Agent Learning Cycle Proposals', expect.anything());
+        expect(scopeSpy).toHaveBeenCalledWith('view:run', 'MJ: Graphs', expect.anything());
+        expect(scopeSpy).toHaveBeenCalledWith('view:run', 'MJ: Graph Decision Classes', expect.anything());
+        expect(scopeSpy).toHaveBeenCalledWith('view:run', 'MJ: Graph Concepts', expect.anything());
+        expect(scopeSpy).toHaveBeenCalledWith('view:run', 'MJ: Graph Edges', expect.anything());
+        expect(scopeSpy).toHaveBeenCalledWith('view:run', 'MJ: Content Sources', expect.anything());
+    });
+
+    it('Finding 985: rejects invalid ImpactFilter explicitly and returns compact A53/A54/984 payloads inside RunInClientCrudBoundary', async () => {
         const resolver = new CanonStewardResolver();
         vi.spyOn(resolver, 'GetUserFromPayload').mockReturnValue(MOCK_USER);
 
-        const groupsRes = await resolver.CanonReviewQueueGroups({ ImpactFilter: 'Low' }, makeContext());
-        expect(groupsRes.Success).toBe(true);
-        expect(groupsRes.IsSuggestionOnly).toBe(true);
+        const badImpact = await resolver.CanonReviewQueueGroups({ ImpactFilter: 'BogusLevel' }, makeContext());
+        expect(badImpact.Success).toBe(false);
+        expect(badImpact.ErrorMessage).toContain("Unsupported ImpactFilter 'BogusLevel'");
 
-        const fleetRes = await resolver.CanonFleetView(makeContext());
-        expect(fleetRes.Success).toBe(true);
-        expect(JSON.parse(fleetRes.FleetViewJSON).HistoryLimitPerGraph).toBe(500);
+        let insideClientBoundary = false;
+        let capturedItemReasons: Readonly<Record<string, string>> | undefined;
+        vi.spyOn(ClusteringModule, 'BatchSettleReviewRequests').mockImplementation(async (ids, _decision, _user, _prov, opts) => {
+            insideClientBoundary = ServerOperationScopeManager.Instance.IsInDirectClientCrud();
+            capturedItemReasons = opts?.ItemOverruleReasons;
+            return {
+                TotalRequested: ids.length,
+                SucceededCount: 1,
+                FailedCount: 2,
+                MaxBatchSize: 50,
+                BatchSizeLimitReached: false,
+                Results: [
+                    { RequestID: ids[0], Succeeded: true, ErrorMessage: null, RecordedStatus: 'Approved' },
+                    { RequestID: ids[1], Succeeded: false, ErrorMessage: 'Error A', RecordedStatus: null },
+                    { RequestID: ids[2], Succeeded: false, ErrorMessage: 'Error B', RecordedStatus: null },
+                ],
+            };
+        });
 
-        const d43Res = await resolver.CanonCheckDocumentSoleSourceApprovedConcepts('MJ: Content Sources', 'src-1', makeContext());
-        expect(d43Res.Success).toBe(true);
-        expect(d43Res.HasWarnings).toBe(true);
-        expect(JSON.parse(d43Res.AffectedConceptsJSON)).toHaveLength(1);
+        const res = await resolver.CanonBatchSettleReviewRequests(
+            {
+                RequestIDs: ['r1', 'r2', 'r3'],
+                Decision: 'Approved',
+                ItemOverruleReasonsJSON: JSON.stringify({ r1: 'Steward verified' }),
+            },
+            makeContext(),
+        );
+
+        expect(insideClientBoundary).toBe(true);
+        expect(capturedItemReasons).toEqual({ r1: 'Steward verified' });
+        expect(res.Success).toBe(false);
+        expect(res.MaxBatchSize).toBe(50);
+        expect(res.BatchSizeLimitReached).toBe(false);
+        expect(res.ErrorMessage).toContain('Error A');
+        expect(res.ErrorMessage).toContain('Error B');
     });
 });

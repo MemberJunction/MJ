@@ -31,6 +31,8 @@ import {
     EvaluateHumanAIAgreement,
     FormatDecisionClassKey,
     GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
+    LoadConceptTypesById,
+    LoadHumanSettledRequestIds,
     type AutomaticProposalPromotionResult,
     type MJAIAgentLearningCycleProposalEntity,
 } from '@memberjunction/core-entities';
@@ -39,8 +41,6 @@ import { AIEngine } from '@memberjunction/aiengine';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
 import { CleanAndParseJSON, EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
-    LoadConceptTypesById,
-    LoadHumanSettledRequestIds,
     PersistCanonAIReviewStampAtomically,
     ReadCanonKnowledgeHubNumericSetting,
 } from './CanonProposalReviewBatchHelpers';

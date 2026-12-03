@@ -60,7 +60,8 @@ export type {
 } from './graphQLClusterClient';
 export { GraphQLCanonStewardClient } from './graphQLCanonStewardClient';
 export type {
-    CanonReviewQueueGroupItemWire,
+    CanonReviewQueueItemWire,
+    CanonReviewQueueGroupMemberRefWire,
     CanonReviewQueueGroupWire,
     CanonReviewQueueGroupsClientResult,
     CanonBatchSettleItemWire,

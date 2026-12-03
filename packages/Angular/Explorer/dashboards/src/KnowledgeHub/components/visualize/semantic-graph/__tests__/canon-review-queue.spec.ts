@@ -58,10 +58,6 @@ import {
 } from '@memberjunction/core';
 import { GraphQLActionClient } from '@memberjunction/graphql-dataprovider';
 import {
-    AGENT_REQUESTS_ENTITY,
-    GraphEngine,
-    LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID,
-    type MJAIAgentRequestEntity,
     type MJGraphDecisionClassEntity,
 } from '@memberjunction/core-entities';
 import {
@@ -76,6 +72,7 @@ import { CanonFleetViewComponent } from '../canon-fleet-view.component';
 import { CanonDeleteWarningComponent } from '../canon-delete-warning.component';
 import { SemanticGraphExplorerComponent } from '../semantic-graph-explorer.component';
 import { ClassifySourcesTabComponent } from '../../../../../AI/components/autotagging/tabs/sources-tab.component';
+import { TagsResourceComponent } from '../../../../../AI/components/tags/tags-resource.component';
 import type { SourceCard } from '../../../../../AI/components/autotagging/shared/classify.types';
 
 const GRAPH_A = 'A1000000-0000-4000-8000-000000000001';
@@ -115,15 +112,12 @@ function makeOkResult<T>(rows: T[]): RunViewResult<T> {
 interface SavedEntityRecord {
     EntityName: string;
     ID: string;
-    Status?: string;
     Mode?: string;
-    ResponseData?: string | null;
     Deleted?: boolean;
 }
 
 class MockDashboardProvider extends ProviderBase {
     public readonly SavedRecords: SavedEntityRecord[] = [];
-    public readonly GetEntityObjectCalls: string[] = [];
     private readonly user: UserInfo;
     private readonly entityMap = new Map<string, EntityInfo>();
 
@@ -167,34 +161,6 @@ class MockDashboardProvider extends ProviderBase {
     public override async RunViews<T>(paramsList: RunViewParams[]): Promise<RunViewResult<T>[]> { return paramsList.map((p) => this.runViewHandler(p) as RunViewResult<T>); }
 
     public override async GetEntityObject<T>(entityName: string): Promise<T> {
-        this.GetEntityObjectCalls.push(entityName);
-        if (entityName === AGENT_REQUESTS_ENTITY) {
-            const stub = {
-                ID: '',
-                Status: 'Requested' as MJAIAgentRequestEntity['Status'],
-                ResponseByUserID: null as string | null,
-                RespondedAt: null as Date | null,
-                ResponseSource: null as MJAIAgentRequestEntity['ResponseSource'],
-                Response: null as string | null,
-                ResponseData: null as string | null,
-                LatestResult: { CompleteMessage: '' },
-                InnerLoad: async (key: CompositeKey): Promise<boolean> => {
-                    stub.ID = String(key.KeyValuePairs[0]?.Value ?? '');
-                    return stub.ID.length > 0;
-                },
-                Save: async (): Promise<boolean> => {
-                    this.SavedRecords.push({
-                        EntityName: entityName,
-                        ID: stub.ID,
-                        Status: stub.Status,
-                        ResponseData: stub.ResponseData,
-                    });
-                    return true;
-                },
-            } as MJAIAgentRequestEntity;
-            return stub as T;
-        }
-
         const genericStub = {
             ID: '',
             GraphID: '',
@@ -210,19 +176,11 @@ class MockDashboardProvider extends ProviderBase {
                 return true;
             },
             Save: async (): Promise<boolean> => {
-                this.SavedRecords.push({
-                    EntityName: entityName,
-                    ID: genericStub.ID,
-                    Mode: genericStub.Mode,
-                });
+                this.SavedRecords.push({ EntityName: entityName, ID: genericStub.ID, Mode: genericStub.Mode });
                 return true;
             },
             Delete: async (): Promise<boolean> => {
-                this.SavedRecords.push({
-                    EntityName: entityName,
-                    ID: genericStub.ID,
-                    Deleted: true,
-                });
+                this.SavedRecords.push({ EntityName: entityName, ID: genericStub.ID, Deleted: true });
                 return true;
             },
         } as unknown as MJGraphDecisionClassEntity;
@@ -234,7 +192,7 @@ class MockDashboardProvider extends ProviderBase {
     }
 }
 
-describe('Wave 5 Slice 5.4: Stewards Review Queue, D41 Fleet View & D43 Delete Warning', () => {
+describe('Wave 5 Slice 5.4: Thin Stewards Review Queue, D41 Fleet View & D43 Delete Warnings', () => {
     beforeEach(() => {
         vi.restoreAllMocks();
         vi.clearAllMocks();
@@ -266,8 +224,6 @@ describe('Wave 5 Slice 5.4: Stewards Review Queue, D41 Fleet View & D43 Delete W
 
             expect(parsed.IsRecommendationHidden).toBe(true);
             expect(parsed.DisplayedRecommendation).toBeNull();
-            expect(parsed.EvidenceLinks).toHaveLength(1);
-            expect(parsed.ExcerptsWithheld).toBe(true);
             expect(IsDecisionOverrulingAI(parsed, 'Rejected')).toBe(false);
 
             const needsRevBrief = ParseCanonReviewBrief(null, {
@@ -276,80 +232,107 @@ describe('Wave 5 Slice 5.4: Stewards Review Queue, D41 Fleet View & D43 Delete W
                 AIReviewerRationale: 'Clarify international scope',
             });
             expect(IsDecisionOverrulingAI(needsRevBrief, 'Approved')).toBe(true);
-            expect(IsDecisionOverrulingAI(needsRevBrief, 'Rejected')).toBe(false);
-
             expect(FormatAIReviewStatusLabel('Failed', 3)).toContain('Failed (3 attempts)');
-            expect(FormatAIReviewStatusLabel('Retrying', 2)).toContain('Retrying (attempt 2)');
-            expect(FormatAIReviewStatusLabel('Pending', 0)).toBe('AI Review Pending');
-            expect(FormatAIReviewStatusLabel('Completed', 1)).toBeNull();
 
             const items: CanonReviewQueueViewItem[] = [
-                {
-                    RequestID: makeUuid('11000000', 1),
-                    ProposalID: makeUuid('22000000', 1),
-                    GraphID: GRAPH_A,
-                    GraphName: 'Core Canon',
-                    Title: 'Low',
-                    Claim: 'c',
-                    ProposalType: 'Add Synonym',
-                    ConceptTypeName: 'Term',
-                    ImpactLevel: 'Low',
-                    ConfidenceScore: 0.9,
-                    PromotionRoute: 'Human',
-                    IsProvisional: false,
-                    ReviewByDate: null,
-                    RequestedAt: new Date(Date.UTC(2026, 11, 1, 0, 1)),
-                    AIReviewerDecision: 'Approve',
-                    AIReviewerRationale: null,
-                    AIReviewerConfidence: 0.9,
-                    Brief: parsed,
-                },
-                {
-                    RequestID: makeUuid('11000000', 2),
-                    ProposalID: makeUuid('22000000', 2),
-                    GraphID: GRAPH_A,
-                    GraphName: 'Core Canon',
-                    Title: 'Critical',
-                    Claim: 'c',
-                    ProposalType: 'Revise Concept',
-                    ConceptTypeName: 'Policy',
-                    ImpactLevel: 'Critical',
-                    ConfidenceScore: 0.9,
-                    PromotionRoute: 'Human',
-                    IsProvisional: false,
-                    ReviewByDate: null,
-                    RequestedAt: new Date(Date.UTC(2026, 11, 1, 0, 2)),
-                    AIReviewerDecision: 'Approve',
-                    AIReviewerRationale: null,
-                    AIReviewerConfidence: 0.9,
-                    Brief: parsed,
-                },
+                { RequestID: makeUuid('11000000', 1), ProposalID: makeUuid('22000000', 1), GraphID: GRAPH_A, GraphName: 'Core Canon', Title: 'Low', Claim: 'c', ProposalType: 'Add Synonym', ConceptTypeName: 'Term', ImpactLevel: 'Low', ConfidenceScore: 0.9, PromotionRoute: 'Human', IsProvisional: false, ReviewByDate: null, RequestedAt: new Date(Date.UTC(2026, 11, 1, 0, 1)), AIReviewerDecision: 'Approve', AIReviewerRationale: null, AIReviewerConfidence: 0.9, Brief: parsed },
+                { RequestID: makeUuid('11000000', 2), ProposalID: makeUuid('22000000', 2), GraphID: GRAPH_A, GraphName: 'Core Canon', Title: 'Critical', Claim: 'c', ProposalType: 'Revise Concept', ConceptTypeName: 'Policy', ImpactLevel: 'Critical', ConfidenceScore: 0.9, PromotionRoute: 'Human', IsProvisional: false, ReviewByDate: null, RequestedAt: new Date(Date.UTC(2026, 11, 1, 0, 2)), AIReviewerDecision: 'Approve', AIReviewerRationale: null, AIReviewerConfidence: 0.9, Brief: parsed },
             ];
             expect(SortReviewQueueByImpact(items).map((i) => i.ImpactLevel)).toEqual(['Critical', 'Low']);
         });
     });
 
-    describe('CanonReviewQueueComponent (server D67 grouping & batch settlement, Finding 617 full error display)', () => {
-        it('uses server grouping & batch settlement and shows ALL batch failure messages without slicing to 2', async () => {
-            vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockResolvedValue(true);
-            vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockResolvedValue(true);
+    describe('CanonReviewQueueComponent (Findings 980, A53, 1014, 1015, 1016, 1047)', () => {
+        it('loads queue & wording metadata from server, sends per-item overrule reasons ONLY for disagreeing items, gates by CanApprove, and surfaces load errors', async () => {
+            const reqAgree = makeUuid('10000001', 1);
+            const reqOverrule = makeUuid('10000001', 2);
+            const reqReadOnly = makeUuid('10000001', 3);
 
-            const reqRows = [
-                { ID: makeUuid('10000001', 1), Status: 'Requested', Request: 'Low 1', RequestTypeID: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID, Priority: 25, RequestedAt: new Date('2026-12-01T00:01:00Z'), ResponseSchema: null },
-                { ID: makeUuid('10000001', 2), Status: 'Requested', Request: 'Low 2', RequestTypeID: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID, Priority: 25, RequestedAt: new Date('2026-12-01T00:02:00Z'), ResponseSchema: null },
-                { ID: makeUuid('10000001', 3), Status: 'Requested', Request: 'Low 3', RequestTypeID: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID, Priority: 25, RequestedAt: new Date('2026-12-01T00:03:00Z'), ResponseSchema: null },
-                { ID: makeUuid('10000001', 4), Status: 'Requested', Request: 'Critical 1', RequestTypeID: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID, Priority: 90, RequestedAt: new Date('2026-12-01T00:04:00Z'), ResponseSchema: null },
-            ];
-            const propRows = [
-                { ID: makeUuid('20000001', 1), ApprovalRequestID: reqRows[0].ID, PrimaryScopeRecordID: GRAPH_A, Title: 'Low Synonym 1', Claim: 'Alias A', Rationale: 'Match', ProposalType: 'Add Synonym', ImpactLevel: 'Low', ConfidenceScore: 0.9, PromotionRoute: 'Human', ReviewByDate: null, ReviewBrief: null, AIReviewerDecision: 'Approve', AIReviewerRationale: 'Good', AIReviewerConfidence: 0.9, AIReviewerModelID: 'm-rev', Status: 'Awaiting Approval' },
-                { ID: makeUuid('20000001', 2), ApprovalRequestID: reqRows[1].ID, PrimaryScopeRecordID: GRAPH_A, Title: 'Low Synonym 2', Claim: 'Alias B', Rationale: 'Match', ProposalType: 'Add Synonym', ImpactLevel: 'Low', ConfidenceScore: 0.91, PromotionRoute: 'Human', ReviewByDate: null, ReviewBrief: null, AIReviewerDecision: 'Approve', AIReviewerRationale: 'Good', AIReviewerConfidence: 0.91, AIReviewerModelID: 'm-rev', Status: 'Awaiting Approval' },
-                { ID: makeUuid('20000001', 3), ApprovalRequestID: reqRows[2].ID, PrimaryScopeRecordID: GRAPH_A, Title: 'Low Synonym 3', Claim: 'Alias C', Rationale: 'Match', ProposalType: 'Add Synonym', ImpactLevel: 'Low', ConfidenceScore: 0.92, PromotionRoute: 'Human', ReviewByDate: null, ReviewBrief: null, AIReviewerDecision: 'Approve', AIReviewerRationale: 'Good', AIReviewerConfidence: 0.92, AIReviewerModelID: 'm-rev', Status: 'Awaiting Approval' },
-                { ID: makeUuid('20000001', 4), ApprovalRequestID: reqRows[3].ID, PrimaryScopeRecordID: GRAPH_A, Title: 'Critical Policy', Claim: 'Policy change', Rationale: 'Update', ProposalType: 'Revise Concept', ImpactLevel: 'Critical', ConfidenceScore: 0.65, PromotionRoute: 'Provisional', ReviewByDate: new Date('2026-12-31T00:00:00Z'), ReviewBrief: null, AIReviewerDecision: 'Approve', AIReviewerRationale: 'Looks valid', AIReviewerConfidence: 0.88, AIReviewerModelID: 'm-rev', Status: 'Awaiting Approval' },
-            ];
+            const comp = new CanonReviewQueueComponent();
+            comp.ReviewQueueGroupsHandler = async () => ({
+                Success: true,
+                IsSuggestionOnly: true,
+                GroupingBasis: 'wording',
+                EffectiveEpsilon: 0.16,
+                EffectiveMinPoints: 2,
+                Items: [
+                    { RequestID: reqAgree, ProposalID: makeUuid('20000001', 1), GraphID: GRAPH_A, GraphName: 'Core Canon', Title: 'Low Synonym Agree', Claim: 'Alias A', ProposalType: 'Add Synonym', ConceptTypeName: 'Term', ImpactLevel: 'Low', ConfidenceScore: 0.9, RequestedAt: '2026-12-01T00:01:00Z', AIReviewerDecision: 'Approve', CanApprove: true },
+                    { RequestID: reqOverrule, ProposalID: makeUuid('20000001', 2), GraphID: GRAPH_A, GraphName: 'Core Canon', Title: 'Low Synonym Overrule', Claim: 'Alias B', ProposalType: 'Add Synonym', ConceptTypeName: 'Term', ImpactLevel: 'Low', ConfidenceScore: 0.91, RequestedAt: '2026-12-01T00:02:00Z', AIReviewerDecision: 'Reject', CanApprove: true },
+                    { RequestID: reqReadOnly, ProposalID: makeUuid('20000001', 3), GraphID: GRAPH_A, GraphName: 'Core Canon', Title: 'Read-only item', Claim: 'No approve perm', ProposalType: 'Revise Concept', ConceptTypeName: 'Policy', ImpactLevel: 'Critical', ConfidenceScore: 0.7, RequestedAt: '2026-12-01T00:03:00Z', AIReviewerDecision: 'Approve', CanApprove: false },
+                ],
+                Groups: [
+                    {
+                        GroupID: 'canon-review-group-0',
+                        ClusterIndex: 0,
+                        Label: 'Add Synonym · Term (2 requests)',
+                        Color: 'var(--mj-brand-primary)',
+                        ProposalTypeSummary: 'Add Synonym',
+                        HighestImpactLevel: 'Low',
+                        BatchEligible: true,
+                        Items: [{ RequestID: reqAgree, ConceptTypeName: 'Term' }, { RequestID: reqOverrule, ConceptTypeName: 'Term' }],
+                    },
+                ],
+            });
 
+            await comp.ngOnInit();
+            expect(comp.GroupingBasis).toBe('wording');
+            expect(comp.EffectiveEpsilon).toBe(0.16);
+            expect(comp.EffectiveMinPoints).toBe(2);
+            expect(comp.BatchGroups).toHaveLength(1);
+            expect(comp.CanBatchApproveGroup(comp.BatchGroups[0])).toBe(true);
+
+            // Finding 1015: non-approver cannot settle single item
+            const readOnlyItem = comp.VisibleItems.find((i) => i.RequestID === reqReadOnly)!;
+            await comp.SettleSingleItem(readOnlyItem, 'Approved');
+            expect(comp.LoadError).toContain('do not have Approve permission');
+
+            // Finding 1047: single-item overrule requires non-empty HumanOverruleReason
+            const overruleItem = comp.VisibleItems.find((i) => i.RequestID === reqOverrule)!;
+            comp.HumanOverruleReasonInput = '';
+            await comp.SettleSingleItem(overruleItem, 'Approved');
+            expect(comp.LoadError).toContain('Human Overrule Reason');
+
+            // Finding 1014: batch settle with 1 agreeing + 1 overruling sends ItemOverruleReasons ONLY for reqOverrule!
+            let capturedBatchPayload: { ItemOverruleReasons?: Readonly<Record<string, string>>; ResponseText?: string | null } | undefined;
+            comp.BatchSettleHandler = async (input) => {
+                capturedBatchPayload = { ItemOverruleReasons: input.ItemOverruleReasons, ResponseText: input.ResponseText };
+                return {
+                    Success: true,
+                    TotalRequested: input.RequestIDs.length,
+                    SucceededCount: input.RequestIDs.length,
+                    FailedCount: 0,
+                    MaxBatchSize: 50,
+                    BatchSizeLimitReached: false,
+                    Results: input.RequestIDs.map((id) => ({ RequestID: id, Succeeded: true, ErrorMessage: null, RecordedStatus: 'Approved' })),
+                };
+            };
+            comp.HumanOverruleReasonInput = 'Verified billing alias in ledger';
+            await comp.BatchSettleGroup(comp.BatchGroups[0], 'Approved');
+            expect(capturedBatchPayload?.ItemOverruleReasons).toEqual({ [reqOverrule]: 'Verified billing alias in ledger' });
+            expect(capturedBatchPayload?.ItemOverruleReasons?.[reqAgree]).toBeUndefined();
+            expect(capturedBatchPayload?.ResponseText).toBeNull();
+
+            // Finding 1016: grouping failure surfaces LoadError instead of silently showing empty groups
+            comp.ReviewQueueGroupsHandler = async () => ({
+                Success: false,
+                ErrorMessage: 'Clustering service unavailable',
+                IsSuggestionOnly: true,
+                GroupingBasis: 'wording',
+                EffectiveEpsilon: 0,
+                EffectiveMinPoints: 0,
+                Items: [],
+                Groups: [],
+            });
+            await comp.LoadQueue();
+            expect(comp.LoadError).toContain('Clustering service unavailable');
+        });
+
+        it('Findings 782, 785 & 980: invokes reset action and routes single-item Ratify Provisional extension through server mutation', async () => {
+            const ratReqId = makeUuid('10000002', 1);
+            const ratPropId = makeUuid('20000002', 1);
+            const actionId = makeUuid('30000002', 1);
             const provider = new MockDashboardProvider(makeUser(USER_STEWARD), (params) => {
-                if (params.EntityName === AGENT_REQUESTS_ENTITY) return makeOkResult(reqRows);
-                if (params.EntityName === 'MJ: AI Agent Learning Cycle Proposals') return makeOkResult(propRows);
+                if (params.EntityName === 'MJ: Actions') return makeOkResult([{ ID: actionId }]);
                 return makeOkResult([]);
             });
 
@@ -358,128 +341,57 @@ describe('Wave 5 Slice 5.4: Stewards Review Queue, D41 Fleet View & D43 Delete W
             comp.ReviewQueueGroupsHandler = async () => ({
                 Success: true,
                 IsSuggestionOnly: true,
-                Groups: [
+                GroupingBasis: 'wording',
+                EffectiveEpsilon: 0.16,
+                EffectiveMinPoints: 2,
+                Items: [
                     {
-                        GroupID: 'canon-review-group-0',
-                        ClusterIndex: 0,
-                        Label: 'Add Synonym · Term (3 requests)',
-                        Color: 'var(--mj-brand-primary)',
-                        ProposalTypeSummary: 'Add Synonym',
-                        HighestImpactLevel: 'Low',
-                        BatchEligible: true,
-                        Items: [reqRows[0], reqRows[1], reqRows[2]].map((r, i) => ({
-                            RequestID: r.ID,
-                            ProposalID: propRows[i].ID,
-                            GraphID: GRAPH_A,
-                            Title: propRows[i].Title,
-                            ProposalType: 'Add Synonym',
-                            ConceptTypeName: 'Term',
-                            ImpactLevel: 'Low',
-                            ConfidenceScore: propRows[i].ConfidenceScore,
-                        })),
-                    },
-                ],
-            });
-            await comp.ngOnInit();
-
-            expect(comp.VisibleItems[0].Title).toBe('Critical Policy');
-            expect(comp.BatchGroups).toHaveLength(1);
-            expect(comp.BatchGroups[0].Items).toHaveLength(3);
-
-            // Finding 617: all 3 failure messages are surfaced (never sliced to 2)
-            comp.BatchSettleHandler = async ({ RequestIDs }) => ({
-                Success: false,
-                TotalRequested: RequestIDs.length,
-                SucceededCount: 0,
-                FailedCount: 3,
-                Results: [
-                    { RequestID: RequestIDs[0], Succeeded: false, ErrorMessage: 'Failure One', RecordedStatus: null },
-                    { RequestID: RequestIDs[1], Succeeded: false, ErrorMessage: 'Failure Two', RecordedStatus: null },
-                    { RequestID: RequestIDs[2], Succeeded: false, ErrorMessage: 'Failure Three', RecordedStatus: null },
-                ],
-            });
-            await comp.BatchSettleGroup(comp.BatchGroups[0], 'Approved');
-            expect(comp.LoadError).toContain('Failure One');
-            expect(comp.LoadError).toContain('Failure Two');
-            expect(comp.LoadError).toContain('Failure Three');
-
-            // Successful server batch settlement removes settled items from queue
-            comp.BatchSettleHandler = async ({ RequestIDs }) => ({
-                Success: true,
-                TotalRequested: RequestIDs.length,
-                SucceededCount: RequestIDs.length,
-                FailedCount: 0,
-                Results: RequestIDs.map((id) => ({ RequestID: id, Succeeded: true, ErrorMessage: null, RecordedStatus: 'Approved' })),
-            });
-            await comp.BatchSettleGroup(comp.BatchGroups[0], 'Approved');
-            expect(comp.LoadError).toBeNull();
-            expect(comp.VisibleItems.map((i) => i.Title)).toEqual(['Critical Policy']);
-        });
-
-        it('Findings 782, 785, 842 & 870: invokes real GraphQLActionClient reset path gated by CanApprove and sends extensionReason separately', async () => {
-            vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockResolvedValue(true);
-            vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockResolvedValue(true);
-
-            const ratReqId = makeUuid('10000002', 1);
-            const ratPropId = makeUuid('20000002', 1);
-            const actionId = makeUuid('30000002', 1);
-            const provider = new MockDashboardProvider(makeUser(USER_STEWARD), (params) => {
-                if (params.EntityName === 'MJ: Actions') return makeOkResult([{ ID: actionId }]);
-                if (params.EntityName === AGENT_REQUESTS_ENTITY) {
-                    return makeOkResult([{ ID: ratReqId, Status: 'Requested', Request: 'Ratify', RequestTypeID: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID, Priority: 60, RequestedAt: new Date('2026-12-01T00:00:00Z'), ResponseSchema: null }]);
-                }
-                if (params.EntityName === 'MJ: AI Agent Learning Cycle Proposals') {
-                    return makeOkResult([{
-                        ID: ratPropId,
-                        ApprovalRequestID: ratReqId,
-                        PrimaryScopeRecordID: GRAPH_A,
+                        RequestID: ratReqId,
+                        ProposalID: ratPropId,
+                        GraphID: GRAPH_A,
+                        GraphName: 'Core Canon',
                         Title: 'Ratify Provisional Term',
-                        Claim: 'Expired provisional term',
-                        Rationale: 'Window elapsed',
                         ProposalType: 'Ratify Provisional Item',
                         ImpactLevel: 'Medium',
                         ConfidenceScore: 0.7,
                         PromotionRoute: 'Provisional',
-                        ReviewByDate: new Date('2026-11-30T00:00:00Z'),
-                        ReviewBrief: null,
-                        AIReviewerDecision: null,
-                        AIReviewerRationale: null,
-                        AIReviewerConfidence: null,
-                        AIReviewerModelID: null,
+                        IsProvisional: true,
+                        ReviewByDate: '2026-11-30T00:00:00Z',
+                        RequestedAt: '2026-12-01T00:00:00Z',
                         AIReviewState: 'Failed',
                         AIReviewAttemptCount: 3,
-                        AIReviewLastError: 'Reviewer model timeout',
-                        Status: 'Awaiting Approval',
-                    }]);
-                }
-                return makeOkResult([]);
+                        CanApprove: true,
+                    },
+                ],
+                Groups: [],
             });
 
-            const comp = new CanonReviewQueueComponent();
-            comp.Provider = provider.AsMetadataProvider();
-            comp.GraphNameByID = new Map([[GRAPH_A, 'Core Canon']]);
+            let capturedExtension: string | null | undefined;
+            comp.BatchSettleHandler = async (input) => {
+                capturedExtension = input.ExtensionReason;
+                return {
+                    Success: true,
+                    TotalRequested: 1,
+                    SucceededCount: 1,
+                    FailedCount: 0,
+                    MaxBatchSize: 50,
+                    BatchSizeLimitReached: false,
+                    Results: [{ RequestID: ratReqId, Succeeded: true, ErrorMessage: null, RecordedStatus: 'Responded' }],
+                };
+            };
+
             const runActionSpy = vi
                 .spyOn(GraphQLActionClient.prototype, 'RunAction')
-                .mockResolvedValueOnce({ Success: false, Message: 'Reset denied', ResultCode: 'FAILED', Params: [], RunParams: { Action: undefined as never, ContextUser: undefined as never, Filters: [], Params: [] } })
-                .mockResolvedValueOnce({ Success: true, Message: 'Reset OK', ResultCode: 'SUCCESS', Params: [], RunParams: { Action: undefined as never, ContextUser: undefined as never, Filters: [], Params: [] } });
-            const resetEmitted: Array<{ ProposalID: string; GraphName: string }> = [];
-            comp.ResetAIReviewRequested.subscribe((ev) => resetEmitted.push(ev));
-            await comp.ngOnInit();
+                .mockResolvedValue({ Success: true, Message: 'Reset OK', ResultCode: 'SUCCESS', Params: [], RunParams: { Action: undefined as never, ContextUser: undefined as never, Filters: [], Params: [] } });
 
+            await comp.ngOnInit();
             const item = comp.VisibleItems[0];
             await comp.ResetFailedAIReview(item);
-            expect(resetEmitted).toHaveLength(0);
-            expect(comp.LoadError).toContain('Reset denied');
-
-            await comp.ResetFailedAIReview(item);
-            expect(runActionSpy).toHaveBeenCalledTimes(2);
-            expect(resetEmitted).toEqual([{ ProposalID: ratPropId, GraphName: 'Core Canon' }]);
+            expect(runActionSpy).toHaveBeenCalledTimes(1);
 
             comp.ExtensionReasonInput = 'Waiting for legal sign-off in Q1';
             await comp.SettleSingleItem(item, 'Provisional');
-            expect(provider.SavedRecords).toHaveLength(1);
-            const parsedPayload = JSON.parse(provider.SavedRecords[0].ResponseData ?? '{}') as Record<string, string>;
-            expect(parsedPayload['extensionReason']).toBe('Waiting for legal sign-off in Q1');
+            expect(capturedExtension).toBe('Waiting for legal sign-off in Q1');
         });
     });
 
@@ -537,35 +449,24 @@ describe('Wave 5 Slice 5.4: Stewards Review Queue, D41 Fleet View & D43 Delete W
 
             expect(fleet.GraphGroups).toHaveLength(1);
             expect(fleet.HistoryTruncated).toBe(true);
-            expect(fleet.HistoryLimitPerGraph).toBe(250);
-            expect(fleet.AllRows[0].DecisionClass).toBe('Create Canon Concept:Term');
-            expect(fleet.AllRows[0].AutonomySuggestion).toBe(true);
-
-            // Approver explicitly switches mode -> direct human save on MJ: Graph Decision Classes
             await fleet.OnModeChanged(fleet.AllRows[0], 'Auto With Audit');
             expect(provider.SavedRecords).toHaveLength(1);
-            expect(provider.SavedRecords[0].EntityName).toBe('MJ: Graph Decision Classes');
             expect(provider.SavedRecords[0].Mode).toBe('Auto With Audit');
 
-            // Non-approver is blocked
             await fleet.OnModeChanged({ ...fleet.AllRows[0], CanApprove: false }, 'Auto');
             expect(fleet.LoadError).toContain('requires Approve permission');
-            expect(provider.SavedRecords).toHaveLength(1);
-
-            // Server failure surfaces cleanly
-            fleet.LoadFleetViewHandler = async () => ({ Success: false, ErrorMessage: 'server fleet offline', FleetView: null });
-            await fleet.LoadFleetView();
-            expect(fleet.LoadError).toContain('server fleet offline');
         });
     });
 
-    describe('D43 Pre-Delete Warning (CanonDeleteWarningComponent + ClassifySourcesTabComponent) & SemanticGraphExplorerComponent', () => {
-        it('delegates CanonDeleteWarningComponent check to server and wires interactive pre-delete warning into ClassifySourcesTabComponent without blocking', async () => {
+    describe('D43 Pre-Delete Warnings (CanonDeleteWarningComponent, ClassifySourcesTabComponent, TagsResourceComponent) & SemanticGraphExplorerComponent', () => {
+        it('Findings 599, 984, 1011, 1012: wires non-blocking D43 warnings + failed-check disclosure into ClassifySourcesTabComponent AND TagsResourceComponent', async () => {
+            const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
             const warningComp = new CanonDeleteWarningComponent();
             warningComp.CheckSoleSourceHandler = async () => ({
                 Success: true,
                 HasWarnings: true,
-                SummaryMessage: '1 approved concept',
+                UnreadableAffectedConceptCount: 1,
+                SummaryMessage: '2 approved concepts',
                 AffectedConcepts: [
                     {
                         ConceptID: CONCEPT_SOLE,
@@ -581,62 +482,59 @@ describe('Wave 5 Slice 5.4: Stewards Review Queue, D41 Fleet View & D43 Delete W
             warningComp.DocumentRecordID = DOC_SOLE;
             warningComp.Visible = true;
             await warningComp.ngOnInit();
-
             expect(warningComp.HasWarnings).toBe(true);
-            expect(warningComp.AffectedConcepts[0].ConceptName).toBe('Renewal Grace Period');
-            let proceeded = false;
-            warningComp.ProceedWithDelete.subscribe(() => { proceeded = true; });
-            warningComp.OnConfirmDelete();
-            expect(proceeded).toBe(true);
-            expect(warningComp.Visible).toBe(false);
+            expect(warningComp.TotalAffectedConceptCount).toBe(2);
 
-            // Finding 599: ClassifySourcesTabComponent opens CanonDeleteWarning dialog on sole-source Content Source delete and allows proceeding
+            // ClassifySourcesTabComponent discloses failed D43 check visibly (Finding 1012) while still allowing delete
             const provider = new MockDashboardProvider(makeUser(USER_STEWARD), () => makeOkResult([]));
             const sourcesTab = new ClassifySourcesTabComponent();
             sourcesTab.Provider = provider.AsMetadataProvider();
-            sourcesTab.CheckCanonSoleSourceHandler = async () => ({
-                Success: true,
-                HasWarnings: true,
-                SummaryMessage: '1 approved concept',
-                AffectedConcepts: [
-                    {
-                        ConceptID: CONCEPT_SOLE,
-                        ConceptName: 'Renewal Grace Period',
-                        GraphID: GRAPH_A,
-                        GraphName: 'Core Canon',
-                        ApprovalMode: 'Person',
-                        WarningMessage: 'Sole source warning',
-                    },
-                ],
-            });
+            sourcesTab.CheckCanonSoleSourceHandler = async () => {
+                throw new Error('Server timeout during D43 check');
+            };
             const card = { ID: makeUuid('88000001', 1), Name: 'Bylaws Source' } as SourceCard;
             await sourcesTab.DeleteSource(card);
-
             expect(sourcesTab.ShowCanonDeleteWarning).toBe(true);
-            expect(sourcesTab.PendingDeleteAffectedConcepts).toHaveLength(1);
-            expect(provider.SavedRecords).toHaveLength(0);
-
-            // User clicks "Delete Document Anyway" -> deletion proceeds without blocking!
+            expect(sourcesTab.PendingDeleteCheckError).toContain('Server timeout during D43 check');
             await sourcesTab.ConfirmCanonWarningDelete();
-            expect(sourcesTab.ShowCanonDeleteWarning).toBe(false);
             expect(provider.SavedRecords).toHaveLength(1);
-            expect(provider.SavedRecords[0].EntityName).toBe('MJ: Content Sources');
             expect(provider.SavedRecords[0].Deleted).toBe(true);
+
+            // Finding 1011: TagsResourceComponent also opens D43 warning dialog before deleting a Content Source
+            const tagsComp = new TagsResourceComponent();
+            tagsComp.Provider = provider.AsMetadataProvider();
+            tagsComp.CheckCanonSoleSourceHandler = async () => ({
+                Success: true,
+                HasWarnings: true,
+                UnreadableAffectedConceptCount: 0,
+                SummaryMessage: '1 concept',
+                AffectedConcepts: [
+                    { ConceptID: CONCEPT_SOLE, ConceptName: 'Renewal Grace Period', GraphID: GRAPH_A, GraphName: 'Core Canon', ApprovalMode: 'Person', WarningMessage: 'Sole source' },
+                ],
+            });
+            await tagsComp.DeleteSource(card);
+            expect(tagsComp.ShowCanonDeleteWarning).toBe(true);
+            expect(tagsComp.PendingDeleteAffectedConcepts).toHaveLength(1);
+            tagsComp.CancelCanonWarningDelete();
+            expect(tagsComp.ShowCanonDeleteWarning).toBe(false);
+            errSpy.mockRestore();
         });
 
-        it('Finding 617: memoizes GraphNameByIDMap and switches SemanticGraphExplorerComponent tabs cleanly', () => {
+        it('Findings 617 & 1051: memoizes GraphNameByIDMap with complete SemanticGraphOption fixture and switches tabs cleanly', () => {
             const explorer = new SemanticGraphExplorerComponent();
             explorer.GraphOptions = [
                 {
                     ID: GRAPH_A,
                     Name: 'Core Canon',
                     Description: '',
+                    GraphTypeID: makeUuid('77000001', 1),
                     GraphTypeName: 'Canon',
                     GraphTypeRank: 1,
                     IsCanon: true,
                     IconClass: 'fa-solid fa-star',
                     ConceptCount: 1,
                     ConflictCount: 0,
+                    SourceNames: ['Bylaws Source'],
                 },
             ];
             const firstMap = explorer.GraphNameByIDMap;

@@ -1,10 +1,10 @@
 /**
- * @fileoverview Typed GraphQL client for Canon Steward Review Queue grouping (D67),
- * direct-client-boundary single-row batch settlement, D41 counts-only Fleet View,
- * and D43 interactive pre-delete sole-source checks (Wave 5 Slice 5.4, Findings 598–601).
+ * @fileoverview Typed GraphQL client for Canon Steward Review Queue loading & grouping (D67 / A53),
+ * direct-human-session single-row settlement (D67 / A54 / 1014), D41 counts-only Fleet View,
+ * and D43 interactive pre-delete sole-source checks (Wave 5 Slice 5.4, Findings 598–601, 977–985).
  *
  * Calls `CanonStewardResolver` on MJServer so Explorer UI components stay thin and never
- * duplicate server clustering, fleet aggregation, or sole-source evaluation logic.
+ * duplicate server queue loading, clustering, fleet aggregation, or sole-source evaluation logic.
  *
  * @module @memberjunction/graphql-dataprovider
  */
@@ -21,7 +21,7 @@ import { SafeJSONParse } from '@memberjunction/global';
 import { gql } from 'graphql-request';
 import { GraphQLDataProvider } from './graphQLDataProvider';
 
-export interface CanonReviewQueueGroupItemWire {
+export interface CanonReviewQueueItemWire {
     readonly RequestID: string;
     readonly ProposalID: string;
     readonly GraphID: string | null;
@@ -31,8 +31,28 @@ export interface CanonReviewQueueGroupItemWire {
     readonly Rationale?: string | null;
     readonly ProposalType: MJAIAgentLearningCycleProposalEntity['ProposalType'];
     readonly ConceptTypeName?: string | null;
+    readonly DecisionClass?: string | null;
     readonly ImpactLevel: MJAIAgentLearningCycleProposalEntity['ImpactLevel'];
     readonly ConfidenceScore: MJAIAgentLearningCycleProposalEntity['ConfidenceScore'];
+    readonly PromotionRoute?: MJAIAgentLearningCycleProposalEntity['PromotionRoute'];
+    readonly IsProvisional?: boolean;
+    readonly ReviewByDate?: string | Date | null;
+    readonly RequestedAt: string | Date;
+    readonly IsBlindSample?: boolean;
+    readonly ReviewBrief?: string | null;
+    readonly AIReviewerDecision?: MJAIAgentLearningCycleProposalEntity['AIReviewerDecision'];
+    readonly AIReviewerRationale?: string | null;
+    readonly AIReviewerConfidence?: number | null;
+    readonly AIReviewerModelID?: string | null;
+    readonly AIReviewState?: MJAIAgentLearningCycleProposalEntity['AIReviewState'];
+    readonly AIReviewAttemptCount?: number | null;
+    readonly AIReviewLastError?: string | null;
+    readonly CanApprove?: boolean;
+}
+
+export interface CanonReviewQueueGroupMemberRefWire {
+    readonly RequestID: string;
+    readonly ConceptTypeName?: string | null;
 }
 
 export interface CanonReviewQueueGroupWire {
@@ -40,7 +60,7 @@ export interface CanonReviewQueueGroupWire {
     readonly ClusterIndex: number;
     readonly Label: string;
     readonly Color: string;
-    readonly Items: CanonReviewQueueGroupItemWire[];
+    readonly Items: CanonReviewQueueGroupMemberRefWire[];
     readonly BatchEligible: boolean;
     readonly ProposalTypeSummary: string;
     readonly HighestImpactLevel: MJAIAgentLearningCycleProposalEntity['ImpactLevel'];
@@ -50,6 +70,10 @@ export interface CanonReviewQueueGroupsClientResult {
     readonly Success: boolean;
     readonly ErrorMessage?: string;
     readonly IsSuggestionOnly: boolean;
+    readonly GroupingBasis: string;
+    readonly EffectiveEpsilon: number;
+    readonly EffectiveMinPoints: number;
+    readonly Items: CanonReviewQueueItemWire[];
     readonly Groups: CanonReviewQueueGroupWire[];
 }
 
@@ -66,6 +90,8 @@ export interface CanonBatchSettleClientResult {
     readonly TotalRequested: number;
     readonly SucceededCount: number;
     readonly FailedCount: number;
+    readonly MaxBatchSize: number;
+    readonly BatchSizeLimitReached: boolean;
     readonly Results: CanonBatchSettleItemWire[];
 }
 
@@ -136,6 +162,7 @@ export interface CanonSoleSourceWarningClientResult {
     readonly Success: boolean;
     readonly ErrorMessage?: string;
     readonly HasWarnings: boolean;
+    readonly UnreadableAffectedConceptCount: number;
     readonly SummaryMessage: string | null;
     readonly AffectedConcepts: CanonSoleSourceConceptWarningWire[];
 }
@@ -146,6 +173,10 @@ const CANON_REVIEW_QUEUE_GROUPS_QUERY = gql`
             Success
             ErrorMessage
             IsSuggestionOnly
+            GroupingBasis
+            EffectiveEpsilon
+            EffectiveMinPoints
+            ItemsJSON
             GroupsJSON
         }
     }
@@ -159,6 +190,8 @@ const CANON_BATCH_SETTLE_MUTATION = gql`
             TotalRequested
             SucceededCount
             FailedCount
+            MaxBatchSize
+            BatchSizeLimitReached
             ResultsJSON
         }
     }
@@ -183,6 +216,7 @@ const CANON_SOLE_SOURCE_WARNING_QUERY = gql`
             Success
             ErrorMessage
             HasWarnings
+            UnreadableAffectedConceptCount
             SummaryMessage
             AffectedConceptsJSON
         }
@@ -208,24 +242,33 @@ export class GraphQLCanonStewardClient {
                     Success: boolean;
                     ErrorMessage?: string;
                     IsSuggestionOnly: boolean;
+                    GroupingBasis: string;
+                    EffectiveEpsilon: number;
+                    EffectiveMinPoints: number;
+                    ItemsJSON: string;
                     GroupsJSON: string;
                 };
             };
             const payload = raw?.CanonReviewQueueGroups;
             if (!payload) {
-                return { Success: false, ErrorMessage: 'Empty CanonReviewQueueGroups response from server.', IsSuggestionOnly: true, Groups: [] };
+                return this.emptyQueueResult('Empty CanonReviewQueueGroups response from server.');
             }
+            const items = SafeJSONParse<CanonReviewQueueItemWire[]>(payload.ItemsJSON) ?? [];
             const groups = SafeJSONParse<CanonReviewQueueGroupWire[]>(payload.GroupsJSON) ?? [];
             return {
                 Success: payload.Success,
                 ErrorMessage: payload.ErrorMessage,
                 IsSuggestionOnly: payload.IsSuggestionOnly,
+                GroupingBasis: payload.GroupingBasis || 'wording',
+                EffectiveEpsilon: payload.EffectiveEpsilon ?? 0,
+                EffectiveMinPoints: payload.EffectiveMinPoints ?? 0,
+                Items: Array.isArray(items) ? items : [],
                 Groups: Array.isArray(groups) ? groups : [],
             };
         } catch (err: unknown) {
             const msg = err instanceof Error ? err.message : String(err);
             LogError(`GraphQLCanonStewardClient.GetReviewQueueGroups failed: ${msg}`);
-            return { Success: false, ErrorMessage: msg, IsSuggestionOnly: true, Groups: [] };
+            return this.emptyQueueResult(msg);
         }
     }
 
@@ -233,14 +276,19 @@ export class GraphQLCanonStewardClient {
         readonly RequestIDs: readonly string[];
         readonly Decision: ProposalSettlementDecision;
         readonly HumanOverruleReason?: string | null;
+        readonly ItemOverruleReasons?: Readonly<Record<string, string>>;
+        readonly ExtensionReason?: string | null;
         readonly ResponseText?: string | null;
     }): Promise<CanonBatchSettleClientResult> {
         try {
+            const hasItemReasons = input.ItemOverruleReasons && Object.keys(input.ItemOverruleReasons).length > 0;
             const raw = await this.provider.ExecuteGQL(CANON_BATCH_SETTLE_MUTATION, {
                 input: {
                     RequestIDs: [...input.RequestIDs],
                     Decision: input.Decision,
                     HumanOverruleReason: input.HumanOverruleReason ?? undefined,
+                    ItemOverruleReasonsJSON: hasItemReasons ? JSON.stringify(input.ItemOverruleReasons) : undefined,
+                    ExtensionReason: input.ExtensionReason ?? undefined,
                     ResponseText: input.ResponseText ?? undefined,
                 },
             }) as {
@@ -250,19 +298,14 @@ export class GraphQLCanonStewardClient {
                     TotalRequested: number;
                     SucceededCount: number;
                     FailedCount: number;
+                    MaxBatchSize: number;
+                    BatchSizeLimitReached: boolean;
                     ResultsJSON: string;
                 };
             };
             const payload = raw?.CanonBatchSettleReviewRequests;
             if (!payload) {
-                return {
-                    Success: false,
-                    ErrorMessage: 'Empty CanonBatchSettleReviewRequests response from server.',
-                    TotalRequested: input.RequestIDs.length,
-                    SucceededCount: 0,
-                    FailedCount: input.RequestIDs.length,
-                    Results: [],
-                };
+                return this.emptyBatchResult('Empty CanonBatchSettleReviewRequests response from server.', input.RequestIDs.length);
             }
             const results = SafeJSONParse<CanonBatchSettleItemWire[]>(payload.ResultsJSON) ?? [];
             return {
@@ -271,19 +314,14 @@ export class GraphQLCanonStewardClient {
                 TotalRequested: payload.TotalRequested,
                 SucceededCount: payload.SucceededCount,
                 FailedCount: payload.FailedCount,
+                MaxBatchSize: payload.MaxBatchSize ?? 0,
+                BatchSizeLimitReached: payload.BatchSizeLimitReached ?? false,
                 Results: Array.isArray(results) ? results : [],
             };
         } catch (err: unknown) {
             const msg = err instanceof Error ? err.message : String(err);
             LogError(`GraphQLCanonStewardClient.BatchSettleReviewRequests failed: ${msg}`);
-            return {
-                Success: false,
-                ErrorMessage: msg,
-                TotalRequested: input.RequestIDs.length,
-                SucceededCount: 0,
-                FailedCount: input.RequestIDs.length,
-                Results: [],
-            };
+            return this.emptyBatchResult(msg, input.RequestIDs.length);
         }
     }
 
@@ -326,6 +364,7 @@ export class GraphQLCanonStewardClient {
                     Success: boolean;
                     ErrorMessage?: string;
                     HasWarnings: boolean;
+                    UnreadableAffectedConceptCount: number;
                     SummaryMessage?: string;
                     AffectedConceptsJSON: string;
                 };
@@ -336,6 +375,7 @@ export class GraphQLCanonStewardClient {
                     Success: false,
                     ErrorMessage: 'Empty CanonCheckDocumentSoleSourceApprovedConcepts response from server.',
                     HasWarnings: false,
+                    UnreadableAffectedConceptCount: 0,
                     SummaryMessage: null,
                     AffectedConcepts: [],
                 };
@@ -345,6 +385,7 @@ export class GraphQLCanonStewardClient {
                 Success: payload.Success,
                 ErrorMessage: payload.ErrorMessage,
                 HasWarnings: payload.HasWarnings,
+                UnreadableAffectedConceptCount: payload.UnreadableAffectedConceptCount ?? 0,
                 SummaryMessage: payload.SummaryMessage ?? null,
                 AffectedConcepts: Array.isArray(affected) ? affected : [],
             };
@@ -355,9 +396,36 @@ export class GraphQLCanonStewardClient {
                 Success: false,
                 ErrorMessage: msg,
                 HasWarnings: false,
+                UnreadableAffectedConceptCount: 0,
                 SummaryMessage: null,
                 AffectedConcepts: [],
             };
         }
+    }
+
+    private emptyQueueResult(errorMessage: string): CanonReviewQueueGroupsClientResult {
+        return {
+            Success: false,
+            ErrorMessage: errorMessage,
+            IsSuggestionOnly: true,
+            GroupingBasis: 'wording',
+            EffectiveEpsilon: 0,
+            EffectiveMinPoints: 0,
+            Items: [],
+            Groups: [],
+        };
+    }
+
+    private emptyBatchResult(errorMessage: string, reqCount: number): CanonBatchSettleClientResult {
+        return {
+            Success: false,
+            ErrorMessage: errorMessage,
+            TotalRequested: reqCount,
+            SucceededCount: 0,
+            FailedCount: reqCount,
+            MaxBatchSize: 0,
+            BatchSizeLimitReached: false,
+            Results: [],
+        };
     }
 }

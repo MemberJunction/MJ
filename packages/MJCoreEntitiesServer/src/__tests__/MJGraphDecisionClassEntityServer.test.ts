@@ -354,6 +354,7 @@ describe('MJGraphDecisionClassEntityServer — Frozen Test #12', () => {
         permState.directDenyForUsers.clear();
         permState.allowApproveForUsers.add(APPROVER_USER.ID);
         permState.directDenyForUsers.add(DENIED_USER.ID);
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(OWNER_USER);
     });
 
     it('refuses non-human / agent (RunAsServerWork) / server-scope writes on create, update, delete, and ReplayOnly', async () => {
@@ -676,8 +677,12 @@ describe('Slice 5.3 D42 non-human approval scopes on MJGraphConceptEntityServer 
         expect(reviewEdge.LatestResult?.CompleteMessage ?? '').toMatch(/D30 Review mode: no concept or edge may become Approved or Provisional without a person/i);
     });
 
-    it('Finding 617: refuses case-insensitive duplicate (GraphID, DecisionClass) on save so PostgreSQL matches SQL Server', async () => {
+    it('Findings 617 & 982: enforces case-insensitive uniqueness under system authority and fails closed when provider/system user is unavailable', async () => {
         const existingId = '55555555-5555-4555-8555-555555555501';
+        const runViewSpy = vi.fn().mockResolvedValue({
+            Success: true,
+            Results: [{ ID: existingId, DecisionClass: 'Create Canon Concept:Term' }],
+        });
         const providerWithClasses = {
             Entities: [
                 { ID: 'aaaa1111-1111-4111-8111-111111111111', Name: 'MJ: Graph Permissions' },
@@ -688,10 +693,7 @@ describe('Slice 5.3 D42 non-human approval scopes on MJGraphConceptEntityServer 
                 name === 'MJ: Graph Permissions' || name === 'MJ: Graph Decision Classes'
                     ? { ID: 'aaaa1111-1111-4111-8111-111111111111', Name: name }
                     : undefined,
-            RunView: vi.fn().mockResolvedValue({
-                Success: true,
-                Results: [{ ID: existingId, DecisionClass: 'Create Canon Concept:Term' }],
-            }),
+            RunView: runViewSpy,
             RunViews: vi.fn().mockResolvedValue([]),
         } as unknown as IMetadataProvider;
 
@@ -700,11 +702,31 @@ describe('Slice 5.3 D42 non-human approval scopes on MJGraphConceptEntityServer 
         dup.GraphID = GRAPH_ID;
         dup.DecisionClass = 'create canon concept:term';
         dup.Mode = 'Auto With Audit';
-        dup.ContextCurrentUser = OWNER_USER;
+        dup.ContextCurrentUser = APPROVER_USER;
         dup.ProviderToUse = providerWithClasses;
 
         const validation = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => dup.ValidateAsync());
         expect(validation.Success).toBe(false);
         expect(validation.Errors[0]?.Message).toMatch(/already exists on this graph \(case-insensitive match/i);
+        // Finding 982: RunView MUST execute as system user (OWNER_USER mock), not APPROVER_USER
+        expect(runViewSpy).toHaveBeenCalledWith(expect.anything(), OWNER_USER);
+
+        // Finding 982: fail closed if MJ: Graph Decision Classes entity metadata is missing
+        const missingMetaProvider = {
+            ...providerWithClasses,
+            EntityByName: (name: string) =>
+                name === 'MJ: Graph Permissions' ? { ID: 'aaaa1111-1111-4111-8111-111111111111', Name: name } : undefined,
+        } as unknown as IMetadataProvider;
+        dup.ProviderToUse = missingMetaProvider;
+        const missingMetaRes = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => dup.ValidateAsync());
+        expect(missingMetaRes.Success).toBe(false);
+        expect(missingMetaRes.Errors[0]?.Message).toMatch(/metadata provider is unavailable/i);
+
+        // Finding 982: fail closed if system user cannot be resolved
+        dup.ProviderToUse = providerWithClasses;
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValueOnce(null);
+        const noSysUserRes = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => dup.ValidateAsync());
+        expect(noSysUserRes.Success).toBe(false);
+        expect(noSysUserRes.Errors[0]?.Message).toMatch(/MJ system user could not be resolved/i);
     });
 });

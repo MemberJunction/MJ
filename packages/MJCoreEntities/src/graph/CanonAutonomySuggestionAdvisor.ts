@@ -9,7 +9,7 @@
  * @module @memberjunction/core-entities
  */
 
-import { LogError, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { LogError, RunView, WellKnownUserSource, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { EscapeSQLString } from '@memberjunction/global';
 import type { MJApplicationEntity, MJApplicationSettingEntity, MJGraphDecisionClassEntity } from '../generated/entity_subclasses';
 
@@ -222,7 +222,11 @@ export async function ReadAutonomySuggestionThresholds(
         return defaults;
     }
     try {
-        const appId = await resolveKnowledgeHubApplicationId(contextUser, provider);
+        // Finding 981: read Knowledge Hub operational settings under server system-user authority so two
+        // viewers with different permissions never observe divergent thresholds.
+        const sysUser = await WellKnownUserSource.Instance.GetSystemUser(provider).catch(() => null);
+        const readUser = sysUser ?? contextUser;
+        const appId = await resolveKnowledgeHubApplicationId(readUser, provider);
         if (!appId) {
             // Findings 687 & 704: never silently fall back to an unscoped settings query when
             // MJ: Applications metadata or the Knowledge Hub application row is missing.
@@ -243,7 +247,7 @@ export async function ReadAutonomySuggestionThresholds(
                 ResultType: 'simple',
                 BypassCache: true,
             },
-            contextUser,
+            readUser,
         );
         if (!res.Success || !res.Results) {
             LogError(

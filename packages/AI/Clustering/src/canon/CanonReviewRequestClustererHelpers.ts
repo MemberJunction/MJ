@@ -1,10 +1,10 @@
 /**
- * @fileoverview Focused helper utilities for {@link CanonReviewRequestClusterer} (Wave 5 Slice 5.4).
+ * @fileoverview Focused server helper utilities for {@link CanonReviewRequestClusterer}
+ * (Wave 5 Slice 5.4, Decisions A53 & A54, Findings 598–601, 617–618, 978–987, 1013–1014).
  *
- * Keeps content-aware vectorization, Knowledge Hub application setting lookups, D41 Fleet View
- * aggregation (using canonical `FormatDecisionClassKey`, `EvaluateHumanAIAgreement`, and
- * `ComputeDecisionClassAutonomySuggestionsFromSettings`), and D43 document/source endpoint
- * expansion modular and well below per-function/per-file size caps (Findings 598–601, 617–618).
+ * Delegates canonical human-settlement verification, concept-type resolution, Knowledge Hub
+ * server-authority settings reads, and per-graph agreement aggregation to `@memberjunction/core-entities`
+ * (`CanonAgreementStats`) so Fleet View and the AI Review Batch Runner always share ONE implementation.
  *
  * @module @memberjunction/clustering-engine
  */
@@ -15,33 +15,29 @@ import {
     LogError,
     RunView,
     UserInfo,
-    WellKnownUserSource,
 } from '@memberjunction/core';
 import {
     AGENT_REQUESTS_ENTITY,
-    ComputeDecisionClassAutonomySuggestionsFromSettings,
-    EvaluateHumanAIAgreement,
+    BuildCaseInsensitiveUUIDInValues,
+    ClassifyReviewBriefBlindSample,
     FormatDecisionClassKey,
+    IsDecisionClassBlockedFromAutonomySuggestion,
+    LoadConceptTypesById,
     MJAIAgentLearningCycleProposalEntity,
     MJAIAgentRequestEntity,
-    MJApplicationEntity,
-    MJApplicationSettingEntity,
     MJContentItemChunkEntity,
     MJContentItemEntity,
-    MJGraphConceptEntity,
-    MJGraphDecisionClassEntity,
     MJGraphEdgeEntity,
-    MJGraphEntity,
     PROPOSAL_LEDGER_ENTITY,
     ProposalSettlementDecision,
     RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE,
-    type DecisionClassAgreementRecord,
+    ReadKnowledgeHubSettingsWithSystemAuthority,
+    ResolveProposalConceptTypeName,
 } from '@memberjunction/core-entities';
 import {
     EscapeSQLString,
     IsValidUUID,
     NormalizeUUID,
-    SafeJSONParse,
     UUIDMap,
     UUIDSet,
     UUIDsEqual,
@@ -49,63 +45,56 @@ import {
 import type { ClusterInputVector } from '../types';
 import type {
     BatchReviewRequestSettlementItem,
-    CanonFleetDecisionClassRow,
-    CanonFleetOverruleReasonCount,
+    BatchSettleReviewRequestOptions,
     CanonReviewQueueItem,
 } from './CanonReviewRequestClusterer';
 
-const APPLICATIONS_ENTITY = 'MJ: Applications';
-const APPLICATION_SETTINGS_ENTITY = 'MJ: Application Settings';
-const KNOWLEDGE_HUB_APP_NAME = 'Knowledge Hub';
-const GRAPH_CONCEPTS_ENTITY_NAME = 'MJ: Graph Concepts';
 const CONTENT_ITEMS_ENTITY_NAME = 'MJ: Content Items';
 const CONTENT_ITEM_CHUNKS_ENTITY_NAME = 'MJ: Content Item Chunks';
 const CONTENT_SOURCES_ENTITY_NAME = 'MJ: Content Sources';
-const DEFAULT_DECISION_CLASS_MODE: MJGraphDecisionClassEntity['Mode'] = 'Review';
+const SQL_IN_CHUNK_SIZE = 100; // Bounds SQL IN clause width across SQL Server and PostgreSQL
 
-/** Host setting keys in `Knowledge Hub` (`MJ: Application Settings`) for Slice 5.4 clustering & fleet caps. */
+/** Host setting keys in `Knowledge Hub` (`MJ: Application Settings`) for Slice 5.4 review queue clustering & batch caps. */
 export const CANON_REVIEW_CLUSTER_SETTING_KEYS = {
     ClusterEpsilon: 'canon.reviewQueue.clusterEpsilon',
     ClusterMinPoints: 'canon.reviewQueue.clusterMinPoints',
-    FleetHistoryCapPerGraph: 'canon.fleet.maxProposalHistoryRowsPerGraph',
+    MaxBatchSettleSize: 'canon.reviewQueue.maxBatchSettleSize',
+    FleetHistoryCapPerGraph: 'canon.aiReview.maxAutonomyHistoryRows',
 } as const;
 
-export const DEFAULT_CANON_CLUSTER_EPSILON = 0.16; // Default DBSCAN epsilon (SimpleVectorService cosine score threshold 1 - 0.16 = 0.84 => raw cosine >= 0.68; overridable via canon.reviewQueue.clusterEpsilon)
-export const DEFAULT_CANON_CLUSTER_MIN_POINTS = 2; // Default minimum requests to form a D67 batch suggestion (overridable via canon.reviewQueue.clusterMinPoints)
-export const DEFAULT_FLEET_HISTORY_CAP_PER_GRAPH = 500; // Default per-graph settled history scan cap (overridable via canon.fleet.maxProposalHistoryRowsPerGraph)
-const MIN_FLEET_HISTORY_CAP = 10; // Lower bound so small overrides still inspect recent decisions
-const MAX_FLEET_HISTORY_CAP = 5000; // Upper bound to keep per-graph Fleet View scan bounded
-const SQL_IN_CHUNK_SIZE = 100; // Bounds SQL IN clause width across SQL Server and PostgreSQL
+export const DEFAULT_CANON_CLUSTER_EPSILON = 0.16; // Default DBSCAN epsilon (SimpleVectorService cosine score 1 - 0.16 = 0.84 => raw cosine >= 0.68)
+export const DEFAULT_CANON_CLUSTER_MIN_POINTS = 2; // Default minimum requests to form a D67 batch suggestion
+export const DEFAULT_CANON_MAX_BATCH_SETTLE_SIZE = 50; // Default maximum items allowed in one batch settlement (Decision A54)
+const MIN_BATCH_SETTLE_SIZE = 1; // Lower bound for canon.reviewQueue.maxBatchSettleSize
+const MAX_BATCH_SETTLE_SIZE = 200; // Upper bound for canon.reviewQueue.maxBatchSettleSize
 
-const CONTENT_FEATURE_OFFSET = 16; // First 16 slots hold structured metadata; remaining 128 hold content tokens
-const CONTENT_FEATURE_WIDTH = 128; // Hashed TF-weighted content token & bigram subspace (Finding 598)
+// Named feature weights for 144-dim wording + metadata vectors (Decision A53 / Finding 978).
+// First 16 slots carry structured proposal metadata; slots 16..143 carry hashed TF-weighted wording tokens & bigrams.
+// AI reviewer decisions are NEVER embedded in the vector so blind-sample answers can never leak (Finding 1013).
+const METADATA_FEATURE_OFFSET_PROPOSAL_TYPE = 0; // Slots 0..4: hashed ProposalType subspace
+const METADATA_FEATURE_WIDTH_PROPOSAL_TYPE = 5;
+const METADATA_FEATURE_OFFSET_CONCEPT_TYPE = 5; // Slots 5..8: hashed ConceptTypeName subspace
+const METADATA_FEATURE_WIDTH_CONCEPT_TYPE = 4;
+const METADATA_FEATURE_OFFSET_IMPACT_LEVEL = 9; // Slots 9..12: hashed ImpactLevel subspace
+const METADATA_FEATURE_WIDTH_IMPACT_LEVEL = 4;
+const METADATA_FEATURE_OFFSET_GRAPH_ID = 13; // Slots 13..15: hashed GraphID subspace
+const METADATA_FEATURE_WIDTH_GRAPH_ID = 3;
+
+const FEATURE_WEIGHT_PROPOSAL_TYPE = 1.0; // Keeps same-operation proposals aligned without overriding distinct wording
+const FEATURE_WEIGHT_CONCEPT_TYPE = 1.2; // Separates distinct concept kinds (e.g., Term vs Policy) cleanly
+const FEATURE_WEIGHT_IMPACT_LEVEL = 1.4; // Separates Low-impact batch candidates from High/Critical proposals
+const FEATURE_WEIGHT_GRAPH_ID = 0.5; // Light affinity for same-graph requests while permitting wording to dominate
+const CONTENT_FEATURE_SCALE_FACTOR = 4.2; // Ensures Title/Claim/Rationale TF wording dominates similarity over metadata
+const SECONDARY_HASH_WEIGHT_RATIO = 0.5; // Attenuates secondary hash probe to curb hash-collision noise
+
+const CONTENT_FEATURE_OFFSET = 16; // Slots 16..143 hold hashed TF-weighted content tokens & bigrams
+const CONTENT_FEATURE_WIDTH = 128; // 128-dim wording subspace (total vector width = 144 dims)
 const TOTAL_FEATURE_DIMENSIONS = CONTENT_FEATURE_OFFSET + CONTENT_FEATURE_WIDTH;
 
 const STOP_WORDS = new Set<string>([
     'a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'for', 'from', 'in', 'is', 'it', 'of',
     'on', 'or', 'that', 'the', 'this', 'to', 'with', 'into', 'per', 'via', 'all', 'not',
 ]);
-
-/** Settled proposal statistical row loaded by `BuildCanonFleetView` (ZERO proposal text fields). */
-export type FleetSettledProposalStatRow = Pick<
-    MJAIAgentLearningCycleProposalEntity,
-    | 'ID'
-    | 'PrimaryScopeRecordID'
-    | 'ProposalType'
-    | 'AppliedGraphConceptID'
-    | 'ApprovalRequestID'
-    | 'PromotionRoute'
-    | 'Status'
-    | 'AIReviewerDecision'
-    | 'HumanOverruleReason'
-    | 'ReviewBrief'
->;
-
-/** Configured decision-class row loaded by `BuildCanonFleetView`. */
-export type FleetDecisionClassConfigRow = Pick<
-    MJGraphDecisionClassEntity,
-    'ID' | 'GraphID' | 'DecisionClass' | 'Mode' | 'LastChangedByUserID' | 'LastChangedByUser' | 'LastChangedAt'
->;
 
 /** Document endpoint key used for D43 sole-source checks (supports Content Sources -> Items -> Chunks). */
 export interface DocumentEndpointTarget {
@@ -120,15 +109,18 @@ export interface CanonReviewClusterSettings {
     readonly MinPoints: number;
 }
 
-function impactSortRank(impactLevel: MJAIAgentLearningCycleProposalEntity['ImpactLevel']): number {
-    switch (impactLevel) {
-        case 'Critical': return 0;
-        case 'High': return 1;
-        case 'Medium': return 2;
-        case 'Low': return 3;
-        default: return 4;
-    }
-}
+/** Linked proposal metadata loaded on the server during `BatchSettleReviewRequests` (A54 / Finding 1014). */
+export type SettlementLinkedProposalRow = Pick<
+    MJAIAgentLearningCycleProposalEntity,
+    | 'ID'
+    | 'ApprovalRequestID'
+    | 'ProposalType'
+    | 'AppliedGraphConceptID'
+    | 'ProposedPayload'
+    | 'ImpactLevel'
+    | 'AIReviewerDecision'
+    | 'ReviewBrief'
+>;
 
 function fnv1aHash(token: string): number {
     let hash = 2166136261;
@@ -153,7 +145,7 @@ function accumulateHashedFeature(
     const signB = (hash & 2) === 0 ? 1 : -1;
     vec[slotA] += weight * signA;
     if (slotB !== slotA) {
-        vec[slotB] += weight * 0.5 * signB;
+        vec[slotB] += weight * SECONDARY_HASH_WEIGHT_RATIO * signB;
     }
 }
 
@@ -169,11 +161,14 @@ function tokenizeContentText(text: string): string[] {
 }
 
 /**
- * Builds content-aware normalized vectors for {@link ClusteringEngine.RunPipeline} (Finding 598).
- * Uses caller/server-supplied embeddings when all items carry uniform finite vectors; otherwise
- * constructs a 64-dim vector combining structured proposal metadata (`ProposalType`, `ConceptTypeName`,
- * `GraphID`, `ImpactLevel`, `ConfidenceScore`, `AIReviewerDecision`) with TF-weighted hashed content
- * tokens/bigrams from `Title`, `Claim`, and `Rationale` so distinct topics do not collapse together.
+ * Builds 144-dim wording + metadata normalized vectors for {@link ClusteringEngine.RunPipeline}
+ * (Decision A53 / Findings 598, 978 & 1013).
+ *
+ * Uses caller-supplied embeddings when all items carry uniform finite vectors; otherwise builds a
+ * 144-dim vector combining structured proposal metadata (`ProposalType`, `ConceptTypeName`,
+ * `ImpactLevel`, `GraphID`) with TF-weighted hashed tokens and bigrams from `Title`, `Claim`, and
+ * `Rationale`. Deliberately excludes `AIReviewerDecision` so blind-sample answers can never influence
+ * cluster membership or leak via grouping.
  */
 export function BuildReviewRequestInputVectors<T extends CanonReviewQueueItem>(items: readonly T[]): ClusterInputVector[] {
     const firstDim = items[0]?.Vector?.length ?? 0;
@@ -204,20 +199,35 @@ export function BuildReviewRequestInputVectors<T extends CanonReviewQueueItem>(i
 
 function buildContentAndMetadataVector(item: CanonReviewQueueItem): number[] {
     const vec = new Array<number>(TOTAL_FEATURE_DIMENSIONS).fill(0);
-    accumulateHashedFeature(vec, `ptype:${item.ProposalType}`, 1.0, 0, 5);
+    accumulateHashedFeature(
+        vec,
+        `ptype:${item.ProposalType}`,
+        FEATURE_WEIGHT_PROPOSAL_TYPE,
+        METADATA_FEATURE_OFFSET_PROPOSAL_TYPE,
+        METADATA_FEATURE_WIDTH_PROPOSAL_TYPE,
+    );
     accumulateHashedFeature(
         vec,
         `ctype:${(item.ConceptTypeName ?? item.DecisionClass ?? 'general').trim().toLowerCase()}`,
-        1.2,
-        5,
-        4,
+        FEATURE_WEIGHT_CONCEPT_TYPE,
+        METADATA_FEATURE_OFFSET_CONCEPT_TYPE,
+        METADATA_FEATURE_WIDTH_CONCEPT_TYPE,
     );
-    accumulateHashedFeature(vec, `impact:${item.ImpactLevel ?? 'none'}`, 1.4, 9, 4);
-    accumulateHashedFeature(vec, `graph:${item.GraphID ? NormalizeUUID(item.GraphID) : 'none'}`, 0.5, 13, 2);
-    vec[15] = item.AIReviewerDecision === 'Approve' ? 0.2 : item.AIReviewerDecision === 'Reject' ? -0.2 : 0;
+    accumulateHashedFeature(
+        vec,
+        `impact:${item.ImpactLevel ?? 'none'}`,
+        FEATURE_WEIGHT_IMPACT_LEVEL,
+        METADATA_FEATURE_OFFSET_IMPACT_LEVEL,
+        METADATA_FEATURE_WIDTH_IMPACT_LEVEL,
+    );
+    accumulateHashedFeature(
+        vec,
+        `graph:${item.GraphID ? NormalizeUUID(item.GraphID) : 'none'}`,
+        FEATURE_WEIGHT_GRAPH_ID,
+        METADATA_FEATURE_OFFSET_GRAPH_ID,
+        METADATA_FEATURE_WIDTH_GRAPH_ID,
+    );
 
-    // Content subspace (128 dims): weighted TF over Title, Claim, and Rationale dominates
-    // topic similarity so unrelated topics within the same ProposalType/ConceptType separate cleanly (Finding 598).
     const contentText = [item.Title, item.Claim ?? '', item.Rationale ?? ''].filter(Boolean).join(' ');
     const contentFeatures = tokenizeContentText(contentText);
     if (contentFeatures.length > 0) {
@@ -225,7 +235,7 @@ function buildContentAndMetadataVector(item: CanonReviewQueueItem): number[] {
         for (const feat of contentFeatures) {
             tfCounts.set(feat, (tfCounts.get(feat) ?? 0) + 1);
         }
-        const scale = 4.2 / Math.sqrt(contentFeatures.length);
+        const scale = CONTENT_FEATURE_SCALE_FACTOR / Math.sqrt(contentFeatures.length);
         for (const [feat, count] of tfCounts.entries()) {
             accumulateHashedFeature(
                 vec,
@@ -247,102 +257,81 @@ function buildContentAndMetadataVector(item: CanonReviewQueueItem): number[] {
     return vec.map((v) => v / norm);
 }
 
-/** Reads `Knowledge Hub` `MJ: Application Settings` entries for the given setting keys. */
-async function readKnowledgeHubSettingsMap(
-    settingNames: readonly string[],
-    contextUser: UserInfo,
-    provider: IMetadataProvider,
-): Promise<Map<string, string>> {
-    const out = new Map<string, string>();
-    if (
-        settingNames.length === 0 ||
-        !provider.EntityByName?.(APPLICATIONS_ENTITY) ||
-        !provider.EntityByName?.(APPLICATION_SETTINGS_ENTITY)
-    ) {
-        return out;
-    }
-    try {
-        const rv = RunView.FromMetadataProvider(provider);
-        const appRes = await rv.RunView<Pick<MJApplicationEntity, 'ID'>>(
-            {
-                EntityName: APPLICATIONS_ENTITY,
-                Fields: ['ID'],
-                ExtraFilter: `[Name] = '${EscapeSQLString(KNOWLEDGE_HUB_APP_NAME)}'`,
-                MaxRows: 1,
-                ResultType: 'simple',
-                BypassCache: true,
-            },
-            contextUser,
-        );
-        const appId = appRes.Success ? appRes.Results?.[0]?.ID?.trim() || null : null;
-        if (!appId) return out;
-        const nameIn = settingNames.map((n) => `'${EscapeSQLString(n)}'`).join(', ');
-        const settingRes = await rv.RunView<Pick<MJApplicationSettingEntity, 'Name' | 'Value'>>(
-            {
-                EntityName: APPLICATION_SETTINGS_ENTITY,
-                Fields: ['Name', 'Value'],
-                ExtraFilter: `[ApplicationID] = '${EscapeSQLString(appId)}' AND [Name] IN (${nameIn})`,
-                ResultType: 'simple',
-                BypassCache: true,
-            },
-            contextUser,
-        );
-        if (!settingRes.Success) {
-            LogError(`CanonReviewRequestClusterer: failed reading Knowledge Hub settings: ${settingRes.ErrorMessage}`);
-            return out;
-        }
-        for (const row of settingRes.Results ?? []) {
-            if (row.Name && row.Value != null) {
-                out.set(row.Name, String(row.Value));
-            }
-        }
-    } catch (err: unknown) {
-        LogError(
-            `CanonReviewRequestClusterer: unexpected error reading Knowledge Hub settings: ${err instanceof Error ? err.message : String(err)}`,
-        );
-    }
-    return out;
-}
-
-/** Reads `canon.reviewQueue.clusterEpsilon` & `canon.reviewQueue.clusterMinPoints` from Knowledge Hub settings (Finding 598). */
+/**
+ * Reads `canon.reviewQueue.clusterEpsilon` & `canon.reviewQueue.clusterMinPoints` from Knowledge Hub
+ * under server system-user authority, logging any invalid/out-of-range fallback (Finding 981).
+ */
 export async function ReadCanonReviewClusterSettings(
-    contextUser: UserInfo,
+    fallbackUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<CanonReviewClusterSettings> {
-    const map = await readKnowledgeHubSettingsMap(
+    const map = await ReadKnowledgeHubSettingsWithSystemAuthority(
         [CANON_REVIEW_CLUSTER_SETTING_KEYS.ClusterEpsilon, CANON_REVIEW_CLUSTER_SETTING_KEYS.ClusterMinPoints],
-        contextUser,
+        fallbackUser,
         provider,
+        'ReadCanonReviewClusterSettings',
     );
-    const rawEps = Number(map.get(CANON_REVIEW_CLUSTER_SETTING_KEYS.ClusterEpsilon));
-    const rawMin = Number(map.get(CANON_REVIEW_CLUSTER_SETTING_KEYS.ClusterMinPoints));
-    return {
-        Epsilon: Number.isFinite(rawEps) && rawEps > 0 && rawEps <= 2 ? rawEps : DEFAULT_CANON_CLUSTER_EPSILON,
-        MinPoints: Number.isFinite(rawMin) && rawMin >= 2 ? Math.floor(rawMin) : DEFAULT_CANON_CLUSTER_MIN_POINTS,
-    };
+    let epsilon = DEFAULT_CANON_CLUSTER_EPSILON;
+    const rawEpsStr = map.get(CANON_REVIEW_CLUSTER_SETTING_KEYS.ClusterEpsilon);
+    if (rawEpsStr !== undefined) {
+        const parsed = Number(rawEpsStr);
+        if (Number.isFinite(parsed) && parsed > 0 && parsed <= 2) {
+            epsilon = parsed;
+        } else {
+            LogError(
+                `ReadCanonReviewClusterSettings: ignoring out-of-range '${CANON_REVIEW_CLUSTER_SETTING_KEYS.ClusterEpsilon}' value '${rawEpsStr}' (expected (0, 2]); using default ${DEFAULT_CANON_CLUSTER_EPSILON}.`,
+            );
+        }
+    }
+    let minPoints = DEFAULT_CANON_CLUSTER_MIN_POINTS;
+    const rawMinStr = map.get(CANON_REVIEW_CLUSTER_SETTING_KEYS.ClusterMinPoints);
+    if (rawMinStr !== undefined) {
+        const parsed = Number(rawMinStr);
+        if (Number.isFinite(parsed) && parsed >= 2) {
+            minPoints = Math.floor(parsed);
+        } else {
+            LogError(
+                `ReadCanonReviewClusterSettings: ignoring out-of-range '${CANON_REVIEW_CLUSTER_SETTING_KEYS.ClusterMinPoints}' value '${rawMinStr}' (expected >= 2); using default ${DEFAULT_CANON_CLUSTER_MIN_POINTS}.`,
+            );
+        }
+    }
+    return { Epsilon: epsilon, MinPoints: minPoints };
 }
 
-/** Reads `canon.fleet.maxProposalHistoryRowsPerGraph` scoped to Knowledge Hub (clamped `[10, 5000]`). */
-export async function ReadCanonFleetHistoryCapPerGraph(
-    contextUser: UserInfo,
+/**
+ * Reads `canon.reviewQueue.maxBatchSettleSize` from Knowledge Hub under server system-user authority,
+ * logging any invalid/out-of-range fallback (Decision A54 / Finding 981).
+ */
+export async function ReadCanonMaxBatchSettleSize(
+    fallbackUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<number> {
-    const map = await readKnowledgeHubSettingsMap(
-        [CANON_REVIEW_CLUSTER_SETTING_KEYS.FleetHistoryCapPerGraph],
-        contextUser,
+    const map = await ReadKnowledgeHubSettingsWithSystemAuthority(
+        [CANON_REVIEW_CLUSTER_SETTING_KEYS.MaxBatchSettleSize],
+        fallbackUser,
         provider,
+        'ReadCanonMaxBatchSettleSize',
     );
-    const raw = Number(map.get(CANON_REVIEW_CLUSTER_SETTING_KEYS.FleetHistoryCapPerGraph));
-    if (Number.isFinite(raw) && raw >= MIN_FLEET_HISTORY_CAP && raw <= MAX_FLEET_HISTORY_CAP) {
-        return Math.floor(raw);
+    const rawStr = map.get(CANON_REVIEW_CLUSTER_SETTING_KEYS.MaxBatchSettleSize);
+    if (rawStr === undefined) {
+        return DEFAULT_CANON_MAX_BATCH_SETTLE_SIZE;
     }
-    return DEFAULT_FLEET_HISTORY_CAP_PER_GRAPH;
+    const parsed = Number(rawStr);
+    if (Number.isFinite(parsed) && parsed >= MIN_BATCH_SETTLE_SIZE && parsed <= MAX_BATCH_SETTLE_SIZE) {
+        return Math.floor(parsed);
+    }
+    LogError(
+        `ReadCanonMaxBatchSettleSize: ignoring out-of-range '${CANON_REVIEW_CLUSTER_SETTING_KEYS.MaxBatchSettleSize}' value '${rawStr}' ` +
+            `(expected [${MIN_BATCH_SETTLE_SIZE}, ${MAX_BATCH_SETTLE_SIZE}]); using default ${DEFAULT_CANON_MAX_BATCH_SETTLE_SIZE}.`,
+    );
+    return DEFAULT_CANON_MAX_BATCH_SETTLE_SIZE;
 }
 
 /**
  * Runs chunked `IN (...)` queries so large ID sets stay safely within SQL parameter/clause limits.
- * Pass `caseInsensitive = true` when filtering `VARCHAR`/`NVARCHAR` polymorphic record-ID columns
- * (such as `TargetRecordID` or `SourceRecordID`) so PostgreSQL matches uppercase and lowercase UUID strings alike.
+ * Pass `caseInsensitive = true` for `VARCHAR`/`NVARCHAR` polymorphic record-ID columns (`TargetRecordID`,
+ * `SourceRecordID`, `PrimaryScopeRecordID`) to emit SARGable `[Col] IN (lower, UPPER, ...)` predicates
+ * that remain index-friendly on both SQL Server and PostgreSQL (Finding 987).
  */
 export async function RunChunkedInView<T>(
     rv: RunView,
@@ -355,15 +344,13 @@ export async function RunChunkedInView<T>(
     caseInsensitive = false,
 ): Promise<T[]> {
     const out: T[] = [];
-    for (let i = 0; i < ids.length; i += SQL_IN_CHUNK_SIZE) {
-        const chunk = ids.slice(i, i + SQL_IN_CHUNK_SIZE);
-        const inClause = chunk
-            .map((id) => `'${EscapeSQLString(caseInsensitive ? id.toLowerCase() : id)}'`)
-            .join(', ');
-        const colExpr = caseInsensitive ? `LOWER([${idColumn}])` : `[${idColumn}]`;
+    const expanded = caseInsensitive ? BuildCaseInsensitiveUUIDInValues(ids) : [...ids];
+    for (let i = 0; i < expanded.length; i += SQL_IN_CHUNK_SIZE) {
+        const chunk = expanded.slice(i, i + SQL_IN_CHUNK_SIZE);
+        const inClause = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
         const filter = extraPredicate
-            ? `${colExpr} IN (${inClause}) AND (${extraPredicate})`
-            : `${colExpr} IN (${inClause})`;
+            ? `[${idColumn}] IN (${inClause}) AND (${extraPredicate})`
+            : `[${idColumn}] IN (${inClause})`;
         const res = await rv.RunView<T>(
             {
                 EntityName: entityName,
@@ -381,244 +368,6 @@ export async function RunChunkedInView<T>(
         out.push(...(res.Results ?? []));
     }
     return out;
-}
-
-/** Resolves `ConceptType` names for proposals via `AppliedGraphConceptID` and optional `ProposedPayload` fallback. */
-export async function ResolveConceptTypeMap(
-    rv: RunView,
-    conceptIds: readonly string[],
-    contextUser: UserInfo,
-): Promise<UUIDMap<string>> {
-    const map = new UUIDMap<string>();
-    const uniqueIds = [...new UUIDSet(conceptIds)];
-    if (uniqueIds.length === 0) return map;
-    const rows = await RunChunkedInView<Pick<MJGraphConceptEntity, 'ID' | 'ConceptType'>>(
-        rv,
-        GRAPH_CONCEPTS_ENTITY_NAME,
-        ['ID', 'ConceptType'],
-        'ID',
-        uniqueIds,
-        '',
-        contextUser,
-    );
-    for (const row of rows) {
-        if (row.ID && row.ConceptType?.trim()) {
-            map.Set(row.ID, row.ConceptType.trim());
-        }
-    }
-    return map;
-}
-
-/** Extracts an optional `conceptType` / `conceptTypeName` hint from a proposal's `ProposedPayload` JSON. */
-export function ExtractConceptTypeFromPayload(proposedPayload: string | null | undefined): string | null {
-    if (!proposedPayload || proposedPayload.trim().length === 0) return null;
-    const parsed = SafeJSONParse<Record<string, unknown>>(proposedPayload);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    for (const key of ['conceptType', 'ConceptType', 'conceptTypeName', 'ConceptTypeName']) {
-        const val = parsed[key];
-        if (typeof val === 'string' && val.trim().length > 0) {
-            return val.trim();
-        }
-    }
-    return null;
-}
-
-/**
- * Loads `MJ: AI Agent Requests` for settled proposals to identify strictly human-settled request IDs
- * (`ResponseByUserID IS NOT NULL` and not the MJ system user) so auto-promoted proposals are never
- * miscounted as human decisions (Finding 600).
- */
-export async function LoadHumanSettledRequestIds(
-    rv: RunView,
-    requestIds: readonly string[],
-    contextUser: UserInfo,
-    provider: IMetadataProvider,
-): Promise<UUIDSet> {
-    const settled = new UUIDSet();
-    const uniqueIds = [...new UUIDSet(requestIds)];
-    if (uniqueIds.length === 0) return settled;
-    // Finding 839: fail closed if the MJ system user cannot be resolved so system settlements are never counted as human.
-    const sysUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
-    if (!sysUser?.ID) {
-        throw new Error('Failed resolving system user identity; cannot distinguish human vs system settlements in Fleet View.');
-    }
-    const systemUserId = sysUser.ID;
-    const rows = await RunChunkedInView<Pick<MJAIAgentRequestEntity, 'ID' | 'ResponseByUserID'>>(
-        rv,
-        AGENT_REQUESTS_ENTITY,
-        ['ID', 'ResponseByUserID'],
-        'ID',
-        uniqueIds,
-        `[ResponseByUserID] IS NOT NULL`,
-        contextUser,
-    );
-    for (const row of rows) {
-        const responder = row.ResponseByUserID?.trim() ?? '';
-        if (responder.length === 0) continue;
-        if (systemUserId && UUIDsEqual(responder, systemUserId)) continue;
-        settled.Add(row.ID);
-    }
-    return settled;
-}
-
-/**
- * Normalizes a free-text `HumanOverruleReason` into a fixed counts-only category label so the
- * D41 Fleet View never surfaces raw proposal or steward text.
- */
-export function CategorizeOverruleReason(rawReason: string | null | undefined): string {
-    const text = rawReason?.trim().toLowerCase() ?? '';
-    if (text.length === 0) return 'Unspecified';
-    if (text.includes('withdraw')) return 'Withdrawn';
-    if (text.includes('policy') || text.includes('authority') || text.includes('conflict') || text.includes('bylaw')) return 'Authority / Policy Conflict';
-    if (text.includes('evidence') || text.includes('source') || text.includes('citation') || text.includes('unverified')) return 'Insufficient Evidence';
-    if (text.includes('scope') || text.includes('narrow') || text.includes('broad') || text.includes('specific')) return 'Scope / Specificity';
-    if (text.includes('duplicate') || text.includes('redundant') || text.includes('already exists')) return 'Duplicate / Redundant';
-    if (text.includes('incorrect') || text.includes('inaccurate') || text.includes('wrong') || text.includes('hallucinat')) return 'Factual / Accuracy';
-    if (text.includes('stale') || text.includes('supersed') || text.includes('outdated') || text.includes('expired')) return 'Timing / Superseded';
-    return 'Other';
-}
-
-interface FleetClassStatsBucket {
-    DisplayName: string;
-    DecisionCount: number;
-    BlindDecisionCount: number;
-    BlindAgreedCount: number;
-    BlindOverruledCount: number;
-    OverallAgreedCount: number;
-    OverallOverruledCount: number;
-    OverruleCategories: Map<string, number>;
-}
-
-/**
- * Builds canonical D41 Fleet View rows for one readable graph (Finding 600):
- * - Keys decision classes via `FormatDecisionClassKey(ProposalType, ConceptTypeName)` with case-insensitive matching.
- * - Counts ONLY human-settled rows via `EvaluateHumanAIAgreement`.
- * - Delegates read-only autonomy suggestions to `ComputeDecisionClassAutonomySuggestionsFromSettings`
- *   so D32 hard floors and host settings apply identically everywhere.
- */
-export async function BuildFleetRowsForGraph(
-    graph: Pick<MJGraphEntity, 'ID' | 'Name'>,
-    configuredClasses: readonly FleetDecisionClassConfigRow[],
-    settledProposals: readonly FleetSettledProposalStatRow[],
-    humanSettledRequestIds: UUIDSet,
-    conceptTypeById: UUIDMap<string>,
-    viewerUser: UserInfo,
-    provider: IMetadataProvider,
-): Promise<CanonFleetDecisionClassRow[]> {
-    const configByKey = new Map<string, FleetDecisionClassConfigRow>();
-    const statsByKey = new Map<string, FleetClassStatsBucket>();
-
-    for (const dc of configuredClasses) {
-        const key = dc.DecisionClass.trim().toLowerCase();
-        configByKey.set(key, dc);
-        statsByKey.set(key, {
-            DisplayName: dc.DecisionClass.trim(),
-            DecisionCount: 0,
-            BlindDecisionCount: 0,
-            BlindAgreedCount: 0,
-            BlindOverruledCount: 0,
-            OverallAgreedCount: 0,
-            OverallOverruledCount: 0,
-            OverruleCategories: new Map(),
-        });
-    }
-
-    for (const proposal of settledProposals) {
-        const evalResult = EvaluateHumanAIAgreement(proposal, {
-            HumanSettledRequestIds: humanSettledRequestIds,
-        });
-        if (!evalResult.IsHumanSettled) continue;
-
-        const conceptType = proposal.AppliedGraphConceptID
-            ? conceptTypeById.Get(proposal.AppliedGraphConceptID) ?? null
-            : null;
-        const displayName = FormatDecisionClassKey(proposal.ProposalType, conceptType);
-        const key = displayName.toLowerCase();
-        let bucket = statsByKey.get(key);
-        if (!bucket) {
-            bucket = {
-                DisplayName: displayName,
-                DecisionCount: 0,
-                BlindDecisionCount: 0,
-                BlindAgreedCount: 0,
-                BlindOverruledCount: 0,
-                OverallAgreedCount: 0,
-                OverallOverruledCount: 0,
-                OverruleCategories: new Map(),
-            };
-            statsByKey.set(key, bucket);
-        }
-        bucket.DecisionCount++;
-        if (evalResult.AgreedWithAI === true) {
-            bucket.OverallAgreedCount++;
-            if (evalResult.IsBlindSample) {
-                bucket.BlindDecisionCount++;
-                bucket.BlindAgreedCount++;
-            }
-        } else if (evalResult.AgreedWithAI === false) {
-            bucket.OverallOverruledCount++;
-            if (evalResult.IsBlindSample) {
-                bucket.BlindDecisionCount++;
-                bucket.BlindOverruledCount++;
-            }
-            const cat = CategorizeOverruleReason(proposal.HumanOverruleReason);
-            bucket.OverruleCategories.set(cat, (bucket.OverruleCategories.get(cat) ?? 0) + 1);
-        }
-    }
-
-    const sortedKeys = [...statsByKey.keys()].sort((a, b) =>
-        statsByKey.get(a)!.DisplayName.localeCompare(statsByKey.get(b)!.DisplayName),
-    );
-    const advisorInputs: DecisionClassAgreementRecord[] = sortedKeys.map((key) => {
-        const cfg = configByKey.get(key);
-        const st = statsByKey.get(key)!;
-        return {
-            GraphID: graph.ID,
-            DecisionClass: st.DisplayName,
-            CurrentMode: cfg?.Mode ?? DEFAULT_DECISION_CLASS_MODE,
-            DecisionCount: st.BlindDecisionCount,
-            AgreementCount: st.BlindAgreedCount,
-        };
-    });
-    const suggestions = await ComputeDecisionClassAutonomySuggestionsFromSettings(
-        advisorInputs,
-        viewerUser,
-        provider,
-    );
-
-    return sortedKeys.map((key, idx) => {
-        const cfg = configByKey.get(key);
-        const st = statsByKey.get(key)!;
-        const suggestion = suggestions[idx];
-        const blindRate = st.BlindDecisionCount > 0 ? st.BlindAgreedCount / st.BlindDecisionCount : null;
-        const overallCompared = st.OverallAgreedCount + st.OverallOverruledCount;
-        const overallRate = overallCompared > 0 ? st.OverallAgreedCount / overallCompared : null;
-        const overruleReasonCounts: CanonFleetOverruleReasonCount[] = [...st.OverruleCategories.entries()]
-            .map(([Category, Count]) => ({ Category, Count }))
-            .sort((a, b) => b.Count - a.Count || a.Category.localeCompare(b.Category));
-
-        return {
-            GraphID: graph.ID,
-            GraphName: graph.Name,
-            DecisionClassID: cfg?.ID ?? null,
-            DecisionClass: st.DisplayName,
-            Mode: cfg?.Mode ?? DEFAULT_DECISION_CLASS_MODE,
-            LastChangedByUserID: cfg?.LastChangedByUserID ?? null,
-            LastChangedByUser: cfg?.LastChangedByUser ?? null,
-            LastChangedAt: cfg?.LastChangedAt ?? null,
-            DecisionCount: st.DecisionCount,
-            BlindDecisionCount: st.BlindDecisionCount,
-            AgreedWithAICount: st.BlindAgreedCount,
-            OverruledAICount: st.BlindOverruledCount,
-            AgreementRate: blindRate,
-            OverallAgreedWithAICount: st.OverallAgreedCount,
-            OverallOverruledAICount: st.OverallOverruledCount,
-            OverallAgreementRate: overallRate,
-            OverruleReasonCounts: overruleReasonCounts,
-            AutonomySuggestion: suggestion?.ShouldSuggest === true,
-            AutonomySuggestionNote: suggestion?.ShouldSuggest === true ? suggestion.Reason : null,
-        };
-    });
 }
 
 /**
@@ -712,49 +461,155 @@ export function MatchesAnyDocumentEndpoint(
     return false;
 }
 
-/** Loads approval request IDs linked to `Ratify Provisional Item` proposals (Finding 841 batch guard). */
-export async function LoadRatificationRequestIds(
+/** Loads linked proposals and their resolved concept-type names for server batch settlement validation (A54 / Finding 1014). */
+export async function LoadProposalsForSettlement(
     requestIds: readonly string[],
     stewardUser: UserInfo,
     provider: IMetadataProvider,
-): Promise<UUIDSet> {
-    const out = new UUIDSet();
-    if (requestIds.length === 0 || !provider.EntityByName?.(PROPOSAL_LEDGER_ENTITY)) return out;
+): Promise<{
+    readonly ProposalByRequestId: UUIDMap<SettlementLinkedProposalRow>;
+    readonly ConceptTypeById: UUIDMap<string>;
+}> {
+    const proposalByReq = new UUIDMap<SettlementLinkedProposalRow>();
+    const conceptTypeById = new UUIDMap<string>();
+    if (requestIds.length === 0 || !provider.EntityByName?.(PROPOSAL_LEDGER_ENTITY)) {
+        return { ProposalByRequestId: proposalByReq, ConceptTypeById: conceptTypeById };
+    }
     const rv = RunView.FromMetadataProvider(provider);
-    const rows = await RunChunkedInView<Pick<MJAIAgentLearningCycleProposalEntity, 'ApprovalRequestID' | 'ProposalType'>>(
+    const rows = await RunChunkedInView<SettlementLinkedProposalRow>(
         rv,
         PROPOSAL_LEDGER_ENTITY,
-        ['ApprovalRequestID', 'ProposalType'],
+        [
+            'ID',
+            'ApprovalRequestID',
+            'ProposalType',
+            'AppliedGraphConceptID',
+            'ProposedPayload',
+            'ImpactLevel',
+            'AIReviewerDecision',
+            'ReviewBrief',
+        ],
         'ApprovalRequestID',
         requestIds,
-        `[ProposalType] = '${EscapeSQLString(RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE)}'`,
+        '',
         stewardUser,
     );
+    const conceptIds: string[] = [];
     for (const row of rows) {
-        if (row.ApprovalRequestID && row.ProposalType === RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE) {
-            out.Add(row.ApprovalRequestID);
-        }
+        if (row.ApprovalRequestID) proposalByReq.Set(row.ApprovalRequestID, row);
+        if (row.AppliedGraphConceptID) conceptIds.push(row.AppliedGraphConceptID);
     }
-    return out;
+    const resolvedTypes = await LoadConceptTypesById(conceptIds, stewardUser, provider);
+    for (const cid of conceptIds) {
+        const ct = resolvedTypes.Get(cid);
+        if (ct) conceptTypeById.Set(cid, ct);
+    }
+    return { ProposalByRequestId: proposalByReq, ConceptTypeById: conceptTypeById };
 }
 
-/** Persists a single `MJ: AI Agent Requests` settlement row via `InnerLoad` + `Save()` (Finding 601). */
-export async function SettleSingleReviewRequest(
+/**
+ * Enforces Decision A54 per-item batch eligibility on the server:
+ * refuses non-Low impact items, D32 hard-floor decision classes, blind-sampled items (A51),
+ * and Provisional ratification extensions in multi-item batches.
+ */
+export function ValidateBatchItemEligibility(
     requestId: string,
-    targetStatus: MJAIAgentRequestEntity['Status'],
-    responseDecisionValue: string,
-    responseText: string,
-    overruleReason: string,
-    responseSource: MJAIAgentRequestEntity['ResponseSource'],
-    additionalData: Readonly<Record<string, string | number | boolean | null>> | undefined,
-    stewardUser: UserInfo,
-    provider: IMetadataProvider,
-): Promise<BatchReviewRequestSettlementItem> {
+    proposal: SettlementLinkedProposalRow | undefined,
+    conceptTypeById: UUIDMap<string>,
+    decision: ProposalSettlementDecision,
+    hasExtensionField: boolean,
+): string | null {
+    if (!proposal) {
+        return `Request '${requestId}' is not linked to a readable Canon proposal and cannot be settled in a batch (Decision A54).`;
+    }
+    if (hasExtensionField || (decision === 'Provisional' && proposal.ProposalType === RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE)) {
+        return 'Extending a Provisional ratification window is not permitted in group settlement; settle Ratify Provisional Item requests individually.';
+    }
+    if (proposal.ImpactLevel !== 'Low') {
+        return `Request '${requestId}' has impact '${proposal.ImpactLevel ?? 'Unscored'}'; only Low-impact proposals may be batch-settled (Decision A54).`;
+    }
+    const conceptType = ResolveProposalConceptTypeName(proposal, conceptTypeById);
+    const decisionClass = FormatDecisionClassKey(proposal.ProposalType, conceptType);
+    if (IsDecisionClassBlockedFromAutonomySuggestion(decisionClass)) {
+        return `Request '${requestId}' belongs to D32 hard-floor class '${decisionClass}' and must be settled individually (Decision A54).`;
+    }
+    const blindKind = ClassifyReviewBriefBlindSample(proposal.ReviewBrief);
+    if (blindKind === 'blind' || blindKind === 'invalid') {
+        return `Request '${requestId}' is a blind calibration sample and must be reviewed and settled individually (Decision A51 / A54).`;
+    }
+    return null;
+}
+
+/** True when `decision` disagrees with a visible (non-blind) AI reviewer recommendation on `proposal`. */
+export function DoesDecisionOverruleVisibleAI(
+    proposal: Pick<SettlementLinkedProposalRow, 'AIReviewerDecision' | 'ReviewBrief'> | undefined,
+    decision: ProposalSettlementDecision,
+): boolean {
+    if (!proposal || !proposal.AIReviewerDecision) return false;
+    const blindKind = ClassifyReviewBriefBlindSample(proposal.ReviewBrief);
+    if (blindKind === 'blind' || blindKind === 'invalid') return false;
+    if (proposal.AIReviewerDecision === 'Approve') return decision === 'Rejected';
+    if (proposal.AIReviewerDecision === 'Reject') return decision === 'Approved' || decision === 'Provisional';
+    if (proposal.AIReviewerDecision === 'Needs Revision') return decision === 'Approved';
+    return false;
+}
+
+/**
+ * Resolves the per-item `HumanOverruleReason` (Finding 1014 / 596):
+ * - Returns `{ OverruleReason: null, Error: null }` whenever the decision does NOT overrule a
+ *   visible AI recommendation (so agreeing items are NEVER stamped as overrules!).
+ * - When overruling a visible AI recommendation, reads the per-item reason from `ItemOverruleReasons`
+ *   (or single-item `HumanOverruleReason` when settling 1 item) and refuses if blank.
+ */
+export function ResolvePerItemOverruleReason(
+    requestId: string,
+    proposal: Pick<SettlementLinkedProposalRow, 'AIReviewerDecision' | 'ReviewBrief'> | undefined,
+    decision: ProposalSettlementDecision,
+    isBatchMulti: boolean,
+    options?: BatchSettleReviewRequestOptions,
+): { readonly OverruleReason: string | null; readonly Error: string | null } {
+    if (!DoesDecisionOverruleVisibleAI(proposal, decision)) {
+        return { OverruleReason: null, Error: null };
+    }
+    let reason = '';
+    if (options?.ItemOverruleReasons) {
+        for (const [key, value] of Object.entries(options.ItemOverruleReasons)) {
+            if (UUIDsEqual(key, requestId) && typeof value === 'string' && value.trim().length > 0) {
+                reason = value.trim();
+                break;
+            }
+        }
+    }
+    if (reason.length === 0 && !isBatchMulti && options?.HumanOverruleReason?.trim()) {
+        reason = options.HumanOverruleReason.trim();
+    }
+    if (reason.length === 0) {
+        return {
+            OverruleReason: null,
+            Error: `Request '${requestId}' overrules a visible AI reviewer recommendation and requires a per-item Human Overrule Reason (D41 / Finding 596).`,
+        };
+    }
+    return { OverruleReason: reason, Error: null };
+}
+
+/** Persists a single `MJ: AI Agent Requests` settlement row via `InnerLoad` + `Save()` (Finding 601 & 1014). */
+export async function SettleSingleReviewRequest(params: {
+    readonly RequestID: string;
+    readonly TargetStatus: MJAIAgentRequestEntity['Status'];
+    readonly ResponseDecisionValue: string;
+    readonly ResponseText: string | null;
+    readonly OverruleReason: string | null;
+    readonly ExtensionReason: string | null;
+    readonly ResponseSource: MJAIAgentRequestEntity['ResponseSource'];
+    readonly AdditionalData: Readonly<Record<string, string | number | boolean | null>> | undefined;
+    readonly StewardUser: UserInfo;
+    readonly Provider: IMetadataProvider;
+}): Promise<BatchReviewRequestSettlementItem> {
     try {
-        const request = await provider.GetEntityObject<MJAIAgentRequestEntity>(AGENT_REQUESTS_ENTITY, stewardUser);
-        const loaded = await request.InnerLoad(CompositeKey.FromID(requestId)); // first-pk-ok: MJ: AI Agent Requests single PK ID
+        const request = await params.Provider.GetEntityObject<MJAIAgentRequestEntity>(AGENT_REQUESTS_ENTITY, params.StewardUser);
+        const loaded = await request.InnerLoad(CompositeKey.FromID(params.RequestID)); // first-pk-ok: MJ: AI Agent Requests single PK ID
         if (!loaded) {
-            return { RequestID: requestId, Succeeded: false, ErrorMessage: `Review request '${requestId}' could not be loaded.`, RecordedStatus: null };
+            return { RequestID: params.RequestID, Succeeded: false, ErrorMessage: `Review request '${params.RequestID}' could not be loaded.`, RecordedStatus: null };
         }
         if (request.Status !== 'Requested') {
             return {
@@ -765,14 +620,19 @@ export async function SettleSingleReviewRequest(
             };
         }
 
-        const payload: Record<string, string | number | boolean | null> = { ...(additionalData ?? {}), decision: responseDecisionValue };
-        if (overruleReason.length > 0) payload['humanOverruleReason'] = overruleReason;
+        const payload: Record<string, string | number | boolean | null> = {
+            ...(params.AdditionalData ?? {}),
+            decision: params.ResponseDecisionValue,
+        };
+        if (params.OverruleReason) payload['humanOverruleReason'] = params.OverruleReason;
+        if (params.ExtensionReason) payload['extensionReason'] = params.ExtensionReason;
 
-        request.Status = targetStatus;
-        request.ResponseByUserID = stewardUser.ID;
+        request.Status = params.TargetStatus;
+        request.ResponseByUserID = params.StewardUser.ID;
         request.RespondedAt = new Date();
-        request.ResponseSource = responseSource;
-        request.Response = responseText;
+        request.ResponseSource = params.ResponseSource;
+        // Finding 1014 / 596: never fabricate default fallback response text.
+        request.Response = params.ResponseText || params.OverruleReason || params.ExtensionReason || null;
         request.ResponseData = JSON.stringify(payload);
 
         const saved = await request.Save();
@@ -787,7 +647,7 @@ export async function SettleSingleReviewRequest(
 
         return { RequestID: request.ID, Succeeded: true, ErrorMessage: null, RecordedStatus: request.Status };
     } catch (err) {
-        return { RequestID: requestId, Succeeded: false, ErrorMessage: err instanceof Error ? err.message : String(err), RecordedStatus: null };
+        return { RequestID: params.RequestID, Succeeded: false, ErrorMessage: err instanceof Error ? err.message : String(err), RecordedStatus: null };
     }
 }
 

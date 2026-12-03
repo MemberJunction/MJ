@@ -21,10 +21,9 @@ import { MJConfirmService } from '@memberjunction/ng-ui-components';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { KnowledgeHubMetadataEngine, MJScheduledJobEntity, MJContentSourceEntity } from '@memberjunction/core-entities';
 import {
-    GraphQLCanonStewardClient,
-    GraphQLDataProvider,
     type CanonSoleSourceWarningClientResult,
 } from '@memberjunction/graphql-dataprovider';
+import { EvaluateContentSourceCanonDeleteWarning } from './canon-source-delete-warning.helper';
 import { NavigationService } from '@memberjunction/ng-shared';
 import { CanonSoleSourceConceptItem } from '../../../../KnowledgeHub/components/visualize/semantic-graph/canon-review-queue.helpers';
 import { BuildSingleStaticParamConfiguration, ResolveActionJobTypeID } from '../../../../shared/action-scheduled-job';
@@ -50,10 +49,12 @@ export class ClassifySourcesTabComponent extends BaseAngularComponent {
         | ((entityName: string, recordId: string) => Promise<CanonSoleSourceWarningClientResult>)
         | null = null;
 
-    /** D43 interactive pre-delete warning state for Content Sources (Finding 599). */
+    /** D43 interactive pre-delete warning state for Content Sources (Findings 599, 984, 1012, 1017). */
     public ShowCanonDeleteWarning = false;
     public PendingDeleteSourceCard: SourceCard | null = null;
     public PendingDeleteAffectedConcepts: CanonSoleSourceConceptItem[] = [];
+    public PendingDeleteUnreadableCount = 0;
+    public PendingDeleteCheckError: string | null = null;
 
     // ── Shared raw inputs (host is the data orchestrator) ──
 
@@ -503,17 +504,16 @@ export class ClassifySourcesTabComponent extends BaseAngularComponent {
     // ════════════════════════════════════════════
 
     public async DeleteSource(card: SourceCard): Promise<void> {
-        const warningResult = await this.checkContentSourceCanonWarning(card.ID);
-        if (warningResult && warningResult.Success && warningResult.HasWarnings && warningResult.AffectedConcepts.length > 0) {
+        const evalRes = await EvaluateContentSourceCanonDeleteWarning({
+            SourceID: card.ID,
+            Provider: this.ProviderToUse,
+            CheckHandler: this.CheckCanonSoleSourceHandler,
+        });
+        if (evalRes.ShouldShowWarningDialog) {
             this.PendingDeleteSourceCard = card;
-            this.PendingDeleteAffectedConcepts = warningResult.AffectedConcepts.map((c) => ({
-                ConceptID: c.ConceptID,
-                ConceptName: c.ConceptName,
-                GraphID: c.GraphID,
-                GraphName: c.GraphName,
-                ApprovalMode: c.ApprovalMode,
-                WarningMessage: c.WarningMessage,
-            }));
+            this.PendingDeleteAffectedConcepts = evalRes.AffectedConcepts;
+            this.PendingDeleteUnreadableCount = evalRes.UnreadableAffectedConceptCount;
+            this.PendingDeleteCheckError = evalRes.CheckError;
             this.ShowCanonDeleteWarning = true;
             this.cdr.detectChanges();
             return;
@@ -525,10 +525,7 @@ export class ClassifySourcesTabComponent extends BaseAngularComponent {
     /** Proceeds with deletion after the user acknowledges the D43 sole-source warning (never blocks deletion). */
     public async ConfirmCanonWarningDelete(): Promise<void> {
         const card = this.PendingDeleteSourceCard;
-        this.ShowCanonDeleteWarning = false;
-        this.PendingDeleteSourceCard = null;
-        this.PendingDeleteAffectedConcepts = [];
-        this.cdr.detectChanges();
+        this.resetCanonDeleteWarningState();
         if (card) {
             await this.executeDeleteSource(card);
         }
@@ -536,9 +533,15 @@ export class ClassifySourcesTabComponent extends BaseAngularComponent {
 
     /** Cancels pending Content Source deletion from the D43 warning dialog. */
     public CancelCanonWarningDelete(): void {
+        this.resetCanonDeleteWarningState();
+    }
+
+    private resetCanonDeleteWarningState(): void {
         this.ShowCanonDeleteWarning = false;
         this.PendingDeleteSourceCard = null;
         this.PendingDeleteAffectedConcepts = [];
+        this.PendingDeleteUnreadableCount = 0;
+        this.PendingDeleteCheckError = null;
         this.cdr.detectChanges();
     }
 
@@ -546,22 +549,6 @@ export class ClassifySourcesTabComponent extends BaseAngularComponent {
     public OnOpenCanonConcept(event: { EntityName: string; RecordID: string }): void {
         if (this.navigationService && event.EntityName && event.RecordID) {
             this.navigationService.OpenEntityRecord(event.EntityName, CompositeKey.FromID(event.RecordID)); // first-pk-ok: MJ: Graph Concepts single PK ID
-        }
-    }
-
-    private async checkContentSourceCanonWarning(sourceId: string): Promise<CanonSoleSourceWarningClientResult | null> {
-        try {
-            if (this.CheckCanonSoleSourceHandler) {
-                return await this.CheckCanonSoleSourceHandler('MJ: Content Sources', sourceId);
-            }
-            const provider = this.ProviderToUse;
-            if (!provider || typeof (provider as Partial<GraphQLDataProvider>).ExecuteGQL !== 'function') {
-                return null;
-            }
-            const client = new GraphQLCanonStewardClient(provider as GraphQLDataProvider);
-            return await client.CheckDocumentSoleSourceApprovedConcepts('MJ: Content Sources', sourceId);
-        } catch {
-            return null;
         }
     }
 

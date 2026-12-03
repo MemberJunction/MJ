@@ -44,12 +44,28 @@ export class CanonDeleteWarningComponent extends BaseAngularComponent implements
 
     @Input() override Provider: IMetadataProvider | null = null;
     @Input() DocumentDisplayName = '';
+    /** Resource label rendered in the dialog/banner (e.g. `'Document'` or `'Content Source'`, Finding 1017). */
+    @Input() ResourceTypeLabel = 'Document';
+    /** Count-only tally of sole-source concepts in unreadable graphs (zero names leaked, Finding 984). */
+    @Input() UnreadableAffectedConceptCount = 0;
     @Input() Mode: 'dialog' | 'banner' = 'dialog';
     @Input() Visible = false;
     /** Optional override handler for the server D43 check in unit tests / custom hosts. */
     @Input() CheckSoleSourceHandler:
         | ((entityName: string, recordId: string) => Promise<CanonSoleSourceWarningClientResult>)
         | null = null;
+
+    @Input()
+    set PreloadedCheckError(value: string | null) {
+        this.CheckError = value;
+        if (value) {
+            this.IsChecking = false;
+        }
+        this.cdr.detectChanges();
+    }
+    get PreloadedCheckError(): string | null {
+        return this.CheckError;
+    }
 
     @Input()
     set DocumentEntityName(value: string) {
@@ -111,7 +127,11 @@ export class CanonDeleteWarningComponent extends BaseAngularComponent implements
     }
 
     public get HasWarnings(): boolean {
-        return this.AffectedConcepts.length > 0;
+        return this.AffectedConcepts.length > 0 || this.UnreadableAffectedConceptCount > 0;
+    }
+
+    public get TotalAffectedConceptCount(): number {
+        return this.AffectedConcepts.length + Math.max(0, this.UnreadableAffectedConceptCount);
     }
 
     public async CheckSoleSourceConcepts(): Promise<void> {
@@ -119,6 +139,7 @@ export class CanonDeleteWarningComponent extends BaseAngularComponent implements
         const recordId = this._documentRecordID.trim();
         if (!entityName || !recordId) {
             this.AffectedConcepts = [];
+            this.UnreadableAffectedConceptCount = 0;
             return;
         }
 
@@ -131,6 +152,7 @@ export class CanonDeleteWarningComponent extends BaseAngularComponent implements
             if (!response.Success) {
                 throw new Error(response.ErrorMessage || 'Failed checking Canon sole-source references.');
             }
+            this.UnreadableAffectedConceptCount = response.UnreadableAffectedConceptCount ?? 0;
             this.AffectedConcepts = response.AffectedConcepts.map((c) => ({
                 ConceptID: c.ConceptID,
                 ConceptName: c.ConceptName,
@@ -160,6 +182,7 @@ export class CanonDeleteWarningComponent extends BaseAngularComponent implements
                 Success: false,
                 ErrorMessage: 'GraphQL provider is required to run the server D43 sole-source check.',
                 HasWarnings: false,
+                UnreadableAffectedConceptCount: 0,
                 SummaryMessage: null,
                 AffectedConcepts: [],
             };

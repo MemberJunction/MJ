@@ -11,3 +11,4 @@ export { ClusteringEngine, PersistedProjectedPoints } from './ClusteringEngine';
 export { InMemoryVectorSource } from './adapters/InMemoryVectorSource';
 export { EntityDocumentVectorSource } from './adapters/EntityDocumentVectorSource';
 export * from './canon/CanonReviewRequestClusterer';
+export * from './canon/CanonStewardGovernance';

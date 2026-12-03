@@ -9,7 +9,7 @@
               Sole Source for Approved Canon Concepts (D43)
             </h4>
             @if (DocumentDisplayName) {
-              <div class="delete-warning-subtitle">Document: {{ DocumentDisplayName }}</div>
+              <div class="delete-warning-subtitle">{{ ResourceTypeLabel }}: {{ DocumentDisplayName }}</div>
             }
           </div>
         </div>
@@ -18,30 +18,40 @@
           @if (IsChecking) {
             <mj-loading text="Checking Canon provenance references..."></mj-loading>
           } @else if (CheckError) {
-            <div class="delete-warning-error">{{ CheckError }}</div>
+            <div class="delete-warning-error">
+              Could not check whether this {{ ResourceTypeLabel.toLowerCase() }} is the sole source for approved Canon concepts: {{ CheckError }}
+              Deletion is still permitted if you wish to proceed.
+            </div>
           } @else {
             <p class="delete-warning-summary">
-              This document is the <strong>only remaining SourcedFrom source</strong> for
-              {{ AffectedConcepts.length }} approved {{ AffectedConcepts.length === 1 ? 'concept' : 'concepts' }}.
+              This {{ ResourceTypeLabel.toLowerCase() }} is the <strong>only remaining approved SourcedFrom source</strong> for
+              {{ TotalAffectedConceptCount }} approved {{ TotalAffectedConceptCount === 1 ? 'concept' : 'concepts' }}.
               Deleting is allowed — affected concepts will be <strong>kept</strong> (never auto-deprecated) and queued for steward review.
             </p>
+            @if (UnreadableAffectedConceptCount > 0) {
+              <p class="delete-warning-summary">
+                {{ UnreadableAffectedConceptCount }} additional approved {{ UnreadableAffectedConceptCount === 1 ? 'concept is' : 'concepts are' }} in graphs you do not have access to view.
+              </p>
+            }
 
-            <ul class="affected-concept-list">
-              @for (concept of AffectedConcepts; track concept.ConceptID) {
-                <li class="affected-concept-row">
-                  <div class="affected-concept-top">
-                    <button type="button" class="concept-link-btn" (click)="OnOpenConcept(concept.ConceptID)">
-                      {{ concept.ConceptName }}
-                    </button>
-                    <span class="concept-graph-chip">{{ concept.GraphName }}</span>
-                    @if (concept.ApprovalMode) {
-                      <span class="concept-mode-chip">{{ concept.ApprovalMode }}</span>
-                    }
-                  </div>
-                  <div class="affected-concept-note">{{ concept.WarningMessage }}</div>
-                </li>
-              }
-            </ul>
+            @if (AffectedConcepts.length > 0) {
+              <ul class="affected-concept-list">
+                @for (concept of AffectedConcepts; track concept.ConceptID) {
+                  <li class="affected-concept-row">
+                    <div class="affected-concept-top">
+                      <button type="button" class="concept-link-btn" (click)="OnOpenConcept(concept.ConceptID)">
+                        {{ concept.ConceptName }}
+                      </button>
+                      <span class="concept-graph-chip">{{ concept.GraphName }}</span>
+                      @if (concept.ApprovalMode) {
+                        <span class="concept-mode-chip">{{ concept.ApprovalMode }}</span>
+                      }
+                    </div>
+                    <div class="affected-concept-note">{{ concept.WarningMessage }}</div>
+                  </li>
+                }
+              </ul>
+            }
           }
         </div>
 
@@ -49,7 +59,7 @@
         <div class="delete-warning-footer">
           <button mjButton variant="danger" size="sm" [disabled]="IsChecking" (click)="OnConfirmDelete()">
             <i class="fa-solid fa-trash"></i>
-            Delete Document Anyway
+            Delete {{ ResourceTypeLabel }} Anyway
           </button>
           <button mjButton variant="outline" size="sm" (click)="OnCancelDelete()">
             Cancel
