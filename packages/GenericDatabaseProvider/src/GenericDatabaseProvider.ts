@@ -680,6 +680,107 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         );
     }
 
+    private _loggedUnscopedProtectedQueries = false;
+
+    /**
+     * Startup operator notice (Item 7): scans Approved, non-external stored queries with no
+     * `MJ: Query Permissions` role list that read `PostRunView`-protected entities (such as
+     * `MJ: Conversations` and its children) and logs their names so operators see affected host
+     * queries at server startup before a caller hits a runtime refusal.
+     */
+    public LogUnscopedProtectedEntityQueriesAtStartup(
+        queries?: readonly MJQueryEntityExtended[],
+        warnFn?: (message: string) => void
+    ): Array<{ QueryID: string; QueryName: string; ProtectedEntities: string[] }> {
+        if (!warnFn && this._loggedUnscopedProtectedQueries) {
+            return [];
+        }
+        const candidateQueries: readonly MJQueryEntityExtended[] =
+            queries ?? QueryEngine.Instance?.Queries ?? [];
+        if (
+            !candidateQueries ||
+            candidateQueries.length === 0 ||
+            !this.Entities.some((e) => this.IsPostRunViewProtectedEntity(e.Name))
+        ) {
+            return [];
+        }
+
+        const entitiesById = IndexByUUID(this.Entities);
+        const affected: Array<{ QueryID: string; QueryName: string; ProtectedEntities: string[] }> = [];
+        for (const q of candidateQueries) {
+            if (!q || q.Status !== 'Approved' || q.ExternalDataSourceID) {
+                continue;
+            }
+            if (GenericDatabaseProvider.roleListGrants(q) || GenericDatabaseProvider.isSelfScopedProtectedQuery(q)) {
+                continue;
+            }
+            const protectedNames = new Set<string>();
+            for (const qe of q.QueryEntities ?? []) {
+                const meta = qe.EntityID ? entitiesById.Get(qe.EntityID) : undefined;
+                const entityName = (meta?.Name ?? qe.Entity ?? '').trim();
+                if (!entityName || !this.IsPostRunViewProtectedEntity(entityName)) {
+                    continue;
+                }
+                if (
+                    entityName.toLowerCase() === GenericDatabaseProvider.RECORD_CHANGES_ENTITY_LOWER &&
+                    GetRecordChangeQueryRowFilter() !== null
+                ) {
+                    continue;
+                }
+                protectedNames.add(entityName);
+            }
+            const sql = (typeof q.GetPlatformSQL === 'function' ? q.GetPlatformSQL(this.PlatformKey) : q.SQL) ?? '';
+            if (sql.trim()) {
+                try {
+                    const protectedFromSql = ClientClauseScreen.FindPostRunViewProtectedEntities(
+                        sql,
+                        this.Entities,
+                        this.Dialect,
+                        `query '${q.Name}'`,
+                        false
+                    ).filter((e) => {
+                        const normName = e.Name.trim().toLowerCase();
+                        return !(
+                            normName === GenericDatabaseProvider.RECORD_CHANGES_ENTITY_LOWER &&
+                            GetRecordChangeQueryRowFilter() !== null
+                        );
+                    });
+                    for (const e of protectedFromSql) {
+                        protectedNames.add(e.Name);
+                    }
+                } catch {
+                    // Non-fatal startup scan: runtime draftScreenRefusal remains authoritative.
+                }
+            }
+            if (protectedNames.size > 0) {
+                affected.push({
+                    QueryID: q.ID,
+                    QueryName: q.Name,
+                    ProtectedEntities: [...protectedNames],
+                });
+            }
+        }
+
+        if (!warnFn) {
+            this._loggedUnscopedProtectedQueries = true;
+        }
+        if (affected.length > 0) {
+            const summary = affected
+                .map((a) => `${a.QueryName} (${a.ProtectedEntities.join(', ')})`)
+                .join('; ');
+            const message =
+                `[Security Startup Notice] ${affected.length} Approved query(ies) read PostRunView-protected entities ` +
+                `without an explicit MJ: Query Permissions role list and will be refused for non-Owner/non-System callers ` +
+                `until roles are assigned: ${summary}`;
+            if (warnFn) {
+                warnFn(message);
+            } else {
+                LogStatus(message);
+            }
+        }
+        return affected;
+    }
+
     /**
      * Returns the set of lowercased `table` / `schema.table` names belonging to RLS-enforced
      * entities so caller-SQL screens refuse direct reads of their base tables (B2).
@@ -823,6 +924,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const configured = await super.Config(data, providerToUse);
         if (configured && !providerToUse) {
             this.ValidateRLSEnforcementRolloutAtStartup();
+            this.LogUnscopedProtectedEntityQueriesAtStartup();
         }
         return configured;
     }

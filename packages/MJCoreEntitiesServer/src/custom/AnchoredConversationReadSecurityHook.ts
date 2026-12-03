@@ -20,6 +20,10 @@ import {
     type MJConversationEntity
 } from '@memberjunction/core-entities';
 import { EntityNamesMatch, ResolveTargetEntityNameAsync } from './ArtifactSecurityHookHelpers';
+import {
+    IsConversationSqlScopedExact,
+    IsInternalConversationSecurityQuery,
+} from './ConversationChildReadHelpers';
 
 const INTERNAL_SECURITY_QUERY_PARAMS = new WeakSet<object>();
 
@@ -132,7 +136,8 @@ export const AnchoredConversationPostRunViewHook: PostRunViewHook = async (
     if (
         !results?.Success ||
         !contextUser ||
-        INTERNAL_SECURITY_QUERY_PARAMS.has(params)
+        INTERNAL_SECURITY_QUERY_PARAMS.has(params) ||
+        IsInternalConversationSecurityQuery(params)
     ) {
         return results;
     }
@@ -159,6 +164,9 @@ export const AnchoredConversationPostRunViewHook: PostRunViewHook = async (
     }
 
     if (!Array.isArray(results.Results) || results.Results.length === 0) {
+        if (IsConversationSqlScopedExact(params)) {
+            return results;
+        }
         if ((results.TotalRowCount ?? 0) > 0 || params.ResultType === 'count_only') {
             return {
                 ...results,

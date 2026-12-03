@@ -40,7 +40,7 @@ import type { RequestHandler, Request, Response, NextFunction } from 'express';
 import { DatabaseProviderBase, UserInfo, GetDiagnosticContext, RLSSessionContext, type IMetadataProvider, type MagicLinkScope, type ReturningVisitorContext, type WidgetGuestContext } from '@memberjunction/core';
 import { SQLServerDataProvider, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
 import { PostgreSQLDataProvider, PostgreSQLProviderConfigData } from '@memberjunction/postgresql-dataprovider';
-import { GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
+import { GenericDatabaseProvider, RunWithServerRequestCache } from '@memberjunction/generic-database-provider';
 import { Metadata, IsValidTimeZone, TIME_ZONE_HEADER } from '@memberjunction/core';
 import { IdentityClaimEngineServer } from '@memberjunction/core-entities-server';
 import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
@@ -914,7 +914,11 @@ export function CreateUnifiedAuthMiddleware(
             next();
           }
         };
-        RLSSessionContext.Instance.RunWithUser(userPayload.userRecord, invokeNext);
+        RLSSessionContext.Instance.RunWithUser(userPayload.userRecord, () =>
+          typeof RunWithServerRequestCache === 'function'
+            ? RunWithServerRequestCache(invokeNext)
+            : invokeNext()
+        );
       };
       RunWithImpersonationSession(userPayload.impersonationSession, proceed);
     } catch (error) {
