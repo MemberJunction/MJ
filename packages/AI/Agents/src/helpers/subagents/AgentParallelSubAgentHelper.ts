@@ -366,7 +366,7 @@ export class AgentParallelSubAgentHelper {
                 runningPayload as Record<string, unknown>,
                 execution.relationship.SubAgentOutputMapping
             );
-            if (!payloadChange || !payloadChange.updateElements) {
+            if (!payloadChange) {
                 return { mergedPayload: runningPayload, stepPayloadAtEnd: execution.result.payload };
             }
             const mergeResult = ctx.PayloadManager.applyAgentChangeRequest<SR>(
