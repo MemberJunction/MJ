@@ -53,7 +53,7 @@ export function RequireCodeGenAuth(
         ) {
             const presentedDigest = deriveApiKeyDigest(presented);
             const configuredDigest = deriveApiKeyDigest(configuredKey);
-            if (timingSafeEqual(presentedDigest, configuredDigest)) {
+            if (timingSafeEqual(new Uint8Array(presentedDigest), new Uint8Array(configuredDigest))) {
                 next();
                 return;
             }

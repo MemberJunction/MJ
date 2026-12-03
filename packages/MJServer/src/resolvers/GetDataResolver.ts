@@ -310,7 +310,7 @@ function findMatchingAccessTokenIndex(token: string): number {
     let matchedIndex = -1;
     for (let i = 0; i < __accessTokens.length; i++) {
         const candidateDigest = createHash('sha256').update(__accessTokens[i].Token).digest();
-        if (timingSafeEqual(candidateDigest, targetDigest)) {
+        if (timingSafeEqual(new Uint8Array(candidateDigest), new Uint8Array(targetDigest))) {
             matchedIndex = i;
         }
     }
