@@ -17,9 +17,24 @@ import type { MJAIAgentLearningCycleProposalEntity } from '../generated/entity_s
 
 /**
  * Server-only operation key authorizing writing D29 scoring columns (`ImpactLevel`, `ImpactInputs`,
- * `ConfidenceScore`, `ConfidenceInputs`) on `MJ: AI Agent Learning Cycle Proposals` (Slice 5.1 / Finding 589).
+ * `ConfidenceScore`, `ConfidenceInputs`) and initial ledger metadata (`ProposingModelID`,
+ * `SourceTrustCeiling`, `DistinctUserCount`, `PromotionRoute`) on `MJ: AI Agent Learning Cycle Proposals`
+ * (Slice 5.1 / Finding 589).
  */
 export const GRAPH_PROPOSAL_SCORE_STAMP_OPERATION = 'Canon.LearningCycleProposal.StampScore';
+
+/**
+ * Server-only operation key authorizing writing AI Reviewer columns (`AIReviewerDecision`,
+ * `AIReviewerModelID`, `AIReviewerRationale`, `AIReviewerConfidence`, `AIReviewedAt`, `ReviewBrief`)
+ * on `MJ: AI Agent Learning Cycle Proposals` (Slice 5.2 / Finding 589).
+ */
+export const GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION = 'Canon.LearningCycleProposal.StampAIReview';
+
+/**
+ * Server-only operation key authorizing stamping `HumanOverruleReason` on
+ * `MJ: AI Agent Learning Cycle Proposals` during human settlement / overrule capture (Finding 589).
+ */
+export const GRAPH_PROPOSAL_OVERRULE_STAMP_OPERATION = 'Canon.LearningCycleProposal.StampOverrule';
 
 /** Entity-derived proposal impact level union (`'Low' | 'Medium' | 'High' | 'Critical'`). */
 export type CanonProposalImpactLevel = NonNullable<MJAIAgentLearningCycleProposalEntity['ImpactLevel']>;
@@ -81,6 +96,14 @@ export interface NormalizedProposalImpactInputs {
     readonly SupersedesApproved: boolean;
 }
 
+/**
+ * Provenance classification for each confidence signal persisted in `ConfidenceInputs` (Finding 625):
+ * - `'Read'`: authoritatively read from database rows / ledger metadata by the server.
+ * - `'Asserted'`: caller/model-supplied hint persisted for transparency; capped in weight so an
+ *   asserted number alone can never lift a proposal across a promotion routing boundary.
+ */
+export type ProposalConfidenceSignalOrigin = 'Read' | 'Asserted';
+
 /** Normalized confidence inputs captured into `ConfidenceInputs` JSON. */
 export interface NormalizedProposalConfidenceInputs {
     readonly ClassHistoricalAgreementRate: number | null;
@@ -90,6 +113,17 @@ export interface NormalizedProposalConfidenceInputs {
     readonly ExtractionConfidence: number;
     readonly IsSingleModelOutlier: boolean;
     readonly ReplayWinDelta: number | null;
+    readonly SignalProvenance: {
+        readonly ClassHistoricalAgreementRate: ProposalConfidenceSignalOrigin;
+        readonly CrossModelAgreementCount: ProposalConfidenceSignalOrigin;
+        readonly DistinctUserCount: ProposalConfidenceSignalOrigin;
+        readonly EvidenceSourceCount: ProposalConfidenceSignalOrigin;
+        readonly ExtractionConfidence: ProposalConfidenceSignalOrigin;
+        readonly IsSingleModelOutlier: ProposalConfidenceSignalOrigin;
+        readonly ReplayWinDelta: ProposalConfidenceSignalOrigin;
+        readonly SourceAuthorityTierRank: ProposalConfidenceSignalOrigin;
+        readonly SourceTrustCeiling: ProposalConfidenceSignalOrigin;
+    };
     readonly SourceAuthorityTierRank: number | null;
     readonly SourceTrustCeiling: CanonScorerSourceTrustCeiling;
 }
@@ -385,6 +419,17 @@ export function ComputeProposalImpactAndConfidence(
         ExtractionConfidence: extractionConfidence,
         IsSingleModelOutlier: isSingleModelOutlier,
         ReplayWinDelta: replayWinDelta,
+        SignalProvenance: {
+            ClassHistoricalAgreementRate: 'Asserted',
+            CrossModelAgreementCount: 'Asserted',
+            DistinctUserCount: 'Read',
+            EvidenceSourceCount: 'Read',
+            ExtractionConfidence: 'Asserted',
+            IsSingleModelOutlier: 'Asserted',
+            ReplayWinDelta: 'Read',
+            SourceAuthorityTierRank: 'Read',
+            SourceTrustCeiling: 'Read',
+        },
         SourceAuthorityTierRank: normalizedAuthorityRank,
         SourceTrustCeiling: trustCeiling,
     };
@@ -412,4 +457,69 @@ export function StampProposalImpactAndConfidence(
     proposal.ConfidenceScore = scored.ConfidenceScore;
     proposal.ConfidenceInputs = SerializeDeterministicProposalJson(scored.ConfidenceInputs);
     return scored;
+}
+
+/** Result of verifying D29 determinism from a proposal's persisted `ImpactInputs` and `ConfidenceInputs` (Finding 626). */
+export interface StoredProposalScoreVerification {
+    readonly Matches: boolean;
+    readonly Recomputed: ProposalImpactAndConfidenceResult | null;
+    readonly Reason: string | null;
+}
+
+/**
+ * Pure D29 determinism verifier (Finding 626): parses `proposal.ImpactInputs` and
+ * `proposal.ConfidenceInputs`, feeds the stored inputs back into {@link ComputeProposalImpactAndConfidence},
+ * and checks that `ImpactLevel`, canonical `ImpactInputs`, `ConfidenceScore`, and canonical
+ * `ConfidenceInputs` match the stored values identically.
+ */
+export function VerifyStoredProposalScoreDeterminism(
+    proposal: Pick<
+        MJAIAgentLearningCycleProposalEntity,
+        'ProposalType' | 'ImpactLevel' | 'ImpactInputs' | 'ConfidenceScore' | 'ConfidenceInputs'
+    >,
+): StoredProposalScoreVerification {
+    if (!proposal.ImpactLevel || proposal.ConfidenceScore == null || !proposal.ImpactInputs || !proposal.ConfidenceInputs) {
+        return { Matches: false, Recomputed: null, Reason: 'Proposal is missing one or more persisted scoring columns.' };
+    }
+    let parsedImpact: NormalizedProposalImpactInputs;
+    let parsedConfidence: NormalizedProposalConfidenceInputs;
+    try {
+        parsedImpact = JSON.parse(proposal.ImpactInputs) as NormalizedProposalImpactInputs;
+        parsedConfidence = JSON.parse(proposal.ConfidenceInputs) as NormalizedProposalConfidenceInputs;
+    } catch (err: unknown) {
+        return {
+            Matches: false,
+            Recomputed: null,
+            Reason: `Failed parsing persisted scoring inputs JSON: ${err instanceof Error ? err.message : String(err)}`,
+        };
+    }
+    const recomputed = ComputeProposalImpactAndConfidence({
+        ProposalType: parsedImpact.ProposalType ?? proposal.ProposalType,
+        ConceptTypeName: parsedImpact.ConceptTypeName,
+        DependentCount: parsedImpact.DependentCount,
+        ContradictsApproved: parsedImpact.ContradictsApproved,
+        SupersedesApproved: parsedImpact.SupersedesApproved,
+        ExternalAudienceGraph: parsedImpact.ExternalAudienceGraph,
+        SourceTrustCeiling: parsedImpact.SourceTrustCeiling,
+        SourceAuthorityTierRank: parsedConfidence.SourceAuthorityTierRank,
+        DistinctUserCount: parsedConfidence.DistinctUserCount,
+        CrossModelAgreementCount: parsedConfidence.CrossModelAgreementCount,
+        IsSingleModelOutlier: parsedConfidence.IsSingleModelOutlier,
+        ExtractionConfidence: parsedConfidence.ExtractionConfidence,
+        EvidenceSourceCount: parsedConfidence.EvidenceSourceCount,
+        ReplayWinDelta: parsedConfidence.ReplayWinDelta,
+        ClassHistoricalAgreementRate: parsedConfidence.ClassHistoricalAgreementRate,
+    });
+    const recomputedImpactJson = SerializeDeterministicProposalJson(recomputed.ImpactInputs);
+    const recomputedConfidenceJson = SerializeDeterministicProposalJson(recomputed.ConfidenceInputs);
+    const matches =
+        recomputed.ImpactLevel === proposal.ImpactLevel &&
+        Number(recomputed.ConfidenceScore) === Number(proposal.ConfidenceScore) &&
+        recomputedImpactJson === proposal.ImpactInputs &&
+        recomputedConfidenceJson === proposal.ConfidenceInputs;
+    return {
+        Matches: matches,
+        Recomputed: recomputed,
+        Reason: matches ? null : 'Recomputed D29 score or canonical inputs JSON did not match stored proposal values.',
+    };
 }

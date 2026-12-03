@@ -17,6 +17,7 @@ import {
     RunViewResult,
     ServerOperationScopeManager,
     UserInfo,
+    WellKnownUserSource,
 } from '@memberjunction/core';
 import {
     AGENT_REQUESTS_ENTITY,
@@ -885,6 +886,7 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Findings 500, 501 & 508)',
     });
 
     it('Finding 501: refuses forged bind scope for pre-existing ApprovalRequestID and accepts real RecordCanonProposal creation', async () => {
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(proposer);
         const { provider, proposalEntityInfo } = makeProposalServerProvider();
 
         // Raw RunWithAuthority with an existing open Canon request NOT created by the ledger in this scope -> REFUSED!

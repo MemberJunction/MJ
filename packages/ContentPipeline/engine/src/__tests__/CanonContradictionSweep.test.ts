@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import type { IMetadataProvider, RunViewParams, RunViewResult, UserInfo } from '@memberjunction/core';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { WellKnownUserSource, type IMetadataProvider, type RunViewParams, type RunViewResult, type UserInfo } from '@memberjunction/core';
 import type { MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import {
     CANON_REVIEWER_AGENT_ID,
@@ -47,6 +47,20 @@ import type { IGraphOverlayStore } from '../stages/GraphStage.js';
 const GRAPH_ID = 'AA000000-0000-4000-8000-000000000001';
 const RUN_USER_ID = 'AA000000-0000-4000-8000-0000000000AA';
 const REVIEWER_USER_ID = 'AA000000-0000-4000-8000-0000000000BB';
+
+beforeEach(() => {
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue({
+        ID: RUN_USER_ID,
+        Name: 'System',
+        Type: 'Owner',
+        IsActive: true,
+        UserRoles: [],
+    } as unknown as UserInfo);
+});
+
+afterEach(() => {
+    vi.restoreAllMocks();
+});
 
 const ENTITY_IDS = {
     Concepts: 'AA000000-0000-4000-8000-0000000000E1',
@@ -196,6 +210,7 @@ function createMockSweepProvider(options: {
 
     const entities = [
         { ID: ENTITY_IDS.Concepts, Name: 'MJ: Graph Concepts' },
+        { ID: 'AA000000-0000-4000-8000-0000000000E6', Name: 'MJ: Graph Edges' },
         { ID: ENTITY_IDS.Chunks, Name: 'MJ: Content Item Chunks' },
         { ID: ENTITY_IDS.Items, Name: 'MJ: Content Items' },
         { ID: ENTITY_IDS.Graphs, Name: 'MJ: Graphs' },

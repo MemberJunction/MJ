@@ -40,13 +40,11 @@ export type CanonSourceKind = (typeof CANON_SOURCE_KINDS)[number];
 
 const CANON_SOURCE_KIND_SET: ReadonlySet<string> = new Set<string>(CANON_SOURCE_KINDS);
 
-/** Resolved D61 / D32 source-level overlay policy extracted from `ContentSource.Configuration.GraphOverlay`. */
+/** Resolved D61 source-level overlay policy extracted from `ContentSource.Configuration.GraphOverlay`. */
 export interface GraphOverlaySourcePolicy {
-    readonly SourceKind: CanonSourceKind;
+    readonly SourceKind: CanonSourceKind | null;
     readonly SourceApproverUserID: string | null;
     readonly SourceApproverRoleID: string | null;
-    readonly ExternalAudienceGraph: boolean;
-    readonly AllowAutoApprovalForExternalAudience: boolean;
 }
 
 /** Result returned by {@link ValidateGraphOverlayConfigShape}. */
@@ -200,18 +198,14 @@ export function ValidateGraphOverlayConfigShape(
                 }
             }
             if ('ExternalAudienceGraph' in overlay && overlay.ExternalAudienceGraph !== undefined) {
-                if (typeof overlay.ExternalAudienceGraph !== 'boolean') {
-                    errors.push(
-                        `'GraphOverlay.ExternalAudienceGraph' must be a boolean (true or false), got ${typeof overlay.ExternalAudienceGraph}.`,
-                    );
-                }
+                errors.push(
+                    "'GraphOverlay.ExternalAudienceGraph' is not supported on Content Sources; external audience exposure is governed on the target graph via MJ: Graph Decision Classes ('Graph:ExternalAudience') and MJ: Graph Permissions.",
+                );
             }
             if ('AllowAutoApprovalForExternalAudience' in overlay && overlay.AllowAutoApprovalForExternalAudience !== undefined) {
-                if (typeof overlay.AllowAutoApprovalForExternalAudience !== 'boolean') {
-                    errors.push(
-                        `'GraphOverlay.AllowAutoApprovalForExternalAudience' must be a boolean (true or false), got ${typeof overlay.AllowAutoApprovalForExternalAudience}.`,
-                    );
-                }
+                errors.push(
+                    "'GraphOverlay.AllowAutoApprovalForExternalAudience' is not supported on Content Sources; external-audience auto-approval opt-in is governed on the target graph via MJ: Graph Decision Classes ('Graph:ExternalAudience').",
+                );
             }
         }
     }
@@ -279,28 +273,27 @@ export function ResolveGraphOverlayTargetGraphIDs(
 }
 
 /**
- * Resolves D61 source-kind, designated approver, and D32 external-audience flags from a Content
- * Source's `Configuration.GraphOverlay`, returning fail-closed defaults when omitted or invalid.
+ * Resolves D61 source-kind and designated approver policy from a Content Source's
+ * `Configuration.GraphOverlay`. Returns `SourceKind: null` when unconfigured so the caller
+ * derives the default D61 source kind from the target authority tier (Finding 591).
  */
 export function ResolveGraphOverlaySourcePolicy(
     rawConfig: string | Readonly<Record<string, unknown>> | null | undefined,
 ): GraphOverlaySourcePolicy {
     const defaults: GraphOverlaySourcePolicy = {
-        SourceKind: 'GeneralReference',
+        SourceKind: null,
         SourceApproverUserID: null,
         SourceApproverRoleID: null,
-        ExternalAudienceGraph: false,
-        AllowAutoApprovalForExternalAudience: false,
     };
     const { Object: obj, ParseFailed } = parseRawConfigObject(rawConfig);
     if (ParseFailed || !obj || !isPlainObject(obj.GraphOverlay)) {
         return defaults;
     }
     const overlay = obj.GraphOverlay;
-    const sourceKind: CanonSourceKind =
+    const sourceKind: CanonSourceKind | null =
         typeof overlay.SourceKind === 'string' && CANON_SOURCE_KIND_SET.has(overlay.SourceKind)
             ? (overlay.SourceKind as CanonSourceKind)
-            : 'GeneralReference';
+            : null;
     const approverUserId =
         typeof overlay.SourceApproverUserID === 'string' && IsValidUUID(overlay.SourceApproverUserID.trim())
             ? overlay.SourceApproverUserID.trim()
@@ -313,7 +306,5 @@ export function ResolveGraphOverlaySourcePolicy(
         SourceKind: sourceKind,
         SourceApproverUserID: approverUserId,
         SourceApproverRoleID: approverRoleId,
-        ExternalAudienceGraph: overlay.ExternalAudienceGraph === true,
-        AllowAutoApprovalForExternalAudience: overlay.AllowAutoApprovalForExternalAudience === true,
     };
 }

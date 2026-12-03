@@ -57,7 +57,8 @@ import {
 } from './CanonProposalLedger';
 import { EvaluateAuthorizationChecks } from '../custom/operations/EvaluateAuthorizationChecks';
 import { AI_AGENT_NOTE_CANON_PROMOTION_OPERATION } from './canon-members/CoreCanonMemberAdapters';
-import { ComputeProvisionalReviewByDate } from './CanonPromotionRouter';
+import { CanUserActAsDesignatedSourceApprover, ComputeProvisionalReviewByDate } from './CanonPromotionRouter';
+import { ResolveAuthoritativeProposalFacts } from './CanonProposalScoringInputsResolver';
 import { GRAPH_PROPOSAL_SETTLEMENT_OPERATION, GraphEngine } from './GraphEngine';
 
 const CONCEPT_ENTITY = 'MJ: Graph Concepts';
@@ -223,6 +224,39 @@ async function authorizeProposalSettlement(
                 throw new Error(
                     `User '${contextUser.Name || contextUser.ID}' lacks Approve permission on graph '${graphId}' to settle proposal '${proposal.ID}'.`,
                 );
+            }
+        }
+        // Slice 5.3 / D61 (Finding 586): when a proposal routes to Named Owner (OrganizingPolicy),
+        // also verify designated source approver constraints (SourceApproverUserID / SourceApproverRoleID).
+        if (proposal.PromotionRoute === 'Named Owner') {
+            const facts = await ResolveAuthoritativeProposalFacts(
+                {
+                    ProposalID: proposal.ID,
+                    ProposalType: proposal.ProposalType,
+                    GraphID: resolved.GraphIDs[0],
+                    SourceTrustCeiling: proposal.SourceTrustCeiling,
+                    AppliedGraphConceptID: proposal.AppliedGraphConceptID,
+                    AppliedGraphEdgeID: proposal.AppliedGraphEdgeID,
+                    ProposedPayload: proposal.ProposedPayload,
+                    DistinctUserCount: proposal.DistinctUserCount,
+                },
+                provider,
+            );
+            if (facts.SourceApproverUserID || facts.SourceApproverRoleID) {
+                const isDesignated = await CanUserActAsDesignatedSourceApprover(
+                    contextUser,
+                    resolved.GraphIDs[0],
+                    {
+                        SourceApproverUserID: facts.SourceApproverUserID,
+                        SourceApproverRoleID: facts.SourceApproverRoleID,
+                    },
+                    provider,
+                );
+                if (!isDesignated) {
+                    throw new Error(
+                        `User '${contextUser.Name || contextUser.ID}' is not a designated source approver (D61 Named Owner) for proposal '${proposal.ID}'.`,
+                    );
+                }
             }
         }
         return;
@@ -794,9 +828,10 @@ async function settleApprovedOrProvisional(
         }
         case 'Deprecate Concept': {
             const action = responseData?.action?.trim().toLowerCase();
-            const conceptID = proposal.AppliedGraphConceptID ?? (rawPayload as ParsedConceptPayload).conceptId;
+            // Finding 624: require relational AppliedGraphConceptID — never fall back to payload.conceptId.
+            const conceptID = proposal.AppliedGraphConceptID;
             if (!conceptID) {
-                throw new Error(`Proposal '${proposal.ID}' (${proposal.ProposalType}) has no target concept ID.`);
+                throw new Error(`Proposal '${proposal.ID}' (${proposal.ProposalType}) requires relational AppliedGraphConceptID (payload-only conceptId targets are refused).`);
             }
             const concept = await loadConceptOrThrow(conceptID, contextUser, provider);
             targetEntityName = CONCEPT_ENTITY;
@@ -1195,9 +1230,10 @@ async function applyAddSynonymProposal(
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<MJGraphConceptEntity> {
-    const conceptID = proposal.AppliedGraphConceptID ?? payload.conceptId;
+    // Finding 624: require relational AppliedGraphConceptID — never fall back to payload.conceptId.
+    const conceptID = proposal.AppliedGraphConceptID;
     if (!conceptID) {
-        throw new Error(`Add Synonym proposal '${proposal.ID}' has no target concept ID.`);
+        throw new Error(`Add Synonym proposal '${proposal.ID}' requires relational AppliedGraphConceptID (payload-only conceptId targets are refused).`);
     }
     const concept = await loadConceptOrThrow(conceptID, contextUser, provider);
     const existing = parseSynonymsArray(concept.Synonyms);
@@ -1234,9 +1270,10 @@ async function applyReviseConceptProposal(
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<MJGraphConceptEntity> {
-    const conceptID = proposal.AppliedGraphConceptID ?? payload.conceptId;
+    // Finding 624: require relational AppliedGraphConceptID — never fall back to payload.conceptId.
+    const conceptID = proposal.AppliedGraphConceptID;
     if (!conceptID) {
-        throw new Error(`${proposal.ProposalType} proposal '${proposal.ID}' has no target concept ID.`);
+        throw new Error(`${proposal.ProposalType} proposal '${proposal.ID}' requires relational AppliedGraphConceptID (payload-only conceptId targets are refused).`);
     }
     const concept = await loadConceptOrThrow(conceptID, contextUser, provider);
     if (responseData?.description ?? payload.description) {

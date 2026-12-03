@@ -26,6 +26,7 @@ import {
     WithdrawCanonGovernanceRequest,
     WithdrawCanonProposal,
     type CanonProposalSourceInput,
+    type CanonProposalScoringSignals,
     type MJAIAgentEntity,
     type MJAIAgentLearningCycleProposalEntity,
     type MJAIAgentNoteEntity,
@@ -59,11 +60,13 @@ export interface Wave5Lookups {
     readonly TermConceptTypeID: string;
     readonly PolicyConceptTypeID: string;
     readonly ProcessConceptTypeID: string;
+    readonly BylawsAuthorityTierID: string;
     readonly SourcedFromEdgeTypeID: string;
     readonly ContradictsEdgeTypeID: string;
     readonly GraphsEntityID: string;
     readonly ConceptsEntityID: string;
     readonly ChunksEntityID: string;
+    readonly NotesEntityID: string;
     readonly DeveloperRoleID: string;
     readonly UIRoleID: string;
     readonly ModelAID: string;
@@ -101,6 +104,7 @@ export async function ResolveWave5Lookups(ctx: IntegrationCheckContext): Promise
         contentSourceTypes,
         contentTypes,
         contentFileTypes,
+        authorityTiers,
     ] = await rv.RunViews<{ ID: string; Name?: string }>(
         [
             { EntityName: 'MJ: Graph Types', Fields: ['ID', 'Name'], ExtraFilter: '[IsCanon] = 1', MaxRows: 1, ResultType: 'simple' },
@@ -115,6 +119,7 @@ export async function ResolveWave5Lookups(ctx: IntegrationCheckContext): Promise
             { EntityName: 'MJ: Content Source Types', Fields: ['ID'], MaxRows: 1, ResultType: 'simple' },
             { EntityName: 'MJ: Content Types', Fields: ['ID'], MaxRows: 1, ResultType: 'simple' },
             { EntityName: 'MJ: Content File Types', Fields: ['ID'], MaxRows: 1, ResultType: 'simple' },
+            { EntityName: 'MJ: Graph Authority Tiers', Fields: ['ID', 'Name'], ExtraFilter: "[Name] = 'Bylaws'", MaxRows: 1, ResultType: 'simple' },
         ],
         ctx.User,
     );
@@ -124,6 +129,7 @@ export async function ResolveWave5Lookups(ctx: IntegrationCheckContext): Promise
     const termConceptTypeID = ctRows.find((r) => r.Name === 'Term')?.ID;
     const policyConceptTypeID = ctRows.find((r) => r.Name === 'Policy')?.ID;
     const processConceptTypeID = ctRows.find((r) => r.Name === 'Process')?.ID;
+    const bylawsAuthorityTierID = authorityTiers.Results?.[0]?.ID;
 
     const etRows = edgeTypes.Results ?? [];
     const sourcedFromEdgeTypeID = etRows.find((r) => r.Name === 'SourcedFrom')?.ID;
@@ -145,6 +151,7 @@ export async function ResolveWave5Lookups(ctx: IntegrationCheckContext): Promise
     const graphsEntityID = ctx.Provider.EntityByName('MJ: Graphs')?.ID;
     const conceptsEntityID = ctx.Provider.EntityByName('MJ: Graph Concepts')?.ID;
     const chunksEntityID = ctx.Provider.EntityByName('MJ: Content Item Chunks')?.ID;
+    const notesEntityID = ctx.Provider.EntityByName('MJ: AI Agent Notes')?.ID;
 
     const artifactTypeID = artifactTypes.Results?.[0]?.ID;
     const envID = envs.Results?.[0]?.ID;
@@ -158,6 +165,7 @@ export async function ResolveWave5Lookups(ctx: IntegrationCheckContext): Promise
                 termConceptTypeID &&
                 policyConceptTypeID &&
                 processConceptTypeID &&
+                bylawsAuthorityTierID &&
                 sourcedFromEdgeTypeID &&
                 contradictsEdgeTypeID &&
                 developerRoleID &&
@@ -170,13 +178,14 @@ export async function ResolveWave5Lookups(ctx: IntegrationCheckContext): Promise
                 graphsEntityID &&
                 conceptsEntityID &&
                 chunksEntityID &&
+                notesEntityID &&
                 artifactTypeID &&
                 envID &&
                 contentSourceTypeID &&
                 contentTypeID &&
                 contentFileTypeID,
         ),
-        'Wave 5 checks require seeded Canon types, roles, 2 distinct active AI Models, Agent/Note types, and Content metadata',
+        'Wave 5 checks require seeded Canon types, authority tiers, roles, 2 distinct active AI Models, Agent/Note types, and Content metadata',
     );
 
     return {
@@ -184,11 +193,13 @@ export async function ResolveWave5Lookups(ctx: IntegrationCheckContext): Promise
         TermConceptTypeID: termConceptTypeID!,
         PolicyConceptTypeID: policyConceptTypeID!,
         ProcessConceptTypeID: processConceptTypeID!,
+        BylawsAuthorityTierID: bylawsAuthorityTierID!,
         SourcedFromEdgeTypeID: sourcedFromEdgeTypeID!,
         ContradictsEdgeTypeID: contradictsEdgeTypeID!,
         GraphsEntityID: graphsEntityID!,
         ConceptsEntityID: conceptsEntityID!,
         ChunksEntityID: chunksEntityID!,
+        NotesEntityID: notesEntityID!,
         DeveloperRoleID: developerRoleID!,
         UIRoleID: uiRoleID!,
         ModelAID: modelA!,
@@ -308,6 +319,7 @@ export async function CreateWave5Concept(
     opts: {
         readonly GraphID: string;
         readonly ConceptTypeID: string;
+        readonly AuthorityTierID?: string | null;
         readonly Name: string;
         readonly Description: string;
         readonly Specification?: string | null;
@@ -321,6 +333,7 @@ export async function CreateWave5Concept(
     concept.NewRecord();
     concept.GraphID = opts.GraphID;
     concept.ConceptTypeID = opts.ConceptTypeID;
+    concept.AuthorityTierID = opts.AuthorityTierID ?? null;
     concept.Name = opts.Name;
     concept.Description = opts.Description;
     concept.Specification = opts.Specification ?? null;
@@ -374,6 +387,7 @@ export async function RecordConceptProposalWithRequest(
         readonly ProposingModelID: string;
         readonly SourceTrustCeiling?: MJAIAgentLearningCycleProposalEntity['SourceTrustCeiling'];
         readonly Sources?: readonly CanonProposalSourceInput[];
+        readonly ScoringSignals?: CanonProposalScoringSignals;
         readonly ProposerUser: UserInfo;
     },
 ): Promise<RecordedCanonProposal> {
@@ -389,6 +403,7 @@ export async function RecordConceptProposalWithRequest(
             ProblemKey: opts.ProblemKey,
             SourceTrustCeiling: opts.SourceTrustCeiling ?? 'Verified Active',
             Sources: opts.Sources,
+            ScoringSignals: opts.ScoringSignals,
             ProposingModelID: opts.ProposingModelID,
             AppliedGraphConceptID: opts.ConceptID,
             ProposedPayload: {

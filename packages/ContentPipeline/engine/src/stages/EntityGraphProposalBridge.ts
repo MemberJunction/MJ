@@ -115,7 +115,6 @@ export async function RecordPipelineConceptProposal(
             },
             Sources: sources,
             ScoringSignals: {
-                ConceptTypeName: concept.ConceptType,
                 ExtractionConfidence: concept.Confidence,
             },
             ReviewRequest: {
@@ -190,7 +189,6 @@ export async function RecordPipelineEdgeProposal(
             Sources: sources,
             ScoringSignals: {
                 ExtractionConfidence: edgeEntity.Confidence ?? undefined,
-                ContradictsApproved: isContradictsEdge,
             },
             ReviewRequest: {
                 RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,

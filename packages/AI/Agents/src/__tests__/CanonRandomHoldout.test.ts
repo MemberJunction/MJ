@@ -180,6 +180,27 @@ describe('CanonRandomHoldout (Slice 5.5 / D34)', () => {
         expect(keptRes.KeptConcepts).toHaveLength(2);
         expect(keptRes.WithheldConceptIDs).toEqual([]);
     });
+
+    it('Finding 629: deterministic v2 FNV-1a+Murmur3 bucketing matches empirical holdout rates within tolerance across 2,000 runs', () => {
+        const sampleCount = 2000;
+        let firedAt25 = 0;
+        let firedAt10 = 0;
+        for (let i = 0; i < sampleCount; i++) {
+            const runId = `80000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+            if (ShouldApplyRandomHoldoutForClass(runId, 'Create Canon Concept:Term', 0.25)) {
+                firedAt25++;
+            }
+            if (ShouldApplyRandomHoldoutForClass(runId, 'Create Canon Concept:Term', 0.1)) {
+                firedAt10++;
+            }
+        }
+        const rate25 = firedAt25 / sampleCount;
+        const rate10 = firedAt10 / sampleCount;
+        expect(rate25).toBeGreaterThanOrEqual(0.21);
+        expect(rate25).toBeLessThanOrEqual(0.29);
+        expect(rate10).toBeGreaterThanOrEqual(0.07);
+        expect(rate10).toBeLessThanOrEqual(0.13);
+    });
 });
 
 describe('D28 [Provisional] concept & edge rendering and ranking (CanonContextFormatting)', () => {

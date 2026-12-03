@@ -2,7 +2,7 @@
  * Unit tests for CanonProposalLedger, LearningCycleProposalMaterializer & DomainProposalWriter
  * (Slice 4.2, D43, D68, Frozen Test #8, Findings 412–426).
  */
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     CompositeKey,
     ServerOperationScopeManager,
@@ -230,6 +230,7 @@ function makeInMemoryProvider(opts?: {
     const entitiesList = [
         { ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs', PrimaryKeys: pk },
         { ID: CONCEPTS_ENTITY_ID, Name: 'MJ: Graph Concepts', PrimaryKeys: pk },
+        { ID: '44444444-4444-4444-8444-444444444448', Name: 'MJ: Graph Edges', PrimaryKeys: pk },
         { ID: CHUNKS_ENTITY_ID, Name: 'MJ: Content Item Chunks', PrimaryKeys: pk },
         { ID: ENTITIES_ENTITY_ID, Name: 'MJ: Entities', PrimaryKeys: pk },
         { ID: PERMISSIONS_ENTITY_ID, Name: 'MJ: Graph Permissions', PrimaryKeys: pk },
@@ -632,7 +633,37 @@ function makeInMemoryProvider(opts?: {
     };
 }
 
+beforeEach(() => {
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(OWNER_STEWARD);
+});
+
+afterEach(() => {
+    vi.restoreAllMocks();
+});
+
 describe('CanonProposalLedger', () => {
+    it('Finding 624: refuses Revise Concept / Deprecate Concept / Add Synonym / Update Concept Profile without relational AppliedGraphConceptID', async () => {
+        const env = makeInMemoryProvider();
+        for (const pt of ['Revise Concept', 'Deprecate Concept', 'Add Synonym', 'Update Concept Profile'] as const) {
+            await expect(
+                RecordCanonProposal(
+                    {
+                        ProposalType: pt,
+                        SamplerStrategy: 'Document Extraction',
+                        GraphID: GRAPH_ID,
+                        Title: `Missing target ${pt}`,
+                        Claim: `Claim for ${pt}`,
+                        Rationale: 'Test',
+                        ProblemKey: `test:624:${pt}`,
+                        ProposedPayload: { graphId: GRAPH_ID, conceptId: CONCEPT_ID },
+                    },
+                    PROPOSER_USER,
+                    env.provider,
+                ),
+            ).rejects.toThrow(/AppliedGraphConceptID/);
+        }
+    });
+
     it('computes monotonic minimum SourceTrustCeiling (lowest tier when sources array is empty, Finding 423) and deterministic 64-char ClaimHash', async () => {
         expect(ComputeMonotonicSourceTrustCeiling([])).toBe('Untrusted External');
         expect(ComputeMonotonicSourceTrustCeiling([], 'Approved Canon')).toBe('Untrusted External');

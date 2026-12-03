@@ -22,8 +22,6 @@ import {
     EvaluateAuthorizationChecks,
     GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION,
     GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION,
-    GRAPH_PROPOSAL_AI_REVIEWER_APPROVAL_OPERATION,
-    GRAPH_PROPOSAL_POLICY_APPROVAL_OPERATION,
     GraphEngine,
     IsGraphDataProvider,
     MJGraphEdgeEntity,
@@ -38,6 +36,11 @@ import {
     CollectAffectedGraphIds,
     ResolveStoredGraphId,
 } from './graphPermissionGuard';
+import {
+    ResolveProposalAutoApprovalScope,
+    VerifyAutoApprovalInEntityServerAsync,
+    type GraphProposalAutoApprovalScope,
+} from './canonAutoPromotionServerGuard';
 
 /** Maximum character length permitted for `SourceRecordID` and `TargetRecordID`. */
 export const MAX_GRAPH_EDGE_RECORD_ID_LENGTH = 400;
@@ -400,20 +403,22 @@ export function IsInGraphPipelineApprovalScope(user: UserInfo | undefined): bool
     return ServerOperationScopeManager.Instance.IsOperationActive([GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION], GRAPH_EDGES_ENTITY_NAME, user);
 }
 
-/** Returns `'AI Reviewer'` or `'Policy'` when inside a Slice 5.3 non-human proposal approval scope bound to this edge (D42). */
+/** Resolves an active Slice 5.3 auto-approval scope for a SAVED edge (Findings 587 & 588). */
+export function ResolveGraphEdgeProposalAutoApprovalScope(
+    edgeId: string | null | undefined,
+    isSaved: boolean,
+    user: UserInfo | undefined,
+): GraphProposalAutoApprovalScope | null {
+    return ResolveProposalAutoApprovalScope(GRAPH_EDGES_ENTITY_NAME, edgeId, isSaved, user);
+}
+
+/** Returns `'AI Reviewer'` or `'Policy'` when inside a Slice 5.3 auto-approval scope bound to this saved edge (D42 / Finding 588). */
 export function ResolveGraphEdgeProposalAutoApprovalMode(
     edgeId: string | null | undefined,
     isSaved: boolean,
     user: UserInfo | undefined,
 ): 'Policy' | 'AI Reviewer' | null {
-    if (!user) return null;
-    const match = (op: string): boolean => {
-        const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame([op], GRAPH_EDGES_ENTITY_NAME, user);
-        return Boolean(frame && frame.source === 'ServerEngine' && (!isSaved || (frame.targetRecordId != null && edgeId != null && UUIDsEqual(frame.targetRecordId, edgeId))));
-    };
-    if (match(GRAPH_PROPOSAL_AI_REVIEWER_APPROVAL_OPERATION)) return 'AI Reviewer';
-    if (match(GRAPH_PROPOSAL_POLICY_APPROVAL_OPERATION)) return 'Policy';
-    return null;
+    return ResolveProposalAutoApprovalScope(GRAPH_EDGES_ENTITY_NAME, edgeId, isSaved, user)?.Mode ?? null;
 }
 
 /**
@@ -799,20 +804,22 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
         approvalInput: GraphEdgeApprovalInput,
         provider: GraphDataProvider,
     ): Promise<GraphEdgeApprovalVerdict> {
-        if (!GraphEdgeSaveNeedsApproval(approvalInput) || IsPipelinePolicyApprovedCreate(approvalInput) || IsProposalAutoApprovedEdgeTransition(approvalInput)) {
+        if (!GraphEdgeSaveNeedsApproval(approvalInput) || IsPipelinePolicyApprovedCreate(approvalInput)) {
             return { Error: null, ShouldStampReview: false };
         }
-        const globalDenial = ApproveEdgesDenialReason(approvalInput.User, approvalInput.Authorizations);
-        const denial = await CheckGraphApproveAuthorization(
-            approvalInput.User,
-            CollectAffectedGraphIds(this),
-            provider,
-            globalDenial,
-        );
-        if (denial) {
-            return { Error: approvalError(denial, approvalInput.NextStatus), ShouldStampReview: false };
+        const autoScope = ResolveGraphEdgeProposalAutoApprovalScope(this.ID, this.IsSaved, approvalInput.User);
+        if (autoScope) {
+            const autoErr = await VerifyAutoApprovalInEntityServerAsync(
+                { Kind: 'Edge', ID: this.ID, GraphID: this.GraphID, GraphIDChanged: Boolean(this.GetFieldByName('GraphID')?.Dirty), IsSaved: this.IsSaved, PreviousStatus: approvalInput.PreviousStatus, NextStatus: approvalInput.NextStatus },
+                autoScope.Mode,
+                autoScope.OperationToken,
+                provider,
+            );
+            return { Error: autoErr, ShouldStampReview: false };
         }
-        return { Error: null, ShouldStampReview: true };
+        const globalDenial = ApproveEdgesDenialReason(approvalInput.User, approvalInput.Authorizations);
+        const denial = await CheckGraphApproveAuthorization(approvalInput.User, CollectAffectedGraphIds(this), provider, globalDenial);
+        return denial ? { Error: approvalError(denial, approvalInput.NextStatus), ShouldStampReview: false } : { Error: null, ShouldStampReview: true };
     }
 
     private async evaluateUseAccessErrorAsync(provider: GraphDataProvider): Promise<ValidationErrorInfo | null> {
@@ -874,26 +881,18 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
         }
 
         if (!this.IsSaved) {
-            if (this.ApprovalMode != null || this.GetFieldByName('ApprovalMode')?.Dirty) {
-                return this.clientStampError('ApprovalMode', this.ApprovalMode);
-            }
-            if (this.ApprovedByUserID != null || this.GetFieldByName('ApprovedByUserID')?.Dirty) {
-                return this.clientStampError('ApprovedByUserID', this.ApprovedByUserID);
-            }
-            if (this.ApprovedAt != null || this.GetFieldByName('ApprovedAt')?.Dirty) {
-                return this.clientStampError('ApprovedAt', this.ApprovedAt);
+            for (const fieldName of EDGE_APPROVAL_STAMP_FIELDS) {
+                const value = fieldName === 'ApprovalMode' ? this.ApprovalMode : fieldName === 'ApprovedByUserID' ? this.ApprovedByUserID : this.ApprovedAt;
+                if (value != null || this.GetFieldByName(fieldName)?.Dirty) {
+                    return this.clientStampError(fieldName, value);
+                }
             }
             return null;
         }
 
         for (const fieldName of EDGE_APPROVAL_STAMP_FIELDS) {
-            const field = this.GetFieldByName(fieldName);
-            if (field?.Dirty) {
-                const value = fieldName === 'ApprovalMode'
-                    ? this.ApprovalMode
-                    : fieldName === 'ApprovedByUserID'
-                        ? this.ApprovedByUserID
-                        : this.ApprovedAt;
+            if (this.GetFieldByName(fieldName)?.Dirty) {
+                const value = fieldName === 'ApprovalMode' ? this.ApprovalMode : fieldName === 'ApprovedByUserID' ? this.ApprovedByUserID : this.ApprovedAt;
                 return this.clientStampError(fieldName, value);
             }
         }

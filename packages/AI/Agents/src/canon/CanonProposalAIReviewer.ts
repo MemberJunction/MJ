@@ -21,10 +21,17 @@ import {
     LogWarning,
     Metadata,
     RunView,
+    ServerOperationScopeManager,
     type IMetadataProvider,
     type UserInfo,
 } from '@memberjunction/core';
-import type { MJAIAgentLearningCycleProposalEntity } from '@memberjunction/core-entities';
+import {
+    ApplyAutomaticProposalPromotion,
+    GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
+    GRAPH_PROPOSAL_OVERRULE_STAMP_OPERATION,
+    type AutomaticProposalPromotionResult,
+    type MJAIAgentLearningCycleProposalEntity,
+} from '@memberjunction/core-entities';
 import { AIPromptParams } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
@@ -163,6 +170,8 @@ export interface ReviewCanonProposalWithAIParams {
     readonly ReviewedAt?: Date;
     /** When `false`, stamps fields in memory without calling `Proposal.Save()` (default `true`). */
     readonly SaveProposal?: boolean;
+    /** When `true` (default), attempts governed automatic promotion via `ApplyAutomaticProposalPromotion` after an `Approve` verdict when the provider supports entity transactions (Slice 5.3 / Finding 586). */
+    readonly AutoPromoteAfterReview?: boolean;
     readonly ContextUser: UserInfo;
     readonly Provider?: IMetadataProvider;
 }
@@ -175,6 +184,7 @@ export interface ReviewCanonProposalWithAIResult {
     readonly RawConfidence: number;
     readonly CalibratedConfidence: number;
     readonly CalibrationContext: CanonOverruleCalibrationContext;
+    readonly AutoPromotionResult: AutomaticProposalPromotionResult | null;
 }
 
 /** Result returned by {@link RecordHumanOverrule}. */
@@ -648,20 +658,54 @@ export async function ReviewCanonProposalWithAI(
         ForceHideRecommendation: params.ForceHideRecommendation,
     });
 
-    proposal.AIReviewerModelID = effectiveReviewerModelId;
-    proposal.AIReviewerDecision = modelOutput.Decision;
-    proposal.AIReviewerRationale = modelOutput.Rationale;
-    proposal.AIReviewerConfidence = calibratedConfidence;
-    proposal.AIReviewedAt = params.ReviewedAt ?? new Date();
-    proposal.ReviewBrief = JSON.stringify(brief);
-
     if (params.SaveProposal !== false) {
-        const saved = await proposal.Save();
+        proposal.AIReviewerModelID = effectiveReviewerModelId;
+        proposal.AIReviewerDecision = modelOutput.Decision;
+        proposal.AIReviewerRationale = modelOutput.Rationale;
+        proposal.AIReviewerConfidence = calibratedConfidence;
+        proposal.AIReviewedAt = params.ReviewedAt ?? new Date();
+        proposal.ReviewBrief = JSON.stringify(brief);
+
+        const saved = await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+                userId: proposal.ContextCurrentUser?.ID ?? params.ContextUser.ID,
+                targetRecordId: proposal.ID,
+            },
+            () => proposal.Save(),
+        );
         if (!saved) {
             throw new Error(
                 `ReviewCanonProposalWithAI: failed saving proposal '${proposal.ID}': ${proposal.LatestResult?.CompleteMessage ?? 'unknown error'}`,
             );
         }
+    }
+
+    // Slice 5.3 / Finding 586: automatically evaluate governed promotion when an independent
+    // AI Reviewer approves a persisted Awaiting Approval proposal on a transactional provider.
+    let autoPromotionResult: AutomaticProposalPromotionResult | null = null;
+    const providerForAuto = params.Provider;
+    const providerSupportsEntityTx =
+        providerForAuto != null &&
+        'SupportsEntityTransactions' in providerForAuto &&
+        (providerForAuto as { SupportsEntityTransactions?: boolean }).SupportsEntityTransactions === true &&
+        'BeginEntityTransaction' in providerForAuto;
+    if (
+        params.SaveProposal !== false &&
+        params.AutoPromoteAfterReview !== false &&
+        modelOutput.Decision === 'Approve' &&
+        proposal.Status === 'Awaiting Approval' &&
+        (proposal.AppliedGraphConceptID || proposal.AppliedGraphEdgeID) &&
+        providerSupportsEntityTx &&
+        providerForAuto
+    ) {
+        autoPromotionResult = await ApplyAutomaticProposalPromotion(
+            { Proposal: proposal, Now: params.ReviewedAt },
+            params.ContextUser,
+            providerForAuto,
+        );
     }
 
     return {
@@ -671,6 +715,7 @@ export async function ReviewCanonProposalWithAI(
         RawConfidence: rawConfidence,
         CalibratedConfidence: calibratedConfidence,
         CalibrationContext: calibrationContext,
+        AutoPromotionResult: autoPromotionResult,
     };
 }
 
@@ -705,7 +750,16 @@ export async function RecordHumanOverrule(
     proposal.HumanOverruleReason = trimmedReason;
     let saved = false;
     if (options?.SaveProposal !== false) {
-        saved = await proposal.Save();
+        saved = await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_OVERRULE_STAMP_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+                userId: proposal.ContextCurrentUser?.ID ?? _contextUser.ID,
+                targetRecordId: proposal.ID,
+            },
+            () => proposal.Save(),
+        );
         if (!saved) {
             throw new Error(
                 `RecordHumanOverrule: failed saving overrule reason for proposal '${proposal.ID}': ${proposal.LatestResult?.CompleteMessage ?? 'unknown error'}`,

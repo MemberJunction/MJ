@@ -138,7 +138,7 @@ export function ShouldApplyRandomHoldoutForClass(
     }
     const normRunId = NormalizeUUID(runId ?? '').trim();
     const normClass = (decisionClass ?? '').trim().toLowerCase() || 'default';
-    const bucket = deterministicBucketHash32(`canon:random-holdout:v1:${normRunId}:${normClass}`) % HOLDOUT_HASH_MODULO;
+    const bucket = deterministicBucketHash32(`canon:random-holdout:v2:${normRunId}:${normClass}`) % HOLDOUT_HASH_MODULO;
     const threshold = Math.round(clampedRate * HOLDOUT_HASH_MODULO);
     return bucket < threshold;
 }

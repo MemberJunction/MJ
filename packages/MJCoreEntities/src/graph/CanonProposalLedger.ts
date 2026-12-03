@@ -43,7 +43,9 @@ import {
 import { GraphEngine } from './GraphEngine';
 import { GRAPH_PROPOSAL_SCORE_STAMP_OPERATION, StampProposalImpactAndConfidence } from './CanonProposalScorer';
 import {
+    PROPOSAL_TYPES_REQUIRING_CONCEPT_TARGET,
     ResolveCanonProposalScoringInput,
+    type AuthoritativeProposalFacts,
     type CanonProposalScoringSignals,
 } from './CanonProposalScoringInputsResolver';
 import type {
@@ -590,17 +592,18 @@ function assertProposerInitialStatus(status: string): ProposerInitialStatus {
     return status as ProposerInitialStatus;
 }
 
-/**
- * Writes a proposal row to `MJ: AI Agent Learning Cycle Proposals`, its exclusive-arc source rows
- * to `MJ: AI Agent Learning Cycle Proposal Sources`, and optionally a linked non-waking
- * `MJ: AI Agent Requests` review request — all atomically in one database transaction (Findings 412,
- * 414, 416, 423, 426).
- */
-export async function RecordCanonProposal(
+interface ValidatedRecordProposalInput {
+    readonly initialStatus: ProposerInitialStatus;
+    readonly title: string;
+    readonly claim: string;
+    readonly rationale: string;
+    readonly problemKey: string;
+}
+
+function validateRecordProposalInput(
     input: RecordCanonProposalInput,
-    contextUser: UserInfo,
     provider: IMetadataProvider,
-): Promise<RecordedCanonProposal> {
+): ValidatedRecordProposalInput {
     if (!HasProposalLedgerEntity(provider)) {
         throw new Error(
             `RecordCanonProposal requires '${PROPOSAL_LEDGER_ENTITY}' metadata to be loaded; refusing to write unlinked rows.`,
@@ -614,39 +617,20 @@ export async function RecordCanonProposal(
     if (!title || !claim || !rationale || !problemKey) {
         throw new Error('RecordCanonProposal requires non-empty Title, Claim, Rationale, and ProblemKey.');
     }
-
-    const graphsEntityID = provider.EntityByName?.('MJ: Graphs')?.ID ?? null;
-    const resolvedGraphID = await resolveProposalTargetGraphID(input, graphsEntityID, contextUser, provider);
-
-    // Finding 463: ALWAYS derive ClaimHash on the server from canonical proposal fields —
-    // never trust a caller-supplied ClaimHash to skip D68 rejection dedup.
-    const claimHash = await ComputeCanonProposalClaimHash(input.ProposalType, resolvedGraphID, `${problemKey}|${claim}`);
-
-    // D68 / Finding 423: refuse re-proposing claims matching a previously Rejected proposal.
-    if (await HasRejectedProposalWithClaimHash(claimHash, contextUser, provider)) {
+    if (PROPOSAL_TYPES_REQUIRING_CONCEPT_TARGET.has(input.ProposalType) && !input.AppliedGraphConceptID?.trim()) {
         throw new Error(
-            `D68 duplicate rejection: a proposal with ClaimHash '${claimHash}' was previously Rejected and cannot be proposed again.`,
+            `RecordCanonProposal refused: ProposalType '${input.ProposalType}' requires relational AppliedGraphConceptID; payload-only conceptId targets are not permitted (Finding 624).`,
         );
     }
+    return { initialStatus, title, claim, rationale, problemKey };
+}
 
-    const sources = input.Sources ?? [];
-    const trustCeiling = ComputeMonotonicSourceTrustCeiling(
-        sources.map((s) => s.TrustTier),
-        input.SourceTrustCeiling,
-    );
-
-    // Record the proposing user immutably inside ProposedPayload (frozen while Awaiting Approval)
-    // as well as proposal.UserID so settlement can unconditionally refuse proposer self-approval (Finding 416).
-    const payloadWithProposer: ProposalJsonObject = {
-        ...input.ProposedPayload,
-        ...(resolvedGraphID ? { graphId: resolvedGraphID } : {}),
-        proposedByUserId: contextUser.ID,
-    };
-
-    // Findings 478 & 556: whenever a proposal is a graph proposal type or targets a graph concept/edge,
-    // ALWAYS stamp PrimaryScopeEntityID = MJ: Graphs and PrimaryScopeRecordID = graphId so settlement
-    // and withdrawal derive target graphs strictly from relational scope columns and graph Approve
-    // holders never lose visibility if the concept/edge is later deleted or retracted.
+function resolveEffectiveProposalScope(
+    input: RecordCanonProposalInput,
+    title: string,
+    graphsEntityID: string | null,
+    resolvedGraphID: string | null,
+): { readonly primaryScopeEntityID: string | null; readonly primaryScopeRecordID: string | null } {
     const isGraphProposalType = SUPPORTED_GRAPH_PROPOSAL_TYPES.has(input.ProposalType);
     const targetsGraphRow = Boolean(input.AppliedGraphConceptID || input.AppliedGraphEdgeID);
     if (isGraphProposalType && !targetsGraphRow && resolvedGraphID && !graphsEntityID) {
@@ -660,21 +644,132 @@ export async function RecordCanonProposal(
             targetsGraphRow ||
             !input.PrimaryScopeEntityID ||
             UUIDsEqual(input.PrimaryScopeEntityID, graphsEntityID!));
-    const effectivePrimaryScopeEntityID = shouldStampGraphScope
-        ? graphsEntityID
-        : (input.PrimaryScopeEntityID ?? null);
-    const effectivePrimaryScopeRecordID = shouldStampGraphScope
-        ? resolvedGraphID
-        : (input.PrimaryScopeRecordID ?? null);
+    return {
+        primaryScopeEntityID: shouldStampGraphScope ? graphsEntityID : (input.PrimaryScopeEntityID ?? null),
+        primaryScopeRecordID: shouldStampGraphScope ? resolvedGraphID : (input.PrimaryScopeRecordID ?? null),
+    };
+}
 
+function resolveInitialD61RouteAndOffering(
+    facts: AuthoritativeProposalFacts,
+    effectiveDistinctUserCount: number,
+    requestedStatus: ProposerInitialStatus,
+    reviewRequest: CreateProposalReviewRequestOptions | undefined,
+): {
+    readonly effectiveStatus: ProposerInitialStatus;
+    readonly effectiveReviewRequest: CreateProposalReviewRequestOptions | undefined;
+    readonly promotionRoute: NonNullable<MJAIAgentLearningCycleProposalEntity['PromotionRoute']>;
+} {
+    if (facts.SourceKind === 'OrganizingPolicy') {
+        return { effectiveStatus: requestedStatus, effectiveReviewRequest: reviewRequest, promotionRoute: 'Named Owner' };
+    }
+    if (facts.SourceKind === 'EmployeeStatement' && !facts.HasDocumentSource && effectiveDistinctUserCount < 2) {
+        return { effectiveStatus: 'Draft', effectiveReviewRequest: undefined, promotionRoute: 'Human' };
+    }
+    return { effectiveStatus: requestedStatus, effectiveReviewRequest: reviewRequest, promotionRoute: 'Human' };
+}
+
+/**
+ * Writes a proposal row to `MJ: AI Agent Learning Cycle Proposals`, its exclusive-arc source rows
+ * to `MJ: AI Agent Learning Cycle Proposal Sources`, and optionally a linked non-waking
+ * `MJ: AI Agent Requests` review request — all atomically in one database transaction (Findings 412,
+ * 414, 416, 423, 426, 586, 624, 628).
+ */
+export async function RecordCanonProposal(
+    input: RecordCanonProposalInput,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<RecordedCanonProposal> {
+    const validated = validateRecordProposalInput(input, provider);
+    const graphsEntityID = provider.EntityByName?.('MJ: Graphs')?.ID ?? null;
+    const resolvedGraphID = await resolveProposalTargetGraphID(input, graphsEntityID, contextUser, provider);
+    const claimHash = await ComputeCanonProposalClaimHash(
+        input.ProposalType,
+        resolvedGraphID,
+        `${validated.problemKey}|${validated.claim}`,
+    );
+
+    if (await HasRejectedProposalWithClaimHash(claimHash, contextUser, provider)) {
+        throw new Error(
+            `D68 duplicate rejection: a proposal with ClaimHash '${claimHash}' was previously Rejected and cannot be proposed again.`,
+        );
+    }
+
+    const sources = input.Sources ?? [];
+    const trustCeiling = ComputeMonotonicSourceTrustCeiling(
+        sources.map((s) => s.TrustTier),
+        input.SourceTrustCeiling,
+    );
+    const payloadWithProposer: ProposalJsonObject = {
+        ...input.ProposedPayload,
+        ...(resolvedGraphID ? { graphId: resolvedGraphID } : {}),
+        proposedByUserId: contextUser.ID,
+    };
+    const scope = resolveEffectiveProposalScope(input, validated.title, graphsEntityID, resolvedGraphID);
+    const effectiveDistinctUserCount =
+        typeof input.DistinctUserCount === 'number' && Number.isFinite(input.DistinctUserCount)
+            ? Math.max(0, Math.floor(input.DistinctUserCount))
+            : contextUser.ID
+              ? 1
+              : 0;
+
+    const { ScoringInput: scoringInput, Facts: facts } = await ResolveCanonProposalScoringInput(
+        {
+            ProposalType: input.ProposalType,
+            GraphID: resolvedGraphID,
+            SourceTrustCeiling: trustCeiling,
+            AppliedGraphConceptID: input.AppliedGraphConceptID ?? null,
+            AppliedGraphEdgeID: input.AppliedGraphEdgeID ?? null,
+            ProposedPayload: payloadWithProposer,
+            PendingSources: sources,
+            DistinctUserCount: effectiveDistinctUserCount,
+            ScoringSignals: input.ScoringSignals ?? null,
+        },
+        contextUser,
+        provider,
+    );
+    const d61 = resolveInitialD61RouteAndOffering(
+        facts,
+        effectiveDistinctUserCount,
+        validated.initialStatus,
+        input.ReviewRequest,
+    );
+
+    return persistProposalAndSourcesInTx({
+        input,
+        validated,
+        claimHash,
+        trustCeiling,
+        payloadWithProposer,
+        scope,
+        effectiveDistinctUserCount,
+        scoringInput,
+        d61,
+        sources,
+        contextUser,
+        provider,
+    });
+}
+
+async function persistProposalAndSourcesInTx(ctx: {
+    readonly input: RecordCanonProposalInput;
+    readonly validated: ValidatedRecordProposalInput;
+    readonly claimHash: string;
+    readonly trustCeiling: CanonProposalTrustCeiling;
+    readonly payloadWithProposer: ProposalJsonObject;
+    readonly scope: { readonly primaryScopeEntityID: string | null; readonly primaryScopeRecordID: string | null };
+    readonly effectiveDistinctUserCount: number;
+    readonly scoringInput: Parameters<typeof StampProposalImpactAndConfidence>[1];
+    readonly d61: ReturnType<typeof resolveInitialD61RouteAndOffering>;
+    readonly sources: readonly CanonProposalSourceInput[];
+    readonly contextUser: UserInfo;
+    readonly provider: IMetadataProvider;
+}): Promise<RecordedCanonProposal> {
+    const { input, validated, claimHash, trustCeiling, payloadWithProposer, scope, d61, sources, contextUser, provider } = ctx;
     return RunInEntityTransaction(toTransactableProvider(provider), async () => {
         let approvalRequestID: string | null = null;
-        if (input.ReviewRequest) {
-            const request = await createNonWakingProposalReviewRequest(
-                input.ReviewRequest,
-                contextUser,
-                provider,
-            );
+        if (d61.effectiveReviewRequest) {
+            const request = await createNonWakingProposalReviewRequest(d61.effectiveReviewRequest, contextUser, provider);
             approvalRequestID = request.ID;
         }
 
@@ -683,23 +778,22 @@ export async function RecordCanonProposal(
         proposal.LearningCycleID = input.LearningCycleID ?? null;
         proposal.TargetAgentID = input.TargetAgentID ?? null;
         proposal.CompanyID = input.CompanyID ?? null;
-        // Finding 449: always stamp UserID from the authenticated caller (ignore caller-supplied UserID).
         proposal.UserID = contextUser.ID;
-        proposal.PrimaryScopeEntityID = effectivePrimaryScopeEntityID ?? null;
-        proposal.PrimaryScopeRecordID = effectivePrimaryScopeRecordID ?? null;
+        proposal.PrimaryScopeEntityID = scope.primaryScopeEntityID;
+        proposal.PrimaryScopeRecordID = scope.primaryScopeRecordID;
         proposal.ProposalType = input.ProposalType;
         proposal.SamplerStrategy = input.SamplerStrategy;
-        proposal.Title = title;
-        proposal.Claim = claim;
+        proposal.Title = validated.title;
+        proposal.Claim = validated.claim;
         proposal.TestablePrediction = input.TestablePrediction ?? null;
         proposal.ProposedPayload = JSON.stringify(payloadWithProposer);
         proposal.ClaimHash = claimHash;
         proposal.SourceTrustCeiling = trustCeiling;
-        proposal.ProblemKey = problemKey;
+        proposal.ProblemKey = validated.problemKey;
         proposal.ProblemSummary = input.ProblemSummary ?? null;
-        proposal.Rationale = rationale;
+        proposal.Rationale = validated.rationale;
         proposal.ProposingModelID = input.ProposingModelID ?? null;
-        proposal.Status = initialStatus;
+        proposal.Status = d61.effectiveStatus;
         proposal.ApprovalRequestID = approvalRequestID;
         proposal.AppliedGraphConceptID = input.AppliedGraphConceptID ?? null;
         proposal.AppliedGraphEdgeID = input.AppliedGraphEdgeID ?? null;
@@ -707,93 +801,78 @@ export async function RecordCanonProposal(
         proposal.AppliedSkillID = input.AppliedSkillID ?? null;
         proposal.AppliedEntityID = input.AppliedEntityID ?? null;
         proposal.AppliedRecordID = input.AppliedRecordID ?? null;
+        proposal.DistinctUserCount = ctx.effectiveDistinctUserCount;
+        proposal.PromotionRoute = d61.promotionRoute;
+        StampProposalImpactAndConfidence(proposal, ctx.scoringInput);
 
-        // Slice 5.1 (D29): ALWAYS resolve authoritative DB/metadata inputs and stamp deterministic
-        // ImpactLevel, ImpactInputs, ConfidenceScore, and ConfidenceInputs inside the server score frame.
-        const effectiveDistinctUserCount =
-            typeof input.DistinctUserCount === 'number' && Number.isFinite(input.DistinctUserCount)
-                ? Math.max(0, Math.floor(input.DistinctUserCount))
-                : contextUser.ID
-                  ? 1
-                  : 0;
-        proposal.DistinctUserCount = effectiveDistinctUserCount;
-        const scoringInput = await ResolveCanonProposalScoringInput(
-            {
-                ProposalType: input.ProposalType,
-                SourceTrustCeiling: trustCeiling,
-                AppliedGraphConceptID: input.AppliedGraphConceptID ?? null,
-                AppliedGraphEdgeID: input.AppliedGraphEdgeID ?? null,
-                ProposedPayload: payloadWithProposer,
-                EvidenceSourceCount: sources.length,
-                DistinctUserCount: effectiveDistinctUserCount,
-                ScoringSignals: input.ScoringSignals ?? null,
-            },
-            contextUser,
-            provider,
-        );
-        StampProposalImpactAndConfidence(proposal, scoringInput);
-
-        // Findings 448, 501 & 589: stamping score columns requires GRAPH_PROPOSAL_SCORE_STAMP_OPERATION,
-        // and stamping ApprovalRequestID on create ALSO requires BOTH the server-only bind scope
-        // AND the private ledger-created-request scope carrying the exact request ID created in this tx.
-        const saveProposalInScope = (): Promise<boolean> =>
-            ServerOperationScopeManager.Instance.RunWithAuthority(
-                {
-                    operationKey: GRAPH_PROPOSAL_SCORE_STAMP_OPERATION,
-                    source: 'ServerEngine',
-                    allowedEntities: [PROPOSAL_LEDGER_ENTITY],
-                    userId: contextUser.ID,
-                },
-                () =>
-                    approvalRequestID
-                        ? runWithLedgerCreatedApprovalRequestScope(approvalRequestID, contextUser.ID, () =>
-                              ServerOperationScopeManager.Instance.RunWithAuthority(
-                                  {
-                                      operationKey: GRAPH_PROPOSAL_BIND_APPROVAL_REQUEST_OPERATION,
-                                      source: 'ServerEngine',
-                                      allowedEntities: [PROPOSAL_LEDGER_ENTITY],
-                                      userId: contextUser.ID,
-                                      operationToken: approvalRequestID,
-                                  },
-                                  () => proposal.Save(),
-                              ),
-                          )
-                        : proposal.Save(),
-            );
-        const saved = await saveProposalInScope();
+        const saved = await saveCreatedProposalInServerScopes(proposal, approvalRequestID, contextUser.ID);
         if (!saved) {
-            const msg = `RecordCanonProposal failed saving '${title}': ${proposal.LatestResult?.CompleteMessage ?? 'unknown error'}`;
+            const msg = `RecordCanonProposal failed saving '${validated.title}': ${proposal.LatestResult?.CompleteMessage ?? 'unknown error'}`;
             LogError(msg);
             throw new Error(msg);
         }
 
-        const sourceIDs: string[] = [];
-        if (sources.length > 0) {
-            await ServerOperationScopeManager.Instance.RunWithAuthority(
-                {
-                    operationKey: GRAPH_PROPOSAL_CREATE_INITIAL_SOURCES_OPERATION,
-                    source: 'ServerEngine',
-                    allowedEntities: [PROPOSAL_SOURCE_ENTITY],
-                    userId: contextUser.ID,
-                    targetRecordId: proposal.ID,
-                },
-                async () => {
-                    for (const src of sources) {
-                        const sourceRow = await saveProposalSource(proposal.ID, src, contextUser, provider);
-                        sourceIDs.push(sourceRow.ID);
-                    }
-                },
-            );
-        }
-
-        return {
-            Proposal: proposal,
-            ProposalID: proposal.ID,
-            SourceIDs: sourceIDs,
-            ApprovalRequestID: approvalRequestID,
-            ClaimHash: claimHash,
-        };
+        const sourceIDs = await saveInitialProposalSourcesInTx(proposal.ID, sources, contextUser, provider);
+        return { Proposal: proposal, ProposalID: proposal.ID, SourceIDs: sourceIDs, ApprovalRequestID: approvalRequestID, ClaimHash: claimHash };
     });
+}
+
+function saveCreatedProposalInServerScopes(
+    proposal: MJAIAgentLearningCycleProposalEntity,
+    approvalRequestID: string | null,
+    userId: string,
+): Promise<boolean> {
+    return ServerOperationScopeManager.Instance.RunWithAuthority(
+        {
+            operationKey: GRAPH_PROPOSAL_SCORE_STAMP_OPERATION,
+            source: 'ServerEngine',
+            allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+            userId,
+        },
+        () =>
+            approvalRequestID
+                ? runWithLedgerCreatedApprovalRequestScope(approvalRequestID, userId, () =>
+                      ServerOperationScopeManager.Instance.RunWithAuthority(
+                          {
+                              operationKey: GRAPH_PROPOSAL_BIND_APPROVAL_REQUEST_OPERATION,
+                              source: 'ServerEngine',
+                              allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+                              userId,
+                              operationToken: approvalRequestID,
+                          },
+                          () => proposal.Save(),
+                      ),
+                  )
+                : proposal.Save(),
+    );
+}
+
+async function saveInitialProposalSourcesInTx(
+    proposalID: string,
+    sources: readonly CanonProposalSourceInput[],
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<string[]> {
+    const sourceIDs: string[] = [];
+    if (sources.length === 0) {
+        return sourceIDs;
+    }
+    await ServerOperationScopeManager.Instance.RunWithAuthority(
+        {
+            operationKey: GRAPH_PROPOSAL_CREATE_INITIAL_SOURCES_OPERATION,
+            source: 'ServerEngine',
+            allowedEntities: [PROPOSAL_SOURCE_ENTITY],
+            userId: contextUser.ID,
+            targetRecordId: proposalID,
+        },
+        async () => {
+            for (const src of sources) {
+                const sourceRow = await saveProposalSource(proposalID, src, contextUser, provider);
+                sourceIDs.push(sourceRow.ID);
+            }
+        },
+    );
+    return sourceIDs;
 }
 
 async function saveProposalSource(
@@ -1365,6 +1444,60 @@ async function lockAndReadRecordStatusInTx<TStatus extends string>(
         operationLabel,
     );
     return row.Status;
+}
+
+/** Locked snapshot of stored proposal columns read inside a promotion transaction (Finding 590). */
+export type LockedCanonProposalRow = Pick<
+    MJAIAgentLearningCycleProposalEntity,
+    | 'ID'
+    | 'Status'
+    | 'ProposalType'
+    | 'UserID'
+    | 'PrimaryScopeEntityID'
+    | 'PrimaryScopeRecordID'
+    | 'ProposedPayload'
+    | 'SourceTrustCeiling'
+    | 'DistinctUserCount'
+    | 'ProposingModelID'
+    | 'AIReviewerModelID'
+    | 'AIReviewerDecision'
+    | 'AppliedGraphConceptID'
+    | 'AppliedGraphEdgeID'
+    | 'ApprovalRequestID'
+>;
+
+/** Shared locked row read for `MJ: AI Agent Learning Cycle Proposals` during automatic promotion (Finding 590). */
+export function LockAndReadProposalRowInTx(
+    proposalID: string,
+    readUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<LockedCanonProposalRow> {
+    return lockAndReadRecordColumnsInTx<LockedCanonProposalRow>(
+        PROPOSAL_LEDGER_ENTITY,
+        'AIAgentLearningCycleProposal',
+        [
+            'ID',
+            'Status',
+            'ProposalType',
+            'UserID',
+            'PrimaryScopeEntityID',
+            'PrimaryScopeRecordID',
+            'ProposedPayload',
+            'SourceTrustCeiling',
+            'DistinctUserCount',
+            'ProposingModelID',
+            'AIReviewerModelID',
+            'AIReviewerDecision',
+            'AppliedGraphConceptID',
+            'AppliedGraphEdgeID',
+            'ApprovalRequestID',
+        ],
+        proposalID,
+        readUser,
+        provider,
+        'proposal',
+        'automatic promotion',
+    );
 }
 
 /** Shared locked status read for `MJ: AI Agent Learning Cycle Proposals` (Findings 499, 533 & 553). */

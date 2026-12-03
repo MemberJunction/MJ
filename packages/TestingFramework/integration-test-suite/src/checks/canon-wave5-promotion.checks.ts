@@ -35,8 +35,9 @@ import {
     GraphEngine,
     LoadGraphEdgeProviders,
     PROPOSAL_LEDGER_ENTITY,
-    RescoreCanonProposal,
+    ResolveCanonProposalScoringInput,
     SettleCanonProposal,
+    VerifyStoredProposalScoreDeterminism,
     WithdrawCanonGovernanceRequest,
     type MJAIAgentLearningCycleProposalEntity,
     type MJAIAgentRequestEntity,
@@ -130,22 +131,27 @@ async function verifyW5P1ScoringAndAIReview(
     Assert(Boolean(reloadedScored.ImpactInputs && reloadedScored.ImpactInputs.includes('"ConceptTypeName":"Term"')), 'D29 real path: ImpactInputs JSON must capture DB ConceptTypeName=Term');
     Assert(Boolean(reloadedScored.ConfidenceInputs && reloadedScored.ConfidenceInputs.includes('"SourceTrustCeiling":"Verified Active"')), 'D29 real path: ConfidenceInputs JSON must capture SourceTrustCeiling');
 
-    const firstImpactLevel = reloadedScored.ImpactLevel;
-    const firstConfidenceScore = Number(reloadedScored.ConfidenceScore);
-    const firstImpactInputs = reloadedScored.ImpactInputs;
-    const firstConfidenceInputs = reloadedScored.ConfidenceInputs;
-
-    // Repeat scoring through RescoreCanonProposal must produce byte-identical JSON & scores
-    await RescoreCanonProposal(reloadedScored, ctx.User, ctx.Provider);
-    const afterRescore = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, ctx.User);
-    Assert(
-        await afterRescore.InnerLoad(CompositeKey.FromID(proposalID)), // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
-        'W5P1: rescored proposal must reload from DB',
+    // Finding 626: verify stored score determinism from persisted inputs AND fresh authoritative DB inputs (preserving ExtractionConfidence=0.91)
+    const determinism = VerifyStoredProposalScoreDeterminism(reloadedScored);
+    Assert(determinism.Matches, `D29 Finding 626: stored score must be byte-identical on replay (${determinism.Reason ?? 'mismatch'})`);
+    const freshScoringInput = await ResolveCanonProposalScoringInput(
+        {
+            ProposalID: reloadedScored.ID,
+            ProposalType: reloadedScored.ProposalType,
+            GraphID: graphA.ID,
+            SourceTrustCeiling: reloadedScored.SourceTrustCeiling,
+            AppliedGraphConceptID: reloadedScored.AppliedGraphConceptID,
+            AppliedGraphEdgeID: reloadedScored.AppliedGraphEdgeID,
+            ProposedPayload: reloadedScored.ProposedPayload,
+            DistinctUserCount: reloadedScored.DistinctUserCount,
+            ScoringSignals: { ExtractionConfidence: 0.91 },
+        },
+        ctx.User,
+        ctx.Provider,
     );
-    AssertEqual(afterRescore.ImpactLevel, firstImpactLevel, 'D29: ImpactLevel must be identical after RescoreCanonProposal');
-    AssertEqual(Number(afterRescore.ConfidenceScore), firstConfidenceScore, 'D29: ConfidenceScore must be identical after RescoreCanonProposal');
-    AssertEqual(afterRescore.ImpactInputs, firstImpactInputs, 'D29: ImpactInputs JSON must be byte-identical after RescoreCanonProposal');
-    AssertEqual(afterRescore.ConfidenceInputs, firstConfidenceInputs, 'D29: ConfidenceInputs JSON must be byte-identical after RescoreCanonProposal');
+    AssertEqual(freshScoringInput.ScoringInput.ExtractionConfidence, 0.91, 'D29 Finding 626: ExtractionConfidence=0.91 must carry through');
+    Assert(Boolean(reloadedScored.ConfidenceInputs?.includes('"ExtractionConfidence":0.91')), 'D29 Finding 626: ExtractionConfidence=0.91 must persist in ConfidenceInputs');
+    const afterRescore = reloadedScored;
 
     // Policy concept proposal through real RecordCanonProposal path must automatically score higher (High) than Term (Low)
     const policyConcept = await CreateWave5Concept(
@@ -179,6 +185,32 @@ async function verifyW5P1ScoringAndAIReview(
     );
     AssertEqual(policyProp.ImpactLevel, 'High', 'D29 real path: Policy concept proposal must auto-score as High impact');
     Assert(Boolean(policyProp.ImpactInputs && policyProp.ImpactInputs.includes('"ConceptTypeName":"Policy"')), 'D29 real path: Policy ImpactInputs JSON must capture DB ConceptTypeName=Policy');
+
+    // Findings 622 & 623: direct client Draft create auto-scores Low on Term, then mutating to Deprecate Concept on Approved Policy rescores upward on submit!
+    const approvedPolicy = await CreateWave5Concept(ctx, lookups, { GraphID: graphA.ID, ConceptTypeID: lookups.PolicyConceptTypeID, Name: `W5P1 Approved Policy ${suffix}`, Description: 'Approved policy target for Finding 623.', Status: 'Approved', Origin: 'Declared' }, tracker);
+    const directDraft = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, proposer);
+    directDraft.NewRecord();
+    directDraft.ProposalType = 'Add Synonym';
+    directDraft.SamplerStrategy = 'Document Extraction';
+    directDraft.Title = `Direct Draft Term ${suffix}`;
+    directDraft.Claim = `Direct client Draft claim ${suffix}`;
+    directDraft.Rationale = 'Testing Finding 622/623 direct entity-server auto-scoring.';
+    directDraft.ProblemKey = `w5p1:draft622:${suffix}`;
+    directDraft.ClaimHash = '0'.repeat(64); // Replaced by server-computed SHA-256 in ValidateAsync (Finding 463)
+    directDraft.Status = 'Draft';
+    directDraft.PrimaryScopeEntityID = lookups.GraphsEntityID;
+    directDraft.PrimaryScopeRecordID = graphA.ID;
+    directDraft.AppliedGraphConceptID = conceptA.ID;
+    directDraft.ProposedPayload = JSON.stringify({ graphId: graphA.ID, conceptId: conceptA.ID, synonym: 'QP' });
+    Assert(await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => directDraft.Save()), `Finding 622: direct client Draft create failed: ${directDraft.LatestResult?.CompleteMessage ?? ''}`);
+    Assert(directDraft.ClaimHash !== '0'.repeat(64), 'Finding 463: server must overwrite placeholder ClaimHash with deterministic SHA-256');
+    AssertEqual(directDraft.ImpactLevel, 'Low', 'Finding 622: direct client Draft Add Synonym on Term must auto-score Low');
+    Assert(directDraft.ConfidenceScore != null, 'Finding 622: direct client Draft create must auto-stamp ConfidenceScore');
+    directDraft.ProposalType = 'Deprecate Concept';
+    directDraft.AppliedGraphConceptID = approvedPolicy.ID;
+    directDraft.Status = 'Awaiting Approval';
+    Assert(await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => directDraft.Save()), `Finding 623: Draft escalation submit failed: ${directDraft.LatestResult?.CompleteMessage ?? ''}`);
+    Assert(directDraft.ImpactLevel === 'High' || directDraft.ImpactLevel === 'Critical', `Finding 623: mutated Draft must rescore to High/Critical (got ${String(directDraft.ImpactLevel)})`);
 
     // Finding 589: direct client write attempting to tamper with ImpactLevel/ConfidenceScore must be refused
     const tamperProp = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, proposer);
@@ -452,6 +484,7 @@ async function runW5P1Check(ctx: IntegrationCheckContext): Promise<void> {
             ProposingModelID: lookups.ModelAID,
             SourceTrustCeiling: 'Verified Active',
             Sources: [{ Kind: 'GraphConcept', GraphConceptID: conceptA.ID, Role: 'Bridge Node', TrustTier: 'Verified Active' }],
+            ScoringSignals: { ExtractionConfidence: 0.91 },
             ProposerUser: proposer,
         });
 

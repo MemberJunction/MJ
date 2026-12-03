@@ -28,8 +28,6 @@ import {
     DetachProposalReferencesForGraphTarget,
     GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION,
     GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION,
-    GRAPH_PROPOSAL_AI_REVIEWER_APPROVAL_OPERATION,
-    GRAPH_PROPOSAL_POLICY_APPROVAL_OPERATION,
     IsGraphBuildingEnabled,
     IsGraphDataProvider,
     IsPersonApprovedCanonConstraintConcept,
@@ -46,6 +44,11 @@ import {
     ScanAndNotifyConflictingInstancesForConstraint,
 } from './AgentConstraintConflictService';
 import { CheckGraphApproveAuthorization, CheckGraphUseAuthorization } from './graphPermissionGuard';
+import {
+    ResolveProposalAutoApprovalScope,
+    VerifyAutoApprovalInEntityServerAsync,
+    type GraphProposalAutoApprovalScope,
+} from './canonAutoPromotionServerGuard';
 import { ApproveEdgesDenialReason } from './MJGraphEdgeEntityServer.server';
 
 EnsureGraphConceptReadHookRegistered();
@@ -427,13 +430,14 @@ export function IsPipelinePolicyApprovedConceptCreate(input: GraphConceptApprova
     return input.InPipelineApprovalScope && !input.IsSaved && input.NextStatus === 'Approved' && !input.StatusOrIdSetByVariable;
 }
 
-/** True when a Slice 5.3 governed proposal promotion scope promotes an unapproved concept to `Approved` or `Provisional` (D42). */
+/** True when a Slice 5.3 governed proposal promotion scope promotes a saved unapproved concept to `Approved` or `Provisional` (D42 / Finding 588). */
 export function IsProposalAutoApprovedConceptTransition(input: GraphConceptApprovalInput): boolean {
     return (
         input.ProposalAutoApprovalMode != null &&
+        input.IsSaved &&
         !input.StatusOrIdSetByVariable &&
         isApprovedOrProvisionalConceptStatus(input.NextStatus) &&
-        (!input.IsSaved || isEditableUnapprovedStatus(input.PreviousStatus))
+        isEditableUnapprovedStatus(input.PreviousStatus)
     );
 }
 
@@ -519,32 +523,22 @@ export function IsInGraphConceptPipelineApprovalScope(user: UserInfo | undefined
     return ServerOperationScopeManager.Instance.IsOperationActive([GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION], GRAPH_CONCEPTS_ENTITY_NAME, user);
 }
 
-/** Returns `'AI Reviewer'` or `'Policy'` when executing inside a Slice 5.3 non-human proposal approval scope bound to this concept (D42). */
+/** Resolves an active Slice 5.3 auto-approval scope for a SAVED concept (Findings 587 & 588). */
+export function ResolveGraphConceptProposalAutoApprovalScope(
+    conceptId: string | null | undefined,
+    isSaved: boolean,
+    user: UserInfo | undefined,
+): GraphProposalAutoApprovalScope | null {
+    return ResolveProposalAutoApprovalScope(GRAPH_CONCEPTS_ENTITY_NAME, conceptId, isSaved, user);
+}
+
+/** Returns `'AI Reviewer'` or `'Policy'` when inside a Slice 5.3 auto-approval scope bound to this saved concept (D42 / Finding 588). */
 export function ResolveGraphConceptProposalAutoApprovalMode(
     conceptId: string | null | undefined,
     isSaved: boolean,
     user: UserInfo | undefined,
 ): 'Policy' | 'AI Reviewer' | null {
-    if (!user) {
-        return null;
-    }
-    const aiFrame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
-        [GRAPH_PROPOSAL_AI_REVIEWER_APPROVAL_OPERATION],
-        GRAPH_CONCEPTS_ENTITY_NAME,
-        user,
-    );
-    if (aiFrame && aiFrame.source === 'ServerEngine' && (!isSaved || (aiFrame.targetRecordId != null && conceptId != null && UUIDsEqual(aiFrame.targetRecordId, conceptId)))) {
-        return 'AI Reviewer';
-    }
-    const policyFrame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
-        [GRAPH_PROPOSAL_POLICY_APPROVAL_OPERATION],
-        GRAPH_CONCEPTS_ENTITY_NAME,
-        user,
-    );
-    if (policyFrame && policyFrame.source === 'ServerEngine' && (!isSaved || (policyFrame.targetRecordId != null && conceptId != null && UUIDsEqual(policyFrame.targetRecordId, conceptId)))) {
-        return 'Policy';
-    }
-    return null;
+    return ResolveProposalAutoApprovalScope(GRAPH_CONCEPTS_ENTITY_NAME, conceptId, isSaved, user)?.Mode ?? null;
 }
 
 /**
@@ -918,6 +912,7 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
             );
         }
 
+        const autoScope = ResolveGraphConceptProposalAutoApprovalScope(this.ID, this.IsSaved, this.ContextCurrentUser);
         const approvalInput: GraphConceptApprovalInput = {
             IsSaved: this.IsSaved,
             PreviousStatus: this.previousStatus(),
@@ -927,14 +922,28 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
             User: this.ContextCurrentUser,
             Authorizations: provider.Authorizations,
             InPipelineApprovalScope: IsInGraphConceptPipelineApprovalScope(this.ContextCurrentUser),
-            ProposalAutoApprovalMode: ResolveGraphConceptProposalAutoApprovalMode(this.ID, this.IsSaved, this.ContextCurrentUser),
+            ProposalAutoApprovalMode: autoScope?.Mode ?? null,
         };
-        if (
-            !GraphConceptSaveNeedsApproval(approvalInput) ||
-            IsPipelinePolicyApprovedConceptCreate(approvalInput) ||
-            IsProposalAutoApprovedConceptTransition(approvalInput)
-        ) {
+        if (!GraphConceptSaveNeedsApproval(approvalInput) || IsPipelinePolicyApprovedConceptCreate(approvalInput)) {
             return null;
+        }
+        // Findings 587, 588, 590, 593: NEVER trust an open auto-approval frame alone; enforce D30,
+        // D32, D61, A36 Use, A43 target status, and proposal binding strictly from DB facts!
+        if (autoScope) {
+            return VerifyAutoApprovalInEntityServerAsync(
+                {
+                    Kind: 'Concept',
+                    ID: this.ID,
+                    GraphID: this.GraphID,
+                    GraphIDChanged: Boolean(this.GetFieldByName('GraphID')?.Dirty),
+                    IsSaved: this.IsSaved,
+                    PreviousStatus: approvalInput.PreviousStatus,
+                    NextStatus: approvalInput.NextStatus,
+                },
+                autoScope.Mode,
+                autoScope.OperationToken,
+                provider,
+            );
         }
         const globalDenial = ApproveEdgesDenialReason(approvalInput.User, approvalInput.Authorizations);
         const denial = await CheckGraphApproveAuthorization(

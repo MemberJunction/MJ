@@ -44,7 +44,6 @@ import {
     GetActiveLedgerCreatedApprovalRequestID,
     GRAPH_PROPOSAL_BIND_APPROVAL_REQUEST_OPERATION,
     GRAPH_PROPOSAL_DETACH_TARGET_OPERATION,
-    GRAPH_PROPOSAL_SCORE_STAMP_OPERATION,
     GRAPH_PROPOSAL_SETTLEMENT_OPERATION,
     GRAPH_PROPOSAL_WITHDRAW_OPERATION,
     GraphEngine,
@@ -62,6 +61,26 @@ import {
     EnsureCanonProposalAndContextReadHooksRegistered,
     LEARNING_CYCLE_PROPOSALS_ENTITY,
 } from './CanonProposalAndContextReadSecurityHooks';
+import {
+    CheckRequiredRelationalConceptTarget,
+    CheckServerOnlyProposalTxVars,
+    ComputeAndStampServerScoreAsync,
+    IsInProposalAIReviewStampScope,
+    IsInProposalOverruleStampScope,
+    IsInProposalScoreStampScope,
+    PROPOSAL_SCORE_RELEVANT_DRAFT_FIELDS,
+    PROPOSAL_SCORE_SERVER_ONLY_FIELDS,
+    ValidateCreateServerOnlyProposalFields,
+    ValidateUpdateServerOnlyProposalFields,
+    type ServerScoredProposalSnapshot,
+} from './canonProposalServerGuards';
+
+export {
+    IsInProposalAIReviewStampScope,
+    IsInProposalOverruleStampScope,
+    IsInProposalScoreStampScope,
+    PROPOSAL_SCORE_SERVER_ONLY_FIELDS,
+};
 
 EnsureCanonProposalAndContextReadHooksRegistered();
 
@@ -100,18 +119,6 @@ export const PROPOSAL_FROZEN_FIELDS_AWAITING_APPROVAL = [
     'AppliedSkillID',
     'AppliedEntityID',
     'AppliedRecordID',
-] as const;
-
-/**
- * Server-computed D29 scoring columns that may ONLY be written inside
- * {@link GRAPH_PROPOSAL_SCORE_STAMP_OPERATION} and are refused from direct client saves
- * at any proposal status (Slice 5.1 / Finding 589).
- */
-export const PROPOSAL_SCORE_SERVER_ONLY_FIELDS = [
-    'ImpactLevel',
-    'ImpactInputs',
-    'ConfidenceScore',
-    'ConfidenceInputs',
 ] as const;
 const PROPOSAL_SCORE_SERVER_ONLY_FIELD_SET: ReadonlySet<string> = new Set(PROPOSAL_SCORE_SERVER_ONLY_FIELDS);
 
@@ -179,26 +186,10 @@ export function IsInProposalDetachTargetScope(proposalId: string | null | undefi
     return Boolean(frame?.targetRecordId && UUIDsEqual(frame.targetRecordId, proposalId));
 }
 
-/**
- * True only inside {@link GRAPH_PROPOSAL_SCORE_STAMP_OPERATION} on `MJ: AI Agent Learning Cycle Proposals`
- * (and matching `targetRecordId === proposalId` on updates, Slice 5.1 / Finding 589).
- */
-export function IsInProposalScoreStampScope(proposalId?: string | null): boolean {
-    const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
-        [GRAPH_PROPOSAL_SCORE_STAMP_OPERATION],
-        LEARNING_CYCLE_PROPOSALS_ENTITY,
-    );
-    if (!frame) {
-        return false;
-    }
-    if (proposalId != null) {
-        return Boolean(frame.targetRecordId && UUIDsEqual(frame.targetRecordId, proposalId));
-    }
-    return true;
-}
-
 @RegisterClass(BaseEntity, LEARNING_CYCLE_PROPOSALS_ENTITY)
 export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearningCycleProposalEntity {
+    private _lastServerScoredSnapshot: ServerScoredProposalSnapshot | null = null;
+
     public override get DefaultSkipAsyncValidation(): boolean {
         return false;
     }
@@ -250,15 +241,20 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
     private async evaluateProposalGovernanceErrorsAsync(): Promise<ValidationErrorInfo[]> {
         const errors: ValidationErrorInfo[] = [];
 
-        if (IsSetByTransactionVariable(this, ['Status', 'UserID', 'ApprovalRequestID', 'ClaimHash', ...PROPOSAL_SCORE_SERVER_ONLY_FIELDS])) {
+        if (IsSetByTransactionVariable(this, ['Status', 'UserID', 'ApprovalRequestID', 'ClaimHash'])) {
             errors.push(
                 new ValidationErrorInfo(
                     'Status',
-                    'Status, UserID, ApprovalRequestID, ClaimHash, and server-computed scoring fields on MJ: AI Agent Learning Cycle Proposals cannot be bound via transaction variables.',
+                    'Status, UserID, ApprovalRequestID, and ClaimHash on MJ: AI Agent Learning Cycle Proposals cannot be bound via transaction variables.',
                     this.Status,
                     ValidationErrorType.Failure,
                 ),
             );
+            return errors;
+        }
+        const serverOnlyTxErr = CheckServerOnlyProposalTxVars(this);
+        if (serverOnlyTxErr) {
+            errors.push(serverOnlyTxErr);
             return errors;
         }
 
@@ -296,22 +292,14 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
             );
         }
 
-        // Finding 589 (Slice 5.1): scoring fields are strictly server-computed and refused on create
-        // outside GRAPH_PROPOSAL_SCORE_STAMP_OPERATION.
-        if (!IsInProposalScoreStampScope()) {
-            for (const fieldName of PROPOSAL_SCORE_SERVER_ONLY_FIELDS) {
-                const field = this.GetFieldByName(fieldName);
-                if (field && field.Value != null) {
-                    errors.push(
-                        new ValidationErrorInfo(
-                            fieldName,
-                            `Field "${fieldName}" on MJ: AI Agent Learning Cycle Proposals is server-computed and cannot be written directly by clients.`,
-                            field.Value,
-                            ValidationErrorType.Failure,
-                        ),
-                    );
-                }
-            }
+        // Findings 589 & 624: refuse client-supplied server-only columns and payload-only concept targets.
+        const serverOnlyCreateErrors = ValidateCreateServerOnlyProposalFields(this, this._lastServerScoredSnapshot);
+        if (serverOnlyCreateErrors.length > 0) {
+            errors.push(...serverOnlyCreateErrors);
+        }
+        const targetConceptErr = CheckRequiredRelationalConceptTarget(this);
+        if (targetConceptErr) {
+            errors.push(targetConceptErr);
         }
 
         // Findings 448 & 496: creating with a non-null ApprovalRequestID is allowed ONLY inside the
@@ -364,6 +352,17 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
             errors.push(claimHashError);
         }
 
+        // Finding 622: EVERY created proposal MUST carry computed D29 Impact & Confidence scores —
+        // if created directly (outside RecordCanonProposal's score frame), compute and stamp them here.
+        if (errors.length === 0 && !IsInProposalScoreStampScope(null, this.ContextCurrentUser) && this.ProposalType) {
+            const scored = await ComputeAndStampServerScoreAsync(this, derivedGraphId, provider);
+            if (scored.Error) {
+                errors.push(scored.Error);
+            } else {
+                this._lastServerScoredSnapshot = scored.Snapshot;
+            }
+        }
+
         return errors;
     }
 
@@ -371,31 +370,15 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
         const inSettlement = IsInProposalSettlementScope(this.ID);
         const inWithdraw = IsInProposalWithdrawScope(this.ID);
         const inDetachTarget = IsInProposalDetachTargetScope(this.ID);
-        const inScoreStamp = IsInProposalScoreStampScope(this.ID);
+        const inScoreStamp = IsInProposalScoreStampScope(this.ID, this.ContextCurrentUser);
 
-        // Finding 589 (Slice 5.1): scoring columns may ONLY be mutated inside GRAPH_PROPOSAL_SCORE_STAMP_OPERATION
-        // scoped to this exact proposal ID; refused from direct client writes at any status.
-        let anyScoreFieldDirty = false;
-        for (const fieldName of PROPOSAL_SCORE_SERVER_ONLY_FIELDS) {
-            const field = this.GetFieldByName(fieldName);
-            if (!field?.Dirty) {
-                continue;
-            }
-            anyScoreFieldDirty = true;
-            if (!inScoreStamp) {
-                errors.push(
-                    new ValidationErrorInfo(
-                        fieldName,
-                        `Field "${fieldName}" on MJ: AI Agent Learning Cycle Proposals is server-computed and cannot be modified directly by clients.`,
-                        field.Value,
-                        ValidationErrorType.Failure,
-                    ),
-                );
-            }
-        }
-        if (anyScoreFieldDirty && !inScoreStamp) {
+        // Finding 589: enforce server-only write scopes across all 14+ computed/reviewer/routing columns at ANY status.
+        const serverFieldCheck = ValidateUpdateServerOnlyProposalFields(this, inSettlement, this._lastServerScoredSnapshot);
+        if (serverFieldCheck.Errors.length > 0) {
+            errors.push(...serverFieldCheck.Errors);
             return errors;
         }
+        const anyScoreFieldDirty = PROPOSAL_SCORE_SERVER_ONLY_FIELDS.some((f) => this.GetFieldByName(f)?.Dirty === true);
 
         // Finding 449: UserID (proposer) is strictly immutable on update (even inside server scopes).
         const userIdField = this.GetFieldByName('UserID');
@@ -549,9 +532,14 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
             return errors;
         }
 
-        // Slice 5.1 / Finding 589: allow pure server re-scoring updates (only scoring fields dirty,
-        // non-terminal status) inside GRAPH_PROPOSAL_SCORE_STAMP_OPERATION without relaxing any frozen fields.
-        if (inScoreStamp && anyScoreFieldDirty && !statusChanged && this.isPureScoreStampUpdate()) {
+        // Findings 589 & 626: allow pure server-scoped score/AI-review/overrule updates on non-terminal
+        // proposals without relaxing any frozen business fields.
+        if (
+            !statusChanged &&
+            ((inScoreStamp && anyScoreFieldDirty && this.isPureScoreStampUpdate()) ||
+                serverFieldCheck.IsPureAuthorizedAIReviewUpdate ||
+                serverFieldCheck.IsPureAuthorizedOverruleUpdate)
+        ) {
             return errors;
         }
 
@@ -627,16 +615,22 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
             'AppliedGraphConceptID',
             'AppliedGraphEdgeID',
         ].some((f) => this.GetFieldByName(f)?.Dirty === true);
+        const scoreFieldDirty = PROPOSAL_SCORE_RELEVANT_DRAFT_FIELDS.some((f) => this.GetFieldByName(f)?.Dirty === true);
         const leavingDraft = storedStatus === 'Draft' && statusChanged && nextStatus !== 'Draft';
-        if ((scopeOrTargetDirty || claimFieldDirty || leavingDraft) && !inSettlement && !inWithdraw) {
+        if ((scopeOrTargetDirty || claimFieldDirty || scoreFieldDirty || leavingDraft) && !inSettlement && !inWithdraw) {
+            const targetConceptErr = CheckRequiredRelationalConceptTarget(this);
+            if (targetConceptErr) {
+                errors.push(targetConceptErr);
+                return errors;
+            }
             const graphResolution = cachedGraphResolution ?? (await this.resolveAndValidateTargetGraphIdAsync());
             if (graphResolution.error) {
                 errors.push(graphResolution.error);
                 return errors;
             }
             const derivedGraphId = graphResolution.graphId;
+            const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
             if (derivedGraphId && (!this.PrimaryScopeEntityID || !this.PrimaryScopeRecordID)) {
-                const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
                 const graphsEntityId = provider?.EntityByName?.('MJ: Graphs')?.ID ?? null;
                 if (graphsEntityId && this.GetFieldByName('PrimaryScopeEntityID') && this.GetFieldByName('PrimaryScopeRecordID')) {
                     this.PrimaryScopeEntityID = graphsEntityId;
@@ -647,6 +641,16 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
                 const claimHashError = await this.recomputeClaimHashAndCheckD68Async(derivedGraphId);
                 if (claimHashError) {
                     errors.push(claimHashError);
+                }
+            }
+            // Finding 623: automatically recompute D29 score on the server whenever a score-relevant
+            // Draft field changes or when a Draft is submitted to Awaiting Approval.
+            if (errors.length === 0 && (scoreFieldDirty || leavingDraft) && this.ProposalType) {
+                const scored = await ComputeAndStampServerScoreAsync(this, derivedGraphId, provider);
+                if (scored.Error) {
+                    errors.push(scored.Error);
+                } else {
+                    this._lastServerScoredSnapshot = scored.Snapshot;
                 }
             }
         }

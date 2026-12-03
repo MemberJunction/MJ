@@ -7,7 +7,7 @@
  *   at the entity layer (Draft/Awaiting Approval create gate, frozen payload/targets
  *   while Awaiting Approval, settlement-only Applied/Rejected scoped to proposal.ID).
  */
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
     DatabasePlatform,
     DatabaseProviderBase,
@@ -19,10 +19,12 @@ import {
     RunViewResult,
     ServerOperationScopeManager,
     UserInfo,
+    WellKnownUserSource,
 } from '@memberjunction/core';
 import {
     AGENT_REQUESTS_ENTITY,
     ComputeCanonProposalClaimHash,
+    GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
     GRAPH_PROPOSAL_BIND_APPROVAL_REQUEST_OPERATION,
     GRAPH_PROPOSAL_DETACH_TARGET_OPERATION,
     GRAPH_PROPOSAL_SCORE_STAMP_OPERATION,
@@ -110,6 +112,19 @@ function makeProvider(
                 { ID: 'fp16', EntityID: 'e-prop', Name: 'ImpactInputs', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 16, AllowUpdateAPI: true, AllowsNull: true },
                 { ID: 'fp17', EntityID: 'e-prop', Name: 'ConfidenceScore', Type: 'decimal', IsPrimaryKey: false, Sequence: 17, AllowUpdateAPI: true, AllowsNull: true },
                 { ID: 'fp18', EntityID: 'e-prop', Name: 'ConfidenceInputs', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 18, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fp19', EntityID: 'e-prop', Name: 'ProposingModelID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 19, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fp20', EntityID: 'e-prop', Name: 'AIReviewerModelID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 20, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fp21', EntityID: 'e-prop', Name: 'AIReviewerDecision', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 21, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fp22', EntityID: 'e-prop', Name: 'AIReviewerRationale', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 22, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fp23', EntityID: 'e-prop', Name: 'AIReviewerConfidence', Type: 'decimal', IsPrimaryKey: false, Sequence: 23, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fp24', EntityID: 'e-prop', Name: 'AIReviewedAt', Type: 'datetimeoffset', IsPrimaryKey: false, Sequence: 24, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fp25', EntityID: 'e-prop', Name: 'ReviewBrief', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 25, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fp26', EntityID: 'e-prop', Name: 'PromotionRoute', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 26, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fp27', EntityID: 'e-prop', Name: 'HumanOverruleReason', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 27, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fp28', EntityID: 'e-prop', Name: 'DistinctUserCount', Type: 'int', IsPrimaryKey: false, Sequence: 28, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fp29', EntityID: 'e-prop', Name: 'SourceTrustCeiling', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 29, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fp30', EntityID: 'e-prop', Name: 'ReviewByDate', Type: 'datetimeoffset', IsPrimaryKey: false, Sequence: 30, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fp31', EntityID: 'e-prop', Name: 'AppliedAt', Type: 'datetimeoffset', IsPrimaryKey: false, Sequence: 31, AllowUpdateAPI: true, AllowsNull: true },
             ],
         }),
         new EntityInfo({
@@ -151,11 +166,31 @@ function makeProvider(
                 const conceptObj = {
                     ID: '',
                     GraphID: '',
+                    Status: 'Approved',
+                    ConceptType: 'Term',
+                    ConceptTypeID: 'ct-term',
+                    AuthorityTierID: null as string | null,
                     InnerLoad: async (key: CoreModule.CompositeKey) => {
                         const id = String(key.KeyValuePairs[0]?.Value ?? '').toLowerCase();
-                        if (id === CONCEPT_ALLOWED.toLowerCase() || id === CONCEPT_HIDDEN.toLowerCase() || id === CONCEPT_RETRACTED.toLowerCase()) {
+                        if (id === CONCEPT_ALLOWED.toLowerCase()) {
                             conceptObj.ID = id;
                             conceptObj.GraphID = GRAPH_1;
+                            conceptObj.Status = 'Approved';
+                            conceptObj.ConceptType = 'Policy';
+                            return true;
+                        }
+                        if (id === CONCEPT_HIDDEN.toLowerCase()) {
+                            conceptObj.ID = id;
+                            conceptObj.GraphID = GRAPH_1;
+                            conceptObj.Status = 'Proposed';
+                            conceptObj.ConceptType = 'Term';
+                            return true;
+                        }
+                        if (id === CONCEPT_RETRACTED.toLowerCase()) {
+                            conceptObj.ID = id;
+                            conceptObj.GraphID = GRAPH_1;
+                            conceptObj.Status = 'Deprecated';
+                            conceptObj.ConceptType = 'Term';
                             return true;
                         }
                         return false;
@@ -727,6 +762,14 @@ describe('Canon Proposal & Context Item Read Security Hooks (Findings 417, 429, 
 });
 
 describe('MJAIAgentLearningCycleProposalEntityServer (Finding 421 / Frozen Test #8)', () => {
+    beforeEach(() => {
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(makeUser('99999999-9999-4999-8999-999999999999', 'Owner'));
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
     it('enforces create status gate, freezes payload/targets while Awaiting Approval, and restricts Applied/Rejected to exact-proposal settlement scope', async () => {
         const provider = makeProvider();
         const meta = provider.EntityByName(LEARNING_CYCLE_PROPOSALS_ENTITY)!;
@@ -1202,5 +1245,123 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Finding 421 / Frozen Test 
                 },
             );
         }
+    });
+
+    it('Findings 589, 622, 623, 624 & 632: auto-scores direct creates, rescores mutated Drafts on submit, enforces relational concept target, locks all 14 server fields, and binds ServerEngine source + userId', async () => {
+        const provider = makeProvider();
+        const meta = provider.EntityByName(LEARNING_CYCLE_PROPOSALS_ENTITY)!;
+        const proposer = makeUser(PROPOSER_ID);
+        vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValue(true);
+
+        // 1. Finding 622: direct client create without score fields automatically computes & stamps non-null ImpactLevel/ConfidenceScore
+        const directCreate = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
+        directCreate.NewRecord();
+        directCreate.ContextCurrentUser = proposer;
+        directCreate.Status = 'Draft';
+        directCreate.ProposalType = 'Create Canon Concept';
+        directCreate.PrimaryScopeEntityID = GRAPHS_ENTITY_ID;
+        directCreate.PrimaryScopeRecordID = GRAPH_1;
+        directCreate.AppliedGraphConceptID = CONCEPT_HIDDEN; // Term
+        directCreate.Title = 'Direct Create Term';
+        directCreate.Claim = 'Direct create must auto-score.';
+        const directRes = await directCreate.ValidateAsync();
+        expect(directRes.Success).toBe(true);
+        // Unsourced direct client create receives fail-closed 'Untrusted External' trust ceiling -> Medium impact
+        expect(directCreate.ImpactLevel).toBe('Medium');
+        expect(directCreate.ConfidenceScore).not.toBeNull();
+        expect(directCreate.ImpactInputs).toContain('"ConceptTypeName":"Term"');
+
+        // 2. Finding 623: Draft Add Synonym on Term (Low) mutated to Deprecate Concept on Approved Policy + submitted to Awaiting Approval -> rescores upward!
+        const draftEscalation = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
+        draftEscalation.ContextCurrentUser = proposer;
+        await draftEscalation.LoadFromData({
+            ID: PROPOSAL_DRAFT,
+            Status: 'Draft',
+            UserID: PROPOSER_ID,
+            ProposalType: 'Add Synonym',
+            PrimaryScopeEntityID: GRAPHS_ENTITY_ID,
+            PrimaryScopeRecordID: GRAPH_1,
+            AppliedGraphConceptID: CONCEPT_HIDDEN,
+            ProblemKey: 'canon:draft-escalation',
+            Claim: 'Original low-impact synonym claim',
+            ImpactLevel: 'Low',
+            ImpactInputs: '{"ConceptTypeName":"Term"}',
+            ConfidenceScore: 0.5,
+            ConfidenceInputs: '{}',
+        });
+        draftEscalation.ProposalType = 'Deprecate Concept';
+        draftEscalation.AppliedGraphConceptID = CONCEPT_ALLOWED; // Approved Policy
+        draftEscalation.Status = 'Awaiting Approval';
+        const escRes = await draftEscalation.ValidateAsync();
+        expect(escRes.Success).toBe(true);
+        expect(draftEscalation.ImpactLevel === 'High' || draftEscalation.ImpactLevel === 'Critical').toBe(true);
+        expect(draftEscalation.ImpactInputs).toContain('"ConceptTypeName":"Policy"');
+        expect(draftEscalation.ImpactInputs).toContain('"SupersedesApproved":true');
+
+        // 3. Finding 624: concept-targeting ProposalType with payload-only conceptId (missing AppliedGraphConceptID) -> REFUSED
+        const payloadOnly = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
+        payloadOnly.NewRecord();
+        payloadOnly.ContextCurrentUser = proposer;
+        payloadOnly.Status = 'Draft';
+        payloadOnly.ProposalType = 'Revise Concept';
+        payloadOnly.PrimaryScopeEntityID = GRAPHS_ENTITY_ID;
+        payloadOnly.PrimaryScopeRecordID = GRAPH_1;
+        payloadOnly.ProposedPayload = JSON.stringify({ conceptId: CONCEPT_ALLOWED });
+        const payloadRes = await payloadOnly.ValidateAsync();
+        expect(payloadRes.Success).toBe(false);
+        expect(payloadRes.Errors.some((e) => e.Source === 'AppliedGraphConceptID')).toBe(true);
+
+        // 4. Finding 589: direct client writes to AIReviewerDecision, ProposingModelID, ReviewBrief, PromotionRoute, HumanOverruleReason, DistinctUserCount, SourceTrustCeiling -> REFUSED
+        const tamperAll = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
+        tamperAll.ContextCurrentUser = proposer;
+        await tamperAll.LoadFromData({
+            ID: PROPOSAL_A,
+            Status: 'Awaiting Approval',
+            UserID: PROPOSER_ID,
+            ProposalType: 'Create Canon Concept',
+            PrimaryScopeEntityID: GRAPHS_ENTITY_ID,
+            PrimaryScopeRecordID: GRAPH_1,
+        });
+        tamperAll.AIReviewerDecision = 'Approve';
+        tamperAll.AIReviewerModelID = '11111111-1111-4111-8111-111111111199';
+        tamperAll.ReviewBrief = '{"forged":true}';
+        tamperAll.PromotionRoute = 'Approved by Policy';
+        tamperAll.HumanOverruleReason = 'Forged overrule';
+        tamperAll.DistinctUserCount = 99;
+        tamperAll.SourceTrustCeiling = 'Approved Canon';
+        const tamperAllRes = await tamperAll.ValidateAsync();
+        expect(tamperAllRes.Success).toBe(false);
+        const errorFields = new Set(tamperAllRes.Errors.map((e) => e.Source));
+        expect(errorFields.has('AIReviewerDecision')).toBe(true);
+        expect(errorFields.has('ReviewBrief')).toBe(true);
+        expect(errorFields.has('PromotionRoute')).toBe(true);
+        expect(errorFields.has('HumanOverruleReason')).toBe(true);
+        expect(errorFields.has('DistinctUserCount')).toBe(true);
+        expect(errorFields.has('SourceTrustCeiling')).toBe(true);
+
+        // 5. Finding 632: mismatched userId or non-ServerEngine source on AI review stamp frame -> REFUSED
+        const aiStamp = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
+        aiStamp.ContextCurrentUser = proposer;
+        await aiStamp.LoadFromData({
+            ID: PROPOSAL_A,
+            Status: 'Awaiting Approval',
+            UserID: PROPOSER_ID,
+            ProposalType: 'Create Canon Concept',
+            PrimaryScopeEntityID: GRAPHS_ENTITY_ID,
+            PrimaryScopeRecordID: GRAPH_1,
+        });
+        aiStamp.AIReviewerDecision = 'Approve';
+        await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [LEARNING_CYCLE_PROPOSALS_ENTITY],
+                userId: READER_ID, // Wrong user!
+                targetRecordId: PROPOSAL_A,
+            },
+            async () => {
+                expect((await aiStamp.ValidateAsync()).Success).toBe(false);
+            },
+        );
     });
 });

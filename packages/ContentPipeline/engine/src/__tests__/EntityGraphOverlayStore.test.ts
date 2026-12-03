@@ -4,8 +4,8 @@
  * `MJGraphEdgeEntityServer` can accept the content source's policy-approved `Inferred` edges for a run
  * user who holds no `Graph: Approve Edges` (and nothing outside the save sees the scope).
  */
-import { describe, expect, it } from 'vitest';
-import { ServerOperationScopeManager, type IMetadataProvider, type RunViewParams, type RunViewResult, type UserInfo } from '@memberjunction/core';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ServerOperationScopeManager, WellKnownUserSource, type IMetadataProvider, type RunViewParams, type RunViewResult, type UserInfo } from '@memberjunction/core';
 import { GetGlobalObjectStore } from '@memberjunction/global';
 import {
     CANON_REVIEWER_AGENT_ID,
@@ -35,6 +35,14 @@ const CONCEPT_ID = '9C1E2F00-0000-4000-8000-000000000002';
 const CONTENT_ITEM_ID = '9C1E2F00-0000-4000-8000-000000000003';
 
 const runUser = { ID: '9C1E2F00-0000-4000-8000-0000000000AA', Name: 'Uploader', UserRoles: [] } as unknown as UserInfo;
+
+beforeEach(() => {
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(runUser);
+});
+
+afterEach(() => {
+    vi.restoreAllMocks();
+});
 
 /** What one edge save saw: its field values and whether the pipeline's approval scope was active for its user. */
 interface SaveRecord {
@@ -181,6 +189,7 @@ function makeProvider(
         ]);
     const entities = [
         { ID: ENTITY_IDS.Concepts, Name: 'MJ: Graph Concepts' },
+        { ID: '9C1E2F00-0000-4000-8000-0000000000E8', Name: 'MJ: Graph Edges' },
         { ID: ENTITY_IDS.Items, Name: 'MJ: Content Items' },
         { ID: ENTITY_IDS.Chunks, Name: 'MJ: Content Item Chunks' },
         { ID: ENTITY_IDS.Queries, Name: 'MJ: Queries' },
@@ -549,6 +558,7 @@ function makeConceptProvider(
     const persistedEdges = new Map<string, { ID: string; GraphID: string; Status: string }>();
     const entities = [
         { ID: ENTITY_IDS.Concepts, Name: 'MJ: Graph Concepts' },
+        { ID: '9C1E2F00-0000-4000-8000-0000000000E8', Name: 'MJ: Graph Edges' },
         { ID: ENTITY_IDS.Items, Name: 'MJ: Content Items' },
         { ID: ENTITY_IDS.Chunks, Name: 'MJ: Content Item Chunks' },
         { ID: ENTITY_IDS.Graphs, Name: 'MJ: Graphs' },

@@ -21,7 +21,6 @@ vi.mock('@angular/core', async (importOriginal) => {
 });
 
 import {
-    ProviderBase,
     UserInfo,
     type CompositeKey,
     type EntityInfo,
@@ -97,7 +96,7 @@ interface SavedEntityRecord {
     ResponseData?: string | null;
 }
 
-class MockDashboardProvider extends ProviderBase {
+class MockDashboardProvider {
     public readonly SavedRecords: SavedEntityRecord[] = [];
     public readonly GetEntityObjectCalls: string[] = [];
     private readonly user: UserInfo;
@@ -107,30 +106,29 @@ class MockDashboardProvider extends ProviderBase {
         user: UserInfo,
         private readonly runViewHandler: (params: RunViewParams) => RunViewResult,
     ) {
-        super();
         this.user = user;
         this.entities.set('MJ: Graphs', { ID: ENTITY_GRAPHS, Name: 'MJ: Graphs' } as EntityInfo);
         this.entities.set('MJ: Graph Concepts', { ID: ENTITY_CONCEPTS, Name: 'MJ: Graph Concepts' } as EntityInfo);
         this.entities.set('MJ: Content Items', { ID: ENTITY_DOCS, Name: 'MJ: Content Items' } as EntityInfo);
     }
 
-    public override get CurrentUser(): UserInfo {
+    public get CurrentUser(): UserInfo {
         return this.user;
     }
 
-    public override EntityByName(name: string): EntityInfo {
+    public EntityByName(name: string): EntityInfo {
         return this.entities.get(name)!;
     }
 
-    public override async RunView<T>(params: RunViewParams): Promise<RunViewResult<T>> {
+    public async RunView<T>(params: RunViewParams): Promise<RunViewResult<T>> {
         return this.runViewHandler(params) as RunViewResult<T>;
     }
 
-    public override async RunViews<T>(paramsList: RunViewParams[]): Promise<RunViewResult<T>[]> {
+    public async RunViews<T>(paramsList: RunViewParams[]): Promise<RunViewResult<T>[]> {
         return paramsList.map((p) => this.runViewHandler(p) as RunViewResult<T>);
     }
 
-    public override async GetEntityObject<T>(entityName: string): Promise<T> {
+    public async GetEntityObject<T>(entityName: string): Promise<T> {
         this.GetEntityObjectCalls.push(entityName);
         if (entityName === AGENT_REQUESTS_ENTITY) {
             const stub = {
@@ -185,24 +183,15 @@ class MockDashboardProvider extends ProviderBase {
         return dcStub as T;
     }
 
-    protected override async GetMetadataInternal(): Promise<never> { throw new Error('Unused'); }
-    public override async ExecuteGQL(): Promise<never> { throw new Error('Unused'); }
-    protected override get AllowRefresh(): boolean { return false; }
-    public override get InstanceConnectionString(): string { return 'mock://dashboards-test'; }
-    public override async Save(): Promise<never> { throw new Error('Unused'); }
-    public override async Delete(): Promise<never> { throw new Error('Unused'); }
-    public override async Load(): Promise<never> { throw new Error('Unused'); }
-    public override async RunReport(): Promise<never> { throw new Error('Unused'); }
-    public override async RunQuery(): Promise<never> { throw new Error('Unused'); }
-    public override async RunQueries(): Promise<never> { throw new Error('Unused'); }
-    public override async GetRecordFavoriteStatus(): Promise<boolean> { return false; }
-    public override async SetRecordFavoriteStatus(): Promise<void> { return; }
-    public override async GetRecordDependencies(): Promise<never[]> { return []; }
-    public override async GetRecordDuplicates(): Promise<never> { throw new Error('Unused'); }
-    public override async MergeRecords(): Promise<never> { throw new Error('Unused'); }
-    public override async GetEntityRecordName(): Promise<string> { return ''; }
-    public override async GetEntityRecordNames(): Promise<never[]> { return []; }
-    public override async CreateTransactionGroup(): Promise<never> { throw new Error('Unused'); }
+    public AsMetadataProvider(): IMetadataProvider {
+        return Object.assign(Object.create(null) as IMetadataProvider, {
+            CurrentUser: this.CurrentUser,
+            EntityByName: (name: string) => this.EntityByName(name),
+            RunView: <T>(params: RunViewParams) => this.RunView<T>(params),
+            RunViews: <T>(paramsList: RunViewParams[]) => this.RunViews<T>(paramsList),
+            GetEntityObject: <T>(entityName: string) => this.GetEntityObject<T>(entityName),
+        });
+    }
 }
 
 describe('Wave 5 Slice 5.4: Stewards Review Queue, D41 Fleet View & D43 Delete Warning', () => {
@@ -329,7 +318,7 @@ describe('Wave 5 Slice 5.4: Stewards Review Queue, D41 Fleet View & D43 Delete W
             });
 
             const comp = new CanonReviewQueueComponent();
-            comp.Provider = provider as IMetadataProvider;
+            comp.Provider = provider.AsMetadataProvider();
             await comp.ngOnInit();
 
             // Ordered Critical first
@@ -391,7 +380,7 @@ describe('Wave 5 Slice 5.4: Stewards Review Queue, D41 Fleet View & D43 Delete W
             });
 
             const fleet = new CanonFleetViewComponent();
-            fleet.Provider = provider as IMetadataProvider;
+            fleet.Provider = provider.AsMetadataProvider();
             await fleet.ngOnInit();
 
             expect(fleet.GraphGroups).toHaveLength(1);

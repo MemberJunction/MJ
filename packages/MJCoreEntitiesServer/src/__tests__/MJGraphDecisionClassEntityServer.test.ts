@@ -2,19 +2,26 @@
  * Unit tests for MJGraphDecisionClassEntityServer (Frozen Test #12 / D30 / D41) and
  * Slice 5.3 D42 non-human approval scopes on MJGraphConceptEntityServer & MJGraphEdgeEntityServer.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     ServerOperationScopeManager,
+    WellKnownUserSource,
+    type CompositeKey,
     type IMetadataProvider,
+    type RunViewParams,
     type UserInfo,
 } from '@memberjunction/core';
 import {
+    FormatAutoPromotionOperationToken,
     GRAPH_PROPOSAL_AI_REVIEWER_APPROVAL_OPERATION,
     GRAPH_PROPOSAL_POLICY_APPROVAL_OPERATION,
+    GraphEngine,
+    PROPOSAL_LEDGER_ENTITY,
     type MJGraphConceptEntity,
     type MJGraphDecisionClassEntity,
     type MJGraphEdgeEntity,
 } from '@memberjunction/core-entities';
+import { UserCache } from '@memberjunction/generic-database-provider';
 
 const permState = vi.hoisted(() => ({
     allowApproveForUsers: new Set<string>(),
@@ -153,6 +160,11 @@ const GRAPH_ID = '11111111-1111-4111-8111-111111111111';
 const CONCEPT_ID = '22222222-2222-4222-8222-222222222222';
 const OTHER_CONCEPT_ID = '22222222-2222-4222-8222-222222222229';
 const EDGE_ID = '33333333-3333-4333-8333-333333333333';
+const CONCEPT_PROPOSAL_ID = '44444444-4444-4444-8444-444444444401';
+const POLICY_PROPOSAL_ID = '44444444-4444-4444-8444-444444444402';
+const EDGE_PROPOSAL_ID = '44444444-4444-4444-8444-444444444403';
+const MODEL_A_ID = '66666666-6666-4666-8666-666666666601';
+const MODEL_B_ID = '66666666-6666-4666-8666-666666666602';
 const OWNER_USER = { ID: '99999999-9999-4999-8999-999999999991', Name: 'Owner', Type: 'Owner', IsActive: true, UserRoles: [] } as unknown as UserInfo;
 const APPROVER_USER = { ID: '99999999-9999-4999-8999-999999999992', Name: 'Steward', Type: 'User', IsActive: true, UserRoles: [] } as unknown as UserInfo;
 const NON_APPROVER_USER = { ID: '99999999-9999-4999-8999-999999999993', Name: 'Reader', Type: 'User', IsActive: true, UserRoles: [] } as unknown as UserInfo;
@@ -163,13 +175,110 @@ function makeProvider(): IMetadataProvider {
         ID: 'aaaa1111-1111-4111-8111-111111111111',
         Name: 'MJ: Graph Permissions',
     };
+    const proposalsById: Record<string, Record<string, unknown>> = {
+        [CONCEPT_PROPOSAL_ID]: {
+            ID: CONCEPT_PROPOSAL_ID,
+            Status: 'Awaiting Approval',
+            ProposalType: 'Create Canon Concept',
+            SourceTrustCeiling: 'Verified Active',
+            DistinctUserCount: 2,
+            ProposingModelID: MODEL_A_ID,
+            AIReviewerModelID: MODEL_B_ID,
+            AIReviewerDecision: 'Approve',
+            AppliedGraphConceptID: CONCEPT_ID,
+            AppliedGraphEdgeID: null,
+            ProposedPayload: JSON.stringify({ graphId: GRAPH_ID }),
+        },
+        [POLICY_PROPOSAL_ID]: {
+            ID: POLICY_PROPOSAL_ID,
+            Status: 'Awaiting Approval',
+            ProposalType: 'Create Canon Concept',
+            SourceTrustCeiling: 'Verified Active',
+            DistinctUserCount: 2,
+            ProposingModelID: MODEL_A_ID,
+            AIReviewerModelID: MODEL_B_ID,
+            AIReviewerDecision: 'Approve',
+            AppliedGraphConceptID: CONCEPT_ID,
+            AppliedGraphEdgeID: null,
+            ProposedPayload: JSON.stringify({ graphId: GRAPH_ID }),
+        },
+        [EDGE_PROPOSAL_ID]: {
+            ID: EDGE_PROPOSAL_ID,
+            Status: 'Awaiting Approval',
+            ProposalType: 'Create Graph Edge',
+            SourceTrustCeiling: 'Verified Active',
+            DistinctUserCount: 2,
+            ProposingModelID: MODEL_A_ID,
+            AIReviewerModelID: MODEL_B_ID,
+            AIReviewerDecision: 'Approve',
+            AppliedGraphConceptID: null,
+            AppliedGraphEdgeID: EDGE_ID,
+            ProposedPayload: JSON.stringify({ graphId: GRAPH_ID }),
+        },
+    };
     return {
         ProviderType: 'Database',
         Authorizations: [],
+        CurrentUser: NON_APPROVER_USER,
         Entities: [graphPermsEntity],
         EntityByID: (id: string) => (id === graphPermsEntity.ID ? graphPermsEntity : undefined),
-        EntityByName: (name: string) => (name === 'MJ: Graph Permissions' ? graphPermsEntity : undefined),
-        RunView: vi.fn().mockResolvedValue({ Success: true, Results: [] }),
+        EntityByName: (name: string) => ({ ID: name === 'MJ: Graph Permissions' ? graphPermsEntity.ID : `e-${name}`, Name: name }),
+        GetEntityObject: vi.fn().mockImplementation(async (entityName: string) => {
+            if (entityName === PROPOSAL_LEDGER_ENTITY) {
+                const holder: Record<string, unknown> = {
+                    InnerLoad: async (key: CompositeKey) => {
+                        const id = String(key.KeyValuePairs[0]?.Value ?? '');
+                        const row = proposalsById[id];
+                        if (!row) return false;
+                        Object.assign(holder, row);
+                        return true;
+                    },
+                };
+                return holder;
+            }
+            if (entityName === 'MJ: Graph Concepts') {
+                return {
+                    ID: CONCEPT_ID,
+                    GraphID: GRAPH_ID,
+                    Status: 'Proposed',
+                    ConceptType: 'Term',
+                    AuthorityTierID: null,
+                    InnerLoad: async () => true,
+                };
+            }
+            if (entityName === 'MJ: Graph Edges') {
+                return {
+                    ID: EDGE_ID,
+                    GraphID: GRAPH_ID,
+                    Status: 'Proposed',
+                    EdgeType: 'RelatesTo',
+                    SourceEntityID: 'e-MJ: Graph Concepts',
+                    SourceRecordID: CONCEPT_ID,
+                    TargetEntityID: 'e-MJ: Graph Concepts',
+                    TargetRecordID: OTHER_CONCEPT_ID,
+                    InnerLoad: async () => true,
+                };
+            }
+            throw new Error(`Unexpected entity '${entityName}'`);
+        }),
+        RunView: vi.fn().mockImplementation(async (params: RunViewParams) => {
+            if (params.EntityName === 'MJ: Graph Decision Classes') {
+                const filter = String(params.ExtraFilter ?? '');
+                if (filter.includes('Graph:ExternalAudience')) {
+                    return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0 };
+                }
+                return {
+                    Success: true,
+                    Results: [
+                        { GraphID: GRAPH_ID, DecisionClass: 'Create Canon Concept:Term', Mode: 'Auto' },
+                        { GraphID: GRAPH_ID, DecisionClass: 'Create Graph Edge', Mode: 'Auto' },
+                    ],
+                    RowCount: 2,
+                    TotalRowCount: 2,
+                };
+            }
+            return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0 };
+        }),
         RunViews: vi.fn().mockResolvedValue([]),
         RunQuery: vi.fn().mockResolvedValue({ Success: true, Results: [] }),
     } as unknown as IMetadataProvider;
@@ -295,8 +404,21 @@ describe('MJGraphDecisionClassEntityServer — Frozen Test #12', () => {
 });
 
 describe('Slice 5.3 D42 non-human approval scopes on MJGraphConceptEntityServer & MJGraphEdgeEntityServer', () => {
-    it('stamps ApprovalMode=Policy / AI Reviewer with ApprovedByUserID=null inside narrow scope, while refusing client-supplied stamps and wrong record IDs', async () => {
+    beforeEach(() => {
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(OWNER_USER);
+        vi.spyOn(UserCache.Instance, 'Users', 'get').mockReturnValue([NON_APPROVER_USER, OWNER_USER]);
+        vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValue(true);
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('stamps ApprovalMode=Policy / AI Reviewer with ApprovedByUserID=null inside verified bound scope, while refusing missing operationToken, client-supplied stamps, and wrong record IDs', async () => {
         const provider = makeProvider();
+        const conceptToken = FormatAutoPromotionOperationToken(CONCEPT_PROPOSAL_ID, NON_APPROVER_USER.ID);
+        const policyToken = FormatAutoPromotionOperationToken(POLICY_PROPOSAL_ID, NON_APPROVER_USER.ID);
+        const edgeToken = FormatAutoPromotionOperationToken(EDGE_PROPOSAL_ID, NON_APPROVER_USER.ID);
 
         // 1. Concept promoted under AI Reviewer scope
         const concept = new MJGraphConceptEntityServer();
@@ -322,12 +444,26 @@ describe('Slice 5.3 D42 non-human approval scopes on MJGraphConceptEntityServer 
                 allowedEntities: ['MJ: Graph Concepts'],
                 userId: NON_APPROVER_USER.ID,
                 targetRecordId: OTHER_CONCEPT_ID,
+                operationToken: conceptToken,
             },
             () => concept.ValidateAsync(),
         );
         expect(wrongTarget.Success).toBe(false);
 
-        // Matching targetRecordId under AI Reviewer scope succeeds and stamps server-only columns
+        // Missing operationToken is refused (Finding 587)
+        const noToken = await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_AI_REVIEWER_APPROVAL_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: ['MJ: Graph Concepts'],
+                userId: NON_APPROVER_USER.ID,
+                targetRecordId: CONCEPT_ID,
+            },
+            () => concept.ValidateAsync(),
+        );
+        expect(noToken.Success).toBe(false);
+
+        // Matching targetRecordId + valid bound operationToken + verified DB proposal succeeds and stamps server-only columns
         const aiApproved = await ServerOperationScopeManager.Instance.RunWithAuthority(
             {
                 operationKey: GRAPH_PROPOSAL_AI_REVIEWER_APPROVAL_OPERATION,
@@ -335,6 +471,7 @@ describe('Slice 5.3 D42 non-human approval scopes on MJGraphConceptEntityServer 
                 allowedEntities: ['MJ: Graph Concepts'],
                 userId: NON_APPROVER_USER.ID,
                 targetRecordId: CONCEPT_ID,
+                operationToken: conceptToken,
             },
             () => concept.ValidateAsync(),
         );
@@ -348,7 +485,7 @@ describe('Slice 5.3 D42 non-human approval scopes on MJGraphConceptEntityServer 
         policyConcept.ID = CONCEPT_ID;
         policyConcept.GraphID = GRAPH_ID;
         policyConcept.IsSaved = true;
-        policyConcept.Status = 'Provisional';
+        policyConcept.Status = 'Approved';
         policyConcept.ContextCurrentUser = NON_APPROVER_USER;
         policyConcept.ProviderToUse = provider;
         (policyConcept as unknown as { FieldState: Record<string, { Dirty: boolean; OldValue: unknown }> }).FieldState['Status'] = {
@@ -362,6 +499,7 @@ describe('Slice 5.3 D42 non-human approval scopes on MJGraphConceptEntityServer 
                 allowedEntities: ['MJ: Graph Concepts'],
                 userId: NON_APPROVER_USER.ID,
                 targetRecordId: CONCEPT_ID,
+                operationToken: policyToken,
             },
             () => policyConcept.ValidateAsync(),
         );
@@ -394,13 +532,14 @@ describe('Slice 5.3 D42 non-human approval scopes on MJGraphConceptEntityServer 
                 allowedEntities: ['MJ: Graph Concepts'],
                 userId: NON_APPROVER_USER.ID,
                 targetRecordId: CONCEPT_ID,
+                operationToken: policyToken,
             },
             () => forged.ValidateAsync(),
         );
         expect(forgedRes.Success).toBe(false);
         expect(forgedRes.Errors[0].Source).toBe('ApprovalMode');
 
-        // 4. Edge promoted under AI Reviewer & Policy scopes via Save({ SkipAsyncValidation: true })
+        // 4. Edge promoted under AI Reviewer scope via Save({ SkipAsyncValidation: true })
         const edge = new MJGraphEdgeEntityServer();
         edge.ID = EDGE_ID;
         edge.GraphID = GRAPH_ID;
@@ -419,6 +558,7 @@ describe('Slice 5.3 D42 non-human approval scopes on MJGraphConceptEntityServer 
                 allowedEntities: ['MJ: Graph Edges'],
                 userId: NON_APPROVER_USER.ID,
                 targetRecordId: EDGE_ID,
+                operationToken: edgeToken,
             },
             () => edge.Save({ SkipAsyncValidation: true }),
         );

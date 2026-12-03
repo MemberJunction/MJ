@@ -74,6 +74,7 @@ import {
     ConsumeAgentRequestProviderAnswer,
     GetActiveCanonGovernanceCreateUserId,
     GetActiveDirectSettlementUserId,
+    IsInAutoPromotionCloseRequestScope,
     IsInCanonWithdrawScope,
     IsInHumanTaskProviderClearScope,
     IsOwnerOrSystemUser,
@@ -483,11 +484,16 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
         }
 
         const directSettlementUserId = isProposalSettlement ? GetActiveDirectSettlementUserId(this.ID) : null;
+        const isAutoPromotionClose = isProposalSettlement && IsInAutoPromotionCloseRequestScope(this.ID, this.ContextCurrentUser);
         if (this.answersRequest()) {
-            this.stampResponseByUserId(isDirectClientCrud, isNonWakingCanon, isProposalSettlement, answeredByProvider, providerAnswer, actingUserResult.User, directSettlementUserId);
+            if (isAutoPromotionClose) {
+                this.ResponseByUserID = null;
+            } else {
+                this.stampResponseByUserId(isDirectClientCrud, isNonWakingCanon, isProposalSettlement, answeredByProvider, providerAnswer, actingUserResult.User, directSettlementUserId);
+            }
         }
 
-        if (isProposalSettlement && wasRequested && isNowResponded && directSettlementUserId === null) {
+        if (isProposalSettlement && wasRequested && isNowResponded && directSettlementUserId === null && !isAutoPromotionClose) {
             return this.saveProposalSettlementRequest(options, isDirectClientCrud, answeredByProvider, actingUserResult.User, md);
         }
 
