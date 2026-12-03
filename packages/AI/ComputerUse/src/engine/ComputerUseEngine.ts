@@ -2239,6 +2239,12 @@ export class ComputerUseEngine {
             // broke the poll delay — bail before paying for screenshot + LLM.
             this.ensureNotCancelled();
 
+            // The entry URL is the URL of the page the controller sees: a route change
+            // that lands during the settle (a saved new record gets its ID) belongs to it.
+            step.UrlBefore = this.browserAdapter.CurrentUrl;
+            step.Url = step.UrlBefore;
+            step.UrlAfter = step.UrlBefore;
+
             // 2. Capture screenshot + perceptual hash
             const screenshotStart = performance.now();
             const screenshot = await this.captureScreenshot(context);
