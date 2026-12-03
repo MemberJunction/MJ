@@ -1381,6 +1381,13 @@ const configInfoSchema = z.object({
   rateLimiting: rateLimitSchema.optional().default({}),
   startup: startupSchema.optional().default({}),
   limits: LimitsConfigSchema.optional(),
+  rlsEnforcement: z.object({
+    mode: z.enum(['off', 'sensitive', 'all']).default('off'),
+    entityOverrides: z.record(z.string(), z.enum(['on', 'off'])).optional(),
+    allowBootstrapEntities: z.boolean().default(false),
+    bypassRoleName: z.string().optional(),
+    classifyFilters: z.boolean().default(true),
+  }).optional(),
 
   apiKey: z.string().optional(),
   baseUrl: z.string().default('http://localhost'),

@@ -21,6 +21,7 @@ import {
     RegisterDataHook,
     RegisterPostRunViewProtectedEntity,
     RunView,
+    RLSSessionContext,
     ServerOperationScopeManager,
     WellKnownUserSource,
     type IMetadataProvider,
@@ -33,7 +34,7 @@ import {
     type RunViewResult,
     type UserInfo,
 } from '@memberjunction/core';
-import { UserCache } from '@memberjunction/generic-database-provider';
+import { RunWithServerRequestCache, UserCache } from '@memberjunction/generic-database-provider';
 import {
     EscapeSQLString,
     GetGlobalObjectStore,
@@ -333,21 +334,64 @@ function wrapAsyncIterableWithImpersonationSession<T>(
     };
 }
 
+function wrapAsyncIterableWithUser<T>(
+    iterable: AsyncIterable<T>,
+    user: UserInfo | null
+): AsyncIterable<T> {
+    return {
+        [Symbol.asyncIterator](): AsyncIterator<T> {
+            const inner = iterable[Symbol.asyncIterator]();
+            const wrapped: AsyncIterator<T> = {
+                next: (...args) => RLSSessionContext.Instance.RunWithUser(user, () => inner.next(...args)),
+            };
+            if (inner.return) {
+                const innerReturn = inner.return.bind(inner);
+                wrapped.return = (...args) => RLSSessionContext.Instance.RunWithUser(user, () => innerReturn(...args));
+            }
+            if (inner.throw) {
+                const innerThrow = inner.throw.bind(inner);
+                wrapped.throw = (...args) => RLSSessionContext.Instance.RunWithUser(user, () => innerThrow(...args));
+            }
+            return wrapped;
+        },
+    };
+}
+
 /**
- * Wraps GraphQL `execute` / `subscribe` (used by `graphql-ws` `useServer`) inside the request-scoped
- * impersonation `AsyncLocalStorage` store whenever `args.contextValue` carries an impersonation session,
- * and wraps any returned `AsyncIterable` so every yielded subscription step also executes inside the store.
+ * Wraps GraphQL `execute` / `subscribe` (used by `graphql-ws` `useServer`) inside BOTH the
+ * request-scoped RLS session identity store (`RLSSessionContext`) AND the impersonation
+ * `AsyncLocalStorage` store whenever `args.contextValue` carries a `userPayload`, wrapping any
+ * returned `AsyncIterable` so every yielded subscription step executes inside both stores.
  */
 export function RunGraphQLOperationWithImpersonationSession<TResult>(
     args: ExecutionArgs,
     runner: (execArgs: ExecutionArgs) => TResult
 ): TResult {
     const wsContext = args.contextValue as { readonly userPayload?: UserPayload } | undefined;
+    const user = wsContext?.userPayload?.userRecord ?? null;
     const session = GetImpersonationSession(wsContext?.userPayload);
+
+    const runWithRLS = (): TResult => {
+        const raw = RLSSessionContext.Instance.RunWithUser(user, () =>
+            typeof RunWithServerRequestCache === 'function'
+                ? RunWithServerRequestCache(() => runner(args))
+                : runner(args)
+        );
+        if (isAsyncIterable(raw)) {
+            return wrapAsyncIterableWithUser(raw, user) as unknown as TResult;
+        }
+        if (raw instanceof Promise) {
+            return raw.then((resolved) =>
+                isAsyncIterable(resolved) ? wrapAsyncIterableWithUser(resolved, user) : resolved
+            ) as unknown as TResult;
+        }
+        return raw;
+    };
+
     if (!session) {
-        return runner(args);
+        return runWithRLS();
     }
-    const rawResult = RunWithImpersonationSession(session, () => runner(args));
+    const rawResult = RunWithImpersonationSession(session, runWithRLS);
     if (isAsyncIterable(rawResult)) {
         return wrapAsyncIterableWithImpersonationSession(rawResult, session) as unknown as TResult;
     }

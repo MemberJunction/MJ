@@ -33271,5 +33271,202 @@
       "lastModified": "2026-11-24T20:26:48.681Z",
       "checksum": "358a62a37c62f98f14aea5caac0ec89800ededdb8f7b0c450ee67d3868be88a2"
     }
+  },
+  {
+    "_comments": [
+      "Realtime facts are for Google's default (minimal) thinking, where gemini-4-live behaves as gemini-3.8-live did. Set Realtime.Reasoning.Level to low, medium or high for deeper thinking; the GeminiRealtime driver then forces NON_BLOCKING tools and uses interactionStatus as the idle signal (geminiLiveProfiles.ts DeepThinking, probed live 2026-12-02).",
+      "No Vertex AI (Gemini Enterprise) row: Google's announcement and model page name only the Gemini API and Google AI Studio.",
+      "Realtime.Pricing.AudioInput / AudioOutput on the Google row are Google's paid-tier audio token prices ($3.00 / $12.00 per 1M), so audio tokens get their own cost lines instead of the text rate."
+    ],
+    "fields": {
+      "Name": "Gemini 4 Live",
+      "PowerRank": 19,
+      "Description": "Google's Gemini 4 Live multimodal realtime model for low-latency streaming voice, audio, and visual interaction over the Gemini Live API. Replaces Gemini 3.8 Live and 3.8 Live Extended Thinking in one model: thinking level minimal (default), low, medium or high. Features 131,072 input / 65,536 output tokens, native full-duplex audio, visual frame input up to 1 fps, and tool calling (blocking at minimal thinking, non-blocking above it). Drives the Realtime agent type / Voice Co-Agent via BaseRealtimeModel (DriverClass GeminiRealtime).",
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Realtime",
+      "IsActive": true,
+      "SpeedRank": 10,
+      "CostRank": 4,
+      "InheritTypeModalities": false,
+      "ModelConfiguration": {
+        "Realtime": {
+          "IdleSignal": "turnComplete",
+          "Tooling": {
+            "SupportsBlockingExecution": true,
+            "SupportsScheduling": true
+          },
+          "TurnDetection": {
+            "Coverage": "audioActivityAndAllVideo"
+          },
+          "FullDuplex": true,
+          "ConnectionMaxSeconds": 600,
+          "SessionMaxSeconds": 1800,
+          "ReconnectBufferSeconds": 10
+        }
+      }
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "GeminiRealtime",
+            "APIName": "gemini-4-live",
+            "MaxInputTokens": 131072,
+            "MaxOutputTokens": 65536,
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider",
+            "ModelConfiguration": {
+              "Realtime": {
+                "IdleSignal": "turnComplete",
+                "Tooling": {
+                  "SupportsBlockingExecution": true,
+                  "SupportsScheduling": true
+                },
+                "TurnDetection": {
+                  "Coverage": "audioActivityAndAllVideo"
+                },
+                "FullDuplex": true,
+                "Pricing": {
+                  "AudioInput": {
+                    "Price": 3,
+                    "Unit": "Per 1M Tokens",
+                    "Currency": "USD"
+                  },
+                  "AudioOutput": {
+                    "Price": 12,
+                    "Unit": "Per 1M Tokens",
+                    "Currency": "USD"
+                  }
+                },
+                "ConnectionMaxSeconds": 600,
+                "SessionMaxSeconds": 1800,
+                "ReconnectBufferSeconds": 10
+              }
+            }
+          },
+          "primaryKey": {
+            "ID": "981A7025-9A47-4330-9B19-A7EA0E438135"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "StartedAt": "2026-12-02T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 0.75,
+            "OutputPricePerUnit": 4.5,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "Comments": "Gemini 4 Live text token pricing (paid tier, Gemini Developer API, Dec 2026): $0.75 / 1M input tokens, $4.50 / 1M output tokens including thinking tokens. Audio is $3.00 / 1M in and $12.00 / 1M out; image/video $1.00 / 1M in. No published cache pricing, so cache fields are null (falls back to the input rate).",
+            "CacheReadPricePerUnit": null,
+            "CacheWritePricePerUnit": null
+          },
+          "primaryKey": {
+            "ID": "EE6C03FA-7C06-4807-81C4-74A65706EEBD"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "StartedAt": "2026-12-02T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Minutes",
+            "InputPricePerUnit": 0.005,
+            "OutputPricePerUnit": 0.018,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per Minute",
+            "ProcessingType": "Realtime",
+            "Comments": "Gemini 4 Live audio time pricing (paid tier, Dec 2026): $0.005 / min audio input, $0.018 / min audio output (including thinking tokens). Image/video input: $0.002 / min ($1.00 / 1M). Search grounding: 5K/mo free shared across Gemini 3+, then $14 / 1K.",
+            "CacheReadPricePerUnit": null,
+            "CacheWritePricePerUnit": null
+          },
+          "primaryKey": {
+            "ID": "EB25EC60-C5C9-4916-A3D3-7E24B4ACDD19"
+          }
+        }
+      ],
+      "MJ: AI Model Modalities": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Audio",
+            "Direction": "Input",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "55E0DF44-969B-49F3-8C69-950DA9E9B298"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Text",
+            "Direction": "Input",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "A7BE1B35-702D-45C5-A537-69A97278EA61"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Image",
+            "Direction": "Input",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "DFC24082-BAAC-46E9-9C5E-3B022AC42EE2"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Video",
+            "Direction": "Input",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "F307EF64-3FCF-494A-B36B-DFEECC1D02AB"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Audio",
+            "Direction": "Output",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "4E8BD8EA-4BAB-4633-859A-AFE97EAC7C81"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Text",
+            "Direction": "Output",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "86670869-484B-402C-A4E1-9E624E100CFB"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "5367D1DA-4F2C-447A-99B0-958A9E420ACB"
+    }
   }
 ]

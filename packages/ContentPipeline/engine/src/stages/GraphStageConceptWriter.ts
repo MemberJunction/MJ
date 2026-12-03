@@ -8,11 +8,15 @@
  *   model proposes.
  * - A new concept's parent is bound only to an existing concept offered for the section or to a concept
  *   written for the same answer (finding 104), and is handed to the store as an ID, never as a name.
+ * - Two-phase batched writes (Findings 456 & 461): existing concept bindings are verified in one
+ *   batched `LoadConceptsByIDs` lookup, ALL concepts and ALL their `SourcedFrom` edges are written
+ *   across the entire batch in Phase 1, and ONLY THEN are inter-concept and concept-to-entity edges
+ *   written in Phase 2 (so Concept A -> Concept B and concept-to-entity edges see B's provenance).
  *
  * @module @memberjunction/content-pipeline
  */
 
-import type { MJGraphConceptEntity } from '@memberjunction/core-entities';
+import { NormalizeGraphEdgeTypeName, type MJGraphConceptEntity } from '@memberjunction/core-entities';
 import { UUIDMap, UUIDSet } from '@memberjunction/global';
 import type {
     ExistingGraphConceptSeed,
@@ -22,6 +26,7 @@ import type {
     SynthesizedGraphConcept,
     SynthesizedGraphEdge,
 } from '@memberjunction/content-pipeline-base';
+import { PROPOSED_SYNONYM_ATTRIBUTE_KEY } from '../graph/CanonConceptMatcher.js';
 import type { GraphStageExecutionSummary, GraphStageUpsertStatus, IGraphOverlayStore } from './GraphStage.js';
 
 /** Everything {@link PersistSectionResults} needs besides the concepts and edges themselves. */
@@ -86,9 +91,19 @@ interface PendingConcept {
     SummaryStatus: MJGraphConceptEntity['Status'];
 }
 
+interface AnchoredEdge {
+    readonly Edge: SynthesizedGraphEdge;
+    readonly AnchorConceptID: string;
+}
+
 /**
- * Writes one section's validated concepts and edges and appends a summary row per concept. Edges whose
- * concept was skipped (constrained mode, the new-concept cap) are dropped, never re-attached.
+ * Writes one section's validated concepts and edges in two phases (Findings 456 & 461):
+ * 1. Batch-verifies existing concept bindings via `LoadConceptsByIDs` (eliminating per-concept
+ *    `RunView`/`InnerLoad` round-trips) and writes all new concepts in parent-first order.
+ * 2. Phase 1: writes ALL `SourcedFrom` provenance edges across the entire batch first.
+ * 3. Phase 2: writes all inter-concept and concept-to-entity edges only after Phase 1 succeeds.
+ *
+ * Edges whose concept was skipped (constrained mode, new-concept cap) are dropped, never re-attached.
  */
 export async function PersistSectionResults(
     ctx: SectionWriteContext,
@@ -108,7 +123,31 @@ export async function PersistSectionResults(
         return written < ctx.MaxNewConceptsPerRun;
     };
 
-    for (const concept of OrderParentsFirst(concepts)) {
+    const orderedConcepts = OrderParentsFirst(concepts);
+
+    // Finding 461: batch-verify existing concept bindings in ONE RunView call instead of N per-concept reads.
+    const verifiedExistingIDs = new UUIDSet();
+    if (!ctx.Context.IsTest && ctx.Store?.LoadConceptsByIDs) {
+        const existingIDsToVerify: string[] = [];
+        for (const concept of orderedConcepts) {
+            if (concept.ExistingConceptID && !ctx.PersistedConceptIDsThisRun.Has(concept.ExistingConceptID)) {
+                existingIDsToVerify.push(concept.ExistingConceptID);
+            }
+        }
+        if (existingIDsToVerify.length > 0) {
+            const loadedExisting = await ctx.Store.LoadConceptsByIDs(
+                ctx.GraphID,
+                existingIDsToVerify,
+                ctx.Context.ContextUser,
+                ctx.Context.Provider,
+            );
+            for (const seed of loadedExisting) {
+                verifiedExistingIDs.Add(seed.ConceptID);
+            }
+        }
+    }
+
+    for (const concept of orderedConcepts) {
         const key = nameKey(concept.Name);
         if (concept.ExistingConceptID && ctx.PersistedConceptIDsThisRun.Has(concept.ExistingConceptID)) {
             resolvedConceptIDByName.set(key, concept.ExistingConceptID);
@@ -122,10 +161,15 @@ export async function PersistSectionResults(
         const toWrite: SynthesizedGraphConcept = concept.ExistingConceptID || parentID ? concept : { ...concept, ParentConceptName: null };
         let conceptID = concept.ExistingConceptID ?? `ephemeral-concept:${ctx.GraphID}:${concept.Name.toLowerCase().replace(/\s+/g, '-')}`;
         if (!ctx.Context.IsTest && ctx.Store) {
-            // For an existing concept this only checks the row is in the graph; it never writes it.
-            conceptID = await ctx.Store.UpsertConcept(ctx.GraphID, toWrite, proposedStatus, ctx.Context.ContextUser, ctx.Context.Provider, parentID);
-            if (!concept.ExistingConceptID) {
-                conceptCount++;
+            if (concept.ExistingConceptID && verifiedExistingIDs.Has(concept.ExistingConceptID)) {
+                // Already verified in ctx.GraphID via the single batched LoadConceptsByIDs call above.
+                conceptID = concept.ExistingConceptID;
+            } else {
+                // For a new concept this persists it; for an unverified existing concept this throws fail-closed.
+                conceptID = await ctx.Store.UpsertConcept(ctx.GraphID, toWrite, proposedStatus, ctx.Context.ContextUser, ctx.Context.Provider, parentID);
+                if (!concept.ExistingConceptID) {
+                    conceptCount++;
+                }
             }
         }
         ctx.PersistedConceptIDsThisRun.Add(conceptID);
@@ -145,7 +189,7 @@ export async function PersistSectionResults(
         }))
         .filter((edge) => !edge.SourceRecordID.startsWith('concept:') && !edge.TargetRecordID.startsWith('concept:'));
 
-    // Each edge's indices under both endpoint IDs, so each concept finds its edges without a scan.
+    // Associate each resolved edge with its owning concept for summary reporting and anchor tracking.
     const edgeIndicesByEndpoint = new UUIDMap<number[]>();
     resolvedEdges.forEach((edge, i) => {
         for (const endpointID of new Set([edge.SourceRecordID, edge.TargetRecordID])) {
@@ -153,17 +197,16 @@ export async function PersistSectionResults(
         }
     });
     const emittedEdgeIndices = new Set<number>();
-    let edgeCount = 0;
+    const allAnchoredEdges: AnchoredEdge[] = [];
+
     for (const entry of pending) {
         const matchingEdges: SynthesizedGraphEdge[] = [];
         for (const i of edgeIndicesByEndpoint.Get(entry.ConceptID) ?? []) {
             if (!emittedEdgeIndices.has(i)) {
                 emittedEdgeIndices.add(i);
                 matchingEdges.push(resolvedEdges[i]);
+                allAnchoredEdges.push({ Edge: resolvedEdges[i], AnchorConceptID: entry.ConceptID });
             }
-        }
-        if (!ctx.Context.IsTest && ctx.Store && matchingEdges.length > 0) {
-            edgeCount += await ctx.Store.UpsertEdges(ctx.GraphID, entry.ConceptID, matchingEdges, proposedStatus, ctx.Context.ContextUser, ctx.Context.Provider);
         }
         ctx.SynthesizedResults.push({
             ConceptID: entry.ConceptID,
@@ -183,13 +226,72 @@ export async function PersistSectionResults(
             resultByConceptID.Set(result.ConceptID, result);
         }
     }
+    const fallbackAnchor = pending[0]?.ConceptID;
     for (const edge of remainingEdges) {
         const owner = resultByConceptID.Get(edge.SourceRecordID) ?? resultByConceptID.Get(edge.TargetRecordID);
         owner?.Edges.push(edge);
+        allAnchoredEdges.push({
+            Edge: edge,
+            AnchorConceptID: owner?.ConceptID ?? fallbackAnchor ?? edge.TargetRecordID,
+        });
     }
-    if (!ctx.Context.IsTest && ctx.Store && remainingEdges.length > 0) {
-        const anchorConceptID = pending[0]?.ConceptID ?? remainingEdges[0].TargetRecordID;
-        edgeCount += await ctx.Store.UpsertEdges(ctx.GraphID, anchorConceptID, remainingEdges, proposedStatus, ctx.Context.ContextUser, ctx.Context.Provider);
+
+    let edgeCount = 0;
+    if (!ctx.Context.IsTest && ctx.Store && allAnchoredEdges.length > 0) {
+        // Finding 456: Phase 1 writes ALL SourcedFrom provenance edges across the entire batch FIRST
+        // so every newly created concept (including both endpoints of inter-concept edges) has its
+        // SourcedFrom evidence persisted before Phase 2 writes inter-concept or concept-to-entity edges.
+        // Finding 461: batching by phase also collapses per-concept edge-existence RunView lookups.
+        const phase1SourcedFrom: SynthesizedGraphEdge[] = [];
+        const phase2StandardOther: SynthesizedGraphEdge[] = [];
+        const phase2SynonymByAnchor = new UUIDMap<SynthesizedGraphEdge[]>();
+
+        for (const item of allAnchoredEdges) {
+            if (NormalizeGraphEdgeTypeName(item.Edge.EdgeTypeName) === 'sourcedfrom') {
+                phase1SourcedFrom.push(item.Edge);
+            } else if (typeof item.Edge.Attributes?.[PROPOSED_SYNONYM_ATTRIBUTE_KEY] === 'string') {
+                const list = phase2SynonymByAnchor.Get(item.AnchorConceptID) ?? [];
+                list.push(item.Edge);
+                phase2SynonymByAnchor.Set(item.AnchorConceptID, list);
+            } else {
+                phase2StandardOther.push(item.Edge);
+            }
+        }
+
+        if (phase1SourcedFrom.length > 0) {
+            const phase1Anchor = fallbackAnchor ?? phase1SourcedFrom[0].SourceRecordID;
+            edgeCount += await ctx.Store.UpsertEdges(
+                ctx.GraphID,
+                phase1Anchor,
+                phase1SourcedFrom,
+                proposedStatus,
+                ctx.Context.ContextUser,
+                ctx.Context.Provider,
+            );
+        }
+
+        if (phase2StandardOther.length > 0) {
+            const phase2Anchor = fallbackAnchor ?? phase2StandardOther[0].TargetRecordID;
+            edgeCount += await ctx.Store.UpsertEdges(
+                ctx.GraphID,
+                phase2Anchor,
+                phase2StandardOther,
+                proposedStatus,
+                ctx.Context.ContextUser,
+                ctx.Context.Provider,
+            );
+        }
+
+        for (const [anchorConceptID, synonymEdges] of phase2SynonymByAnchor) {
+            edgeCount += await ctx.Store.UpsertEdges(
+                ctx.GraphID,
+                anchorConceptID,
+                synonymEdges,
+                proposedStatus,
+                ctx.Context.ContextUser,
+                ctx.Context.Provider,
+            );
+        }
     }
 
     return { ConceptCount: conceptCount, EdgeCount: edgeCount };

@@ -19,6 +19,7 @@ import { ProviderBase } from "./providerBase";
 import { DatabaseProviderBase } from "./databaseProviderBase";
 import { TransformSimpleObjectToEntityObject, CanonicalPrimaryKeyValue } from "./util";
 import { WellKnownUserSource } from "./wellKnownUserSource";
+import { RLSSessionContext } from "./rlsSessionIdentity";
 import { CompositeFilter } from "./filters/compositeFilter";
 import type { CompositeFilterDescriptor, FilterDescriptor } from "./filters/filter.types";
 
@@ -1090,8 +1091,13 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                 // Register with the engine registry
                 BaseEngineRegistry.Instance.RegisterEngine(this);
 
-                await this.LoadConfigs(configs, this._contextUser, forceRefresh);
-                await this.AdditionalLoading(this._contextUser); // Call the additional loading method
+                // Run shared-cache loads inside this engine's resolved identity (the System user on
+                // servers) so any internal SQL/helper call that omits contextUser NEVER inherits an
+                // end-user's ambient AsyncLocalStorage identity and poisons the process-global cache.
+                await RLSSessionContext.Instance.RunWithUser(this._contextUser ?? null, async () => {
+                    await this.LoadConfigs(configs, this._contextUser, forceRefresh);
+                    await this.AdditionalLoading(this._contextUser); // Call the additional loading method
+                });
                 await this.SetupGlobalEventListener();
 
                 // Only mark as loaded if all configs loaded successfully.
@@ -2774,10 +2780,13 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
      * @param bypassCache - When true, bypasses server-side cache to get fresh data from the database
      */
     protected async LoadSingleConfig(config: BaseEnginePropertyConfig, contextUser: UserInfo, bypassCache: boolean = false, suppressEmit: boolean = false): Promise<void> {
-        if (config.Type === 'dataset')
-            return await this.LoadSingleDatasetConfig(config, contextUser, bypassCache);
-        else
-            return await this.LoadSingleEntityConfig(config, contextUser, bypassCache, suppressEmit);
+        const effectiveUser = this._systemUserApplied ? (this._contextUser ?? contextUser) : (contextUser ?? this._contextUser);
+        return RLSSessionContext.Instance.RunWithUser(effectiveUser ?? null, async () => {
+            if (config.Type === 'dataset')
+                return await this.LoadSingleDatasetConfig(config, effectiveUser, bypassCache);
+            else
+                return await this.LoadSingleEntityConfig(config, effectiveUser, bypassCache, suppressEmit);
+        });
     }
 
     /**

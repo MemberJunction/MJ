@@ -2,7 +2,7 @@ import { Arg, Ctx, Field, InputType, Int, ObjectType, Query, Resolver } from 'ty
 import { GraphQLJSONObject } from 'graphql-type-json';
 import { RunQuery, IRunQueryProvider, LogError, LogStatus, QueryExecutionSpec } from '@memberjunction/core';
 import type { DatabaseProviderBase, UserInfo } from '@memberjunction/core';
-import { RenderPipeline } from '@memberjunction/generic-database-provider';
+import { ClientClauseScreen, RenderPipeline } from '@memberjunction/generic-database-provider';
 import { AppContext } from '../types.js';
 import { GetReadOnlyProvider } from '../util.js';
 import { ResolverBase } from '../generic/ResolverBase.js';
@@ -190,6 +190,8 @@ export class TestQuerySQLResolver extends ResolverBase {
                 Dependencies: input.Dependencies,
                 OriginalSQL: input.SQL,
                 RequireReadStatement: true,
+                ProtectedBaseTables: ClientClauseScreen.ProtectedBaseTablesOf(provider),
+                Entities: provider.Entities,
             });
             this.assertFullQueryUsesReadableEntityViews(rendered.Trace.AfterTemplates, provider, contextUser, 'transient test SQL');
             return null;

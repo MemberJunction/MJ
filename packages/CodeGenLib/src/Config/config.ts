@@ -176,6 +176,30 @@ const schemaOutputOverrideSchema = z.object({
 export type FileEmitConfig = z.infer<typeof fileEmitSchema>;
 export type SchemaOutputOverrideConfig = z.infer<typeof schemaOutputOverrideSchema>;
 
+const rlsEnforcementConfigSchema = z.object({
+  /**
+   * Rollout mode for database-level RLS enforcement DDL generation.
+   * Ships `'off'` by default; `'sensitive'` enables Master Plan §5.2 sensitive entities;
+   * `'all'` enables every entity with attached RLS filters once parity checks pass.
+   */
+  mode: z.enum(['off', 'sensitive', 'all']).default('off'),
+  /** Optional per-entity override (`'on'` or `'off'`) keyed by entity name. */
+  entityOverrides: z.record(z.string(), z.enum(['on', 'off'])).optional(),
+  /** Must be explicitly true to allow database RLS on cold-boot bootstrap entities (`MJ: Users`, `MJ: User Roles`). */
+  allowBootstrapEntities: z.boolean().default(false),
+  /** Database role granted RLS bypass for CodeGen, migrations, and MetadataSync. */
+  bypassRoleName: z.string().default('mj_rls_bypass'),
+  /** Re-classify all RowLevelSecurityFilter records on each CodeGen run. Default true. */
+  classifyFilters: z.boolean().default(true),
+}).default({
+  mode: 'off',
+  allowBootstrapEntities: false,
+  bypassRoleName: 'mj_rls_bypass',
+  classifyFilters: true,
+});
+
+export type RLSEnforcementConfig = z.infer<typeof rlsEnforcementConfigSchema>;
+
 /**
  * Configuration bundle for generating database schema JSON output
  */
@@ -705,6 +729,11 @@ const configInfoSchema = z.object({
    * Schema is the incremental unit — see `guides/CODEGEN_LARGE_SCHEMA_GUIDE.md`.
    */
   fileEmit: fileEmitSchema,
+  /**
+   * Database-level Row-Level Security enforcement classification and rollout settings.
+   * Ships switched off (`mode: 'off'`) by default.
+   */
+  rlsEnforcement: rlsEnforcementConfigSchema,
   /**
    * Route (or skip) generated artifacts for matching schemas to a directory
    * other than the default `output.*` entry. First match wins.

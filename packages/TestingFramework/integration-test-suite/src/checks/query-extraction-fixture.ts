@@ -7,8 +7,8 @@
  * PostgreSQL by {@link ForPlatform}, which turns every `[Name]` into `"Name"`. Fixture tables are
  * created with PascalCase names, quoted on PostgreSQL, so the same names reach both servers.
  */
-import { DatabaseProviderBase } from '@memberjunction/core';
-import type { DatabasePlatform, IMetadataProvider } from '@memberjunction/core';
+import { DatabaseProviderBase, MarkInternalRLSSessionStampSkip } from '@memberjunction/core';
+import type { DatabasePlatform, ExecuteSQLOptions, IMetadataProvider } from '@memberjunction/core';
 import { QueryEngine } from '@memberjunction/core-entities';
 import type {
     MJQueryCategoryEntity,
@@ -40,11 +40,17 @@ export function ForPlatform(sql: string, platform: DatabasePlatform): string {
     return platform === 'postgresql' ? sql.replace(/\[([^\]]+)\]/g, '"$1"') : sql;
 }
 
+const BATCH_FIRST_FIXTURE_DDL_REGEX = /^\s*(?:CREATE|ALTER)\s+(?:OR\s+(?:ALTER|REPLACE)\s+)?(?:VIEW|SCHEMA|PROC(?:EDURE)?|FUNCTION|TRIGGER)\b/i;
+
 /** Runs fixture DDL statements in order, as the context user. */
 export async function RunFixtureSQL(ctx: IntegrationCheckContext, bundle: string, statements: readonly string[]): Promise<void> {
     const provider = RequireQueryDb(ctx.Provider, bundle);
     for (const sql of statements) {
-        await provider.ExecuteSQL(sql, undefined, { description: `${bundle} fixture` }, ctx.User);
+        const baseOpts: ExecuteSQLOptions = { description: `${bundle} fixture` };
+        const opts = BATCH_FIRST_FIXTURE_DDL_REGEX.test(sql)
+            ? MarkInternalRLSSessionStampSkip(baseOpts, 'ddl-or-non-tx')
+            : baseOpts;
+        await provider.ExecuteSQL(sql, undefined, opts, ctx.User);
     }
 }
 
