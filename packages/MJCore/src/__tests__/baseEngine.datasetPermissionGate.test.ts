@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { BaseEngine, BaseEnginePropertyConfig } from '../generic/baseEngine';
 import { UserInfo } from '../generic/securityInfo';
-import { DatasetResultType, IMetadataProvider } from '../generic/interfaces';
+import { DatasetResultType, IMetadataProvider, ProviderType } from '../generic/interfaces';
 
 /**
  * A dataset config that declares its constituent `Entities` goes through the same all-or-nothing
@@ -23,6 +23,14 @@ class TestEngine extends BaseEngine<TestEngine> {
     public async LoadConfigsForTest(configs: Partial<BaseEnginePropertyConfig>[]): Promise<void> {
         await this.LoadConfigs(configs, USER);
     }
+
+    public async LoadDatasetForTest(config: Partial<BaseEnginePropertyConfig>): Promise<void> {
+        await this.LoadSingleDatasetConfig(new BaseEnginePropertyConfig(config), USER, false);
+    }
+
+    public EntryFor(propertyName: string) {
+        return (this as unknown as { _dataMap: Map<string, { loadedSuccessfully: boolean }> })._dataMap.get(propertyName);
+    }
 }
 
 function datasetConfig(): Partial<BaseEnginePropertyConfig> {
@@ -35,8 +43,8 @@ function datasetConfig(): Partial<BaseEnginePropertyConfig> {
     };
 }
 
-function makeProvider(unreadable: string[]) {
-    const dataset: DatasetResultType = {
+function okDataset(): DatasetResultType {
+    return {
         DatasetID: 'D1',
         DatasetName: 'Template_Metadata',
         Success: true,
@@ -44,8 +52,16 @@ function makeProvider(unreadable: string[]) {
         LatestUpdateDate: new Date('2026-06-01T00:00:00.000Z'),
         Results: [],
     };
+}
+
+function failedDataset(status: string): DatasetResultType {
+    return { ...okDataset(), DatasetID: '', Success: false, Status: status, LatestUpdateDate: null as unknown as Date };
+}
+
+function makeProvider(unreadable: string[], providerType?: ProviderType, dataset: DatasetResultType = okDataset()) {
     const getAndCache = vi.fn().mockResolvedValue(dataset);
     const provider = {
+        ProviderType: providerType,
         CurrentUser: USER,
         EntityByName: (name: string) => ({
             Name: name,
@@ -104,5 +120,64 @@ describe('BaseEngine dataset permission gate', () => {
 
         expect(getAndCache).not.toHaveBeenCalled();
         expect(engine.IsPermissionConstrained).toBe(true);
+    });
+
+    it('does not gate a dataset config on a database provider by the request user', async () => {
+        const engine = new TestEngine();
+        const { provider, getAndCache } = makeProvider(['MJ: Templates', 'MJ: Template Contents'], ProviderType.Database);
+        engine.UseProviderForTest(provider);
+
+        await engine.LoadConfigsForTest([datasetConfig()]);
+
+        expect(getAndCache).toHaveBeenCalledTimes(1);
+        expect(engine.IsPermissionConstrained).toBe(false);
+        expect(engine.IsPropertyPermissionConstrained('_datasetMeta')).toBe(false);
+    });
+
+    it('still gates entity configs on a database provider', async () => {
+        const engine = new TestEngine();
+        const { provider, getAndCache } = makeProvider(['MJ: Other'], ProviderType.Database);
+        engine.UseProviderForTest(provider);
+
+        await engine.LoadConfigsForTest([
+            datasetConfig(),
+            { Type: 'entity', EntityName: 'MJ: Other', PropertyName: '_other' },
+        ]);
+
+        expect(getAndCache).not.toHaveBeenCalled();
+        expect(engine.IsPermissionConstrained).toBe(true);
+    });
+
+    it('loads a failed dataset empty when the user cannot read a declared entity', async () => {
+        const engine = new TestEngine();
+        const { provider } = makeProvider(['MJ: Templates'], ProviderType.Network, failedDataset('Network connection reset'));
+        engine.UseProviderForTest(provider);
+
+        await engine.LoadDatasetForTest(datasetConfig());
+
+        expect(engine.EntryFor('_datasetMeta')?.loadedSuccessfully).toBe(true);
+        expect(engine._datasetMeta).toEqual({});
+    });
+
+    it('loads a failed dataset empty when the server status reports a read refusal', async () => {
+        const engine = new TestEngine();
+        const status = 'User user@example.com does not have read permissions on MJ: Template Contents';
+        const { provider } = makeProvider([], ProviderType.Network, failedDataset(status));
+        engine.UseProviderForTest(provider);
+        const { Entities: _ignored, ...noEntities } = datasetConfig();
+
+        await engine.LoadDatasetForTest(noEntities);
+
+        expect(engine.EntryFor('_datasetMeta')?.loadedSuccessfully).toBe(true);
+    });
+
+    it('leaves a transient dataset failure unloaded so it is retried', async () => {
+        const engine = new TestEngine();
+        const { provider } = makeProvider([], ProviderType.Network, failedDataset('Network connection reset'));
+        engine.UseProviderForTest(provider);
+
+        await engine.LoadDatasetForTest(datasetConfig());
+
+        expect(engine.EntryFor('_datasetMeta')?.loadedSuccessfully).toBe(false);
     });
 });

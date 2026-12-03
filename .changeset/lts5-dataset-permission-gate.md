@@ -1,6 +1,7 @@
 ---
 '@memberjunction/core': patch
 '@memberjunction/core-entities': patch
+'@memberjunction/graphql-dataprovider': patch
 '@memberjunction/templates-base-types': patch
 ---
 

@@ -1775,10 +1775,20 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
     /**
      * Returns the entity names a config reads: `Entities` (or `EntityName`) for dataset
      * configs, and `EntityName` for entity configs.
+     *
+     * Dataset configs return `[]` on a database (server) provider. There the engine reads its
+     * datasets without a context user (see {@link LoadSingleDatasetConfig}), because the data is
+     * shared by every caller of the process, so the triggering user's read access must not decide
+     * whether the dataset loads.
      */
     private configEntityNames(config: BaseEnginePropertyConfig): string[] {
-        if (config.Type === 'dataset' && config.Entities && config.Entities.length > 0) {
-            return config.Entities;
+        if (config.Type === 'dataset') {
+            if (this.ProviderToUse?.ProviderType === ProviderType.Database) {
+                return [];
+            }
+            if (config.Entities && config.Entities.length > 0) {
+                return config.Entities;
+            }
         }
         return config.EntityName ? [config.EntityName] : [];
     }
@@ -1960,6 +1970,30 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
     }
 
     /**
+     * Returns true when a failed dataset load was caused by the user lacking Read on one of the
+     * dataset's entities: either per local metadata (`config.Entities` / `config.EntityName`,
+     * client providers only) or per the server's status message.
+     */
+    protected IsDatasetReadDenied(config: BaseEnginePropertyConfig, result: DatasetResultType, contextUser: UserInfo | undefined): boolean {
+        for (const entityName of this.configEntityNames(config)) {
+            if (!this.ContextUserCanReadConfigEntity(entityName, contextUser)) {
+                return true;
+            }
+        }
+        return typeof result.Status === 'string' && /does not have read permissions? on/i.test(result.Status);
+    }
+
+    /**
+     * Dataset counterpart of {@link MarkConfigEmptyLoaded}: records a dataset config as loaded
+     * with no data after a permanent read denial.
+     */
+    protected MarkDatasetConfigEmptyLoaded(config: BaseEnginePropertyConfig): void {
+        this.initializeSkippedConfigProperty(config);
+        this._dataMap.set(config.PropertyName, { datasetName: config.DatasetName, data: [], loadedSuccessfully: true });
+        this.NotifyDataChange(config, []);
+    }
+
+    /**
      * Handles the process of loading multiple entity configs in a single network call via RunViews()
      * @param configs
      * @param contextUser
@@ -2030,6 +2064,13 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
             return;
         }
         if (!result.Success) {
+            if (this.IsDatasetReadDenied(config, result, contextUser)) {
+                // PERMANENT failure, same as the entity path: load the property empty and mark it
+                // loaded so a restricted role does not loop on EnsureLoaded()/Config().
+                this.MarkDatasetConfigEmptyLoaded(config);
+                LogStatus(`BaseEngine: Dataset ${config.DatasetName} not readable by current role — loaded empty (restricted-role degradation).`);
+                return;
+            }
             const errorMsg = result.Status || `Dataset "${config.DatasetName}" load returned Success=false`;
             LogError(`BaseEngine: Failed to load dataset ${config.DatasetName} into ${config.PropertyName}: ${errorMsg}`);
             this._dataMap.set(config.PropertyName, {
