@@ -43,7 +43,7 @@ type DecisionClassConfigRow = Pick<
 >;
 type ProposalStatRow = Pick<
     MJAIAgentLearningCycleProposalEntity,
-    'PrimaryScopeRecordID' | 'ProposalType' | 'Status' | 'AIReviewerDecision' | 'HumanOverruleReason'
+    'PrimaryScopeRecordID' | 'ProposalType' | 'Status' | 'AIReviewerDecision' | 'HumanOverruleReason' | 'ReviewBrief'
 >;
 
 @Component({
@@ -136,8 +136,8 @@ export class CanonFleetViewComponent extends BaseAngularComponent implements OnI
                 rv.RunView<ProposalStatRow>(
                     {
                         EntityName: PROPOSAL_LEDGER_ENTITY,
-                        // D41: strictly counts-only columns — ZERO proposal text columns loaded!
-                        Fields: ['PrimaryScopeRecordID', 'ProposalType', 'Status', 'AIReviewerDecision', 'HumanOverruleReason'],
+                        // D41: strictly counts-only metrics — ReviewBrief is parsed ONLY for IsRecommendationHidden blind-sample flag!
+                        Fields: ['PrimaryScopeRecordID', 'ProposalType', 'Status', 'AIReviewerDecision', 'HumanOverruleReason', 'ReviewBrief'],
                         ExtraFilter:
                             `${scopeFilter}[PrimaryScopeRecordID] IN (${graphInClause}) ` +
                             `AND [Status] IN ('Approved', 'Applied', 'Rejected')`,

@@ -29,6 +29,10 @@
 
 import { randomUUID } from 'node:crypto';
 import { CompositeKey, RunView, ServerOperationScopeManager, type UserInfo } from '@memberjunction/core';
+import { ActionEngineServer } from '@memberjunction/actions';
+import { AIEngine } from '@memberjunction/aiengine';
+import { AIPromptRunner } from '@memberjunction/ai-prompts';
+import type { AIPromptParams, AIPromptRunResult } from '@memberjunction/ai-core-plus';
 import {
     CANON_AUDIT_REQUEST_TYPE_ID,
     CANON_REVIEWER_AGENT_ID,
@@ -42,8 +46,13 @@ import {
     StampProposalImpactAndConfidence,
     VerifyStoredProposalScoreDeterminism,
     WithdrawCanonGovernanceRequest,
+    type MJActionEntity,
+    type MJActionParamEntity,
     type MJAIAgentLearningCycleProposalEntity,
     type MJAIAgentRequestEntity,
+    type MJAIConfigurationEntity,
+    type MJAIPromptEntity,
+    type MJAIPromptModelEntity,
     type MJGraphConceptEntity,
     type MJGraphDecisionClassEntity,
     type MJGraphEdgeEntity,
@@ -52,10 +61,13 @@ import {
 } from '@memberjunction/core-entities';
 import {
     ApplyRandomHoldout,
+    BuildCanonReviewBrief,
+    CANON_PROPOSAL_AI_REVIEW_PROMPT_NAME,
+    CANON_PROPOSAL_REVIEWER_CONFIG_NAME,
     DEFAULT_RANDOM_HOLDOUT_ENABLED,
     DEFAULT_RANDOM_HOLDOUT_RATE,
     LoadOverruleCalibrationContext,
-    RecordHumanOverrule,
+    RenderCanonReviewBriefMarkdown,
     ReviewCanonProposalWithAI,
     RunCanonProposalReviewBatch,
     VerifyProposalByReplay,
@@ -344,22 +356,48 @@ async function verifyW5P1AIReviewAndBlindSample(
     AssertEqual(persistedBrief.WhatIsProposed.ProposalID, proposalA.ID, 'D33: persisted ReviewBrief must carry ProposalID');
     AssertEqual(persistedBrief.IsRecommendationHidden, false, 'D41: persisted ReviewBrief must reflect blind flag');
 
-    // D41 blind-recommendation guard at rate 1.0 hides DisplayedRecommendation
-    const blindReview = await ReviewCanonProposalWithAI({
-        Proposal: reloadedReviewed,
-        GraphID: graphA.ID,
-        ReviewerModelID: lookups.ModelBID,
+    // Finding 728: re-reviewing an already AI-reviewed proposal MUST be refused
+    let reReviewRefused = false;
+    try {
+        await ReviewCanonProposalWithAI({
+            Proposal: reloadedReviewed,
+            GraphID: graphA.ID,
+            ReviewerModelID: lookups.ModelBID,
+            TargetSummary: `${graphA.Name} -> ${conceptA.Name}`,
+            ReviewerModel: CreateDeterministicReviewerModel(lookups.ModelBID, `Re-review must fail ${suffix}`),
+            BlindSampleRate: 1.0,
+            SaveProposal: false,
+            ContextUser: ctx.User,
+            Provider: ctx.Provider,
+        });
+    } catch (err: unknown) {
+        reReviewRefused = String(err).includes('already AI-reviewed');
+    }
+    Assert(reReviewRefused, 'Finding 728: ReviewCanonProposalWithAI MUST refuse re-reviewing an already AI-reviewed proposal');
+
+    // D41 blind-recommendation guard at rate 1.0 hides DisplayedRecommendation and omits secret rationale from markdown
+    const blindBrief = BuildCanonReviewBrief({
+        ProposalID: reloadedReviewed.ID,
+        ProposalType: reloadedReviewed.ProposalType,
+        Title: reloadedReviewed.Title ?? 'Canon Concept Proposal',
+        Claim: reloadedReviewed.Rationale ?? '',
         TargetSummary: `${graphA.Name} -> ${conceptA.Name}`,
-        ReviewerModel: CreateDeterministicReviewerModel(lookups.ModelBID, `Secret blind rationale ${suffix}`),
+        ImpactLevel: reloadedReviewed.ImpactLevel,
+        ConfidenceScore: reloadedReviewed.ConfidenceScore,
+        Recommendation: {
+            Decision: 'Approve',
+            Rationale: `Secret blind rationale ${suffix}`,
+            Confidence: 0.9,
+            ReviewerModelID: lookups.ModelBID,
+            CalibratedConfidence: visibleReview.CalibratedConfidence,
+        },
         BlindSampleRate: 1.0,
-        SaveProposal: false,
-        ContextUser: ctx.User,
-        Provider: ctx.Provider,
     });
-    AssertEqual(blindReview.Brief.IsRecommendationHidden, true, 'D41: BlindSampleRate 1.0 must set IsRecommendationHidden = true');
-    AssertEqual(blindReview.Brief.DisplayedRecommendation, null, 'D41: BlindSampleRate 1.0 must null DisplayedRecommendation');
-    Assert(blindReview.Brief.Recommendation != null, 'D41: underlying Recommendation must remain preserved');
-    Assert(!blindReview.MarkdownBrief.includes(`Secret blind rationale ${suffix}`), 'D41: blind markdown must omit AI rationale');
+    const blindMarkdown = RenderCanonReviewBriefMarkdown(blindBrief);
+    AssertEqual(blindBrief.IsRecommendationHidden, true, 'D41: BlindSampleRate 1.0 must set IsRecommendationHidden = true');
+    AssertEqual(blindBrief.DisplayedRecommendation, null, 'D41: BlindSampleRate 1.0 must null DisplayedRecommendation');
+    Assert(blindBrief.Recommendation != null, 'D41: underlying Recommendation must remain preserved');
+    Assert(!blindMarkdown.includes(`Secret blind rationale ${suffix}`), 'D41: blind markdown must omit AI rationale');
 
     return reloadedReviewed;
 }
@@ -390,13 +428,31 @@ async function verifyW5P1OverruleAndCalibration(
         'Finding 596: server MUST refuse overruling a visible AI Approve recommendation without an explicit humanOverruleReason',
     );
 
+    // Finding 745: isolate settlement overrule stamping — settle proposalA strictly through a real
+    // MJ: AI Agent Requests save (NO prior RecordHumanOverrule call!), then reload and assert!
     const localOverruleReason = `W5P1 local overrule requires CFO sign-off ${suffix}`;
-    const overruleRes = await RecordHumanOverrule(proposalA, 'Reject', localOverruleReason, steward);
-    AssertEqual(overruleRes.IsOverrule, true, 'D41: rejecting an AI Approve recommendation must be flagged as an overrule');
-    AssertEqual(overruleRes.Saved, true, 'D41: RecordHumanOverrule must save HumanOverruleReason');
-
-    await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
-        SettleCanonProposal(proposalA, 'Rejected', steward, ctx.Provider, { HumanOverruleReason: localOverruleReason }),
+    const propAReq = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', steward);
+    Assert(
+        await propAReq.InnerLoad(CompositeKey.FromID(proposalA.ApprovalRequestID!)), // first-pk-ok: MJ: AI Agent Requests single PK ID
+        'Finding 745: proposalA review request must load',
+    );
+    propAReq.Status = 'Rejected';
+    propAReq.Response = 'Rejected by steward during review';
+    propAReq.ResponseData = JSON.stringify({ decision: 'rejected', humanOverruleReason: localOverruleReason });
+    Assert(
+        await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => propAReq.Save()),
+        `Finding 745: settling proposalA request with humanOverruleReason failed: ${propAReq.LatestResult?.CompleteMessage ?? ''}`,
+    );
+    const reloadedPropA = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, ctx.User);
+    Assert(
+        await reloadedPropA.InnerLoad(CompositeKey.FromID(proposalA.ID)), // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
+        'Finding 745: reloaded proposalA must load after request settlement',
+    );
+    AssertEqual(reloadedPropA.Status, 'Rejected', 'Finding 745: proposalA must settle to Rejected via request save');
+    AssertEqual(
+        reloadedPropA.HumanOverruleReason,
+        localOverruleReason,
+        'Finding 745: request settlement alone must stamp HumanOverruleReason onto stored proposal row',
     );
 
     // Findings 595, 596 & 633: prove server-side blind-sample withholding until settled + agreement
@@ -554,15 +610,121 @@ async function verifyW5P1BlindWithholdingAndBatchRunner(
     AssertEqual(postSettle.AIReviewerDecision, 'Approve', 'Finding 595: settled blind proposal must reveal AIReviewerDecision for audit');
     AssertEqual(postSettle.HumanOverruleReason, null, 'Finding 596: agreement MUST NOT stamp HumanOverruleReason from request.Response');
 
-    // 2. Finding 633: exercise production RunCanonProposalReviewBatch on a real unreviewed proposal on graphA.
+    // 2. Findings 633, 728, 742 & 744: exercise the REAL production `Review Canon Proposals` action
+    // through `ActionEngineServer.Instance.RunAction` on the scan path (NO ProposalID, NO ReviewerModelID,
+    // model resolved from Canon Proposal Reviewer config) + live expired Provisional ratification & rejection!
+    await verifyW5P1ProductionReviewActionAndExpiry(ctx, lookups, graphA, trustedSource, proposer, steward, suffix, tracker);
+}
+
+async function ensureW5P1ActionAndReviewerConfig(
+    ctx: IntegrationCheckContext,
+    lookups: Wave5Lookups,
+    tempEntities: Array<{ Delete(): Promise<boolean> }>,
+): Promise<MJActionEntity> {
+    await ActionEngineServer.Instance.Config(false, ctx.User, ctx.Provider);
+    let reviewAction = ActionEngineServer.Instance.Actions.find((a) => a.Name === 'Review Canon Proposals');
+    if (!reviewAction) {
+        const act = await ctx.Provider.GetEntityObject<MJActionEntity>('MJ: Actions', ctx.User);
+        act.NewRecord();
+        act.Name = 'Review Canon Proposals';
+        act.DriverClass = 'Review Canon Proposals';
+        act.Type = 'Custom';
+        act.Status = 'Active';
+        Assert(await act.Save(), `Finding 744: failed seeding temp Review Canon Proposals action: ${act.LatestResult?.CompleteMessage ?? ''}`);
+        tempEntities.push(act);
+        for (const pName of ['GraphName', 'MaxProposals', 'AutoPromote', 'RunAIReview', 'RunProvisionalExpiry']) {
+            const param = await ctx.Provider.GetEntityObject<MJActionParamEntity>('MJ: Action Params', ctx.User);
+            param.NewRecord();
+            param.ActionID = act.ID;
+            param.Name = pName;
+            param.Type = 'Input';
+            param.ValueType = 'Scalar';
+            Assert(await param.Save(), `Finding 744: failed seeding temp action param ${pName}`);
+            tempEntities.push(param);
+        }
+        await ActionEngineServer.Instance.Config(true, ctx.User, ctx.Provider);
+        reviewAction = ActionEngineServer.Instance.Actions.find((a) => a.Name === 'Review Canon Proposals');
+    }
+    Assert(Boolean(reviewAction), 'Finding 744: Review Canon Proposals action must be registered in ActionEngineServer');
+
+    await AIEngine.Instance.Config(false, ctx.User, ctx.Provider);
+    let reviewerConfig = AIEngine.Instance.Configurations.find(
+        (c) => c.Name.trim().toLowerCase() === CANON_PROPOSAL_REVIEWER_CONFIG_NAME.toLowerCase(),
+    );
+    if (!reviewerConfig) {
+        const cfg = await ctx.Provider.GetEntityObject<MJAIConfigurationEntity>('MJ: AI Configurations', ctx.User);
+        cfg.NewRecord();
+        cfg.Name = CANON_PROPOSAL_REVIEWER_CONFIG_NAME;
+        cfg.Description = 'Temp Wave 5 integration test configuration';
+        Assert(await cfg.Save(), `Finding 744: failed seeding temp reviewer config: ${cfg.LatestResult?.CompleteMessage ?? ''}`);
+        tempEntities.push(cfg);
+        reviewerConfig = cfg;
+    }
+    const existingPrompt = AIEngine.Instance.Prompts.find(
+        (p) => p.Name.trim().toLowerCase() === CANON_PROPOSAL_AI_REVIEW_PROMPT_NAME.toLowerCase(),
+    );
+    let reviewPromptId: string | null = existingPrompt?.ID ?? null;
+    const promptModelsExist =
+        reviewPromptId != null &&
+        AIEngine.Instance.PromptModels.some(
+            (pm) =>
+                UUIDsEqual(pm.PromptID, reviewPromptId!) &&
+                pm.Status === 'Active' &&
+                (!pm.ConfigurationID || UUIDsEqual(pm.ConfigurationID, reviewerConfig!.ID)) &&
+                !UUIDsEqual(pm.ModelID, lookups.ModelAID),
+        );
+    if (!promptModelsExist) {
+        if (!reviewPromptId) {
+            const ptRes = await RunView.FromMetadataProvider(ctx.Provider).RunView<{ ID: string }>(
+                { EntityName: 'MJ: AI Prompt Types', Fields: ['ID'], MaxRows: 1, ResultType: 'simple' },
+                ctx.User,
+            );
+            const tmplRes = await RunView.FromMetadataProvider(ctx.Provider).RunView<{ ID: string }>(
+                { EntityName: 'MJ: Templates', Fields: ['ID'], MaxRows: 1, ResultType: 'simple' },
+                ctx.User,
+            );
+            const p = await ctx.Provider.GetEntityObject<MJAIPromptEntity>('MJ: AI Prompts', ctx.User);
+            p.NewRecord();
+            p.Name = CANON_PROPOSAL_AI_REVIEW_PROMPT_NAME;
+            p.TypeID = ptRes.Results[0].ID;
+            p.TemplateID = tmplRes.Results[0].ID;
+            p.Status = 'Active';
+            Assert(await p.Save(), `Finding 744: failed seeding temp review prompt: ${p.LatestResult?.CompleteMessage ?? ''}`);
+            tempEntities.push(p);
+            reviewPromptId = p.ID;
+        }
+        const pm = await ctx.Provider.GetEntityObject<MJAIPromptModelEntity>('MJ: AI Prompt Models', ctx.User);
+        pm.NewRecord();
+        pm.PromptID = reviewPromptId;
+        pm.ModelID = lookups.ModelBID;
+        pm.ConfigurationID = reviewerConfig.ID;
+        pm.Priority = 100;
+        pm.Status = 'Active';
+        Assert(await pm.Save(), `Finding 744: failed seeding temp prompt model: ${pm.LatestResult?.CompleteMessage ?? ''}`);
+        tempEntities.push(pm);
+        await AIEngine.Instance.Config(true, ctx.User, ctx.Provider);
+    }
+    return reviewAction!;
+}
+
+async function verifyW5P1ProductionReviewActionAndExpiry(
+    ctx: IntegrationCheckContext,
+    lookups: Wave5Lookups,
+    graphA: MJGraphEntity,
+    trustedSource: W5P2SharedControlSource,
+    proposer: UserInfo,
+    steward: UserInfo,
+    suffix: string,
+    tracker: Wave5TeardownTracker,
+): Promise<void> {
     const batchConcept = await CreateWave5Concept(
         ctx,
         lookups,
         {
             GraphID: graphA.ID,
             ConceptTypeID: lookups.TermConceptTypeID,
-            Name: `W5P1 Batch Reviewed Term ${suffix}`,
-            Description: 'Verifies production RunCanonProposalReviewBatch wiring.',
+            Name: `W5P1 Action Scan Term ${suffix}`,
+            Description: 'Verifies production Review Canon Proposals action scan path.',
             Status: 'Proposed',
             Origin: 'Declared',
         },
@@ -572,23 +734,148 @@ async function verifyW5P1BlindWithholdingAndBatchRunner(
         GraphID: graphA.ID,
         ConceptID: batchConcept.ID,
         Title: batchConcept.Name,
-        Claim: 'Production batch review claim for Finding 633.',
-        ProblemKey: `w5p1:batch633:${suffix}`,
+        Claim: 'Production action scan review claim for Finding 744.',
+        ProblemKey: `w5p1:action744:${suffix}`,
         ProposingModelID: lookups.ModelAID,
         Sources: [trustedSource.SourceInput],
         ProposerUser: proposer,
     });
-    const batchResult = await RunCanonProposalReviewBatch({
-        GraphIDs: [graphA.ID],
-        ProposalID: batchRecorded.ProposalID,
-        ReviewerModelID: lookups.ModelBID,
-        ReviewerModel: CreateDeterministicReviewerModel(lookups.ModelBID, `Batch runner rationale ${suffix}`),
-        AutoPromote: false,
-        ContextUser: proposer,
-        Provider: ctx.Provider,
+
+    const expiredConcept = await CreateWave5Concept(
+        ctx,
+        lookups,
+        {
+            GraphID: graphA.ID,
+            ConceptTypeID: lookups.TermConceptTypeID,
+            Name: `W5P1 Expired Provisional ${suffix}`,
+            Description: 'Expired Provisional target for D28 ratification scan.',
+            Status: 'Proposed',
+            Origin: 'Declared',
+        },
+        tracker,
+    );
+    const expiredRecorded = await RecordConceptProposalWithRequest(ctx, {
+        GraphID: graphA.ID,
+        ConceptID: expiredConcept.ID,
+        Title: expiredConcept.Name,
+        Claim: 'Provisional claim whose review window expired.',
+        ProblemKey: `w5p1:exp744:${suffix}`,
+        ProposingModelID: lookups.ModelAID,
+        Sources: [trustedSource.SourceInput],
+        ProposerUser: proposer,
     });
-    AssertEqual(batchResult.ReviewedCount, 1, 'Finding 633: RunCanonProposalReviewBatch must review 1 proposal');
-    AssertEqual(batchResult.FailedCount, 0, 'Finding 633: RunCanonProposalReviewBatch must have 0 failures');
+    const expProp = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, ctx.User);
+    Assert(await expProp.InnerLoad(CompositeKey.FromID(expiredRecorded.ProposalID)), 'Finding 744: expired seed proposal must load'); // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
+    await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+        SettleCanonProposal(expProp, 'Provisional', steward, ctx.Provider),
+    );
+    await ExecDialectSQL(
+        ctx,
+        `UPDATE ${QuoteTable(ctx, 'AIAgentLearningCycleProposal')} SET ${QuoteIdent(ctx, 'ReviewByDate')} = '2025-01-01T00:00:00Z' WHERE ${QuoteIdent(ctx, 'ID')} = '${EscapeSQLString(expiredRecorded.ProposalID)}'`,
+    );
+
+    const tempEntities: Array<{ Delete(): Promise<boolean> }> = [];
+    const origExecutePrompt = AIPromptRunner.prototype.ExecutePrompt;
+    try {
+        const reviewAction = await ensureW5P1ActionAndReviewerConfig(ctx, lookups, tempEntities);
+        AIPromptRunner.prototype.ExecutePrompt = async function <T>(promptParams: AIPromptParams): Promise<AIPromptRunResult<T>> {
+            const chosenModelId = promptParams.override?.modelId ?? lookups.ModelBID;
+            return {
+                success: true,
+                result: {
+                    Decision: 'Approve',
+                    Confidence: 0.86,
+                    Rationale: `Action scan path independent review ${suffix}`,
+                    CaseFor: ['Grounded in verified source chunk'],
+                    CaseAgainst: ['Narrow term scope'],
+                } as unknown as T,
+                modelInfo: { modelId: chosenModelId },
+            } as unknown as AIPromptRunResult<T>;
+        };
+
+        const actionRes = await ActionEngineServer.Instance.RunAction({
+            Action: reviewAction,
+            ContextUser: proposer,
+            Filters: [],
+            Params: [
+                { Name: 'GraphName', Type: 'Input', Value: graphA.Name },
+                { Name: 'AutoPromote', Type: 'Input', Value: true },
+                { Name: 'RunAIReview', Type: 'Input', Value: true },
+                { Name: 'RunProvisionalExpiry', Type: 'Input', Value: true },
+            ],
+        });
+        Assert(actionRes.Success, `Finding 744: Review Canon Proposals action scan run must succeed: ${actionRes.Message}`);
+
+        const reloadedScanned = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, ctx.User);
+        Assert(
+            await reloadedScanned.InnerLoad(CompositeKey.FromID(batchRecorded.ProposalID)), // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
+            'Finding 744: scanned proposal must reload from DB',
+        );
+        Assert(reloadedScanned.AIReviewedAt != null, 'Finding 744: scanned proposal must persist AIReviewedAt');
+        Assert(
+            Boolean(reloadedScanned.AIReviewerModelID && !UUIDsEqual(reloadedScanned.AIReviewerModelID, reloadedScanned.ProposingModelID!)),
+            `Finding 744: AIReviewerModelID ('${reloadedScanned.AIReviewerModelID}') must differ from stored ProposingModelID ('${reloadedScanned.ProposingModelID}')`,
+        );
+        const parsedBrief = JSON.parse(reloadedScanned.ReviewBrief ?? '{}') as CanonReviewBrief;
+        AssertEqual(parsedBrief.WhatIsProposed?.ProposalID, batchRecorded.ProposalID, 'Finding 744: ReviewBrief must include WhatIsProposed');
+        Assert(Array.isArray(parsedBrief.EvidenceLinks) && parsedBrief.EvidenceLinks.length >= 1, 'Finding 744: ReviewBrief must include EvidenceLinks');
+        Assert(Array.isArray(parsedBrief.Dependents), 'Finding 744: ReviewBrief must include Dependents');
+        Assert(Array.isArray(parsedBrief.CaseFor) && parsedBrief.CaseFor.length >= 1, 'Finding 744: ReviewBrief must include CaseFor');
+        Assert(Array.isArray(parsedBrief.CaseAgainst) && parsedBrief.CaseAgainst.length >= 1, 'Finding 744: ReviewBrief must include CaseAgainst');
+        Assert(parsedBrief.Recommendation != null, 'Finding 744: ReviewBrief must include Recommendation');
+        Assert(typeof parsedBrief.BlindSampleRate === 'number', 'Finding 739: ReviewBrief must record BlindSampleRate');
+
+        let reReviewRefused = false;
+        try {
+            await RunCanonProposalReviewBatch({
+                GraphIDs: [graphA.ID],
+                ProposalID: batchRecorded.ProposalID,
+                ContextUser: proposer,
+                Provider: ctx.Provider,
+            });
+        } catch (err: unknown) {
+            reReviewRefused = String(err).includes('already AI-reviewed');
+        }
+        Assert(reReviewRefused, 'Finding 728: re-reviewing an already AI-reviewed proposal must be refused');
+
+        const rv = RunView.FromMetadataProvider(ctx.Provider);
+        const ratRes = await rv.RunView<MJAIAgentLearningCycleProposalEntity>(
+            {
+                EntityName: PROPOSAL_LEDGER_ENTITY,
+                ExtraFilter: `[PrimaryScopeRecordID] = '${EscapeSQLString(graphA.ID)}' AND [ProblemKey] LIKE 'canon:provisional-expiry:concept:%' AND [AppliedGraphConceptID] = '${EscapeSQLString(expiredConcept.ID)}'`,
+                ResultType: 'entity_object',
+                BypassCache: true,
+            },
+            ctx.User,
+        );
+        Assert(ratRes.Success && ratRes.Results.length === 1, 'Finding 744: Review Canon Proposals must raise 1 ratification proposal for expired Provisional concept');
+        const ratProp = ratRes.Results[0];
+        AssertEqual(ratProp.SamplerStrategy, 'Workflow Telemetry', 'Finding 742: expiry ratification must use Workflow Telemetry strategy (not Usage Retrospective)');
+        Assert(Boolean(ratProp.ApprovalRequestID), 'Finding 744: expiry ratification must link an ApprovalRequestID');
+
+        const ratReq = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', steward);
+        Assert(await ratReq.InnerLoad(CompositeKey.FromID(ratProp.ApprovalRequestID!)), 'Finding 742: ratification request must load'); // first-pk-ok: MJ: AI Agent Requests single PK ID
+        ratReq.Status = 'Rejected';
+        ratReq.ResponseData = JSON.stringify({ decision: 'rejected' });
+        Assert(
+            await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => ratReq.Save()),
+            `Finding 742: rejecting ratification request failed: ${ratReq.LatestResult?.CompleteMessage ?? ''}`,
+        );
+        const retiredConcept = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
+        Assert(await retiredConcept.InnerLoad(CompositeKey.FromID(expiredConcept.ID)), 'Finding 742: retired concept must load'); // first-pk-ok: MJ: Graph Concepts single PK ID
+        AssertEqual(retiredConcept.Status, 'Deprecated', 'Finding 742: rejecting an expired Provisional ratification must retire the concept to Deprecated');
+    } finally {
+        AIPromptRunner.prototype.ExecutePrompt = origExecutePrompt;
+        for (let i = tempEntities.length - 1; i >= 0; i--) {
+            try {
+                await tempEntities[i].Delete();
+            } catch {
+                // ignore cleanup errors on temp rows
+            }
+        }
+        await ActionEngineServer.Instance.Config(true, ctx.User, ctx.Provider);
+        await AIEngine.Instance.Config(true, ctx.User, ctx.Provider);
+    }
 }
 
 /**

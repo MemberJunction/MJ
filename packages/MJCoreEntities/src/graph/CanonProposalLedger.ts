@@ -1479,16 +1479,19 @@ export type LockedCanonProposalRow = Pick<
     | 'ProposingModelID'
     | 'AIReviewerModelID'
     | 'AIReviewerDecision'
+    | 'AIReviewedAt'
+    | 'ReviewBrief'
     | 'AppliedGraphConceptID'
     | 'AppliedGraphEdgeID'
     | 'ApprovalRequestID'
 >;
 
-/** Shared locked row read for `MJ: AI Agent Learning Cycle Proposals` during automatic promotion (Finding 590). */
+/** Shared locked row read for `MJ: AI Agent Learning Cycle Proposals` during settlement, AI review, and automatic promotion (Findings 590, 735 & 740). */
 export function LockAndReadProposalRowInTx(
     proposalID: string,
     readUser: UserInfo,
     provider: IMetadataProvider,
+    operationLabel: string = 'automatic promotion',
 ): Promise<LockedCanonProposalRow> {
     return lockAndReadRecordColumnsInTx<LockedCanonProposalRow>(
         PROPOSAL_LEDGER_ENTITY,
@@ -1506,6 +1509,8 @@ export function LockAndReadProposalRowInTx(
             'ProposingModelID',
             'AIReviewerModelID',
             'AIReviewerDecision',
+            'AIReviewedAt',
+            'ReviewBrief',
             'AppliedGraphConceptID',
             'AppliedGraphEdgeID',
             'ApprovalRequestID',
@@ -1514,7 +1519,7 @@ export function LockAndReadProposalRowInTx(
         readUser,
         provider,
         'proposal',
-        'automatic promotion',
+        operationLabel,
     );
 }
 

@@ -48,17 +48,27 @@ import {
     GRAPH_PROPOSAL_HUMAN_TASK_PROVIDER_SETTLEMENT_OPERATION,
     LockAndReadAgentRequestAnswerInTx,
     LockAndReadAgentRequestStatusInTx,
-    LockAndReadProposalStatusInTx,
+    LockAndReadProposalRowInTx,
+    type LockedCanonProposalRow,
     PROPOSAL_LEDGER_ENTITY,
     type ProposalJsonObject,
     type ProposalJsonValue,
     ResolveAuthoritativeProposalTargetGraphIDs,
     RunWithInMemoryProposalLock,
 } from './CanonProposalLedger';
+import {
+    ClassifyReviewBriefBlindSample,
+    IsHumanDecisionOverrulingAI,
+} from './CanonProposalOverrule';
 import { EvaluateAuthorizationChecks } from '../custom/operations/EvaluateAuthorizationChecks';
 import { AI_AGENT_NOTE_CANON_PROMOTION_OPERATION } from './canon-members/CoreCanonMemberAdapters';
 import { CanUserActAsDesignatedSourceApprover, ComputeProvisionalReviewByDate } from './CanonPromotionRouter';
-import { ReadProvisionalReviewWindowDays, ValidateProvisionalReviewByDate } from './CanonProvisionalExpiry';
+import {
+    PROVISIONAL_EXPIRY_RATIFICATION_PROPOSAL_KIND,
+    ReadProvisionalMaxReviewWindowDays,
+    ReadProvisionalReviewWindowDays,
+    ValidateProvisionalReviewByDate,
+} from './CanonProvisionalExpiry';
 import {
     EvaluateD61ProposalPolicy,
     ResolveAuthoritativeProposalFacts,
@@ -326,22 +336,24 @@ interface LedgerSettlementPatch {
 }
 
 /**
- * Findings 480, 499 & 533: locks and reads the proposal's stored `Status` inside the active
- * settlement transaction BEFORE applying any mutation via shared {@link LockAndReadProposalStatusInTx},
- * refusing whenever the stored status is not `'Awaiting Approval'`.
+ * Findings 480, 499, 533 & 740: locks and reads the proposal's authoritative stored row inside
+ * the active settlement transaction BEFORE applying any mutation via {@link LockAndReadProposalRowInTx},
+ * refusing whenever stored `Status` is not `'Awaiting Approval'` and returning the unredacted
+ * stored `AIReviewerDecision` and `ReviewBrief` for overrule evaluation.
  */
-async function assertStoredProposalAwaitingApprovalInTx(
+async function lockAndAssertStoredProposalAwaitingApprovalInTx(
     proposalID: string,
     contextUser: UserInfo,
     provider: IMetadataProvider,
-): Promise<void> {
+): Promise<LockedCanonProposalRow> {
     const readUser = (await resolveSystemUser(provider)) ?? contextUser;
-    const storedStatus = await LockAndReadProposalStatusInTx(proposalID, readUser, provider, 'settlement');
-    if (storedStatus !== 'Awaiting Approval') {
+    const stored = await LockAndReadProposalRowInTx(proposalID, readUser, provider, 'settlement');
+    if (stored.Status !== 'Awaiting Approval') {
         throw new Error(
-            `Proposal '${proposalID}' has status '${storedStatus}' and cannot be settled (only proposals in 'Awaiting Approval' status may be settled).`,
+            `Proposal '${proposalID}' has status '${stored.Status}' and cannot be settled (only proposals in 'Awaiting Approval' status may be settled).`,
         );
     }
+    return stored;
 }
 
 interface AgentRequestSettlementContext {
@@ -418,40 +430,35 @@ async function resolveAuthoritativeAgentRequestAnswerInTx(
 }
 
 /**
- * Evaluates D41 overrule rules on settlement (Findings 595 & 596):
- * - If the proposal has no `AIReviewerDecision`, or the human `decision` agrees with `AIReviewerDecision`,
- *   returns `null` (agreements are NEVER stamped with `HumanOverruleReason`).
- * - If the human `decision` disagrees with `AIReviewerDecision`:
- *   - For D41 blind-sampled proposals (`ReviewBrief.IsRecommendationHidden === true`), the human did not
- *     see the AI recommendation, so an overrule reason is NOT required (avoids leaking the hidden decision).
- *   - For visible recommendations, an explicit non-empty `humanOverruleReason` is REQUIRED by the server.
+ * Evaluates D41 overrule rules on settlement strictly from the row-locked stored proposal
+ * snapshot (Findings 595, 596, 740 & 741 — NEVER reads the caller's possibly-redacted entity):
+ * - Uses single canonical {@link IsHumanDecisionOverrulingAI}.
+ * - If no `AIReviewerDecision` is stored, or the human `decision` agrees with it, returns `null`.
+ * - If the human `decision` overrules `AIReviewerDecision`:
+ *   - For D41 blind-sampled proposals (`ClassifyReviewBriefBlindSample === 'blind'`), the human
+ *     did not see the AI recommendation, so an overrule reason is NOT required (avoids leaking
+ *     the hidden decision at answer time).
+ *   - For visible recommendations (or invalid/unparseable briefs), an explicit non-empty
+ *     `humanOverruleReason` is REQUIRED by the server.
  */
 function resolveAuthoritativeOverruleReason(
-    proposal: MJAIAgentLearningCycleProposalEntity,
+    storedProposal: Pick<LockedCanonProposalRow, 'ID' | 'AIReviewerDecision' | 'ReviewBrief'>,
     humanDecision: ProposalSettlementDecision,
     explicitOverruleReason: string | null | undefined,
 ): string | null {
-    const aiDecision = proposal.AIReviewerDecision;
-    if (!aiDecision) {
-        return null;
-    }
-    const isOverrule =
-        humanDecision === 'Rejected'
-            ? aiDecision === 'Approve'
-            : aiDecision === 'Reject' || aiDecision === 'Needs Revision';
-    if (!isOverrule) {
+    const aiDecision = storedProposal.AIReviewerDecision;
+    if (!aiDecision || !IsHumanDecisionOverrulingAI(aiDecision, humanDecision)) {
         return null;
     }
     const trimmed = explicitOverruleReason?.trim() || '';
     if (trimmed.length > 0) {
         return trimmed;
     }
-    const brief = proposal.ReviewBrief ? SafeJSONParse<{ IsRecommendationHidden?: boolean }>(proposal.ReviewBrief) : null;
-    if (brief?.IsRecommendationHidden === true) {
+    if (ClassifyReviewBriefBlindSample(storedProposal.ReviewBrief) === 'blind') {
         return null;
     }
     throw new Error(
-        `Settling proposal '${proposal.ID}' as '${humanDecision}' overrules AI recommendation '${aiDecision}'; an explicit non-empty humanOverruleReason is required (D41 / Finding 596).`,
+        `Settling proposal '${storedProposal.ID}' as '${humanDecision}' overrules AI recommendation '${aiDecision}'; an explicit non-empty humanOverruleReason is required (D41 / Finding 596).`,
     );
 }
 
@@ -743,7 +750,11 @@ async function settleCanonProposalInternal(
         `Proposal '${proposal.ID}' is already being settled concurrently and cannot be settled twice.`,
         () =>
             RunInEntityTransaction(txProvider, async () => {
-                await assertStoredProposalAwaitingApprovalInTx(proposal.ID, contextUser, provider);
+                const lockedStoredProposal = await lockAndAssertStoredProposalAwaitingApprovalInTx(
+                    proposal.ID,
+                    contextUser,
+                    provider,
+                );
                 let effectiveDecision = decision;
                 let effectiveOptions = options;
                 if (agentRequestContext) {
@@ -758,9 +769,10 @@ async function settleCanonProposalInternal(
                 }
                 const result =
                     effectiveDecision === 'Rejected'
-                        ? await settleRejected(proposal, contextUser, provider, effectiveOptions)
+                        ? await settleRejected(proposal, lockedStoredProposal, rawPayload, contextUser, provider, effectiveOptions)
                         : await settleApprovedOrProvisional(
                               proposal,
+                              lockedStoredProposal,
                               effectiveDecision,
                               rawPayload,
                               contextUser,
@@ -777,6 +789,8 @@ async function settleCanonProposalInternal(
 
 async function settleRejected(
     proposal: MJAIAgentLearningCycleProposalEntity,
+    lockedStoredProposal: LockedCanonProposalRow,
+    rawPayload: ProposalJsonObject,
     contextUser: UserInfo,
     provider: IMetadataProvider,
     options?: SettleCanonProposalOptions,
@@ -784,8 +798,44 @@ async function settleRejected(
     let targetEntityName: string | null = null;
     let targetRecordID: string | null = null;
     let targetStatus: string | null = null;
+    const isExpiryRatification = rawPayload.proposalKind === PROVISIONAL_EXPIRY_RATIFICATION_PROPOSAL_KIND;
 
-    if (proposal.AppliedGraphConceptID && proposal.ProposalType === 'Create Canon Concept') {
+    if (isExpiryRatification && proposal.AppliedGraphConceptID) {
+        // Finding 742: rejecting a D28 expired-Provisional ratification retires the Provisional concept
+        // to 'Deprecated' so it is no longer Provisional and will not be re-raised by expiry scans.
+        const concept = await loadConceptOrThrow(proposal.AppliedGraphConceptID, contextUser, provider);
+        if (concept.Status !== 'Provisional') {
+            throw new Error(
+                `Cannot retire concept '${concept.ID}' for ratification proposal '${proposal.ID}': current status is '${concept.Status}' (expected 'Provisional').`,
+            );
+        }
+        targetEntityName = CONCEPT_ENTITY;
+        targetRecordID = concept.ID;
+        concept.Status = 'Deprecated';
+        if (!(await concept.Save())) {
+            throw new Error(
+                `Failed retiring Provisional concept '${concept.ID}' as Deprecated for proposal '${proposal.ID}': ${concept.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+            );
+        }
+        targetStatus = concept.Status;
+    } else if (isExpiryRatification && proposal.AppliedGraphEdgeID) {
+        // Finding 742: rejecting a D28 expired-Provisional edge ratification retires the edge to 'Rejected'.
+        const edge = await loadEdgeOrThrow(proposal.AppliedGraphEdgeID, contextUser, provider);
+        if (edge.Status !== 'Provisional') {
+            throw new Error(
+                `Cannot retire edge '${edge.ID}' for ratification proposal '${proposal.ID}': current status is '${edge.Status}' (expected 'Provisional').`,
+            );
+        }
+        targetEntityName = EDGE_ENTITY;
+        targetRecordID = edge.ID;
+        edge.Status = 'Rejected';
+        if (!(await edge.Save())) {
+            throw new Error(
+                `Failed retiring Provisional edge '${edge.ID}' as Rejected for proposal '${proposal.ID}': ${edge.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+            );
+        }
+        targetStatus = edge.Status;
+    } else if (proposal.AppliedGraphConceptID && proposal.ProposalType === 'Create Canon Concept') {
         const concept = await loadConceptOrThrow(proposal.AppliedGraphConceptID, contextUser, provider);
         // Finding 422: only reject a concept whose current status is 'Proposed' or 'Draft'; refuse otherwise.
         if (concept.Status !== 'Proposed' && concept.Status !== 'Draft') {
@@ -829,7 +879,7 @@ async function settleRejected(
     }
 
     const overruleReason = resolveAuthoritativeOverruleReason(
-        proposal,
+        lockedStoredProposal,
         'Rejected',
         options?.HumanOverruleReason ?? options?.ResponseData?.humanOverruleReason ?? null,
     );
@@ -887,6 +937,7 @@ async function applyDeprecateConceptProposal(
 
 async function settleApprovedOrProvisional(
     proposal: MJAIAgentLearningCycleProposalEntity,
+    lockedStoredProposal: LockedCanonProposalRow,
     decision: 'Approved' | 'Provisional',
     rawPayload: ProposalJsonObject,
     contextUser: UserInfo,
@@ -929,7 +980,14 @@ async function settleApprovedOrProvisional(
         }
         case 'Revise Concept':
         case 'Update Concept Profile': {
-            const target = await applyReviseConceptProposal(proposal, rawPayload as ParsedConceptPayload, responseData, contextUser, provider);
+            const target = await applyReviseConceptProposal(
+                proposal,
+                decision,
+                rawPayload as ParsedConceptPayload & { readonly proposalKind?: string },
+                responseData,
+                contextUser,
+                provider,
+            );
             targetEntityName = CONCEPT_ENTITY;
             targetRecordID = target.ID;
             targetStatus = target.Status;
@@ -1015,14 +1073,15 @@ async function settleApprovedOrProvisional(
     }
 
     const overruleReason = resolveAuthoritativeOverruleReason(
-        proposal,
+        lockedStoredProposal,
         decision,
         options?.HumanOverruleReason ?? responseData?.humanOverruleReason ?? null,
     );
     const now = new Date();
+    const maxReviewWindowDays = await ReadProvisionalMaxReviewWindowDays(contextUser, provider);
     const parsedResponseReviewBy =
         typeof responseData?.reviewByDate === 'string' && responseData.reviewByDate.trim().length > 0
-            ? ValidateProvisionalReviewByDate(responseData.reviewByDate, now)
+            ? ValidateProvisionalReviewByDate(responseData.reviewByDate, now, maxReviewWindowDays)
             : null;
     const provisionalReviewByDate =
         decision === 'Provisional'
@@ -1360,7 +1419,8 @@ async function applyAddSynonymProposal(
 
 async function applyReviseConceptProposal(
     proposal: MJAIAgentLearningCycleProposalEntity,
-    payload: ParsedConceptPayload,
+    decision: 'Approved' | 'Provisional',
+    payload: ParsedConceptPayload & { readonly proposalKind?: string },
     responseData: ProposalSettlementResponseData | null,
     contextUser: UserInfo,
     provider: IMetadataProvider,
@@ -1371,6 +1431,11 @@ async function applyReviseConceptProposal(
         throw new Error(`${proposal.ProposalType} proposal '${proposal.ID}' requires relational AppliedGraphConceptID (payload-only conceptId targets are refused).`);
     }
     const concept = await loadConceptOrThrow(conceptID, contextUser, provider);
+    if (payload.proposalKind === PROVISIONAL_EXPIRY_RATIFICATION_PROPOSAL_KIND && concept.Status === 'Provisional') {
+        // Finding 742: approving a Provisional expiry ratification promotes the concept to Approved;
+        // choosing Provisional keeps it Provisional with the newly extended ReviewByDate.
+        concept.Status = decision;
+    }
     if (responseData?.description ?? payload.description) {
         concept.Description = (responseData?.description ?? payload.description)!.trim();
     }

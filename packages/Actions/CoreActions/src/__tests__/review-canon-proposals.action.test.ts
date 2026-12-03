@@ -2,7 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import type { RunActionParams } from '@memberjunction/actions-base';
 import { CanonGraphEngine, GraphEngine, type MJGraphEntity } from '@memberjunction/core-entities';
-import * as aiAgents from '@memberjunction/ai-agents';
+
+const runBatchMock = vi.hoisted(() => vi.fn());
+
+vi.mock('@memberjunction/ai-agents', () => ({
+    RunCanonProposalReviewBatch: runBatchMock,
+}));
+
 import {
     ReviewCanonProposalsAction,
     type ReviewCanonProposalsActionResult,
@@ -17,19 +23,34 @@ class TestableReviewCanonProposalsAction extends ReviewCanonProposalsAction {
     }
 }
 
-describe('ReviewCanonProposalsAction (Findings 633, 594-596, 609)', () => {
+describe('ReviewCanonProposalsAction (Findings 633, 594–596, 609, 732, 734, 746 & 749)', () => {
     beforeEach(() => {
+        vi.clearAllMocks();
         vi.restoreAllMocks();
         vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue(undefined);
     });
 
-    it('requires Use (Execute) permission on the target graph and delegates to RunCanonProposalReviewBatch', async () => {
+    it('requires Use (Execute) permission, forwards exact batch args without caller ReviewerModelID, and maps outputs', async () => {
         const getGraphSpy = vi.spyOn(GraphEngine.Instance, 'GetGraphForUser').mockResolvedValue(canon);
-        const batchSpy = vi.spyOn(aiAgents, 'RunCanonProposalReviewBatch').mockResolvedValue({
+        runBatchMock.mockResolvedValue({
             ReviewedCount: 2,
             AutoPromotedCount: 1,
             FailedCount: 0,
+            SkippedCount: 0,
+            AttemptCapReachedCount: 0,
+            PendingRemainingCount: 3,
+            CapsApplied: {
+                DefaultBatchSize: 20,
+                MaxBatchSize: 100,
+                EffectiveBatchSize: 10,
+                MaxEvidenceLinks: 50,
+                MaxDependents: 25,
+                MaxReviewAttempts: 3,
+                MaxAutonomyHistoryRows: 500,
+            },
+            AutonomyHistoryTruncated: false,
             Items: [],
+            SkippedItems: [],
             ExpiredProvisionalResults: [
                 {
                     GraphID: canon.ID,
@@ -38,35 +59,78 @@ describe('ReviewCanonProposalsAction (Findings 633, 594-596, 609)', () => {
                     RaisedProposalIDs: ['p-exp-1'],
                     RaisedApprovalRequestIDs: ['r-exp-1'],
                     SkippedAlreadyOpenCount: 0,
+                    HasMore: false,
+                    MaxRowsCap: 100,
                 },
             ],
+            ExpiryErrors: [],
             AutonomySuggestions: [],
         });
 
-        const params = [
-            { Name: 'GraphName', Type: 'Input' as const, Value: 'MJ Canon' },
-            { Name: 'MaxProposals', Type: 'Input' as const, Value: 10 },
-            { Name: 'AutoPromote', Type: 'Input' as const, Value: true },
-        ];
         const provider = {} as unknown as IMetadataProvider;
         const result = await new TestableReviewCanonProposalsAction().RunForTest({
             ContextUser: caller,
             Provider: provider,
-            Params: params,
+            Params: [
+                { Name: 'GraphName', Type: 'Input' as const, Value: 'MJ Canon' },
+                { Name: 'MaxProposals', Type: 'Input' as const, Value: 10 },
+                { Name: 'AutoPromote', Type: 'Input' as const, Value: false },
+                { Name: 'RunAIReview', Type: 'Input' as const, Value: true },
+                { Name: 'RunProvisionalExpiry', Type: 'Input' as const, Value: false },
+            ],
         } as unknown as RunActionParams);
 
         expect(getGraphSpy).toHaveBeenCalledWith('MJ Canon', caller, undefined, provider, 'Execute');
-        expect(batchSpy).toHaveBeenCalledTimes(1);
+        expect(runBatchMock).toHaveBeenCalledTimes(1);
+        expect(runBatchMock).toHaveBeenCalledWith({
+            GraphIDs: [canon.ID],
+            ProposalID: null,
+            MaxProposals: 10,
+            RunAIReview: true,
+            RunProvisionalExpiry: false,
+            AutoPromote: false,
+            ContextUser: caller,
+            Provider: provider,
+        });
         expect(result.Success).toBe(true);
         expect(result.ResultCode).toBe('SUCCESS');
         expect(result.ReviewedCount).toBe(2);
         expect(result.AutoPromotedCount).toBe(1);
+        expect(result.PendingRemainingCount).toBe(3);
         expect(result.ExpiredProvisionalRaisedCount).toBe(1);
+    });
+
+    it('Finding 732: returns PARTIAL_FAILURE (Success: false) when ExpiryErrors is non-empty', async () => {
+        vi.spyOn(GraphEngine.Instance, 'GetGraphForUser').mockResolvedValue(canon);
+        runBatchMock.mockResolvedValue({
+            ReviewedCount: 1,
+            AutoPromotedCount: 0,
+            FailedCount: 0,
+            SkippedCount: 0,
+            AttemptCapReachedCount: 0,
+            PendingRemainingCount: 0,
+            CapsApplied: { DefaultBatchSize: 20, MaxBatchSize: 100, EffectiveBatchSize: 20, MaxEvidenceLinks: 50, MaxDependents: 25, MaxReviewAttempts: 3, MaxAutonomyHistoryRows: 500 },
+            AutonomyHistoryTruncated: false,
+            Items: [],
+            SkippedItems: [],
+            ExpiredProvisionalResults: [],
+            ExpiryErrors: [{ GraphID: canon.ID, ErrorMessage: 'expiry db timeout' }],
+            AutonomySuggestions: [],
+        });
+
+        const result = await new TestableReviewCanonProposalsAction().RunForTest({
+            ContextUser: caller,
+            Provider: {} as unknown as IMetadataProvider,
+            Params: [{ Name: 'GraphName', Type: 'Input' as const, Value: 'MJ Canon' }],
+        } as unknown as RunActionParams);
+
+        expect(result.Success).toBe(false);
+        expect(result.ResultCode).toBe('PARTIAL_FAILURE');
+        expect(result.ExpiryErrors).toHaveLength(1);
     });
 
     it('refuses with GRAPH_NOT_FOUND when caller lacks Use permission on target graph', async () => {
         vi.spyOn(GraphEngine.Instance, 'GetGraphForUser').mockResolvedValue(undefined);
-        const batchSpy = vi.spyOn(aiAgents, 'RunCanonProposalReviewBatch');
 
         const result = await new TestableReviewCanonProposalsAction().RunForTest({
             ContextUser: caller,
@@ -76,6 +140,6 @@ describe('ReviewCanonProposalsAction (Findings 633, 594-596, 609)', () => {
 
         expect(result.Success).toBe(false);
         expect(result.ResultCode).toBe('GRAPH_NOT_FOUND');
-        expect(batchSpy).not.toHaveBeenCalled();
+        expect(runBatchMock).not.toHaveBeenCalled();
     });
 });

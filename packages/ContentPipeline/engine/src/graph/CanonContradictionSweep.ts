@@ -153,6 +153,8 @@ export interface CanonContradictionJudgeResponse {
     readonly RawPayload: ExtractionRawValue;
     readonly CostUSD: number | null | undefined;
     readonly PromptRunID: string | null;
+    /** Optional AI Model ID that produced this verdict, stamped as `ProposingModelID` on the ledger proposal (Finding 730). */
+    readonly ModelID?: string | null;
 }
 
 /** Judge model contract for pairwise contradiction detection; defaults to {@link ManagedPromptCanonContradictionJudge}. */
@@ -437,6 +439,7 @@ export class ManagedPromptCanonContradictionJudge implements ICanonContradiction
             RawPayload: runResult.result ?? runResult.rawResult ?? null,
             CostUSD: ExtractPromptRunCostUSD(runResult.promptRun),
             PromptRunID: promptRunID,
+            ModelID: runResult.modelInfo?.modelId ?? runResult.promptRun?.ModelID ?? null,
         };
     }
 
@@ -567,6 +570,7 @@ export async function RunCanonContradictionSweep(params: CanonContradictionSweep
                 ContradictsEdgeTypeID: contradictsEdgeTypeID,
                 Pair: pair,
                 Verdict: outcome.Verdict,
+                ProposingModelID: outcome.ModelID ?? null,
                 RequestForUserID: params.RequestForUserID ?? null,
                 ContextUser: params.ContextUser,
                 Provider: params.Provider,
@@ -770,6 +774,7 @@ interface JudgePairOutcome {
     readonly Verdict: ValidatedCanonContradictionVerdict | null;
     readonly SpendUSD: number;
     readonly StoppedByCostCap: boolean;
+    readonly ModelID?: string | null;
 }
 
 async function judgeCandidatePairWithRetry(params: {
@@ -825,7 +830,7 @@ async function judgeCandidatePairWithRetry(params: {
                 { PromptRunID: response.PromptRunID },
             );
         }
-        return { Verdict: validated.Verdict, SpendUSD: spendUSD, StoppedByCostCap: recorded.CostUnknown };
+        return { Verdict: validated.Verdict, SpendUSD: spendUSD, StoppedByCostCap: recorded.CostUnknown, ModelID: response.ModelID ?? null };
     }
     return { Verdict: null, SpendUSD: spendUSD, StoppedByCostCap: false };
 }
@@ -849,6 +854,7 @@ async function persistProposedContradiction(params: {
     readonly ContradictsEdgeTypeID: string;
     readonly Pair: CandidateContradictionPair;
     readonly Verdict: ValidatedCanonContradictionVerdict;
+    readonly ProposingModelID?: string | null;
     readonly RequestForUserID: string | null;
     readonly ContextUser: UserInfo;
     readonly Provider: IMetadataProvider;
@@ -905,6 +911,7 @@ async function persistProposedContradiction(params: {
                 Rationale: rationale,
                 ProblemKey: `canon:contradiction-sweep:${NormalizeUUID(params.GraphID)}:${NormalizeUUID(endpoints.SourceRecordID)}:${NormalizeUUID(endpoints.TargetRecordID)}`,
                 SourceTrustCeiling: 'Approved Canon',
+                ProposingModelID: params.ProposingModelID ?? null,
                 AppliedGraphEdgeID: edge.ID,
                 ProposedPayload: {
                     proposalKind: 'ResolveGraphContradiction',

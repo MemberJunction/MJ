@@ -584,6 +584,7 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                     { EntityName: 'MJ: Graph Concepts', ExtraFilter: `[GraphID] = '${EscapeSQLString(graph.ID)}'`, ResultType: 'entity_object', BypassCache: true },
                     ctx.User,
                 );
+                Assert(liveConceptsRes.Success, `Finding 751: querying live concepts failed: ${liveConceptsRes.ErrorMessage}`);
                 const existingConceptSet = new UUIDSet(conceptIDs);
                 const newlyCreatedDomainConcepts = (liveConceptsRes.Results ?? []).filter(
                     (c) => !existingConceptSet.Has(c.ID),
@@ -601,6 +602,7 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                     { EntityName: 'MJ: Graph Edges', ExtraFilter: `[GraphID] = '${EscapeSQLString(graph.ID)}'`, ResultType: 'entity_object', BypassCache: true },
                     ctx.User,
                 );
+                Assert(liveEdgesRes.Success, `Finding 751: querying live edges failed: ${liveEdgesRes.ErrorMessage}`);
                 const existingEdgeSet = new UUIDSet(edgeIDs);
                 for (const le of liveEdgesRes.Results ?? []) {
                     if (!existingEdgeSet.Has(le.ID)) {

@@ -559,11 +559,20 @@ async function verifyInterConceptEdgeReviewRequest(
         suffix: subSuffix,
         chunkTexts: ['Retention Policy relates directly to Renewal Notice Window in annual contract governance.'],
     });
+    const rv = RunView.FromMetadataProvider(ctx.Provider);
+    const activeModelRes = await rv.RunView<{ ID: string }>(
+        { EntityName: 'MJ: AI Models', Fields: ['ID'], ExtraFilter: `[IsActive] = 1`, MaxRows: 1, ResultType: 'simple', BypassCache: true },
+        ctx.User,
+    );
+    Assert(activeModelRes.Success && activeModelRes.Results.length === 1, 'Finding 744: need at least 1 active MJ: AI Models row');
+    const pipelineProposingModelId = activeModelRes.Results[0].ID;
+
     const conceptA = `Retention Policy ${subSuffix}`;
     const conceptB = `Renewal Notice Window ${subSuffix}`;
     const interConceptExtractor: IGraphModelExtractor = {
         CanResolveModel: async () => ({ Resolved: true }),
         ExtractSection: async (req): Promise<ExtractSectionConceptsResult> => ({
+            ProposingModelID: pipelineProposingModelId,
             Concepts: [
                 {
                     Name: conceptA,
@@ -610,7 +619,6 @@ async function verifyInterConceptEdgeReviewRequest(
     );
     AssertEqual(outcome.Status, 'Complete', 'Finding 716: inter-concept GraphStage run must complete');
 
-    const rv = RunView.FromMetadataProvider(ctx.Provider);
     const edges = await rv.RunView<MJGraphEdgeEntity>(
         { EntityName: 'MJ: Graph Edges', ExtraFilter: `GraphID = '${EscapeSQLString(fixture.Graph.ID)}'`, ResultType: 'simple', BypassCache: true },
         ctx.User,
@@ -628,6 +636,10 @@ async function verifyInterConceptEdgeReviewRequest(
         `Finding 716: RelatedTo edge proposal must be Awaiting Approval (not held in Draft), got '${edgeProposals[0].Status}'`,
     );
     Assert(Boolean(edgeProposals[0].ApprovalRequestID), 'Finding 716: RelatedTo edge proposal must link an ApprovalRequestID');
+    Assert(
+        Boolean(edgeProposals[0].ProposingModelID && UUIDsEqual(edgeProposals[0].ProposingModelID, pipelineProposingModelId)),
+        `Finding 744: pipeline-recorded proposal MUST store ProposingModelID '${pipelineProposingModelId}', got '${edgeProposals[0].ProposingModelID ?? 'null'}'`,
+    );
 
     const reviewReq = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', ctx.User);
     Assert(

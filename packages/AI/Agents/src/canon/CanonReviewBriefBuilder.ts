@@ -91,6 +91,16 @@ export interface CanonReviewBrief {
     readonly Recommendation: CanonReviewBriefRecommendation | null;
     /** D41 blind-recommendation sample flag — when `true`, the reviewer UI & markdown hide the AI recommendation. */
     readonly IsRecommendationHidden: boolean;
+    /** D41 blind-recommendation sample rate active when this brief was generated (Finding 739). */
+    readonly BlindSampleRate?: number;
+    /** True when the evidence links list was truncated at the configured cap (Finding 733). */
+    readonly EvidenceLinksTruncated?: boolean;
+    /** Total evidence links before cap truncation, when known (Finding 733). */
+    readonly TotalEvidenceLinksCount?: number;
+    /** True when the downstream dependents list was truncated at the configured cap (Finding 733). */
+    readonly DependentsTruncated?: boolean;
+    /** Total downstream dependents before cap truncation, when known (Finding 733). */
+    readonly TotalDependentsCount?: number;
     /** Recommendation surfaced to the human reviewer (`null` whenever `IsRecommendationHidden === true`). */
     readonly DisplayedRecommendation: CanonReviewBriefRecommendation | null;
 }
@@ -103,7 +113,11 @@ export interface BuildCanonReviewBriefInput {
     readonly Claim: string;
     readonly TargetSummary: string;
     readonly EvidenceLinks?: readonly CanonReviewBriefEvidenceLink[];
+    readonly EvidenceLinksTruncated?: boolean;
+    readonly TotalEvidenceLinksCount?: number;
     readonly Dependents?: readonly CanonReviewBriefDependent[];
+    readonly DependentsTruncated?: boolean;
+    readonly TotalDependentsCount?: number;
     readonly CaseFor?: readonly string[];
     readonly CaseAgainst?: readonly string[];
     readonly ImpactLevel?: CanonReviewImpactLevel;
@@ -226,6 +240,7 @@ export function BuildCanonReviewBrief(input: BuildCanonReviewBriefInput): CanonR
         Relationship: (dep.Relationship ?? '').trim(),
     }));
 
+    const effectiveBlindSampleRate = ClampBlindRecommendationSampleRate(input.BlindSampleRate);
     return {
         WhatIsProposed: {
             ProposalID: (input.ProposalID ?? '').trim(),
@@ -235,13 +250,18 @@ export function BuildCanonReviewBrief(input: BuildCanonReviewBriefInput): CanonR
             TargetSummary: (input.TargetSummary ?? '').trim(),
         },
         EvidenceLinks: evidenceLinks,
+        ...(input.EvidenceLinksTruncated !== undefined ? { EvidenceLinksTruncated: input.EvidenceLinksTruncated } : {}),
+        ...(input.TotalEvidenceLinksCount !== undefined ? { TotalEvidenceLinksCount: input.TotalEvidenceLinksCount } : {}),
         Dependents: dependents,
+        ...(input.DependentsTruncated !== undefined ? { DependentsTruncated: input.DependentsTruncated } : {}),
+        ...(input.TotalDependentsCount !== undefined ? { TotalDependentsCount: input.TotalDependentsCount } : {}),
         CaseFor: sanitizeStringList(input.CaseFor),
         CaseAgainst: sanitizeStringList(input.CaseAgainst),
         ImpactLevel: input.ImpactLevel ?? null,
         ConfidenceScore: clampUnitScore(input.ConfidenceScore),
         Recommendation: recommendation,
         IsRecommendationHidden: isHidden,
+        BlindSampleRate: effectiveBlindSampleRate,
         DisplayedRecommendation: isHidden ? null : recommendation,
     };
 }

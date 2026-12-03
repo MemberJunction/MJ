@@ -9,12 +9,15 @@
 import {
     IMetadataProvider,
     LogError,
+    RunView,
     ServerOperationScopeManager,
     ValidationErrorInfo,
     ValidationErrorType,
+    WellKnownUserSource,
     type UserInfo,
 } from '@memberjunction/core';
-import { UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import { UserCache } from '@memberjunction/generic-database-provider';
 import {
     EvaluateD61ProposalPolicy,
     ExtractPreservedAssertedScoringSignals,
@@ -398,6 +401,110 @@ export function ValidateUpdateServerOnlyProposalFields(
         IsPureAuthorizedOverruleUpdate: isPureOverrule,
         IsPureAuthorizedVerificationUpdate: isPureVerification,
     };
+}
+
+const DETACHABLE_TARGET_FIELDS: ReadonlySet<string> = new Set(['AppliedGraphConceptID', 'AppliedGraphEdgeID']);
+const PROPOSAL_SCORE_SERVER_ONLY_FIELD_SET: ReadonlySet<string> = new Set(PROPOSAL_SCORE_SERVER_ONLY_FIELDS);
+
+export function IsPureScoreStampUpdate(entity: MJAIAgentLearningCycleProposalEntity): boolean {
+    let stampedAtLeastOne = false;
+    for (const field of entity.Fields) {
+        if (!field.Dirty) continue;
+        if (!PROPOSAL_SCORE_SERVER_ONLY_FIELD_SET.has(field.Name)) return false;
+        stampedAtLeastOne = true;
+    }
+    return stampedAtLeastOne;
+}
+
+export function IsPureTargetDetachUpdate(entity: MJAIAgentLearningCycleProposalEntity): boolean {
+    let detachedAtLeastOne = false;
+    for (const field of entity.Fields) {
+        if (!field.Dirty) continue;
+        if (!DETACHABLE_TARGET_FIELDS.has(field.Name) || field.Value != null) return false;
+        detachedAtLeastOne = true;
+    }
+    return detachedAtLeastOne;
+}
+
+export function ExtractProposalPayloadGraphId(proposedPayload: string | null | undefined): string | null {
+    if (!proposedPayload || proposedPayload.trim().length === 0) return null;
+    const parsed = SafeJSONParse<Record<string, string | number | boolean | null | undefined>>(proposedPayload);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const g1 = typeof parsed.graphId === 'string' && parsed.graphId.trim().length > 0 ? parsed.graphId.trim() : null;
+    const g2 = typeof parsed.graphID === 'string' && parsed.graphID.trim().length > 0 ? parsed.graphID.trim() : null;
+    return g1 ?? g2;
+}
+
+/**
+ * Findings 728 & 735: verifies against authoritative DB storage (`BypassCache: true`) that
+ * the proposal is STILL `'Awaiting Approval'` and has NOT already been AI-reviewed
+ * (`AIReviewedAt IS NULL`) before permitting an AI-review stamp update.
+ */
+export async function ValidateAuthoritativeAIReviewStampInDbAsync(
+    entity: MJAIAgentLearningCycleProposalEntity,
+    provider: IMetadataProvider | null,
+): Promise<ValidationErrorInfo | null> {
+    if (!provider || typeof (provider as { RunView?: unknown }).RunView !== 'function') {
+        return null;
+    }
+    let readUser = UserCache.Instance.GetSystemUser() ?? entity.ContextCurrentUser ?? null;
+    if (!readUser) {
+        try {
+            readUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? null;
+        } catch (err: unknown) {
+            LogError(
+                `ValidateAuthoritativeAIReviewStampInDbAsync: failed resolving system user: ${err instanceof Error ? err.message : String(err)}`,
+            );
+            readUser = null;
+        }
+    }
+    if (!readUser) {
+        return new ValidationErrorInfo(
+            'AIReviewedAt',
+            'Unable to resolve user context to verify stored AIReviewedAt / Status before stamping AI review.',
+            entity.AIReviewedAt,
+            ValidationErrorType.Failure,
+        );
+    }
+    const res = await RunView.FromMetadataProvider(provider).RunView<
+        Pick<MJAIAgentLearningCycleProposalEntity, 'ID' | 'Status' | 'AIReviewedAt'>
+    >(
+        {
+            EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY,
+            Fields: ['ID', 'Status', 'AIReviewedAt'],
+            ExtraFilter: `[ID] = '${EscapeSQLString(entity.ID)}'`,
+            MaxRows: 1,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        readUser,
+    );
+    const stored = res.Success ? res.Results?.[0] : undefined;
+    if (!res.Success || !stored) {
+        return new ValidationErrorInfo(
+            'AIReviewedAt',
+            `Unable to verify stored state of proposal '${entity.ID}' before stamping AI review: ${res.ErrorMessage ?? 'row not found'}.`,
+            entity.AIReviewedAt,
+            ValidationErrorType.Failure,
+        );
+    }
+    if (stored.Status !== 'Awaiting Approval') {
+        return new ValidationErrorInfo(
+            'Status',
+            `Cannot stamp AI review onto proposal '${entity.ID}' because stored Status is '${stored.Status}' (only 'Awaiting Approval' may be reviewed, Finding 735).`,
+            entity.Status,
+            ValidationErrorType.Failure,
+        );
+    }
+    if (stored.AIReviewedAt != null) {
+        return new ValidationErrorInfo(
+            'AIReviewedAt',
+            `Proposal '${entity.ID}' was already AI-reviewed at ${String(stored.AIReviewedAt)}; re-reviewing is refused (Finding 728).`,
+            entity.AIReviewedAt,
+            ValidationErrorType.Failure,
+        );
+    }
+    return null;
 }
 
 /**

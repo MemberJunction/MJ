@@ -37,7 +37,7 @@ import {
     ValidationResult,
     WellKnownUserSource,
 } from '@memberjunction/core';
-import { EscapeSQLString, RegisterClass, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
     AGENT_REQUESTS_ENTITY,
     ComputeCanonProposalClaimHash,
@@ -61,6 +61,8 @@ import {
     LEARNING_CYCLE_PROPOSALS_ENTITY,
 } from './CanonProposalAndContextReadSecurityHooks';
 import {
+    HasActiveServerInternalProposalScope,
+    IsEntityBlindSampleRedacted,
     RedactBlindSampledProposalEntity,
     ShouldWithholdBlindSampledProposal,
 } from './CanonProposalBlindSampleRedactor';
@@ -68,13 +70,17 @@ import {
     CheckRequiredRelationalConceptTarget,
     CheckServerOnlyProposalTxVars,
     ComputeAndStampServerScoreAsync,
+    ExtractProposalPayloadGraphId,
     IsInProposalAIReviewStampScope,
     IsInProposalOverruleStampScope,
     IsInProposalScoreStampScope,
     IsInProposalVerificationStampScope,
     IsInProposalWithdrawScope,
+    IsPureScoreStampUpdate,
+    IsPureTargetDetachUpdate,
     PROPOSAL_SCORE_RELEVANT_DRAFT_FIELDS,
     PROPOSAL_SCORE_SERVER_ONLY_FIELDS,
+    ValidateAuthoritativeAIReviewStampInDbAsync,
     ValidateCreateServerOnlyProposalFields,
     ValidateUpdateServerOnlyProposalFields,
     type ServerScoredProposalSnapshot,
@@ -127,7 +133,6 @@ export const PROPOSAL_FROZEN_FIELDS_AWAITING_APPROVAL = [
     'AppliedEntityID',
     'AppliedRecordID',
 ] as const;
-const PROPOSAL_SCORE_SERVER_ONLY_FIELD_SET: ReadonlySet<string> = new Set(PROPOSAL_SCORE_SERVER_ONLY_FIELDS);
 
 function isMetadataProvider(value: unknown): value is IMetadataProvider {
     return Boolean(value && typeof value === 'object' && 'ProviderType' in value && 'EntityByName' in value);
@@ -376,6 +381,21 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
     }
 
     private async evaluateUpdateGovernanceErrorsAsync(errors: ValidationErrorInfo[]): Promise<ValidationErrorInfo[]> {
+        // Finding 740: refuse saving an entity loaded with D41 blind-sample redaction outside a
+        // server-engine scope so non-delta full-row updates (spUpdate) can never overwrite stored
+        // AIReviewer* / ReviewBrief columns with null/redacted placeholders.
+        if (IsEntityBlindSampleRedacted(this) && !HasActiveServerInternalProposalScope()) {
+            errors.push(
+                new ValidationErrorInfo(
+                    'ReviewBrief',
+                    'Cannot save a blind-sample-redacted MJ: AI Agent Learning Cycle Proposals entity directly; settle through MJ: AI Agent Requests or reload inside a server-engine scope (Finding 740).',
+                    this.ReviewBrief,
+                    ValidationErrorType.Failure,
+                ),
+            );
+            return errors;
+        }
+
         const inSettlement = IsInProposalSettlementScope(this.ID);
         const inWithdraw = IsInProposalWithdrawScope(this.ID);
         const inDetachTarget = IsInProposalDetachTargetScope(this.ID);
@@ -403,7 +423,7 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
             errors.push(approvalBindErr);
             return errors;
         }
-        if (inDetachTarget && this.isPureTargetDetachUpdate()) {
+        if (inDetachTarget && IsPureTargetDetachUpdate(this)) {
             return errors;
         }
 
@@ -413,10 +433,29 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
             return errors;
         }
         const anyScoreFieldDirty = PROPOSAL_SCORE_SERVER_ONLY_FIELDS.some((f) => this.GetFieldByName(f)?.Dirty === true);
+        if (!statusChanged && serverFieldCheck.IsPureAuthorizedAIReviewUpdate) {
+            if (storedStatus !== 'Awaiting Approval') {
+                errors.push(
+                    new ValidationErrorInfo(
+                        'Status',
+                        `AI review fields may only be stamped while Status is 'Awaiting Approval' (stored status: '${storedStatus ?? ''}').`,
+                        this.Status,
+                        ValidationErrorType.Failure,
+                    ),
+                );
+                return errors;
+            }
+            const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
+            const dbStampErr = await ValidateAuthoritativeAIReviewStampInDbAsync(this, provider);
+            if (dbStampErr) {
+                errors.push(dbStampErr);
+                return errors;
+            }
+            return errors;
+        }
         if (
             !statusChanged &&
-            ((inScoreStamp && anyScoreFieldDirty && this.isPureScoreStampUpdate()) ||
-                serverFieldCheck.IsPureAuthorizedAIReviewUpdate ||
+            ((inScoreStamp && anyScoreFieldDirty && IsPureScoreStampUpdate(this)) ||
                 serverFieldCheck.IsPureAuthorizedOverruleUpdate ||
                 serverFieldCheck.IsPureAuthorizedVerificationUpdate)
         ) {
@@ -798,50 +837,6 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
         return null;
     }
 
-    private isPureScoreStampUpdate(): boolean {
-        let stampedAtLeastOne = false;
-        for (const field of this.Fields) {
-            if (!field.Dirty) {
-                continue;
-            }
-            if (!PROPOSAL_SCORE_SERVER_ONLY_FIELD_SET.has(field.Name)) {
-                return false;
-            }
-            stampedAtLeastOne = true;
-        }
-        return stampedAtLeastOne;
-    }
-
-    private isPureTargetDetachUpdate(): boolean {
-        let detachedAtLeastOne = false;
-        for (const field of this.Fields) {
-            if (!field.Dirty) {
-                continue;
-            }
-            if (!DETACHABLE_TARGET_FIELDS.has(field.Name)) {
-                return false;
-            }
-            if (field.Value != null) {
-                return false;
-            }
-            detachedAtLeastOne = true;
-        }
-        return detachedAtLeastOne;
-    }
-
-    private extractPayloadGraphId(): string | null {
-        if (!this.ProposedPayload || this.ProposedPayload.trim().length === 0) {
-            return null;
-        }
-        const parsed = SafeJSONParse<Record<string, string | number | boolean | null | undefined>>(this.ProposedPayload);
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-            return null;
-        }
-        const g1 = typeof parsed.graphId === 'string' && parsed.graphId.trim().length > 0 ? parsed.graphId.trim() : null;
-        const g2 = typeof parsed.graphID === 'string' && parsed.graphID.trim().length > 0 ? parsed.graphID.trim() : null;
-        return g1 ?? g2;
-    }
-
     /**
      * Finding 500: loads target concept (`AppliedGraphConceptID`) or edge (`AppliedGraphEdgeID`) FIRST
      * so its stored `GraphID` is authoritative, treats retracted targets (`Deprecated`/`Rejected` concepts,
@@ -860,7 +855,7 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
             this.PrimaryScopeRecordID.trim().length > 0
                 ? this.PrimaryScopeRecordID.trim()
                 : null;
-        const payloadGraphId = this.extractPayloadGraphId();
+        const payloadGraphId = ExtractProposalPayloadGraphId(this.ProposedPayload);
 
         const hasTargetConcept = Boolean(this.AppliedGraphConceptID && this.AppliedGraphConceptID.trim().length > 0);
         const hasTargetEdge = Boolean(this.AppliedGraphEdgeID && this.AppliedGraphEdgeID.trim().length > 0);

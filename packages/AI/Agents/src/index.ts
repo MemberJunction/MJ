@@ -130,6 +130,7 @@ export * from './canon/CanonContextTelemetry';
 export * from './canon/CanonContextResolver';
 export * from './canon/CanonReviewBriefBuilder';
 export * from './canon/CanonProposalAIReviewer';
+export * from './canon/CanonProposalReviewBatchHelpers';
 export * from './canon/CanonProposalReviewBatchRunner';
 export * from './canon/CanonReplayVerifier';
 export * from './canon/CanonRandomHoldout';

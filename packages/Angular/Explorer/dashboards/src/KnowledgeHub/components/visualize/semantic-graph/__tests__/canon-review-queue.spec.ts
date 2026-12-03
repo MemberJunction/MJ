@@ -348,6 +348,16 @@ describe('Wave 5 Slice 5.4: Stewards Review Queue, D41 Fleet View & D43 Delete W
             expect(parsed.EvidenceLinks).toHaveLength(1);
             expect(parsed.Dependents).toHaveLength(1);
             expect(IsDecisionOverrulingAI(parsed, 'Rejected')).toBe(false);
+
+            // Finding 741: approving a visible 'Needs Revision' recommendation IS an overrule (matches server!)
+            const needsRevBrief = ParseCanonReviewBrief(null, {
+                Claim: 'Ambiguous scope',
+                AIReviewerDecision: 'Needs Revision',
+                AIReviewerRationale: 'Clarify international scope',
+            });
+            expect(IsDecisionOverrulingAI(needsRevBrief, 'Approved')).toBe(true);
+            expect(IsDecisionOverrulingAI(needsRevBrief, 'Provisional')).toBe(true);
+            expect(IsDecisionOverrulingAI(needsRevBrief, 'Rejected')).toBe(false);
         });
 
         it('sorts queue by impact and groups similar low-impact requests as batch-eligible suggestions (D67)', () => {
@@ -385,17 +395,35 @@ describe('Wave 5 Slice 5.4: Stewards Review Queue, D41 Fleet View & D43 Delete W
             expect(grouped.Ungrouped[0].ImpactLevel).toBe('Critical');
         });
 
-        it('computes D41 counts-only Fleet View rows and D43 sole-source concept warnings', () => {
-            const settled = Array.from({ length: 51 }, (_, i) => ({
+        it('computes D41 counts-only Fleet View rows using unbiased blind-sample agreement (Finding 739) and D43 sole-source concept warnings', () => {
+            // Visible-only proposals MUST NOT inflate AgreementRate or trigger AutonomySuggestion!
+            const visibleOnly = Array.from({ length: 51 }, (_, i) => ({
                 ProposalType: 'Add Synonym' as const,
                 Status: i < 50 ? ('Applied' as const) : ('Rejected' as const),
                 AIReviewerDecision: 'Approve' as const,
                 HumanOverruleReason: i < 50 ? null : 'Duplicate synonym already exists',
+                ReviewBrief: JSON.stringify({ IsRecommendationHidden: false }),
             }));
-            const rows = BuildFleetRowsForReadableGraph({ ID: GRAPH_A, Name: 'Core Canon', CanApprove: true }, [], settled);
+            const visibleRows = BuildFleetRowsForReadableGraph({ ID: GRAPH_A, Name: 'Core Canon', CanApprove: true }, [], visibleOnly);
+            expect(visibleRows[0].BlindDecisionCount).toBe(0);
+            expect(visibleRows[0].AgreementRate).toBeNull();
+            expect(visibleRows[0].OverallAgreementRate).toBeCloseTo(50 / 51, 5);
+            expect(visibleRows[0].AutonomySuggestion).toBe(false);
+
+            // Blind-sampled proposals drive unbiased AgreementRate and AutonomySuggestion!
+            const blindSettled = Array.from({ length: 51 }, (_, i) => ({
+                ProposalType: 'Add Synonym' as const,
+                Status: i < 50 ? ('Applied' as const) : ('Rejected' as const),
+                AIReviewerDecision: 'Approve' as const,
+                HumanOverruleReason: i < 50 ? null : 'Duplicate synonym already exists',
+                ReviewBrief: JSON.stringify({ IsRecommendationHidden: true }),
+            }));
+            const rows = BuildFleetRowsForReadableGraph({ ID: GRAPH_A, Name: 'Core Canon', CanApprove: true }, [], blindSettled);
             expect(rows).toHaveLength(1);
             expect(rows[0].Mode).toBe('Review');
             expect(rows[0].DecisionCount).toBe(51);
+            expect(rows[0].BlindDecisionCount).toBe(51);
+            expect(rows[0].AgreementRate).toBeCloseTo(50 / 51, 5);
             expect(rows[0].AutonomySuggestion).toBe(true);
             expect(rows[0].OverruleReasonCounts).toEqual([{ Category: 'Duplicate / Redundant', Count: 1 }]);
             expect(CategorizeFleetOverruleReason('Outdated rule')).toBe('Timing / Superseded');

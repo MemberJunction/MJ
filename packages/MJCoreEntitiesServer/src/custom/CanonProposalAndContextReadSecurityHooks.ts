@@ -26,6 +26,7 @@ import {
     GetServerSecurityPredicates,
     IMetadataProvider,
     LogError,
+    RegisterEntitySingleRecordReadChecker,
     ResolveVisibility,
     RunView,
     RunViewParams,
@@ -57,7 +58,12 @@ import {
     type ProtectedRowDecision,
     ReadProtectedRowStringField,
 } from './ProtectedEntityReadHookHelper';
-import { EnsureCanonProposalBlindSampleHooksRegistered } from './CanonProposalBlindSampleRedactor';
+import {
+    EnsureCanonProposalBlindSampleHooksRegistered,
+    RedactBlindSampledProposalRecordInPlace,
+    ShouldWithholdBlindSampledProposal,
+} from './CanonProposalBlindSampleRedactor';
+import { IsProtectedHookExemptUser } from './ProtectedEntityReadHookHelper';
 
 export const LEARNING_CYCLE_PROPOSALS_ENTITY = 'MJ: AI Agent Learning Cycle Proposals';
 export const LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY = 'MJ: AI Agent Learning Cycle Proposal Sources';
@@ -1305,14 +1311,64 @@ function isMetadataProvider(value: unknown): value is IMetadataProvider {
 }
 
 /**
- * Registers `PreRunView`/`PostRunView` hooks and `PostRunView`-protected entity flags for all
- * three Canon proposal/context entities (Findings 417, 429, 431). Idempotent.
+ * Single-record GraphQL read authorization + D41 blind-sample redaction checker for
+ * `MJ: AI Agent Learning Cycle Proposals` (Finding 736):
+ * 1. Enforces the exact same row-visibility policy as `CanonProposalPostRunViewHook` for non-Owner
+ *    callers (returning `false` so `ResolverBase.MapFieldNamesToCodeNames` returns `null`, and
+ *    blanking `AppliedGraphConcept` in-place when required).
+ * 2. Enforces D41 blind-sample redaction IN PLACE for ALL non-system callers (INCLUDING `Owner`
+ *    stewards) while the proposal is unsettled.
+ */
+export async function CheckAndRedactSingleProposalRecordForUser(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    _entityName: string,
+    record: Record<string, unknown>,
+): Promise<boolean> {
+    if (!IsProtectedHookExemptUser(user, true)) {
+        const decisions = await evaluateProposalRows(
+            [record],
+            { EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY },
+            user,
+            provider,
+            (p) => proposalHooks.MarkInternalParams(p),
+        );
+        const decision = decisions[0];
+        if (!decision || decision.Action === 'Drop') {
+            return false;
+        }
+        if (decision.Action === 'Transform' && decision.Row && typeof decision.Row === 'object') {
+            const transformed = decision.Row as Record<string, unknown>;
+            for (const key of Object.keys(record)) {
+                if (key in transformed) {
+                    record[key] = transformed[key];
+                }
+            }
+        }
+    }
+    const rawStatus = ReadProtectedRowStringField(record, 'Status');
+    const rawBrief = ReadProtectedRowStringField(record, 'ReviewBrief');
+    if (ShouldWithholdBlindSampledProposal(rawStatus, rawBrief, user)) {
+        RedactBlindSampledProposalRecordInPlace(record);
+    }
+    return true;
+}
+
+/**
+ * Registers `PreRunView`/`PostRunView` hooks, `PostRunView`-protected entity flags, and
+ * single-record GraphQL read checkers/redactors for Canon proposal and context entities
+ * (Findings 417, 429, 431 & 736). Idempotent.
  */
 export function EnsureCanonProposalAndContextReadHooksRegistered(): void {
     proposalHooks.EnsureRegistered();
     proposalSourceHooks.EnsureRegistered();
     contextItemHooks.EnsureRegistered();
     EnsureCanonProposalBlindSampleHooksRegistered();
+    RegisterEntitySingleRecordReadChecker(
+        LEARNING_CYCLE_PROPOSALS_ENTITY,
+        (provider, user, targetEntity, record) =>
+            CheckAndRedactSingleProposalRecordForUser(provider, user, targetEntity, record),
+    );
 }
 
 EnsureCanonProposalAndContextReadHooksRegistered();

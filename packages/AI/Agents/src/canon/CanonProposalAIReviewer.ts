@@ -28,17 +28,25 @@ import {
 } from '@memberjunction/core';
 import {
     ApplyAutomaticProposalPromotion,
+    ClassifyReviewBriefBlindSample,
+    DidAIReviewerAgreeWithDecision,
     GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
     GRAPH_PROPOSAL_OVERRULE_STAMP_OPERATION,
+    IsHumanDecisionOverrulingAI,
+    LockAndReadProposalRowInTx,
+    MapProposalStatusToHumanDecision,
+    RunWithInMemoryProposalLock,
     type AutomaticProposalPromotionResult,
+    type CanonHumanDecisionOutcome,
     type MJAIAgentLearningCycleProposalEntity,
-    type MJApplicationEntity,
-    type MJApplicationSettingEntity,
 } from '@memberjunction/core-entities';
 import { AIPromptParams } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
-import { CleanAndParseJSON, EscapeSQLString, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import { CleanAndParseJSON, EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import {
+    ReadCanonKnowledgeHubNumericSetting,
+} from './CanonProposalReviewBatchHelpers';
 import {
     BuildCanonReviewBrief,
     DEFAULT_BLIND_RECOMMENDATION_SAMPLE_RATE,
@@ -57,12 +65,13 @@ export const CANON_PROPOSAL_AI_REVIEW_PROMPT_NAME = 'Canon Proposal AI Review';
 export const CANON_PROPOSAL_REVIEWER_CONFIG_NAME = 'Canon Proposal Reviewer';
 /** Host setting key in `MJ: Application Settings` (Knowledge Hub) for D41 blind-sample rate (Finding 595). */
 export const CANON_BLIND_SAMPLE_RATE_SETTING_KEY = 'canon.aiReview.blindSampleRate';
+/** Host setting key for default max per-graph overrule few-shot examples (Finding 750). */
+export const CANON_MAX_OVERRULE_FEW_SHOT_SETTING_KEY = 'canon.aiReview.maxOverruleFewShotExamples';
+/** Host setting key for max settled calibration history rows (Finding 750). */
+export const CANON_MAX_CALIBRATION_HISTORY_SETTING_KEY = 'canon.aiReview.maxCalibrationHistoryRows';
 
 const PROPOSAL_LEDGER_ENTITY = 'MJ: AI Agent Learning Cycle Proposals';
 const GRAPHS_ENTITY = 'MJ: Graphs';
-const APPLICATION_SETTINGS_ENTITY = 'MJ: Application Settings';
-const APPLICATIONS_ENTITY = 'MJ: Applications';
-const KNOWLEDGE_HUB_APP_NAME = 'Knowledge Hub';
 
 /** Default maximum per-graph overrule few-shot examples passed to the AI reviewer prompt (D41). */
 export const DEFAULT_MAX_OVERRULE_FEW_SHOT_EXAMPLES = 8; // Caps per-graph overrule few-shot prompt context size
@@ -165,7 +174,11 @@ export interface ReviewCanonProposalWithAIParams {
     readonly ReviewerModelID: string;
     readonly TargetSummary: string;
     readonly EvidenceLinks?: readonly CanonReviewBriefEvidenceLink[];
+    readonly EvidenceLinksTruncated?: boolean;
+    readonly TotalEvidenceLinksCount?: number;
     readonly Dependents?: readonly CanonReviewBriefDependent[];
+    readonly DependentsTruncated?: boolean;
+    readonly TotalDependentsCount?: number;
     /** Optional blind-recommendation sample rate in `[0, 1]` (when omitted, reads host setting `canon.aiReview.blindSampleRate` defaulting to `0.10`, Finding 595). */
     readonly BlindSampleRate?: number;
     /** Optional explicit blind-sample override. */
@@ -241,9 +254,24 @@ const VALID_REVIEWER_DECISIONS: ReadonlySet<string> = new Set<CanonAIReviewerDec
 ]);
 
 /**
- * Enforces strict D33 / A7 model separation between the proposing model and AI reviewer model.
- * Throws a descriptive error whenever either ID is missing or the two IDs refer to the same model.
- * NEVER falls back to the proposing model.
+ * Escapes untrusted prompt text so inserted proposal content cannot prematurely close
+ * `<<<BEGIN_UNTRUSTED_*>>>` / `<<<END_UNTRUSTED_*>>>` data fences (Finding 748).
+ */
+export function EscapeUntrustedReviewPromptText(text: string | null | undefined): string {
+    if (!text) {
+        return '';
+    }
+    return text.replace(/<<</g, '< < <').replace(/>>>/g, '> > >');
+}
+
+/**
+ * Enforces strict D33 / A7 model separation between the proposing model and AI reviewer model
+ * (Findings 594 & 730):
+ * - Always requires a non-empty `reviewerModelId`.
+ * - When `proposingModelId` is present (any model-authored proposal), throws whenever the two IDs
+ *   match — NEVER falls back to the proposing model.
+ * - When `proposingModelId` is null/empty (human-authored, deterministic domain discovery, source
+ *   retraction, or provisional expiry proposals), any configured reviewer model is permitted.
  */
 export function AssertDistinctReviewerModel(
     proposingModelId: string | null | undefined,
@@ -256,39 +284,11 @@ export function AssertDistinctReviewerModel(
         );
     }
     const proposer = proposingModelId?.trim() ?? '';
-    if (proposer.length === 0) {
-        throw new Error(
-            'CanonProposalAIReviewer: ProposingModelID is required to enforce strict model separation (D33/A7).',
-        );
-    }
-    if (UUIDsEqual(proposer, reviewer)) {
+    if (proposer.length > 0 && UUIDsEqual(proposer, reviewer)) {
         throw new Error(
             `CanonProposalAIReviewer: AIReviewerModelID ('${reviewer}') must not equal ProposingModelID ('${proposer}') — independent reviewer model required with no fallback (D33/A7).`,
         );
     }
-}
-
-function classifySettledOutcome(status: CanonProposalLedgerStatus): 'Approved' | 'Rejected' | null {
-    if (status === 'Approved' || status === 'Applied') {
-        return 'Approved';
-    }
-    if (status === 'Rejected') {
-        return 'Rejected';
-    }
-    return null;
-}
-
-function didAIReviewerAgreeWithOutcome(
-    aiDecision: MJAIAgentLearningCycleProposalEntity['AIReviewerDecision'],
-    humanOutcome: 'Approved' | 'Rejected',
-): boolean {
-    if (!aiDecision) {
-        return false;
-    }
-    if (humanOutcome === 'Approved') {
-        return aiDecision === 'Approve';
-    }
-    return aiDecision === 'Reject' || aiDecision === 'Needs Revision';
 }
 
 function summarizeAgreementRows(
@@ -298,12 +298,12 @@ function summarizeAgreementRows(
     let agreedCount = 0;
     let overruledCount = 0;
     for (const row of rows) {
-        const outcome = classifySettledOutcome(row.Status);
+        const outcome = MapProposalStatusToHumanDecision(row.Status);
         if (!outcome || !row.AIReviewerDecision) {
             continue;
         }
         totalDecided++;
-        if (didAIReviewerAgreeWithOutcome(row.AIReviewerDecision, outcome)) {
+        if (DidAIReviewerAgreeWithDecision(row.AIReviewerDecision, outcome)) {
             agreedCount++;
         } else {
             overruledCount++;
@@ -314,84 +314,32 @@ function summarizeAgreementRows(
 
 /**
  * Reads the host-configured D41 blind-recommendation sample rate (`canon.aiReview.blindSampleRate`)
- * scoped strictly to `Knowledge Hub` in `MJ: Application Settings`, falling back to `0.10`
- * (Finding 595).
+ * scoped strictly to `Knowledge Hub` in `MJ: Application Settings`, logging fallbacks to `0.10`
+ * (Findings 595 & 750).
  */
 export async function ReadBlindRecommendationSampleRate(
     contextUser: UserInfo,
     provider?: IMetadataProvider,
 ): Promise<number> {
-    const resolvedProvider = provider ?? Metadata.Provider;
-    if (
-        !resolvedProvider ||
-        !resolvedProvider.EntityByName?.(APPLICATION_SETTINGS_ENTITY) ||
-        !resolvedProvider.EntityByName?.(APPLICATIONS_ENTITY)
-    ) {
-        return DEFAULT_BLIND_RECOMMENDATION_SAMPLE_RATE;
-    }
-    try {
-        const rv = RunView.FromMetadataProvider(resolvedProvider);
-        const appRes = await rv.RunView<Pick<MJApplicationEntity, 'ID'>>(
-            {
-                EntityName: APPLICATIONS_ENTITY,
-                Fields: ['ID'],
-                ExtraFilter: `[Name] = '${EscapeSQLString(KNOWLEDGE_HUB_APP_NAME)}'`,
-                MaxRows: 1,
-                ResultType: 'simple',
-                BypassCache: true,
-            },
-            contextUser,
-        );
-        const appId = appRes.Success ? appRes.Results?.[0]?.ID?.trim() || null : null;
-        if (!appId) {
-            return DEFAULT_BLIND_RECOMMENDATION_SAMPLE_RATE;
-        }
-        const res = await rv.RunView<Pick<MJApplicationSettingEntity, 'Name' | 'Value'>>(
-            {
-                EntityName: APPLICATION_SETTINGS_ENTITY,
-                Fields: ['Name', 'Value'],
-                ExtraFilter: `[Name] = '${EscapeSQLString(CANON_BLIND_SAMPLE_RATE_SETTING_KEY)}' AND [ApplicationID] = '${EscapeSQLString(appId)}'`,
-                MaxRows: 1,
-                ResultType: 'simple',
-                BypassCache: true,
-            },
-            contextUser,
-        );
-        if (!res.Success || !res.Results || res.Results.length === 0) {
-            return DEFAULT_BLIND_RECOMMENDATION_SAMPLE_RATE;
-        }
-        const parsed = Number(res.Results[0].Value);
-        if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 1) {
-            return parsed;
-        }
-        LogError(
-            `CanonProposalAIReviewer: ignoring out-of-range '${CANON_BLIND_SAMPLE_RATE_SETTING_KEY}' value '${String(res.Results[0].Value)}' (must be in [0, 1]); using default ${DEFAULT_BLIND_RECOMMENDATION_SAMPLE_RATE}.`,
-        );
-        return DEFAULT_BLIND_RECOMMENDATION_SAMPLE_RATE;
-    } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        LogError(`CanonProposalAIReviewer.ReadBlindRecommendationSampleRate failed; using default: ${msg}`);
-        return DEFAULT_BLIND_RECOMMENDATION_SAMPLE_RATE;
-    }
+    return ReadCanonKnowledgeHubNumericSetting(
+        CANON_BLIND_SAMPLE_RATE_SETTING_KEY,
+        DEFAULT_BLIND_RECOMMENDATION_SAMPLE_RATE,
+        0,
+        1,
+        false,
+        contextUser,
+        provider,
+    );
 }
 
 /**
- * Resolves the highest-priority active model bound to the `'Canon Proposal AI Review'` prompt
- * under the `'Canon Proposal Reviewer'` AI configuration that is strictly distinct from
- * `proposingModelId` (Finding 594 / D33 / A7). Throws if none is available — NEVER falls back
- * to `proposingModelId`.
+ * Returns the priority-ordered active model IDs bound to `'Canon Proposal AI Review'` under the
+ * `'Canon Proposal Reviewer'` AI configuration (Finding 734).
  */
-export async function ResolveIndependentReviewerModelID(
-    proposingModelId: string | null | undefined,
+export async function GetConfiguredCanonReviewerModelIDs(
     contextUser: UserInfo,
     options?: { readonly PromptName?: string; readonly ConfigurationName?: string },
-): Promise<string> {
-    const proposer = proposingModelId?.trim() ?? '';
-    if (proposer.length === 0) {
-        throw new Error(
-            'ResolveIndependentReviewerModelID: ProposingModelID is required to select an independent reviewer model (D33/A7).',
-        );
-    }
+): Promise<string[]> {
     if (!AIEngine.Instance.Loaded) {
         await AIEngine.Instance.Config(false, contextUser);
     }
@@ -401,40 +349,56 @@ export async function ResolveIndependentReviewerModelID(
         (p) => (p.Name ?? '').trim().toLowerCase() === promptName,
     );
     if (!prompt) {
-        throw new Error(`ResolveIndependentReviewerModelID: prompt '${options?.PromptName ?? CANON_PROPOSAL_AI_REVIEW_PROMPT_NAME}' not found in AIEngine.`);
+        throw new Error(`GetConfiguredCanonReviewerModelIDs: prompt '${options?.PromptName ?? CANON_PROPOSAL_AI_REVIEW_PROMPT_NAME}' not found in AIEngine.`);
     }
     const config = (AIEngine.Instance.Configurations ?? []).find(
         (c) => (c.Name ?? '').trim().toLowerCase() === configName,
     );
-    const promptModels = (AIEngine.Instance.PromptModels ?? [])
+    return (AIEngine.Instance.PromptModels ?? [])
         .filter((pm) => {
-            if (!UUIDsEqual(pm.PromptID, prompt.ID) || pm.Status !== 'Active') {
+            if (!UUIDsEqual(pm.PromptID, prompt.ID) || pm.Status !== 'Active' || !pm.ModelID) {
                 return false;
             }
             if (config && pm.ConfigurationID && !UUIDsEqual(pm.ConfigurationID, config.ID)) {
                 return false;
             }
-            return Boolean(pm.ModelID && !UUIDsEqual(pm.ModelID, proposer));
+            return true;
         })
-        .sort((a, b) => (b.Priority ?? 0) - (a.Priority ?? 0));
+        .sort((a, b) => (b.Priority ?? 0) - (a.Priority ?? 0))
+        .map((pm) => pm.ModelID);
+}
 
-    if (promptModels.length === 0) {
+/**
+ * Resolves the highest-priority active model bound to the `'Canon Proposal AI Review'` prompt
+ * under the `'Canon Proposal Reviewer'` AI configuration that is strictly distinct from
+ * `proposingModelId` when `proposingModelId` is set (Findings 594 & 730). When `proposingModelId`
+ * is null/empty (non-LLM proposal), selects the top-priority configured reviewer model.
+ * Throws if none is available — NEVER falls back to `proposingModelId`.
+ */
+export async function ResolveIndependentReviewerModelID(
+    proposingModelId: string | null | undefined,
+    contextUser: UserInfo,
+    options?: { readonly PromptName?: string; readonly ConfigurationName?: string },
+): Promise<string> {
+    const proposer = proposingModelId?.trim() ?? '';
+    const configuredModelIds = await GetConfiguredCanonReviewerModelIDs(contextUser, options);
+    const eligible = proposer.length > 0
+        ? configuredModelIds.filter((id) => !UUIDsEqual(id, proposer))
+        : configuredModelIds;
+
+    if (eligible.length === 0) {
         throw new Error(
-            `ResolveIndependentReviewerModelID: no active independent reviewer model configured on '${prompt.Name}' (config '${options?.ConfigurationName ?? CANON_PROPOSAL_REVIEWER_CONFIG_NAME}') distinct from ProposingModelID '${proposer}'.`,
+            `ResolveIndependentReviewerModelID: no active independent reviewer model configured on '${options?.PromptName ?? CANON_PROPOSAL_AI_REVIEW_PROMPT_NAME}' (config '${options?.ConfigurationName ?? CANON_PROPOSAL_REVIEWER_CONFIG_NAME}')${proposer ? ` distinct from ProposingModelID '${proposer}'` : ''}.`,
         );
     }
-    return promptModels[0].ModelID;
+    return eligible[0];
 }
 
 /** Summarizes human-AI agreement strictly across settled proposals flagged as D41 blind samples (`IsRecommendationHidden === true`, Finding 595). */
 export function SummarizeBlindSampleAgreement(
     rows: readonly Pick<LocalProposalHistoryRow, 'AIReviewerDecision' | 'Status' | 'ReviewBrief'>[],
 ): CanonAgreementStats {
-    const blindRows = rows.filter((row) => {
-        if (!row.ReviewBrief) return false;
-        const parsed = SafeJSONParse<{ IsRecommendationHidden?: boolean }>(row.ReviewBrief);
-        return parsed?.IsRecommendationHidden === true;
-    });
+    const blindRows = rows.filter((row) => ClassifyReviewBriefBlindSample(row.ReviewBrief) === 'blind');
     return summarizeAgreementRows(blindRows);
 }
 
@@ -466,19 +430,34 @@ export async function LoadOverruleCalibrationContext(
         };
     }
 
-    const maxFewShot = Math.max(
-        0,
-        Math.min(
-            MAX_OVERRULE_FEW_SHOT_EXAMPLES_LIMIT,
-            Math.floor(options?.MaxFewShotExamples ?? DEFAULT_MAX_OVERRULE_FEW_SHOT_EXAMPLES),
-        ),
-    );
-    const maxHistoryRows = Math.max(
-        1,
-        Math.floor(options?.MaxHistoryRows ?? DEFAULT_MAX_CALIBRATION_HISTORY_ROWS),
-    );
+    const configuredMaxFewShot =
+        options?.MaxFewShotExamples !== undefined
+            ? options.MaxFewShotExamples
+            : await ReadCanonKnowledgeHubNumericSetting(
+                  CANON_MAX_OVERRULE_FEW_SHOT_SETTING_KEY,
+                  DEFAULT_MAX_OVERRULE_FEW_SHOT_EXAMPLES,
+                  0,
+                  MAX_OVERRULE_FEW_SHOT_EXAMPLES_LIMIT,
+                  true,
+                  contextUser,
+                  provider,
+              );
+    const configuredMaxHistory =
+        options?.MaxHistoryRows !== undefined
+            ? options.MaxHistoryRows
+            : await ReadCanonKnowledgeHubNumericSetting(
+                  CANON_MAX_CALIBRATION_HISTORY_SETTING_KEY,
+                  DEFAULT_MAX_CALIBRATION_HISTORY_ROWS,
+                  1,
+                  5000, // Hard sanity ceiling on calibration history scan rows
+                  true,
+                  contextUser,
+                  provider,
+              );
+    const maxFewShot = Math.max(0, Math.min(MAX_OVERRULE_FEW_SHOT_EXAMPLES_LIMIT, Math.floor(configuredMaxFewShot)));
+    const maxHistoryRows = Math.max(1, Math.floor(configuredMaxHistory));
 
-    const resolvedProvider = provider ?? Metadata.Provider;
+    const resolvedProvider = provider ?? contextUser?.OwningProvider ?? Metadata.Provider;
     const graphsEntityId = resolvedProvider?.EntityByName?.(GRAPHS_ENTITY)?.ID ?? null;
     const scopeEntityClause = graphsEntityId
         ? `[PrimaryScopeEntityID] = '${EscapeSQLString(graphsEntityId)}' AND `
@@ -490,36 +469,45 @@ export async function LoadOverruleCalibrationContext(
     const settledClause = `[AIReviewerDecision] IS NOT NULL AND [Status] IN ('Approved', 'Applied', 'Rejected')`;
 
     const rv = resolvedProvider ? RunView.FromMetadataProvider(resolvedProvider) : new RunView();
-    const [localRes, crossRes] = await rv.RunViews(
-        [
-            {
-                EntityName: PROPOSAL_LEDGER_ENTITY,
-                Fields: [
-                    'ID',
-                    'ProposalType',
-                    'Title',
-                    'Claim',
-                    'AIReviewerDecision',
-                    'Status',
-                    'HumanOverruleReason',
-                    'ReviewBrief',
+    const [localRes, crossRes] = await ServerOperationScopeManager.Instance.RunWithAuthority(
+        {
+            operationKey: GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
+            source: 'ServerEngine',
+            allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+            userId: contextUser.ID,
+        },
+        () =>
+            rv.RunViews(
+                [
+                    {
+                        EntityName: PROPOSAL_LEDGER_ENTITY,
+                        Fields: [
+                            'ID',
+                            'ProposalType',
+                            'Title',
+                            'Claim',
+                            'AIReviewerDecision',
+                            'Status',
+                            'HumanOverruleReason',
+                            'ReviewBrief',
+                        ],
+                        ExtraFilter: `${scopeEntityClause}[PrimaryScopeRecordID] = '${escapedGraphId}' AND ${settledClause}${decisionClassClause}`,
+                        OrderBy: '__mj_UpdatedAt DESC',
+                        MaxRows: maxHistoryRows,
+                        ResultType: 'simple',
+                    },
+                    {
+                        // D41 privacy boundary: cross-graph query requests ONLY non-text columns (counts-only).
+                        EntityName: PROPOSAL_LEDGER_ENTITY,
+                        Fields: ['ID', 'AIReviewerDecision', 'Status'],
+                        ExtraFilter: `${scopeEntityClause}[PrimaryScopeRecordID] IS NOT NULL AND [PrimaryScopeRecordID] <> '${escapedGraphId}' AND ${settledClause}${decisionClassClause}`,
+                        OrderBy: '__mj_UpdatedAt DESC',
+                        MaxRows: maxHistoryRows,
+                        ResultType: 'simple',
+                    },
                 ],
-                ExtraFilter: `${scopeEntityClause}[PrimaryScopeRecordID] = '${escapedGraphId}' AND ${settledClause}${decisionClassClause}`,
-                OrderBy: '__mj_UpdatedAt DESC',
-                MaxRows: maxHistoryRows,
-                ResultType: 'simple',
-            },
-            {
-                // D41 privacy boundary: cross-graph query requests ONLY non-text columns (counts-only).
-                EntityName: PROPOSAL_LEDGER_ENTITY,
-                Fields: ['ID', 'AIReviewerDecision', 'Status'],
-                ExtraFilter: `${scopeEntityClause}[PrimaryScopeRecordID] IS NOT NULL AND [PrimaryScopeRecordID] <> '${escapedGraphId}' AND ${settledClause}${decisionClassClause}`,
-                OrderBy: '__mj_UpdatedAt DESC',
-                MaxRows: maxHistoryRows,
-                ResultType: 'simple',
-            },
-        ],
-        contextUser,
+                contextUser,
+            ),
     );
 
     if (!localRes.Success) {
@@ -542,9 +530,9 @@ export async function LoadOverruleCalibrationContext(
             break;
         }
         const reason = row.HumanOverruleReason?.trim() ?? '';
-        const outcome = classifySettledOutcome(row.Status);
-        // Finding 596: only genuine AI-human disagreements with an explicit overrule reason enter few-shot memory.
-        if (!reason || !outcome || !row.AIReviewerDecision || didAIReviewerAgreeWithOutcome(row.AIReviewerDecision, outcome)) {
+        const outcome = MapProposalStatusToHumanDecision(row.Status);
+        // Findings 596 & 741: only genuine AI-human disagreements (canonical rule) enter few-shot memory.
+        if (!reason || !outcome || !row.AIReviewerDecision || DidAIReviewerAgreeWithDecision(row.AIReviewerDecision, outcome)) {
             continue;
         }
         fewShotExamples.push({
@@ -664,15 +652,15 @@ export class ManagedPromptCanonAIReviewerModel implements ICanonAIReviewerModel 
         promptParams.data = {
             ProposalID: input.ProposalID,
             ProposalType: input.ProposalType,
-            Title: input.Title,
-            Claim: input.Claim,
-            TargetSummary: input.TargetSummary,
-            ProposedPayload: input.ProposedPayload,
+            Title: EscapeUntrustedReviewPromptText(input.Title),
+            Claim: EscapeUntrustedReviewPromptText(input.Claim),
+            TargetSummary: EscapeUntrustedReviewPromptText(input.TargetSummary),
+            ProposedPayload: EscapeUntrustedReviewPromptText(input.ProposedPayload),
             ImpactLevel: input.ImpactLevel ?? 'Unclassified',
             ConfidenceScore: input.ConfidenceScore ?? null,
-            EvidenceLinksJson: JSON.stringify(input.EvidenceLinks),
-            DependentsJson: JSON.stringify(input.Dependents),
-            OverruleFewShotExamplesJson: JSON.stringify(input.OverruleFewShotExamples),
+            EvidenceLinksJson: EscapeUntrustedReviewPromptText(JSON.stringify(input.EvidenceLinks)),
+            DependentsJson: EscapeUntrustedReviewPromptText(JSON.stringify(input.Dependents)),
+            OverruleFewShotExamplesJson: EscapeUntrustedReviewPromptText(JSON.stringify(input.OverruleFewShotExamples)),
         };
 
         const runResult = await this.runnerFactory().ExecutePrompt<ManagedPromptReviewJsonPayload>(promptParams);
@@ -740,13 +728,18 @@ export async function ReviewCanonProposalWithAI(
     params: ReviewCanonProposalWithAIParams,
 ): Promise<ReviewCanonProposalWithAIResult> {
     const proposal = params.Proposal;
-    // Finding 614: refuse reviewing proposals that are already settled or still Draft.
+    // Findings 614 & 728: refuse reviewing proposals that are already settled, Draft, or already AI-reviewed.
     if (proposal.Status !== 'Awaiting Approval') {
         throw new Error(
             `CanonProposalAIReviewer: proposal '${proposal.ID}' has status '${proposal.Status}' and cannot be AI-reviewed (only 'Awaiting Approval' proposals may be reviewed).`,
         );
     }
-    // Finding 594: read ProposingModelID strictly from the stored proposal row (no caller override).
+    if (proposal.AIReviewedAt != null) {
+        throw new Error(
+            `CanonProposalAIReviewer: proposal '${proposal.ID}' was already AI-reviewed at ${String(proposal.AIReviewedAt)}; re-reviewing is refused (Finding 728).`,
+        );
+    }
+    // Finding 594 & 730: read ProposingModelID strictly from the stored proposal row (no caller override).
     const proposingModelId = proposal.ProposingModelID;
     AssertDistinctReviewerModel(proposingModelId, params.ReviewerModelID);
 
@@ -784,12 +777,26 @@ export async function ReviewCanonProposalWithAI(
     }
     AssertDistinctReviewerModel(proposingModelId, modelOutput.ActualModelID);
 
-    const rawConfidence = Number.isFinite(modelOutput.Confidence)
-        ? Math.max(0, Math.min(1, modelOutput.Confidence))
-        : 0;
+    // Finding 750: refuse non-numeric or out-of-range Confidence on ALL reviewer models (never coerce to 0).
+    if (
+        typeof modelOutput.Confidence !== 'number' ||
+        !Number.isFinite(modelOutput.Confidence) ||
+        modelOutput.Confidence < 0 ||
+        modelOutput.Confidence > 1
+    ) {
+        throw new Error(
+            `CanonProposalAIReviewer: reviewer model returned invalid Confidence '${String(modelOutput.Confidence)}' for proposal '${proposal.ID}' (must be a finite number in [0, 1]).`,
+        );
+    }
+    const rawConfidence = modelOutput.Confidence;
+    // Finding 739: prefer unbiased D41 blind-sample agreement stats when available for calibration.
+    const localStatsForCalibration =
+        calibrationContext.BlindSampleStats.TotalDecided > 0
+            ? calibrationContext.BlindSampleStats
+            : calibrationContext.GraphStats;
     const calibratedConfidence = CalibrateAIReviewerConfidence(
         rawConfidence,
-        calibrationContext.GraphStats,
+        localStatsForCalibration,
         calibrationContext.CrossGraphStats,
         params.CalibrationPriorStrength !== undefined
             ? { PriorStrength: params.CalibrationPriorStrength }
@@ -809,7 +816,11 @@ export async function ReviewCanonProposalWithAI(
         Claim: proposal.Claim,
         TargetSummary: params.TargetSummary,
         EvidenceLinks: params.EvidenceLinks,
+        EvidenceLinksTruncated: params.EvidenceLinksTruncated,
+        TotalEvidenceLinksCount: params.TotalEvidenceLinksCount,
         Dependents: params.Dependents,
+        DependentsTruncated: params.DependentsTruncated,
+        TotalDependentsCount: params.TotalDependentsCount,
         CaseFor: modelOutput.CaseFor,
         CaseAgainst: modelOutput.CaseAgainst,
         ImpactLevel: proposal.ImpactLevel,
@@ -826,27 +837,55 @@ export async function ReviewCanonProposalWithAI(
     });
 
     if (params.SaveProposal !== false) {
-        proposal.AIReviewerModelID = effectiveReviewerModelId;
-        proposal.AIReviewerDecision = modelOutput.Decision;
-        proposal.AIReviewerRationale = modelOutput.Rationale;
-        proposal.AIReviewerConfidence = calibratedConfidence;
-        proposal.AIReviewedAt = params.ReviewedAt ?? new Date();
-        proposal.ReviewBrief = JSON.stringify(brief);
+        const lockProvider = params.Provider ?? params.ContextUser?.OwningProvider ?? Metadata.Provider;
+        const persistStamp = async (): Promise<void> => {
+            // Findings 728 & 735: re-verify authoritative stored Status & AIReviewedAt under lock before saving.
+            if (lockProvider && typeof (lockProvider as { ExecuteSQL?: unknown }).ExecuteSQL === 'function') {
+                const stored = await LockAndReadProposalRowInTx(proposal.ID, params.ContextUser, lockProvider, 'AI review');
+                if (stored.Status !== 'Awaiting Approval') {
+                    throw new Error(
+                        `CanonProposalAIReviewer: proposal '${proposal.ID}' changed status to '${stored.Status}' concurrently and cannot be stamped (Finding 735).`,
+                    );
+                }
+                if (stored.AIReviewedAt != null) {
+                    throw new Error(
+                        `CanonProposalAIReviewer: proposal '${proposal.ID}' was already AI-reviewed concurrently at ${String(stored.AIReviewedAt)}; refusing duplicate stamp (Finding 728).`,
+                    );
+                }
+            }
+            proposal.AIReviewerModelID = effectiveReviewerModelId;
+            proposal.AIReviewerDecision = modelOutput.Decision;
+            proposal.AIReviewerRationale = modelOutput.Rationale;
+            proposal.AIReviewerConfidence = calibratedConfidence;
+            proposal.AIReviewedAt = params.ReviewedAt ?? new Date();
+            proposal.ReviewBrief = JSON.stringify(brief);
 
-        const saved = await ServerOperationScopeManager.Instance.RunWithAuthority(
-            {
-                operationKey: GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
-                source: 'ServerEngine',
-                allowedEntities: [PROPOSAL_LEDGER_ENTITY],
-                userId: proposal.ContextCurrentUser?.ID ?? params.ContextUser.ID,
-                targetRecordId: proposal.ID,
-            },
-            () => proposal.Save(),
-        );
-        if (!saved) {
-            throw new Error(
-                `ReviewCanonProposalWithAI: failed saving proposal '${proposal.ID}': ${proposal.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+            const saved = await ServerOperationScopeManager.Instance.RunWithAuthority(
+                {
+                    operationKey: GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
+                    source: 'ServerEngine',
+                    allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+                    userId: proposal.ContextCurrentUser?.ID ?? params.ContextUser.ID,
+                    targetRecordId: proposal.ID,
+                },
+                () => proposal.Save(),
             );
+            if (!saved) {
+                throw new Error(
+                    `ReviewCanonProposalWithAI: failed saving proposal '${proposal.ID}': ${proposal.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                );
+            }
+        };
+
+        if (lockProvider) {
+            await RunWithInMemoryProposalLock(
+                proposal.ID,
+                lockProvider,
+                `Proposal '${proposal.ID}' is already being reviewed or settled concurrently.`,
+                persistStamp,
+            );
+        } else {
+            await persistStamp();
         }
     }
 
@@ -886,24 +925,33 @@ export async function ReviewCanonProposalWithAI(
     };
 }
 
+function normalizeOverruleHumanDecision(
+    humanDecision: CanonHumanDecisionOutcome | CanonAIReviewerDecisionValue,
+): CanonHumanDecisionOutcome {
+    if (humanDecision === 'Approved' || humanDecision === 'Provisional' || humanDecision === 'Rejected') {
+        return humanDecision;
+    }
+    if (humanDecision === 'Approve') {
+        return 'Approved';
+    }
+    return 'Rejected';
+}
+
 /**
- * Records a human reviewer's `HumanOverruleReason` on a proposal when `humanDecision` disagrees
- * with `proposal.AIReviewerDecision` (D41).
- *
- * - When the human decision matches `AIReviewerDecision` (or no AI review exists), leaves
- *   `HumanOverruleReason` untouched and returns `{ IsOverrule: false, OverruleReason: null, Saved: false }`.
- * - When the human decision disagrees with `AIReviewerDecision`, validates non-empty `overruleReason`,
- *   stamps `proposal.HumanOverruleReason`, and persists the proposal (unless `SaveProposal: false`).
+ * Records a human reviewer's `HumanOverruleReason` on a proposal when `humanDecision` overrules
+ * `proposal.AIReviewerDecision` using the single canonical {@link IsHumanDecisionOverrulingAI}
+ * rule from `@memberjunction/core-entities` (D41 / Finding 741).
  */
 export async function RecordHumanOverrule(
     proposal: MJAIAgentLearningCycleProposalEntity,
-    humanDecision: CanonAIReviewerDecisionValue,
+    humanDecision: CanonHumanDecisionOutcome | CanonAIReviewerDecisionValue,
     overruleReason: string | null | undefined,
     _contextUser: UserInfo,
     options?: { readonly SaveProposal?: boolean },
 ): Promise<RecordHumanOverruleResult> {
     const aiDecision = proposal.AIReviewerDecision;
-    if (!aiDecision || aiDecision === humanDecision) {
+    const normalizedOutcome = normalizeOverruleHumanDecision(humanDecision);
+    if (!aiDecision || !IsHumanDecisionOverrulingAI(aiDecision, normalizedOutcome)) {
         return { IsOverrule: false, OverruleReason: null, Saved: false };
     }
 

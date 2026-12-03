@@ -102,9 +102,14 @@
                       </td>
                       <td>{{ row.DecisionCount }}</td>
                       <td>
-                        <span class="agreement-value">{{ FormatAgreementPercent(row.AgreementRate) }}</span>
-                        @if (row.AgreedWithAICount + row.OverruledAICount > 0) {
-                          <span class="agreement-sub">({{ row.AgreedWithAICount }}/{{ row.AgreedWithAICount + row.OverruledAICount }})</span>
+                        <span class="agreement-value" title="D41 blind-sample agreement (unbiased)">
+                          Blind: {{ FormatAgreementPercent(row.AgreementRate) }}
+                        </span>
+                        @if (row.BlindDecisionCount > 0) {
+                          <span class="agreement-sub">({{ row.AgreedWithAICount }}/{{ row.BlindDecisionCount }})</span>
+                        }
+                        @if (row.OverallAgreedWithAICount + row.OverallOverruledAICount > 0) {
+                          <span class="agreement-sub">· All: {{ FormatAgreementPercent(row.OverallAgreementRate) }}</span>
                         }
                       </td>
                       <td>

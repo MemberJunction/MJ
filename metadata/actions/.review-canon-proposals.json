@@ -2,7 +2,7 @@
   {
     "fields": {
       "Name": "Review Canon Proposals",
-      "Description": "Runs the independent Canon Proposal AI Reviewer (Wave 5 Slice 5.2 / D33 / D41 / A7) across open Awaiting Approval proposals using the cross-vendor Canon Proposal Reviewer model configuration (strictly distinct from ProposingModelID), evaluates governed automatic promotion (Slice 5.3 / D31 / D32), raises ratification review requests for expired Provisional items (D28), and returns read-only D41 autonomy suggestions.",
+      "Description": "Runs the independent Canon Proposal AI Reviewer (Wave 5 Slice 5.2 / D33 / D41 / A7) across open Awaiting Approval proposals using the cross-vendor Canon Proposal Reviewer model configuration (strictly distinct from ProposingModelID when set), evaluates governed automatic promotion (Slice 5.3 / D31 / D32), optionally processes expired Provisional items (D28), and returns read-only D41 blind-sample autonomy suggestions.",
       "DriverClass": "Review Canon Proposals",
       "Type": "Custom",
       "Status": "Active",
@@ -18,7 +18,7 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Optional name or ID of an active graph to review. When omitted, reviews across all active Canon graphs the caller has Use permission on.",
+            "Description": "Optional name or ID of an active graph to process. When omitted, processes across all active graphs the caller has Use permission on.",
             "IsRequired": false
           },
           "primaryKey": {
@@ -32,7 +32,7 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Optional single proposal ID to review.",
+            "Description": "Optional single unreviewed Awaiting Approval proposal ID to review.",
             "IsRequired": false
           },
           "primaryKey": {
@@ -46,7 +46,7 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Maximum number of unreviewed Awaiting Approval proposals to process in one run (1..100, default 20).",
+            "Description": "Maximum number of unreviewed Awaiting Approval proposals to process in one run (bounded by canon.aiReview.maxBatchSize).",
             "IsRequired": false,
             "DefaultValue": "20"
           },
@@ -72,15 +72,31 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
-            "Name": "ReviewerModelID",
+            "Name": "RunAIReview",
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Optional explicit AI Model ID to override the default Canon Proposal Reviewer configuration selection (must differ from ProposingModelID).",
-            "IsRequired": false
+            "Description": "When true (default), runs independent AI review across pending proposals using the Canon Proposal Reviewer configuration.",
+            "IsRequired": false,
+            "DefaultValue": "true"
           },
           "primaryKey": {
             "ID": "98A24EA5-963F-4F1A-8C33-4D867874A345"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RunProvisionalExpiry",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true, scans expired D28 Provisional concepts and edges and raises ratification review requests (independent from AI review per Finding 749).",
+            "IsRequired": false,
+            "DefaultValue": "true"
+          },
+          "primaryKey": {
+            "ID": "3A54E036-0FA7-43E7-9D3C-4E8AE6BED634"
           }
         },
         {

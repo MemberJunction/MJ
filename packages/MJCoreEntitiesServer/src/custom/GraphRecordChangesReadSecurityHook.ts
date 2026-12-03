@@ -24,6 +24,7 @@ import {
     GraphEngine,
     GraphPermissionProvider,
     LoadCoreVisibilityRules,
+    PROPOSAL_LEDGER_ENTITY,
 } from '@memberjunction/core-entities';
 import {
     EntityNamesMatch,
@@ -31,7 +32,8 @@ import {
     ResolveTargetEntityNameAsync,
     StripSyntheticFieldsFromRow,
 } from './ArtifactSecurityHookHelpers';
-import { IsProtectedHookExemptUser, QuoteSqlColumnForProvider } from './ProtectedEntityReadHookHelper';
+import { IsProtectedHookExemptUser, IsProtectedHookSystemUser, QuoteSqlColumnForProvider } from './ProtectedEntityReadHookHelper';
+import { RedactBlindSampledRecordChangeRows } from './CanonProposalBlindSampleRedactor';
 import {
     BuildRecordChangeEntityFieldNamesSet,
     ExtractConceptEndpointsFromEdgeChangePayloads,
@@ -591,7 +593,9 @@ export const GraphRecordChangesPreRunViewHook: PreRunViewHook = async (
     contextUser: UserInfo | undefined,
     hookProvider?: IMetadataProvider,
 ): Promise<RunViewParams> => {
-    if (!params || !contextUser || getInternalParamsSet().has(params) || isExemptUser(contextUser)) {
+    // Only the system user skips PreRunView projection; Owner stewards still need Finding 737
+    // blind-sample redaction fields projected when reading MJ: AI Agent Learning Cycle Proposals changes.
+    if (!params || !contextUser || getInternalParamsSet().has(params) || IsProtectedHookSystemUser(contextUser)) {
         return params;
     }
     const provider = resolveProvider(hookProvider, contextUser);
@@ -605,17 +609,27 @@ export const GraphRecordChangesPreRunViewHook: PreRunViewHook = async (
     if (!Array.isArray(params.Fields) || params.Fields.length === 0 || params.ResultType === 'count_only') {
         return params;
     }
-    // Finding 367: skip projecting large JSON columns when ExtraFilter explicitly targets a single
-    // non-graph EntityID (zero overhead for ordinary entity Record Changes queries).
+    const proposalEntity = provider.EntityByName(PROPOSAL_LEDGER_ENTITY);
     const filteredEntityId = ExtractSingleUuidFieldFromFilter(params.ExtraFilter, 'EntityID');
-    if (filteredEntityId) {
+    const isExemptOwner = isExemptUser(contextUser);
+    if (isExemptOwner) {
+        if (!proposalEntity || (filteredEntityId && !UUIDsEqual(filteredEntityId, proposalEntity.ID))) {
+            return params;
+        }
+    } else if (filteredEntityId) {
+        // Finding 367: skip projecting large JSON columns when ExtraFilter explicitly targets a single
+        // non-graph, non-proposal EntityID (zero overhead for ordinary entity Record Changes queries).
         const index = buildGraphScopedEntityIndex(provider);
-        if (!index.ByEntityId.Has(filteredEntityId)) {
+        const matchesProposal = Boolean(proposalEntity && UUIDsEqual(filteredEntityId, proposalEntity.ID));
+        if (!index.ByEntityId.Has(filteredEntityId) && !matchesProposal) {
             return params;
         }
     }
     const existingLower = new Set(params.Fields.map((f) => f.trim().toLowerCase()));
-    const missing = REQUIRED_SECURITY_FIELDS.filter((f) => !existingLower.has(f.toLowerCase()));
+    const requiredFields = proposalEntity
+        ? [...REQUIRED_SECURITY_FIELDS, 'ChangesDescription']
+        : [...REQUIRED_SECURITY_FIELDS];
+    const missing = requiredFields.filter((f) => !existingLower.has(f.toLowerCase()));
     if (missing.length === 0) {
         return params;
     }
@@ -625,10 +639,12 @@ export const GraphRecordChangesPreRunViewHook: PreRunViewHook = async (
 };
 
 /**
- * Server-side `PostRunView` hook for `MJ: Record Changes` (Finding 298).
+ * Server-side `PostRunView` hook for `MJ: Record Changes` (Findings 298 & 737).
  * Filters out change-history rows for `MJ: Graphs`, `MJ: Graph Concepts`, `MJ: Graph Edges`, and
  * `MJ: Graph Links` whenever the caller lacks `Read` permission on the owning graph (including
- * `count_only` queries). Never mutates `results.Results` in place.
+ * `count_only` queries), AND enforces Finding 737 D41 blind-sample redaction on
+ * `MJ: AI Agent Learning Cycle Proposals` change rows for ALL non-system callers (including `Owner`).
+ * Never mutates `results.Results` in place.
  */
 export const GraphRecordChangesPostRunViewHook: PostRunViewHook = async (
     params: RunViewParams,
@@ -656,16 +672,29 @@ export const GraphRecordChangesPostRunViewHook: PostRunViewHook = async (
         return { ...results, Results: [], RowCount: 0, TotalRowCount: 0 };
     }
     if (isExemptUser(contextUser)) {
+        // Finding 737: Owner stewards are exempt from graph ACL filtering, NOT from D41 blind-sample
+        // withholding on unsettled MJ: AI Agent Learning Cycle Proposals change rows.
+        if (
+            !IsProtectedHookSystemUser(contextUser) &&
+            params.ResultType !== 'count_only' &&
+            Array.isArray(results.Results) &&
+            results.Results.length > 0
+        ) {
+            const blind = await RedactBlindSampledRecordChangeRows(results.Results as unknown[], contextUser, provider);
+            if (blind.Changed) {
+                return stripSyntheticFieldsIfNeeded({ ...results, Results: blind.Rows }, originalFields);
+            }
+        }
         return stripSyntheticFieldsIfNeeded(results, originalFields);
     }
 
     const index = buildGraphScopedEntityIndex(provider);
-    if (index.ByEntityId.Size === 0) {
-        return stripSyntheticFieldsIfNeeded(results, originalFields);
-    }
 
     try {
         if (params.ResultType === 'count_only') {
+            if (index.ByEntityId.Size === 0) {
+                return results;
+            }
             return await adjustCountOnlyResult(params, results, index, contextUser, provider);
         }
 
@@ -674,35 +703,49 @@ export const GraphRecordChangesPostRunViewHook: PostRunViewHook = async (
             return results;
         }
 
-        const {
-            Denied: denied,
-            Redacted: redacted,
-            StripParentFromPayload: stripParent,
-        } = await evaluateGraphRecordChangeRows(rows, index, contextUser, provider);
-        if (denied.size === 0 && redacted.size === 0 && stripParent.size === 0) {
+        let survivingRows: unknown[] = rows;
+        let graphChanged = false;
+        if (index.ByEntityId.Size > 0) {
+            const {
+                Denied: denied,
+                Redacted: redacted,
+                StripParentFromPayload: stripParent,
+            } = await evaluateGraphRecordChangeRows(rows, index, contextUser, provider);
+            if (denied.size > 0 || redacted.size > 0 || stripParent.size > 0) {
+                graphChanged = true;
+                survivingRows = [];
+                for (let idx = 0; idx < rows.length; idx++) {
+                    if (denied.has(idx)) {
+                        continue;
+                    }
+                    let row = rows[idx];
+                    if (redacted.has(idx)) {
+                        row = RedactRecordChangeRowByAllowList(row);
+                    } else if (stripParent.has(idx)) {
+                        row = StripParentNameFromRecordChangePayload(row);
+                    }
+                    survivingRows.push(row);
+                }
+            }
+        }
+
+        // Finding 737: redact unsettled blind-sampled proposal audit rows before stripping synthetic fields.
+        const blind = await RedactBlindSampledRecordChangeRows(survivingRows, contextUser, provider);
+        const workingRows = blind.Changed ? blind.Rows : survivingRows;
+        if (!graphChanged && !blind.Changed) {
             return stripSyntheticFieldsIfNeeded(results, originalFields);
         }
 
-        const filteredRows: unknown[] = [];
-        for (let idx = 0; idx < rows.length; idx++) {
-            if (denied.has(idx)) {
-                continue;
-            }
-            let row = rows[idx];
-            if (redacted.has(idx)) {
-                row = RedactRecordChangeRowByAllowList(row);
-            } else if (stripParent.has(idx)) {
-                row = StripParentNameFromRecordChangePayload(row);
-            }
-            filteredRows.push(originalFields ? stripRowSyntheticFields(row, originalFields) : row);
-        }
-        const removedCount = rows.length - filteredRows.length;
+        const finalRows = originalFields
+            ? workingRows.map((row) => stripRowSyntheticFields(row, originalFields))
+            : workingRows;
+        const removedCount = rows.length - finalRows.length;
         return {
             ...results,
-            Results: filteredRows,
-            RowCount: filteredRows.length,
+            Results: finalRows,
+            RowCount: finalRows.length,
             TotalRowCount: Math.max(
-                filteredRows.length,
+                finalRows.length,
                 (results.TotalRowCount ?? results.RowCount ?? rows.length) - removedCount,
             ),
         };
@@ -818,7 +861,10 @@ export async function EvaluateGraphRecordChangeQueryRows(
     provider: IMetadataProvider,
 ): Promise<RecordChangeQueryRowFilterResult> {
     if (isExemptUser(contextUser)) {
-        return { Allowed: true, Rows: [...rows] };
+        // Finding 737: Owner stewards are exempt from graph ACL filtering, NOT from D41 blind-sample
+        // withholding on unsettled MJ: AI Agent Learning Cycle Proposals change rows!
+        const blindRedacted = await RedactBlindSampledRecordChangeRows(rows, contextUser, provider);
+        return { Allowed: true, Rows: blindRedacted.Rows as Record<string, unknown>[] };
     }
     const index = buildGraphScopedEntityIndex(provider);
     if (index.ByEntityId.Size === 0) {

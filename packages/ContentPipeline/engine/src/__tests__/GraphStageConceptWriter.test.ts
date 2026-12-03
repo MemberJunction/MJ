@@ -319,6 +319,7 @@ describe('GraphStageConceptWriter (Findings 456 & 461)', () => {
         );
 
         expect(res).toEqual({ ConceptCount: 3, EdgeCount: 2 });
+        expect(capturedConcepts).toHaveLength(3);
         expect(capturedConcepts.every((c) => c.ProposingModelID === PROPOSING_MODEL_ID)).toBe(true);
         expect(capturedEdges).toHaveLength(2);
         const citedPairEdge = capturedEdges.find((e) => e.Description === 'Cited metric relates to uncited metric');

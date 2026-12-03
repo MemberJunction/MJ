@@ -9,7 +9,10 @@ import {
 } from '@memberjunction/core-entities';
 import {
     RunCanonProposalReviewBatch,
+    type CanonProposalReviewBatchCaps,
     type CanonProposalReviewBatchItemOutcome,
+    type CanonProposalReviewBatchSkippedItem,
+    type CanonProposalReviewExpiryError,
 } from '@memberjunction/ai-agents';
 import { RegisterClass } from '@memberjunction/global';
 import {
@@ -24,18 +27,25 @@ export interface ReviewCanonProposalsActionResult extends ActionResultSimple {
     ReviewedCount?: number;
     AutoPromotedCount?: number;
     FailedCount?: number;
+    SkippedCount?: number;
+    AttemptCapReachedCount?: number;
+    PendingRemainingCount?: number;
     ExpiredProvisionalRaisedCount?: number;
+    CapsApplied?: CanonProposalReviewBatchCaps;
     Items?: readonly CanonProposalReviewBatchItemOutcome[];
+    SkippedItems?: readonly CanonProposalReviewBatchSkippedItem[];
     ExpiredProvisionalResults?: readonly ExpiredProvisionalProcessingResult[];
+    ExpiryErrors?: readonly CanonProposalReviewExpiryError[];
     AutonomySuggestions?: readonly DecisionClassAutonomySuggestion[];
 }
 
 /**
- * Action `Review Canon Proposals` (Wave 5 Slice 5.2 / Findings 594, 595, 596, 609, 633):
- * Runs the independent Canon Proposal AI Reviewer across open `Awaiting Approval` proposals,
- * evaluates governed automatic promotion (`ApplyAutomaticProposalPromotion`), processes expired
- * D28 Provisional items (`ProcessExpiredProvisionalProposals`), and computes read-only D41
- * autonomy suggestions (`ComputeDecisionClassAutonomySuggestionsFromSettings`).
+ * Action `Review Canon Proposals` (Wave 5 Slice 5.2 / Findings 594–596, 609, 633, 728–735, 749, 750):
+ * Runs the independent Canon Proposal AI Reviewer across open `Awaiting Approval` proposals using
+ * the dedicated `'Canon Proposal Reviewer'` configuration (no caller-supplied model override per
+ * Finding 734), evaluates governed automatic promotion, optionally processes expired D28 Provisional
+ * items (`RunProvisionalExpiry`, independently toggleable from `RunAIReview` per Finding 749), and
+ * computes read-only D41 blind-sample autonomy suggestions.
  *
  * Requires `Use` (`'Execute'`) permission on every target graph (A36).
  */
@@ -50,14 +60,23 @@ export class ReviewCanonProposalsAction extends BaseAction {
                     Message: 'ContextUser is required to run Review Canon Proposals.',
                 };
             }
-            const provider = params.Provider ?? Metadata.Provider;
+            const provider = params.Provider ?? params.ContextUser.OwningProvider ?? Metadata.Provider;
+            if (!provider) {
+                return {
+                    Success: false,
+                    ResultCode: 'MISSING_PROVIDER',
+                    Message: 'No metadata provider available to run Review Canon Proposals.',
+                };
+            }
             await CanonGraphEngine.Instance.EnsureConfigured(params.ContextUser, provider);
 
             const graphName = GetGraphActionString(params, 'GraphName');
             const proposalId = GetGraphActionString(params, 'ProposalID');
-            const maxProposals = GetGraphActionNumber(params, 'MaxProposals', 20);
+            const hasExplicitMax = params.Params?.some((p) => p.Name === 'MaxProposals' && p.Value != null && String(p.Value).trim() !== '');
+            const maxProposals = hasExplicitMax ? GetGraphActionNumber(params, 'MaxProposals', 20) : undefined;
             const autoPromote = GetGraphActionBoolean(params, 'AutoPromote', true);
-            const reviewerModelId = GetGraphActionString(params, 'ReviewerModelID');
+            const runAIReview = GetGraphActionBoolean(params, 'RunAIReview', true);
+            const runProvisionalExpiry = GetGraphActionBoolean(params, 'RunProvisionalExpiry', true);
 
             const graphIds: string[] = [];
             if (graphName) {
@@ -96,8 +115,9 @@ export class ReviewCanonProposalsAction extends BaseAction {
                 GraphIDs: graphIds,
                 ProposalID: proposalId ?? null,
                 MaxProposals: maxProposals,
+                RunAIReview: runAIReview,
+                RunProvisionalExpiry: runProvisionalExpiry,
                 AutoPromote: autoPromote,
-                ReviewerModelID: reviewerModelId ?? null,
                 ContextUser: params.ContextUser,
                 Provider: provider,
             });
@@ -110,19 +130,28 @@ export class ReviewCanonProposalsAction extends BaseAction {
             SetGraphActionOutput(params, 'AutoPromotedCount', batchResult.AutoPromotedCount);
             SetGraphActionOutput(params, 'ExpiredProvisionalRaisedCount', expiredRaisedCount);
 
-            const hasFailures = batchResult.FailedCount > 0;
+            // Finding 732: surface both AI-review failures AND provisional-expiry errors as PARTIAL_FAILURE.
+            const hasFailures = batchResult.FailedCount > 0 || batchResult.ExpiryErrors.length > 0;
             return {
                 Success: !hasFailures,
                 ResultCode: hasFailures ? 'PARTIAL_FAILURE' : 'SUCCESS',
                 Message:
                     `Reviewed ${batchResult.ReviewedCount} proposal(s) (${batchResult.AutoPromotedCount} auto-promoted, ` +
-                    `${batchResult.FailedCount} failed); raised ${expiredRaisedCount} expired-Provisional ratification request(s).`,
+                    `${batchResult.FailedCount} failed, ${batchResult.PendingRemainingCount} pending remaining); ` +
+                    `raised ${expiredRaisedCount} expired-Provisional ratification request(s)` +
+                    (batchResult.ExpiryErrors.length > 0 ? ` (${batchResult.ExpiryErrors.length} expiry error(s)).` : '.'),
                 ReviewedCount: batchResult.ReviewedCount,
                 AutoPromotedCount: batchResult.AutoPromotedCount,
                 FailedCount: batchResult.FailedCount,
+                SkippedCount: batchResult.SkippedCount,
+                AttemptCapReachedCount: batchResult.AttemptCapReachedCount,
+                PendingRemainingCount: batchResult.PendingRemainingCount,
                 ExpiredProvisionalRaisedCount: expiredRaisedCount,
+                CapsApplied: batchResult.CapsApplied,
                 Items: batchResult.Items,
+                SkippedItems: batchResult.SkippedItems,
                 ExpiredProvisionalResults: batchResult.ExpiredProvisionalResults,
+                ExpiryErrors: batchResult.ExpiryErrors,
                 AutonomySuggestions: batchResult.AutonomySuggestions,
             };
         } catch (error: unknown) {
