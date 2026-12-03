@@ -1,0 +1,91 @@
+import { describe, expect, it } from 'vitest';
+import { CheckMessagingBotInput, ReadPngImageSize, type MessagingBotCheckContext, type MessagingBotInputToCheck } from '../custom/MessagingBots/messaging-bot-input';
+import type { MessagingBotRow } from '../custom/MessagingBots/messaging-bot-rules';
+
+const APP_ID = '11111111-2222-3333-4444-555555555555';
+const OTHER_APP_ID = '99999999-2222-3333-4444-555555555555';
+const TENANT_ID = '22222222-3333-4444-5555-666666666666';
+const AGENT_ID = 'AAAAAAAA-0000-0000-0000-000000000001';
+
+function pngBase64(width: number, height: number): string {
+    const bytes = new Uint8Array(33);
+    bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+    new DataView(bytes.buffer).setUint32(16, width);
+    new DataView(bytes.buffer).setUint32(20, height);
+    return btoa(String.fromCharCode(...bytes));
+}
+
+function input(overrides: Partial<MessagingBotInputToCheck> = {}): MessagingBotInputToCheck {
+    return { BotID: null, AgentID: AGENT_ID, Name: 'Sage', AppID: APP_ID, TenantID: TENANT_ID, ClientSecret: 'secret', AppSettings: null, ...overrides };
+}
+
+function context(overrides: Partial<MessagingBotCheckContext> = {}): MessagingBotCheckContext {
+    return { Bots: [], Platform: 'Teams', AgentProblem: null, ...overrides };
+}
+
+function fields(input: MessagingBotInputToCheck, ctx: MessagingBotCheckContext): string[] {
+    return CheckMessagingBotInput(input, ctx).map((error) => error.Field);
+}
+
+describe('CheckMessagingBotInput', () => {
+    it('accepts a valid new agent bot', () => {
+        expect(CheckMessagingBotInput(input(), context())).toEqual([]);
+    });
+    it('refuses an App ID that is not a GUID and a bad tenant', () => {
+        expect(fields(input({ AppID: 'abc', TenantID: 'contoso.com' }), context())).toEqual(['AppID', 'TenantID']);
+    });
+    it('accepts botframework.com as the tenant', () => {
+        expect(fields(input({ TenantID: 'botframework.com' }), context())).toEqual([]);
+    });
+    it('needs a secret for a new bot but not for an update', () => {
+        expect(fields(input({ ClientSecret: '' }), context())).toEqual(['ClientSecret']);
+        const existing: MessagingBotRow = { ID: 'B0000000-0000-0000-0000-000000000001', Platform: 'Teams', AgentID: AGENT_ID, AppID: APP_ID, Path: 'sage' };
+        expect(fields(input({ BotID: existing.ID, ClientSecret: '' }), context({ Bots: [existing] }))).toEqual([]);
+    });
+    it('needs a tenant for a new bot but not for an update', () => {
+        expect(fields(input({ TenantID: '' }), context())).toEqual(['TenantID']);
+        const existing: MessagingBotRow = { ID: 'B0000000-0000-0000-0000-000000000001', Platform: 'Teams', AgentID: AGENT_ID, AppID: APP_ID, Path: 'sage' };
+        expect(fields(input({ BotID: existing.ID, TenantID: '' }), context({ Bots: [existing] }))).toEqual([]);
+    });
+    it('refuses an App ID that another bot uses', () => {
+        const other: MessagingBotRow = { ID: 'B0000000-0000-0000-0000-000000000009', Platform: 'Teams', AgentID: null, AppID: APP_ID.toLowerCase(), Path: null };
+        expect(fields(input(), context({ Bots: [other] }))).toEqual(['AppID']);
+    });
+    it('refuses a second main bot and a second bot for one agent', () => {
+        const main: MessagingBotRow = { ID: 'B0000000-0000-0000-0000-000000000009', Platform: 'Teams', AgentID: null, AppID: OTHER_APP_ID, Path: null };
+        expect(fields(input({ AgentID: null }), context({ Bots: [main] }))).toEqual(['AgentID']);
+        const sage: MessagingBotRow = { ...main, AgentID: AGENT_ID, Path: 'sage' };
+        expect(fields(input(), context({ Bots: [sage] }))).toEqual(['AgentID']);
+    });
+    it('refuses moving an existing bot to another agent', () => {
+        const sage: MessagingBotRow = { ID: 'B0000000-0000-0000-0000-000000000001', Platform: 'Teams', AgentID: AGENT_ID, AppID: APP_ID, Path: 'sage' };
+        expect(fields(input({ BotID: sage.ID, AgentID: 'AAAAAAAA-0000-0000-0000-000000000002' }), context({ Bots: [sage] }))).toEqual(['AgentID']);
+    });
+    it('reports the agent problem given by the caller', () => {
+        expect(fields(input(), context({ AgentProblem: 'The agent is not active.' }))).toEqual(['AgentID']);
+    });
+    it('refuses texts longer than the Teams limits', () => {
+        const settings = { ShortName: 'x'.repeat(31), FullName: 'x'.repeat(101), ShortDescription: 'x'.repeat(81), FullDescription: 'x'.repeat(4001) };
+        expect(fields(input({ AppSettings: settings }), context())).toEqual([
+            'AppSettings.ShortName', 'AppSettings.FullName', 'AppSettings.ShortDescription', 'AppSettings.FullDescription',
+        ]);
+    });
+    it('refuses empty or unknown scopes', () => {
+        expect(fields(input({ AppSettings: { Scopes: [] } }), context())).toEqual(['AppSettings.Scopes']);
+    });
+    it('accepts a 192x192 PNG icon and refuses other sizes', () => {
+        expect(fields(input({ AppSettings: { ColorIconPngBase64: pngBase64(192, 192) } }), context())).toEqual([]);
+        expect(fields(input({ AppSettings: { ColorIconPngBase64: pngBase64(64, 64) } }), context())).toEqual(['AppSettings.ColorIconPngBase64']);
+        expect(fields(input({ AppSettings: { ColorIconPngBase64: 'not base64 !' } }), context())).toEqual(['AppSettings.ColorIconPngBase64']);
+    });
+});
+
+describe('ReadPngImageSize', () => {
+    it('reads the size from the PNG header', () => {
+        const bytes = Uint8Array.from(atob(pngBase64(192, 96)), (c) => c.charCodeAt(0));
+        expect(ReadPngImageSize(bytes)).toEqual({ Width: 192, Height: 96 });
+    });
+    it('returns null for other data', () => {
+        expect(ReadPngImageSize(new Uint8Array([1, 2, 3]))).toBeNull();
+    });
+});
