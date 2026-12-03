@@ -401,7 +401,7 @@ export class AgentRelatedSubAgentAndTaskGraphHelper {
                     relationship.SubAgentOutputMapping
                 );
 
-                if (payloadChange && payloadChange.updateElements) {
+                if (payloadChange) {
                     const mergeResult = ctx.PayloadManager.applyAgentChangeRequest<SR>(
                         previousDecision.newPayload as SR,
                         payloadChange as AgentPayloadChangeRequest<SR>,
