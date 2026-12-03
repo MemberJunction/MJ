@@ -66,15 +66,14 @@ import {
 import { EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { Assert, AssertEqual, IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext, NamedCheck } from '@memberjunction/testing-integration';
-import { CreateRestrictedRoleAndUser } from './canon-wave2-security.fixtures';
 import {
+    CreateRestrictedRoleAndUser,
     DeleteRecordChangesForEntityRecord,
     ExecDialectSQL,
-    InstallWave3SecurityHooks,
     QuoteIdent,
     QuoteTable,
-    W3_STANDARD_READ_ENTITIES,
-} from './canon-wave3-access-control.fixtures';
+} from './canon-wave2-security.fixtures';
+import { InstallWave3SecurityHooks, W3_STANDARD_READ_ENTITIES } from './canon-wave3-access-control.fixtures';
 import {
     CleanupWave5Fixtures,
     CreateWave5Concept,
@@ -323,6 +322,7 @@ async function verifyW5P1PreA42AuditWithdrawal(
     req.AgentID = CANON_REVIEWER_AGENT_ID;
     req.RequestTypeID = CANON_AUDIT_REQUEST_TYPE_ID;
     req.Status = 'Requested';
+    req.RequestedAt = new Date();
     req.Request = `Legacy pre-A42 D69 audit request ${suffix}`;
     req.RequestForUserID = null;
     req.ResponseSchema = JSON.stringify({ auditRunId: `legacy-${suffix}` });
