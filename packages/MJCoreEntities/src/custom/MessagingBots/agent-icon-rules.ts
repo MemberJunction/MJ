@@ -37,7 +37,7 @@ export function ParseFontAwesomeClass(iconClass: string | null | undefined): Fon
     let style: FontAwesomeStyle = 'solid';
     const names: string[] = [];
     for (const word of words) {
-        if (STYLE_WORDS[word]) {
+        if (Object.hasOwn(STYLE_WORDS, word)) {
             style = STYLE_WORDS[word];
         } else if (!PRO_STYLE_WORDS.has(word) && !MODIFIER_WORD.test(word)) {
             const match = ICON_NAME_WORD.exec(word);

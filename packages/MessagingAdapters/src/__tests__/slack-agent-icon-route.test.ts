@@ -78,6 +78,24 @@ describe('CreateAgentIconHandler', () => {
         });
     });
 
+    it('sends a short max-age when the icon comes from a lower source than the agent asks for', async () => {
+        const deps = createDeps();
+        deps.FindActiveAgent = () => ({ ...SAGE, LogoURL: 'https://cdn.example.org/sage.png' });
+        const result = await callHandler(deps, `${SAGE.ID}.png`);
+
+        expect(result.StatusCode).toBe(200);
+        expect(result.Headers['Cache-Control']).toBe('public, max-age=300');
+    });
+
+    it('sends the one-day max-age when the icon comes from the best source', async () => {
+        const deps = createDeps();
+        deps.FindActiveAgent = () => ({ ...SAGE, LogoURL: 'https://cdn.example.org/sage.png' });
+        deps.GetIcons.mockResolvedValueOnce({ Color: new Uint8Array([1]), Outline: new Uint8Array([2]), Source: 'Logo' });
+        const result = await callHandler(deps, `${SAGE.ID}.png`);
+
+        expect(result.Headers['Cache-Control']).toBe('public, max-age=86400');
+    });
+
     it('returns 404 for an unknown or inactive agent', async () => {
         const deps = createDeps();
         const result = await callHandler(deps, 'BBBBBBBB-0000-0000-0000-000000000002.png');

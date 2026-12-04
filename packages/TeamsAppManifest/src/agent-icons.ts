@@ -44,7 +44,7 @@ const COLOR_GLYPH_SIZE = 112;
 const OUTLINE_MARGIN = 2;
 
 /** A degraded icon is kept 5 minutes: a dead logo host is not asked on every icon request, and a wrong icon does not live long. */
-const DEGRADED_ICON_TTL_MS = 5 * 60 * 1000;
+export const DEGRADED_ICON_TTL_MS = 5 * 60 * 1000;
 
 /** The source order of the icon rule, best first. */
 const SOURCE_RANK: Readonly<Record<AgentIconSource, number>> = { Logo: 0, FontAwesome: 1, MJ: 2 };
@@ -102,6 +102,11 @@ export async function LoadAgentIcons(agentID: string, contextUser: UserInfo, pro
     });
 }
 
+/** True when `source` is below the best source the request can give, for example the logo could not be read. */
+export function IsDegradedAgentIcon(request: Pick<AgentIconRequest, 'LogoURL' | 'IconClass'>, source: AgentIconSource): boolean {
+    return SOURCE_RANK[source] > SOURCE_RANK[bestSource(request)];
+}
+
 /** One cache entry for each agent. */
 class AgentIconCache extends BaseSingleton<AgentIconCache> {
     protected constructor() {
@@ -122,7 +127,7 @@ class AgentIconCache extends BaseSingleton<AgentIconCache> {
         }
         const newEntry: IconCacheEntry = { Key: key, Icons: make(), MadeAt: Date.now(), Degraded: false };
         void newEntry.Icons.then(
-            (icons) => { newEntry.Degraded = SOURCE_RANK[icons.Source] > SOURCE_RANK[bestSource(request)]; },
+            (icons) => { newEntry.Degraded = IsDegradedAgentIcon(request, icons.Source); },
             () => { newEntry.Degraded = true; },
         );
         this.entries.Set(request.AgentID, newEntry);
@@ -143,7 +148,7 @@ interface IconCacheEntry {
 }
 
 /** The best source the request can give: the logo, else the icon class, else the MJ icons. */
-function bestSource(request: AgentIconRequest): AgentIconSource {
+function bestSource(request: Pick<AgentIconRequest, 'LogoURL' | 'IconClass'>): AgentIconSource {
     if (request.LogoURL?.trim()) {
         return 'Logo';
     }

@@ -111,11 +111,7 @@ export function FitText(text: string, maxLength: number): string {
  * @throws Error that names the missing publisher fields, or any manifest or icon problem.
  */
 export function BuildMessagingBotPackageContent(input: MessagingBotPackageInput): MessagingBotPackageContent {
-    const publisher = publisherWithOverrides(input.Publisher, input.Overrides);
-    const missing = MissingPublisherFields(publisher);
-    if (missing.length > 0) {
-        throw new Error(`Set the Teams publisher details first (Explorer > Communication > Chat Apps). Missing: ${missing.join(', ')}.`);
-    }
+    const publisher = completePublisher(input.Publisher, input.Overrides);
     const settings = input.Bot.AppSettings ?? {};
     const texts = { ...defaultTexts(input.Agent), ...definedTexts(settings), ...definedTexts(input.Overrides) };
     const manifest = BuildTeamsAppManifest({
@@ -165,6 +161,7 @@ export async function BuildMessagingBotAppPackage(
     if (!(await bot.Load(botID))) {
         throw new Error(`The messaging bot ${botID} was not found.`);
     }
+    completePublisher(MessagingBotEngine.Instance.TeamsPublisherDetails, options.Overrides ?? {});
     const agentIcons = bot.AgentID ? await LoadAgentIcons(bot.AgentID, contextUser, provider) : null;
     const content = BuildMessagingBotPackageContent({
         Bot: { AppID: bot.AppID, AgentID: bot.AgentID, AppVersion: bot.AppVersion, AppSettings: bot.AppSettingsObject },
@@ -209,6 +206,19 @@ function definedTexts(source: Partial<Record<keyof AppTexts, string | null | und
         }
     }
     return result;
+}
+
+/**
+ * The publisher details with the overrides applied.
+ * @throws Error that names the missing publisher fields.
+ */
+function completePublisher(details: ITeamsPublisherDetails | null, overrides: MessagingBotPackageOverrides): ITeamsPublisherDetails {
+    const publisher = publisherWithOverrides(details, overrides);
+    const missing = MissingPublisherFields(publisher);
+    if (missing.length > 0) {
+        throw new Error(`Set the Teams publisher details first (Explorer > Communication > Chat Apps). Missing: ${missing.join(', ')}.`);
+    }
+    return publisher;
 }
 
 function publisherWithOverrides(details: ITeamsPublisherDetails | null, overrides: MessagingBotPackageOverrides): ITeamsPublisherDetails {

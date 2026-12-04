@@ -177,6 +177,15 @@ describe('BuildMessagingBotAppPackage', () => {
         expect(bot.Save).not.toHaveBeenCalled();
     });
 
+    it('names the missing publisher fields without loading the agent icons', async () => {
+        engines.publisher = null;
+        const bot = fakeBot('1.0.3');
+        const provider = { GetEntityObject: vi.fn(async () => bot) } as unknown as IMetadataProvider;
+
+        await expect(BuildMessagingBotAppPackage('B1', user, provider, { ValidDomains: [] })).rejects.toThrow(/Missing: PublisherName/);
+        expect(LoadAgentIcons).not.toHaveBeenCalled();
+    });
+
     it('puts the icons of the agent in an agent bot package', async () => {
         const bot = fakeBot('1.0.3');
         const provider = { GetEntityObject: vi.fn(async () => bot) } as unknown as IMetadataProvider;

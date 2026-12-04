@@ -12,7 +12,5 @@ export * from './app-package.js';
 export * from './app-version.js';
 export * from './main-bot-agents.js';
 export * from './messaging-bot-package.js';
-export * from './font-awesome-icon.js';
-export * from './agent-logo.js';
-export * from './icon-render.js';
+export type { LogoReadOptions } from './agent-logo.js';
 export * from './agent-icons.js';

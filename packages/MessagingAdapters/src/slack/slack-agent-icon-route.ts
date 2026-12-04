@@ -3,7 +3,13 @@
  * `icon_url` images with no login, so the route is public. It serves only active agents.
  */
 import type { Request, RequestHandler, Response } from 'express';
-import { AgentIconCacheKey, type AgentIconRequest, type AgentIcons } from '@memberjunction/teams-app-manifest';
+import {
+    AgentIconCacheKey,
+    DEGRADED_ICON_TTL_MS,
+    IsDegradedAgentIcon,
+    type AgentIconRequest,
+    type AgentIcons,
+} from '@memberjunction/teams-app-manifest';
 
 /** The agent values an icon needs. */
 export interface AgentIconAgent {
@@ -23,6 +29,9 @@ export interface AgentIconRouteDeps {
 
 /** Slack and browsers keep an icon for one day. A changed icon gets a new `v`, so it shows at once. */
 export const AGENT_ICON_MAX_AGE_SECONDS = 86_400;
+
+/** A degraded icon (from a lower source than the agent asks for) is kept only as long as the server keeps it. */
+export const DEGRADED_AGENT_ICON_MAX_AGE_SECONDS = Math.floor(DEGRADED_ICON_TTL_MS / 1000);
 
 /** The route segment under the Slack extension's RootPath. */
 export const AGENT_ICON_ROUTE_SEGMENT = '/agent-icons';
@@ -52,7 +61,7 @@ export function AgentIconBaseURL(publicUrl: string | undefined, apiRootPath: str
     return `${publicUrl.replace(/\/+$/, '')}${relative}${AGENT_ICON_ROUTE_SEGMENT}`;
 }
 
-/** Serves the 192×192 color icon of an active agent, else 404. */
+/** Serves the 192×192 color icon of an active agent, else 404. A degraded icon gets a short max-age. */
 export function CreateAgentIconHandler(deps: AgentIconRouteDeps): RequestHandler {
     return async (req: Request, res: Response): Promise<void> => {
         const match = ICON_FILE.exec(String(req.params.file ?? ''));
@@ -61,9 +70,11 @@ export function CreateAgentIconHandler(deps: AgentIconRouteDeps): RequestHandler
             res.status(404).end();
             return;
         }
-        const icons = await deps.GetIcons(AgentIconRequestFor(agent, deps.AccentColor()));
+        const request = AgentIconRequestFor(agent, deps.AccentColor());
+        const icons = await deps.GetIcons(request);
+        const maxAge = IsDegradedAgentIcon(request, icons.Source) ? DEGRADED_AGENT_ICON_MAX_AGE_SECONDS : AGENT_ICON_MAX_AGE_SECONDS;
         res.status(200)
-            .set({ 'Content-Type': 'image/png', 'Cache-Control': `public, max-age=${AGENT_ICON_MAX_AGE_SECONDS}` })
+            .set({ 'Content-Type': 'image/png', 'Cache-Control': `public, max-age=${maxAge}` })
             .send(Buffer.from(icons.Color));
     };
 }

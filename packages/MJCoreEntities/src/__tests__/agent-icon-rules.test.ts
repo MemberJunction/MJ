@@ -27,6 +27,12 @@ describe('ParseFontAwesomeClass', () => {
     it('refuses names that are not plain icon names', () => {
         expect(ParseFontAwesomeClass('fa-solid fa-../../etc')).toBeNull();
     });
+
+    it('does not read Object.prototype names as a style', () => {
+        expect(ParseFontAwesomeClass('constructor fa-robot')).toEqual({ Style: 'solid', Names: ['robot'] });
+        expect(ParseFontAwesomeClass('fa-regular toString fa-star')).toEqual({ Style: 'regular', Names: ['star'] });
+        expect(ParseFontAwesomeClass('fa-solid fa-constructor')).toEqual({ Style: 'solid', Names: ['constructor'] });
+    });
 });
 
 describe('IsHexColor', () => {

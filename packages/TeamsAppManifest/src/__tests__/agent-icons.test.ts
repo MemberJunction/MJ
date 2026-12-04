@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { readFile } from 'node:fs/promises';
 import * as core from '@memberjunction/core';
 import { DefaultTeamsIconPaths, ReadPngSize } from '../app-package.js';
-import { AgentIconCacheKey, DefaultAgentIcons, GetAgentIcons, MakeAgentIcons, type AgentIconRequest } from '../agent-icons.js';
+import { AgentIconCacheKey, DefaultAgentIcons, GetAgentIcons, IsDegradedAgentIcon, MakeAgentIcons, type AgentIconRequest } from '../agent-icons.js';
 import { RenderPng } from '../icon-render.js';
 
 const CIRCLE_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" fill="#C0392B"/></svg>';
@@ -133,6 +133,20 @@ describe('GetAgentIcons', () => {
             warn.mockRestore();
             vi.useRealTimers();
         }
+    });
+});
+
+describe('IsDegradedAgentIcon', () => {
+    it('is true when the source is below the best source the request can give', () => {
+        expect(IsDegradedAgentIcon({ LogoURL: 'https://x.org/a.png', IconClass: null }, 'MJ')).toBe(true);
+        expect(IsDegradedAgentIcon({ LogoURL: 'https://x.org/a.png', IconClass: 'fa-solid fa-gear' }, 'FontAwesome')).toBe(true);
+        expect(IsDegradedAgentIcon({ LogoURL: null, IconClass: 'fa-solid fa-gear' }, 'MJ')).toBe(true);
+    });
+
+    it('is false when the source is the best source the request can give', () => {
+        expect(IsDegradedAgentIcon({ LogoURL: 'https://x.org/a.png', IconClass: null }, 'Logo')).toBe(false);
+        expect(IsDegradedAgentIcon({ LogoURL: null, IconClass: 'fa-solid fa-gear' }, 'FontAwesome')).toBe(false);
+        expect(IsDegradedAgentIcon({ LogoURL: '  ', IconClass: null }, 'MJ')).toBe(false);
     });
 });
 
