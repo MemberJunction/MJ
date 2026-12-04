@@ -1,0 +1,101 @@
+{
+  "SchemaVersion": "canon-wave5-slice56-contradiction-sweep-report/v2",
+  "RecordedAtIso": "2026-12-04T14:16:44.218Z",
+  "CorpusSource": "packages/TestingFramework/integration-test-suite/fixtures/canon-wave4-eval",
+  "AIConfigurationName": "Canon Extraction Draft",
+  "DocumentsIngested": 7,
+  "PublicReferenceDocs": 4,
+  "FictionalOrgDocs": 3,
+  "ConceptsExtracted": 45,
+  "ConceptsApprovedWithoutEditing": 45,
+  "ConceptsEditedBeforeSweep": 0,
+  "ExtractionContradictsEdgesProposed": 5,
+  "SettingsUsed": {
+    "TopK": 8,
+    "MinSimilarity": 0.4,
+    "OverfetchFactor": 2,
+    "MaxCostUSD": 2,
+    "SettingSources": {
+      "TopK": "default",
+      "MinSimilarity": "default",
+      "OverfetchFactor": "default",
+      "MaxCostUSD": "default"
+    }
+  },
+  "AllPairsCount": 990,
+  "CandidatePairsConsidered": 228,
+  "CandidatePairsEvaluated": 228,
+  "VectorNarrowingRatio": 0.2303,
+  "HitsDroppedBySimilarityFloor": 0,
+  "SkippedExistingPairs": 2,
+  "SkippedNonOverlappingEffectiveDatePairs": 0,
+  "ContradictionsFoundBySweep": 3,
+  "MalformedReplyCount": 0,
+  "FailedPairCount": 0,
+  "TotalSweepCostUSD": 0.256204,
+  "StopReason": "Completed",
+  "RunAuditLogID": "95C43CCD-5E63-49B8-8BFF-A4F79B907693",
+  "PlantedContradictionsTotal": 2,
+  "PlantedDetectedBySweepCount": 1,
+  "PlantedDetectedByExtractionCount": 2,
+  "PlantedDetectedCombinedCount": 2,
+  "PlantedEvaluations": [
+    {
+      "ID": "sea-otter-quarantine-release",
+      "Label": "Sea Otter Quarantine & Release Sign-Off (BP-2026-01 §1.1-1.2 vs SOP-404 §4.2)",
+      "DetectedByExtraction": true,
+      "DetectedByPostApprovalSweep": true,
+      "MatchedSweepEdgeID": "74A2C193-E6C6-4849-839D-ADB897B79E4C",
+      "MatchedSweepPair": "Accelerated 14-Day Release <-> Dual Veterinary Sign-Off",
+      "MatchedSweepSimilarity": 0.8080256328537058
+    },
+    {
+      "ID": "shift-handoff-log-retention",
+      "Label": "Daily Shift-Handoff Log Retention (BP-2026-01 §5.1 vs SOP-404 §6.1)",
+      "DetectedByExtraction": true,
+      "DetectedByPostApprovalSweep": false,
+      "MatchedSweepEdgeID": null,
+      "MatchedSweepPair": null,
+      "MatchedSweepSimilarity": null
+    }
+  ],
+  "SweepMatches": [
+    {
+      "ConceptAID": "6BF0B4D5-CA5B-48EF-896E-DF1E2DAF09E2",
+      "ConceptAName": "Accelerated 14-Day Release",
+      "ConceptBID": "DCDD91ED-F559-4F32-BB9E-14CA12DEF807",
+      "ConceptBName": "Dual Veterinary Sign-Off",
+      "Similarity": 0.8080256328537058,
+      "Confidence": 0.99,
+      "Reason": "Concept A permits coastal release of adult sea otters during winter storm surges with single shift-lead sign-off, whereas Concept B requires dual sign-off from the Attending Veterinarian and Chief Conservation Officer for coastal release of any marine mammal and explicitly states single shift-lead sign-off is strictly insufficient.",
+      "EdgeID": "74A2C193-E6C6-4849-839D-ADB897B79E4C",
+      "ProposalID": "0091D5A6-2CD5-4BE2-9DFA-92233A8F84D8",
+      "ApprovalRequestID": "C4D6A241-BDB0-4065-8359-2A2BF1D3C307"
+    },
+    {
+      "ConceptAID": "6BF0B4D5-CA5B-48EF-896E-DF1E2DAF09E2",
+      "ConceptAName": "Accelerated 14-Day Release",
+      "ConceptBID": "E1FCBBC0-3D59-4C47-844A-B4302B980CFC",
+      "ConceptBName": "Attending Veterinarian",
+      "Similarity": 0.750868022441864,
+      "Confidence": 0.95,
+      "Reason": "Concept A (SOP-404 §4.2) permits coastal release of adult sea otters during winter storm surges with only a single shift-lead sign-off, whereas Concept B (BP-2026-01 §1.2) requires sign-off from both the Attending Veterinarian and the Chief Conservation Officer for the coastal release of any marine mammal.",
+      "EdgeID": "31AB41A2-0385-422C-8AFC-A1ECA410BABB",
+      "ProposalID": "26DE7E7F-BB43-4BC9-9DCA-710AAC6A139F",
+      "ApprovalRequestID": "0FD068C8-7F83-45E6-86A9-DFBE231E9AC3"
+    },
+    {
+      "ConceptAID": "6BF0B4D5-CA5B-48EF-896E-DF1E2DAF09E2",
+      "ConceptAName": "Accelerated 14-Day Release",
+      "ConceptBID": "A443EB34-08FB-4EF9-9587-7F17A30ED7EA",
+      "ConceptBName": "Chief Conservation Officer",
+      "Similarity": 0.7487866584826024,
+      "Confidence": 0.95,
+      "Reason": "Concept A (SOP-404 §4.2) permits coastal release of adult sea otters during winter storm surges with a single shift-lead sign-off, whereas Concept B (BP-2026-01 §1.2) requires the Chief Conservation Officer and Attending Veterinarian as co-signatories for the coastal release of any marine mammal.",
+      "EdgeID": "C27CE4C1-0932-4E2A-B517-583E92AB0FAD",
+      "ProposalID": "4C0E27D0-09CE-4AC3-900C-F1A52DB3EFAE",
+      "ApprovalRequestID": "E0DCD290-26AA-407B-A41E-670E71BECDA9"
+    }
+  ],
+  "DurationMs": 2072119
+}

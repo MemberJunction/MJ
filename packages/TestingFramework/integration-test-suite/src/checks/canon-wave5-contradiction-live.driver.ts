@@ -7,7 +7,7 @@
  *   1. Loads all 7 committed Slice 4.4 CWRS documents (4 public + 3 fictional org docs containing
  *      the 2 planted contradictions between BP-2026-01 and SOP-404).
  *   2. Runs the real 4-stage Content Pipeline (`SegmentStage -> TagStage -> EmbedStage -> GraphStage`,
- *      `ConceptTaxonomyMode: 'propose-only'`, `AIConfigurationName: 'Canon Extraction Strong'`) into
+ *      `ConceptTaxonomyMode: 'propose-only'`, `AIConfigurationName: 'Canon Extraction Draft'`) into
  *      a fresh Canon graph backed by the real Canon vector index (`CanonEmbeddingConfigResolver`).
  *   3. Approves ALL extracted concepts verbatim **without editing any concept text or metadata**.
  *   4. Indexes all Approved concepts (`EnsureCanonConceptsIndexedForGraph`) and runs the real
@@ -79,9 +79,9 @@ export const SLICE44_CWRS_CORPUS_FILES: ReadonlyArray<{
     { FileName: 'public-sea-otter.md', Kind: 'public-reference', AuthorityTier: 'Reference' },
     { FileName: 'public-monarch-butterfly.md', Kind: 'public-reference', AuthorityTier: 'Reference' },
     { FileName: 'public-giant-pacific-octopus.md', Kind: 'public-reference', AuthorityTier: 'Reference' },
-    { FileName: 'org-policy-cwrs-intake-and-release.md', Kind: 'fictional-org', AuthorityTier: 'Authoritative' },
-    { FileName: 'org-sop-marine-mammal-rehab.md', Kind: 'fictional-org', AuthorityTier: 'Operational' },
-    { FileName: 'org-decisions-2026-q1-field-notes.md', Kind: 'fictional-org', AuthorityTier: 'Operational' },
+    { FileName: 'org-policy-cwrs-intake-and-release.md', Kind: 'fictional-org', AuthorityTier: 'Board Policy' },
+    { FileName: 'org-sop-marine-mammal-rehab.md', Kind: 'fictional-org', AuthorityTier: 'Executive SOP' },
+    { FileName: 'org-decisions-2026-q1-field-notes.md', Kind: 'fictional-org', AuthorityTier: 'Department Practice' },
 ];
 
 /** The two planted contradictions in the Slice 4.4 CWRS corpus (`BP-2026-01` vs `SOP-404`). */
@@ -125,6 +125,7 @@ export interface Slice56LiveContradictionReport {
     readonly SchemaVersion: 'canon-wave5-slice56-contradiction-sweep-report/v2';
     readonly RecordedAtIso: string;
     readonly CorpusSource: string;
+    readonly AIConfigurationName: string;
     readonly DocumentsIngested: number;
     readonly PublicReferenceDocs: number;
     readonly FictionalOrgDocs: number;
@@ -209,15 +210,13 @@ export async function CheckSlice56LivePrerequisites(
         return { Ready: true, SkipReason: null };
     }
     const hasPgVec = Boolean(process.env['AI_VENDOR_API_KEY__PgVectorDatabase']?.trim());
-    const hasGeminiEmbed = Boolean(
-        process.env['AI_VENDOR_API_KEY__GeminiEmbedding']?.trim() || process.env['GEMINI_API_KEY']?.trim(),
-    );
+    const hasGeminiEmbed = Boolean(process.env['AI_VENDOR_API_KEY__GeminiEmbedding']?.trim());
     if (hasPgVec && hasGeminiEmbed) {
         return { Ready: true, SkipReason: null };
     }
     return {
         Ready: false,
-        SkipReason: `Canon vector index not configured (${resolved.UserMessage}) and AI_VENDOR_API_KEY__PgVectorDatabase not set.`,
+        SkipReason: `Canon vector index not configured (${resolved.UserMessage}) and AI_VENDOR_API_KEY__PgVectorDatabase + AI_VENDOR_API_KEY__GeminiEmbedding not set.`,
     };
 }
 
@@ -320,7 +319,7 @@ async function ingestSlice44CorpusIntoGraph(params: {
     readonly FixtureDir: string;
     readonly Suffix: string;
     readonly CanonGraphTypeID: string;
-    readonly StrongConfigID: string;
+    readonly ExtractionConfigID: string;
     readonly ContentTypeID: string;
     readonly ContentSourceTypeID: string;
     readonly ContentFileTypeID: string;
@@ -350,7 +349,7 @@ async function ingestSlice44CorpusIntoGraph(params: {
             GraphID: graph.ID,
             ConceptTaxonomyMode: 'propose-only',
             GroundingMode: 'concepts-only',
-            AIConfigurationID: params.StrongConfigID,
+            AIConfigurationID: params.ExtractionConfigID,
         },
     });
     if (!(await source.Save())) throw new Error(`Failed saving Content Source: ${source.LatestResult?.CompleteMessage ?? ''}`);
@@ -401,7 +400,7 @@ async function ingestSlice44CorpusIntoGraph(params: {
                     AuthorityTier: docSpec.AuthorityTier,
                     GroundingMode: 'concepts-only',
                     ConceptMatchThreshold: 0.82,
-                    AIConfigurationID: params.StrongConfigID,
+                    AIConfigurationID: params.ExtractionConfigID,
                     MaxCostPerRunUSD: 1.0,
                 },
                 GraphOverlayStore: overlayStore,
@@ -449,6 +448,7 @@ async function ingestSlice44CorpusIntoGraph(params: {
 }
 
 function buildSlice56LiveReport(input: {
+    readonly AIConfigurationName: string;
     readonly ExtractedConcepts: readonly MJGraphConceptEntity[];
     readonly ApprovedWithoutEditing: number;
     readonly PreSweepContradictsEdges: readonly MJGraphEdgeEntity[];
@@ -500,6 +500,7 @@ function buildSlice56LiveReport(input: {
         SchemaVersion: 'canon-wave5-slice56-contradiction-sweep-report/v2',
         RecordedAtIso: new Date().toISOString(),
         CorpusSource: 'packages/TestingFramework/integration-test-suite/fixtures/canon-wave4-eval',
+        AIConfigurationName: input.AIConfigurationName,
         DocumentsIngested: SLICE44_CWRS_CORPUS_FILES.length,
         PublicReferenceDocs: SLICE44_CWRS_CORPUS_FILES.filter((d) => d.Kind === 'public-reference').length,
         FictionalOrgDocs: SLICE44_CWRS_CORPUS_FILES.filter((d) => d.Kind === 'fictional-org').length,
@@ -549,10 +550,10 @@ export async function RunSlice44ContradictionSweepLive(
     await ApplicationSettingEngine.Instance.Config(false, user, provider);
 
     const rv = RunView.FromMetadataProvider(provider);
-    const strongConfig = AIEngine.Instance.Configurations.find(
-        (c) => (c.Name ?? '').trim().toLowerCase() === 'canon extraction strong',
+    const extractionConfig = AIEngine.Instance.Configurations.find(
+        (c) => (c.Name ?? '').trim().toLowerCase() === 'canon extraction draft',
     );
-    if (!strongConfig) throw new Error("AI Configuration 'Canon Extraction Strong' not found.");
+    if (!extractionConfig) throw new Error("AI Configuration 'Canon Extraction Draft' not found.");
 
     const [canonTypeRes, ctRes, cstRes, cftRes] = await Promise.all([
         rv.RunView<{ ID: string }>({ EntityName: 'MJ: Graph Types', Fields: ['ID'], ExtraFilter: "Name = 'Canon'", ResultType: 'simple' }, user),
@@ -580,7 +581,7 @@ export async function RunSlice44ContradictionSweepLive(
             FixtureDir: fixtureDir,
             Suffix: suffix,
             CanonGraphTypeID: canonGraphTypeID,
-            StrongConfigID: strongConfig.ID,
+            ExtractionConfigID: extractionConfig.ID,
             ContentTypeID: contentTypeID,
             ContentSourceTypeID: contentSourceTypeID,
             ContentFileTypeID: contentFileTypeID,
@@ -630,13 +631,14 @@ export async function RunSlice44ContradictionSweepLive(
 
         const sweepRes = await RunCanonContradictionSweep({
             GraphID: createdGraphID,
-            AIConfigurationID: strongConfig.ID,
+            AIConfigurationID: extractionConfig.ID,
             ContextUser: user,
             Provider: provider,
         });
         if (sweepRes.RunAuditLogID) createdAuditLogIDs.push(sweepRes.RunAuditLogID);
 
         return buildSlice56LiveReport({
+            AIConfigurationName: extractionConfig.Name,
             ExtractedConcepts: extractedConcepts,
             ApprovedWithoutEditing: approvedWithoutEditing,
             PreSweepContradictsEdges: preSweepEdgesRes.Results ?? [],
