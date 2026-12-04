@@ -225,7 +225,7 @@ import {
     SQLServerVectorDatabase,
 } from '@memberjunction/ai-vectors-sqlserver';
 
-// @memberjunction/core-entities (575 classes)
+// @memberjunction/core-entities (576 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -293,6 +293,7 @@ import {
     MJAIAgentPermissionEntity,
     MJAIAgentPersonaEntity,
     MJAIAgentPromptEntity,
+    MJAIAgentProposalBlindReviewEntity,
     MJAIAgentRelationshipEntity,
     MJAIAgentRequestEntity,
     MJAIAgentRequestTypeEntity,
@@ -1306,7 +1307,7 @@ import {
     UserRoutineDispatcherDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (124 classes)
+// @memberjunction/core-entities-server (126 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1324,6 +1325,7 @@ import {
     MJAIAgentModalityEntityServer,
     MJAIAgentNoteEntityServer,
     MJAIAgentPersonaEntityServer,
+    MJAIAgentProposalBlindReviewEntityServer,
     MJAIAgentRelationshipEntityServer,
     MJAIAgentSessionBridgeEntityServer,
     MJAIAgentSessionBridgeParticipantEntityServer,
@@ -1380,6 +1382,7 @@ import {
     MJFieldSuggestionEntityServer,
     MJFileEntityServer,
     MJGraphConceptEntityServer,
+    MJGraphDecisionClassEntityServer,
     MJGraphEdgeEntityServer,
     MJGraphEdgeProviderEntityServer,
     MJGraphEdgeTypeEntityServer,
@@ -1434,7 +1437,7 @@ import {
     QueryRefreshExtractionServerOperation,
 } from '@memberjunction/core-entities-server';
 
-// @memberjunction/core-actions (209 classes)
+// @memberjunction/core-actions (210 classes)
 import {
     APIRateLimiterAction,
     ActionSmithAgent,
@@ -1603,6 +1606,7 @@ import {
     RetryAction,
     ReverseGeocodeAction,
     RevertInteractiveFormAction,
+    ReviewCanonProposalsAction,
     RevokeListInvitationAction,
     RunAdhocQueryAction,
     RunClusterAnalysisAction,
@@ -1886,6 +1890,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAIAgentPermissionEntity,
     MJAIAgentPersonaEntity,
     MJAIAgentPromptEntity,
+    MJAIAgentProposalBlindReviewEntity,
     MJAIAgentRelationshipEntity,
     MJAIAgentRequestEntity,
     MJAIAgentRequestTypeEntity,
@@ -1953,11 +1958,11 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAPIKeyUsageLogEntity,
     MJAPIScopeEntity,
     MJAccessControlRuleEntity,
-    MJAccessControlRuleEntityExtended,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJAccessControlRuleEntityExtended,
     MJActionAuthorizationEntity,
     MJActionCategoryEntity,
     MJActionContextEntity,
@@ -2157,11 +2162,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJFieldSuggestionEntity,
     MJFileCategoryEntity,
     MJFileEntity,
-    MJFileEntityRecordLinkEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJFileEntityRecordLinkEntity,
     MJFileStorageAccountEntity,
     MJFileStorageAccountPermissionEntity,
     MJFileStorageProviderEntity,
@@ -2361,11 +2366,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJUserFavoriteEntity,
     MJUserNotificationEntity,
     MJUserNotificationPreferenceEntity,
-    MJUserNotificationTypeEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJUserNotificationTypeEntity,
     MJUserRecordLogEntity,
     MJUserRoleEntity,
     MJUserRoutineEntity,
@@ -2565,11 +2570,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ConfigFileKeySource,
     EnableFieldEncryptionAction,
     EnvVarKeySource,
-    RotateEncryptionKeyAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    RotateEncryptionKeyAction,
     MJFeaturePipelineVersionEntityExtended,
     MJRecordProcessEntityExtended,
     GeocodioGeocodingProvider,
@@ -2769,11 +2774,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJAIAgentCategoryEntityServer,
     MJAIAgentClientToolEntityServer,
     MJAIAgentCoAgentEntityServer,
-    MJAIAgentContextItemEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    MJAIAgentContextItemEntityServer,
     MJAIAgentEntityServer,
     MJAIAgentExampleEntityServer,
     MJAIAgentLearningCycleProposalEntityServer,
@@ -2781,6 +2786,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJAIAgentModalityEntityServer,
     MJAIAgentNoteEntityServer,
     MJAIAgentPersonaEntityServer,
+    MJAIAgentProposalBlindReviewEntityServer,
     MJAIAgentRelationshipEntityServer,
     MJAIAgentSessionBridgeEntityServer,
     MJAIAgentSessionBridgeParticipantEntityServer,
@@ -2837,6 +2843,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJFieldSuggestionEntityServer,
     MJFileEntityServer,
     MJGraphConceptEntityServer,
+    MJGraphDecisionClassEntityServer,
     MJGraphEdgeEntityServer,
     MJGraphEdgeProviderEntityServer,
     MJGraphEdgeTypeEntityServer,
@@ -2971,13 +2978,13 @@ const CLASS_REGISTRATIONS_5: any[] = [
     GetEntityDetailsAction,
     GetEntityListAction,
     GetEntitySchemaForFormAction,
-    GetFileContentAction,
-    GetFormCompositionForEntityAction,
-    GetFormContributionsForEntityAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    GetFileContentAction,
+    GetFormCompositionForEntityAction,
+    GetFormContributionsForEntityAction,
     GetGraphContextAction,
     GetListRecordsAction,
     GetMetadataAction,
@@ -3060,6 +3067,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     RetryAction,
     ReverseGeocodeAction,
     RevertInteractiveFormAction,
+    ReviewCanonProposalsAction,
     RevokeListInvitationAction,
     RunAdhocQueryAction,
     RunClusterAnalysisAction,
@@ -3189,7 +3197,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1394;
+export const CLASS_REGISTRATIONS_COUNT = 1398;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

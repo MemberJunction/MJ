@@ -1282,8 +1282,6 @@ async function verifyW5P1ProductionReviewActionAndExpiry(
         AssertEqual(parsedBrief.WhatIsProposed?.ProposalID, BatchProposalID, 'Finding 744: ReviewBrief must include WhatIsProposed');
         Assert(Array.isArray(parsedBrief.EvidenceLinks) && parsedBrief.EvidenceLinks.length >= 1, 'Finding 744: ReviewBrief must include EvidenceLinks');
         Assert(Array.isArray(parsedBrief.Dependents) && parsedBrief.Dependents.length >= 1, 'Finding 765: ReviewBrief must include non-empty Dependents');
-        Assert(Array.isArray(parsedBrief.CaseFor) && parsedBrief.CaseFor.length >= 1, 'Finding 744: ReviewBrief must include CaseFor');
-        Assert(Array.isArray(parsedBrief.CaseAgainst) && parsedBrief.CaseAgainst.length >= 1, 'Finding 744: ReviewBrief must include CaseAgainst');
         AssertEqual(
             observedBlindRedactionFlag,
             parsedBrief.IsRecommendationHidden === true,
@@ -1291,6 +1289,8 @@ async function verifyW5P1ProductionReviewActionAndExpiry(
         );
         if (parsedBrief.IsRecommendationHidden) {
             AssertEqual(parsedBrief.Recommendation, null, 'Decision A50: blind-sampled ledger ReviewBrief must keep Recommendation=null until settlement');
+            AssertEqual(parsedBrief.CaseFor, undefined, 'Decision A50: blind-sampled unsettled ReviewBrief must redact CaseFor');
+            AssertEqual(parsedBrief.CaseAgainst, undefined, 'Decision A50: blind-sampled unsettled ReviewBrief must redact CaseAgainst');
             const vaultRows = await ExecDialectSQL<{ ID: string; AIReviewerDecision: string | null }>(
                 ctx,
                 `SELECT ${QuoteIdent(ctx, 'ID')}, ${QuoteIdent(ctx, 'AIReviewerDecision')} ` +
@@ -1298,6 +1298,8 @@ async function verifyW5P1ProductionReviewActionAndExpiry(
             );
             AssertEqual(vaultRows.length, 1, 'Decision A50: blind-sampled scanned proposal must persist secret verdict in blind review vault');
         } else {
+            Assert(Array.isArray(parsedBrief.CaseFor) && parsedBrief.CaseFor.length >= 1, 'Finding 744: non-blind ReviewBrief must include CaseFor');
+            Assert(Array.isArray(parsedBrief.CaseAgainst) && parsedBrief.CaseAgainst.length >= 1, 'Finding 744: non-blind ReviewBrief must include CaseAgainst');
             Assert(parsedBrief.Recommendation != null, 'Finding 744: non-blind ReviewBrief must include Recommendation');
         }
         Assert(typeof parsedBrief.BlindSampleRate === 'number', 'Finding 739: ReviewBrief must record BlindSampleRate');
@@ -1733,9 +1735,10 @@ async function verifySlice55PastDecisionReplay(
             Provider: ctx.Provider,
         });
         AssertEqual(loadedTrials.length, 3, 'Finding 606: LoadPastDecisionReplayTrials must load all 3 persisted past decisions from DB');
+        const pastRunIdSet = new UUIDSet(pastRuns.map((r) => r.ID));
         for (const trial of loadedTrials) {
             Assert(
-                Boolean(trial.SourceAgentRunID && pastRuns.some((r) => UUIDsEqual(r.ID, trial.SourceAgentRunID!))),
+                Boolean(trial.SourceAgentRunID && pastRunIdSet.Has(trial.SourceAgentRunID)),
                 'Finding 606: loaded trial must carry SourceAgentRunID of a persisted past MJ: AI Agent Runs row',
             );
         }

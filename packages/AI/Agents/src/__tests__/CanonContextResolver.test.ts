@@ -27,6 +27,7 @@ import { AgentPromptContextAndDiscoveryHelper } from '../helpers/prompt/AgentPro
 import type { AgentRunContext } from '../helpers/AgentRunContext';
 import { AGENT_REQUEST_HUMAN_TASK_CLEAR_OPERATION } from '../canon/CanonGovernanceRequestHelpers';
 import {
+    EmitCanonGapAlerts,
     PersistCanonContextItems,
     SanitizeStructuralEdgesForPrincipals,
 } from '../canon/CanonContextTelemetry';

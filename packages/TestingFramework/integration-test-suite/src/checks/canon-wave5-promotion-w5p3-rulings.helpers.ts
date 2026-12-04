@@ -18,6 +18,7 @@ import {
     type MJAIAgentRequestEntity,
     type MJAIAgentRunEntity,
     type MJApplicationSettingEntity,
+    type MJGraphConceptEntity,
     type MJGraphEntity,
 } from '@memberjunction/core-entities';
 import {

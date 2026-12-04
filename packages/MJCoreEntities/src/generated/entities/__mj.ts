@@ -2968,8 +2968,24 @@ export interface MJAIAgentContextItemEntity_IAgentContextItemDetails {
     IsCanonicalAtInjection?: boolean;
     /** Scope level at which the item matched (e.g., User, Company, Global). */
     ScopeLevel?: string;
-    /** Deterministic sample bucket value so holdout arms can be re-derived. */
+    /** Rule-3 / Frozen Test #7 visibility outcome recorded on every context item telemetry row. */
+    VisibilityOutcome?: 'Allowed' | 'Redacted' | 'Hidden';
+    /** Optional graph ID owning the concept (for Canon telemetry & Wave 7 scorecard). */
+    GraphID?: string;
+    /** Optional origin route that contributed the item before deduplication. */
+    OriginRoute?: 'Semantic' | 'Seed' | 'RAGGraphLane' | 'Subgraph';
+    /** Distinguishes D34 counterfactual random-holdout withholdings from permission-based withholdings. */
+    WithholdReason?: 'Permission' | 'Random Holdout';
+    /** D34 counterfactual experiment arm recorded on every run where random holdout is enabled. */
+    HoldoutArm?: 'Holdout' | 'Control';
+    /** Deterministic sample bucket value in [0, 1) so holdout arms can be re-derived. */
     HoldoutBucket?: number;
+    /** Decision class key evaluated when D34 random holdout is enabled. */
+    HoldoutDecisionClass?: string;
+    /** Effective holdout probability in [0, 1] configured when D34 random holdout is enabled. */
+    HoldoutRate?: number;
+    /** Deterministic bucketing seed (AgentRunID, AgentSessionID, or per-call UUID) for D34 holdout reproducibility. */
+    HoldoutSeed?: string;
     /** For Cited rows: where the citation was detected. */
     CitationSource?: 'Agent Response' | 'Post-Session Judge' | 'Other';
 }
