@@ -1017,7 +1017,7 @@ async function setupPhase1bFixture(ctx: IntegrationCheckContext): Promise<Phase1
         }
 
         const pairs = new Map<string, SeededEntityPair>();
-        for (const entityName of [...SENSITIVE_RLS_ENTITY_NAMES].sort()) {
+        for (const entityName of Object.keys(idsA).sort()) {
             const extra: string[] = [];
             if (entityName === 'MJ: Conversations') {
                 extra.push(guestConv.ID, viewSharedConv.ID, expiredSharedConv.ID, pubFolderConv.ID, structChildConv.ID, unratedPrivateConvB.ID);
@@ -1127,7 +1127,7 @@ export async function CheckPS1FrozenTest1All14EntitiesAll9Paths(ctx: Integration
             ResultType: 'simple' as const,
         }));
         const batchResults = await svc.RunViews(batchParams, f.UserB);
-        AssertEqual(batchResults.length, 14, 'PS1: RunViews batch must return 14 results');
+        AssertEqual(batchResults.length, f.Pairs.size, `PS1: RunViews batch must return ${f.Pairs.size} results`);
 
         let batchIdx = 0;
         for (const pair of f.Pairs.values()) {

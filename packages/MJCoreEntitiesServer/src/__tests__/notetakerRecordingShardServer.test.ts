@@ -1,0 +1,272 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { BaseEntity, EntityInfo, IMetadataProvider, RunView, UserInfo, WellKnownUserSource } from '@memberjunction/core';
+import {
+    MJNotetakerSessionEntity,
+    MJNotetakerSessionEntity_INotetakerConfiguration,
+} from '@memberjunction/core-entities';
+import {
+    ComputeFailedShardRetentionUntil,
+    DEFAULT_FAILED_SHARD_RETRY_HOURS,
+    MAX_NOTETAKER_RECORDING_SHARD_BYTES,
+    MJNotetakerRecordingShardEntityServer,
+    PurgeNotetakerSessionShards,
+    ValidateNotetakerRecordingShardAgainstSession,
+} from '../custom/MJNotetakerRecordingShardEntityServer.server';
+
+const OWNER_ID = '11111111-1111-4111-8111-111111111111';
+const OTHER_USER_ID = '22222222-2222-4222-8222-222222222222';
+const SYSTEM_USER_ID = 'ECAFCCEC-6A37-EF11-86D4-000D3A4E707E';
+const SESSION_ID = '33333333-3333-4333-8333-333333333333';
+
+const ownerUser = new UserInfo(undefined, {
+    ID: OWNER_ID,
+    Name: 'Owner',
+    Email: 'owner@example.test',
+    Type: 'User',
+    IsActive: true,
+});
+
+const otherUser = new UserInfo(undefined, {
+    ID: OTHER_USER_ID,
+    Name: 'Other',
+    Email: 'other@example.test',
+    Type: 'User',
+    IsActive: true,
+});
+
+const systemUser = new UserInfo(undefined, {
+    ID: SYSTEM_USER_ID,
+    Name: 'System',
+    Email: 'system@example.test',
+    Type: 'Owner',
+    IsActive: true,
+});
+
+const SAMPLE_BYTES = Buffer.from('MJOPUS1\x00test-audio-shard-payload');
+const SAMPLE_BASE64 = SAMPLE_BYTES.toString('base64');
+
+function buildMockParentSession(overrides: {
+    Status?: MJNotetakerSessionEntity['Status'];
+    DisclosureMethod?: MJNotetakerSessionEntity['DisclosureMethod'];
+    DisclosurePostedAt?: Date | null;
+    OwnerUserID?: string;
+    ConfigurationJSONObject?: MJNotetakerSessionEntity_INotetakerConfiguration | null;
+} = {}) {
+    return {
+        ID: SESSION_ID,
+        OwnerUserID: overrides.OwnerUserID ?? OWNER_ID,
+        Status: overrides.Status ?? 'Recording',
+        DisclosureMethod: overrides.DisclosureMethod !== undefined ? overrides.DisclosureMethod : 'Posted To Meeting',
+        DisclosurePostedAt:
+            overrides.DisclosurePostedAt !== undefined
+                ? overrides.DisclosurePostedAt
+                : new Date('2026-12-04T12:00:00.000Z'),
+        ConfigurationJSONObject: overrides.ConfigurationJSONObject ?? null,
+    };
+}
+
+function buildMockShardServer(options: {
+    user: UserInfo;
+    parentSession: ReturnType<typeof buildMockParentSession> | null;
+    recordedAt?: Date;
+    bytes?: number;
+    dataBase64?: string;
+}): MJNotetakerRecordingShardEntityServer {
+    const entityInfo = new EntityInfo({
+        ID: 'e0000000-0000-0000-0000-000000000099',
+        Name: 'MJ: Notetaker Recording Shards',
+        BaseTable: 'NotetakerRecordingShard',
+        BaseView: 'vwNotetakerRecordingShards',
+        SchemaName: '__mj',
+        Fields: [
+            { Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier', AllowUpdateAPI: false },
+            { Name: 'NotetakerSessionID', Type: 'uniqueidentifier', AllowUpdateAPI: true },
+            { Name: 'AudioChannel', Type: 'nvarchar', AllowUpdateAPI: true },
+            { Name: 'ShardIndex', Type: 'int', AllowUpdateAPI: true },
+            { Name: 'StartSample', Type: 'bigint', AllowUpdateAPI: true },
+            { Name: 'SampleCount', Type: 'int', AllowUpdateAPI: true },
+            { Name: 'Bytes', Type: 'int', AllowUpdateAPI: true },
+            { Name: 'Sha256', Type: 'nvarchar', AllowUpdateAPI: true },
+            { Name: 'Data', Type: 'varbinary', AllowUpdateAPI: true },
+            { Name: 'RecordedAt', Type: 'datetimeoffset', AllowUpdateAPI: true },
+        ],
+    });
+    const fakeProvider = {
+        ProviderType: 'Database',
+        Entities: [entityInfo],
+        Roles: [],
+        GetEntityObject: vi.fn().mockResolvedValue({
+            ...(options.parentSession ?? {}),
+            Load: vi.fn().mockResolvedValue(options.parentSession != null),
+        }),
+    };
+    const shard = new MJNotetakerRecordingShardEntityServer(entityInfo);
+    Object.defineProperty(shard, 'ProviderToUse', { get: () => fakeProvider, configurable: true });
+    shard.ContextCurrentUser = options.user;
+    shard.NotetakerSessionID = SESSION_ID;
+    shard.AudioChannel = 'Mic';
+    shard.ShardIndex = 0;
+    shard.StartSample = 0;
+    shard.SampleCount = 240000;
+    shard.Bytes = options.bytes ?? SAMPLE_BYTES.byteLength;
+    shard.Sha256 = '0'.repeat(64);
+    shard.Data = options.dataBase64 ?? SAMPLE_BASE64;
+    shard.RecordedAt = options.recordedAt ?? new Date('2026-12-04T12:00:05.000Z');
+    return shard;
+}
+
+describe('MJNotetakerRecordingShardEntityServer disclosure, size, and purge enforcement', () => {
+    beforeEach(() => {
+        vi.restoreAllMocks();
+        vi.spyOn(BaseEntity.prototype, 'Save').mockResolvedValue(true);
+        vi.spyOn(WellKnownUserSource.Instance, 'IsSystemUser').mockImplementation(
+            (u) => u?.ID === SYSTEM_USER_ID
+        );
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
+    });
+
+    it('rejects shard insert while parent NotetakerSession is still Preparing', async () => {
+        const shard = buildMockShardServer({
+            user: ownerUser,
+            parentSession: buildMockParentSession({ Status: 'Preparing', DisclosurePostedAt: null, DisclosureMethod: null }),
+        });
+        expect(await shard.Save()).toBe(false);
+        expect(shard.LatestResult?.Message).toContain("Preparing");
+    });
+
+    it('rejects shard insert while parent NotetakerSession is Cancelled', async () => {
+        const shard = buildMockShardServer({
+            user: ownerUser,
+            parentSession: buildMockParentSession({ Status: 'Cancelled' }),
+        });
+        expect(await shard.Save()).toBe(false);
+        expect(shard.LatestResult?.Message).toContain("Cancelled");
+    });
+
+    it('rejects shard insert when parent NotetakerSession has missing disclosure fields', async () => {
+        const shard = buildMockShardServer({
+            user: ownerUser,
+            parentSession: buildMockParentSession({ Status: 'Recording', DisclosurePostedAt: null }),
+        });
+        expect(await shard.Save()).toBe(false);
+        expect(shard.LatestResult?.Message).toContain('Mandatory disclosure');
+    });
+
+    it('rejects offline mobile shard whose RecordedAt precedes parent DisclosurePostedAt', async () => {
+        const shard = buildMockShardServer({
+            user: ownerUser,
+            parentSession: buildMockParentSession({
+                Status: 'Recording',
+                DisclosureMethod: 'Spoken Notice Confirmed By Owner',
+                DisclosurePostedAt: new Date('2026-12-04T12:05:00.000Z'),
+            }),
+            recordedAt: new Date('2026-12-04T12:04:59.000Z'),
+        });
+        expect(await shard.Save()).toBe(false);
+        expect(shard.LatestResult?.Message).toContain('cannot precede');
+    });
+
+    it('enforces organization allowedDisclosureMethods policy without allowing disclosure to be turned off', () => {
+        const refusal = ValidateNotetakerRecordingShardAgainstSession({
+            shardBytes: SAMPLE_BYTES.byteLength,
+            shardDataBase64: SAMPLE_BASE64,
+            shardRecordedAt: new Date('2026-12-04T12:00:10.000Z'),
+            parentSession: buildMockParentSession({
+                DisclosureMethod: 'Spoken Notice Confirmed By Owner',
+                ConfigurationJSONObject: {
+                    allowedDisclosureMethods: ['Posted To Meeting', 'Calendar Invite Notice'],
+                },
+            }),
+            contextUser: ownerUser,
+            isSystemUser: false,
+        });
+        expect(refusal).toContain('disallowed by organization policy');
+    });
+
+    it('rejects shards exceeding the 2 MiB ceiling or mismatched byte length', async () => {
+        const tooBig = buildMockShardServer({
+            user: ownerUser,
+            parentSession: buildMockParentSession(),
+            bytes: MAX_NOTETAKER_RECORDING_SHARD_BYTES + 1,
+        });
+        expect(await tooBig.Save()).toBe(false);
+        expect(tooBig.LatestResult?.Message).toContain('2 MiB');
+
+        const mismatch = buildMockShardServer({
+            user: ownerUser,
+            parentSession: buildMockParentSession(),
+            bytes: SAMPLE_BYTES.byteLength + 10,
+        });
+        expect(await mismatch.Save()).toBe(false);
+        expect(mismatch.LatestResult?.Message).toContain('does not match decoded Data length');
+    });
+
+    it('rejects shard upload from a non-owner user and allows disclosed owner/system uploads', async () => {
+        const nonOwner = buildMockShardServer({
+            user: otherUser,
+            parentSession: buildMockParentSession(),
+        });
+        expect(await nonOwner.Save()).toBe(false);
+        expect(nonOwner.LatestResult?.Message).toContain('Only the owner');
+
+        const ownerOk = buildMockShardServer({
+            user: ownerUser,
+            parentSession: buildMockParentSession(),
+            recordedAt: new Date('2026-12-04T12:00:00.000Z'),
+        });
+        expect(await ownerOk.Save()).toBe(true);
+
+        const systemOk = buildMockShardServer({
+            user: systemUser,
+            parentSession: buildMockParentSession(),
+            recordedAt: new Date('2026-12-04T12:00:15.000Z'),
+        });
+        expect(await systemOk.Save()).toBe(true);
+    });
+
+    it('purges all session shards immediately on transcription completion and after failure retry window', async () => {
+        const deletedIds: string[] = [];
+        const makeShard = (id: string) => ({
+            ID: id,
+            Delete: vi.fn().mockImplementation(async () => {
+                deletedIds.push(id);
+                return true;
+            }),
+        });
+
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn().mockResolvedValue({
+                Success: true,
+                Results: [makeShard('shard-0'), makeShard('shard-1'), makeShard('shard-2')],
+            }),
+        } as unknown as RunView);
+
+        const session = {
+            ID: SESSION_ID,
+            Status: 'Failed',
+            ShardsPurgedAt: null as Date | null,
+            FailedShardRetentionUntil: null as Date | null,
+            Save: vi.fn().mockResolvedValue(true),
+        };
+
+        // Failure path: sets explicit 24h retry retention window before janitor purge
+        const failedAt = new Date('2026-12-04T12:00:00.000Z');
+        session.FailedShardRetentionUntil = ComputeFailedShardRetentionUntil(failedAt);
+        expect(session.FailedShardRetentionUntil.getTime() - failedAt.getTime()).toBe(
+            DEFAULT_FAILED_SHARD_RETRY_HOURS * 60 * 60 * 1000
+        );
+
+        // Once transcription succeeds OR retry retention expires, purge deletes every shard and stamps ShardsPurgedAt
+        const purgeTime = new Date('2026-12-05T12:01:00.000Z');
+        const res = await PurgeNotetakerSessionShards(
+            {} as IMetadataProvider,
+            session as unknown as MJNotetakerSessionEntity,
+            systemUser,
+            purgeTime
+        );
+        expect(res.PurgedShardCount).toBe(3);
+        expect(deletedIds).toEqual(['shard-0', 'shard-1', 'shard-2']);
+        expect(session.ShardsPurgedAt).toEqual(purgeTime);
+        expect(session.Save).toHaveBeenCalledTimes(1);
+    });
+});

@@ -373,6 +373,12 @@ import { MJMaterializedResultFormComponent } from "./Entities/MJMaterializedResu
 import { MJMaterializedResultQueryFormComponent } from "./Entities/MJMaterializedResultQuery/mjmaterializedresultquery.form.component";
 import { MJMeetingFormComponent } from "./Entities/MJMeeting/mjmeeting.form.component";
 import { MJMeetingParticipantFormComponent } from "./Entities/MJMeetingParticipant/mjmeetingparticipant.form.component";
+import { MJNotetakerNoteFormComponent } from "./Entities/MJNotetakerNote/mjnotetakernote.form.component";
+import { MJNotetakerRecordingShardFormComponent } from "./Entities/MJNotetakerRecordingShard/mjnotetakerrecordingshard.form.component";
+import { MJNotetakerSessionFormComponent } from "./Entities/MJNotetakerSession/mjnotetakersession.form.component";
+import { MJNotetakerSessionParticipantFormComponent } from "./Entities/MJNotetakerSessionParticipant/mjnotetakersessionparticipant.form.component";
+import { MJNotetakerTemplateFormComponent } from "./Entities/MJNotetakerTemplate/mjnotetakertemplate.form.component";
+import { MJNotetakerTypeFormComponent } from "./Entities/MJNotetakerType/mjnotetakertype.form.component";
 import { MJNumberPoolFormComponent } from "./Entities/MJNumberPool/mjnumberpool.form.component";
 import { MJOAuthAuthServerMetadataCacheFormComponent } from "./Entities/MJOAuthAuthServerMetadataCache/mjoauthauthservermetadatacache.form.component";
 import { MJOAuthAuthorizationStateFormComponent } from "./Entities/MJOAuthAuthorizationState/mjoauthauthorizationstate.form.component";
@@ -486,6 +492,9 @@ import { MJTestSuiteRunFormComponent } from "./Entities/MJTestSuiteRun/mjtestsui
 import { MJTestSuiteTestFormComponent } from "./Entities/MJTestSuiteTest/mjtestsuitetest.form.component";
 import { MJTestTypeFormComponent } from "./Entities/MJTestType/mjtesttype.form.component";
 import { MJThemeFormComponent } from "./Entities/MJTheme/mjtheme.form.component";
+import { MJTranscriptFormComponent } from "./Entities/MJTranscript/mjtranscript.form.component";
+import { MJTranscriptSegmentFormComponent } from "./Entities/MJTranscriptSegment/mjtranscriptsegment.form.component";
+import { MJTranscriptionRunFormComponent } from "./Entities/MJTranscriptionRun/mjtranscriptionrun.form.component";
 import { MJUserApplicationEntityFormComponent } from "./Entities/MJUserApplicationEntity/mjuserapplicationentity.form.component";
 import { MJUserApplicationFormComponent } from "./Entities/MJUserApplication/mjuserapplication.form.component";
 import { MJUserFavoriteFormComponent } from "./Entities/MJUserFavorite/mjuserfavorite.form.component";
@@ -567,7 +576,8 @@ declarations: [
     MJKnowledgeHubSavedSearchFormComponent,
     MJMagicLinkInviteFormComponent,
     MJMaterializedResultFormComponent,
-    MJMeetingParticipantFormComponent
+    MJMeetingParticipantFormComponent,
+    MJNotetakerSessionParticipantFormComponent
 ],
 imports: [
     CommonModule,
@@ -601,7 +611,8 @@ declarations: [
     MJScopedPromptPartFormComponent,
     MJSearchScopePermissionFormComponent,
     MJSignatureRequestFormComponent,
-    MJTemplateContentTypeFormComponent
+    MJTemplateContentTypeFormComponent,
+    MJTranscriptSegmentFormComponent
 ],
 imports: [
     CommonModule,
@@ -704,6 +715,7 @@ declarations: [
     MJFileStorageAccountFormComponent,
     MJIdentityClaimTypeFormComponent,
     MJMCPToolExecutionLogFormComponent,
+    MJNotetakerRecordingShardFormComponent,
     MJOpenAppInstallHistoryFormComponent,
     MJRubricBandFormComponent,
     MJUserRoutineRunFormComponent,
@@ -985,6 +997,7 @@ declarations: [
     MJLibraryFormComponent,
     MJMCPServerConnectionFormComponent,
     MJMLScoringRunFormComponent,
+    MJNotetakerNoteFormComponent,
     MJQueryEntityFormComponent,
     MJRemoteOperationCategoryFormComponent,
     MJSchemaInfoFormComponent,
@@ -1186,6 +1199,7 @@ declarations: [
     MJMagicLinkInviteAllowedPathFormComponent,
     MJTaskFormComponent,
     MJTestSuiteRunFormComponent,
+    MJTranscriptionRunFormComponent,
     MJWorkQueueDeduplicationFormComponent
 ],
 imports: [
@@ -1333,6 +1347,7 @@ declarations: [
     MJMCPServerToolFormComponent,
     MJMLAlgorithmUseCaseRankingFormComponent,
     MJMLTrainingPipelineFormComponent,
+    MJNotetakerTemplateFormComponent,
     MJRecordChangeFormComponent,
     MJRecordLinkFormComponent,
     MJTestRubricFormComponent,
@@ -1368,7 +1383,8 @@ declarations: [
     MJGraphDecisionClassFormComponent,
     MJOpenAppDependencyFormComponent,
     MJSQLDialectFormComponent,
-    MJScheduledJobFormComponent
+    MJScheduledJobFormComponent,
+    MJTranscriptFormComponent
 ],
 imports: [
     CommonModule,
@@ -1465,6 +1481,7 @@ declarations: [
     MJEnvironmentFormComponent,
     MJListDetailFormComponent,
     MJMeetingFormComponent,
+    MJNotetakerSessionFormComponent,
     MJPhoneNumberFormComponent,
     MJPublicLinkFormComponent,
     MJRecordMergeDeletionLogFormComponent,
@@ -1525,6 +1542,7 @@ declarations: [
     MJFeatureValueFormComponent,
     MJListShareFormComponent,
     MJMLTrainingSnapshotFormComponent,
+    MJNotetakerTypeFormComponent,
     MJQueueTypeFormComponent,
     MJRecommendationFormComponent,
     MJRecordGeoCodeFormComponent,

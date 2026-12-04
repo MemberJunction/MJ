@@ -244,6 +244,13 @@ export interface RLSLiveEnforcementState {
     readonly PolicyHashes: Map<string, string | null>;
     readonly ViewHashes: Map<string, string | null>;
     readonly ExistingIndexSignatures: Set<string>;
+    /**
+     * Map of lowercased `schema.basetable` -> live database integrity violations detected beyond
+     * comment/hash presence (e.g. PostgreSQL `relrowsecurity = false`, `relforcerowsecurity = false`,
+     * modified `pg_policy` expression digest, missing command policy, or dependent views missing
+     * `security_invoker = true` / `security_barrier = true`).
+     */
+    readonly IntegrityViolationsByTable?: Map<string, string[]>;
     /** Dialect-specific remediation instruction for granting RLS bypass to `LoginName`. */
     readonly GrantBypassHint?: string;
     /** Set when the database login lacks metadata visibility (e.g. SQL Server VIEW DEFINITION) to inspect policy catalogs. */
@@ -1084,17 +1091,19 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
         let policyHashes = new Map<string, string | null>();
         let viewHashes = new Map<string, string | null>();
+        let integrityViolations = new Map<string, string[]>();
         let loginName = 'unknown';
         let loginExempt = false;
         let catalogInspectionLimited = false;
 
-        // 1. Inspect live policies, embedded rule hashes, and login bypass status via provider hook.
+        // 1. Inspect live policies, embedded rule hashes, integrity flags, and login bypass status via provider hook.
         try {
             const liveState = await this.IntrospectLiveRLSEnforcementState(bypassRoleName);
             loginName = liveState.LoginName;
             loginExempt = liveState.LoginExempt;
             policyHashes = liveState.PolicyHashes;
             viewHashes = liveState.ViewHashes;
+            integrityViolations = liveState.IntegrityViolationsByTable ?? new Map<string, string[]>();
             if (liveState.CatalogWarning) {
                 catalogInspectionLimited = true;
                 warnings.push(liveState.CatalogWarning);
@@ -1130,7 +1139,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 this.PlatformKey,
                 entities
             );
-            if (!rules.HasAnyRLSFilter) {
+            const isSensitiveStrictDenyOnly =
+                SENSITIVE_RLS_ENTITY_NAMES.has(entity.Name) &&
+                (rules.Operations.Read.HasAnyGrant ||
+                    rules.Operations.Create.HasAnyGrant ||
+                    rules.Operations.Update.HasAnyGrant ||
+                    rules.Operations.Delete.HasAnyGrant);
+            if (!rules.HasAnyRLSFilter && !isSensitiveStrictDenyOnly) {
                 continue;
             }
             const needsNative =
@@ -1159,6 +1174,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     const liveViewHash = viewHashes.get(viewKey) ?? null;
                     if ((needsNative && liveNativeHash !== expectedHash) || (needsView && liveViewHash !== expectedHash)) {
                         driftedEntities.add(entity.Name);
+                    }
+                    const tableViolations = integrityViolations.get(tableKey) ?? [];
+                    if (needsNative && tableViolations.length > 0) {
+                        driftedEntities.add(entity.Name);
+                        errors.push(
+                            `Live database RLS integrity check FAILED for '${entity.Name}' (${tableKey}): ${tableViolations.join('; ')}.`
+                        );
                     }
                 }
             }

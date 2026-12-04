@@ -35,6 +35,8 @@ export interface DependentView {
     relkind: 'v' | 'm';  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
     /** SELECT clause of the view definition as returned by `pg_get_viewdef`. */
     definition: string;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
+    /** PostgreSQL `pg_class.reloptions` (e.g. `['security_invoker=true', 'security_barrier=true']`). */
+    reloptions?: string[] | null;
 }
 
 /** A dependent function (e.g. one that RETURNS SETOF the target view). */
@@ -63,6 +65,8 @@ export interface ViewMetadata {
     owner: string;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
     /** Free-form description set via `COMMENT ON VIEW ...` — null if unset. */
     comment: string | null;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
+    /** PostgreSQL `pg_class.reloptions` (e.g. `['security_invoker=true', 'security_barrier=true']`). */
+    reloptions?: string[] | null;
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────
@@ -136,12 +140,14 @@ export async function CaptureDependentViews(
              WHERE c.relkind IN ('v', 'm')
                AND c.oid <> p.oid
          )
-         SELECT oid::int AS oid, name, schema, relkind,
-                MAX(depth)::int AS depth,
-                pg_catalog.pg_get_viewdef(oid, true) AS definition
-           FROM deps
-          GROUP BY oid, name, schema, relkind
-          ORDER BY MAX(depth) ASC, name ASC`,
+         SELECT d.oid::int AS oid, d.name, d.schema, d.relkind,
+                MAX(d.depth)::int AS depth,
+                pg_catalog.pg_get_viewdef(d.oid, true) AS definition,
+                c.reloptions AS reloptions
+           FROM deps d
+           JOIN pg_class c ON c.oid = d.oid
+          GROUP BY d.oid, d.name, d.schema, d.relkind, c.reloptions
+          ORDER BY MAX(d.depth) ASC, d.name ASC`,
         [targetOid]
     );
     return res.rows.map(r => ({
@@ -150,6 +156,7 @@ export async function CaptureDependentViews(
         depth: r.depth as number,
         relkind: r.relkind as 'v' | 'm',
         definition: r.definition as string,
+        reloptions: normalizeCapturedReloptions(r.reloptions),
     }));
 }
 
@@ -280,7 +287,8 @@ export async function CaptureMetadata(
                       FROM pg_description
                      WHERE objoid = c.oid
                        AND objsubid = 0
-                ) AS comment
+                ) AS comment,
+                c.reloptions AS reloptions
            FROM pg_class c
           WHERE c.oid = $1`,
         [targetOid]
@@ -291,7 +299,25 @@ export async function CaptureMetadata(
     return {
         owner: res.rows[0].owner as string,
         comment: (res.rows[0].comment as string | null) ?? null,
+        reloptions: normalizeCapturedReloptions(res.rows[0].reloptions),
     };
+}
+
+function normalizeCapturedReloptions(raw: unknown): string[] | null {
+    if (raw == null) {
+        return null;
+    }
+    if (Array.isArray(raw)) {
+        const items = raw.map(v => String(v).trim()).filter(Boolean);
+        return items.length > 0 ? items : null;
+    }
+    const text = String(raw).trim();
+    const inner = text.startsWith('{') && text.endsWith('}') ? text.slice(1, -1) : text;
+    const items = inner
+        .split(',')
+        .map(part => part.replace(/^"|"$/g, '').trim())
+        .filter(Boolean);
+    return items.length > 0 ? items : null;
 }
 
 /** @deprecated Use {@link CaptureMetadata}. */

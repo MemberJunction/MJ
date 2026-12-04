@@ -166,9 +166,12 @@ export async function ExecuteWithFallback(opts: ExecuteWithFallbackOptions): Pro
     const willRegenerate = opts.WillRegenerate ?? new Set<string>();
 
     // First attempt: happy-path CREATE OR REPLACE. If this succeeds there's
-    // nothing to capture or restore.
+    // nothing to capture or restore, except preserving security_invoker /
+    // security_barrier options whenever the view reads an RLS-protected table
+    // (CREATE OR REPLACE VIEW resets reloptions on PostgreSQL).
     try {
         await client.query(createOrReplaceSQL);
+        await ensureViewRLSSecurityOptions(client, schema, viewName);
         return;
     } catch (e) {
         // Self-reference recovery (42P01 — undefined_table for the view we're
@@ -183,6 +186,7 @@ export async function ExecuteWithFallback(opts: ExecuteWithFallbackOptions): Pro
             await client.query(`CREATE OR REPLACE VIEW ${qualified} AS SELECT * FROM ${baseTableQualified} WHERE FALSE`);
             try {
                 await client.query(createOrReplaceSQL);
+                await ensureViewRLSSecurityOptions(client, schema, viewName);
                 return;
             } catch (e2) {
                 // If the retry STILL fails, drop into the 42P16 path below
@@ -246,6 +250,8 @@ export async function ExecuteWithFallback(opts: ExecuteWithFallbackOptions): Pro
             const qualified = quoteQualified(schema, viewName);
             await client.query(`DROP VIEW IF EXISTS ${qualified} CASCADE`);
             await client.query(createOrReplaceSQL);
+            await restoreViewReloptions(client, schema, viewName, metadata.reloptions);
+            await ensureViewRLSSecurityOptions(client, schema, viewName);
 
             await restoreDependents(
                 client,
@@ -320,6 +326,10 @@ async function restoreDependents(
         const sql = `CREATE ${kind} ${quoteQualified(dep.schema, dep.name)} AS ${dep.definition}`;
         try {
             await client.query(sql);
+            if (dep.relkind === 'v') {
+                await restoreViewReloptions(client, dep.schema, dep.name, dep.reloptions);
+                await ensureViewRLSSecurityOptions(client, dep.schema, dep.name);
+            }
         } catch (e) {
             // Best-effort: log, continue. Target view stays committed.
             const msg = e instanceof Error ? e.message : String(e);
@@ -406,6 +416,88 @@ function is42P01ForSelf(err: unknown, schema: string, viewName: string): boolean
 
 function quoteQualified(schema: string, name: string): string {
     return `"${schema.replace(/"/g, '""')}"."${name.replace(/"/g, '""')}"`;
+}
+
+/**
+ * Restores previously captured `pg_class.reloptions` (such as `security_invoker=true` and
+ * `security_barrier=true`) onto a recreated view. Only allows safe `key=value` option entries.
+ */
+async function restoreViewReloptions(
+    client: PGQueryable,
+    schema: string,
+    viewName: string,
+    reloptions: string[] | null | undefined
+): Promise<void> {
+    if (!reloptions || reloptions.length === 0) {
+        return;
+    }
+    const safeOpts = reloptions.filter(opt => /^[a-z_][a-z0-9_]*=[a-z0-9_.-]+$/i.test(opt.trim()));
+    if (safeOpts.length === 0) {
+        return;
+    }
+    await client.query(`ALTER VIEW ${quoteQualified(schema, viewName)} SET (${safeOpts.join(', ')})`);
+}
+
+/**
+ * Checks whether `(schema, viewName)` transitively references any base table with active native-Read
+ * PostgreSQL RLS (`relrowsecurity = TRUE` and a non-PassThrough `pol_rls_*` SELECT policy) and, if
+ * so, sets `security_invoker = true, security_barrier = true` on the view so `CREATE OR REPLACE VIEW`
+ * never leaves a protected view running with its owner's privileges.
+ */
+async function ensureViewRLSSecurityOptions(
+    client: PGQueryable,
+    schema: string,
+    viewName: string
+): Promise<void> {
+    if (viewName.toLowerCase().endsWith('_unfiltered')) {
+        return;
+    }
+    const res = await client.query(
+        `SELECT EXISTS (
+            WITH RECURSIVE ref_objs(obj_oid) AS (
+                SELECT DISTINCT d.refobjid
+                FROM pg_catalog.pg_class vc
+                JOIN pg_catalog.pg_namespace vn ON vn.oid = vc.relnamespace
+                JOIN pg_catalog.pg_rewrite rw ON rw.ev_class = vc.oid
+                JOIN pg_catalog.pg_depend d ON d.objid = rw.oid
+                WHERE vn.nspname = $1
+                  AND vc.relname = $2
+                  AND vc.relkind = 'v'
+                  AND d.classid = 'pg_catalog.pg_rewrite'::regclass
+                  AND d.refclassid = 'pg_catalog.pg_class'::regclass
+                  AND d.deptype = 'n'
+                  AND d.refobjid <> vc.oid
+                UNION
+                SELECT DISTINCT d.refobjid
+                FROM ref_objs ro
+                JOIN pg_catalog.pg_rewrite rw ON rw.ev_class = ro.obj_oid
+                JOIN pg_catalog.pg_depend d ON d.objid = rw.oid
+                WHERE d.classid = 'pg_catalog.pg_rewrite'::regclass
+                  AND d.refclassid = 'pg_catalog.pg_class'::regclass
+                  AND d.deptype = 'n'
+                  AND d.refobjid <> ro.obj_oid
+            )
+            SELECT 1
+            FROM ref_objs ro
+            JOIN pg_catalog.pg_class tc ON tc.oid = ro.obj_oid
+            WHERE tc.relkind IN ('r', 'p')
+              AND tc.relrowsecurity = TRUE
+              AND EXISTS (
+                  SELECT 1 FROM pg_catalog.pg_policy p
+                  WHERE p.polrelid = tc.oid
+                    AND p.polname LIKE 'pol_rls_%'
+                    AND p.polcmd = 'r'
+                    AND COALESCE(pg_catalog.obj_description(p.oid, 'pg_policy'), '') NOT LIKE '%PassThrough%'
+              )
+        ) AS needs_rls_invoker`,
+        [schema, viewName]
+    );
+    const needsInvoker = Boolean((res?.rows?.[0] as { needs_rls_invoker?: boolean } | undefined)?.needs_rls_invoker === true);
+    if (needsInvoker) {
+        await client.query(
+            `ALTER VIEW ${quoteQualified(schema, viewName)} SET (security_invoker = true, security_barrier = true)`
+        );
+    }
 }
 
 async function safelyRollback(client: PGQueryable): Promise<void> {

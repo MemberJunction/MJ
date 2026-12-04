@@ -5,6 +5,7 @@ import {
     DEFAULT_RLS_BYPASS_ROLE,
     FormatRLSOperationRoleSummary,
     IndentSQLBlock,
+    RLS_EXPR_MD5_MARKER_PREFIX,
     RLS_RULE_HASH_MARKER_PREFIX,
     type IRowLevelSecurityEnforcementDriver,
     type RLSDialectPrimitives,
@@ -114,7 +115,13 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
                         : `CREATE POLICY ${quotePGIdent(policyName)} ON ${qualifiedTable} FOR ${spec.Command} USING (TRUE);`;
                 statements.push(passThrough);
                 statements.push(
-                    `COMMENT ON POLICY ${quotePGIdent(policyName)} ON ${qualifiedTable} IS '${escapePGString(`${RLS_RULE_HASH_MARKER_PREFIX} ${ruleHash} | PassThrough (${spec.Op})`)}';`
+                    buildPGPolicyCommentWithExprMd5Block(
+                        rules.SchemaName,
+                        rules.BaseTable,
+                        policyName,
+                        ruleHash,
+                        `PassThrough (${spec.Op})`
+                    )
                 );
                 continue;
             }
@@ -226,7 +233,13 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
                 );
             }
             statements.push(
-                `COMMENT ON POLICY ${quotePGIdent(policyName)} ON ${qualifiedTable} IS '${escapePGString(`${RLS_RULE_HASH_MARKER_PREFIX} ${ruleHash} | ${roleSummary}`)}';`
+                buildPGPolicyCommentWithExprMd5Block(
+                    rules.SchemaName,
+                    rules.BaseTable,
+                    policyName,
+                    ruleHash,
+                    roleSummary
+                )
             );
         }
 
@@ -370,6 +383,50 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
 
 function buildPGBypassBranch(escapedBypassRole: string): string {
     return `(EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${escapedBypassRole}') AND pg_has_role(current_user, '${escapedBypassRole}', 'MEMBER'))`;
+}
+
+/**
+ * Stamps `COMMENT ON POLICY` with BOTH the deterministic `@mj-rls-rule-hash:` marker AND the
+ * live MD5 digest (`@mj-rls-expr-md5:`) of PostgreSQL's canonicalized `pg_policy` expression
+ * (`polqual`, `polwithcheck`, `polcmd`, `polpermissive`) immediately after `CREATE POLICY`.
+ * Live catalog introspection compares this stored digest against `pg_get_expr(...)` so out-of-band
+ * `ALTER POLICY ... USING (true)` tampering is detected even though `ALTER POLICY` preserves comments.
+ */
+function buildPGPolicyCommentWithExprMd5Block(
+    schemaName: string,
+    tableName: string,
+    policyName: string,
+    ruleHash: string,
+    summary: string
+): string {
+    const s = escapePGString(schemaName);
+    const t = escapePGString(tableName);
+    const p = escapePGString(policyName);
+    const prefix = escapePGString(`${RLS_RULE_HASH_MARKER_PREFIX} ${ruleHash} | ${RLS_EXPR_MD5_MARKER_PREFIX} `);
+    const suffix = escapePGString(` | ${summary}`);
+    return [
+        `DO $mj_rls_comment$`,
+        `DECLARE`,
+        `    v_expr_md5 TEXT;`,
+        `BEGIN`,
+        `    SELECT md5(`,
+        `        COALESCE(pg_catalog.pg_get_expr(p.polqual, p.polrelid), '') || E'\\x1f' ||`,
+        `        COALESCE(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), '') || E'\\x1f' ||`,
+        `        p.polcmd::text || E'\\x1f' ||`,
+        `        p.polpermissive::text`,
+        `    )`,
+        `    INTO v_expr_md5`,
+        `    FROM pg_catalog.pg_policy p`,
+        `    JOIN pg_catalog.pg_class c ON c.oid = p.polrelid`,
+        `    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace`,
+        `    WHERE n.nspname = '${s}' AND c.relname = '${t}' AND p.polname = '${p}';`,
+        `    EXECUTE format(`,
+        `        'COMMENT ON POLICY %I ON %I.%I IS %L',`,
+        `        '${p}', '${s}', '${t}',`,
+        `        '${prefix}' || COALESCE(v_expr_md5, '') || '${suffix}'`,
+        `    );`,
+        `END $mj_rls_comment$;`,
+    ].join('\n');
 }
 
 /**

@@ -62,6 +62,13 @@ export const SENSITIVE_RLS_ENTITY_NAMES: ReadonlySet<string> = new Set([
     'MJ: AI Prompt Runs',
     'MJ: AI Agent Runs',
     'MJ: AI Agent Run Steps',
+    'MJ: Transcripts',
+    'MJ: Transcription Runs',
+    'MJ: Transcript Segments',
+    'MJ: Notetaker Sessions',
+    'MJ: Notetaker Session Participants',
+    'MJ: Notetaker Recording Shards',
+    'MJ: Notetaker Notes',
 ]);
 
 /**
@@ -165,6 +172,13 @@ export interface BuildRLSAllowedExpressionOptions {
  */
 export const RLS_RULE_HASH_MARKER_PREFIX = '@mj-rls-rule-hash:';
 
+/**
+ * Prefix for the live PostgreSQL policy-expression MD5 digest embedded in `COMMENT ON POLICY`
+ * at apply time so catalog introspection can detect out-of-band `ALTER POLICY` tampering even
+ * when the policy comment (and `@mj-rls-rule-hash:`) stays intact.
+ */
+export const RLS_EXPR_MD5_MARKER_PREFIX = '@mj-rls-expr-md5:';
+
 const RLS_RULE_HASH_FORMAT_VERSION = 'v2-formatted-comments';
 
 /**
@@ -190,6 +204,18 @@ export function ExtractRLSRuleHashFromSQL(sql: string | null | undefined): strin
         return null;
     }
     const match = /@mj-rls-rule-hash:\s*([a-f0-9]{16,64})/i.exec(sql);
+    return match ? match[1].toLowerCase() : null;
+}
+
+/**
+ * Extracts a PostgreSQL policy-expression MD5 digest embedded via {@link RLS_EXPR_MD5_MARKER_PREFIX}
+ * from `pg_description.description`.
+ */
+export function ExtractRLSExprMd5FromSQL(sql: string | null | undefined): string | null {
+    if (!sql) {
+        return null;
+    }
+    const match = /@mj-rls-expr-md5:\s*([a-f0-9]{32})/i.exec(sql);
     return match ? match[1].toLowerCase() : null;
 }
 
@@ -1237,7 +1263,13 @@ export function GenerateEntityRLSEnforcementPlan(
         };
     }
 
-    if (!rules.HasAnyRLSFilter) {
+    const isSensitiveStrictDenyOnly =
+        SENSITIVE_RLS_ENTITY_NAMES.has(entity.Name) &&
+        (rules.Operations.Read.HasAnyGrant ||
+            rules.Operations.Create.HasAnyGrant ||
+            rules.Operations.Update.HasAnyGrant ||
+            rules.Operations.Delete.HasAnyGrant);
+    if (!rules.HasAnyRLSFilter && !isSensitiveStrictDenyOnly) {
         return {
             EntityName: entity.Name,
             Platform: platform,
