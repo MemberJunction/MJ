@@ -15,8 +15,7 @@ import {
 import {
     CONVERSATIONS_RESOURCE_TYPE_ID,
     ConversationEngine,
-    MJResourcePermissionEntityExtended,
-    ResourcePermissionEngine
+    MJResourcePermissionEntityExtended
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
@@ -45,17 +44,14 @@ function isMetadataProvider(provider: IEntityDataProvider | undefined): provider
 }
 
 /**
- * Resolves whether a `ResourceTypeID` belongs to an owner-scoped entity whose `ResourcePermission`
+ * Resolves whether a `ResourceTypeID` belongs to one of the three explicitly owner-guarded
+ * resource types (`Conversations`, `Transcripts`, `Notetaker Sessions`) whose `ResourcePermission`
  * rows may ONLY be created, modified, or revoked by the record's owner (or `System`).
  *
- * Covers:
- * - Built-in owner-scoped types: `Conversations` (`UserID`), `Transcripts` (`OwnerUserID`),
- *   and `Notetaker Sessions` (`OwnerUserID`).
- * - Generic default for any `ResourceType` whose underlying `Entity` declares an `OwnerUserID`
- *   or `UserID` foreign key referencing `MJ: Users`.
+ * Other resource types (Dashboards, User Views, Lists, Projects, etc.) return `null` so they
+ * continue delegating unchanged to {@link MJResourcePermissionEntityExtended}.
  */
 export function ResolveOwnerGuardedResourceTarget(
-    provider: IMetadataProvider | undefined,
     resourceTypeId: string | null | undefined
 ): OwnerGuardedResourceTarget | null {
     if (!resourceTypeId || resourceTypeId.trim().length === 0) {
@@ -89,56 +85,19 @@ export function ResolveOwnerGuardedResourceTarget(
         };
     }
 
-    if (!provider) {
-        return null;
-    }
-    const resourceTypes = ResourcePermissionEngine.Instance?.ResourceTypes ?? [];
-    const rt = resourceTypes.find((t) => UUIDsEqual(t.ID, resourceTypeId));
-    if (!rt?.EntityID) {
-        return null;
-    }
-    const targetEntity = (provider.Entities ?? []).find((e) => UUIDsEqual(e.ID, rt.EntityID));
-    if (!targetEntity) {
-        return null;
-    }
-    const usersEntity = provider.EntityByName('MJ: Users');
-    const ownerField =
-        targetEntity.Fields.find(
-            (f) =>
-                !f.IsVirtual &&
-                f.Name.toLowerCase() === 'owneruserid' &&
-                (!usersEntity || (f.RelatedEntityID != null && UUIDsEqual(f.RelatedEntityID, usersEntity.ID)))
-        ) ??
-        targetEntity.Fields.find(
-            (f) =>
-                !f.IsVirtual &&
-                f.Name.toLowerCase() === 'userid' &&
-                (!usersEntity || (f.RelatedEntityID != null && UUIDsEqual(f.RelatedEntityID, usersEntity.ID)))
-        );
-    if (!ownerField) {
-        return null;
-    }
-    const pkColumn = targetEntity.FirstPrimaryKey?.Name ?? 'ID'; // first-pk-ok: ResourcePermission.ResourceRecordID references a single-PK entity record
-    return {
-        EntityName: targetEntity.Name,
-        PrimaryKeyColumn: pkColumn,
-        OwnerColumn: ownerField.Name,
-        Label: (rt.DisplayName || rt.Name || targetEntity.Name).toLowerCase(),
-        IsConversation: false,
-    };
+    return null;
 }
 
 /**
  * Server-side subclass for `MJ: Resource Permissions`.
  *
- * Enforces strict owner-only sharing rules for `Conversations`, `Transcripts`,
- * `Notetaker Sessions`, and any other `ResourceType` whose underlying entity has an
- * `OwnerUserID` / `UserID` owner column:
+ * Enforces strict owner-only sharing rules for `Conversations`, `Transcripts`, and
+ * `Notetaker Sessions`:
  * 1. Only the target record's owner (`OwnerUserID`/`UserID === contextUser.ID`) or `System`
  *    may share the record, modify `PermissionLevel`, or revoke/delete access.
  * 2. Recipients (even with `Edit` permission or an `Owner`-level grant row)
  *    CANNOT reshare, escalate permissions, self-grant, or revoke grants.
- * 3. Non-owner-scoped resource types delegate unchanged to {@link MJResourcePermissionEntityExtended}.
+ * 3. All other resource types delegate unchanged to {@link MJResourcePermissionEntityExtended}.
  */
 @RegisterClass(BaseEntity, 'MJ: Resource Permissions')
 export class MJResourcePermissionEntityServer extends MJResourcePermissionEntityExtended {
@@ -242,14 +201,14 @@ export class MJResourcePermissionEntityServer extends MJResourcePermissionEntity
         }
     }
 
-    private resolveGuardedResourceTarget(provider: IMetadataProvider): OwnerGuardedResourceTarget | null {
-        const currentTarget = ResolveOwnerGuardedResourceTarget(provider, this.ResourceTypeID);
+    private resolveGuardedResourceTarget(_provider: IMetadataProvider): OwnerGuardedResourceTarget | null {
+        const currentTarget = ResolveOwnerGuardedResourceTarget(this.ResourceTypeID);
         if (currentTarget) {
             return currentTarget;
         }
         const field = typeof this.GetFieldByName === 'function' ? this.GetFieldByName('ResourceTypeID') : undefined;
         const oldTypeId = typeof field?.OldValue === 'string' ? field.OldValue : null;
-        return ResolveOwnerGuardedResourceTarget(provider, oldTypeId);
+        return ResolveOwnerGuardedResourceTarget(oldTypeId);
     }
 
     private hasImmutableTargetChanged(): boolean {

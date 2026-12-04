@@ -145,10 +145,7 @@ export class MJNotetakerSessionEntityServer extends MJNotetakerSessionEntity {
             const lookupUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? user;
             const transcript = await provider.GetEntityObject<MJTranscriptEntity>('MJ: Transcripts', lookupUser);
             const loaded = await transcript.Load(transcriptId);
-            if (!loaded) {
-                return 'Referenced transcript was not found.';
-            }
-            if (!UUIDsEqual(transcript.OwnerUserID, user.ID)) {
+            if (!loaded || !UUIDsEqual(transcript.OwnerUserID, user.ID)) {
                 return 'A notetaker session can only be linked to a transcript owned by the session owner.';
             }
             return null;
