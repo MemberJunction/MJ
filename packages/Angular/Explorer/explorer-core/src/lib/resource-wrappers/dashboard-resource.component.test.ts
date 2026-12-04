@@ -178,8 +178,9 @@ vi.mock('@memberjunction/core-entities', () => ({
 
 /** The real SQL string and UUID helpers, so the tests see the filters the tab builds. */
 vi.mock('@memberjunction/global', async importOriginal => {
-  const { EscapeSQLString, NormalizeUUID } = await importOriginal<typeof import('@memberjunction/global')>();
+  const { BaseSingleton, EscapeSQLString, NormalizeUUID } = await importOriginal<typeof import('@memberjunction/global')>();
   return {
+    BaseSingleton,
     EscapeSQLString,
     NormalizeUUID,
     RegisterClass: () => (target: Function) => target,

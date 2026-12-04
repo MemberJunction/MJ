@@ -9,6 +9,7 @@
 import { describe, it, expect, vi } from 'vitest';
 
 vi.mock('@memberjunction/global', () => ({
+    BaseSingleton: class {},
     RegisterClass: () => (target: unknown) => target,
     MJGlobal: { Instance: {} },
     MJEventType: {},
