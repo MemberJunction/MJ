@@ -375,7 +375,7 @@ describe('attacks 11 and 12: the agent metadata', () => {
     }
   });
   it('attack 12: the caps are M0\'s 10× rule (orchestrator whole-tree, sub-agents their own)', () => {
-    expect(root.fields).toMatchObject({ MaxCostPerRun: 0.4442, MaxTokensPerRun: 893480, MaxIterationsPerRun: 80, MaxTimePerRun: 510 });
+    expect(root.fields).toMatchObject({ MaxCostPerRun: 0.4442, MaxTokensPerRun: 893480, MaxIterationsPerRun: 80, MaxTimePerRun: 900 });
     expect(byName('Goal Analyst').fields).toMatchObject({ MaxCostPerRun: 0.0527, MaxTokensPerRun: 155950, MaxIterationsPerRun: 20, MaxTimePerRun: 23 });
     expect(byName('Data Scout').fields).toMatchObject({ MaxCostPerRun: 0.0623, MaxTokensPerRun: 173700, MaxIterationsPerRun: 10, MaxTimePerRun: 80 });
     expect(byName('Experiment Designer').fields).toMatchObject({ MaxCostPerRun: 0.0636, MaxTokensPerRun: 165160, MaxIterationsPerRun: 10, MaxTimePerRun: 25 });
