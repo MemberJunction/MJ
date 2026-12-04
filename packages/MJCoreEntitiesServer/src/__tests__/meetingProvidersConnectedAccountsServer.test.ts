@@ -1,7 +1,10 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     GetDataHooks,
     GetServerSecurityPredicates,
+    type IMetadataProvider,
     type PreRunViewHook,
     type RunViewParams,
     UserInfo,
@@ -12,6 +15,7 @@ import {
     USER_CONNECTED_ACCOUNT_ENTITY_NAME,
     USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
 } from '@memberjunction/core-entities';
+import { UserCache } from '@memberjunction/generic-database-provider';
 import {
     SERVER_MANAGED_TRANSCRIPT_FIELDS,
     type ServerManagedFieldState,
@@ -19,6 +23,7 @@ import {
 } from '../custom/MJTranscriptEntityServer.server';
 import {
     type ConnectedAccountFieldState,
+    PurgeConnectedAccountTokens,
     RegisterUserConnectedAccountReadSecurityHook,
     SERVER_MANAGED_CONNECTED_ACCOUNT_FIELDS,
     ValidateUserConnectedAccountClientMutation,
@@ -334,5 +339,61 @@ describe('MJUserConnectedAccountTokenEntityServer strict System-only access and 
             sysParams = h(sysParams, systemUser) as RunViewParams;
         }
         expect(GetServerSecurityPredicates(sysParams)).toHaveLength(0);
+    });
+});
+
+describe('ADV-3: PurgeConnectedAccountTokens fails closed when System user cannot be resolved', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('rejects immediately instead of falling back to the calling user when GetSystemUser returns null', async () => {
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(null);
+        vi.spyOn(UserCache.Instance, 'GetSystemUser').mockReturnValue(undefined);
+
+        const stubProvider = { ProviderType: 'Database' } as IMetadataProvider;
+        await expect(
+            PurgeConnectedAccountTokens(stubProvider, '33333333-3333-4333-8333-333333333333')
+        ).rejects.toThrow(/Unable to resolve System user context/);
+    });
+});
+
+describe('ADV-1: Both SQL Server and PostgreSQL migrations revoke all non-System grants on token vault', () => {
+    it('contains explicit REVOKE statements for cdp_UI, cdp_Developer, and cdp_Integration on SQL Server and PostgreSQL', () => {
+        const repoRoot = resolve(__dirname, '../../../..');
+        const ssSql = readFileSync(
+            resolve(repoRoot, 'migrations/v6/V202612041000__v6.3.x__Meeting_Providers_And_Connected_Accounts.sql'),
+            'utf8'
+        );
+        const pgSql = readFileSync(
+            resolve(repoRoot, 'migrations-pg/v6/V202612041000__v6.3.x__Meeting_Providers_And_Connected_Accounts.pg.sql'),
+            'utf8'
+        );
+
+        expect(ssSql).toContain(
+            'REVOKE SELECT ON [${flyway:defaultSchema}].[vwUserConnectedAccountTokens] FROM [cdp_UI], [cdp_Developer], [cdp_Integration];'
+        );
+        expect(ssSql).toContain(
+            'REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateUserConnectedAccountToken] FROM [cdp_UI], [cdp_Developer], [cdp_Integration];'
+        );
+        expect(ssSql).toContain(
+            'REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateUserConnectedAccountToken] FROM [cdp_UI], [cdp_Developer], [cdp_Integration];'
+        );
+        expect(ssSql).toContain(
+            'REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteUserConnectedAccountToken] FROM [cdp_UI], [cdp_Developer], [cdp_Integration];'
+        );
+        expect(ssSql).toContain(
+            'REVOKE SELECT ON [${flyway:defaultSchema}].[vwUserConnectedAccounts] FROM [cdp_Developer], [cdp_Integration];'
+        );
+
+        expect(pgSql).toContain(
+            'REVOKE SELECT ON __mj."vwUserConnectedAccountTokens" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";'
+        );
+        expect(pgSql).toContain(
+            "EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM \"cdp_UI\", \"cdp_Developer\", \"cdp_Integration\", PUBLIC', r.sig);"
+        );
+        expect(pgSql).toContain(
+            'REVOKE SELECT ON __mj."vwUserConnectedAccounts" FROM "cdp_Developer", "cdp_Integration";'
+        );
     });
 });

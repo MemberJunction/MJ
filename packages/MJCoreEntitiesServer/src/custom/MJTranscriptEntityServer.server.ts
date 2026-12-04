@@ -93,9 +93,6 @@ export class MJTranscriptEntityServer extends MJTranscriptEntity {
         if (isSystemUser) {
             return null;
         }
-        if (!user) {
-            return 'Authenticated user context is required to create or update a transcript.';
-        }
 
         const managedStates: ServerManagedFieldState[] = SERVER_MANAGED_TRANSCRIPT_FIELDS.map(name => {
             const field = typeof this.GetFieldByName === 'function' ? this.GetFieldByName(name) : undefined;
@@ -108,7 +105,7 @@ export class MJTranscriptEntityServer extends MJTranscriptEntity {
 
         return ValidateTranscriptServerManagedFields({
             isSaved: this.IsSaved,
-            isSystemUser,
+            isSystemUser: false,
             serverManagedFieldStates: managedStates,
         });
     }

@@ -25,8 +25,10 @@ SET standard_conforming_strings = on;
 /*    Microsoft 365, Google, Slack, Zoom), owner-only under Native DB RLS. */
 /* 3. UserConnectedAccountToken (MJ: User Connected Account Tokens): */
 /*    1:1 encrypted secret payload (Encrypt=1 via Base Encryption Key, */
-/*    IncludeInAPI=0, AllowDecryptInAPI=0, SendEncryptedValue=0, zero non-System */
-/*    grants, strict-deny Native DB RLS, ON DELETE CASCADE on disconnect). */
+/*    AllowCreateAPI/UpdateAPI/DeleteAPI/UserSearchAPI/Caching/TrackRecordChanges=0, */
+/*    AllowDecryptInAPI=0, SendEncryptedValue=0, zero non-System DB/entity grants, */
+/*    fail-closed GraphQL/PreRunView/InnerLoad guards, strict-deny Native DB RLS, */
+/*    ON DELETE CASCADE + unconditional purge on disconnect). */
 /* 4. Transcript additive columns: */
 /*    Nullable MeetingProviderID (FK -> MeetingProvider) and server-set */
 /*    ExternalTranscriptKey with filtered unique index when both are set. */
@@ -3960,3 +3962,160 @@ BEGIN
         UPDATE __mj."EntityField" SET "Sequence" = 21 WHERE "EntityID" = v_transcript_entity_id AND "Name" = 'MeetingProvider';
     END IF;
 END $$;
+
+-- ============================================================================
+-- Post-CodeGen Security Lockdown (Zero Non-System Token Vault Grants &
+-- Immediate Pre-Sync Hardening for UserConnectedAccount / Token / MeetingProvider)
+-- ============================================================================
+
+-- 1. Revoke all non-System database privileges on UserConnectedAccountToken objects
+REVOKE SELECT ON __mj."vwUserConnectedAccountTokens" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
+DO $$
+DECLARE
+    r RECORD;
+BEGIN
+    FOR r IN
+        SELECT p.oid::regprocedure AS sig
+        FROM pg_catalog.pg_proc p
+        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = '__mj'
+          AND p.proname IN (
+              'spCreateUserConnectedAccountToken',
+              'spUpdateUserConnectedAccountToken',
+              'spDeleteUserConnectedAccountToken'
+          )
+    LOOP
+        EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM "cdp_UI", "cdp_Developer", "cdp_Integration", PUBLIC', r.sig);
+    END LOOP;
+END $$;
+
+-- 2. Revoke Developer/Integration database privileges on owner-only UserConnectedAccount objects
+REVOKE SELECT ON __mj."vwUserConnectedAccounts" FROM "cdp_Developer", "cdp_Integration";
+DO $$
+DECLARE
+    r RECORD;
+BEGIN
+    FOR r IN
+        SELECT p.oid::regprocedure AS sig
+        FROM pg_catalog.pg_proc p
+        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = '__mj'
+          AND p.proname IN (
+              'spCreateUserConnectedAccount',
+              'spUpdateUserConnectedAccount',
+              'spDeleteUserConnectedAccount'
+          )
+    LOOP
+        EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM "cdp_Developer", "cdp_Integration", PUBLIC', r.sig);
+        EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO "cdp_UI"', r.sig);
+    END LOOP;
+END $$;
+
+-- 3. Lock down MJ: User Connected Account Tokens entity, field encryption, and parent relationship
+UPDATE __mj."Entity"
+SET "IncludeInAPI" = TRUE,
+    "AllowAllRowsAPI" = FALSE,
+    "AllowCreateAPI" = FALSE,
+    "AllowUpdateAPI" = FALSE,
+    "AllowDeleteAPI" = FALSE,
+    "AllowUserSearchAPI" = FALSE,
+    "AllowCaching" = FALSE,
+    "TrustServerCacheCompletely" = FALSE,
+    "TrackRecordChanges" = FALSE
+WHERE "ID" = '8ef0dde3-1b26-4be7-8b63-8819f5df9fad';
+
+UPDATE __mj."EntityField"
+SET "Encrypt" = TRUE,
+    "EncryptionKeyID" = (SELECT "ID" FROM __mj."EncryptionKey" WHERE "Name" = 'Base Encryption Key' LIMIT 1),
+    "AllowDecryptInAPI" = FALSE,
+    "SendEncryptedValue" = FALSE
+WHERE "EntityID" = '8ef0dde3-1b26-4be7-8b63-8819f5df9fad'
+  AND "Name" = 'EncryptedTokenJSON';
+
+UPDATE __mj."EntityRelationship"
+SET "DisplayInForm" = FALSE,
+    "BundleInAPI" = FALSE
+WHERE "EntityID" = 'b37e9516-3933-4b91-899b-9b192f025c71'
+  AND "RelatedEntityID" = '8ef0dde3-1b26-4be7-8b63-8819f5df9fad'
+  AND "RelatedEntityJoinField" = 'UserConnectedAccountID';
+
+-- 4. Seed owner-only RLS filter for MJ: User Connected Accounts (matches metadata/row-level-security-filters/)
+INSERT INTO __mj."RowLevelSecurityFilter" ("ID", "Name", "Description", "FilterText", "PlatformVariants")
+SELECT
+    '91f4d2c8-3a67-4e51-b8d2-6e4c1a9f7031',
+    'UI: User Connected Accounts - Owner Rows',
+    'Restricts UserConnectedAccount rows strictly to the owning user.',
+    '[UserID] = ''{{UserID}}''',
+    '{"FilterText":{"postgresql":"\"UserID\" = ''{{UserID}}''"},"_meta":{"translatedBy":"generator","sourceDialect":"sqlserver","verified":true}}'
+WHERE NOT EXISTS (
+    SELECT 1 FROM __mj."RowLevelSecurityFilter"
+    WHERE "ID" = '91f4d2c8-3a67-4e51-b8d2-6e4c1a9f7031' OR "Name" = 'UI: User Connected Accounts - Owner Rows'
+);
+
+-- 5. Lock down EntityPermission rows immediately (zero non-System grants on token vault, owner-only RLS on connected accounts)
+UPDATE __mj."EntityPermission" ep
+SET "CanRead" = FALSE, "CanCreate" = FALSE, "CanUpdate" = FALSE, "CanDelete" = FALSE
+FROM __mj."Role" r
+WHERE ep."RoleID" = r."ID"
+  AND ep."EntityID" = '8ef0dde3-1b26-4be7-8b63-8819f5df9fad'
+  AND r."Name" IN ('UI', 'Developer', 'Integration');
+
+UPDATE __mj."EntityPermission" ep
+SET "CanRead" = FALSE, "CanCreate" = FALSE, "CanUpdate" = FALSE, "CanDelete" = FALSE
+FROM __mj."Role" r
+WHERE ep."RoleID" = r."ID"
+  AND ep."EntityID" = 'b37e9516-3933-4b91-899b-9b192f025c71'
+  AND r."Name" IN ('Developer', 'Integration');
+
+UPDATE __mj."EntityPermission" ep
+SET "CanRead" = TRUE, "CanCreate" = TRUE, "CanUpdate" = TRUE, "CanDelete" = TRUE,
+    "ReadRLSFilterID" = '91f4d2c8-3a67-4e51-b8d2-6e4c1a9f7031',
+    "CreateRLSFilterID" = '91f4d2c8-3a67-4e51-b8d2-6e4c1a9f7031',
+    "UpdateRLSFilterID" = '91f4d2c8-3a67-4e51-b8d2-6e4c1a9f7031',
+    "DeleteRLSFilterID" = '91f4d2c8-3a67-4e51-b8d2-6e4c1a9f7031'
+FROM __mj."Role" r
+WHERE ep."RoleID" = r."ID"
+  AND ep."EntityID" = 'b37e9516-3933-4b91-899b-9b192f025c71'
+  AND r."Name" = 'UI';
+
+UPDATE __mj."EntityPermission" ep
+SET "CanRead" = TRUE, "CanCreate" = FALSE, "CanUpdate" = FALSE, "CanDelete" = FALSE
+FROM __mj."Role" r
+WHERE ep."RoleID" = r."ID"
+  AND ep."EntityID" = '73d6f8fb-f3b6-4894-b0ab-3a68f0864ef9'
+  AND r."Name" IN ('UI', 'Integration');
+
+UPDATE __mj."EntityPermission" ep
+SET "CanRead" = TRUE, "CanCreate" = TRUE, "CanUpdate" = TRUE, "CanDelete" = FALSE
+FROM __mj."Role" r
+WHERE ep."RoleID" = r."ID"
+  AND ep."EntityID" = '73d6f8fb-f3b6-4894-b0ab-3a68f0864ef9'
+  AND r."Name" = 'Developer';
+
+-- Ensure System role has full CRUD on all three entities
+INSERT INTO __mj."EntityPermission" ("ID", "EntityID", "RoleID", "Type", "CanRead", "CanCreate", "CanUpdate", "CanDelete")
+SELECT '5a1d7e23-4b89-4f01-9c2e-6a7b8d109e01', '73d6f8fb-f3b6-4894-b0ab-3a68f0864ef9', r."ID", 'Allow', TRUE, TRUE, TRUE, TRUE
+FROM __mj."Role" r
+WHERE r."Name" = 'System'
+  AND NOT EXISTS (
+      SELECT 1 FROM __mj."EntityPermission" ep
+      WHERE ep."EntityID" = '73d6f8fb-f3b6-4894-b0ab-3a68f0864ef9' AND ep."RoleID" = r."ID" AND ep."Type" = 'Allow'
+  );
+
+INSERT INTO __mj."EntityPermission" ("ID", "EntityID", "RoleID", "Type", "CanRead", "CanCreate", "CanUpdate", "CanDelete")
+SELECT '6b2e8f34-5c9a-4e12-ad3f-7b8c9e21af02', 'b37e9516-3933-4b91-899b-9b192f025c71', r."ID", 'Allow', TRUE, TRUE, TRUE, TRUE
+FROM __mj."Role" r
+WHERE r."Name" = 'System'
+  AND NOT EXISTS (
+      SELECT 1 FROM __mj."EntityPermission" ep
+      WHERE ep."EntityID" = 'b37e9516-3933-4b91-899b-9b192f025c71' AND ep."RoleID" = r."ID" AND ep."Type" = 'Allow'
+  );
+
+INSERT INTO __mj."EntityPermission" ("ID", "EntityID", "RoleID", "Type", "CanRead", "CanCreate", "CanUpdate", "CanDelete")
+SELECT '7c3f9045-6dab-4d23-be4a-8c9daf32b003', '8ef0dde3-1b26-4be7-8b63-8819f5df9fad', r."ID", 'Allow', TRUE, TRUE, TRUE, TRUE
+FROM __mj."Role" r
+WHERE r."Name" = 'System'
+  AND NOT EXISTS (
+      SELECT 1 FROM __mj."EntityPermission" ep
+      WHERE ep."EntityID" = '8ef0dde3-1b26-4be7-8b63-8819f5df9fad' AND ep."RoleID" = r."ID" AND ep."Type" = 'Allow'
+  );

@@ -12,6 +12,7 @@ import {
     Metadata,
     PreRunViewHook,
     RegisterDataHook,
+    RegisterEntitySingleRecordReadChecker,
     RunView,
     RunViewParams,
     UserInfo,
@@ -137,23 +138,29 @@ export function ValidateUserConnectedAccountClientMutation(params: {
 
 /**
  * Unconditionally deletes all `MJ: User Connected Account Tokens` rows for a connected account
- * using `System` authority. Called on disconnect (`Status -> 'Disconnected'`) and `Delete()`.
+ * using strict `System` authority (never falling back to the calling user), and verifies
+ * post-delete that zero token rows remain for the account.
  */
 export async function PurgeConnectedAccountTokens(
     provider: IMetadataProvider,
-    connectedAccountId: string,
-    fallbackUser: UserInfo | undefined
+    connectedAccountId: string
 ): Promise<number> {
-    const systemUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? fallbackUser;
-    if (!systemUser) {
-        throw new Error('Unable to resolve System user context to purge connected account tokens.');
+    const systemUser =
+        (await WellKnownUserSource.Instance.GetSystemUser(provider)) ??
+        UserCache.Instance.GetSystemUser() ??
+        null;
+    if (!systemUser || !isServerSystemUser(systemUser)) {
+        throw new Error(
+            `Unable to resolve System user context to purge connected account tokens for account ${connectedAccountId}.`
+        );
     }
 
     const rv = RunView.FromMetadataProvider(provider);
+    const filter = `UserConnectedAccountID='${EscapeSQLString(connectedAccountId)}'`;
     const lookup = await rv.RunView<MJUserConnectedAccountTokenEntity>(
         {
             EntityName: USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
-            ExtraFilter: `UserConnectedAccountID='${EscapeSQLString(connectedAccountId)}'`,
+            ExtraFilter: filter,
             ResultType: 'entity_object',
         },
         systemUser
@@ -175,6 +182,20 @@ export async function PurgeConnectedAccountTokens(
             );
         }
         deletedCount++;
+    }
+
+    const verify = await rv.RunView(
+        {
+            EntityName: USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
+            ExtraFilter: filter,
+            ResultType: 'count_only',
+        },
+        systemUser
+    );
+    if (!verify.Success || verify.TotalRowCount !== 0) {
+        throw new Error(
+            `Post-purge token verification failed for connected account ${connectedAccountId} (success=${verify.Success}, remaining=${verify.TotalRowCount}).`
+        );
     }
     return deletedCount;
 }
@@ -209,6 +230,22 @@ export function RegisterUserConnectedAccountReadSecurityHook(): void {
     };
 
     RegisterDataHook('PreRunView', hook);
+    RegisterEntitySingleRecordReadChecker(
+        USER_CONNECTED_ACCOUNT_ENTITY_NAME,
+        async (_provider, contextUser, _entityName, record) => {
+            if (isServerSystemUser(contextUser)) {
+                return true;
+            }
+            if (!contextUser?.ID) {
+                return false;
+            }
+            const rawUserId =
+                record && typeof record === 'object' && 'UserID' in record
+                    ? (record as { UserID?: string | null }).UserID
+                    : null;
+            return typeof rawUserId === 'string' && UUIDsEqual(rawUserId, contextUser.ID);
+        }
+    );
 }
 
 /**
@@ -284,7 +321,7 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
 
         if (transitioningToDisconnected) {
             try {
-                await PurgeConnectedAccountTokens(provider, this.ID, user);
+                await PurgeConnectedAccountTokens(provider, this.ID);
             } catch (error) {
                 const msg = error instanceof Error ? error.message : String(error);
                 LogError(
@@ -318,7 +355,7 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
 
         if (this.IsSaved && this.ID) {
             try {
-                await PurgeConnectedAccountTokens(provider, this.ID, user);
+                await PurgeConnectedAccountTokens(provider, this.ID);
             } catch (error) {
                 const msg = error instanceof Error ? error.message : String(error);
                 LogError(

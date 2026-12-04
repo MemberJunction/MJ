@@ -14,8 +14,10 @@
 --    Microsoft 365, Google, Slack, Zoom), owner-only under Native DB RLS.
 -- 3. UserConnectedAccountToken (MJ: User Connected Account Tokens):
 --    1:1 encrypted secret payload (Encrypt=1 via Base Encryption Key,
---    IncludeInAPI=0, AllowDecryptInAPI=0, SendEncryptedValue=0, zero non-System
---    grants, strict-deny Native DB RLS, ON DELETE CASCADE on disconnect).
+--    AllowCreateAPI/UpdateAPI/DeleteAPI/UserSearchAPI/Caching/TrackRecordChanges=0,
+--    AllowDecryptInAPI=0, SendEncryptedValue=0, zero non-System DB/entity grants,
+--    fail-closed GraphQL/PreRunView/InnerLoad guards, strict-deny Native DB RLS,
+--    ON DELETE CASCADE + unconditional purge on disconnect).
 -- 4. Transcript additive columns:
 --    Nullable MeetingProviderID (FK -> MeetingProvider) and server-set
 --    ExternalTranscriptKey with filtered unique index when both are set.
@@ -6585,4 +6587,135 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteUserConnectedAccount] TO [cd
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteUserConnectedAccount] FROM [cdp_Developer]
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteUserConnectedAccount] FROM [cdp_Integration]
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteUserConnectedAccount] TO [cdp_Developer], [cdp_Integration];
+GO
+
+-- =============================================================================
+-- Post-CodeGen Security Lockdown (Zero Non-System Token Vault Grants &
+-- Immediate Pre-Sync Hardening for UserConnectedAccount / Token / MeetingProvider)
+-- =============================================================================
+
+-- 1. Revoke all non-System database privileges on UserConnectedAccountToken objects
+REVOKE SELECT ON [${flyway:defaultSchema}].[vwUserConnectedAccountTokens] FROM [cdp_UI], [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateUserConnectedAccountToken] FROM [cdp_UI], [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateUserConnectedAccountToken] FROM [cdp_UI], [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteUserConnectedAccountToken] FROM [cdp_UI], [cdp_Developer], [cdp_Integration];
+
+-- 2. Revoke Developer/Integration database privileges on owner-only UserConnectedAccount objects
+REVOKE SELECT ON [${flyway:defaultSchema}].[vwUserConnectedAccounts] FROM [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateUserConnectedAccount] FROM [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateUserConnectedAccount] FROM [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteUserConnectedAccount] FROM [cdp_Developer], [cdp_Integration];
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spCreateUserConnectedAccount] TO [cdp_UI];
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spUpdateUserConnectedAccount] TO [cdp_UI];
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteUserConnectedAccount] TO [cdp_UI];
+
+-- 3. Lock down MJ: User Connected Account Tokens entity, field encryption, and parent relationship
+UPDATE [${flyway:defaultSchema}].[Entity]
+SET [IncludeInAPI] = 1,
+    [AllowAllRowsAPI] = 0,
+    [AllowCreateAPI] = 0,
+    [AllowUpdateAPI] = 0,
+    [AllowDeleteAPI] = 0,
+    [AllowUserSearchAPI] = 0,
+    [AllowCaching] = 0,
+    [TrustServerCacheCompletely] = 0,
+    [TrackRecordChanges] = 0
+WHERE [ID] = '8EF0DDE3-1B26-4BE7-8B63-8819F5DF9FAD';
+
+UPDATE [${flyway:defaultSchema}].[EntityField]
+SET [Encrypt] = 1,
+    [EncryptionKeyID] = (SELECT TOP 1 [ID] FROM [${flyway:defaultSchema}].[EncryptionKey] WHERE [Name] = N'Base Encryption Key'),
+    [AllowDecryptInAPI] = 0,
+    [SendEncryptedValue] = 0
+WHERE [EntityID] = '8EF0DDE3-1B26-4BE7-8B63-8819F5DF9FAD'
+  AND [Name] = N'EncryptedTokenJSON';
+
+UPDATE [${flyway:defaultSchema}].[EntityRelationship]
+SET [DisplayInForm] = 0,
+    [BundleInAPI] = 0
+WHERE [EntityID] = 'B37E9516-3933-4B91-899B-9B192F025C71'
+  AND [RelatedEntityID] = '8EF0DDE3-1B26-4BE7-8B63-8819F5DF9FAD'
+  AND [RelatedEntityJoinField] = N'UserConnectedAccountID';
+
+-- 4. Seed owner-only RLS filter for MJ: User Connected Accounts (matches metadata/row-level-security-filters/)
+INSERT INTO [${flyway:defaultSchema}].[RowLevelSecurityFilter] ([ID], [Name], [Description], [FilterText], [PlatformVariants])
+SELECT
+    '91F4D2C8-3A67-4E51-B8D2-6E4C1A9F7031',
+    N'UI: User Connected Accounts - Owner Rows',
+    N'Restricts UserConnectedAccount rows strictly to the owning user.',
+    N'[UserID] = ''{{UserID}}''',
+    N'{"FilterText":{"postgresql":"\"UserID\" = ''{{UserID}}''"},"_meta":{"translatedBy":"generator","sourceDialect":"sqlserver","verified":true}}'
+WHERE NOT EXISTS (
+    SELECT 1 FROM [${flyway:defaultSchema}].[RowLevelSecurityFilter]
+    WHERE [ID] = '91F4D2C8-3A67-4E51-B8D2-6E4C1A9F7031' OR [Name] = N'UI: User Connected Accounts - Owner Rows'
+);
+
+-- 5. Lock down EntityPermission rows immediately (zero non-System grants on token vault, owner-only RLS on connected accounts)
+UPDATE ep
+SET ep.[CanRead] = 0, ep.[CanCreate] = 0, ep.[CanUpdate] = 0, ep.[CanDelete] = 0
+FROM [${flyway:defaultSchema}].[EntityPermission] ep
+INNER JOIN [${flyway:defaultSchema}].[Role] r ON r.[ID] = ep.[RoleID]
+WHERE ep.[EntityID] = '8EF0DDE3-1B26-4BE7-8B63-8819F5DF9FAD'
+  AND r.[Name] IN (N'UI', N'Developer', N'Integration');
+
+UPDATE ep
+SET ep.[CanRead] = 0, ep.[CanCreate] = 0, ep.[CanUpdate] = 0, ep.[CanDelete] = 0
+FROM [${flyway:defaultSchema}].[EntityPermission] ep
+INNER JOIN [${flyway:defaultSchema}].[Role] r ON r.[ID] = ep.[RoleID]
+WHERE ep.[EntityID] = 'B37E9516-3933-4B91-899B-9B192F025C71'
+  AND r.[Name] IN (N'Developer', N'Integration');
+
+UPDATE ep
+SET ep.[CanRead] = 1, ep.[CanCreate] = 1, ep.[CanUpdate] = 1, ep.[CanDelete] = 1,
+    ep.[ReadRLSFilterID] = '91F4D2C8-3A67-4E51-B8D2-6E4C1A9F7031',
+    ep.[CreateRLSFilterID] = '91F4D2C8-3A67-4E51-B8D2-6E4C1A9F7031',
+    ep.[UpdateRLSFilterID] = '91F4D2C8-3A67-4E51-B8D2-6E4C1A9F7031',
+    ep.[DeleteRLSFilterID] = '91F4D2C8-3A67-4E51-B8D2-6E4C1A9F7031'
+FROM [${flyway:defaultSchema}].[EntityPermission] ep
+INNER JOIN [${flyway:defaultSchema}].[Role] r ON r.[ID] = ep.[RoleID]
+WHERE ep.[EntityID] = 'B37E9516-3933-4B91-899B-9B192F025C71'
+  AND r.[Name] = N'UI';
+
+UPDATE ep
+SET ep.[CanRead] = 1, ep.[CanCreate] = 0, ep.[CanUpdate] = 0, ep.[CanDelete] = 0
+FROM [${flyway:defaultSchema}].[EntityPermission] ep
+INNER JOIN [${flyway:defaultSchema}].[Role] r ON r.[ID] = ep.[RoleID]
+WHERE ep.[EntityID] = '73D6F8FB-F3B6-4894-B0AB-3A68F0864EF9'
+  AND r.[Name] IN (N'UI', N'Integration');
+
+UPDATE ep
+SET ep.[CanRead] = 1, ep.[CanCreate] = 1, ep.[CanUpdate] = 1, ep.[CanDelete] = 0
+FROM [${flyway:defaultSchema}].[EntityPermission] ep
+INNER JOIN [${flyway:defaultSchema}].[Role] r ON r.[ID] = ep.[RoleID]
+WHERE ep.[EntityID] = '73D6F8FB-F3B6-4894-B0AB-3A68F0864EF9'
+  AND r.[Name] = N'Developer';
+
+-- Ensure System role has full CRUD on all three entities
+INSERT INTO [${flyway:defaultSchema}].[EntityPermission] ([ID], [EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete])
+SELECT '5A1D7E23-4B89-4F01-9C2E-6A7B8D109E01', '73D6F8FB-F3B6-4894-B0AB-3A68F0864EF9', r.[ID], N'Allow', 1, 1, 1, 1
+FROM [${flyway:defaultSchema}].[Role] r
+WHERE r.[Name] = N'System'
+  AND NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission] ep
+      WHERE ep.[EntityID] = '73D6F8FB-F3B6-4894-B0AB-3A68F0864EF9' AND ep.[RoleID] = r.[ID] AND ep.[Type] = N'Allow'
+  );
+
+INSERT INTO [${flyway:defaultSchema}].[EntityPermission] ([ID], [EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete])
+SELECT '6B2E8F34-5C9A-4E12-AD3F-7B8C9E21AF02', 'B37E9516-3933-4B91-899B-9B192F025C71', r.[ID], N'Allow', 1, 1, 1, 1
+FROM [${flyway:defaultSchema}].[Role] r
+WHERE r.[Name] = N'System'
+  AND NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission] ep
+      WHERE ep.[EntityID] = 'B37E9516-3933-4B91-899B-9B192F025C71' AND ep.[RoleID] = r.[ID] AND ep.[Type] = N'Allow'
+  );
+
+INSERT INTO [${flyway:defaultSchema}].[EntityPermission] ([ID], [EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete])
+SELECT '7C3F9045-6DAB-4D23-BE4A-8C9DAF32B003', '8EF0DDE3-1B26-4BE7-8B63-8819F5DF9FAD', r.[ID], N'Allow', 1, 1, 1, 1
+FROM [${flyway:defaultSchema}].[Role] r
+WHERE r.[Name] = N'System'
+  AND NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission] ep
+      WHERE ep.[EntityID] = '8EF0DDE3-1B26-4BE7-8B63-8819F5DF9FAD' AND ep.[RoleID] = r.[ID] AND ep.[Type] = N'Allow'
+  );
+GO
 

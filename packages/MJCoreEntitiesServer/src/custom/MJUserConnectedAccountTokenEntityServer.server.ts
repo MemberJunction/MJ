@@ -10,6 +10,7 @@ import {
     IMetadataProvider,
     PreRunViewHook,
     RegisterDataHook,
+    RegisterEntitySingleRecordReadChecker,
     RunViewParams,
     UserInfo,
     WellKnownUserSource,
@@ -85,6 +86,10 @@ export function RegisterUserConnectedAccountTokenReadSecurityHook(): void {
     };
 
     RegisterDataHook('PreRunView', hook);
+    RegisterEntitySingleRecordReadChecker(
+        USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
+        async (_provider, contextUser) => isStrictSystemUser(contextUser)
+    );
 }
 
 /**
