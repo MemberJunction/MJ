@@ -242,6 +242,22 @@ check("sp_addextendedproperty TABLE-level → COMMENT ON TABLE",
       must_contain=['COMMENT ON TABLE ${flyway:defaultSchema}."Widget" IS'],
       must_not_contain=["sp_addextendedproperty"])
 
+check("sp_updateextendedproperty COLUMN → the same COMMENT ON COLUMN (COMMENT ON overwrites)",
+      """EXEC sp_updateextendedproperty
+           @name = N'MS_Description', @value = N'Updated text; with a semicolon',
+           @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
+           @level1type = N'TABLE',  @level1name = N'AIAgentRelationship',
+           @level2type = N'COLUMN', @level2name = N'MessageMode';
+GO
+EXEC sp_updateextendedproperty
+           @name = N'MS_Description', @value = N'Second',
+           @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
+           @level1type = N'TABLE',  @level1name = N'AIAgent',
+           @level2type = N'COLUMN', @level2name = N'PayloadUpstreamPaths';""",
+      must_contain=['COMMENT ON COLUMN ${flyway:defaultSchema}."AIAgentRelationship"."MessageMode" IS \'Updated text; with a semicolon\'',
+                    'COMMENT ON COLUMN ${flyway:defaultSchema}."AIAgent"."PayloadUpstreamPaths" IS \'Second\''],
+      must_not_contain=["sp_updateextendedproperty", "@value"])
+
 # --- Envelope boundary: semicolon INSIDE an sp_addextendedproperty value -----
 # A `;` in the description must NOT terminate the envelope early (else it cuts the
 # statement and corrupts every later gap boundary, dropping real DDL like the table after).
