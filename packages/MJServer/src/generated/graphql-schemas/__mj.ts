@@ -18,7 +18,7 @@ import { mj_core_schema } from '../../config.js';
 
 
 
-import { MJAIActionEntity, MJAIAgentActionEntity, MJAIAgentArtifactTypeEntity, MJAIAgentCategoryEntity, MJAIAgentChannelEntity, MJAIAgentClientToolEntity, MJAIAgentCoAgentEntity, MJAIAgentConfigurationEntity, MJAIAgentContextItemEntity, MJAIAgentCredentialEntity, MJAIAgentDataSourceEntity, MJAIAgentExampleEntity, MJAIAgentHarnessEntity, MJAIAgentLearningCycleProposalSourceEntity, MJAIAgentLearningCycleProposalEntity, MJAIAgentLearningCycleEntity, MJAIAgentModalityEntity, MJAIAgentModelEntity, MJAIAgentNoteSourceEntity, MJAIAgentNoteTypeEntity, MJAIAgentNoteEntity, MJAIAgentPermissionEntity, MJAIAgentPersonaEntity, MJAIAgentPromptEntity, MJAIAgentRelationshipEntity, MJAIAgentRequestTypeEntity, MJAIAgentRequestEntity, MJAIAgentRhythmTemplateEntity, MJAIAgentRubricEntity, MJAIAgentRunMediaEntity, MJAIAgentRunStepEntity, MJAIAgentRunEntity, MJAIAgentSearchScopeEntity, MJAIAgentSessionBridgeParticipantEntity, MJAIAgentSessionBridgeEntity, MJAIAgentSessionChannelEntity, MJAIAgentSessionRecordingShardEntity, MJAIAgentSessionEntity, MJAIAgentSkillEntity, MJAIAgentStepPathEntity, MJAIAgentStepTypeEntity, MJAIAgentStepEntity, MJAIAgentSuggestionEntity, MJAIAgentTypeEntity, MJAIAgentUserPolicyEntity, MJAIAgentEntity, MJAIArchitectureEntity, MJAIBridgeAgentIdentityEntity, MJAIBridgeProviderChannelEntity, MJAIBridgeProviderEntity, MJAIClientToolDefinitionEntity, MJAIConfigurationParamEntity, MJAIConfigurationEntity, MJAICredentialBindingEntity, MJAIModalityEntity, MJAIModelActionEntity, MJAIModelArchitectureEntity, MJAIModelCostEntity, MJAIModelModalityEntity, MJAIModelPersonaEntity, MJAIModelPriceTypeEntity, MJAIModelPriceUnitTypeEntity, MJAIModelTypeEntity, MJAIModelVendorEntity, MJAIModelEntity, MJAIPersonaVendorEntity, MJAIPersonaEntity, MJAIPromptCategoryEntity, MJAIPromptModelEntity, MJAIPromptRunMediaEntity, MJAIPromptRunEntity, MJAIPromptTypeEntity, MJAIPromptEntity, MJAIRemoteBrowserProviderEntity, MJAIResultCacheEntity, MJAISkillActionEntity, MJAISkillPermissionEntity, MJAISkillSearchScopeEntity, MJAISkillSubAgentEntity, MJAISkillEntity, MJAIUsageTypeEntity, MJAIVendorTypeDefinitionEntity, MJAIVendorTypeEntity, MJAIVendorEntity, MJAPIApplicationScopeEntity, MJAPIApplicationEntity, MJAPIKeyApplicationEntity, MJAPIKeyScopeEntity, MJAPIKeyUsageLogEntity, MJAPIKeyEntity, MJAPIScopeEntity, MJAccessControlRuleEntity, MJActionAuthorizationEntity, MJActionCategoryEntity, MJActionContextTypeEntity, MJActionContextEntity, MJActionExecutionLogEntity, MJActionFilterEntity, MJActionLibraryEntity, MJActionParamEntity, MJActionResultCodeEntity, MJActionEntity, MJAgentChannelParticipantEntity, MJAgentChannelEntity, MJAgentDecisionLogEntity, MJApplicationEntityEntity, MJApplicationRoleEntity, MJApplicationSettingEntity, MJApplicationEntity, MJArchiveConfigurationEntityEntity, MJArchiveConfigurationEntity, MJArchiveRunDetailEntity, MJArchiveRunEntity, MJArtifactGuestShareLinkEntity, MJArtifactPermissionEntity, MJArtifactTypeEntity, MJArtifactUseEntity, MJArtifactVersionAttributeEntity, MJArtifactVersionEntity, MJArtifactWorkingStateEntity, MJArtifactEntity, MJAuditLogTypeEntity, MJAuditLogEntity, MJAuthenticationProviderEntity, MJAuthorizationRoleEntity, MJAuthorizationEntity, MJBrandKitAssetEntity, MJBrandKitEntity, MJCalendarEventLinkEntity, MJCalendarSyncStateEntity, MJClusterAnalysisEntity, MJClusterAnalysisClusterEntity, MJCollectionArtifactEntity, MJCollectionPermissionEntity, MJCollectionEntity, MJCommentTypeEntity, MJCommentEntity, MJCommunicationActivityEntity, MJCommunicationBaseMessageTypeEntity, MJCommunicationComplianceRegimeJurisdictionEntity, MJCommunicationComplianceRegimeRuleEntity, MJCommunicationComplianceRegimeEntity, MJCommunicationComplianceRuleTypeEntity, MJCommunicationConsentAuditLogEntity, MJCommunicationEndpointPrincipalEntity, MJCommunicationEndpointEntity, MJCommunicationLogEntity, MJCommunicationPreferenceEntity, MJCommunicationPrincipalPreferenceEntity, MJCommunicationPrincipalEntity, MJCommunicationProviderEventEntity, MJCommunicationProviderMessageTypeEntity, MJCommunicationProviderEntity, MJCommunicationRunChunkEntity, MJCommunicationRunEntity, MJCommunicationSenderPermissionEntity, MJCommunicationSenderTypeEntity, MJCommunicationSenderEntity, MJCommunicationSendingDomainEntity, MJCommunicationSuppressionPolicyEntity, MJCommunicationSuppressionEntity, MJCompanyEntity, MJCompanyIntegrationEntityMapEntity, MJCompanyIntegrationFieldMapEntity, MJCompanyIntegrationObjectFieldEntity, MJCompanyIntegrationObjectEntity, MJCompanyIntegrationRecordMapEntity, MJCompanyIntegrationRunAPILogEntity, MJCompanyIntegrationRunDetailEntity, MJCompanyIntegrationRunEntity, MJCompanyIntegrationSyncWatermarkEntity, MJCompanyIntegrationEntity, MJComponentDependencyEntity, MJComponentLibraryEntity, MJComponentLibraryLinkEntity, MJComponentRegistryEntity, MJComponentEntity, MJContentFileTypeEntity, MJContentItemAttributeEntity, MJContentItemChunkEntity, MJContentItemDuplicateEntity, MJContentItemTagEntity, MJContentItemEntity, MJContentProcessRunDetailEntity, MJContentProcessRunPromptRunEntity, MJContentProcessRunEntity, MJContentSourceParamEntity, MJContentSourceTypeParamEntity, MJContentSourceTypeEntity, MJContentSourceEntity, MJContentTypeAttributeEntity, MJContentTypeEntity, MJConversationArtifactPermissionEntity, MJConversationArtifactVersionEntity, MJConversationArtifactEntity, MJConversationBranchEntity, MJConversationCompactionRunEntity, MJConversationDetailArtifactEntity, MJConversationDetailAttachmentEntity, MJConversationDetailRatingEntity, MJConversationDetailEntity, MJConversationSkillEntity, MJConversationTypeEntity, MJConversationWidgetInstanceEntity, MJConversationEntity, MJCountryEntity, MJCredentialCategoryEntity, MJCredentialTypeEntity, MJCredentialEntity, MJDashboardCategoryEntity, MJDashboardCategoryLinkEntity, MJDashboardCategoryPermissionEntity, MJDashboardPartTypeEntity, MJDashboardPermissionEntity, MJDashboardUserPreferenceEntity, MJDashboardUserStateEntity, MJDashboardEntity, MJDataContextItemEntity, MJDataContextEntity, MJDatasetItemEntity, MJDatasetEntity, MJDiagnosticBundleEntity, MJDiagnosticSenderRegistrationEntity, MJDiagnosticSessionChunkEntity, MJDiagnosticSessionEntity, MJDocumentSequenceCounterEntity, MJDuplicateRunDetailMatchEntity, MJDuplicateRunDetailEntity, MJDuplicateRunEntity, MJEmployeeCompanyIntegrationEntity, MJEmployeeRoleEntity, MJEmployeeSkillEntity, MJEmployeeEntity, MJEncryptionAlgorithmEntity, MJEncryptionKeySourceEntity, MJEncryptionKeyEntity, MJEntityEntity, MJEntityAIActionEntity, MJEntityActionFilterEntity, MJEntityActionInvocationTypeEntity, MJEntityActionInvocationEntity, MJEntityActionParamEntity, MJEntityActionEntity, MJEntityAlternateBaseViewEntity, MJEntityCommunicationFieldEntity, MJEntityCommunicationMessageTypeEntity, MJEntityDocumentRunEntity, MJEntityDocumentSettingEntity, MJEntityDocumentTypeEntity, MJEntityDocumentEntity, MJEntityFieldPermissionEntity, MJEntityFieldValueEntity, MJEntityFieldEntity, MJEntityFormContributionEntity, MJEntityFormOverrideEntity, MJEntityIndexFieldEntity, MJEntityIndexEntity, MJEntityOrganicKeyRelatedEntityEntity, MJEntityOrganicKeyEntity, MJEntityPermissionEntity, MJEntityRecordDocumentEntity, MJEntityRelationshipDisplayComponentEntity, MJEntityRelationshipEntity, MJEntitySettingEntity, MJEntityUniqueKeyEntity, MJEnvironmentEntity, MJErrorLogEntity, MJExperimentSessionIterationEntity, MJExperimentSessionEntity, MJExperimentEntity, MJExplorerNavigationItemEntity, MJExternalDataSourceTypeEntity, MJExternalDataSourceEntity, MJFeaturePipelineRederivationLeaseEntity, MJFeaturePipelineTypeEntity, MJFeaturePipelineVersionEntity, MJFeatureValueCacheEntity, MJFeatureValueEntity, MJFieldSuggestionEntity, MJFileCategoryEntity, MJFileEntityRecordLinkEntity, MJFileStorageAccountPermissionEntity, MJFileStorageAccountEntity, MJFileStorageProviderEntity, MJFileEntity, MJFormChromeRuleEntity, MJGeneratedCodeCategoryEntity, MJGeneratedCodeEntity, MJGraphAuthorityTierEntity, MJGraphConceptTypeEntity, MJGraphConceptEntity, MJGraphDecisionClassEntity, MJGraphEdgeProviderEntity, MJGraphEdgeTypeEndpointEntity, MJGraphEdgeTypeEntity, MJGraphEdgeEntity, MJGraphLinkEntity, MJGraphPermissionEntity, MJGraphTypeEntity, MJGraphEntity, MJIdentityClaimTypeEntity, MJIdentityClaimEntity, MJInstanceConfigurationEntity, MJIntegrationObjectFieldEntity, MJIntegrationObjectEntity, MJIntegrationSourceTypeEntity, MJIntegrationURLFormatEntity, MJIntegrationEntity, MJInteractionEventEntity, MJInteractionLinkEntity, MJInteractionOfferEntity, MJInteractionEntity, MJJurisdictionMemberEntity, MJJurisdictionEntity, MJKnowledgeHubSavedSearchEntity, MJvwLatestFeatureValuesEntity, MJLibraryEntity, MJLibraryItemEntity, MJListCategoryEntity, MJListDetailEntity, MJListInvitationEntity, MJListShareEntity, MJListEntity, MJMCPServerConnectionPermissionEntity, MJMCPServerConnectionToolEntity, MJMCPServerConnectionEntity, MJMCPServerToolEntity, MJMCPServerEntity, MJMCPToolExecutionLogEntity, MJMCPToolFavoriteEntity, MJMLAlgorithmUseCaseRankingEntity, MJMLAlgorithmUseCaseEntity, MJMLAlgorithmEntity, MJMLBuildApprovalClaimEntity, MJMLEvaluationProtocolEntity, MJMLModelPublishRecordEntity, MJMLModelScoringBindingEntity, MJMLModelEntity, MJMLMonitoringResultEntity, MJMLOutputBindingEntity, MJMLPredictionUnitEntity, MJMLScoringRunEntity, MJMLSearchStrategyComparisonEntity, MJMLTrainingPipelineEntity, MJMLTrainingRunEntity, MJMLTrainingSnapshotEntity, MJMagicLinkInviteAllowedDomainEntity, MJMagicLinkInviteAllowedPathEntity, MJMagicLinkInviteApplicationEntity, MJMagicLinkInviteRoleEntity, MJMagicLinkInviteEntity, MJMagicLinkRedemptionEntity, MJMaterializedResultQueryEntity, MJMaterializedResultEntity, MJMeetingParticipantEntity, MJMeetingEntity, MJNumberPoolEntity, MJOAuthAuthServerMetadataCacheEntity, MJOAuthAuthorizationStateEntity, MJOAuthClientRegistrationEntity, MJOAuthTokenEntity, MJOpenAppDependencyEntity, MJOpenAppInstallHistoryEntity, MJOpenAppEntity, MJOutputDeliveryTypeEntity, MJOutputFormatTypeEntity, MJPermissionDomainEntity, MJPhoneNumberEntity, MJProcessRunDetailEntity, MJProcessRunEntity, MJProjectEntity, MJPublicLinkEntity, MJQueryEntity, MJQueryCategoryEntity, MJQueryDependencyEntity, MJQueryEntityEntity, MJQueryFieldEntity, MJQueryParameterEntity, MJQueryPermissionEntity, MJQuerySQLEntity, MJQueueTaskEntity, MJQueueTypeEntity, MJQueueEntity, MJRSUPendingWorkEntity, MJRecommendationItemEntity, MJRecommendationProviderEntity, MJRecommendationRunEntity, MJRecommendationEntity, MJRecordArtifactEntity, MJRecordChangeReplayRunEntity, MJRecordChangeEntity, MJRecordCloneLogItemEntity, MJRecordCloneLogEntity, MJRecordGeoCodeEntity, MJRecordLinkEntity, MJRecordMergeDeletionLogEntity, MJRecordMergeLogEntity, MJRecordProcessCategoryEntity, MJRecordProcessWatermarkEntity, MJRecordProcessEntity, MJRemoteOperationCategoryEntity, MJRemoteOperationEntity, MJResourceLinkEntity, MJResourcePermissionEntity, MJResourceTypeEntity, MJRoleEntity, MJRowLevelSecurityFilterEntity, MJRubricBandEntity, MJRubricCategoryEntity, MJRubricCriterionEntity, MJRubricCriterionLevelEntity, MJRubricEvaluationScoreEntity, MJRubricEvaluationEntity, MJRubricScaleLevelEntity, MJRubricScaleEntity, MJRubricVersionEntity, MJRubricEntity, MJSQLDialectEntity, MJScheduledJobRunEntity, MJScheduledJobTypeEntity, MJScheduledJobEntity, MJSchemaInfoEntity, MJScopedNotificationConfigEntity, MJScopedPromptConfigEntity, MJScopedPromptPartEntity, MJSearchExecutionLogEntity, MJSearchProviderEntity, MJSearchScopeEntityEntity, MJSearchScopeExternalIndexEntity, MJSearchScopeGraphEntity, MJSearchScopePermissionEntity, MJSearchScopeProviderEntity, MJSearchScopeStorageAccountEntity, MJSearchScopeTestQueryEntity, MJSearchScopeEntity, MJSignatureAccountEntity, MJSignatureProviderEntity, MJSignatureRequestDocumentEntity, MJSignatureRequestLogEntity, MJSignatureRequestRecipientEntity, MJSignatureRequestEntity, MJSkillEntity, MJStateProvinceEntity, MJTagAuditLogEntity, MJTagCoOccurrenceEntity, MJTagScopeEntity, MJTagSuggestionEntity, MJTagSynonymEntity, MJTaggedItemEntity, MJTagEntity, MJTaskDependencyEntity, MJTaskTypeEntity, MJTaskEntity, MJTemplateCategoryEntity, MJTemplateContentTypeEntity, MJTemplateContentEntity, MJTemplateParamEntity, MJTemplateEntity, MJTestRubricEntity, MJTestRunFeedbackEntity, MJTestRunOutputTypeEntity, MJTestRunOutputEntity, MJTestRunEntity, MJTestSuiteRunEntity, MJTestSuiteTestEntity, MJTestSuiteEntity, MJTestTypeEntity, MJTestEntity, MJThemeEntity, MJUserApplicationEntityEntity, MJUserApplicationEntity, MJUserFavoriteEntity, MJUserNotificationPreferenceEntity, MJUserNotificationTypeEntity, MJUserNotificationEntity, MJUserRecordLogEntity, MJUserRoleEntity, MJUserRoutineRecipientEntity, MJUserRoutineRunEntity, MJUserRoutineEntity, MJUserSettingEntity, MJUserViewCategoryEntity, MJUserViewRunDetailEntity, MJUserViewRunEntity, MJUserViewEntity, MJUserEntity, MJVectorDatabaseEntity, MJVectorIndexEntity, MJVersionInstallationEntity, MJVersionLabelItemEntity, MJVersionLabelRestoreEntity, MJVersionLabelEntity, MJVideoArchetypeEntity, MJViewTypeEntity, MJWebSearchProviderEntity, MJWorkQueueDeduplicationEntity, MJWorkQueueDeliveryEntity, MJWorkQueueMessageEntity, MJWorkQueueSubscriptionEntity, MJWorkQueueTopicEntity, MJWorkQueueTransportEntity, MJWorkspaceItemEntity, MJWorkspaceEntity } from '@memberjunction/core-entities';
+import { MJAIActionEntity, MJAIAgentActionEntity, MJAIAgentArtifactTypeEntity, MJAIAgentCategoryEntity, MJAIAgentChannelEntity, MJAIAgentClientToolEntity, MJAIAgentCoAgentEntity, MJAIAgentConfigurationEntity, MJAIAgentContextItemEntity, MJAIAgentCredentialEntity, MJAIAgentDataSourceEntity, MJAIAgentExampleEntity, MJAIAgentHarnessEntity, MJAIAgentLearningCycleProposalSourceEntity, MJAIAgentLearningCycleProposalEntity, MJAIAgentLearningCycleEntity, MJAIAgentModalityEntity, MJAIAgentModelEntity, MJAIAgentNoteSourceEntity, MJAIAgentNoteTypeEntity, MJAIAgentNoteEntity, MJAIAgentPermissionEntity, MJAIAgentPersonaEntity, MJAIAgentPromptEntity, MJAIAgentRelationshipEntity, MJAIAgentRequestTypeEntity, MJAIAgentRequestEntity, MJAIAgentRhythmTemplateEntity, MJAIAgentRubricEntity, MJAIAgentRunMediaEntity, MJAIAgentRunStepEntity, MJAIAgentRunEntity, MJAIAgentSearchScopeEntity, MJAIAgentSessionBridgeParticipantEntity, MJAIAgentSessionBridgeEntity, MJAIAgentSessionChannelEntity, MJAIAgentSessionRecordingShardEntity, MJAIAgentSessionEntity, MJAIAgentSkillEntity, MJAIAgentStepPathEntity, MJAIAgentStepTypeEntity, MJAIAgentStepEntity, MJAIAgentSuggestionEntity, MJAIAgentTypeEntity, MJAIAgentUserPolicyEntity, MJAIAgentEntity, MJAIArchitectureEntity, MJAIBridgeAgentIdentityEntity, MJAIBridgeProviderChannelEntity, MJAIBridgeProviderEntity, MJAIClientToolDefinitionEntity, MJAIConfigurationParamEntity, MJAIConfigurationEntity, MJAICredentialBindingEntity, MJAIModalityEntity, MJAIModelActionEntity, MJAIModelArchitectureEntity, MJAIModelCostEntity, MJAIModelModalityEntity, MJAIModelPersonaEntity, MJAIModelPriceTypeEntity, MJAIModelPriceUnitTypeEntity, MJAIModelTypeEntity, MJAIModelVendorEntity, MJAIModelEntity, MJAIPersonaVendorEntity, MJAIPersonaEntity, MJAIPromptCategoryEntity, MJAIPromptModelEntity, MJAIPromptRunMediaEntity, MJAIPromptRunEntity, MJAIPromptTypeEntity, MJAIPromptEntity, MJAIRemoteBrowserProviderEntity, MJAIResultCacheEntity, MJAISkillActionEntity, MJAISkillPermissionEntity, MJAISkillSearchScopeEntity, MJAISkillSubAgentEntity, MJAISkillEntity, MJAIUsageTypeEntity, MJAIVendorTypeDefinitionEntity, MJAIVendorTypeEntity, MJAIVendorEntity, MJAPIApplicationScopeEntity, MJAPIApplicationEntity, MJAPIKeyApplicationEntity, MJAPIKeyScopeEntity, MJAPIKeyUsageLogEntity, MJAPIKeyEntity, MJAPIScopeEntity, MJAccessControlRuleEntity, MJActionAuthorizationEntity, MJActionCategoryEntity, MJActionContextTypeEntity, MJActionContextEntity, MJActionExecutionLogEntity, MJActionFilterEntity, MJActionLibraryEntity, MJActionParamEntity, MJActionResultCodeEntity, MJActionEntity, MJAgentChannelParticipantEntity, MJAgentChannelEntity, MJAgentDecisionLogEntity, MJApplicationEntityEntity, MJApplicationRoleEntity, MJApplicationSettingEntity, MJApplicationEntity, MJArchiveConfigurationEntityEntity, MJArchiveConfigurationEntity, MJArchiveRunDetailEntity, MJArchiveRunEntity, MJArtifactGuestShareLinkEntity, MJArtifactPermissionEntity, MJArtifactTypeEntity, MJArtifactUseEntity, MJArtifactVersionAttributeEntity, MJArtifactVersionEntity, MJArtifactWorkingStateEntity, MJArtifactEntity, MJAuditLogTypeEntity, MJAuditLogEntity, MJAuthenticationProviderEntity, MJAuthorizationRoleEntity, MJAuthorizationEntity, MJBrandKitAssetEntity, MJBrandKitEntity, MJCalendarEventLinkEntity, MJCalendarSyncStateEntity, MJClusterAnalysisEntity, MJClusterAnalysisClusterEntity, MJCollectionArtifactEntity, MJCollectionPermissionEntity, MJCollectionEntity, MJCommentTypeEntity, MJCommentEntity, MJCommunicationActivityEntity, MJCommunicationBaseMessageTypeEntity, MJCommunicationComplianceRegimeJurisdictionEntity, MJCommunicationComplianceRegimeRuleEntity, MJCommunicationComplianceRegimeEntity, MJCommunicationComplianceRuleTypeEntity, MJCommunicationConsentAuditLogEntity, MJCommunicationEndpointPrincipalEntity, MJCommunicationEndpointEntity, MJCommunicationLogEntity, MJCommunicationPreferenceEntity, MJCommunicationPrincipalPreferenceEntity, MJCommunicationPrincipalEntity, MJCommunicationProviderEventEntity, MJCommunicationProviderMessageTypeEntity, MJCommunicationProviderEntity, MJCommunicationRunChunkEntity, MJCommunicationRunEntity, MJCommunicationSenderPermissionEntity, MJCommunicationSenderTypeEntity, MJCommunicationSenderEntity, MJCommunicationSendingDomainEntity, MJCommunicationSuppressionPolicyEntity, MJCommunicationSuppressionEntity, MJCompanyEntity, MJCompanyIntegrationEntityMapEntity, MJCompanyIntegrationFieldMapEntity, MJCompanyIntegrationObjectFieldEntity, MJCompanyIntegrationObjectEntity, MJCompanyIntegrationRecordMapEntity, MJCompanyIntegrationRunAPILogEntity, MJCompanyIntegrationRunDetailEntity, MJCompanyIntegrationRunEntity, MJCompanyIntegrationSyncWatermarkEntity, MJCompanyIntegrationEntity, MJComponentDependencyEntity, MJComponentLibraryEntity, MJComponentLibraryLinkEntity, MJComponentRegistryEntity, MJComponentEntity, MJContentFileTypeEntity, MJContentItemAttributeEntity, MJContentItemChunkEntity, MJContentItemDuplicateEntity, MJContentItemTagEntity, MJContentItemEntity, MJContentProcessRunDetailEntity, MJContentProcessRunPromptRunEntity, MJContentProcessRunEntity, MJContentSourceParamEntity, MJContentSourceTypeParamEntity, MJContentSourceTypeEntity, MJContentSourceEntity, MJContentTypeAttributeEntity, MJContentTypeEntity, MJConversationArtifactPermissionEntity, MJConversationArtifactVersionEntity, MJConversationArtifactEntity, MJConversationBranchEntity, MJConversationCompactionRunEntity, MJConversationDetailArtifactEntity, MJConversationDetailAttachmentEntity, MJConversationDetailRatingEntity, MJConversationDetailEntity, MJConversationSkillEntity, MJConversationTypeEntity, MJConversationWidgetInstanceEntity, MJConversationEntity, MJCountryEntity, MJCredentialCategoryEntity, MJCredentialTypeEntity, MJCredentialEntity, MJDashboardCategoryEntity, MJDashboardCategoryLinkEntity, MJDashboardCategoryPermissionEntity, MJDashboardPartTypeEntity, MJDashboardPermissionEntity, MJDashboardUserPreferenceEntity, MJDashboardUserStateEntity, MJDashboardEntity, MJDataContextItemEntity, MJDataContextEntity, MJDatasetItemEntity, MJDatasetEntity, MJDiagnosticBundleEntity, MJDiagnosticSenderRegistrationEntity, MJDiagnosticSessionChunkEntity, MJDiagnosticSessionEntity, MJDocumentSequenceCounterEntity, MJDuplicateRunDetailMatchEntity, MJDuplicateRunDetailEntity, MJDuplicateRunEntity, MJEmployeeCompanyIntegrationEntity, MJEmployeeRoleEntity, MJEmployeeSkillEntity, MJEmployeeEntity, MJEncryptionAlgorithmEntity, MJEncryptionKeySourceEntity, MJEncryptionKeyEntity, MJEntityEntity, MJEntityAIActionEntity, MJEntityActionFilterEntity, MJEntityActionInvocationTypeEntity, MJEntityActionInvocationEntity, MJEntityActionParamEntity, MJEntityActionEntity, MJEntityAlternateBaseViewEntity, MJEntityCommunicationFieldEntity, MJEntityCommunicationMessageTypeEntity, MJEntityDocumentRunEntity, MJEntityDocumentSettingEntity, MJEntityDocumentTypeEntity, MJEntityDocumentEntity, MJEntityFieldPermissionEntity, MJEntityFieldValueEntity, MJEntityFieldEntity, MJEntityFormContributionEntity, MJEntityFormOverrideEntity, MJEntityIndexFieldEntity, MJEntityIndexEntity, MJEntityOrganicKeyRelatedEntityEntity, MJEntityOrganicKeyEntity, MJEntityPermissionEntity, MJEntityRecordDocumentEntity, MJEntityRelationshipDisplayComponentEntity, MJEntityRelationshipEntity, MJEntitySettingEntity, MJEntityUniqueKeyEntity, MJEnvironmentEntity, MJErrorLogEntity, MJExperimentSessionIterationEntity, MJExperimentSessionEntity, MJExperimentEntity, MJExplorerNavigationItemEntity, MJExternalDataSourceTypeEntity, MJExternalDataSourceEntity, MJFeaturePipelineRederivationLeaseEntity, MJFeaturePipelineTypeEntity, MJFeaturePipelineVersionEntity, MJFeatureValueCacheEntity, MJFeatureValueEntity, MJFieldSuggestionEntity, MJFileCategoryEntity, MJFileEntityRecordLinkEntity, MJFileStorageAccountPermissionEntity, MJFileStorageAccountEntity, MJFileStorageProviderEntity, MJFileEntity, MJFormChromeRuleEntity, MJGeneratedCodeCategoryEntity, MJGeneratedCodeEntity, MJGraphAuthorityTierEntity, MJGraphConceptTypeEntity, MJGraphConceptEntity, MJGraphDecisionClassEntity, MJGraphEdgeProviderEntity, MJGraphEdgeTypeEndpointEntity, MJGraphEdgeTypeEntity, MJGraphEdgeEntity, MJGraphExtractionEvaluationItemEntity, MJGraphExtractionEvaluationRunEntity, MJGraphLinkEntity, MJGraphMetricTriggerEventEntity, MJGraphMetricTriggerEntity, MJGraphPermissionEntity, MJGraphScorecardMeasureEntity, MJGraphScorecardRunEntity, MJGraphTypeEntity, MJGraphEntity, MJIdentityClaimTypeEntity, MJIdentityClaimEntity, MJInstanceConfigurationEntity, MJIntegrationObjectFieldEntity, MJIntegrationObjectEntity, MJIntegrationSourceTypeEntity, MJIntegrationURLFormatEntity, MJIntegrationEntity, MJInteractionEventEntity, MJInteractionLinkEntity, MJInteractionOfferEntity, MJInteractionEntity, MJJurisdictionMemberEntity, MJJurisdictionEntity, MJKnowledgeHubSavedSearchEntity, MJvwLatestFeatureValuesEntity, MJLibraryEntity, MJLibraryItemEntity, MJListCategoryEntity, MJListDetailEntity, MJListInvitationEntity, MJListShareEntity, MJListEntity, MJMCPServerConnectionPermissionEntity, MJMCPServerConnectionToolEntity, MJMCPServerConnectionEntity, MJMCPServerToolEntity, MJMCPServerEntity, MJMCPToolExecutionLogEntity, MJMCPToolFavoriteEntity, MJMLAlgorithmUseCaseRankingEntity, MJMLAlgorithmUseCaseEntity, MJMLAlgorithmEntity, MJMLBuildApprovalClaimEntity, MJMLEvaluationProtocolEntity, MJMLModelPublishRecordEntity, MJMLModelScoringBindingEntity, MJMLModelEntity, MJMLMonitoringResultEntity, MJMLOutputBindingEntity, MJMLPredictionUnitEntity, MJMLScoringRunEntity, MJMLSearchStrategyComparisonEntity, MJMLTrainingPipelineEntity, MJMLTrainingRunEntity, MJMLTrainingSnapshotEntity, MJMagicLinkInviteAllowedDomainEntity, MJMagicLinkInviteAllowedPathEntity, MJMagicLinkInviteApplicationEntity, MJMagicLinkInviteRoleEntity, MJMagicLinkInviteEntity, MJMagicLinkRedemptionEntity, MJMaterializedResultQueryEntity, MJMaterializedResultEntity, MJMeetingParticipantEntity, MJMeetingEntity, MJNumberPoolEntity, MJOAuthAuthServerMetadataCacheEntity, MJOAuthAuthorizationStateEntity, MJOAuthClientRegistrationEntity, MJOAuthTokenEntity, MJOpenAppDependencyEntity, MJOpenAppInstallHistoryEntity, MJOpenAppEntity, MJOutputDeliveryTypeEntity, MJOutputFormatTypeEntity, MJPermissionDomainEntity, MJPhoneNumberEntity, MJProcessRunDetailEntity, MJProcessRunEntity, MJProjectEntity, MJPublicLinkEntity, MJQueryEntity, MJQueryCategoryEntity, MJQueryDependencyEntity, MJQueryEntityEntity, MJQueryFieldEntity, MJQueryParameterEntity, MJQueryPermissionEntity, MJQuerySQLEntity, MJQueueTaskEntity, MJQueueTypeEntity, MJQueueEntity, MJRSUPendingWorkEntity, MJRecommendationItemEntity, MJRecommendationProviderEntity, MJRecommendationRunEntity, MJRecommendationEntity, MJRecordArtifactEntity, MJRecordChangeReplayRunEntity, MJRecordChangeEntity, MJRecordCloneLogItemEntity, MJRecordCloneLogEntity, MJRecordGeoCodeEntity, MJRecordLinkEntity, MJRecordMergeDeletionLogEntity, MJRecordMergeLogEntity, MJRecordProcessCategoryEntity, MJRecordProcessWatermarkEntity, MJRecordProcessEntity, MJRemoteOperationCategoryEntity, MJRemoteOperationEntity, MJResourceLinkEntity, MJResourcePermissionEntity, MJResourceTypeEntity, MJRoleEntity, MJRowLevelSecurityFilterEntity, MJRubricBandEntity, MJRubricCategoryEntity, MJRubricCriterionEntity, MJRubricCriterionLevelEntity, MJRubricEvaluationScoreEntity, MJRubricEvaluationEntity, MJRubricScaleLevelEntity, MJRubricScaleEntity, MJRubricVersionEntity, MJRubricEntity, MJSQLDialectEntity, MJScheduledJobRunEntity, MJScheduledJobTypeEntity, MJScheduledJobEntity, MJSchemaInfoEntity, MJScopedNotificationConfigEntity, MJScopedPromptConfigEntity, MJScopedPromptPartEntity, MJSearchExecutionLogEntity, MJSearchProviderEntity, MJSearchScopeEntityEntity, MJSearchScopeExternalIndexEntity, MJSearchScopeGraphEntity, MJSearchScopePermissionEntity, MJSearchScopeProviderEntity, MJSearchScopeStorageAccountEntity, MJSearchScopeTestQueryEntity, MJSearchScopeEntity, MJSignatureAccountEntity, MJSignatureProviderEntity, MJSignatureRequestDocumentEntity, MJSignatureRequestLogEntity, MJSignatureRequestRecipientEntity, MJSignatureRequestEntity, MJSkillEntity, MJStateProvinceEntity, MJTagAuditLogEntity, MJTagCoOccurrenceEntity, MJTagScopeEntity, MJTagSuggestionEntity, MJTagSynonymEntity, MJTaggedItemEntity, MJTagEntity, MJTaskDependencyEntity, MJTaskTypeEntity, MJTaskEntity, MJTemplateCategoryEntity, MJTemplateContentTypeEntity, MJTemplateContentEntity, MJTemplateParamEntity, MJTemplateEntity, MJTestRubricEntity, MJTestRunFeedbackEntity, MJTestRunOutputTypeEntity, MJTestRunOutputEntity, MJTestRunEntity, MJTestSuiteRunEntity, MJTestSuiteTestEntity, MJTestSuiteEntity, MJTestTypeEntity, MJTestEntity, MJThemeEntity, MJUserApplicationEntityEntity, MJUserApplicationEntity, MJUserFavoriteEntity, MJUserNotificationPreferenceEntity, MJUserNotificationTypeEntity, MJUserNotificationEntity, MJUserRecordLogEntity, MJUserRoleEntity, MJUserRoutineRecipientEntity, MJUserRoutineRunEntity, MJUserRoutineEntity, MJUserSettingEntity, MJUserViewCategoryEntity, MJUserViewRunDetailEntity, MJUserViewRunEntity, MJUserViewEntity, MJUserEntity, MJVectorDatabaseEntity, MJVectorIndexEntity, MJVersionInstallationEntity, MJVersionLabelItemEntity, MJVersionLabelRestoreEntity, MJVersionLabelEntity, MJVideoArchetypeEntity, MJViewTypeEntity, MJWebSearchProviderEntity, MJWorkQueueDeduplicationEntity, MJWorkQueueDeliveryEntity, MJWorkQueueMessageEntity, MJWorkQueueSubscriptionEntity, MJWorkQueueTopicEntity, MJWorkQueueTransportEntity, MJWorkspaceItemEntity, MJWorkspaceEntity } from '@memberjunction/core-entities';
     
 
 //****************************************************************************
@@ -73735,6 +73735,377 @@ export class MJGraphEdgeResolver extends ResolverBase {
 }
 
 //****************************************************************************
+// ENTITY CLASS for MJ: Graph Extraction Evaluation Items
+//****************************************************************************
+@ObjectType({ description: "Per-item outcome rows for a GraphExtractionEvaluationRun (Slice 7.1 / D49 / D69): records both gold-set recall items (Found, Missed, Name Matched Type Differs) and D49 predicted judged-sample items (Judged Supported, Judged Unsupported) with optional D69 human reviewer verdicts." })
+export class MJGraphExtractionEvaluationItem_ {
+    @Field({description: "Primary key of the evaluation item outcome row."}) 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true, description: "Parent GraphExtractionEvaluationRun record."}) 
+    @MaxLength(36)
+    EvaluationRunID?: string;
+        
+    @Field({nullable: true, description: "Path or corpus document key identifying the document containing this evaluated item."}) 
+    @MaxLength(200)
+    DocumentKey?: string;
+        
+    @Field({nullable: true, description: "Business domain label of the corpus document."}) 
+    @MaxLength(100)
+    Domain?: string;
+        
+    @Field({nullable: true, description: "Kind of item evaluated: Gold Concept, Gold Edge, Predicted Concept, or Predicted Edge."}) 
+    @MaxLength(30)
+    ItemKind?: string;
+        
+    @Field({nullable: true, description: "Canonical name of the concept or source endpoint of the edge being evaluated."}) 
+    @MaxLength(500)
+    ItemName?: string;
+        
+    @Field({nullable: true, description: "ConceptType name (for Concept items) or EdgeType name (for Edge items)."}) 
+    @MaxLength(100)
+    ItemType?: string;
+        
+    @Field({nullable: true, description: "Target endpoint canonical name when ItemKind is Gold Edge or Predicted Edge; NULL for Concept items."}) 
+    @MaxLength(500)
+    TargetItemName?: string;
+        
+    @Field({nullable: true, description: "Evaluation outcome: Found, Missed, or Name Matched Type Differs for gold items; Judged Supported or Judged Unsupported for D49 predicted items."}) 
+    @MaxLength(40)
+    Outcome?: string;
+        
+    @Field({nullable: true, description: "Predicted surface name that matched this gold item when Found or Name Matched Type Differs."}) 
+    @MaxLength(500)
+    MatchedName?: string;
+        
+    @Field({nullable: true, description: "Predicted concept type or edge type when Found or Name Matched Type Differs."}) 
+    @MaxLength(100)
+    MatchedType?: string;
+        
+    @Field({nullable: true, description: "Optional D69 human reviewer verdict (Supported, Unsupported, or Uncertain) for sampled predicted items."}) 
+    @MaxLength(30)
+    HumanVerdict?: string;
+        
+    @Field({nullable: true, description: "Optional link to the MJ: AI Prompt Runs record that extracted this document section."}) 
+    @MaxLength(36)
+    PromptRunID?: string;
+        
+    @Field({nullable: true, description: "Optional JSON diagnostic payload for equivalence resolution, judge rationale, and mismatch details."}) 
+    Details?: string;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    EvaluationRun?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    PromptRun?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+//****************************************************************************
+// RESOLVER for MJ: Graph Extraction Evaluation Items
+//****************************************************************************
+@ObjectType()
+export class RunMJGraphExtractionEvaluationItemViewResult {
+    @Field(() => [MJGraphExtractionEvaluationItem_])
+    Results: MJGraphExtractionEvaluationItem_[];
+
+    @Field(() => String, {nullable: true})
+    UserViewRunID?: string;
+
+    @Field(() => Int, {nullable: true})
+    RowCount: number;
+
+    @Field(() => Int, {nullable: true})
+    TotalRowCount: number;
+
+    @Field(() => Int, {nullable: true})
+    ExecutionTime: number;
+
+    @Field({nullable: true})
+    ErrorMessage?: string;
+
+    @Field(() => Boolean, {nullable: false})
+    Success: boolean;
+}
+
+@Resolver(MJGraphExtractionEvaluationItem_)
+export class MJGraphExtractionEvaluationItemResolver extends ResolverBase {
+    @Query(() => RunMJGraphExtractionEvaluationItemViewResult)
+    async RunMJGraphExtractionEvaluationItemViewByID(@Arg('input', () => RunViewByIDInput) input: RunViewByIDInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        return super.RunViewByIDGeneric(input, provider, userPayload, pubSub);
+    }
+
+    @Query(() => RunMJGraphExtractionEvaluationItemViewResult)
+    async RunMJGraphExtractionEvaluationItemViewByName(@Arg('input', () => RunViewByNameInput) input: RunViewByNameInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        return super.RunViewByNameGeneric(input, provider, userPayload, pubSub);
+    }
+
+    @Query(() => RunMJGraphExtractionEvaluationItemViewResult)
+    async RunMJGraphExtractionEvaluationItemDynamicView(@Arg('input', () => RunDynamicViewInput) input: RunDynamicViewInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        input.EntityName = 'MJ: Graph Extraction Evaluation Items';
+        return super.RunDynamicViewGeneric(input, provider, userPayload, pubSub);
+    }
+    @Query(() => MJGraphExtractionEvaluationItem_, { nullable: true })
+    async MJGraphExtractionEvaluationItem(@Arg('ID', () => String) ID: string, @Ctx() { userPayload, providers }: AppContext, @PubSub() pubSub: PubSubEngine): Promise<MJGraphExtractionEvaluationItem_ | null> {
+        this.CheckUserReadPermissions('MJ: Graph Extraction Evaluation Items', userPayload);
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        const sSQL = `SELECT * FROM ${provider.QuoteSchemaAndView(Metadata.Provider.ConfigData.MJCoreSchemaName, 'vwGraphExtractionEvaluationItems')} WHERE ${provider.QuoteIdentifier('ID')}=${provider.BuildParameterPlaceholder(0)} ` + this.getRowLevelSecurityWhereClause(provider, 'MJ: Graph Extraction Evaluation Items', userPayload, EntityPermissionType.Read, 'AND');
+        const rows = await provider.ExecuteSQL(sSQL, [ID], undefined, this.GetUserFromPayload(userPayload));
+        const result = await this.MapFieldNamesToCodeNames('MJ: Graph Extraction Evaluation Items', rows && rows.length > 0 ? rows[0] : null, this.GetUserFromPayload(userPayload));
+        return result;
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Graph Extraction Evaluation Runs
+//****************************************************************************
+@ObjectType({ description: "Persisted Canon graph extraction evaluation runs (Slice 7.1 / D49 / D59 / D69 / D73): records the model, AI configuration, prompt hash, cost, D59 CountsTowardQuality flag, strict concept/edge recall and precision, D73 name-matched-type-differs count, and D49/D69 judged precision plus human audit metrics." })
+export class MJGraphExtractionEvaluationRun_ {
+    @Field({description: "Primary key of the extraction evaluation run."}) 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true, description: "Name of the gold-set evaluation corpus scored in this run."}) 
+    @MaxLength(255)
+    CorpusName?: string;
+        
+    @Field({nullable: true, description: "Version identifier of the gold-set corpus."}) 
+    @MaxLength(50)
+    CorpusVersion?: string;
+        
+    @Field({nullable: true, description: "Version of the gold-set scorer (e.g., 1.4.1 under D73) used to compute these scores."}) 
+    @MaxLength(50)
+    ScorerVersion?: string;
+        
+    @Field({nullable: true, description: "Identifier of the extractor pipeline or configuration evaluated."}) 
+    @MaxLength(255)
+    ExtractorName?: string;
+        
+    @Field({nullable: true, description: "Extraction evaluation tier (D57/D59): Strong, Draft, or Replay."}) 
+    @MaxLength(30)
+    Tier?: string;
+        
+    @Field(() => Boolean, {nullable: true, description: "Whether this run counts toward Canon quality scorecards; always 0 for Replay tier runs (D59)."}) 
+    CountsTowardQuality?: boolean;
+        
+    @Field({nullable: true, description: "Optional semantic graph targeted by this evaluation run; NULL only for corpus-level runs tied to no graph (restricted to graph administrators under A56). Cascades on graph delete (A59) so graph-scoped runs never turn into corpus runs."}) 
+    @MaxLength(36)
+    GraphID?: string;
+        
+    @Field({nullable: true, description: "Primary AI model executed by the extractor during this run."}) 
+    @MaxLength(36)
+    AIModelID?: string;
+        
+    @Field({nullable: true, description: "AI Configuration (strong/draft tier) resolved for this extraction run."}) 
+    @MaxLength(36)
+    AIConfigurationID?: string;
+        
+    @Field({nullable: true, description: "AI Prompt executed for concept and edge extraction."}) 
+    @MaxLength(36)
+    PromptID?: string;
+        
+    @Field({nullable: true, description: "SHA-256 hex digest of the extraction prompt template text at run time."}) 
+    @MaxLength(64)
+    PromptHash?: string;
+        
+    @Field(() => Int, {nullable: true, description: "Optional model reasoning effort level configured for this run."}) 
+    EffortLevel?: number;
+        
+    @Field({nullable: true, description: "Optional scheduled job run that triggered this evaluation."}) 
+    @MaxLength(36)
+    ScheduledJobRunID?: string;
+        
+    @Field({nullable: true, description: "Optional D69 MJ: AI Agent Requests record raised for human verification of the judged precision sample."}) 
+    @MaxLength(36)
+    AuditRequestID?: string;
+        
+    @Field({nullable: true, description: "Execution status of the evaluation run: Running, Completed, Failed, Cancelled, or Timeout."}) 
+    @MaxLength(20)
+    Status?: string;
+        
+    @Field({nullable: true, description: "UTC timestamp when the evaluation run started."}) 
+    StartedAt?: Date;
+        
+    @Field({nullable: true, description: "UTC timestamp when the evaluation run completed; NULL while running."}) 
+    CompletedAt?: Date;
+        
+    @Field(() => Int, {nullable: true, description: "Number of corpus documents evaluated."}) 
+    DocumentCount?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Total LLM calls executed across all documents in this run."}) 
+    ModelCallCount?: number;
+        
+    @Field(() => Float, {nullable: true, description: "Total recorded USD spend across extraction calls in this run (DECIMAL(19,8) matching MJ cost precision)."}) 
+    TotalCostUSD?: number;
+        
+    @Field(() => Boolean, {nullable: true, description: "True when one or more model calls lacked finite USD cost reporting (A2)."}) 
+    CostUnknown?: boolean;
+        
+    @Field(() => Int, {nullable: true, description: "Total gold-labeled concepts across the evaluated corpus."}) 
+    GoldConceptCount?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Total concepts predicted by the extractor across the corpus."}) 
+    PredictedConceptCount?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Number of gold concepts strictly matched by both canonical name and concept type."}) 
+    MatchedConceptCount?: number;
+        
+    @Field(() => Float, {nullable: true, description: "Micro-averaged strict concept precision in [0, 1]."}) 
+    ConceptPrecision?: number;
+        
+    @Field(() => Float, {nullable: true, description: "Micro-averaged strict concept recall in [0, 1] (headline D50 recall metric)."}) 
+    ConceptRecall?: number;
+        
+    @Field(() => Float, {nullable: true, description: "Micro-averaged strict concept F1 score in [0, 1]."}) 
+    ConceptF1?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Total gold-labeled semantic edges across the evaluated corpus."}) 
+    GoldEdgeCount?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Total semantic edges predicted by the extractor across the corpus."}) 
+    PredictedEdgeCount?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Number of gold edges strictly matched in source, edge type, and target."}) 
+    MatchedEdgeCount?: number;
+        
+    @Field(() => Float, {nullable: true, description: "Micro-averaged strict edge precision in [0, 1]."}) 
+    EdgePrecision?: number;
+        
+    @Field(() => Float, {nullable: true, description: "Micro-averaged strict edge recall in [0, 1] (headline D50 edge recall metric)."}) 
+    EdgeRecall?: number;
+        
+    @Field(() => Float, {nullable: true, description: "Micro-averaged strict edge F1 score in [0, 1]."}) 
+    EdgeF1?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Non-gating D73 count of unmatched gold concepts whose normalized name matched a predicted concept with a different ConceptType."}) 
+    NameMatchedTypeDiffersCount?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Number of predicted concepts and edges sampled for cross-vendor judged precision (D49)."}) 
+    JudgedSampleSize?: number;
+        
+    @Field(() => Float, {nullable: true, description: "Cross-vendor LLM judged precision score in [0, 1] computed over the D49 sample."}) 
+    JudgedPrecision?: number;
+        
+    @Field(() => Float, {nullable: true, description: "Human-verified judged precision score in [0, 1] computed from D69 reviewer verdicts over the sampled predicted items."}) 
+    HumanJudgedPrecision?: number;
+        
+    @Field(() => Float, {nullable: true, description: "Fraction in [0, 1] of sampled predicted items where the human D69 reviewer verdict agreed with the cross-vendor LLM judge."}) 
+    HumanJudgeAgreement?: number;
+        
+    @Field(() => Boolean, {nullable: true, description: "True once a human reviewer has answered the D69 audit request for the judged precision sample."}) 
+    JudgedHumanVerified?: boolean;
+        
+    @Field({nullable: true, description: "Structured JSON details including domain breakdown, macro metrics, scorer options, and run provenance."}) 
+    Details?: string;
+        
+    @Field({nullable: true, description: "Error diagnostic message if Status is Failed, Cancelled, or Timeout."}) 
+    ErrorMessage?: string;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    Graph?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(50)
+    AIModel?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    AIConfiguration?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    Prompt?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(200)
+    ScheduledJobRun?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+//****************************************************************************
+// RESOLVER for MJ: Graph Extraction Evaluation Runs
+//****************************************************************************
+@ObjectType()
+export class RunMJGraphExtractionEvaluationRunViewResult {
+    @Field(() => [MJGraphExtractionEvaluationRun_])
+    Results: MJGraphExtractionEvaluationRun_[];
+
+    @Field(() => String, {nullable: true})
+    UserViewRunID?: string;
+
+    @Field(() => Int, {nullable: true})
+    RowCount: number;
+
+    @Field(() => Int, {nullable: true})
+    TotalRowCount: number;
+
+    @Field(() => Int, {nullable: true})
+    ExecutionTime: number;
+
+    @Field({nullable: true})
+    ErrorMessage?: string;
+
+    @Field(() => Boolean, {nullable: false})
+    Success: boolean;
+}
+
+@Resolver(MJGraphExtractionEvaluationRun_)
+export class MJGraphExtractionEvaluationRunResolver extends ResolverBase {
+    @Query(() => RunMJGraphExtractionEvaluationRunViewResult)
+    async RunMJGraphExtractionEvaluationRunViewByID(@Arg('input', () => RunViewByIDInput) input: RunViewByIDInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        return super.RunViewByIDGeneric(input, provider, userPayload, pubSub);
+    }
+
+    @Query(() => RunMJGraphExtractionEvaluationRunViewResult)
+    async RunMJGraphExtractionEvaluationRunViewByName(@Arg('input', () => RunViewByNameInput) input: RunViewByNameInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        return super.RunViewByNameGeneric(input, provider, userPayload, pubSub);
+    }
+
+    @Query(() => RunMJGraphExtractionEvaluationRunViewResult)
+    async RunMJGraphExtractionEvaluationRunDynamicView(@Arg('input', () => RunDynamicViewInput) input: RunDynamicViewInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        input.EntityName = 'MJ: Graph Extraction Evaluation Runs';
+        return super.RunDynamicViewGeneric(input, provider, userPayload, pubSub);
+    }
+    @Query(() => MJGraphExtractionEvaluationRun_, { nullable: true })
+    async MJGraphExtractionEvaluationRun(@Arg('ID', () => String) ID: string, @Ctx() { userPayload, providers }: AppContext, @PubSub() pubSub: PubSubEngine): Promise<MJGraphExtractionEvaluationRun_ | null> {
+        this.CheckUserReadPermissions('MJ: Graph Extraction Evaluation Runs', userPayload);
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        const sSQL = `SELECT * FROM ${provider.QuoteSchemaAndView(Metadata.Provider.ConfigData.MJCoreSchemaName, 'vwGraphExtractionEvaluationRuns')} WHERE ${provider.QuoteIdentifier('ID')}=${provider.BuildParameterPlaceholder(0)} ` + this.getRowLevelSecurityWhereClause(provider, 'MJ: Graph Extraction Evaluation Runs', userPayload, EntityPermissionType.Read, 'AND');
+        const rows = await provider.ExecuteSQL(sSQL, [ID], undefined, this.GetUserFromPayload(userPayload));
+        const result = await this.MapFieldNamesToCodeNames('MJ: Graph Extraction Evaluation Runs', rows && rows.length > 0 ? rows[0] : null, this.GetUserFromPayload(userPayload));
+        return result;
+    }
+    
+}
+
+//****************************************************************************
 // ENTITY CLASS for MJ: Graph Links
 //****************************************************************************
 @ObjectType({ description: "Polymorphic links connecting any MemberJunction record (EntityID, RecordID) to a Graph. Informational link only: grants no permissions and does not alter Canon ranking, visibility, extraction, or matching." })
@@ -73944,6 +74315,484 @@ export class MJGraphLinkResolver extends ResolverBase {
 }
 
 //****************************************************************************
+// ENTITY CLASS for MJ: Graph Metric Trigger Events
+//****************************************************************************
+@ObjectType({ description: "Event log recording when a Canon GraphMetricTrigger crosses its threshold (Breached), returns to normal (Recovered), or encounters an evaluation Error (Slice 8.2 / A56 / S10 / A60), with a filtered unique index enforcing at most one unresolved (Open or Acknowledged) breach per trigger. Events stay closed to API update; acknowledgement transitions Status, AcknowledgedByUserID, and AcknowledgedAt strictly via a Slice 8.2 Remote Operation (A60)." })
+export class MJGraphMetricTriggerEvent_ {
+    @Field({description: "Primary key of the metric trigger event."}) 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true, description: "Parent GraphMetricTrigger definition that raised this event (derives the monitored GraphConceptID); cascades on trigger delete."}) 
+    @MaxLength(36)
+    MetricTriggerID?: string;
+        
+    @Field({nullable: true, description: "Semantic graph owning this trigger event for graph-scoped visibility filtering (A56). Slice 8.2 ships a server Save guard that derives GraphID from MetricTriggerID and never accepts it from the client (A61)."}) 
+    @MaxLength(36)
+    GraphID?: string;
+        
+    @Field({nullable: true, description: "Approved measuring Query executed for this evaluation."}) 
+    @MaxLength(36)
+    QueryID?: string;
+        
+    @Field({nullable: true, description: "Optional scheduled job run during which this event was raised."}) 
+    @MaxLength(36)
+    ScheduledJobRunID?: string;
+        
+    @Field({nullable: true, description: "Kind of trigger transition recorded: Breached, Recovered, or Error."}) 
+    @MaxLength(20)
+    EventType?: string;
+        
+    @Field(() => Float, {nullable: true, description: "Numeric value (DECIMAL(28,6)) returned by the measuring query when this event occurred; NULL on Error."}) 
+    MeasuredValue?: number;
+        
+    @Field(() => Float, {nullable: true, description: "Snapshot of the trigger's primary (or lower) threshold (DECIMAL(28,6)) at event time."}) 
+    ThresholdValue?: number;
+        
+    @Field(() => Float, {nullable: true, description: "Snapshot of the trigger's upper threshold (DECIMAL(28,6)) at event time for range operators."}) 
+    UpperThresholdValue?: number;
+        
+    @Field({nullable: true, description: "Snapshot of the comparison operator evaluated when this event fired."}) 
+    @MaxLength(30)
+    ComparisonOperator?: string;
+        
+    @Field({nullable: true, description: "Severity level of this event: Info, Warning, or Critical."}) 
+    @MaxLength(20)
+    Severity?: string;
+        
+    @Field({nullable: true, description: "Triage lifecycle status of this event: Open, Acknowledged, or Resolved; non-Breached events (Recovered, Error) must be Resolved (S13)."}) 
+    @MaxLength(20)
+    Status?: string;
+        
+    @Field({nullable: true, description: "User who acknowledged or resolved this event."}) 
+    @MaxLength(36)
+    AcknowledgedByUserID?: string;
+        
+    @Field({nullable: true, description: "UTC timestamp when this event was acknowledged."}) 
+    AcknowledgedAt?: Date;
+        
+    @Field({nullable: true, description: "Structured JSON details including query execution metadata, action invocation result, or error message."}) 
+    Details?: string;
+        
+    @Field({nullable: true, description: "UTC timestamp when the threshold crossing or error event was raised."}) 
+    TriggeredAt?: Date;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    MetricTrigger?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    Graph?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    Query?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(200)
+    ScheduledJobRun?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    AcknowledgedByUser?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+//****************************************************************************
+// RESOLVER for MJ: Graph Metric Trigger Events
+//****************************************************************************
+@ObjectType()
+export class RunMJGraphMetricTriggerEventViewResult {
+    @Field(() => [MJGraphMetricTriggerEvent_])
+    Results: MJGraphMetricTriggerEvent_[];
+
+    @Field(() => String, {nullable: true})
+    UserViewRunID?: string;
+
+    @Field(() => Int, {nullable: true})
+    RowCount: number;
+
+    @Field(() => Int, {nullable: true})
+    TotalRowCount: number;
+
+    @Field(() => Int, {nullable: true})
+    ExecutionTime: number;
+
+    @Field({nullable: true})
+    ErrorMessage?: string;
+
+    @Field(() => Boolean, {nullable: false})
+    Success: boolean;
+}
+
+@Resolver(MJGraphMetricTriggerEvent_)
+export class MJGraphMetricTriggerEventResolver extends ResolverBase {
+    @Query(() => RunMJGraphMetricTriggerEventViewResult)
+    async RunMJGraphMetricTriggerEventViewByID(@Arg('input', () => RunViewByIDInput) input: RunViewByIDInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        return super.RunViewByIDGeneric(input, provider, userPayload, pubSub);
+    }
+
+    @Query(() => RunMJGraphMetricTriggerEventViewResult)
+    async RunMJGraphMetricTriggerEventViewByName(@Arg('input', () => RunViewByNameInput) input: RunViewByNameInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        return super.RunViewByNameGeneric(input, provider, userPayload, pubSub);
+    }
+
+    @Query(() => RunMJGraphMetricTriggerEventViewResult)
+    async RunMJGraphMetricTriggerEventDynamicView(@Arg('input', () => RunDynamicViewInput) input: RunDynamicViewInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        input.EntityName = 'MJ: Graph Metric Trigger Events';
+        return super.RunDynamicViewGeneric(input, provider, userPayload, pubSub);
+    }
+    @Query(() => MJGraphMetricTriggerEvent_, { nullable: true })
+    async MJGraphMetricTriggerEvent(@Arg('ID', () => String) ID: string, @Ctx() { userPayload, providers }: AppContext, @PubSub() pubSub: PubSubEngine): Promise<MJGraphMetricTriggerEvent_ | null> {
+        this.CheckUserReadPermissions('MJ: Graph Metric Trigger Events', userPayload);
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        const sSQL = `SELECT * FROM ${provider.QuoteSchemaAndView(Metadata.Provider.ConfigData.MJCoreSchemaName, 'vwGraphMetricTriggerEvents')} WHERE ${provider.QuoteIdentifier('ID')}=${provider.BuildParameterPlaceholder(0)} ` + this.getRowLevelSecurityWhereClause(provider, 'MJ: Graph Metric Trigger Events', userPayload, EntityPermissionType.Read, 'AND');
+        const rows = await provider.ExecuteSQL(sSQL, [ID], undefined, this.GetUserFromPayload(userPayload));
+        const result = await this.MapFieldNamesToCodeNames('MJ: Graph Metric Trigger Events', rows && rows.length > 0 ? rows[0] : null, this.GetUserFromPayload(userPayload));
+        return result;
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Graph Metric Triggers
+//****************************************************************************
+@ObjectType({ description: "Threshold trigger definitions attached to Canon Metric concepts (Slice 8.2 / A56 / S10): executes the measuring query under RunAsUserID on a schedule and records transitions in GraphMetricTriggerEvent. Current trigger state is read from the latest GraphMetricTriggerEvent rather than mutated on this config table." })
+export class MJGraphMetricTrigger_ {
+    @Field({description: "Primary key of the metric trigger definition."}) 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true, description: "Semantic graph owning this trigger (A56); deleting the graph cascades its triggers. Slice 8.2 ships a server Save guard that derives GraphID from GraphConceptID, never accepts it from the client, and refuses cross-graph concept references (A61)."}) 
+    @MaxLength(36)
+    GraphID?: string;
+        
+    @Field({nullable: true, description: "Metric GraphConcept monitored by this trigger; deleting the concept cascades its triggers so evidence retraction never blocks on trigger FKs."}) 
+    @MaxLength(36)
+    GraphConceptID?: string;
+        
+    @Field({nullable: true, description: "Optional explicit measuring Query; when NULL (including after a linked Query is deleted), the sweep resolves the concept's approved Measures edge query (or records an Error event if none exists)."}) 
+    @MaxLength(36)
+    QueryID?: string;
+        
+    @Field({nullable: true, description: "Required user whose permissions govern executing the measuring query during scheduled sweeps (S10)."}) 
+    @MaxLength(36)
+    RunAsUserID?: string;
+        
+    @Field({nullable: true, description: "Unique display name of this trigger within the monitored metric concept."}) 
+    @MaxLength(255)
+    Name?: string;
+        
+    @Field({nullable: true, description: "Human-readable description of the business condition this trigger watches."}) 
+    Description?: string;
+        
+    @Field({nullable: true, description: "Name of the numeric result column returned by the measuring query to compare against the threshold."}) 
+    @MaxLength(255)
+    ValueFieldName?: string;
+        
+    @Field({nullable: true, description: "Comparison operator applied between the measured value and threshold bounds."}) 
+    @MaxLength(30)
+    ComparisonOperator?: string;
+        
+    @Field(() => Float, {nullable: true, description: "Primary (or lower-bound, for range operators) numeric threshold value (DECIMAL(28,6))."}) 
+    ThresholdValue?: number;
+        
+    @Field(() => Float, {nullable: true, description: "Upper-bound numeric threshold (DECIMAL(28,6)) required for Outside Range and Inside Range operators; NULL otherwise."}) 
+    UpperThresholdValue?: number;
+        
+    @Field({nullable: true, description: "Severity level stamped on raised events: Info, Warning, or Critical."}) 
+    @MaxLength(20)
+    Severity?: string;
+        
+    @Field(() => Int, {nullable: true, description: "Minimum minutes between consecutive breach events for this trigger (0 disables cooldown throttling)."}) 
+    CooldownMinutes?: number;
+        
+    @Field(() => Boolean, {nullable: true, description: "Whether this trigger is evaluated on scheduled sweeps."}) 
+    IsActive?: boolean;
+        
+    @Field({nullable: true, description: "Optional MJ Action invoked when a breach event fires."}) 
+    @MaxLength(36)
+    ActionID?: string;
+        
+    @Field({nullable: true, description: "Optional user notified when a breach event fires."}) 
+    @MaxLength(36)
+    NotifyUserID?: string;
+        
+    @Field({nullable: true, description: "Optional role notified when a breach event fires."}) 
+    @MaxLength(36)
+    NotifyRoleID?: string;
+        
+    @Field({nullable: true, description: "Optional JSON object of named parameters passed to the measuring query."}) 
+    QueryParameters?: string;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    Graph?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    GraphConcept?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    Query?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    RunAsUser?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(425)
+    Action?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    NotifyUser?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(50)
+    NotifyRole?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Graph Metric Triggers
+//****************************************************************************
+@InputType()
+export class CreateMJGraphMetricTriggerInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    GraphID?: string;
+
+    @Field({ nullable: true })
+    GraphConceptID?: string;
+
+    @Field({ nullable: true })
+    QueryID: string | null;
+
+    @Field({ nullable: true })
+    RunAsUserID?: string;
+
+    @Field({ nullable: true })
+    Name?: string;
+
+    @Field({ nullable: true })
+    Description: string | null;
+
+    @Field({ nullable: true })
+    ValueFieldName?: string;
+
+    @Field({ nullable: true })
+    ComparisonOperator?: string;
+
+    @Field(() => Float, { nullable: true })
+    ThresholdValue?: number;
+
+    @Field(() => Float, { nullable: true })
+    UpperThresholdValue: number | null;
+
+    @Field({ nullable: true })
+    Severity?: string;
+
+    @Field(() => Int, { nullable: true })
+    CooldownMinutes?: number;
+
+    @Field(() => Boolean, { nullable: true })
+    IsActive?: boolean;
+
+    @Field({ nullable: true })
+    ActionID: string | null;
+
+    @Field({ nullable: true })
+    NotifyUserID: string | null;
+
+    @Field({ nullable: true })
+    NotifyRoleID: string | null;
+
+    @Field({ nullable: true })
+    QueryParameters: string | null;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Graph Metric Triggers
+//****************************************************************************
+@InputType()
+export class UpdateMJGraphMetricTriggerInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    GraphID?: string;
+
+    @Field({ nullable: true })
+    GraphConceptID?: string;
+
+    @Field({ nullable: true })
+    QueryID?: string | null;
+
+    @Field({ nullable: true })
+    RunAsUserID?: string;
+
+    @Field({ nullable: true })
+    Name?: string;
+
+    @Field({ nullable: true })
+    Description?: string | null;
+
+    @Field({ nullable: true })
+    ValueFieldName?: string;
+
+    @Field({ nullable: true })
+    ComparisonOperator?: string;
+
+    @Field(() => Float, { nullable: true })
+    ThresholdValue?: number;
+
+    @Field(() => Float, { nullable: true })
+    UpperThresholdValue?: number | null;
+
+    @Field({ nullable: true })
+    Severity?: string;
+
+    @Field(() => Int, { nullable: true })
+    CooldownMinutes?: number;
+
+    @Field(() => Boolean, { nullable: true })
+    IsActive?: boolean;
+
+    @Field({ nullable: true })
+    ActionID?: string | null;
+
+    @Field({ nullable: true })
+    NotifyUserID?: string | null;
+
+    @Field({ nullable: true })
+    NotifyRoleID?: string | null;
+
+    @Field({ nullable: true })
+    QueryParameters?: string | null;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Graph Metric Triggers
+//****************************************************************************
+@ObjectType()
+export class RunMJGraphMetricTriggerViewResult {
+    @Field(() => [MJGraphMetricTrigger_])
+    Results: MJGraphMetricTrigger_[];
+
+    @Field(() => String, {nullable: true})
+    UserViewRunID?: string;
+
+    @Field(() => Int, {nullable: true})
+    RowCount: number;
+
+    @Field(() => Int, {nullable: true})
+    TotalRowCount: number;
+
+    @Field(() => Int, {nullable: true})
+    ExecutionTime: number;
+
+    @Field({nullable: true})
+    ErrorMessage?: string;
+
+    @Field(() => Boolean, {nullable: false})
+    Success: boolean;
+}
+
+@Resolver(MJGraphMetricTrigger_)
+export class MJGraphMetricTriggerResolver extends ResolverBase {
+    @Query(() => RunMJGraphMetricTriggerViewResult)
+    async RunMJGraphMetricTriggerViewByID(@Arg('input', () => RunViewByIDInput) input: RunViewByIDInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        return super.RunViewByIDGeneric(input, provider, userPayload, pubSub);
+    }
+
+    @Query(() => RunMJGraphMetricTriggerViewResult)
+    async RunMJGraphMetricTriggerViewByName(@Arg('input', () => RunViewByNameInput) input: RunViewByNameInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        return super.RunViewByNameGeneric(input, provider, userPayload, pubSub);
+    }
+
+    @Query(() => RunMJGraphMetricTriggerViewResult)
+    async RunMJGraphMetricTriggerDynamicView(@Arg('input', () => RunDynamicViewInput) input: RunDynamicViewInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        input.EntityName = 'MJ: Graph Metric Triggers';
+        return super.RunDynamicViewGeneric(input, provider, userPayload, pubSub);
+    }
+    @Query(() => MJGraphMetricTrigger_, { nullable: true })
+    async MJGraphMetricTrigger(@Arg('ID', () => String) ID: string, @Ctx() { userPayload, providers }: AppContext, @PubSub() pubSub: PubSubEngine): Promise<MJGraphMetricTrigger_ | null> {
+        this.CheckUserReadPermissions('MJ: Graph Metric Triggers', userPayload);
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        const sSQL = `SELECT * FROM ${provider.QuoteSchemaAndView(Metadata.Provider.ConfigData.MJCoreSchemaName, 'vwGraphMetricTriggers')} WHERE ${provider.QuoteIdentifier('ID')}=${provider.BuildParameterPlaceholder(0)} ` + this.getRowLevelSecurityWhereClause(provider, 'MJ: Graph Metric Triggers', userPayload, EntityPermissionType.Read, 'AND');
+        const rows = await provider.ExecuteSQL(sSQL, [ID], undefined, this.GetUserFromPayload(userPayload));
+        const result = await this.MapFieldNamesToCodeNames('MJ: Graph Metric Triggers', rows && rows.length > 0 ? rows[0] : null, this.GetUserFromPayload(userPayload));
+        return result;
+    }
+    
+    @Mutation(() => MJGraphMetricTrigger_)
+    async CreateMJGraphMetricTrigger(
+        @Arg('input', () => CreateMJGraphMetricTriggerInput) input: CreateMJGraphMetricTriggerInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Graph Metric Triggers', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJGraphMetricTrigger_)
+    async UpdateMJGraphMetricTrigger(
+        @Arg('input', () => UpdateMJGraphMetricTriggerInput) input: UpdateMJGraphMetricTriggerInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Graph Metric Triggers', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJGraphMetricTrigger_)
+    async DeleteMJGraphMetricTrigger(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Graph Metric Triggers', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
 // ENTITY CLASS for MJ: Graph Permissions
 //****************************************************************************
 @ObjectType({ description: "Per-user or per-role permission grant on a semantic Graph. Exactly one of UserID or RoleID is set on each row; PermissionLevel is None, Read, Use, or Approve." })
@@ -74125,6 +74974,271 @@ export class MJGraphPermissionResolver extends ResolverBase {
         const provider = GetReadWriteProvider(providers);
         const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
         return this.DeleteRecord('MJ: Graph Permissions', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Graph Scorecard Measures
+//****************************************************************************
+@ObjectType({ description: "Typed per-measure rows for a GraphScorecardRun (Decision A57 / D47 / D50 / D51): stores every scorecard measure (extraction recall, judged precision, per-group D51 answer accuracy, D47 synonym comparisons, citation share, reviewer minutes by impact, AI-person agreement, visibility leaks, latency) with its target, met status, and merge-hold flag." })
+export class MJGraphScorecardMeasure_ {
+    @Field({description: "Primary key of the scorecard measure row."}) 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true, description: "Parent GraphScorecardRun record; cascades on run delete."}) 
+    @MaxLength(36)
+    ScorecardRunID?: string;
+        
+    @Field({nullable: true, description: "Canonical name of the D50, D51, or D47 measure recorded in this row."}) 
+    @MaxLength(150)
+    MeasureName?: string;
+        
+    @Field({nullable: true, description: "Slice or group label for this measure (for example a D51 question group or impact tier; defaults to Overall)."}) 
+    @MaxLength(100)
+    MeasureGroup?: string;
+        
+    @Field({nullable: true, description: "Optional display unit for MeasuredValue and TargetValue (for example Ratio, Count, Minutes, Milliseconds, Tokens, or USD)."}) 
+    @MaxLength(50)
+    Unit?: string;
+        
+    @Field(() => Float, {nullable: true, description: "Observed numeric value for this measure; NULL if not measurable on this run."}) 
+    MeasuredValue?: number;
+        
+    @Field(() => Float, {nullable: true, description: "Optional target threshold value defined for this measure (D50)."}) 
+    TargetValue?: number;
+        
+    @Field({nullable: true, description: "Comparison operator used to evaluate MeasuredValue against TargetValue."}) 
+    @MaxLength(30)
+    TargetOperator?: string;
+        
+    @Field(() => Boolean, {nullable: true, description: "Whether MeasuredValue satisfied TargetValue under TargetOperator; NULL when no target or measurement exists."}) 
+    TargetMet?: boolean;
+        
+    @Field(() => Boolean, {nullable: true, description: "True when failing this measure blocks the D50 merge gate."}) 
+    HoldsMerge?: boolean;
+        
+    @Field(() => Int, {nullable: true, description: "Optional sample count underlying MeasuredValue (for example number of questions or decisions evaluated)."}) 
+    SampleSize?: number;
+        
+    @Field({nullable: true, description: "Optional JSON breakdown or diagnostic notes for this measure."}) 
+    Details?: string;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+//****************************************************************************
+// RESOLVER for MJ: Graph Scorecard Measures
+//****************************************************************************
+@ObjectType()
+export class RunMJGraphScorecardMeasureViewResult {
+    @Field(() => [MJGraphScorecardMeasure_])
+    Results: MJGraphScorecardMeasure_[];
+
+    @Field(() => String, {nullable: true})
+    UserViewRunID?: string;
+
+    @Field(() => Int, {nullable: true})
+    RowCount: number;
+
+    @Field(() => Int, {nullable: true})
+    TotalRowCount: number;
+
+    @Field(() => Int, {nullable: true})
+    ExecutionTime: number;
+
+    @Field({nullable: true})
+    ErrorMessage?: string;
+
+    @Field(() => Boolean, {nullable: false})
+    Success: boolean;
+}
+
+@Resolver(MJGraphScorecardMeasure_)
+export class MJGraphScorecardMeasureResolver extends ResolverBase {
+    @Query(() => RunMJGraphScorecardMeasureViewResult)
+    async RunMJGraphScorecardMeasureViewByID(@Arg('input', () => RunViewByIDInput) input: RunViewByIDInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        return super.RunViewByIDGeneric(input, provider, userPayload, pubSub);
+    }
+
+    @Query(() => RunMJGraphScorecardMeasureViewResult)
+    async RunMJGraphScorecardMeasureViewByName(@Arg('input', () => RunViewByNameInput) input: RunViewByNameInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        return super.RunViewByNameGeneric(input, provider, userPayload, pubSub);
+    }
+
+    @Query(() => RunMJGraphScorecardMeasureViewResult)
+    async RunMJGraphScorecardMeasureDynamicView(@Arg('input', () => RunDynamicViewInput) input: RunDynamicViewInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        input.EntityName = 'MJ: Graph Scorecard Measures';
+        return super.RunDynamicViewGeneric(input, provider, userPayload, pubSub);
+    }
+    @Query(() => MJGraphScorecardMeasure_, { nullable: true })
+    async MJGraphScorecardMeasure(@Arg('ID', () => String) ID: string, @Ctx() { userPayload, providers }: AppContext, @PubSub() pubSub: PubSubEngine): Promise<MJGraphScorecardMeasure_ | null> {
+        this.CheckUserReadPermissions('MJ: Graph Scorecard Measures', userPayload);
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        const sSQL = `SELECT * FROM ${provider.QuoteSchemaAndView(Metadata.Provider.ConfigData.MJCoreSchemaName, 'vwGraphScorecardMeasures')} WHERE ${provider.QuoteIdentifier('ID')}=${provider.BuildParameterPlaceholder(0)} ` + this.getRowLevelSecurityWhereClause(provider, 'MJ: Graph Scorecard Measures', userPayload, EntityPermissionType.Read, 'AND');
+        const rows = await provider.ExecuteSQL(sSQL, [ID], undefined, this.GetUserFromPayload(userPayload));
+        const result = await this.MapFieldNamesToCodeNames('MJ: Graph Scorecard Measures', rows && rows.length > 0 ? rows[0] : null, this.GetUserFromPayload(userPayload));
+        return result;
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Graph Scorecard Runs
+//****************************************************************************
+@ObjectType({ description: "Persisted per-graph Canon Health Scorecard runs (Slice 7.1 / U6 / A56 / A57): captures operational governance counts, triage health, and narrative summaries for a single graph; typed D50/D51/D47 measures live in child GraphScorecardMeasure rows and fleet views aggregate readable graphs at read time." })
+export class MJGraphScorecardRun_ {
+    @Field({description: "Primary key of the Canon health scorecard run."}) 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true, description: "Required target graph evaluated by this scorecard run (A56); deleting the graph cascades its scorecard snapshots."}) 
+    @MaxLength(36)
+    GraphID?: string;
+        
+    @Field({nullable: true, description: "Optional scheduled job run that executed this scorecard."}) 
+    @MaxLength(36)
+    ScheduledJobRunID?: string;
+        
+    @Field({nullable: true, description: "Latest extraction evaluation run linked into this scorecard report for run-over-run comparison (no-action FK under A59 so Graph deletion keeps a single cascade path)."}) 
+    @MaxLength(36)
+    ExtractionEvaluationRunID?: string;
+        
+    @Field({nullable: true, description: "Run lifecycle status: Running, Completed, Failed, Cancelled, or Timeout."}) 
+    @MaxLength(20)
+    Status?: string;
+        
+    @Field({nullable: true, description: "Overall triage verdict for this scorecard: Green, Yellow, or Red."}) 
+    @MaxLength(20)
+    OverallHealth?: string;
+        
+    @Field(() => Int, {nullable: true, description: "Trailing window in days evaluated for usage, rejections, and gap alerts."}) 
+    WindowDays?: number;
+        
+    @Field({nullable: true, description: "UTC timestamp when scorecard generation started."}) 
+    StartedAt?: Date;
+        
+    @Field({nullable: true, description: "UTC timestamp when scorecard generation completed."}) 
+    CompletedAt?: Date;
+        
+    @Field(() => Int, {nullable: true, description: "Count of Canon members whose approval fingerprint is currently Stale."}) 
+    StaleApprovalCount?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Count of approved Canon members with zero recorded usage in the trailing window."}) 
+    UnusedMemberCount?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Count of proposals rejected for contract or review failure in the trailing window."}) 
+    RejectedProposalCount?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Count of open Contradicts edges awaiting human steward resolution."}) 
+    OpenContradictionCount?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Count of NO_MATCH and AMBIGUOUS_CONCEPT gap alerts recorded in the trailing window."}) 
+    GapAlertCount?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Count of candidate near-duplicate concept clusters surfaced by MJ clustering (D67)."}) 
+    NearDuplicateGroupCount?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Count of policy-approved proposals later reversed by human review (D50 target: 0)."}) 
+    PolicyReversalCount?: number;
+        
+    @Field({nullable: true, description: "Narrative JSON findings for the scorecard report (triage notes, near-duplicate cluster details, per-proposer summaries); typed D50/D51/D47 numeric measures are stored in GraphScorecardMeasure."}) 
+    ReportJSON?: string;
+        
+    @Field({nullable: true, description: "Human-readable markdown summary of the Canon health scorecard report."}) 
+    SummaryMarkdown?: string;
+        
+    @Field({nullable: true, description: "Error diagnostic message if Status is Failed, Cancelled, or Timeout."}) 
+    ErrorMessage?: string;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    Graph?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(200)
+    ScheduledJobRun?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    ExtractionEvaluationRun?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+//****************************************************************************
+// RESOLVER for MJ: Graph Scorecard Runs
+//****************************************************************************
+@ObjectType()
+export class RunMJGraphScorecardRunViewResult {
+    @Field(() => [MJGraphScorecardRun_])
+    Results: MJGraphScorecardRun_[];
+
+    @Field(() => String, {nullable: true})
+    UserViewRunID?: string;
+
+    @Field(() => Int, {nullable: true})
+    RowCount: number;
+
+    @Field(() => Int, {nullable: true})
+    TotalRowCount: number;
+
+    @Field(() => Int, {nullable: true})
+    ExecutionTime: number;
+
+    @Field({nullable: true})
+    ErrorMessage?: string;
+
+    @Field(() => Boolean, {nullable: false})
+    Success: boolean;
+}
+
+@Resolver(MJGraphScorecardRun_)
+export class MJGraphScorecardRunResolver extends ResolverBase {
+    @Query(() => RunMJGraphScorecardRunViewResult)
+    async RunMJGraphScorecardRunViewByID(@Arg('input', () => RunViewByIDInput) input: RunViewByIDInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        return super.RunViewByIDGeneric(input, provider, userPayload, pubSub);
+    }
+
+    @Query(() => RunMJGraphScorecardRunViewResult)
+    async RunMJGraphScorecardRunViewByName(@Arg('input', () => RunViewByNameInput) input: RunViewByNameInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        return super.RunViewByNameGeneric(input, provider, userPayload, pubSub);
+    }
+
+    @Query(() => RunMJGraphScorecardRunViewResult)
+    async RunMJGraphScorecardRunDynamicView(@Arg('input', () => RunDynamicViewInput) input: RunDynamicViewInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        input.EntityName = 'MJ: Graph Scorecard Runs';
+        return super.RunDynamicViewGeneric(input, provider, userPayload, pubSub);
+    }
+    @Query(() => MJGraphScorecardRun_, { nullable: true })
+    async MJGraphScorecardRun(@Arg('ID', () => String) ID: string, @Ctx() { userPayload, providers }: AppContext, @PubSub() pubSub: PubSubEngine): Promise<MJGraphScorecardRun_ | null> {
+        this.CheckUserReadPermissions('MJ: Graph Scorecard Runs', userPayload);
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        const sSQL = `SELECT * FROM ${provider.QuoteSchemaAndView(Metadata.Provider.ConfigData.MJCoreSchemaName, 'vwGraphScorecardRuns')} WHERE ${provider.QuoteIdentifier('ID')}=${provider.BuildParameterPlaceholder(0)} ` + this.getRowLevelSecurityWhereClause(provider, 'MJ: Graph Scorecard Runs', userPayload, EntityPermissionType.Read, 'AND');
+        const rows = await provider.ExecuteSQL(sSQL, [ID], undefined, this.GetUserFromPayload(userPayload));
+        const result = await this.MapFieldNamesToCodeNames('MJ: Graph Scorecard Runs', rows && rows.length > 0 ? rows[0] : null, this.GetUserFromPayload(userPayload));
+        return result;
     }
     
 }

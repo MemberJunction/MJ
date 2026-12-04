@@ -37,7 +37,7 @@ import {
     SimpleVectorServiceProvider,
 } from '@memberjunction/ai-vectors-memory';
 
-// @memberjunction/core-entities (575 classes)
+// @memberjunction/core-entities (581 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -388,8 +388,14 @@ import {
     MJGraphEdgeTypeEndpointEntity,
     MJGraphEdgeTypeEntity,
     MJGraphEntity,
+    MJGraphExtractionEvaluationItemEntity,
+    MJGraphExtractionEvaluationRunEntity,
     MJGraphLinkEntity,
+    MJGraphMetricTriggerEntity,
+    MJGraphMetricTriggerEventEntity,
     MJGraphPermissionEntity,
+    MJGraphScorecardMeasureEntity,
+    MJGraphScorecardRunEntity,
     MJGraphTypeEntity,
     MJIdentityClaimEntity,
     MJIdentityClaimTypeEntity,
@@ -1235,8 +1241,14 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJGraphEdgeTypeEndpointEntity,
     MJGraphEdgeTypeEntity,
     MJGraphEntity,
+    MJGraphExtractionEvaluationItemEntity,
+    MJGraphExtractionEvaluationRunEntity,
     MJGraphLinkEntity,
+    MJGraphMetricTriggerEntity,
+    MJGraphMetricTriggerEventEntity,
     MJGraphPermissionEntity,
+    MJGraphScorecardMeasureEntity,
+    MJGraphScorecardRunEntity,
     MJGraphTypeEntity,
     MJIdentityClaimEntity,
     MJIdentityClaimTypeEntity,
@@ -1266,16 +1278,16 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJMCPServerConnectionPermissionEntity,
     MJMCPServerConnectionToolEntity,
     MJMCPServerEntity,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_2: any[] = [
     MJMCPServerToolEntity,
     MJMCPToolExecutionLogEntity,
     MJMCPToolFavoriteEntity,
     MJMLAlgorithmEntity,
     MJMLAlgorithmUseCaseEntity,
     MJMLAlgorithmUseCaseRankingEntity,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_2: any[] = [
     MJMLBuildApprovalClaimEntity,
     MJMLEvaluationProtocolEntity,
     MJMLModelEntity,
@@ -1470,16 +1482,16 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJAIAgentEntityExtended,
     MJAIAgentRunEntityExtended,
     MJAIAgentRunStepEntityExtended,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_3: any[] = [
     MJAIModelEntityExtended,
     MJAIPromptCategoryEntityExtended,
     MJAIPromptEntityExtended,
     MJAIPromptRunEntityExtended,
     MJEntityDocumentEntityExtended,
     LinearPriceUnitType,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_3: any[] = [
     MJAICredentialBindingEntityExtended,
     PerHundredThousandTokensPriceUnitType,
     PerImagePriceUnitType,
@@ -1658,7 +1670,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 764;
+export const CLASS_REGISTRATIONS_COUNT = 770;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
