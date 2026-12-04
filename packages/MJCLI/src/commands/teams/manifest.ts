@@ -88,8 +88,8 @@ export default class TeamsManifest extends Command {
         'Ask for File.ReadWriteSelected.User so the bot can read files people attach. Teams refuses this permission before 15 January 2027',
       allowNo: false,
     }),
-    'color-icon': Flags.string({ description: "Path of a 192x192 color PNG. Default: the bot's uploaded icon, else the MemberJunction icon" }),
-    'outline-icon': Flags.string({ description: 'Path of a 32x32 white-on-transparent PNG. Default: the MemberJunction icon' }),
+    'color-icon': Flags.string({ description: "Path of a 192x192 color PNG. Default: made from the agent's logo or Font Awesome icon, else the MemberJunction icon" }),
+    'outline-icon': Flags.string({ description: "Path of a 32x32 white-on-transparent PNG. Default: made from the agent's logo or Font Awesome icon, else the MemberJunction icon" }),
   };
 
   async run(): Promise<void> {
@@ -148,6 +148,7 @@ export default class TeamsManifest extends Command {
       ValidDomains: flags['valid-domain'] ?? [],
       Overrides: OverridesFromFlags(flags, icons),
       DefaultIcons: { Color: await readFile(defaults.Color), Outline: await readFile(defaults.Outline) },
+      AgentIcons: null,
     });
   }
 

@@ -5,6 +5,21 @@ const engines = vi.hoisted(() => ({
     agents: [] as Array<Record<string, string | null>>,
 }));
 
+const agentIcons = vi.hoisted(() => {
+    function hoistedPng(size: number): Uint8Array {
+        const bytes = new Uint8Array(33);
+        bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+        new DataView(bytes.buffer).setUint32(16, size);
+        new DataView(bytes.buffer).setUint32(20, size);
+        return bytes;
+    }
+    return { Color: hoistedPng(192), Outline: hoistedPng(32) };
+});
+
+vi.mock('../agent-icons.js', () => ({
+    LoadAgentIcons: vi.fn(async () => ({ Color: agentIcons.Color, Outline: agentIcons.Outline, Source: 'FontAwesome' })),
+}));
+
 vi.mock('@memberjunction/ai-engine-base', () => ({
     AIEngineBase: { Instance: { Config: vi.fn(async () => undefined), get Agents() { return engines.agents; } } },
     AIAgentPermissionHelper: { IsDirectlyDiscoverable: () => true },
@@ -16,6 +31,7 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => ({
 }));
 
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { LoadAgentIcons } from '../agent-icons.js';
 import { ReadPngSize } from '../app-package.js';
 import { BuildMessagingBotAppPackage, BuildMessagingBotPackageContent, MAIN_BOT_TEXTS, type MessagingBotPackageInput } from '../messaging-bot-package.js';
 
@@ -42,6 +58,7 @@ function input(overrides: Partial<MessagingBotPackageInput> = {}): MessagingBotP
         ValidDomains: ['mj.example.org'],
         Overrides: {},
         DefaultIcons: DEFAULT_ICONS,
+        AgentIcons: null,
         ...overrides,
     };
 }
@@ -92,6 +109,20 @@ describe('BuildMessagingBotPackageContent', () => {
         expect(content.Manifest.description.short.length).toBeLessThanOrEqual(80);
     });
 
+    it('puts the agent icons in the package', () => {
+        const agentIcons = { Color: png(192), Outline: png(32) };
+        agentIcons.Color[32] = 7;
+        const content = BuildMessagingBotPackageContent(input({ AgentIcons: agentIcons }));
+        expect(content.ColorIcon).toBe(agentIcons.Color);
+        expect(content.OutlineIcon).toBe(agentIcons.Outline);
+    });
+
+    it('lets the CLI icons win over the agent icons', () => {
+        const cliColor = png(192);
+        const content = BuildMessagingBotPackageContent(input({ AgentIcons: { Color: png(192), Outline: png(32) }, Overrides: { ColorIcon: cliColor } }));
+        expect(content.ColorIcon).toBe(cliColor);
+    });
+
     it('stops and names the missing publisher fields', () => {
         expect(() => BuildMessagingBotPackageContent(input({ Publisher: { ...PUBLISHER, PrivacyURL: '', TermsURL: '' } })))
             .toThrow(/PrivacyURL, TermsURL/);
@@ -102,9 +133,9 @@ describe('BuildMessagingBotPackageContent', () => {
 describe('BuildMessagingBotAppPackage', () => {
     const user = { ID: 'user-1' } as unknown as UserInfo;
 
-    function fakeBot(appVersion: string) {
+    function fakeBot(appVersion: string, agentID: string | null = AGENT_ID) {
         return {
-            ID: 'B1', AppID: APP_ID, AgentID: AGENT_ID, AppVersion: appVersion, AppSettingsObject: null,
+            ID: 'B1', AppID: APP_ID, AgentID: agentID, AppVersion: appVersion, AppSettingsObject: null,
             Load: vi.fn(async () => true),
             Save: vi.fn(async () => true),
             LatestResult: { CompleteMessage: '' },
@@ -112,6 +143,7 @@ describe('BuildMessagingBotAppPackage', () => {
     }
 
     beforeEach(() => {
+        vi.mocked(LoadAgentIcons).mockClear();
         engines.publisher = PUBLISHER;
         engines.agents = [{ ID: AGENT_ID, Name: 'Sage', Description: 'Answers questions.', Status: 'Active' }];
     });
@@ -143,5 +175,27 @@ describe('BuildMessagingBotAppPackage', () => {
 
         await expect(BuildMessagingBotAppPackage('B1', user, provider, { ValidDomains: [] })).rejects.toThrow(/publisher/i);
         expect(bot.Save).not.toHaveBeenCalled();
+    });
+
+    it('puts the icons of the agent in an agent bot package', async () => {
+        const bot = fakeBot('1.0.3');
+        const provider = { GetEntityObject: vi.fn(async () => bot) } as unknown as IMetadataProvider;
+
+        const result = await BuildMessagingBotAppPackage('B1', user, provider, { ValidDomains: [] });
+
+        expect(LoadAgentIcons).toHaveBeenCalledWith(AGENT_ID, user, provider);
+        expect(result.ColorIcon).toBe(agentIcons.Color);
+        expect(result.OutlineIcon).toBe(agentIcons.Outline);
+    });
+
+    it('does not load agent icons for the main bot', async () => {
+        const bot = fakeBot('1.0.3', null);
+        const provider = { GetEntityObject: vi.fn(async () => bot) } as unknown as IMetadataProvider;
+
+        const result = await BuildMessagingBotAppPackage('B1', user, provider, { ValidDomains: [] });
+
+        expect(LoadAgentIcons).not.toHaveBeenCalled();
+        expect(ReadPngSize(result.ColorIcon)).toEqual({ Width: 192, Height: 192 });
+        expect(result.ColorIcon).not.toBe(agentIcons.Color);
     });
 });

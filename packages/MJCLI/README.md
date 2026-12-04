@@ -1281,8 +1281,8 @@ mj teams manifest --bot-id 11111111-2222-3333-4444-555555555555 --app-version 1.
 | `--scope <personal\|team\|groupChat>` | Bot scopes (repeatable; default: the bot's AppSettings scopes, else `personal`, `team`) |
 | `--exclude-agent <name>` | Agent to leave out (repeatable) |
 | `--file-upload-permission` | Ask for `File.ReadWriteSelected.User` (default: the bot record setting; Teams refuses it before 15 January 2027) |
-| `--color-icon <png>` | 192x192 color icon (default: the bot's uploaded icon, else the MemberJunction icon) |
-| `--outline-icon <png>` | 32x32 outline icon (default: the MemberJunction icon) |
+| `--color-icon <png>` | 192x192 color icon (default: made from the agent's logo or Font Awesome icon, else the MemberJunction icon) |
+| `--outline-icon <png>` | 32x32 outline icon (default: made from the agent's logo or Font Awesome icon, else the MemberJunction icon) |
 
 ---
 

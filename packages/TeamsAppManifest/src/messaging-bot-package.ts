@@ -15,6 +15,7 @@ import {
 } from '@memberjunction/core-entities';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { UUIDsEqual } from '@memberjunction/global';
+import { LoadAgentIcons } from './agent-icons.js';
 import { BuildTeamsAppPackage, DefaultTeamsIconPaths, TeamsAppPackageFileName } from './app-package.js';
 import { NextAppVersion } from './app-version.js';
 import { BuildTeamsAppManifest } from './build-manifest.js';
@@ -69,6 +70,8 @@ export interface MessagingBotPackageInput {
     ValidDomains: string[];
     Overrides: MessagingBotPackageOverrides;
     DefaultIcons: { Color: Uint8Array; Outline: Uint8Array };
+    /** The agent's icons. Null for the main bot. */
+    AgentIcons: { Color: Uint8Array; Outline: Uint8Array } | null;
 }
 
 /** A built app package. */
@@ -104,6 +107,7 @@ export function FitText(text: string, maxLength: number): string {
  * Builds the manifest and the zip of one bot. Override values win, then `AppSettings`, then the
  * defaults: the agent's name and description for an agent bot, {@link MAIN_BOT_TEXTS} for the main bot.
  * The version is the override, else `NextAppVersion(Bot.AppVersion)`.
+ * The icons are the override, else the agent icons, else the MJ icons.
  * @throws Error that names the missing publisher fields, or any manifest or icon problem.
  */
 export function BuildMessagingBotPackageContent(input: MessagingBotPackageInput): MessagingBotPackageContent {
@@ -133,8 +137,8 @@ export function BuildMessagingBotPackageContent(input: MessagingBotPackageInput)
         Agents: input.Bot.AgentID ? [] : input.MainBotAgents,
         RequestFileUploadPermission: input.Overrides.RequestFileUploadPermission ?? settings.RequestFileUploadPermission ?? false,
     });
-    const colorIcon = input.Overrides.ColorIcon ?? input.DefaultIcons.Color;
-    const outlineIcon = input.Overrides.OutlineIcon ?? input.DefaultIcons.Outline;
+    const colorIcon = input.Overrides.ColorIcon ?? input.AgentIcons?.Color ?? input.DefaultIcons.Color;
+    const outlineIcon = input.Overrides.OutlineIcon ?? input.AgentIcons?.Outline ?? input.DefaultIcons.Outline;
     return {
         Manifest: manifest,
         FileName: TeamsAppPackageFileName(manifest),
@@ -161,6 +165,7 @@ export async function BuildMessagingBotAppPackage(
     if (!(await bot.Load(botID))) {
         throw new Error(`The messaging bot ${botID} was not found.`);
     }
+    const agentIcons = bot.AgentID ? await LoadAgentIcons(bot.AgentID, contextUser, provider) : null;
     const content = BuildMessagingBotPackageContent({
         Bot: { AppID: bot.AppID, AgentID: bot.AgentID, AppVersion: bot.AppVersion, AppSettings: bot.AppSettingsObject },
         Agent: findAgent(bot.AgentID),
@@ -169,6 +174,7 @@ export async function BuildMessagingBotAppPackage(
         ValidDomains: options.ValidDomains,
         Overrides: options.Overrides ?? {},
         DefaultIcons: await readDefaultIcons(),
+        AgentIcons: agentIcons,
     });
     bot.AppVersion = content.Manifest.version;
     if (!(await bot.Save())) {
