@@ -12,3 +12,4 @@ export * from './app-package.js';
 export * from './app-version.js';
 export * from './main-bot-agents.js';
 export * from './messaging-bot-package.js';
+export * from './font-awesome-icon.js';
