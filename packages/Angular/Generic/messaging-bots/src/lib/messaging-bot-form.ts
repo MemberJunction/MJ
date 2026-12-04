@@ -14,7 +14,7 @@ import { UUIDsEqual } from '@memberjunction/global';
 /** Places where people can use a Teams app. */
 export type TeamsAppScope = 'personal' | 'team' | 'groupChat';
 
-/** The values of the publish dialog. */
+/** The values of the publish panel and the edit panel. */
 export interface MessagingBotFormValues {
     BotID: string | null;
     AgentID: string | null;
@@ -30,18 +30,18 @@ export interface MessagingBotFormValues {
     Scopes: TeamsAppScope[];
     /** Puts file buttons on answers that have an artifact. */
     SendArtifactFiles: boolean;
-    /** The saved `AppSettings`. The save keeps the fields that the dialog does not show. */
+    /** The saved `AppSettings`. The save keeps the fields that the bot forms do not show. */
     SavedAppSettings: MessagingBotAppSettings;
 }
 
-/** The agent fields the dialog uses. */
+/** The agent fields the bot forms use. */
 export interface FormAgent {
     ID: string;
     Name: string | null;
     Description: string | null;
 }
 
-/** The bot fields the dialog uses. */
+/** The bot fields the bot forms use. */
 export interface FormBot {
     ID: string;
     AgentID: string | null;
@@ -107,7 +107,7 @@ export function EditBotForm(bot: FormBot): MessagingBotFormValues {
     };
 }
 
-/** The `MessagingBots.Save` input. Empty texts become null, so the server defaults apply. Saved settings that the dialog does not show are kept. */
+/** The `MessagingBots.Save` input. Empty texts become null, so the server defaults apply. Saved settings that the bot forms do not show are kept. */
 export function ToSaveInput(values: MessagingBotFormValues): MessagingBotsSaveInput {
     return {
         BotID: values.BotID,
@@ -153,8 +153,8 @@ export function ErrorFor(errors: readonly MessagingBotFieldError[], field: strin
     return errors.find((error) => error.Field === field)?.Message ?? null;
 }
 
-/** The error fields that the dialog shows next to an input. */
-export const DIALOG_FIELD_NAMES: readonly string[] = [
+/** The error fields that the bot forms show next to an input. */
+export const FORM_FIELD_NAMES: readonly string[] = [
     'Name',
     'AppID',
     'TenantID',
@@ -165,9 +165,9 @@ export const DIALOG_FIELD_NAMES: readonly string[] = [
     'AppSettings.Scopes',
 ];
 
-/** The errors that have no input in the dialog, such as `BotID` and `AgentID`. The dialog shows them at the top. */
+/** The errors that have no input in the bot forms, such as `BotID` and `AgentID`. The panels show them at the top. */
 export function UnplacedErrors(errors: readonly MessagingBotFieldError[]): MessagingBotFieldError[] {
-    return errors.filter((error) => !DIALOG_FIELD_NAMES.includes(error.Field));
+    return errors.filter((error) => !FORM_FIELD_NAMES.includes(error.Field));
 }
 
 /** The message for a delete result, or null when the bot was deleted. */

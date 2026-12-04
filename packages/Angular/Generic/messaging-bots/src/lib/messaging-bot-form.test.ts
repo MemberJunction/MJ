@@ -28,7 +28,7 @@ describe('EditBotForm and ToSaveInput', () => {
         const form = EditBotForm({ ID: 'B1', AgentID: SAGE_ID, Name: 'Sage', AppID: APP_ID, AppSettingsObject: { ShortName: 'Sage AI', Scopes: ['personal'] } });
         expect(form).toMatchObject({ BotID: 'B1', TenantID: '', ClientSecret: '', ShortName: 'Sage AI', Scopes: ['personal'] });
     });
-    it('keeps the AppSettings fields that the dialog does not show', () => {
+    it('keeps the AppSettings fields that the bot forms do not show', () => {
         const form = EditBotForm({
             ID: 'B1', AgentID: SAGE_ID, Name: 'Sage', AppID: APP_ID,
             AppSettingsObject: { ShortName: 'Sage AI', FullName: 'Sage, the data agent', RequestFileUploadPermission: true, Scopes: ['personal'] },
@@ -75,7 +75,7 @@ describe('EndpointPreview', () => {
 });
 
 describe('UnplacedErrors', () => {
-    it('returns the errors that have no field in the dialog', () => {
+    it('returns the errors that have no field in the bot forms', () => {
         const errors = [
             { Field: 'Name', Message: 'Enter a name.' },
             { Field: 'BotID', Message: 'The bot was not found.' },

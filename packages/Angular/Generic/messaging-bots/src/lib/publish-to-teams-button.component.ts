@@ -1,56 +1,57 @@
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, Input, OnDestroy, OnInit, inject } from '@angular/core';
-import {
-    MESSAGING_BOTS_ENTITY,
-    MessagingBotEngine,
-    MessagingBotsBuildAppPackageOperation,
-    type MJMessagingBotEntityExtended,
-} from '@memberjunction/core-entities';
+import { LogError } from '@memberjunction/core';
+import { MESSAGING_BOTS_ENTITY, MessagingBotEngine, type MJMessagingBotEntityExtended } from '@memberjunction/core-entities';
+import { UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import type { Subscription } from 'rxjs';
-import { DownloadBase64File } from './download-base64-file';
-import { MessagingBotDialogComponent } from './messaging-bot-dialog.component';
+import { MessagingBotEditPanelComponent } from './messaging-bot-edit-panel.component';
+import { MessagingBotPublishPanelComponent } from './messaging-bot-publish-panel.component';
 
 /**
- * The agent form button. Opens the publish dialog for an agent with no Teams bot. For an agent with
- * a bot it shows "In Teams" and downloads the app package. A new bot needs create permission; an existing
- * bot needs update permission.
+ * The agent form button. For an agent with no Teams bot, "Publish to Teams" opens the publish panel.
+ * For an agent with a bot, it shows "In Teams" and "Manage Teams app", which opens the edit panel.
+ * A new bot needs create permission; an existing bot needs update permission.
  */
 @Component({
     selector: 'mj-publish-to-teams-button',
     standalone: true,
-    imports: [MJButtonDirective, MessagingBotDialogComponent],
+    imports: [MJButtonDirective, MessagingBotPublishPanelComponent, MessagingBotEditPanelComponent],
     changeDetection: ChangeDetectionStrategy.OnPush,
     template: `
     @if (Bot) {
       @if (CanUpdate) {
-        <span class="mb-in-teams"><i class="fa-brands fa-microsoft"></i> In Teams</span>
-        <button mjButton size="lg" (click)="DownloadPackage()" [disabled]="Busy" title="Download the Teams app package">
-          <i class="fa-solid fa-download"></i> Download app package
+        <span class="mb-in-teams"><i class="fa-brands fa-microsoft" aria-hidden="true"></i> In Teams</span>
+        <button mjButton size="lg" (click)="EditVisible = true" title="Edit the Teams app of this agent">
+          <i class="fa-solid fa-gear" aria-hidden="true"></i> Manage Teams app
         </button>
       }
     } @else if (CanCreate) {
-      <button mjButton size="lg" (click)="DialogVisible = true" title="Publish this agent as its own Teams app">
-        <i class="fa-brands fa-microsoft"></i> Publish to Teams
+      <button mjButton size="lg" (click)="PublishVisible = true" title="Publish this agent as its own Teams app">
+        <i class="fa-brands fa-microsoft" aria-hidden="true"></i> Publish to Teams
       </button>
     }
-    @if (Message) { <span class="mb-error-text">{{ Message }}</span> }
-    @if (CanCreate || CanUpdate) {
-      <mj-messaging-bot-dialog [Provider]="Provider" [AgentID]="AgentID" [Visible]="DialogVisible"
-        (Saved)="Refresh()" (Closed)="DialogVisible = false"></mj-messaging-bot-dialog>
+    @if (Message) { <span class="mb-error-text" role="alert">{{ Message }}</span> }
+    @if (CanCreate) {
+      <mj-messaging-bot-publish-panel [Provider]="Provider" [AgentID]="AgentID" [Visible]="PublishVisible"
+        (Published)="Refresh()" (Closed)="PublishVisible = false"></mj-messaging-bot-publish-panel>
+    }
+    @if (Bot && CanUpdate) {
+      <mj-messaging-bot-edit-panel [Provider]="Provider" [BotID]="Bot.ID" [Visible]="EditVisible"
+        (Changed)="Refresh()" (Closed)="EditVisible = false"></mj-messaging-bot-edit-panel>
     }
     `,
     styles: [`
       :host { display: contents; }
-      .mb-in-teams { display: inline-flex; align-items: center; gap: var(--mj-space-1); color: var(--mj-status-success); }
-      .mb-error-text { color: var(--mj-status-error); }
+      .mb-in-teams { display: inline-flex; align-items: center; gap: var(--mj-space-1); color: var(--mj-status-success-text); }
+      .mb-error-text { color: var(--mj-status-error-text); }
     `],
 })
 export class PublishToTeamsButtonComponent extends BaseAngularComponent implements OnInit, OnDestroy {
     /** The agent of the button. */
     @Input()
     set AgentID(value: string | null) {
-        const changed = value !== this._agentID;
+        const changed = !UUIDsEqual(value ?? '', this._agentID ?? '');
         this._agentID = value;
         if (changed && this.initialized) {
             void this.refreshState();
@@ -63,10 +64,10 @@ export class PublishToTeamsButtonComponent extends BaseAngularComponent implemen
     public Bot: MJMessagingBotEntityExtended | undefined;
     /** True when the user can add a bot. */
     public CanCreate = false;
-    /** True when the user can change a bot and build its app package. */
+    /** True when the user can change a bot. */
     public CanUpdate = false;
-    public DialogVisible = false;
-    public Busy = false;
+    public PublishVisible = false;
+    public EditVisible = false;
     public Message: string | null = null;
 
     private readonly cdr = inject(ChangeDetectorRef);
@@ -83,32 +84,16 @@ export class PublishToTeamsButtonComponent extends BaseAngularComponent implemen
         this.subscription?.unsubscribe();
     }
 
+    /** Loads the bots again and finds the agent's bot. */
     public async Refresh(): Promise<void> {
-        await this.botEngine.Config(true, undefined, this.ProviderToUse);
-        this.findBot();
-    }
-
-    public async DownloadPackage(): Promise<void> {
-        const bot = this.Bot;
-        if (!bot) {
-            return;
-        }
-        this.Busy = true;
-        this.Message = null;
-        this.cdr.markForCheck();
         try {
-            const result = await new MessagingBotsBuildAppPackageOperation().Execute({ BotID: bot.ID }, { provider: this.ProviderToUse });
-            if (result.Success && result.Output) {
-                DownloadBase64File(result.Output.FileName, result.Output.ZipBase64);
-            } else {
-                this.Message = result.ErrorMessage ?? 'The app package could not be built.';
-            }
+            await this.botEngine.Config(true, undefined, this.ProviderToUse);
+            this.Message = null;
         } catch (error) {
-            this.Message = error instanceof Error ? error.message : String(error);
-        } finally {
-            this.Busy = false;
-            this.cdr.markForCheck();
+            LogError('The Teams bots could not be loaded again.', null, error);
+            this.Message = 'The Teams bots could not be loaded again.';
         }
+        this.findBot();
     }
 
     /** The bot cache of this component's provider. */
@@ -129,7 +114,8 @@ export class PublishToTeamsButtonComponent extends BaseAngularComponent implemen
             }
             this.findBot();
         } catch (error) {
-            this.Message = error instanceof Error ? error.message : String(error);
+            LogError('The Teams bots could not be loaded.', null, error);
+            this.Message = 'The Teams bots could not be loaded.';
         }
         this.cdr.markForCheck();
     }
