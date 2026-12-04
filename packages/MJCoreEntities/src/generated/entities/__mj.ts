@@ -8758,7 +8758,7 @@ export class MJAIAgentProposalBlindReviewEntity extends BaseEntity<MJAIAgentProp
 
     /**
     * * Field Name: ProposalID
-    * * Display Name: Proposal
+    * * Display Name: Proposal ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: AI Agent Learning Cycle Proposals (vwAIAgentLearningCycleProposals.ID)
     * * Description: Foreign key (1:1 unique) to the blind-sampled AIAgentLearningCycleProposal row.
@@ -8862,7 +8862,7 @@ export class MJAIAgentProposalBlindReviewEntity extends BaseEntity<MJAIAgentProp
 
     /**
     * * Field Name: Proposal
-    * * Display Name: Proposal Content
+    * * Display Name: Proposal
     * * SQL Data Type: nvarchar(255)
     */
     get Proposal(): string | null {

@@ -6360,71 +6360,6 @@ export class MJAIAgentProposalBlindReview_ {
     ReadableFields___?: string[];
         
 }
-
-//****************************************************************************
-// INPUT TYPE for MJ: AI Agent Proposal Blind Reviews
-//****************************************************************************
-@InputType()
-export class CreateMJAIAgentProposalBlindReviewInput {
-    @Field({ nullable: true })
-    ID?: string;
-
-    @Field({ nullable: true })
-    ProposalID?: string;
-
-    @Field({ nullable: true })
-    AIReviewerDecision?: string;
-
-    @Field({ nullable: true })
-    AIReviewerRationale: string | null;
-
-    @Field(() => Float, { nullable: true })
-    AIReviewerConfidence: number | null;
-
-    @Field({ nullable: true })
-    RecommendationJSON?: string;
-
-    @Field({ nullable: true })
-    RevealedAt: Date | null;
-
-    @Field(() => RestoreContextInput, { nullable: true })
-    RestoreContext___?: RestoreContextInput;
-}
-    
-
-//****************************************************************************
-// INPUT TYPE for MJ: AI Agent Proposal Blind Reviews
-//****************************************************************************
-@InputType()
-export class UpdateMJAIAgentProposalBlindReviewInput {
-    @Field()
-    ID: string;
-
-    @Field({ nullable: true })
-    ProposalID?: string;
-
-    @Field({ nullable: true })
-    AIReviewerDecision?: string;
-
-    @Field({ nullable: true })
-    AIReviewerRationale?: string | null;
-
-    @Field(() => Float, { nullable: true })
-    AIReviewerConfidence?: number | null;
-
-    @Field({ nullable: true })
-    RecommendationJSON?: string;
-
-    @Field({ nullable: true })
-    RevealedAt?: Date | null;
-
-    @Field(() => [KeyValuePairInput], { nullable: true })
-    OldValues___?: KeyValuePairInput[];
-
-    @Field(() => RestoreContextInput, { nullable: true })
-    RestoreContext___?: RestoreContextInput;
-}
-    
 //****************************************************************************
 // RESOLVER for MJ: AI Agent Proposal Blind Reviews
 //****************************************************************************
@@ -6480,33 +6415,6 @@ export class MJAIAgentProposalBlindReviewResolver extends ResolverBase {
         const rows = await provider.ExecuteSQL(sSQL, [ID], undefined, this.GetUserFromPayload(userPayload));
         const result = await this.MapFieldNamesToCodeNames('MJ: AI Agent Proposal Blind Reviews', rows && rows.length > 0 ? rows[0] : null, this.GetUserFromPayload(userPayload));
         return result;
-    }
-    
-    @Mutation(() => MJAIAgentProposalBlindReview_)
-    async CreateMJAIAgentProposalBlindReview(
-        @Arg('input', () => CreateMJAIAgentProposalBlindReviewInput) input: CreateMJAIAgentProposalBlindReviewInput,
-        @Ctx() { providers, userPayload }: AppContext,
-        @PubSub() pubSub: PubSubEngine
-    ) {
-        const provider = GetReadWriteProvider(providers);
-        return this.CreateRecord('MJ: AI Agent Proposal Blind Reviews', input, provider, userPayload, pubSub)
-    }
-        
-    @Mutation(() => MJAIAgentProposalBlindReview_)
-    async UpdateMJAIAgentProposalBlindReview(
-        @Arg('input', () => UpdateMJAIAgentProposalBlindReviewInput) input: UpdateMJAIAgentProposalBlindReviewInput,
-        @Ctx() { providers, userPayload }: AppContext,
-        @PubSub() pubSub: PubSubEngine
-    ) {
-        const provider = GetReadWriteProvider(providers);
-        return this.UpdateRecord('MJ: AI Agent Proposal Blind Reviews', input, provider, userPayload, pubSub);
-    }
-    
-    @Mutation(() => MJAIAgentProposalBlindReview_)
-    async DeleteMJAIAgentProposalBlindReview(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
-        const provider = GetReadWriteProvider(providers);
-        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
-        return this.DeleteRecord('MJ: AI Agent Proposal Blind Reviews', key, options, provider, userPayload, pubSub);
     }
     
 }
@@ -12292,19 +12200,19 @@ export class MJAIAgentUserPolicy_ {
     @MaxLength(20)
     DefaultDataAccessMode?: string;
         
-    @Field({nullable: true, description: "Email channel permission level: Disabled, ReadOnly, DraftOnly, SendAsAgent, or SendAsUser."}) 
+    @Field({nullable: true, description: "DEPRECATED (slated for removal in v7.0) — superseded by MJ: AI Agent User Policy Communication Channels bound to CommunicationBaseMessageType (Email). Retained as a read-fallback during v6.x."}) 
     @MaxLength(20)
     EmailChannelMode?: string;
         
-    @Field({nullable: true, description: "Telephony channel permission level: Disabled, InboundOnly, OutboundWithApproval, or OutboundAutonomous."}) 
+    @Field({nullable: true, description: "DEPRECATED (slated for removal in v7.0) — superseded by MJ: AI Agent User Policy Communication Channels bound to CommunicationBaseMessageType (Phone). Retained as a read-fallback during v6.x."}) 
     @MaxLength(20)
     PhoneChannelMode?: string;
         
-    @Field({nullable: true, description: "Messaging channel permission level (Slack/Teams/In-App): Disabled or Enabled."}) 
+    @Field({nullable: true, description: "DEPRECATED (slated for removal in v7.0) — superseded by MJ: AI Agent User Policy Communication Channels bound to CommunicationBaseMessageType (Messaging). Retained as a read-fallback during v6.x."}) 
     @MaxLength(20)
     MessagingChannelMode?: string;
         
-    @Field({nullable: true, description: "Calendar channel permission level: Disabled, ReadOnly (check events & free/busy only), ProposeWithApproval (create/modify events or send invites only with explicit user approval), or Autonomous."}) 
+    @Field({nullable: true, description: "DEPRECATED (slated for removal in v7.0) — superseded by MJ: AI Agent User Policy Communication Channels bound to CommunicationBaseMessageType (Calendar). Retained as a read-fallback during v6.x."}) 
     @MaxLength(30)
     CalendarChannelMode?: string;
         
