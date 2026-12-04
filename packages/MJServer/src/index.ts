@@ -362,7 +362,7 @@ import { LoadCommsAdminOperations } from './operations/CommsAdminOperations.js';
 import { LoadNotificationOperations } from './operations/NotificationOperations.js';
 import { LoadMessagingBotOperations } from './operations/MessagingBotOperations.js';
 import { MessagingBotServerContext } from './operations/messaging-bot-server-context.js';
-import { FindTeamsExtension } from './operations/messaging-bot-operation-helpers.js';
+import { FindTeamsExtension, TEAMS_EXTENSION_DRIVER_CLASS } from './operations/messaging-bot-operation-helpers.js';
 LoadSynthesizeArtifactFromSourcesOperation();
 LoadArtifactComplianceAuditOperation();
 LoadArtifactEvaluateAiFormulaOperation();
@@ -373,6 +373,10 @@ LoadMessagingBotOperations();
 MessagingBotServerContext.Instance.Configure({
   GetTeamsExtension: () => FindTeamsExtension(configInfo.serverExtensions ?? [], { MJ_EXPLORER_BASE_URL: process.env.MJ_EXPLORER_BASE_URL }),
   EndpointURL: (subpath) => ApiRoute(subpath, { absolute: true }),
+  GetTeamsHealth: async () => {
+    const teams = GetServerExtensionLoader()?.Extensions.find((extension) => extension.DriverClass === TEAMS_EXTENSION_DRIVER_CLASS);
+    return teams ? teams.Instance.HealthCheck() : null;
+  },
 });
 import type { RequestHandler, ErrorRequestHandler } from 'express';
 import type { ApolloServerPlugin } from '@apollo/server';

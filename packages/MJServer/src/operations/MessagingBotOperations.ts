@@ -1,4 +1,4 @@
-import { BaseRemotableOperation, type IMetadataProvider, type RemoteOpServerContext, type UserInfo } from '@memberjunction/core';
+import { BaseRemotableOperation, LogError, type IMetadataProvider, type RemoteOpServerContext, type UserInfo } from '@memberjunction/core';
 import {
   BOT_CREDENTIAL_TYPE,
   CheckMessagingBotInput,
@@ -10,6 +10,7 @@ import {
   MessagingBotsBuildAppPackageOperation,
   MessagingBotsCheckLoginOperation,
   MessagingBotsDeleteOperation,
+  MessagingBotsGetIconOperation,
   MessagingBotsGetSetupInfoOperation,
   MessagingBotsSaveOperation,
   MissingPublisherFields,
@@ -20,12 +21,15 @@ import {
   type MJAIAgentEntity,
   type MJCredentialEntity,
   type MJMessagingBotEntityExtended,
+  type MessagingBotsBotState,
   type MessagingBotsBuildAppPackageInput,
   type MessagingBotsBuildAppPackageOutput,
   type MessagingBotsCheckLoginInput,
   type MessagingBotsCheckLoginOutput,
   type MessagingBotsDeleteInput,
   type MessagingBotsDeleteOutput,
+  type MessagingBotsGetIconInput,
+  type MessagingBotsGetIconOutput,
   type MessagingBotsGetSetupInfoInput,
   type MessagingBotsGetSetupInfoOutput,
   type MessagingBotsSaveInput,
@@ -34,11 +38,12 @@ import {
 import { AIAgentPermissionHelper, AIEngineBase } from '@memberjunction/ai-engine-base';
 import { CredentialEngine } from '@memberjunction/credentials';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import { BuildMessagingBotAppPackage } from '@memberjunction/teams-app-manifest';
+import { BuildMessagingBotAppPackage, DefaultAgentIcons, LoadAgentIcons } from '@memberjunction/teams-app-manifest';
 import {
   BotEndpointSubpath,
   CheckMicrosoftLogin,
   HasMessagingBotsAccess,
+  ReadBotStates,
   ValidDomainsFromURL,
   type BotLoginToCheck,
   type TeamsExtensionInfo,
@@ -50,6 +55,7 @@ export const MESSAGING_BOTS_CHECK_LOGIN_KEY = 'MessagingBots.CheckLogin';
 export const MESSAGING_BOTS_SAVE_KEY = 'MessagingBots.Save';
 export const MESSAGING_BOTS_BUILD_APP_PACKAGE_KEY = 'MessagingBots.BuildAppPackage';
 export const MESSAGING_BOTS_DELETE_KEY = 'MessagingBots.Delete';
+export const MESSAGING_BOTS_GET_ICON_KEY = 'MessagingBots.GetIcon';
 
 const CREDENTIALS_ENTITY = 'MJ: Credentials';
 
@@ -61,6 +67,16 @@ function teamsExtension(): TeamsExtensionInfo | null {
 /** The public messaging endpoint of a bot, or null when Teams is off. */
 function endpointURL(teams: TeamsExtensionInfo | null, botPath: string | null): string | null {
   return teams ? MessagingBotServerContext.Instance.EndpointURL(BotEndpointSubpath(teams.RootPath, botPath)) : null;
+}
+
+/** The live bot states, or an empty list when the health check cannot be read. */
+async function readBotStates(): Promise<MessagingBotsBotState[]> {
+  try {
+    return ReadBotStates((await MessagingBotServerContext.Instance.GetTeamsHealth())?.Details);
+  } catch (error) {
+    LogError(`MessagingBots.GetSetupInfo: could not read the Teams bot states: ${error instanceof Error ? error.message : String(error)}`);
+    return [];
+  }
 }
 
 /** Returns whether Teams is on, the main bot endpoint URL and the publisher details. Needs read permission. */
@@ -83,7 +99,7 @@ export class MessagingBotsGetSetupInfoServerOperation extends MessagingBotsGetSe
       EndpointBaseURL: endpointURL(teams, null),
       PublisherDetails: details,
       MissingPublisherFields: MissingPublisherFields(details),
-      BotStates: [],
+      BotStates: teams ? await readBotStates() : [],
     };
   }
 }
@@ -277,6 +293,22 @@ export class MessagingBotsDeleteServerOperation extends MessagingBotsDeleteOpera
       }
       throw error;
     }
+  }
+}
+
+/** Returns the color icon that Teams and Slack get for an agent, or the MJ icon. Needs read permission. */
+@RegisterClass(BaseRemotableOperation, MESSAGING_BOTS_GET_ICON_KEY)
+export class MessagingBotsGetIconServerOperation extends MessagingBotsGetIconOperation {
+  protected override async Authorize(_input: MessagingBotsGetIconInput, user: UserInfo, context?: RemoteOpServerContext): Promise<boolean> {
+    return HasMessagingBotsAccess(context?.provider, user, 'read');
+  }
+
+  protected override async InternalExecute(input: MessagingBotsGetIconInput, provider: IMetadataProvider, user: UserInfo): Promise<MessagingBotsGetIconOutput> {
+    const icons = input.AgentID ? await LoadAgentIcons(input.AgentID, user, provider) : await DefaultAgentIcons();
+    if (!icons) {
+      throw new Error('The agent was not found.');
+    }
+    return { PngBase64: Buffer.from(icons.Color).toString('base64'), Source: icons.Source };
   }
 }
 

@@ -1,12 +1,19 @@
 import { BaseSingleton } from '@memberjunction/global';
 import type { TeamsExtensionInfo } from './messaging-bot-operation-helpers.js';
 
+/** The part of an extension health result that the operations read. */
+export interface TeamsHealth {
+    Details?: Record<string, unknown>;
+}
+
 /** The server settings that the `MessagingBots.*` operations read. */
 export interface MessagingBotServerSettings {
     /** The Teams extension of this server, or null when it is off. */
     GetTeamsExtension: () => TeamsExtensionInfo | null;
     /** The absolute public URL of an API subpath, or null when the server has no URL. */
     EndpointURL: (subpath: string) => string | null;
+    /** The health check of the running Teams extension, or null when it is not running. */
+    GetTeamsHealth?: () => Promise<TeamsHealth | null>;
 }
 
 /**
@@ -38,5 +45,10 @@ export class MessagingBotServerContext extends BaseSingleton<MessagingBotServerC
     /** The absolute public URL of an API subpath, or null when the server has no URL. */
     public EndpointURL(subpath: string): string | null {
         return this.settings.EndpointURL(subpath);
+    }
+
+    /** The health check of the running Teams extension, or null. */
+    public async GetTeamsHealth(): Promise<TeamsHealth | null> {
+        return this.settings.GetTeamsHealth ? this.settings.GetTeamsHealth() : null;
     }
 }

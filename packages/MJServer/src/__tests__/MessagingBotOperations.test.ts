@@ -6,6 +6,7 @@ const state = vi.hoisted(() => ({
     bots: [] as Array<{ ID: string; Platform: string; Name: string; AgentID: string | null; AppID: string; Path: string | null; CredentialID: string }>,
     agents: [] as Array<{ ID: string; Name: string; Status: string; InvocationMode: string }>,
     publisher: null as Record<string, string> | null,
+    health: null as { Details?: Record<string, unknown> } | null,
 }));
 
 vi.mock('@memberjunction/ai-engine-base', () => ({
@@ -17,6 +18,8 @@ vi.mock('@memberjunction/credentials', () => ({
 }));
 vi.mock('@memberjunction/teams-app-manifest', () => ({
     BuildMessagingBotAppPackage: vi.fn(async () => ({ FileName: 'sage-1.0.4.zip', Zip: Buffer.from('zip'), Manifest: { version: '1.0.4' } })),
+    LoadAgentIcons: vi.fn(async (agentID: string) => (agentID === SAGE_ID ? { Color: new Uint8Array([1, 2, 3]), Outline: new Uint8Array([4]), Source: 'FontAwesome' } : null)),
+    DefaultAgentIcons: vi.fn(async () => ({ Color: new Uint8Array([9]), Outline: new Uint8Array([8]), Source: 'MJ' })),
 }));
 vi.mock('@memberjunction/core-entities', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@memberjunction/core-entities')>()),
@@ -38,6 +41,7 @@ import {
     MessagingBotsBuildAppPackageServerOperation,
     MessagingBotsCheckLoginServerOperation,
     MessagingBotsDeleteServerOperation,
+    MessagingBotsGetIconServerOperation,
     MessagingBotsGetSetupInfoServerOperation,
     MessagingBotsSaveServerOperation,
 } from '../operations/MessagingBotOperations.js';
@@ -69,13 +73,17 @@ function saveInput(overrides: Partial<MessagingBotsSaveInput> = {}): MessagingBo
     return { BotID: null, AgentID: SAGE_ID, Name: 'Sage', AppID: APP_ID, TenantID: TENANT_ID, ClientSecret: 'the-secret', AppSettings: null, ...overrides };
 }
 
-MessagingBotServerContext.Instance.Configure({
-    GetTeamsExtension: () => FindTeamsExtension(state.extensions, {}),
-    EndpointURL: (subpath) => `https://api.example.org/api${subpath}`,
-});
+function configureContext(): void {
+    MessagingBotServerContext.Instance.Configure({
+        GetTeamsExtension: () => FindTeamsExtension(state.extensions, {}),
+        EndpointURL: (subpath) => `https://api.example.org/api${subpath}`,
+        GetTeamsHealth: async () => state.health,
+    });
+}
 
 beforeEach(() => {
     vi.clearAllMocks();
+    configureContext();
     state.extensions = [TEAMS];
     state.bots = [];
     state.agents = [
@@ -83,6 +91,7 @@ beforeEach(() => {
         { ID: OTHER_AGENT_ID, Name: 'Helper', Status: 'Active', InvocationMode: 'Sub-Agent' },
     ];
     state.publisher = null;
+    state.health = null;
 });
 
 describe('MessagingBots.GetSetupInfo', () => {
@@ -95,6 +104,22 @@ describe('MessagingBots.GetSetupInfo', () => {
             MissingPublisherFields: ['PublisherName', 'WebsiteURL', 'PrivacyURL', 'TermsURL'],
             BotStates: [],
         });
+    });
+
+    it('returns the live bot states from the Teams health check', async () => {
+        state.health = { Details: { bots: [{ Name: 'Sage', Path: 'sage', State: 'Failed', Reason: 'The login failed.' }] } };
+        const result = await new MessagingBotsGetSetupInfoServerOperation().ExecuteServer({}, context());
+        expect(result.Output?.BotStates).toEqual([{ Path: 'sage', State: 'Failed', Reason: 'The login failed.' }]);
+    });
+
+    it('returns no bot states when the health check fails', async () => {
+        MessagingBotServerContext.Instance.Configure({
+            GetTeamsExtension: () => FindTeamsExtension(state.extensions, {}),
+            EndpointURL: (subpath) => `https://api.example.org/api${subpath}`,
+            GetTeamsHealth: async () => { throw new Error('down'); },
+        });
+        const result = await new MessagingBotsGetSetupInfoServerOperation().ExecuteServer({}, context());
+        expect(result.Output?.BotStates).toEqual([]);
     });
 
     it('reports Teams off when the extension is not set up', async () => {
@@ -202,6 +227,29 @@ describe('MessagingBots.BuildAppPackage', () => {
 
     it('refuses a caller without update permission', async () => {
         const result = await new MessagingBotsBuildAppPackageServerOperation().ExecuteServer({ BotID: 'B1' }, context(READ_ONLY));
+        expect(result.ResultCode).toBe('FORBIDDEN');
+    });
+});
+
+describe('MessagingBots.GetIcon', () => {
+    it('returns the agent color icon and its source', async () => {
+        const result = await new MessagingBotsGetIconServerOperation().ExecuteServer({ AgentID: SAGE_ID }, context(READ_ONLY));
+        expect(result.Output).toEqual({ PngBase64: Buffer.from([1, 2, 3]).toString('base64'), Source: 'FontAwesome' });
+    });
+
+    it('returns the MJ icon when no agent is given', async () => {
+        const result = await new MessagingBotsGetIconServerOperation().ExecuteServer({}, context(READ_ONLY));
+        expect(result.Output).toEqual({ PngBase64: Buffer.from([9]).toString('base64'), Source: 'MJ' });
+    });
+
+    it('refuses an unknown agent', async () => {
+        const result = await new MessagingBotsGetIconServerOperation().ExecuteServer({ AgentID: OTHER_APP_ID }, context(READ_ONLY));
+        expect(result.Success).toBe(false);
+        expect(result.ErrorMessage).toContain('The agent was not found.');
+    });
+
+    it('refuses a caller without read permission', async () => {
+        const result = await new MessagingBotsGetIconServerOperation().ExecuteServer({ AgentID: SAGE_ID }, context({ ...READ_ONLY, CanRead: false }));
         expect(result.ResultCode).toBe('FORBIDDEN');
     });
 });

@@ -6,6 +6,7 @@ import {
     CheckMicrosoftLogin,
     FindTeamsExtension,
     HasMessagingBotsAccess,
+    ReadBotStates,
     ValidDomainsFromURL,
 } from '../operations/messaging-bot-operation-helpers.js';
 
@@ -98,5 +99,23 @@ describe('CheckMicrosoftLogin', () => {
         const fetchFn = vi.fn(async () => { throw new Error('getaddrinfo ENOTFOUND'); });
         const result = await CheckMicrosoftLogin({ AppID: APP_ID, TenantID: TENANT_ID, Secret: 's' }, fetchFn);
         expect(result).toEqual({ Success: false, Message: 'Could not reach Microsoft: getaddrinfo ENOTFOUND' });
+    });
+});
+
+describe('ReadBotStates', () => {
+    it('reads the bots of the Teams health details', () => {
+        expect(ReadBotStates({ bots: [
+            { Name: 'MJ Bot', Path: null, State: 'Running' },
+            { Name: 'Sage', Path: 'sage', State: 'Failed', Reason: 'The login failed.' },
+        ] })).toEqual([
+            { Path: null, State: 'Running', Reason: null },
+            { Path: 'sage', State: 'Failed', Reason: 'The login failed.' },
+        ]);
+    });
+
+    it('skips items with a wrong shape and returns an empty list for bad details', () => {
+        expect(ReadBotStates({ bots: [{ Path: 3, State: 'Running' }, { Path: 'x', State: 'Sleeping' }, 'text'] })).toEqual([]);
+        expect(ReadBotStates({ bots: 'none' })).toEqual([]);
+        expect(ReadBotStates(undefined)).toEqual([]);
     });
 });

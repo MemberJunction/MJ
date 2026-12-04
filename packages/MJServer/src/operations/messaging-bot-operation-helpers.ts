@@ -3,7 +3,7 @@
  * entity permission checks and the Microsoft login check.
  */
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import { IsGuid, IsValidBotTenant, MESSAGING_BOTS_ENTITY, type MessagingBotsCheckLoginOutput } from '@memberjunction/core-entities';
+import { IsGuid, IsValidBotTenant, MESSAGING_BOTS_ENTITY, type MessagingBotsBotState, type MessagingBotsCheckLoginOutput } from '@memberjunction/core-entities';
 import type { ServerExtensionConfig } from '../config.js';
 
 /** The `DriverClass` of the Teams entry in `serverExtensions[]`. */
@@ -136,4 +136,31 @@ async function microsoftErrorText(response: Response): Promise<string> {
     const parsed: { error?: string; error_description?: string } | null = await response.json().catch(() => null);
     const firstLine = parsed?.error_description?.split(/\r?\n/)[0]?.trim();
     return firstLine || parsed?.error || `Microsoft returned HTTP ${response.status}.`;
+}
+
+const BOT_STATE_VALUES: ReadonlySet<string> = new Set(['Running', 'Disabled', 'Failed']);
+
+/** The bot states in the Teams extension health details (`Details.bots`). Items with a wrong shape are skipped. */
+export function ReadBotStates(details: Record<string, unknown> | undefined): MessagingBotsBotState[] {
+    const bots = details?.bots;
+    return Array.isArray(bots) ? bots.flatMap((item: unknown) => toBotState(item)) : [];
+}
+
+function toBotState(item: unknown): MessagingBotsBotState[] {
+    if (typeof item !== 'object' || item === null) {
+        return [];
+    }
+    const { Path: path, State: state, Reason: reason } = item as Record<string, unknown>;
+    if (!isBotPath(path) || !isBotStateValue(state)) {
+        return [];
+    }
+    return [{ Path: path, State: state, Reason: typeof reason === 'string' ? reason : null }];
+}
+
+function isBotPath(value: unknown): value is string | null {
+    return value === null || typeof value === 'string';
+}
+
+function isBotStateValue(value: unknown): value is MessagingBotsBotState['State'] {
+    return typeof value === 'string' && BOT_STATE_VALUES.has(value);
 }
