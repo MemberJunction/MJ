@@ -692,7 +692,7 @@ IF NOT EXISTS (
     SELECT 1 FROM [${flyway:defaultSchema}].[GeneratedCode]
     WHERE [CategoryID] = (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators')
       AND [LinkedEntityID] = 'DF238F34-2837-EF11-86D4-6045BDEE16E6'
-      AND [LinkedRecordPrimaryKey] = '6BBA917B-3840-4BF5-B771-C82FC882CB32'
+      AND [LinkedRecordPrimaryKey] = '9FA837E7-7139-409D-840D-4E92CE9BDA61'
 )
 BEGIN
     INSERT INTO [${flyway:defaultSchema}].[GeneratedCode] ([ID], [CategoryID], [GeneratedByModelID], [GeneratedAt], [Language], [Status], [Source], [Code], [Description], [Name], [LinkedEntityID], [LinkedRecordPrimaryKey])
@@ -717,7 +717,7 @@ BEGIN
         'AI review attempt count must be zero or greater',
         'ValidateAIReviewAttemptCountNonNegative',
         'DF238F34-2837-EF11-86D4-6045BDEE16E6',
-        '6BBA917B-3840-4BF5-B771-C82FC882CB32'
+        '9FA837E7-7139-409D-840D-4E92CE9BDA61'
     );
 END
 GO
@@ -726,7 +726,7 @@ IF NOT EXISTS (
     SELECT 1 FROM [${flyway:defaultSchema}].[GeneratedCode]
     WHERE [CategoryID] = (SELECT [ID] FROM [${flyway:defaultSchema}].[vwGeneratedCodeCategories] WHERE [Name]='CodeGen: Validators')
       AND [LinkedEntityID] = 'DF238F34-2837-EF11-86D4-6045BDEE16E6'
-      AND [LinkedRecordPrimaryKey] = '9D1D0F99-439D-48DF-82D6-6C0431F10AA4'
+      AND [LinkedRecordPrimaryKey] = '81EA6889-3408-431E-BF09-C2A96E452690'
 )
 BEGIN
     INSERT INTO [${flyway:defaultSchema}].[GeneratedCode] ([ID], [CategoryID], [GeneratedByModelID], [GeneratedAt], [Language], [Status], [Source], [Code], [Description], [Name], [LinkedEntityID], [LinkedRecordPrimaryKey])
@@ -751,7 +751,7 @@ BEGIN
         'AI reviewer confidence must be between 0 and 1 when provided.',
         'ValidateAIReviewerConfidenceRange',
         'DF238F34-2837-EF11-86D4-6045BDEE16E6',
-        '9D1D0F99-439D-48DF-82D6-6C0431F10AA4'
+        '81EA6889-3408-431E-BF09-C2A96E452690'
     );
 END
 GO

@@ -57,7 +57,11 @@ import {
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
 import {
+    CheckRedactedProposalClientEditError,
     EnforceProposalDirectLoadVisibility,
+    HydrateUnredactedProposalFieldsForSaveAsync,
+    IsProposalRedactedOnLoad,
+    ReapplyRestrictedContradictionProposalRedaction,
     EnsureCanonProposalAndContextReadHooksRegistered,
     LEARNING_CYCLE_PROPOSALS_ENTITY,
 } from './CanonProposalAndContextReadSecurityHooks';
@@ -184,6 +188,7 @@ export function IsInProposalDetachTargetScope(proposalId: string | null | undefi
 @RegisterClass(BaseEntity, LEARNING_CYCLE_PROPOSALS_ENTITY)
 export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearningCycleProposalEntity {
     private _lastServerScoredSnapshot: ServerScoredProposalSnapshot | null = null;
+    private _inSystemUnredactedSave = false;
 
     public override get DefaultSkipAsyncValidation(): boolean {
         return false;
@@ -213,14 +218,30 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
 
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
         if (!this.IsSaved && this.ContextCurrentUser?.ID && this.GetFieldByName('UserID')) {
-            // Finding 449: stamp UserID from authenticated caller even if validation is bypassed.
             this.UserID = this.ContextCurrentUser.ID;
+        }
+        if (this.IsSaved && IsProposalRedactedOnLoad(this)) {
+            const editErr = CheckRedactedProposalClientEditError(this);
+            if (editErr) { return this.refuseOperation('update', editErr.Message); }
+            const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
+            if (!provider) { return this.refuseOperation('update', 'Cannot save redacted proposal without a metadata provider.'); }
+            const hydrateErr = await HydrateUnredactedProposalFieldsForSaveAsync(this, provider);
+            if (hydrateErr) { return this.refuseOperation('update', hydrateErr); }
+            this._inSystemUnredactedSave = true;
+            try {
+                if (options?.ReplayOnly || options?.SkipAsyncValidation) {
+                    const governanceErrors = await this.evaluateProposalGovernanceErrorsAsync();
+                    if (governanceErrors.length > 0) { return this.refuseOperation('update', governanceErrors[0].Message); }
+                }
+                return await super.Save(options);
+            } finally {
+                this._inSystemUnredactedSave = false;
+                ReapplyRestrictedContradictionProposalRedaction(this);
+            }
         }
         if (options?.ReplayOnly || options?.SkipAsyncValidation) {
             const governanceErrors = await this.evaluateProposalGovernanceErrorsAsync();
-            if (governanceErrors.length > 0) {
-                return this.refuseOperation(this.IsSaved ? 'update' : 'create', governanceErrors[0].Message);
-            }
+            if (governanceErrors.length > 0) { return this.refuseOperation(this.IsSaved ? 'update' : 'create', governanceErrors[0].Message); }
         }
         return super.Save(options);
     }
@@ -368,6 +389,10 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
     }
 
     private async evaluateUpdateGovernanceErrorsAsync(errors: ValidationErrorInfo[]): Promise<ValidationErrorInfo[]> {
+        if (IsProposalRedactedOnLoad(this) && !this._inSystemUnredactedSave) {
+            const redactedEditErr = CheckRedactedProposalClientEditError(this);
+            if (redactedEditErr) { errors.push(redactedEditErr); return errors; }
+        }
         const inSettlement = IsInProposalSettlementScope(this.ID);
         const inWithdraw = IsInProposalWithdrawScope(this.ID);
         const inDetachTarget = IsInProposalDetachTargetScope(this.ID);

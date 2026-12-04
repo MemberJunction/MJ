@@ -723,10 +723,26 @@ async function verifyA69RestrictedContradictionBlanking(
     // 2a. While Contradicts edge is still Proposed (active, NOT dropped! — Finding 1237)
     await assertFullRowLeakFree('Proposed');
 
-    // 2b. After Contradicts edge is Rejected
-    const rejectEdge = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', ctx.User);
-    Assert(await rejectEdge.InnerLoad(CompositeKey.FromID(a69Match.EdgeID)), 'A69: contradiction edge must load for rejection'); // first-pk-ok: MJ: Graph Edges single PK ID
+    // 2b. Finding 1248: redacted Steward (holding Graph Approve) loads the Contradicts edge via InnerLoad
+    // (receiving redacted Description=null & stripped Attributes), rejects it, and saves:
+    // - Steward's in-memory edge MUST remain redacted after Save()
+    // - Stored DB row MUST preserve FULL unredacted Description, higherAuthorityNote, ReviewedByUserID, and A67 fingerprints!
+    const rejectEdge = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', fixture.Steward);
+    Assert(await rejectEdge.InnerLoad(CompositeKey.FromID(a69Match.EdgeID)), 'A69 (F1248): redacted Steward must load contradiction edge'); // first-pk-ok: MJ: Graph Edges single PK ID
+    AssertEqual(rejectEdge.Description, null, 'A69 (F1248): Steward InnerLoad must redact Description');
+    Assert(!String(rejectEdge.Attributes ?? '').includes(secretAuthorityNote), 'A69 (F1248): Steward InnerLoad must strip higherAuthorityNote');
     rejectEdge.Status = 'Rejected';
-    Assert(await rejectEdge.Save(), `A69: rejecting contradiction edge failed: ${rejectEdge.LatestResult?.CompleteMessage ?? ''}`);
+    Assert(await rejectEdge.Save(), `A69 (F1248): redacted Steward rejecting contradiction edge failed: ${rejectEdge.LatestResult?.CompleteMessage ?? ''}`);
+    AssertEqual(rejectEdge.Description, null, 'A69 (F1248): Steward in-memory Description must remain redacted after Save');
+    Assert(!String(rejectEdge.Attributes ?? '').includes(secretAuthorityNote), 'A69 (F1248): Steward in-memory Attributes must remain redacted after Save');
+
+    // Verify stored DB row as Owner retained full unredacted Description + higherAuthorityNote + server stamps
+    const verifyStored = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', ctx.User);
+    Assert(await verifyStored.InnerLoad(CompositeKey.FromID(a69Match.EdgeID)), 'A69 (F1248): Owner must load rejected edge'); // first-pk-ok: MJ: Graph Edges single PK ID
+    AssertEqual(verifyStored.Description, secretReason, 'A69 (F1248): stored DB Description must NOT be overwritten by redacted Steward Save');
+    const storedAttrs = JSON.parse(verifyStored.Attributes ?? '{}') as Record<string, unknown>;
+    AssertEqual(storedAttrs['higherAuthorityNote'], secretAuthorityNote, 'A69 (F1248): stored DB higherAuthorityNote must NOT be wiped by redacted Steward Save');
+    Assert(typeof storedAttrs['ReviewedByUserID'] === 'string', 'A69 (F1248): ReviewedByUserID must be stamped on stored DB row');
+    Assert(storedAttrs['conceptContentFingerprints'] != null, 'A69 (F1248): conceptContentFingerprints must be stamped on stored DB row');
     await assertFullRowLeakFree('Rejected');
 }

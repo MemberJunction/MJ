@@ -780,6 +780,9 @@ export async function RunSlice44ContradictionSweepLive(
             { EntityName: 'MJ: Graph Concepts', ExtraFilter: `GraphID = '${createdGraphID}'`, ResultType: 'entity_object' },
             user,
         );
+        if (!conceptsRes.Success) {
+            throw new Error(`Failed loading extracted concepts for graph '${createdGraphID}': ${conceptsRes.ErrorMessage ?? 'unknown error'}`);
+        }
         const extractedConcepts = conceptsRes.Results ?? [];
         const preApprovalFingerprints = new Map<string, string>(
             extractedConcepts.map((c) => [c.ID.toLowerCase(), ComputeContradictionConceptFingerprint(conceptEntityToJudgeFields(c))]),
@@ -805,7 +808,12 @@ export async function RunSlice44ContradictionSweepLive(
             { EntityName: 'MJ: Graph Edge Types', Fields: ['ID'], ExtraFilter: "Name = 'Contradicts'", ResultType: 'simple' },
             user,
         );
-        const contradictsEdgeTypeID = contradictsTypeRes.Results?.[0]?.ID ?? '';
+        if (!contradictsTypeRes.Success || !contradictsTypeRes.Results?.[0]?.ID) {
+            throw new Error(
+                `Failed resolving 'Contradicts' Graph Edge Type: ${contradictsTypeRes.ErrorMessage ?? 'no matching edge type found'}`,
+            );
+        }
+        const contradictsEdgeTypeID = contradictsTypeRes.Results[0].ID;
         const preSweepEdgesRes = await rv.RunView<MJGraphEdgeEntity>(
             {
                 EntityName: 'MJ: Graph Edges',
@@ -814,6 +822,11 @@ export async function RunSlice44ContradictionSweepLive(
             },
             user,
         );
+        if (!preSweepEdgesRes.Success) {
+            throw new Error(
+                `Failed loading pre-sweep Contradicts edges for graph '${createdGraphID}': ${preSweepEdgesRes.ErrorMessage ?? 'unknown error'}`,
+            );
+        }
 
         const resolvedVec = await CanonEmbeddingConfigResolver.Resolve(user, provider);
         if (!IsCanonEmbeddingConfigResolved(resolvedVec)) {

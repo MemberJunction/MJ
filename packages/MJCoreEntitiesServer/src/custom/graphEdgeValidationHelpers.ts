@@ -245,6 +245,56 @@ interface ConceptFingerprintQueryRow extends ContradictionConceptJudgeFields {
     readonly ID: string;
 }
 
+export const GRAPH_EDGE_REVIEW_ATTRIBUTE_KEYS: readonly string[] = ['ReviewedByUserID', 'ReviewedAt'];
+
+/** Server-owned `Attributes` key written exclusively by `MJGraphEdgeEntityServer` when a `Contradicts` edge is rejected (Finding 1238). */
+export const GRAPH_EDGE_FINGERPRINT_ATTRIBUTE_KEY = 'conceptContentFingerprints';
+
+export function ParseGraphEdgeAttributeObject(raw: string | null | undefined): Record<string, unknown> {
+    if (!raw || raw.trim().length === 0) {
+        return {};
+    }
+    try {
+        const parsed: unknown = JSON.parse(raw);
+        return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? { ...parsed } : {};
+    } catch {
+        return {};
+    }
+}
+
+/**
+ * The first review-stamp key ({@link GRAPH_EDGE_REVIEW_ATTRIBUTE_KEYS}) whose value differs between
+ * the stored and the new `Attributes` JSON, or `null`.
+ */
+export function FindReviewStampChange(storedAttributes: string | null | undefined, nextAttributes: string | null | undefined): string | null {
+    const stored = ParseGraphEdgeAttributeObject(storedAttributes);
+    const next = ParseGraphEdgeAttributeObject(nextAttributes);
+    for (const key of GRAPH_EDGE_REVIEW_ATTRIBUTE_KEYS) {
+        if (JSON.stringify(stored[key]) !== JSON.stringify(next[key])) {
+            return key;
+        }
+    }
+    return null;
+}
+
+/** True when `storedAttributes` and `nextAttributes` differ on the server-owned `conceptContentFingerprints` key (Finding 1238). */
+export function HasContradictionFingerprintAttributeChange(
+    storedAttributes: string | null | undefined,
+    nextAttributes: string | null | undefined,
+): boolean {
+    const stored = ParseGraphEdgeAttributeObject(storedAttributes);
+    const next = ParseGraphEdgeAttributeObject(nextAttributes);
+    const hasStored = Object.prototype.hasOwnProperty.call(stored, GRAPH_EDGE_FINGERPRINT_ATTRIBUTE_KEY);
+    const hasNext = Object.prototype.hasOwnProperty.call(next, GRAPH_EDGE_FINGERPRINT_ATTRIBUTE_KEY);
+    if (!hasStored && !hasNext) {
+        return false;
+    }
+    if (hasStored !== hasNext) {
+        return true;
+    }
+    return JSON.stringify(stored[GRAPH_EDGE_FINGERPRINT_ATTRIBUTE_KEY]) !== JSON.stringify(next[GRAPH_EDGE_FINGERPRINT_ATTRIBUTE_KEY]);
+}
+
 /** Discriminated result returned by {@link ComputeRejectedContradictionEdgeAttributesAsync} (Finding 1239). */
 export type RejectedContradictionFingerprintStampResult =
     | { readonly Status: 'Stamped'; readonly Attributes: string }
@@ -271,7 +321,7 @@ export async function ComputeRejectedContradictionEdgeAttributesAsync(
         readonly ExistingAttributes: string | null | undefined;
     },
     provider: IMetadataProvider,
-    fallbackUser: UserInfo | undefined,
+    _fallbackUser?: UserInfo | undefined,
 ): Promise<RejectedContradictionFingerprintStampResult> {
     const edgeLabel = input.EdgeID?.trim() ? `edge '${input.EdgeID.trim()}'` : 'unsaved Contradicts edge';
     const conceptsEntity = provider.EntityByName?.('MJ: Graph Concepts');
@@ -291,9 +341,12 @@ export async function ComputeRejectedContradictionEdgeAttributesAsync(
 
     const sourceId = input.SourceRecordID.trim();
     const targetId = input.TargetRecordID.trim();
-    const readUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? fallbackUser;
+    // Finding 1250 (Decision A71): ALWAYS read endpoint concepts as the system user; never fall back
+    // to the caller (whose read may itself be redacted under visibility rules). Fail closed if no
+    // system user is available.
+    const readUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
     if (!readUser) {
-        const msg = `Cannot reject ${edgeLabel}: no system or caller user available to load endpoint concepts (${sourceId}, ${targetId}) for A67 fingerprint stamping.`;
+        const msg = `Cannot reject ${edgeLabel}: no system user available to load endpoint concepts (${sourceId}, ${targetId}) for A67 fingerprint stamping.`;
         LogError(`ComputeRejectedContradictionEdgeAttributesAsync: ${msg}`);
         return { Status: 'Failed', ErrorMessage: msg };
     }
@@ -333,10 +386,13 @@ export async function ComputeRejectedContradictionEdgeAttributesAsync(
         const sourceRow = byNormId.get(NormalizeUUID(sourceId));
         const targetRow = byNormId.get(NormalizeUUID(targetId));
         if (!sourceRow || !targetRow) {
+            // Decision A71 (Finding 1250): if an endpoint concept has been deleted, rejecting the
+            // Contradicts edge must succeed; skip fingerprint stamping and log with EdgeID because
+            // there is no surviving concept pair left for the sweep to re-judge.
             const missing = [!sourceRow ? sourceId : null, !targetRow ? targetId : null].filter(Boolean).join(', ');
-            const msg = `Cannot reject ${edgeLabel}: endpoint concept(s) [${missing}] could not be loaded to stamp A67 fingerprints.`;
-            LogError(`ComputeRejectedContradictionEdgeAttributesAsync: ${msg}`);
-            return { Status: 'Failed', ErrorMessage: msg };
+            const reason = `ComputeRejectedContradictionEdgeAttributesAsync: skipping A67 fingerprint stamp for ${edgeLabel} because endpoint concept(s) [${missing}] no longer exist.`;
+            LogWarning(reason);
+            return { Status: 'Skipped', Reason: reason };
         }
         const fpSource = createHash('sha256')
             .update(BuildCanonicalContradictionConceptPayload(sourceRow))

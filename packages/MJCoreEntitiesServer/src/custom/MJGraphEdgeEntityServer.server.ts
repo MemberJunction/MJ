@@ -43,14 +43,29 @@ import {
 import {
     CheckGraphEdgeEndpointsExist,
     ComputeRejectedContradictionEdgeAttributesAsync,
+    FindReviewStampChange,
+    GRAPH_EDGE_FINGERPRINT_ATTRIBUTE_KEY,
+    GRAPH_EDGE_REVIEW_ATTRIBUTE_KEYS,
+    HasContradictionFingerprintAttributeChange,
     MAX_GRAPH_EDGE_RECORD_ID_LENGTH,
+    ParseGraphEdgeAttributeObject,
     ValidateGraphEdgeInvariants,
     type GraphEdgeValidationInput,
 } from './graphEdgeValidationHelpers';
-import { EnforceGraphEdgeContradictionDirectLoadVisibility } from './GraphEdgeContradictionReadSecurityHook';
+import {
+    CheckRedactedGraphEdgeClientEditError,
+    EnforceGraphEdgeContradictionDirectLoadVisibility,
+    HydrateUnredactedGraphEdgeFieldsForSaveAsync,
+    IsGraphEdgeRedactedOnLoad,
+    ReapplyRestrictedContradictionEdgeRedaction,
+} from './GraphEdgeContradictionReadSecurityHook';
 
 export {
     CheckGraphEdgeEndpointsExist,
+    FindReviewStampChange,
+    GRAPH_EDGE_FINGERPRINT_ATTRIBUTE_KEY,
+    GRAPH_EDGE_REVIEW_ATTRIBUTE_KEYS,
+    HasContradictionFingerprintAttributeChange,
     MAX_GRAPH_EDGE_RECORD_ID_LENGTH,
     ValidateGraphEdgeInvariants,
     type GraphEdgeValidationInput,
@@ -252,61 +267,6 @@ export function GraphEdgeDeleteRefusal(
     return denial ? `Deleting a${storedStatus === 'Provisional' ? '' : 'n'} ${label} graph edge is a review decision and ${denial}.` : null;
 }
 
-/** `Attributes` keys the server writes when an edge is approved or rejected; a caller never sets them. */
-export const GRAPH_EDGE_REVIEW_ATTRIBUTE_KEYS: readonly string[] = ['ReviewedByUserID', 'ReviewedAt'];
-
-/** Server-owned `Attributes` key written exclusively by `MJGraphEdgeEntityServer` when a `Contradicts` edge is rejected (Finding 1238). */
-export const GRAPH_EDGE_FINGERPRINT_ATTRIBUTE_KEY = 'conceptContentFingerprints';
-
-/**
- * The first review-stamp key ({@link GRAPH_EDGE_REVIEW_ATTRIBUTE_KEYS}) whose value differs between
- * the stored and the new `Attributes` JSON, or `null`. A save that is not itself a stamped review
- * decision may not add, change or remove one: the stamp would otherwise be forgeable.
- */
-export function FindReviewStampChange(storedAttributes: string | null | undefined, nextAttributes: string | null | undefined): string | null {
-    const stored = parseAttributeObject(storedAttributes);
-    const next = parseAttributeObject(nextAttributes);
-    for (const key of GRAPH_EDGE_REVIEW_ATTRIBUTE_KEYS) {
-        if (JSON.stringify(stored[key]) !== JSON.stringify(next[key])) {
-            return key;
-        }
-    }
-    return null;
-}
-
-/**
- * True when `storedAttributes` and `nextAttributes` differ on the server-owned
- * `conceptContentFingerprints` key (add, change, or removal — Finding 1238).
- */
-export function HasContradictionFingerprintAttributeChange(
-    storedAttributes: string | null | undefined,
-    nextAttributes: string | null | undefined,
-): boolean {
-    const stored = parseAttributeObject(storedAttributes);
-    const next = parseAttributeObject(nextAttributes);
-    const hasStored = Object.prototype.hasOwnProperty.call(stored, GRAPH_EDGE_FINGERPRINT_ATTRIBUTE_KEY);
-    const hasNext = Object.prototype.hasOwnProperty.call(next, GRAPH_EDGE_FINGERPRINT_ATTRIBUTE_KEY);
-    if (!hasStored && !hasNext) {
-        return false;
-    }
-    if (hasStored !== hasNext) {
-        return true;
-    }
-    return JSON.stringify(stored[GRAPH_EDGE_FINGERPRINT_ATTRIBUTE_KEY]) !== JSON.stringify(next[GRAPH_EDGE_FINGERPRINT_ATTRIBUTE_KEY]);
-}
-
-function parseAttributeObject(raw: string | null | undefined): Record<string, unknown> {
-    if (!raw || raw.trim().length === 0) {
-        return {};
-    }
-    try {
-        const parsed: unknown = JSON.parse(raw);
-        return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? { ...parsed } : {};
-    } catch {
-        return {};
-    }
-}
-
 /**
  * True while the current async call chain is inside a {@link GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION}
  * server operation scope bound to `user` (`ServerOperationScopeManager.IsOperationActive`). Frames
@@ -414,6 +374,7 @@ const CONTENT_FIELDS = ['Description', 'Weight', 'Origin', 'Attributes', 'Confid
 export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
     private _serverStampedApproval: EdgeApprovalStampSnapshot | null = null;
     private _serverStampedFingerprintAttr: string | null = null;
+    private _inSystemUnredactedSave = false;
 
     public override get DefaultSkipAsyncValidation(): boolean {
         return false;
@@ -490,6 +451,16 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
             InContradictionSweepReopenScope: IsInContradictionSweepReopenScope(this.ID, this.IsSaved, this.ContextCurrentUser),
             EdgeTypeName: edgeType?.Name ?? null,
         };
+        const isReopenTransition = IsContradictionSweepReopenTransition(approvalInput);
+        const isRedactedStandaloneValidate =
+            this.IsSaved && IsGraphEdgeRedactedOnLoad(this) && !this._inSystemUnredactedSave && !isReopenTransition;
+        if (isRedactedStandaloneValidate) {
+            const redactedEditError = CheckRedactedGraphEdgeClientEditError(this);
+            if (redactedEditError) {
+                errors.push(redactedEditError);
+            }
+        }
+
         const approval = await this.evaluateApprovalAsync(approvalInput, provider);
         if (approval.Error) {
             errors.push(approval.Error);
@@ -498,7 +469,9 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
             if (useError) {
                 errors.push(useError);
             } else if (approval.ShouldStampReview && this.ContextCurrentUser?.ID) {
-                this.stampReview(this.ContextCurrentUser.ID);
+                if (!isRedactedStandaloneValidate) {
+                    this.stampReview(this.ContextCurrentUser.ID);
+                }
             } else {
                 const forgedKey = FindReviewStampChange(this.storedAttributes(), this.Attributes);
                 if (forgedKey) {
@@ -527,7 +500,12 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
             return result;
         }
 
-        const fpStampError = await this.maybeStampContradictionRejectionFingerprintsAsync(provider, edgeType, approvalInput);
+        const fpStampError = await this.maybeStampContradictionRejectionFingerprintsAsync(
+            provider,
+            edgeType,
+            approvalInput,
+            !isRedactedStandaloneValidate,
+        );
         if (fpStampError) {
             result.Errors.push(fpStampError);
             result.Success = false;
@@ -539,6 +517,35 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
 
     /** Enforces client approval-stamp refusal and applies D42 server stamps even when `ReplayOnly` or `SkipAsyncValidation` is used. */
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
+        const isRedactedSave =
+            this.IsSaved &&
+            IsGraphEdgeRedactedOnLoad(this) &&
+            !IsInContradictionSweepReopenScope(this.ID, this.IsSaved, this.ContextCurrentUser);
+        if (isRedactedSave) {
+            const redactedEditError = CheckRedactedGraphEdgeClientEditError(this);
+            if (redactedEditError) {
+                return this.refuseOperation('update', redactedEditError.Message);
+            }
+            const provider = this.ProviderToUse;
+            if (!IsGraphDataProvider(provider)) {
+                return this.refuseOperation('update', 'Graph edges can only be saved against a metadata provider.');
+            }
+            const hydrateErr = await HydrateUnredactedGraphEdgeFieldsForSaveAsync(this, provider);
+            if (hydrateErr) {
+                return this.refuseOperation('update', hydrateErr);
+            }
+            this._inSystemUnredactedSave = true;
+            try {
+                return await this.executeSaveBodyAsync(options);
+            } finally {
+                this._inSystemUnredactedSave = false;
+                ReapplyRestrictedContradictionEdgeRedaction(this);
+            }
+        }
+        return this.executeSaveBodyAsync(options);
+    }
+
+    private async executeSaveBodyAsync(options?: EntitySaveOptions): Promise<boolean> {
         if (options?.ReplayOnly || options?.SkipAsyncValidation) {
             const stampError = this.evaluateClientApprovalStampError();
             if (stampError) {
@@ -756,7 +763,7 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
     }
 
     private stampReview(userId: string): void {
-        const attrObj = parseAttributeObject(this.Attributes);
+        const attrObj = ParseGraphEdgeAttributeObject(this.Attributes);
         attrObj['ReviewedByUserID'] = userId;
         attrObj['ReviewedAt'] = new Date().toISOString();
         this.Attributes = JSON.stringify(attrObj);
@@ -882,6 +889,7 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
         provider: GraphDataProvider,
         edgeType: MJGraphEdgeTypeEntity | undefined,
         approvalInput: GraphEdgeApprovalInput,
+        applyToEntity = true,
     ): Promise<ValidationErrorInfo | null> {
         if (
             approvalInput.NextStatus !== 'Rejected' ||
@@ -912,7 +920,7 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
                 ValidationErrorType.Failure,
             );
         }
-        if (stampResult.Status === 'Stamped') {
+        if (stampResult.Status === 'Stamped' && applyToEntity) {
             this.Attributes = stampResult.Attributes;
             this._serverStampedFingerprintAttr = stampResult.Attributes;
         }

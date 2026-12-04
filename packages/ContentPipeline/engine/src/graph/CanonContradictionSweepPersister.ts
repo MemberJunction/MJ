@@ -15,6 +15,7 @@ import {
     RunInEntityTransaction,
     ServerOperationScopeManager,
     type UserInfo,
+    WellKnownUserSource,
 } from '@memberjunction/core';
 import {
     CanonicalizeUndirectedEdgeEndpoints,
@@ -261,7 +262,16 @@ async function reopenRejectedContradictionEdge(input: {
     readonly ContextUser: UserInfo;
     readonly Provider: IMetadataProvider;
 }): Promise<MJGraphEdgeEntity> {
-    const edge = await input.Provider.GetEntityObject<MJGraphEdgeEntity>(GRAPH_EDGES_ENTITY, input.ContextUser);
+    // Finding 1248: load the stored Rejected edge as the system user (exempt from A69 redaction)
+    // so `priorRejections[].previousDescription` and `existingAttrs` always preserve the full
+    // unredacted stored text, even when the sweep caller lacks visibility on one endpoint concept.
+    const systemUser = await WellKnownUserSource.Instance.GetSystemUser(input.Provider);
+    if (!systemUser) {
+        throw new Error(
+            `RunCanonContradictionSweep cannot re-open Rejected edge '${input.RejectedEdgeID}': no system user available to read unredacted stored edge fields.`,
+        );
+    }
+    const edge = await input.Provider.GetEntityObject<MJGraphEdgeEntity>(GRAPH_EDGES_ENTITY, systemUser);
     if (!(await edge.InnerLoad(CompositeKey.FromID(input.RejectedEdgeID)))) { // first-pk-ok: MJ: Graph Edges single PK ID
         throw new Error(`RunCanonContradictionSweep could not load Rejected edge '${input.RejectedEdgeID}' to re-open.`);
     }
@@ -295,6 +305,7 @@ async function reopenRejectedContradictionEdge(input: {
         delete nextAttrs['higherAuthorityNote'];
     }
 
+    edge.ContextCurrentUser = input.ContextUser;
     edge.Status = 'Proposed';
     edge.Confidence = input.Confidence;
     edge.Description = input.Description;

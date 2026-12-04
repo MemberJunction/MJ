@@ -189,8 +189,106 @@ export function SanitizeRestrictedContradictionProposalPayload(rawPayload: strin
     return JSON.stringify(sanitized);
 }
 
+const GLOBAL_KEY_REDACTED_PROPOSAL_ENTITIES = '__MJ_A69_REDACTED_PROPOSAL_ENTITIES__';
+
+function getRedactedProposalEntitiesSet(): WeakSet<BaseEntity> {
+    const store = GetGlobalObjectStore();
+    if (!store) {
+        return new WeakSet<BaseEntity>();
+    }
+    if (!(store[GLOBAL_KEY_REDACTED_PROPOSAL_ENTITIES] instanceof WeakSet)) {
+        store[GLOBAL_KEY_REDACTED_PROPOSAL_ENTITIES] = new WeakSet<BaseEntity>();
+    }
+    return store[GLOBAL_KEY_REDACTED_PROPOSAL_ENTITIES] as WeakSet<BaseEntity>;
+}
+
+/** True when `entity` was A69-redacted on load (`InnerLoad` or `RunView('entity_object')`) (Finding 1248). */
+export function IsProposalRedactedOnLoad(entity: BaseEntity): boolean {
+    return getRedactedProposalEntitiesSet().has(entity);
+}
+
+const REDACTED_PROPOSAL_PROTECTED_FIELDS: readonly string[] = [...CONTRADICTION_PROPOSAL_BLANK_FIELDS, 'ProposedPayload'];
+
+/** Refuses client edits to any A69-redacted field on a redacted-load proposal (Finding 1248). */
+export function CheckRedactedProposalClientEditError(entity: BaseEntity): ValidationErrorInfo | null {
+    for (const fieldName of REDACTED_PROPOSAL_PROTECTED_FIELDS) {
+        const field = entity.GetFieldByName(fieldName);
+        if (field?.Dirty) {
+            return new ValidationErrorInfo(
+                fieldName,
+                `Cannot modify "${fieldName}" on a contradiction proposal whose text was redacted under visibility rules (A69).`,
+                field.Value,
+                ValidationErrorType.Failure,
+            );
+        }
+    }
+    return null;
+}
+
+/**
+ * Reloads authoritative unredacted text/payload columns from the database as the system user before
+ * saving a redacted-load contradiction proposal (Finding 1248). Fails closed if no system user is
+ * available or the read fails so blanked/sanitized values are never written back to the database.
+ */
+export async function HydrateUnredactedProposalFieldsForSaveAsync(
+    entity: BaseEntity,
+    provider: IMetadataProvider,
+): Promise<string | null> {
+    const idVal = entity.GetFieldByName('ID')?.Value;
+    const proposalId = typeof idVal === 'string' ? idVal.trim() : '';
+    if (!proposalId) {
+        return 'Cannot save redacted contradiction proposal without a saved ID.';
+    }
+    const systemUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
+    if (!systemUser) {
+        const msg = `Cannot save redacted contradiction proposal '${proposalId}': no system user is available to reload unredacted proposal fields (A69).`;
+        LogError(`CanonProposalAndContextReadSecurityHooks: ${msg}`);
+        return msg;
+    }
+    try {
+        const res = await RunView.FromMetadataProvider(provider).RunView<Record<string, unknown>>(
+            {
+                EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY,
+                Fields: ['ID', ...REDACTED_PROPOSAL_PROTECTED_FIELDS],
+                ExtraFilter: `[ID] = '${EscapeSQLString(proposalId)}'`,
+                MaxRows: 1,
+                SkipTotalRowCount: true,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            systemUser,
+        );
+        if (!res.Success || !res.Results?.[0]) {
+            const msg = `Cannot save redacted contradiction proposal '${proposalId}': failed reloading authoritative fields (${res.ErrorMessage || 'row not found'}).`;
+            LogError(`CanonProposalAndContextReadSecurityHooks: ${msg}`);
+            return msg;
+        }
+        const stored = res.Results[0];
+        for (const fieldName of REDACTED_PROPOSAL_PROTECTED_FIELDS) {
+            const field = entity.GetFieldByName(fieldName);
+            if (field && !field.ReadOnly && !field.EntityFieldInfo?.IsVirtual && fieldName in stored) {
+                field.Value = stored[fieldName] ?? null;
+                field.ResetOldValue();
+            }
+        }
+        return null;
+    } catch (err: unknown) {
+        const msg = `Cannot save redacted contradiction proposal '${proposalId}': exception reloading authoritative fields: ${err instanceof Error ? err.message : String(err)}`;
+        LogError(`CanonProposalAndContextReadSecurityHooks: ${msg}`);
+        return msg;
+    }
+}
+
+/** Re-applies A69 in-memory redaction to `entity` after a system-hydrated save completes (Finding 1248). */
+export function ReapplyRestrictedContradictionProposalRedaction(entity: BaseEntity): void {
+    redactRestrictedContradictionProposalRow(entity);
+}
+
 function redactRestrictedContradictionProposalRow(rawRow: unknown): unknown {
     const blanked = BlankFieldsOnProtectedRow(rawRow, CONTRADICTION_PROPOSAL_BLANK_FIELDS);
+    if (blanked instanceof BaseEntity) {
+        getRedactedProposalEntitiesSet().add(blanked);
+    }
     const rawPayload = ReadProtectedRowStringField(blanked, 'ProposedPayload');
     if (rawPayload === null) {
         return blanked;

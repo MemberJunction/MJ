@@ -478,11 +478,6 @@ async function loadConceptInfoOrThrow(
         LogError(`CanonProposalScoringInputsResolver: ${msg}`);
         throw new Error(msg);
     }
-    const extractionMemo = GetActiveCanonExtractionReadMemo();
-    if (extractionMemo) {
-        const providerPrefix = GetExtractionMemoProviderPrefix(provider);
-        extractionMemo.ConceptStatusByProviderKey.set(`${providerPrefix}${NormalizeUUID(conceptId)}`, concept.Status ?? null);
-    }
     return {
         graphId: concept.GraphID,
         conceptTypeId: concept.ConceptTypeID ?? null,
@@ -526,24 +521,8 @@ async function loadEdgeInfoOrThrow(
     }
 
     let touchesApprovedConcept = false;
-    const extractionMemo = GetActiveCanonExtractionReadMemo();
-    const providerPrefix = extractionMemo ? GetExtractionMemoProviderPrefix(provider) : '';
-    const uncachedConceptEndpointIds: string[] = [];
-    if (extractionMemo && conceptEndpointIds.length > 0) {
-        for (const cid of conceptEndpointIds) {
-            const cKey = `${providerPrefix}${NormalizeUUID(cid)}`;
-            if (extractionMemo.ConceptStatusByProviderKey.has(cKey)) {
-                if (extractionMemo.ConceptStatusByProviderKey.get(cKey) === 'Approved') {
-                    touchesApprovedConcept = true;
-                }
-            } else {
-                uncachedConceptEndpointIds.push(cid);
-            }
-        }
-    } else {
-        uncachedConceptEndpointIds.push(...conceptEndpointIds);
-    }
-
+    // Finding 1256: never memoize mutable concept Status across a long extraction run so concurrent
+    // approval or deprecation is reflected immediately in scoring & TrustTierAtSnapshot.
     if (canRunView(provider)) {
         const rv = RunView.FromMetadataProvider(provider);
         const queries: RunViewParams[] = [];
@@ -559,14 +538,14 @@ async function loadEdgeInfoOrThrow(
                 ResultType: 'simple',
             });
         }
-        if (!touchesApprovedConcept && uncachedConceptEndpointIds.length > 0 && provider.EntityByName?.(CONCEPTS_ENTITY)) {
-            const inList = uncachedConceptEndpointIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+        if (conceptEndpointIds.length > 0 && provider.EntityByName?.(CONCEPTS_ENTITY)) {
+            const inList = conceptEndpointIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
             queryKeys.push('approvedEndpoints');
             queries.push({
                 EntityName: CONCEPTS_ENTITY,
                 Fields: ['ID', 'Status'],
                 ExtraFilter: `[ID] IN (${inList})`,
-                MaxRows: uncachedConceptEndpointIds.length,
+                MaxRows: conceptEndpointIds.length,
                 SkipTotalRowCount: true,
                 ResultType: 'simple',
                 BypassCache: true,
@@ -588,21 +567,10 @@ async function loadEdgeInfoOrThrow(
                     const row = res.Results?.[0] as Pick<MJGraphEdgeTypeEntity, 'Name'> | undefined;
                     edgeTypeName = row?.Name?.trim() || null;
                 } else {
-                    const foundByNorm = new Map<string, string | null>();
                     for (const rawRow of res.Results ?? []) {
                         const row = rawRow as Pick<MJGraphConceptEntity, 'ID' | 'Status'>;
-                        if (row.ID) {
-                            const status = row.Status ?? null;
-                            foundByNorm.set(NormalizeUUID(row.ID), status);
-                            if (status === 'Approved') {
-                                touchesApprovedConcept = true;
-                            }
-                        }
-                    }
-                    if (extractionMemo) {
-                        for (const cid of uncachedConceptEndpointIds) {
-                            const norm = NormalizeUUID(cid);
-                            extractionMemo.ConceptStatusByProviderKey.set(`${providerPrefix}${norm}`, foundByNorm.get(norm) ?? null);
+                        if (row.Status === 'Approved') {
+                            touchesApprovedConcept = true;
                         }
                     }
                 }

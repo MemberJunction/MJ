@@ -24,9 +24,12 @@ import {
     RunView,
     type RunViewParams,
     type UserInfo,
+    ValidationErrorInfo,
+    ValidationErrorType,
     type VisibilityNodeRef,
+    WellKnownUserSource,
 } from '@memberjunction/core';
-import { SafeJSONParse, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, GetGlobalObjectStore, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import { LoadCoreVisibilityRules } from '@memberjunction/core-entities';
 import {
     BlankFieldsOnProtectedRow,
@@ -38,7 +41,104 @@ import {
 
 const GRAPH_EDGES_ENTITY = 'MJ: Graph Edges';
 const GRAPH_EDGE_TYPES_ENTITY = 'MJ: Graph Edge Types';
-const GRAPH_CONCEPTS_ENTITY = 'MJ: Graph Concepts';
+const GLOBAL_KEY_REDACTED_EDGE_ENTITIES = '__MJ_A69_REDACTED_GRAPH_EDGE_ENTITIES__';
+
+function getRedactedEdgeEntitiesSet(): WeakSet<BaseEntity> {
+    const store = GetGlobalObjectStore();
+    if (!store) {
+        return new WeakSet<BaseEntity>();
+    }
+    if (!(store[GLOBAL_KEY_REDACTED_EDGE_ENTITIES] instanceof WeakSet)) {
+        store[GLOBAL_KEY_REDACTED_EDGE_ENTITIES] = new WeakSet<BaseEntity>();
+    }
+    return store[GLOBAL_KEY_REDACTED_EDGE_ENTITIES] as WeakSet<BaseEntity>;
+}
+
+/** True when `entity` was A69-redacted on load (`InnerLoad` or `RunView('entity_object')`) (Finding 1248). */
+export function IsGraphEdgeRedactedOnLoad(entity: BaseEntity): boolean {
+    return getRedactedEdgeEntitiesSet().has(entity);
+}
+
+/** Refuses client edits to A69-redacted `Description` or `Attributes` on a redacted-load edge (Finding 1248). */
+export function CheckRedactedGraphEdgeClientEditError(entity: BaseEntity): ValidationErrorInfo | null {
+    for (const fieldName of ['Description', 'Attributes'] as const) {
+        const field = entity.GetFieldByName(fieldName);
+        if (field?.Dirty) {
+            return new ValidationErrorInfo(
+                fieldName,
+                `Cannot modify "${fieldName}" on a Contradicts edge whose text was redacted under visibility rules (A69).`,
+                field.Value,
+                ValidationErrorType.Failure,
+            );
+        }
+    }
+    return null;
+}
+
+/**
+ * Reloads the authoritative unredacted `Description` and `Attributes` from the database as the system
+ * user before saving a redacted-load `Contradicts` edge (Finding 1248). Fails closed if no system
+ * user exists or the read fails so redacted values are never written back to the database.
+ */
+export async function HydrateUnredactedGraphEdgeFieldsForSaveAsync(
+    entity: BaseEntity,
+    provider: IMetadataProvider,
+): Promise<string | null> {
+    const idVal = entity.GetFieldByName('ID')?.Value;
+    const edgeId = typeof idVal === 'string' ? idVal.trim() : '';
+    if (!edgeId) {
+        return 'Cannot save redacted Contradicts edge without a saved ID.';
+    }
+    if (!isRunViewProvider(provider)) {
+        return `Cannot save redacted Contradicts edge '${edgeId}': provider does not support authoritative RunView reads.`;
+    }
+    const systemUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
+    if (!systemUser) {
+        const msg = `Cannot save redacted Contradicts edge '${edgeId}': no system user is available to reload unredacted Description/Attributes (A69).`;
+        LogError(`GraphEdgeContradictionReadSecurityHook: ${msg}`);
+        return msg;
+    }
+    try {
+        const res = await new RunView(provider).RunView<{ ID: string; Description: string | null; Attributes: string | null }>(
+            {
+                EntityName: GRAPH_EDGES_ENTITY,
+                Fields: ['ID', 'Description', 'Attributes'],
+                ExtraFilter: `[ID] = '${EscapeSQLString(edgeId)}'`,
+                MaxRows: 1,
+                SkipTotalRowCount: true,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            systemUser,
+        );
+        if (!res.Success || !res.Results?.[0]) {
+            const msg = `Cannot save redacted Contradicts edge '${edgeId}': failed reloading authoritative Description/Attributes (${res.ErrorMessage || 'row not found'}).`;
+            LogError(`GraphEdgeContradictionReadSecurityHook: ${msg}`);
+            return msg;
+        }
+        const stored = res.Results[0];
+        const descField = entity.GetFieldByName('Description');
+        if (descField) {
+            descField.Value = stored.Description ?? null;
+            descField.ResetOldValue();
+        }
+        const attrField = entity.GetFieldByName('Attributes');
+        if (attrField) {
+            attrField.Value = stored.Attributes ?? null;
+            attrField.ResetOldValue();
+        }
+        return null;
+    } catch (err: unknown) {
+        const msg = `Cannot save redacted Contradicts edge '${edgeId}': exception reloading authoritative Description/Attributes: ${err instanceof Error ? err.message : String(err)}`;
+        LogError(`GraphEdgeContradictionReadSecurityHook: ${msg}`);
+        return msg;
+    }
+}
+
+/** Re-applies A69 in-memory redaction to `entity` after a system-hydrated save completes (Finding 1248). */
+export function ReapplyRestrictedContradictionEdgeRedaction(entity: BaseEntity): void {
+    applyRestrictedContradictionEdgeRedaction(entity);
+}
 
 const EDGE_A69_REQUIRED_FIELDS = [
     'ID',
@@ -74,13 +174,16 @@ function isRunViewProvider(provider: IMetadataProvider): provider is IMetadataPr
     return 'RunView' in provider && typeof (provider as Partial<IRunViewProvider>).RunView === 'function';
 }
 
+type EdgeTypeLookupResult =
+    | { readonly Ok: true; readonly Ids: ReadonlySet<string> }
+    | { readonly Ok: false };
+
 async function resolveContradictsEdgeTypeIdsForProvider(
     provider: IMetadataProvider,
     contextUser: UserInfo,
-): Promise<Set<string>> {
-    const ids = new Set<string>();
+): Promise<EdgeTypeLookupResult> {
     if (!isRunViewProvider(provider)) {
-        return ids;
+        return { Ok: false };
     }
     try {
         const rv = new RunView(provider);
@@ -94,19 +197,25 @@ async function resolveContradictsEdgeTypeIdsForProvider(
             },
             contextUser,
         );
-        if (result.Success && Array.isArray(result.Results)) {
-            for (const row of result.Results) {
-                if (row?.ID) {
-                    ids.add(row.ID.trim().toLowerCase());
-                }
+        if (!result.Success || !Array.isArray(result.Results)) {
+            LogError(
+                `GraphEdgeContradictionReadSecurityHook: failed resolving Contradicts edge type IDs (failing closed): ${result.ErrorMessage || 'unknown error'}`,
+            );
+            return { Ok: false };
+        }
+        const ids = new Set<string>();
+        for (const row of result.Results) {
+            if (row?.ID) {
+                ids.add(row.ID.trim().toLowerCase());
             }
         }
+        return { Ok: true, Ids: ids };
     } catch (err: unknown) {
         LogError(
-            `GraphEdgeContradictionReadSecurityHook: failed resolving Contradicts edge type IDs: ${err instanceof Error ? err.message : String(err)}`,
+            `GraphEdgeContradictionReadSecurityHook: exception resolving Contradicts edge type IDs (failing closed): ${err instanceof Error ? err.message : String(err)}`,
         );
+        return { Ok: false };
     }
-    return ids;
 }
 
 /**
@@ -149,6 +258,9 @@ export function SanitizeRestrictedContradictionEdgeAttributes(rawAttributes: str
 
 function applyRestrictedContradictionEdgeRedaction(row: unknown): unknown {
     const blanked = BlankFieldsOnProtectedRow(row, ['Description']);
+    if (blanked instanceof BaseEntity) {
+        getRedactedEdgeEntitiesSet().add(blanked);
+    }
     const rawAttrs = ReadProtectedRowStringField(blanked, 'Attributes');
     if (rawAttrs === null) {
         return blanked;
@@ -173,26 +285,22 @@ function applyRestrictedContradictionEdgeRedaction(row: unknown): unknown {
     return blanked;
 }
 
-async function resolveAllowedEdgeConceptIds(
-    conceptIds: readonly string[],
+async function resolveAllowedEdgeEndpointKeys(
+    nodes: readonly VisibilityNodeRef[],
     contextUser: UserInfo,
     provider: IMetadataProvider,
-): Promise<UUIDSet> {
-    const allowed = new UUIDSet();
-    if (conceptIds.length === 0) {
+): Promise<Set<string>> {
+    const allowed = new Set<string>();
+    if (nodes.length === 0) {
         return allowed;
     }
     LoadCoreVisibilityRules();
-    const nodes: VisibilityNodeRef[] = conceptIds.map((id) => ({
-        EntityName: GRAPH_CONCEPTS_ENTITY,
-        RecordID: id,
-    }));
     try {
-        const map = await ResolveVisibility(nodes, contextUser, { Provider: provider });
-        for (const id of conceptIds) {
-            const key = FormatVisibilityNodeKey({ EntityName: GRAPH_CONCEPTS_ENTITY, RecordID: id }, provider);
+        const map = await ResolveVisibility([...nodes], contextUser, { Provider: provider });
+        for (const node of nodes) {
+            const key = FormatVisibilityNodeKey(node, provider);
             if (map.get(key)?.Outcome === 'Allowed') {
-                allowed.Add(id);
+                allowed.add(key);
             }
         }
     } catch (err: unknown) {
@@ -201,6 +309,25 @@ async function resolveAllowedEdgeConceptIds(
         );
     }
     return allowed;
+}
+
+function resolveEntityNameById(provider: IMetadataProvider, entityId: string | null): string | null {
+    if (!entityId) {
+        return null;
+    }
+    if (typeof provider.EntityByID === 'function') {
+        const found = provider.EntityByID(entityId);
+        if (found?.Name) {
+            return found.Name;
+        }
+    }
+    if (Array.isArray(provider.Entities)) {
+        const found = provider.Entities.find((e) => e?.ID && UUIDsEqual(e.ID, entityId));
+        if (found?.Name) {
+            return found.Name;
+        }
+    }
+    return null;
 }
 
 async function evaluateGraphEdgeRows(
@@ -214,42 +341,65 @@ async function evaluateGraphEdgeRows(
         const id = ReadProtectedRowStringField(row, 'EdgeTypeID');
         return (!name || name.trim().length === 0) && Boolean(id && id.trim().length > 0);
     });
-    const contradictsTypeIds = needsEdgeTypeIdLookup
+    const edgeTypeLookup: EdgeTypeLookupResult = needsEdgeTypeIdLookup
         ? await resolveContradictsEdgeTypeIdsForProvider(provider, contextUser)
-        : new Set<string>();
-    const conceptsEntityId = provider.EntityByName?.(GRAPH_CONCEPTS_ENTITY)?.ID ?? null;
+        : { Ok: true, Ids: new Set<string>() };
 
     interface CandidateRow {
         readonly Index: number;
-        readonly ConceptIds: string[];
+        readonly ForceRedact: boolean;
+        readonly EndpointKeys: string[];
     }
     const candidates: CandidateRow[] = [];
-    const conceptIdsToCheck = new UUIDSet();
+    const uniqueNodes = new Map<string, VisibilityNodeRef>();
 
     for (let i = 0; i < rows.length; i++) {
         const row = rows[i];
         const edgeTypeName = ReadProtectedRowStringField(row, 'EdgeType');
         const edgeTypeId = ReadProtectedRowStringField(row, 'EdgeTypeID');
+        const hasEdgeTypeName = Boolean(edgeTypeName && edgeTypeName.trim().length > 0);
+        // Finding 1251: fail closed when EdgeType name is absent and the EdgeTypes lookup failed.
+        if (!hasEdgeTypeName && !edgeTypeLookup.Ok) {
+            candidates.push({ Index: i, ForceRedact: true, EndpointKeys: [] });
+            continue;
+        }
         const isContradicts =
-            (edgeTypeName !== null && edgeTypeName.trim().toLowerCase() === 'contradicts') ||
-            (edgeTypeId !== null && contradictsTypeIds.has(edgeTypeId.trim().toLowerCase()));
+            (hasEdgeTypeName && edgeTypeName!.trim().toLowerCase() === 'contradicts') ||
+            (!hasEdgeTypeName && edgeTypeLookup.Ok && edgeTypeId !== null && edgeTypeLookup.Ids.has(edgeTypeId.trim().toLowerCase()));
         if (!isContradicts) {
             continue;
         }
-        const srcEntity = ReadProtectedRowStringField(row, 'SourceEntityID');
-        const tgtEntity = ReadProtectedRowStringField(row, 'TargetEntityID');
+
+        // Finding 1255: enforce Decision A69 across BOTH actual endpoints regardless of entity type
+        // (e.g., Concept <-> Concept AND Concept <-> Content Item Chunk). Both endpoints must resolve
+        // to valid entities with non-empty record IDs and pass ResolveVisibility === 'Allowed';
+        // unresolved or unreadable endpoints fail closed (redacted).
+        const srcEntityId = ReadProtectedRowStringField(row, 'SourceEntityID');
+        const tgtEntityId = ReadProtectedRowStringField(row, 'TargetEntityID');
         const srcRec = ReadProtectedRowStringField(row, 'SourceRecordID');
         const tgtRec = ReadProtectedRowStringField(row, 'TargetRecordID');
-        const cids: string[] = [];
-        if (conceptsEntityId && srcEntity && srcRec && UUIDsEqual(srcEntity, conceptsEntityId)) {
-            cids.push(srcRec);
-            conceptIdsToCheck.Add(srcRec);
+        const srcEntityName = resolveEntityNameById(provider, srcEntityId);
+        const tgtEntityName = resolveEntityNameById(provider, tgtEntityId);
+
+        const endpointKeys: string[] = [];
+        for (const ep of [
+            { entityId: srcEntityId, entityName: srcEntityName, recordId: srcRec },
+            { entityId: tgtEntityId, entityName: tgtEntityName, recordId: tgtRec },
+        ]) {
+            if (ep.entityId && ep.entityName && ep.recordId) {
+                const ref: VisibilityNodeRef = {
+                    EntityName: ep.entityName,
+                    EntityID: ep.entityId,
+                    RecordID: ep.recordId,
+                };
+                const key = FormatVisibilityNodeKey(ref, provider);
+                endpointKeys.push(key);
+                if (!uniqueNodes.has(key)) {
+                    uniqueNodes.set(key, ref);
+                }
+            }
         }
-        if (conceptsEntityId && tgtEntity && tgtRec && UUIDsEqual(tgtEntity, conceptsEntityId)) {
-            cids.push(tgtRec);
-            conceptIdsToCheck.Add(tgtRec);
-        }
-        candidates.push({ Index: i, ConceptIds: cids });
+        candidates.push({ Index: i, ForceRedact: endpointKeys.length < 2, EndpointKeys: endpointKeys });
     }
 
     // Zero-overhead fast path: non-Contradicts edge queries make 0 extra DB calls.
@@ -257,8 +407,8 @@ async function evaluateGraphEdgeRows(
         return rows.map(() => ({ Action: 'Keep' }));
     }
 
-    const allowedConceptIds = await resolveAllowedEdgeConceptIds(
-        Array.from(conceptIdsToCheck),
+    const allowedKeys = await resolveAllowedEdgeEndpointKeys(
+        Array.from(uniqueNodes.values()),
         contextUser,
         provider,
     );
@@ -266,8 +416,9 @@ async function evaluateGraphEdgeRows(
     const decisions: ProtectedRowDecision[] = rows.map(() => ({ Action: 'Keep' }));
     for (const candidate of candidates) {
         const canSeeBoth =
-            candidate.ConceptIds.length >= 2 &&
-            candidate.ConceptIds.every((cid) => allowedConceptIds.Has(cid));
+            !candidate.ForceRedact &&
+            candidate.EndpointKeys.length >= 2 &&
+            candidate.EndpointKeys.every((key) => allowedKeys.has(key));
         if (!canSeeBoth) {
             const rawRow = rows[candidate.Index];
             const redacted = applyRestrictedContradictionEdgeRedaction(rawRow);

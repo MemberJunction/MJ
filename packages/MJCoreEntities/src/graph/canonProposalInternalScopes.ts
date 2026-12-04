@@ -186,7 +186,6 @@ export interface CanonExtractionReadMemo {
     readonly AuthorityTierByProviderKey: Map<string, { readonly Name: string; readonly Rank: number | null }>;
     readonly ReadabilityByKey: Map<string, boolean>;
     readonly ContentSourceFactsByKey: Map<string, unknown>;
-    readonly ConceptStatusByProviderKey: Map<string, string | null>;
     readonly VerifiedUnreviewedProposalKeys: Set<string>;
     readonly PendingDocSourceFactsByKey: Map<string, unknown>;
 }
@@ -238,7 +237,6 @@ export function RunWithCanonExtractionReadMemo<T>(fn: () => Promise<T>): Promise
         AuthorityTierByProviderKey: new Map(),
         ReadabilityByKey: new Map(),
         ContentSourceFactsByKey: new Map(),
-        ConceptStatusByProviderKey: new Map(),
         VerifiedUnreviewedProposalKeys: new Set(),
         PendingDocSourceFactsByKey: new Map(),
     };

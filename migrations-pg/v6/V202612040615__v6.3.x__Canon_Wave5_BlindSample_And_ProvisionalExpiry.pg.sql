@@ -711,7 +711,7 @@ GRANT EXECUTE ON FUNCTION __mj."spDeleteEntityWithCoreDependencies"(uuid) TO "cd
    ============================================================================= */
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."GeneratedCode" WHERE "CategoryID" = (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators') AND "LinkedEntityID" = 'DF238F34-2837-EF11-86D4-6045BDEE16E6' AND "LinkedRecordPrimaryKey" = '6BBA917B-3840-4BF5-B771-C82FC882CB32') THEN
+  IF NOT EXISTS (SELECT 1 FROM __mj."GeneratedCode" WHERE "CategoryID" = (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators') AND "LinkedEntityID" = 'DF238F34-2837-EF11-86D4-6045BDEE16E6' AND "LinkedRecordPrimaryKey" = '9FA837E7-7139-409D-840D-4E92CE9BDA61') THEN
     INSERT INTO __mj."GeneratedCode" ("ID", "CategoryID", "GeneratedByModelID", "GeneratedAt", "Language", "Status", "Source", "Code", "Description", "Name", "LinkedEntityID", "LinkedRecordPrimaryKey") VALUES ('116FAA26-7D28-46AC-9952-E7797AAB80CE', (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators'), '4FD92457-0BA8-486F-978A-E5947154F4F4', NOW(), 'TypeScript', 'Approved', '([AIReviewAttemptCount]>=(0))', 'public ValidateAIReviewAttemptCountNonNegative(result: ValidationResult) {
 	if (this.AIReviewAttemptCount < 0) {
 		result.Errors.push(new ValidationErrorInfo(
@@ -721,9 +721,9 @@ BEGIN
 			ValidationErrorType.Failure
 		));
 	}
-}', 'AI review attempt count must be zero or greater', 'ValidateAIReviewAttemptCountNonNegative', 'DF238F34-2837-EF11-86D4-6045BDEE16E6', '6BBA917B-3840-4BF5-B771-C82FC882CB32');
+}', 'AI review attempt count must be zero or greater', 'ValidateAIReviewAttemptCountNonNegative', 'DF238F34-2837-EF11-86D4-6045BDEE16E6', '9FA837E7-7139-409D-840D-4E92CE9BDA61');
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM __mj."GeneratedCode" WHERE "CategoryID" = (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators') AND "LinkedEntityID" = 'DF238F34-2837-EF11-86D4-6045BDEE16E6' AND "LinkedRecordPrimaryKey" = '9D1D0F99-439D-48DF-82D6-6C0431F10AA4') THEN
+  IF NOT EXISTS (SELECT 1 FROM __mj."GeneratedCode" WHERE "CategoryID" = (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators') AND "LinkedEntityID" = 'DF238F34-2837-EF11-86D4-6045BDEE16E6' AND "LinkedRecordPrimaryKey" = '81EA6889-3408-431E-BF09-C2A96E452690') THEN
     INSERT INTO __mj."GeneratedCode" ("ID", "CategoryID", "GeneratedByModelID", "GeneratedAt", "Language", "Status", "Source", "Code", "Description", "Name", "LinkedEntityID", "LinkedRecordPrimaryKey") VALUES ('C0DD2738-4BB5-43DE-BA68-2BF7E2C25333', (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators'), '4FD92457-0BA8-486F-978A-E5947154F4F4', NOW(), 'TypeScript', 'Approved', '([AIReviewerConfidence] IS NULL OR [AIReviewerConfidence]>=(0) AND [AIReviewerConfidence]<=(1))', 'public ValidateAIReviewerConfidenceRange(result: ValidationResult) {
 	if (this.AIReviewerConfidence != null && (this.AIReviewerConfidence < 0 || this.AIReviewerConfidence > 1)) {
 		result.Errors.push(new ValidationErrorInfo(
@@ -733,7 +733,7 @@ BEGIN
 			ValidationErrorType.Failure
 		));
 	}
-}', 'AI reviewer confidence must be between 0 and 1 when provided.', 'ValidateAIReviewerConfidenceRange', 'DF238F34-2837-EF11-86D4-6045BDEE16E6', '9D1D0F99-439D-48DF-82D6-6C0431F10AA4');
+}', 'AI reviewer confidence must be between 0 and 1 when provided.', 'ValidateAIReviewerConfidenceRange', 'DF238F34-2837-EF11-86D4-6045BDEE16E6', '81EA6889-3408-431E-BF09-C2A96E452690');
   END IF;
 END $$;
 
@@ -970,8 +970,8 @@ ALTER TABLE __mj."AIAgentProposalBlindReview" ALTER COLUMN "__mj_UpdatedAt" SET 
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '6bba917b-3840-4bf5-b771-c82fc882cb32' OR ("EntityID" = 'F967CB64-3229-46C8-93BB-C46296A199EF' AND "Name" = 'AIReviewAttemptCount')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('6bba917b-3840-4bf5-b771-c82fc882cb32', 'F967CB64-3229-46C8-93BB-C46296A199EF' /* Entity: MJ: AI Agent Learning Cycle Proposals */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'F967CB64-3229-46C8-93BB-C46296A199EF'), 'AIReviewAttemptCount', 'AI Review Attempt Count', 'Number of AI review batch execution attempts recorded for this proposal (resettable by an Owner or Approve steward).', 'int', 4, 10, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '9fa837e7-7139-409d-840d-4e92ce9bda61' OR ("EntityID" = 'F967CB64-3229-46C8-93BB-C46296A199EF' AND "Name" = 'AIReviewAttemptCount')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('9fa837e7-7139-409d-840d-4e92ce9bda61', 'F967CB64-3229-46C8-93BB-C46296A199EF' /* Entity: MJ: AI Agent Learning Cycle Proposals */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'F967CB64-3229-46C8-93BB-C46296A199EF'), 'AIReviewAttemptCount', 'AI Review Attempt Count', 'Number of AI review batch execution attempts recorded for this proposal (resettable by an Owner or Approve steward).', 'int', 4, 10, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
@@ -1019,8 +1019,8 @@ END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '9d1d0f99-439d-48df-82d6-6c0431f10aa4' OR ("EntityID" = '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2' AND "Name" = 'AIReviewerConfidence')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('9d1d0f99-439d-48df-82d6-6c0431f10aa4', '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2' /* Entity: MJ: AI Agent Proposal Blind Reviews */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2'), 'AIReviewerConfidence', 'AI Reviewer Confidence', 'Withheld AI reviewer calibrated confidence score in [0, 1] copied onto AIAgentLearningCycleProposal upon settlement.', 'decimal', 5, 5, 4, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '81ea6889-3408-431e-bf09-c2a96e452690' OR ("EntityID" = '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2' AND "Name" = 'AIReviewerConfidence')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('81ea6889-3408-431e-bf09-c2a96e452690', '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2' /* Entity: MJ: AI Agent Proposal Blind Reviews */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '7A6F7AE2-F7B2-4034-A021-E15049DCA5A2'), 'AIReviewerConfidence', 'AI Reviewer Confidence', 'Withheld AI reviewer calibrated confidence score in [0, 1] copied onto AIAgentLearningCycleProposal upon settlement.', 'decimal', 5, 5, 4, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
@@ -1728,7 +1728,7 @@ WHERE
 /* UPDATE Entity Field Category Info MJ: AI Agent Proposal Blind Reviews.AIReviewerConfidence */
 UPDATE __mj."EntityField" SET "Category" = 'AI Review Decision', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = '9D1D0F99-439D-48DF-82D6-6C0431F10AA4';
+  "ID" = '81EA6889-3408-431E-BF09-C2A96E452690';
 /* UPDATE Entity Field Category Info MJ: AI Agent Proposal Blind Reviews.RecommendationJSON */
 UPDATE __mj."EntityField" SET "Category" = 'AI Review Decision', "GeneratedFormSection" = 'Category', "ExtendedType" = 'JSON'
 WHERE
@@ -1791,7 +1791,7 @@ WHERE
 /* UPDATE Entity Field Category Info MJ: AI Agent Learning Cycle Proposals.AIReviewAttemptCount */
 UPDATE __mj."EntityField" SET "Category" = 'Promotion & Review', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = '6BBA917B-3840-4BF5-B771-C82FC882CB32';
+  "ID" = '9FA837E7-7139-409D-840D-4E92CE9BDA61';
 /* UPDATE Entity Field Category Info MJ: AI Agent Learning Cycle Proposals.AIReviewState */
 UPDATE __mj."EntityField" SET "Category" = 'Promotion & Review', "GeneratedFormSection" = 'Category'
 WHERE

@@ -34,7 +34,6 @@ import { EscapeSQLString, IndexByUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@mem
 import {
     DetectInstanceConstraintConflicts,
     FindConflictingAgentInstancesForConstraint,
-    GraphEngine,
     IsConstraintConceptTypeName,
     IsPersonApprovedCanonConstraintConcept,
     LoadCoreVisibilityRules,

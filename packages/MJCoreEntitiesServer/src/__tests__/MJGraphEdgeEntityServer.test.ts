@@ -20,6 +20,7 @@ import {
     ServerOperationScopeManager,
     ValidationErrorType,
     ValidationResult,
+    WellKnownUserSource,
 } from '@memberjunction/core';
 import {
     BuildCanonicalContradictionConceptPayload,
@@ -967,34 +968,40 @@ describe('MJGraphEdgeEntityServer.ValidateAsync', () => {
             return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0 };
         };
 
-        const extractionEdge = makeEdge(
-            {
-                EdgeTypeID: contradictsTypeId,
-                SourceEntityID: ENTITY_CONCEPTS_ID,
-                SourceRecordID: conceptAId,
-                TargetEntityID: ENTITY_CONCEPTS_ID,
-                TargetRecordID: conceptBId,
-                Status: 'Rejected',
-                IsSaved: true,
-            },
-            curator,
-            provider,
-        );
-        extractionEdge.Attributes = JSON.stringify({ originNote: 'extracted' });
-        markSaved(extractionEdge, 'Proposed', [], JSON.stringify({ originNote: 'extracted' }));
+        const sysUser = { ID: '00000000-0000-4000-8000-000000000001', Name: 'System', Type: 'Owner', UserRoles: [] } as unknown as UserInfo;
+        const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+        try {
+            const extractionEdge = makeEdge(
+                {
+                    EdgeTypeID: contradictsTypeId,
+                    SourceEntityID: ENTITY_CONCEPTS_ID,
+                    SourceRecordID: conceptAId,
+                    TargetEntityID: ENTITY_CONCEPTS_ID,
+                    TargetRecordID: conceptBId,
+                    Status: 'Rejected',
+                    IsSaved: true,
+                },
+                curator,
+                provider,
+            );
+            extractionEdge.Attributes = JSON.stringify({ originNote: 'extracted' });
+            markSaved(extractionEdge, 'Proposed', [], JSON.stringify({ originNote: 'extracted' }));
 
-        const res = await extractionEdge.ValidateAsync();
-        expect(res.Success).toBe(true);
-        const parsed = JSON.parse(extractionEdge.Attributes ?? '{}') as Record<string, unknown>;
-        expect(parsed['originNote']).toBe('extracted');
-        expect(parsed['ReviewedByUserID']).toBe(curator.ID);
-        const fps = parsed['conceptContentFingerprints'] as Record<string, string>;
-        expect(fps).toBeDefined();
-        // Finding 1247: assert exact SHA-256 parity with BuildCanonicalContradictionConceptPayload used by the sweep.
-        const expectedA = createHash('sha256').update(BuildCanonicalContradictionConceptPayload(conceptRowA)).digest('hex');
-        const expectedB = createHash('sha256').update(BuildCanonicalContradictionConceptPayload(conceptRowB)).digest('hex');
-        expect(fps[conceptAId.toLowerCase()]).toBe(expectedA);
-        expect(fps[conceptBId.toLowerCase()]).toBe(expectedB);
+            const res = await extractionEdge.ValidateAsync();
+            expect(res.Success).toBe(true);
+            const parsed = JSON.parse(extractionEdge.Attributes ?? '{}') as Record<string, unknown>;
+            expect(parsed['originNote']).toBe('extracted');
+            expect(parsed['ReviewedByUserID']).toBe(curator.ID);
+            const fps = parsed['conceptContentFingerprints'] as Record<string, string>;
+            expect(fps).toBeDefined();
+            // Finding 1247: assert exact SHA-256 parity with BuildCanonicalContradictionConceptPayload used by the sweep.
+            const expectedA = createHash('sha256').update(BuildCanonicalContradictionConceptPayload(conceptRowA)).digest('hex');
+            const expectedB = createHash('sha256').update(BuildCanonicalContradictionConceptPayload(conceptRowB)).digest('hex');
+            expect(fps[conceptAId.toLowerCase()]).toBe(expectedA);
+            expect(fps[conceptBId.toLowerCase()]).toBe(expectedB);
+        } finally {
+            sysSpy.mockRestore();
+        }
     });
 
     it('Finding 1238: refuses client add, change, or removal of server-owned conceptContentFingerprints on Attributes', async () => {
@@ -1041,55 +1048,82 @@ describe('MJGraphEdgeEntityServer.ValidateAsync', () => {
         expect(removeRes.Errors.some((e) => e.Source === 'Attributes' && /conceptContentFingerprints/.test(e.Message))).toBe(true);
     });
 
-    it('Finding 1239: fails rejection validation and logs edge ID when concept read fails or concept row is missing', async () => {
+    it('Findings 1239 & 1250 (Decision A71): fails on concept read error or missing system user, but allows rejection when an endpoint concept was deleted (logging edge ID)', async () => {
         const contradictsTypeId = 'C0000000-0000-4000-8000-000000000099';
         const edgeId = 'E0000000-0000-4000-8000-000000001239';
         const conceptAId = '11111111-1111-4111-8111-000000001239';
         const conceptBId = '22222222-2222-4222-8222-000000001239';
+        const sysUser = { ID: '00000000-0000-4000-8000-000000000001', Name: 'System', Type: 'Owner', UserRoles: [] } as unknown as UserInfo;
         engine.EdgeTypes = [
             storedEdgeType,
             { ID: contradictsTypeId, Name: 'Contradicts', GraphID: null, IsDirected: false, AllowStored: true },
         ];
         const auths = makeApproveAuthorizations();
 
-        // 1. RunView returns Success: false -> rejection MUST fail
-        const failProvider = makeProvider({ Authorizations: auths }) as unknown as Record<string, unknown>;
-        failProvider['EntityByName'] = (name: string) =>
-            name === 'MJ: Graph Concepts' ? { ID: ENTITY_CONCEPTS_ID, Name: name } : undefined;
-        failProvider['RunView'] = async () => ({ Success: false, ErrorMessage: 'simulated DB error', Results: [], RowCount: 0, TotalRowCount: 0 });
+        // 1. RunView returns Success: false -> rejection MUST fail with edge ID
+        const sysSpy1 = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+        try {
+            const failProvider = makeProvider({ Authorizations: auths }) as unknown as Record<string, unknown>;
+            failProvider['EntityByName'] = (name: string) =>
+                name === 'MJ: Graph Concepts' ? { ID: ENTITY_CONCEPTS_ID, Name: name } : undefined;
+            failProvider['RunView'] = async () => ({ Success: false, ErrorMessage: 'simulated DB error', Results: [], RowCount: 0, TotalRowCount: 0 });
 
-        const failEdge = makeEdge(
-            { EdgeTypeID: contradictsTypeId, SourceEntityID: ENTITY_CONCEPTS_ID, SourceRecordID: conceptAId, TargetEntityID: ENTITY_CONCEPTS_ID, TargetRecordID: conceptBId, Status: 'Rejected', IsSaved: true },
-            curator,
-            failProvider,
-        );
-        failEdge.ID = edgeId;
-        markSaved(failEdge, 'Proposed', [], null);
-        const failRes = await failEdge.ValidateAsync();
-        expect(failRes.Success).toBe(false);
-        expect(failRes.Errors.some((e) => e.Source === 'Attributes' && e.Message.includes(edgeId) && /simulated DB error/.test(e.Message))).toBe(true);
+            const failEdge = makeEdge(
+                { EdgeTypeID: contradictsTypeId, SourceEntityID: ENTITY_CONCEPTS_ID, SourceRecordID: conceptAId, TargetEntityID: ENTITY_CONCEPTS_ID, TargetRecordID: conceptBId, Status: 'Rejected', IsSaved: true },
+                curator,
+                failProvider,
+            );
+            failEdge.ID = edgeId;
+            markSaved(failEdge, 'Proposed', [], null);
+            const failRes = await failEdge.ValidateAsync();
+            expect(failRes.Success).toBe(false);
+            expect(failRes.Errors.some((e) => e.Source === 'Attributes' && e.Message.includes(edgeId) && /simulated DB error/.test(e.Message))).toBe(true);
 
-        // 2. Missing endpoint concept row -> rejection MUST fail with edge ID
-        const missingProvider = makeProvider({ Authorizations: auths }) as unknown as Record<string, unknown>;
-        missingProvider['EntityByName'] = (name: string) =>
-            name === 'MJ: Graph Concepts' ? { ID: ENTITY_CONCEPTS_ID, Name: name } : undefined;
-        missingProvider['RunView'] = async () => ({
-            Success: true,
-            Results: [{ ID: conceptAId, Name: 'Only A', ConceptType: 'Policy', Synonyms: null, Description: null, Specification: null, AuthorityTier: null }],
-            RowCount: 1,
-            TotalRowCount: 1,
-        });
+            // 2. Decision A71 (Finding 1250): deleted endpoint concept -> rejection SUCCEEDS, skips fingerprint stamp
+            const missingProvider = makeProvider({ Authorizations: auths }) as unknown as Record<string, unknown>;
+            missingProvider['EntityByName'] = (name: string) =>
+                name === 'MJ: Graph Concepts' ? { ID: ENTITY_CONCEPTS_ID, Name: name } : undefined;
+            missingProvider['RunView'] = async () => ({
+                Success: true,
+                Results: [{ ID: conceptAId, Name: 'Only A', ConceptType: 'Policy', Synonyms: null, Description: null, Specification: null, AuthorityTier: null }],
+                RowCount: 1,
+                TotalRowCount: 1,
+            });
 
-        const missingEdge = makeEdge(
-            { EdgeTypeID: contradictsTypeId, SourceEntityID: ENTITY_CONCEPTS_ID, SourceRecordID: conceptAId, TargetEntityID: ENTITY_CONCEPTS_ID, TargetRecordID: conceptBId, Status: 'Rejected', IsSaved: true },
-            curator,
-            missingProvider,
-        );
-        missingEdge.ID = edgeId;
-        markSaved(missingEdge, 'Proposed', [], null);
-        const missingRes = await missingEdge.ValidateAsync();
-        expect(missingRes.Success).toBe(false);
-        expect(missingRes.Errors.some((e) => e.Source === 'Attributes' && e.Message.includes(edgeId) && e.Message.includes(conceptBId))).toBe(true);
+            const missingEdge = makeEdge(
+                { EdgeTypeID: contradictsTypeId, SourceEntityID: ENTITY_CONCEPTS_ID, SourceRecordID: conceptAId, TargetEntityID: ENTITY_CONCEPTS_ID, TargetRecordID: conceptBId, Status: 'Rejected', IsSaved: true },
+                curator,
+                missingProvider,
+            );
+            missingEdge.ID = edgeId;
+            markSaved(missingEdge, 'Proposed', [], null);
+            const missingRes = await missingEdge.ValidateAsync();
+            expect(missingRes.Success).toBe(true);
+            const missingAttrs = JSON.parse(missingEdge.Attributes ?? '{}') as Record<string, unknown>;
+            expect(missingAttrs['conceptContentFingerprints']).toBeUndefined();
+        } finally {
+            sysSpy1.mockRestore();
+        }
+
+        // 3. Finding 1250: no system user -> rejection MUST fail (never fall back to caller read)
+        const sysSpyNull = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(null);
+        try {
+            const noSysProvider = makeProvider({ Authorizations: auths }) as unknown as Record<string, unknown>;
+            noSysProvider['EntityByName'] = (name: string) =>
+                name === 'MJ: Graph Concepts' ? { ID: ENTITY_CONCEPTS_ID, Name: name } : undefined;
+            const noSysEdge = makeEdge(
+                { EdgeTypeID: contradictsTypeId, SourceEntityID: ENTITY_CONCEPTS_ID, SourceRecordID: conceptAId, TargetEntityID: ENTITY_CONCEPTS_ID, TargetRecordID: conceptBId, Status: 'Rejected', IsSaved: true },
+                curator,
+                noSysProvider,
+            );
+            noSysEdge.ID = edgeId;
+            markSaved(noSysEdge, 'Proposed', [], null);
+            const noSysRes = await noSysEdge.ValidateAsync();
+            expect(noSysRes.Success).toBe(false);
+            expect(noSysRes.Errors.some((e) => e.Source === 'Attributes' && e.Message.includes(edgeId) && /no system user/i.test(e.Message))).toBe(true);
+        } finally {
+            sysSpyNull.mockRestore();
+        }
     });
 });
 

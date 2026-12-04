@@ -773,10 +773,29 @@ async function settleCanonProposalInternal(
         );
     }
 
-    const rawPayload = SafeJSONParse<ProposalJsonObject>(proposal.ProposedPayload) ?? {};
+    // Finding 1248: reload the stored proposal as the system user (when available) before parsing
+    // `ProposedPayload` or checking proposer identity so a caller who loaded a redacted contradiction
+    // proposal (Decision A69) never feeds a stripped payload into settlement/materialization.
+    let unredactedProposal: MJAIAgentLearningCycleProposalEntity | null = null;
+    const systemReadUser = await resolveSystemUser(provider);
+    if (systemReadUser && typeof provider.GetEntityObject === 'function' && provider.EntityByName?.(PROPOSAL_LEDGER_ENTITY)) {
+        const candidate = await provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(
+            PROPOSAL_LEDGER_ENTITY,
+            systemReadUser,
+        );
+        if (await candidate.InnerLoad(CompositeKey.FromID(proposal.ID))) { // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
+            unredactedProposal = candidate;
+        }
+    }
+
+    const authoritativePayloadText = unredactedProposal?.ProposedPayload ?? proposal.ProposedPayload;
+    const rawPayload = SafeJSONParse<ProposalJsonObject>(authoritativePayloadText) ?? {};
 
     // Findings 416 & 1129: proposer can NEVER settle their own proposal (no Owner exemption).
-    if (IsUserProposerOfProposal(proposal, contextUser.ID)) {
+    if (
+        IsUserProposerOfProposal(proposal, contextUser.ID) ||
+        (unredactedProposal !== null && IsUserProposerOfProposal(unredactedProposal, contextUser.ID))
+    ) {
         throw new Error(
             `Proposal '${proposal.ID}' cannot be settled by the user who proposed it.`,
         );

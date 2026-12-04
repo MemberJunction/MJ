@@ -8,7 +8,14 @@
  *   while Awaiting Approval, settlement-only Applied/Rejected scoped to proposal.ID).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { GraphEdgeContradictionPostRunViewHook } from '../custom/GraphEdgeContradictionReadSecurityHook';
+import {
+    CheckRedactedGraphEdgeClientEditError,
+    EnforceGraphEdgeContradictionDirectLoadVisibility,
+    GraphEdgeContradictionPostRunViewHook,
+    HydrateUnredactedGraphEdgeFieldsForSaveAsync,
+    IsGraphEdgeRedactedOnLoad,
+    ReapplyRestrictedContradictionEdgeRedaction,
+} from '../custom/GraphEdgeContradictionReadSecurityHook';
 import {
     DatabasePlatform,
     DatabaseProviderBase,
@@ -44,11 +51,15 @@ import {
     CanonProposalPostRunViewHook,
     CanonProposalPreRunViewHook,
     CanonProposalSourcePostRunViewHook,
+    CheckRedactedProposalClientEditError,
     CONTEXT_ITEM_RETRIEVED_PROBE_MAX_ROWS_ENV,
+    HydrateUnredactedProposalFieldsForSaveAsync,
+    IsProposalRedactedOnLoad,
     LEARNING_CYCLE_PROPOSALS_ENTITY,
     LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY,
     AI_AGENT_CONTEXT_ITEMS_ENTITY,
     MJAIAgentLearningCycleProposalSourceEntityServer,
+    ReapplyRestrictedContradictionProposalRedaction,
 } from '../custom/CanonProposalAndContextReadSecurityHooks';
 import {
     ALL_PROPOSAL_SERVER_ONLY_FIELDS,
@@ -1706,8 +1717,8 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Finding 421 / Frozen Test 
         });
 
         try {
-            // 1. Test BOTH Proposed (active, NOT dropped!) AND Rejected contradiction proposals:
-            for (const status of ['Proposed', 'Rejected'] as const) {
+            // 1. Test Proposed, Approved, Provisional, AND Rejected contradiction proposals (Findings 1237 & 1257):
+            for (const status of ['Proposed', 'Approved', 'Provisional', 'Rejected'] as const) {
                 edgeStatusForTest = status;
                 const resPartial = await CanonProposalPostRunViewHook(
                     { EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY, ResultType: 'simple' },
@@ -1792,6 +1803,175 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Finding 421 / Frozen Test 
                 provider as unknown as IMetadataProvider,
             );
             expect((edgeFull.Results[0] as Record<string, unknown>)['Description']).toBe(SECRET_JUDGE_REASON);
+
+            // 3. Finding 1251: failed MJ: Graph Edge Types lookup fails closed (redacts row missing EdgeType name)
+            const failingEdgeTypeProvider = {
+                ...provider,
+                RunView: async (params: RunViewParams): Promise<RunViewResult> => {
+                    if (params.EntityName === 'MJ: Graph Edge Types') {
+                        return { Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: 'DB down', UserViewRunID: '' };
+                    }
+                    return provider.RunView(params);
+                },
+            };
+            Object.setPrototypeOf(failingEdgeTypeProvider, DatabaseProviderBase.prototype);
+            const rowWithoutEdgeTypeName = { ...rawEdgeRow, EdgeType: null, EdgeTypeID: 'C0000000-0000-4000-8000-000000001251' };
+            const failedTypeRes = await GraphEdgeContradictionPostRunViewHook(
+                { EntityName: 'MJ: Graph Edges', ResultType: 'simple' },
+                { Success: true, Results: [rowWithoutEdgeTypeName], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                fullReaderUser,
+                failingEdgeTypeProvider as unknown as IMetadataProvider,
+            );
+            expect((failedTypeRes.Results[0] as Record<string, unknown>)['Description']).toBeNull();
+            expect(JSON.stringify(failedTypeRes.Results[0])).not.toContain(SECRET_AUTH_NOTE);
+
+            // 4. Finding 1255: non-concept endpoint (e.g. MJ: Content Item Chunks) enforces visibility on BOTH actual endpoints
+            const CHUNKS_ENTITY_ID = '33333333-3333-4333-8333-000000001255';
+            const CHUNK_PUBLIC = 'CCCCCCCC-CCCC-4CCC-8CCC-000000000001';
+            const chunkProvider = {
+                ...provider,
+                EntityByID: (id: string) => {
+                    if (id.toLowerCase() === CONCEPTS_ENTITY_ID.toLowerCase()) return { ID: CONCEPTS_ENTITY_ID, Name: 'MJ: Graph Concepts' };
+                    if (id.toLowerCase() === CHUNKS_ENTITY_ID.toLowerCase()) return { ID: CHUNKS_ENTITY_ID, Name: 'MJ: Content Item Chunks' };
+                    return undefined;
+                },
+                Entities: [
+                    { ID: CONCEPTS_ENTITY_ID, Name: 'MJ: Graph Concepts' },
+                    { ID: CHUNKS_ENTITY_ID, Name: 'MJ: Content Item Chunks' },
+                ],
+            };
+            Object.setPrototypeOf(chunkProvider, DatabaseProviderBase.prototype);
+            const chunkAnchoredEdge = {
+                ...rawEdgeRow,
+                SourceEntityID: CONCEPTS_ENTITY_ID,
+                SourceRecordID: CONCEPT_PUBLIC,
+                TargetEntityID: CHUNKS_ENTITY_ID,
+                TargetRecordID: CHUNK_PUBLIC,
+            };
+            const chunkVisibleRes = await GraphEdgeContradictionPostRunViewHook(
+                { EntityName: 'MJ: Graph Edges', ResultType: 'simple' },
+                { Success: true, Results: [chunkAnchoredEdge], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                approverUser,
+                chunkProvider as unknown as IMetadataProvider,
+            );
+            // approverUser can see BOTH CONCEPT_PUBLIC and CHUNK_PUBLIC -> NOT redacted!
+            expect((chunkVisibleRes.Results[0] as Record<string, unknown>)['Description']).toBe(SECRET_JUDGE_REASON);
+
+            const unresolvedEndpointEdge = { ...chunkAnchoredEdge, TargetEntityID: '99999999-9999-4999-8999-999999999999' };
+            const unresolvedRes = await GraphEdgeContradictionPostRunViewHook(
+                { EntityName: 'MJ: Graph Edges', ResultType: 'simple' },
+                { Success: true, Results: [unresolvedEndpointEdge], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                approverUser,
+                chunkProvider as unknown as IMetadataProvider,
+            );
+            // Unresolved entity fails closed (redacted)
+            expect((unresolvedRes.Results[0] as Record<string, unknown>)['Description']).toBeNull();
+
+            // 5. Findings 1248 & 1257: BaseEntity direct load (InnerLoad) + RunView(entity_object) redaction marks entity,
+            // refuses client edit to redacted fields, hydrates unredacted stored text for server save, and re-redacts after save!
+            const makeMockEntity = (initial: Record<string, unknown>) => {
+                const fields = new Map<string, { Name: string; Value: unknown; OldValue: unknown; Dirty: boolean; ReadOnly: boolean; IsVirtual: boolean; ResetOldValue: () => void }>();
+                for (const [k, v] of Object.entries(initial)) {
+                    const f = {
+                        Name: k,
+                        Value: v,
+                        OldValue: v,
+                        get Dirty() { return this.Value !== this.OldValue; },
+                        ReadOnly: false,
+                        IsVirtual: false,
+                        ResetOldValue() { this.OldValue = this.Value; },
+                    };
+                    fields.set(k.toLowerCase(), f);
+                }
+                const ent = Object.create(CoreModule.BaseEntity.prototype) as CoreModule.BaseEntity;
+                Object.defineProperty(ent, 'GetFieldByName', {
+                    value: (name: string) => fields.get(name.toLowerCase()) ?? null,
+                });
+                Object.defineProperty(ent, 'Fields', { value: Array.from(fields.values()) });
+                return ent;
+            };
+
+            const edgeEntity = makeMockEntity({ ...rawEdgeRow });
+            const directLoadOk = await EnforceGraphEdgeContradictionDirectLoadVisibility(
+                edgeEntity,
+                approverUser,
+                provider as unknown as IMetadataProvider,
+            );
+            expect(directLoadOk).toBe(true);
+            expect(IsGraphEdgeRedactedOnLoad(edgeEntity)).toBe(true);
+            expect(edgeEntity.GetFieldByName('Description')?.Value).toBeNull();
+            expect(JSON.stringify(edgeEntity.GetFieldByName('Attributes')?.Value)).not.toContain(SECRET_AUTH_NOTE);
+
+            // Editing redacted Description is refused
+            edgeEntity.GetFieldByName('Description')!.Value = 'tampered';
+            expect(CheckRedactedGraphEdgeClientEditError(edgeEntity)).not.toBeNull();
+            edgeEntity.GetFieldByName('Description')!.Value = null;
+            edgeEntity.GetFieldByName('Description')!.ResetOldValue();
+            expect(CheckRedactedGraphEdgeClientEditError(edgeEntity)).toBeNull();
+
+            // Hydrating for save restores FULL unredacted Description & Attributes from DB as system user
+            const sysUser = makeUser('00000000-0000-4000-8000-000000000001', 'Owner');
+            const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+            try {
+                const hydrateProvider = {
+                    ...provider,
+                    RunView: async (params: RunViewParams): Promise<RunViewResult> => {
+                        if (params.EntityName === 'MJ: Graph Edges') {
+                            return { Success: true, Results: [{ ...rawEdgeRow }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                        }
+                        if (params.EntityName === LEARNING_CYCLE_PROPOSALS_ENTITY) {
+                            return { Success: true, Results: [{ ...baseProposalRow }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                        }
+                        return provider.RunView(params);
+                    },
+                };
+                Object.setPrototypeOf(hydrateProvider, DatabaseProviderBase.prototype);
+                const err = await HydrateUnredactedGraphEdgeFieldsForSaveAsync(edgeEntity, hydrateProvider as unknown as IMetadataProvider);
+                expect(err).toBeNull();
+                expect(edgeEntity.GetFieldByName('Description')?.Value).toBe(SECRET_JUDGE_REASON);
+                expect(String(edgeEntity.GetFieldByName('Attributes')?.Value)).toContain(SECRET_AUTH_NOTE);
+                // Re-redacting after save restores A69 in-memory redaction
+                ReapplyRestrictedContradictionEdgeRedaction(edgeEntity);
+                expect(edgeEntity.GetFieldByName('Description')?.Value).toBeNull();
+                expect(String(edgeEntity.GetFieldByName('Attributes')?.Value)).not.toContain(SECRET_AUTH_NOTE);
+
+                // Same end-to-end check on Proposal entity (RunView entity_object -> redacted -> hydrate -> re-redact)
+                const propEntity = makeMockEntity({ ...baseProposalRow });
+                const propObjRes = await CanonProposalPostRunViewHook(
+                    { EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY, ResultType: 'entity_object' },
+                    { Success: true, Results: [propEntity], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                    approverUser,
+                    provider as unknown as IMetadataProvider,
+                );
+                expect(propObjRes.Results).toHaveLength(1);
+                expect(IsProposalRedactedOnLoad(propEntity)).toBe(true);
+                expect(propEntity.GetFieldByName('Title')?.Value).toBeNull();
+                expect(String(propEntity.GetFieldByName('ProposedPayload')?.Value)).not.toContain(SECRET_AUTH_NOTE);
+                propEntity.GetFieldByName('Title')!.Value = 'tampered';
+                expect(CheckRedactedProposalClientEditError(propEntity)).not.toBeNull();
+                propEntity.GetFieldByName('Title')!.Value = null;
+                propEntity.GetFieldByName('Title')!.ResetOldValue();
+                const propErr = await HydrateUnredactedProposalFieldsForSaveAsync(propEntity, hydrateProvider as unknown as IMetadataProvider);
+                expect(propErr).toBeNull();
+                expect(propEntity.GetFieldByName('Title')?.Value).toBe(baseProposalRow.Title);
+                expect(String(propEntity.GetFieldByName('ProposedPayload')?.Value)).toContain(SECRET_AUTH_NOTE);
+                ReapplyRestrictedContradictionProposalRedaction(propEntity);
+                expect(propEntity.GetFieldByName('Title')?.Value).toBeNull();
+                expect(String(propEntity.GetFieldByName('ProposedPayload')?.Value)).not.toContain(SECRET_AUTH_NOTE);
+
+                // RunView entity_object on MJ: Graph Edges also redacts in place
+                const edgeEntityObj = makeMockEntity({ ...rawEdgeRow });
+                await GraphEdgeContradictionPostRunViewHook(
+                    { EntityName: 'MJ: Graph Edges', ResultType: 'entity_object' },
+                    { Success: true, Results: [edgeEntityObj], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                    approverUser,
+                    provider as unknown as IMetadataProvider,
+                );
+                expect(IsGraphEdgeRedactedOnLoad(edgeEntityObj)).toBe(true);
+                expect(edgeEntityObj.GetFieldByName('Description')?.Value).toBeNull();
+            } finally {
+                sysSpy.mockRestore();
+            }
         } finally {
             visSpy.mockRestore();
         }

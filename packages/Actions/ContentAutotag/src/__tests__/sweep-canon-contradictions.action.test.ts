@@ -39,6 +39,7 @@ function makeSweepResult(graphID: string, judged: number, found: number, costUSD
         AllPairsCount: 6,
         HitsDroppedBySimilarityFloor: 0,
         SkippedExistingPairs: 0,
+        SkippedExistingPairKeys: [],
         SkippedRejectedUnchangedPairs: 0,
         SkippedNonOverlappingEffectiveDatePairs: 0,
         SkippedConceptStatusChangedCount: 0,

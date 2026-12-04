@@ -1378,53 +1378,16 @@ export async function ResolveProposalSourceFactsOrThrow(
             ? (activeExtractionMemo.ContentSourceFactsByKey.get(contentMemoKey) as ContentSourceResolutionResult | undefined)
             : undefined;
 
-    const uncachedConceptIds = new UUIDSet();
-    const cachedConceptRows: Array<Record<string, unknown>> = [];
-    if (activeExtractionMemo && buckets.conceptIds.Size > 0) {
-        for (const cid of buckets.conceptIds) {
-            const cKey = `${providerPrefix}${NormalizeUUID(cid)}`;
-            if (activeExtractionMemo.ConceptStatusByProviderKey.has(cKey)) {
-                const status = activeExtractionMemo.ConceptStatusByProviderKey.get(cKey);
-                if (status) {
-                    cachedConceptRows.push({ ID: cid, Status: status });
-                }
-            } else {
-                uncachedConceptIds.Add(cid);
-            }
-        }
-    } else {
-        for (const cid of buckets.conceptIds) {
-            uncachedConceptIds.Add(cid);
-        }
-    }
-
+    // Finding 1256: never memoize mutable concept Status across a long extraction run so
+    // TrustTierAtSnapshot always reflects current live approval/deprecation state.
     const stage2Specs = buildStage2ReadSpecs(buckets, persistedProposal, provider, {
         skipContentReads: Boolean(cachedContentResult),
-        conceptIdsToRead: uncachedConceptIds,
     });
     const [stage2Batch, readable, noteCreatorRows] = await Promise.all([
         runBatchedViewsOrThrow(stage2Specs, readUser, provider),
         resolveProposerReadabilityAsync(buckets, proposerUser, provider),
         fetchNoteCreatorChangesOrThrow(buckets.noteIds, entityIds.notes, readUser, provider),
     ]);
-
-    if (activeExtractionMemo && uncachedConceptIds.Size > 0) {
-        const fetchedConcepts = collectChunkedBatchRows<Pick<MJGraphConceptEntity, 'ID' | 'Status'>>(stage2Batch, 'concepts');
-        const fetchedMap = new Map<string, string | null>();
-        for (const row of fetchedConcepts) {
-            if (row.ID) {
-                fetchedMap.set(NormalizeUUID(row.ID), row.Status ?? null);
-            }
-        }
-        for (const cid of uncachedConceptIds) {
-            const norm = NormalizeUUID(cid);
-            activeExtractionMemo.ConceptStatusByProviderKey.set(`${providerPrefix}${norm}`, fetchedMap.get(norm) ?? null);
-        }
-    }
-    if (cachedConceptRows.length > 0) {
-        const existingConcepts = stage2Batch.get('concepts') ?? [];
-        stage2Batch.set('concepts', [...existingConcepts, ...cachedConceptRows]);
-    }
 
     const contentResult =
         cachedContentResult ??
