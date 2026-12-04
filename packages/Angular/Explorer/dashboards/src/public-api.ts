@@ -80,6 +80,18 @@ export {
   SemanticGraphExplorerComponent,
   LoadSemanticGraphExplorerComponent
 } from './KnowledgeHub/components/visualize/semantic-graph/semantic-graph-explorer.component';
+export {
+  CanonReviewQueueComponent,
+  LoadCanonReviewQueueComponent
+} from './KnowledgeHub/components/visualize/semantic-graph/canon-review-queue.component';
+export {
+  CanonFleetViewComponent,
+  LoadCanonFleetViewComponent
+} from './KnowledgeHub/components/visualize/semantic-graph/canon-fleet-view.component';
+export {
+  CanonDeleteWarningComponent,
+  LoadCanonDeleteWarningComponent
+} from './KnowledgeHub/components/visualize/semantic-graph/canon-delete-warning.component';
 export { RecordDrilldownComponent } from './KnowledgeHub/components/visualize/record-drilldown/record-drilldown.component';
 export {
   AnalyticsResourceComponent,

@@ -37,7 +37,7 @@ import {
     SimpleVectorServiceProvider,
 } from '@memberjunction/ai-vectors-memory';
 
-// @memberjunction/core-entities (590 classes)
+// @memberjunction/core-entities (591 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -105,6 +105,7 @@ import {
     MJAIAgentPermissionEntity,
     MJAIAgentPersonaEntity,
     MJAIAgentPromptEntity,
+    MJAIAgentProposalBlindReviewEntity,
     MJAIAgentRelationshipEntity,
     MJAIAgentRequestEntity,
     MJAIAgentRequestTypeEntity,
@@ -1121,6 +1122,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAIAgentPermissionEntity,
     MJAIAgentPersonaEntity,
     MJAIAgentPromptEntity,
+    MJAIAgentProposalBlindReviewEntity,
     MJAIAgentRelationshipEntity,
     MJAIAgentRequestEntity,
     MJAIAgentRequestTypeEntity,
@@ -1240,11 +1242,11 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJCommunicationActivityEntity,
     MJCommunicationBaseMessageTypeEntity,
     MJCommunicationComplianceRegimeEntity,
-    MJCommunicationComplianceRegimeJurisdictionEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJCommunicationComplianceRegimeJurisdictionEntity,
     MJCommunicationComplianceRegimeRuleEntity,
     MJCommunicationComplianceRuleTypeEntity,
     MJCommunicationConsentAuditLogEntity,
@@ -1444,11 +1446,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJMCPServerEntity,
     MJMCPServerToolEntity,
     MJMCPToolExecutionLogEntity,
-    MJMCPToolFavoriteEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJMCPToolFavoriteEntity,
     MJMLAlgorithmEntity,
     MJMLAlgorithmUseCaseEntity,
     MJMLAlgorithmUseCaseRankingEntity,
@@ -1648,11 +1650,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     QueryPermissionProvider,
     QueryVisibilityRule,
     RecordLinkEdgeProvider,
-    ResourcePermissionProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    ResourcePermissionProvider,
     SavedQueryDocumentBlock,
     SharedConceptEdgeProvider,
     TagEdgeProvider,
@@ -1852,11 +1854,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ChiefOfStaffGovernanceComponent,
     ChiefOfStaffOverviewComponent,
     ClassRegistryInspectorComponent,
-    ClusterVisualizationResourceComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    ClusterVisualizationResourceComponent,
     CodeManagementComponent,
     CommunicationComplianceAdminResourceComponent,
     CommunicationDashboardComponent,
@@ -1993,7 +1995,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 921;
+export const CLASS_REGISTRATIONS_COUNT = 922;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

@@ -41,7 +41,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { CompositeKey, RunView, UserInfo, UserRoleInfo } from '@memberjunction/core';
+import { CompositeKey, RunView, ServerOperationScopeManager, UserInfo, UserRoleInfo } from '@memberjunction/core';
 import {
     GraphEngine,
     GraphPermissionProvider,
@@ -350,14 +350,22 @@ export const CanonWave0Checks: NamedCheck[] = [
                 );
 
                 // 3. D41 MJ: Graph Decision Classes: valid insert + unique + mode CHECK
+                // Finding 621 / Frozen Test #12: LastChangedByUserID & LastChangedAt are server-stamped
+                // on direct human client CRUD saves (client-supplied audit stamps are refused).
                 const gdc = await ctx.Provider.GetEntityObject<MJGraphDecisionClassEntity>('MJ: Graph Decision Classes', ctx.User);
                 gdc.NewRecord();
                 gdc.GraphID = graph.ID;
                 gdc.DecisionClass = `concept.Policy.${suffix}`;
                 gdc.Mode = 'Review';
-                gdc.LastChangedByUserID = ctx.User.ID;
-                gdc.LastChangedAt = new Date();
-                Assert(await gdc.Save(), `Failed saving GraphDecisionClass: ${gdc.LatestResult?.CompleteMessage}`);
+                const gdcSaved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => gdc.Save());
+                Assert(gdcSaved, `Failed saving GraphDecisionClass: ${gdc.LatestResult?.CompleteMessage}`);
+                const reloadedGdc = await ctx.Provider.GetEntityObject<MJGraphDecisionClassEntity>('MJ: Graph Decision Classes', ctx.User);
+                Assert(await reloadedGdc.InnerLoad(CompositeKey.FromID(gdc.ID)), 'Failed reloading GraphDecisionClass after save');
+                Assert(
+                    UUIDsEqual(reloadedGdc.LastChangedByUserID, ctx.User.ID),
+                    `GraphDecisionClass server must persist LastChangedByUserID = acting user (got '${reloadedGdc.LastChangedByUserID}')`,
+                );
+                Assert(reloadedGdc.LastChangedAt != null, 'GraphDecisionClass server must persist LastChangedAt');
                 cleanups.push(async () => {
                     await deleteRecordChangesForRecord(ctx, 'MJ: Graph Decision Classes', gdc.ID);
                     await gdc.Delete();
@@ -497,7 +505,7 @@ export const CanonWave0Checks: NamedCheck[] = [
                 );
                 proposal.NewRecord();
                 proposal.LearningCycleID = null;
-                proposal.ProposalType = 'Revise Concept';
+                proposal.ProposalType = 'Create Canon Concept';
                 proposal.SamplerStrategy = 'Source Retraction'; // D43 proposer value
                 proposal.Title = `CW1 Proposal ${suffix} ${FIXTURE_TAG}`;
                 proposal.Claim = `CW1 test claim ${suffix}`;
@@ -505,13 +513,14 @@ export const CanonWave0Checks: NamedCheck[] = [
                 proposal.ClaimHash = `cw1-hash-${suffix}`;
                 proposal.ProblemKey = `cw1-problem-${suffix}`;
                 proposal.Rationale = `CW1 test rationale ${suffix}`;
-                proposal.SourceTrustCeiling = 'Approved Canon';
-                proposal.ProposingModelID = modelA;
-                proposal.AIReviewerModelID = modelB;
                 Assert(await proposal.Save(), `Valid D43 proposal failed: ${proposal.LatestResult?.CompleteMessage}`);
-                cleanups.push(async () => proposal.Delete());
-
+                Assert(proposal.ImpactLevel != null && proposal.ConfidenceScore != null, 'CW1: entity server must auto-stamp ImpactLevel and ConfidenceScore on direct create (Finding 622)');
                 const propTable = qTable(ctx, 'AIAgentLearningCycleProposal');
+                // Finding 451: MJAIAgentLearningCycleProposalEntityServer unconditionally refuses Delete()
+                // on the immutable audit ledger, so test fixture teardown removes this throwaway row via SQL.
+                cleanups.push(async () => {
+                    await execSql(ctx, `DELETE FROM ${propTable} WHERE ${qIdent(ctx, 'ID')} = '${EscapeSQLString(proposal.ID)}'`);
+                });
                 await expectSqlReject(
                     ctx,
                     `INSERT INTO ${propTable} (${qIdent(ctx, 'ProposalType')}, ${qIdent(ctx, 'SamplerStrategy')}, ${qIdent(ctx, 'Title')}, ${qIdent(ctx, 'Claim')}, ${qIdent(ctx, 'ProposedPayload')}, ${qIdent(ctx, 'ClaimHash')}, ${qIdent(ctx, 'ProblemKey')}, ${qIdent(ctx, 'Rationale')}, ${qIdent(ctx, 'ProposingModelID')}, ${qIdent(ctx, 'AIReviewerModelID')})

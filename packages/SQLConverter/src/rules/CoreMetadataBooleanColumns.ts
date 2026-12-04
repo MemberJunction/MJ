@@ -121,6 +121,7 @@ const CORE_METADATA_BOOLEAN_COLUMNS: Record<string, string[]> = {
   EntityCommunicationMessageType: ['IsActive'],
   EntityDocument: ['EnableLLMReasoning'],
   EntityField: ['AutoUpdateDescription', 'IsPrimaryKey', 'IsUnique', 'AllowsNull', 'AutoIncrement', 'DefaultInView', 'AllowUpdateAPI', 'AllowUpdateInView', 'IncludeInUserSearchAPI', 'FullTextSearchEnabled', 'IncludeInGeneratedForm', 'IsVirtual', 'IsNameField', 'IncludeRelatedEntityNameFieldInBaseView', 'AutoUpdateRelatedEntityInfo', 'AutoUpdateIsNameField', 'AutoUpdateDefaultInView', 'AutoUpdateCategory', 'AutoUpdateDisplayName', 'AutoUpdateIncludeInUserSearchAPI', 'Encrypt', 'AllowDecryptInAPI', 'SendEncryptedValue', 'IsSoftPrimaryKey', 'IsSoftForeignKey', 'JSONTypeIsArray', 'AutoUpdateUserSearchPredicate', 'AutoUpdateFullTextSearch', 'AutoUpdateExtendedType', 'IsComputed'],
+  EntityIndex: ['IsUnique', 'IsPrimaryKey', 'IsClustered', 'HasExpressions'],
   EntityOrganicKey: ['AutoCreateRelatedViewOnForm'],
   EntityPermission: ['CanCreate', 'CanRead', 'CanUpdate', 'CanDelete'],
   EntityRelationship: ['BundleInAPI', 'IncludeInParentAllQuery', 'DisplayInForm', 'AutoUpdateFromSchema', 'AutoUpdateAdditionalFieldsToInclude'],

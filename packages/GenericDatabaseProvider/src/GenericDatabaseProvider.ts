@@ -7878,7 +7878,16 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         'mj: search scope graphs',
         'mj: ai agent learning cycle proposals',
         'mj: ai agent learning cycle proposal sources',
+        'mj: ai agent proposal blind reviews',
         'mj: ai agent context items',
+    ]);
+
+    /**
+     * Entities that are strictly system-user-only across EVERY SQL/query path — even `Owner`
+     * callers are refused regardless of entity permissions or query approval status (Decision A50 / Finding 771).
+     */
+    private static readonly SYSTEM_ONLY_POST_RUN_VIEW_ENTITIES = new Set<string>([
+        'mj: ai agent proposal blind reviews',
     ]);
 
     private static readonly RECORD_CHANGES_ENTITY_LOWER = 'mj: record changes';
@@ -8012,6 +8021,74 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * AST relation extraction AND alternate base views on the main path, and failing closed when SQL
      * cannot be parsed and names a restricted protected base view, base table, or alternate base view).
      */
+    private findSystemOnlyEntitiesInRenderedSQL(sql: string, queryName: string): string[] {
+        const found: string[] = [];
+        const seen = new Set<string>();
+        const add = (name: string): void => {
+            const key = name.trim().toLowerCase();
+            if (GenericDatabaseProvider.SYSTEM_ONLY_POST_RUN_VIEW_ENTITIES.has(key) && !seen.has(key)) {
+                seen.add(key);
+                found.push(name);
+            }
+        };
+        if (typeof sql !== 'string' || sql.trim().length === 0) {
+            return found;
+        }
+        const relations = FieldSecuritySQLGate.RelationEntities(sql, this.Entities, this.PlatformKey);
+        if (relations !== null) {
+            for (const ent of relations) {
+                add(ent.Name);
+            }
+        }
+        const sqlLower = sql.toLowerCase();
+        for (const ent of this.Entities) {
+            if (!GenericDatabaseProvider.SYSTEM_ONLY_POST_RUN_VIEW_ENTITIES.has(ent.Name.trim().toLowerCase())) {
+                continue;
+            }
+            const candidates: string[] = [];
+            if (ent.BaseView) candidates.push(ent.BaseView);
+            if (ent.BaseTable) candidates.push(ent.BaseTable);
+            for (const abv of ent.AlternateBaseViews ?? []) {
+                if (abv.ViewName) candidates.push(abv.ViewName);
+            }
+            if (candidates.some((rawName) => GenericDatabaseProvider.sqlMentionsIdentifier(sqlLower, rawName))) {
+                add(ent.Name);
+            }
+        }
+        // Fail closed when SQL is unparseable and mentions a system-only entity name directly.
+        if (relations === null && queryName) {
+            for (const sysName of GenericDatabaseProvider.SYSTEM_ONLY_POST_RUN_VIEW_ENTITIES) {
+                if (sqlLower.includes(sysName)) add(sysName);
+            }
+        }
+        return found;
+    }
+
+    private findSystemOnlyEntitiesInQuery(query: MJQueryEntityExtended, sqlToInspect?: string): string[] {
+        const found: string[] = [];
+        const seen = new Set<string>();
+        const add = (name: string | null | undefined): void => {
+            if (!name) return;
+            const key = name.trim().toLowerCase();
+            if (GenericDatabaseProvider.SYSTEM_ONLY_POST_RUN_VIEW_ENTITIES.has(key) && !seen.has(key)) {
+                seen.add(key);
+                found.push(name.trim());
+            }
+        };
+        const entitiesById = IndexByUUID(this.Entities);
+        for (const qe of query.QueryEntities ?? []) {
+            const meta = qe.EntityID ? entitiesById.Get(qe.EntityID) : undefined;
+            add(meta?.Name ?? qe.Entity);
+        }
+        const sql =
+            sqlToInspect ??
+            (typeof query.GetPlatformSQL === 'function' ? query.GetPlatformSQL(this.PlatformKey) : (query.SQL ?? ''));
+        for (const name of this.findSystemOnlyEntitiesInRenderedSQL(sql, query.Name)) {
+            add(name);
+        }
+        return found;
+    }
+
     private findPostRunViewProtectedEntitiesInQuery(
         query: MJQueryEntityExtended,
         sqlToInspect?: string,
@@ -8035,7 +8112,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             addProtected(meta?.Name ?? qe.Entity);
         }
 
-        const sql = sqlToInspect ?? query.GetPlatformSQL(this.PlatformKey);
+        const sql =
+            sqlToInspect ??
+            (typeof query.GetPlatformSQL === 'function' ? query.GetPlatformSQL(this.PlatformKey) : (query.SQL ?? ''));
         if (typeof sql === 'string' && sql.trim().length > 0) {
             const sqlLower = sql.toLowerCase();
             const relations = FieldSecuritySQLGate.RelationEntities(sql, this.Entities, this.PlatformKey);
@@ -8083,9 +8162,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         return found;
     }
 
-    /** True when `query` or `sqlToInspect` reads `MJ: Record Changes` (Finding 428). */
-    private queryTouchesRecordChanges(query: MJQueryEntityExtended, sqlToInspect?: string): boolean {
-        if (!this.IsPostRunViewProtectedEntity('MJ: Record Changes')) {
+    /** True when `query` or `sqlToInspect` reads `MJ: Record Changes` (Finding 428 / 811). */
+    private queryTouchesRecordChanges(
+        query: MJQueryEntityExtended,
+        sqlToInspect?: string,
+        requireRegisteredHook: boolean = true,
+    ): boolean {
+        if (requireRegisteredHook && !this.IsPostRunViewProtectedEntity('MJ: Record Changes')) {
             return false;
         }
         const entitiesById = IndexByUUID(this.Entities);
@@ -8096,7 +8179,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 return true;
             }
         }
-        const sql = sqlToInspect ?? query.GetPlatformSQL(this.PlatformKey);
+        const sql =
+            sqlToInspect ??
+            (typeof query.GetPlatformSQL === 'function' ? query.GetPlatformSQL(this.PlatformKey) : (query.SQL ?? ''));
         if (typeof sql !== 'string' || sql.trim().length === 0) {
             return false;
         }
@@ -8134,10 +8219,28 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         contextUser?: UserInfo,
     ): Promise<Record<string, unknown>[]> {
         const user = contextUser || this.CurrentUser;
-        if (!user || GenericDatabaseProvider.isSystemOrOwnerUser(user)) {
+        if (!user || WellKnownUserSource.Instance.IsSystemUser(user)) {
             return rows;
         }
-        if (!this.queryTouchesRecordChanges(query, renderedSQL)) {
+        // Decision A50 / Finding 811: check whether the query reads vwRecordChanges unconditionally
+        // (even before PostRunView hook registration) so Owner queries NEVER expose blind-review rows.
+        if (!this.queryTouchesRecordChanges(query, renderedSQL, false)) {
+            return rows;
+        }
+        const blindEntity = this.EntityByName('MJ: AI Agent Proposal Blind Reviews');
+        if (GenericDatabaseProvider.isSystemOrOwnerUser(user)) {
+            if (!blindEntity) {
+                return rows;
+            }
+            // Finding 877: strip any projected blind-review rows without refusing unprojected Owner
+            // aggregate queries (e.g., user-activity-summary / detect-deletions / COUNT(*)), since
+            // MJ: AI Agent Proposal Blind Reviews has TrackRecordChanges=false and never writes change rows.
+            return rows.filter((row) => {
+                const eid = row['EntityID'] ?? row['entityid'];
+                return typeof eid !== 'string' || !UUIDsEqual(eid, blindEntity.ID);
+            });
+        }
+        if (!this.IsPostRunViewProtectedEntity('MJ: Record Changes')) {
             return rows;
         }
         const rowFilter = GetRecordChangeQueryRowFilter();
@@ -8160,6 +8263,21 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             if (GenericDatabaseProvider.isMagicLinkRestrictedArtifactQuery(query, user)) {
                 this.logQueryRunRefusal(query, user, { deniedEntities: ['MJ: Artifacts', 'MJ: Conversations'] });
                 throw new Error(this.queryRunRefusalMessage(requestedLabel));
+            }
+            if (!WellKnownUserSource.Instance.IsSystemUser(user)) {
+                const rawSql = typeof query.GetPlatformSQL === 'function' ? query.GetPlatformSQL(this.PlatformKey) : (query.SQL ?? '');
+                if (ClientClauseScreen.ContainsDynamicSQL(rawSql, this.Dialect)) {
+                    this.logQueryRunRefusal(query, user, {
+                        deniedEntities: [],
+                        unrecognizedRelationRefusal: 'dynamic SQL execution (EXEC/EXECUTE/sp_executesql/DO) is prohibited in saved queries (Finding 809)',
+                    });
+                    throw new Error(this.queryRunRefusalMessage(requestedLabel));
+                }
+                const systemOnlyEntities = this.findSystemOnlyEntitiesInQuery(query);
+                if (systemOnlyEntities.length > 0) {
+                    this.logQueryRunRefusal(query, user, { deniedEntities: systemOnlyEntities });
+                    throw new Error(this.queryRunRefusalMessage(requestedLabel));
+                }
             }
             if (!GenericDatabaseProvider.isSystemOrOwnerUser(user)) {
                 const protectedEntities = this.findPostRunViewProtectedEntitiesInQuery(query);
@@ -8372,6 +8490,29 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * its denied columns dropped instead of being refused.
      */
     private checkRenderedQuery(query: MJQueryEntityExtended, renderedSQL: string, user: UserInfo, logRefusal = true): QueryRunCheckResult {
+        // Decision A50 / Findings 771 & 809: unconditionally refuse dynamic SQL and any reference
+        // to server-only blind-review tables for ALL non-system callers (including Owner & role-list queries).
+        if (!WellKnownUserSource.Instance.IsSystemUser(user)) {
+            if (ClientClauseScreen.ContainsDynamicSQL(renderedSQL, this.Dialect)) {
+                const refusal: QueryRunCheckResult = {
+                    canRun: false,
+                    deniedEntities: [],
+                    unrecognizedRelationRefusal: 'dynamic SQL execution (EXEC/EXECUTE/sp_executesql/DO) is prohibited in saved queries (Finding 809)',
+                };
+                if (logRefusal) {
+                    this.logQueryRunRefusal(query, user, refusal);
+                }
+                return refusal;
+            }
+            const systemOnlyEntities = this.findSystemOnlyEntitiesInQuery(query, renderedSQL);
+            if (systemOnlyEntities.length > 0) {
+                const refusal: QueryRunCheckResult = { canRun: false, deniedEntities: systemOnlyEntities };
+                if (logRefusal) {
+                    this.logQueryRunRefusal(query, user, refusal);
+                }
+                return refusal;
+            }
+        }
         // Finding 401 (388) & Finding 470: refuse rendered SQL that touches any PostRunView-protected
         // entity OR references any relation unrecognized in entity metadata (including Approved queries,
         // role-list queries, and composed/templated queries) for non-Owner, non-system callers.
@@ -8443,6 +8584,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         // self-scoped set — require an explicit MJ: Query Permissions role list.
         const isAllowedBuiltIn =
             query.Status === 'Approved' && GenericDatabaseProvider.isSelfScopedProtectedQuery(query);
+        if (!WellKnownUserSource.Instance.IsSystemUser(user)) {
+            const systemOnlyInSql = this.findSystemOnlyEntitiesInRenderedSQL(renderedSQL, query.Name);
+            if (systemOnlyInSql.length > 0) {
+                const names = systemOnlyInSql.map((n) => `'${n}'`).join(', ');
+                return `query '${query.Name}' reads server-only entity ${names} which cannot be queried by non-system callers (Decision A50)`;
+            }
+        }
         if (!isAllowedBuiltIn && !WellKnownUserSource.Instance.IsSystemUser(user)) {
             let protectedEntities: EntityInfo[];
             try {
@@ -8458,10 +8606,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
             const isOwner = GenericDatabaseProvider.isSystemOrOwnerUser(user);
             const blockedProtected = protectedEntities.filter((e) => {
+                const normName = e.Name.trim().toLowerCase();
+                if (GenericDatabaseProvider.SYSTEM_ONLY_POST_RUN_VIEW_ENTITIES.has(normName)) {
+                    return true;
+                }
                 if (query.Status !== 'Approved') {
                     return true;
                 }
-                const normName = e.Name.trim().toLowerCase();
                 if (
                     normName === GenericDatabaseProvider.RECORD_CHANGES_ENTITY_LOWER &&
                     GetRecordChangeQueryRowFilter() !== null
@@ -9596,7 +9747,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         params: RunQueryParams,
         contextUser?: UserInfo,
     ): Promise<{ rows: Record<string, unknown>[]; totalRowCount: number; executionTime: number }> {
-        const usePaging = QueryPagingEngine.ShouldPage(params.StartRow, params.MaxRows);
+        const syntheticAdhocQuery = { ID: 'adhoc', Name: 'Ad-Hoc Query', QueryEntities: [] } as unknown as MJQueryEntityExtended;
+        const preRenderTouchesRC =
+            !IsSystemUser(contextUser) && this.queryTouchesRecordChanges(syntheticAdhocQuery, params.SQL ?? '');
+        const usePaging = !preRenderTouchesRC && QueryPagingEngine.ShouldPage(params.StartRow, params.MaxRows);
         const startRow = QueryPagingEngine.ResolveStartRow(params.StartRow);
         const rendered = RenderPipeline.Run(params.SQL!, {
             Platform: this.PlatformKey as DatabasePlatform,
@@ -9611,7 +9765,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const options = this.adhocSQLOptions(params);
         if (!usePaging) {
             const { result, executionTime } = await this.executeQueryWithTiming(rendered.FinalSQL, contextUser, undefined, options);
-            const { paginatedResult, totalRowCount } = this.applyQueryPagination(result, params);
+            const filteredResult = await this.filterRecordChangeQueryRowsIfNeeded(
+                syntheticAdhocQuery,
+                rendered.Trace.AfterTemplates,
+                result,
+                'Ad-Hoc Query',
+                contextUser,
+            );
+            const { paginatedResult, totalRowCount } = this.applyQueryPagination(filteredResult, params);
             return { rows: paginatedResult, totalRowCount, executionTime };
         }
         const start = Date.now();
@@ -9619,7 +9780,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             this.ExecuteSQL<Record<string, unknown>>(rendered.FinalSQL, undefined, options, contextUser),
             this.countAdhocRows(rendered.PagingResult?.CountSQL ?? null, options, contextUser),
         ]);
-        const rows = dataResult ?? [];
+        const rows = await this.filterRecordChangeQueryRowsIfNeeded(
+            syntheticAdhocQuery,
+            rendered.Trace.AfterTemplates,
+            dataResult ?? [],
+            'Ad-Hoc Query',
+            contextUser,
+        );
         return { rows, totalRowCount: total ?? startRow + rows.length, executionTime: Date.now() - start };
     }
 
@@ -10394,6 +10561,12 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         pkNeedsQuotes: boolean,
         user: UserInfo | undefined,
     ): string | null {
+        if (
+            GenericDatabaseProvider.SYSTEM_ONLY_POST_RUN_VIEW_ENTITIES.has(relEntityInfo.Name.trim().toLowerCase()) &&
+            (!user || !WellKnownUserSource.Instance.IsSystemUser(user))
+        ) {
+            return null;
+        }
         if (user && !relEntityInfo.GetUserPermisions(user)?.CanRead) {
             return null;
         }
@@ -10855,11 +11028,23 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             return { Filter: '', RowFilter: '', Refusal: `Invalid ItemFilter for dataset item '${code}': contains one or more forbidden keywords` };
         }
         const filter = whereClause && clientFilter ? `${whereClause} AND (${clientFilter})` : (whereClause || clientFilter);
+        const entityName = String(item['Entity']);
+        // Decision A50 / Finding 801: unconditionally refuse server-only blind review store on Datasets
+        // for every non-system caller (including Owner), regardless of CanRead grants.
+        if (
+            GenericDatabaseProvider.SYSTEM_ONLY_POST_RUN_VIEW_ENTITIES.has(entityName.trim().toLowerCase()) &&
+            (!contextUser || !WellKnownUserSource.Instance.IsSystemUser(contextUser))
+        ) {
+            return {
+                Filter: '',
+                RowFilter: '',
+                Refusal: `Access denied: ${entityName} is a server-only D41 blind-sample holdout store and cannot be read via Datasets by non-system callers (Decision A50).`,
+            };
+        }
         if (!contextUser || datasetName === GenericDatabaseProvider._mjMetadataDatasetName) {
             return { Filter: filter, RowFilter: '', Refusal: null };
         }
 
-        const entityName = String(item['Entity']);
         const entity = this.EntityByName(entityName);
         if (!entity) {
             return { Filter: filter, RowFilter: '', Refusal: `Entity '${entityName}' of dataset item '${code}' not found in metadata` };
