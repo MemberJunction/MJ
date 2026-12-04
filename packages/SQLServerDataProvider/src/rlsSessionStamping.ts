@@ -27,6 +27,8 @@ export const SQLSERVER_RLS_PARAM_NAMES = Object.freeze({
   ActingOrganizationID: '__mj_rls_acting_org_id',
   ActingPersonID: '__mj_rls_acting_person_id',
   ActingScopeID: '__mj_rls_acting_scope_id',
+  SupportScopeUserID: '__mj_rls_support_scope_user_id',
+  SupportScopeConversationID: '__mj_rls_support_scope_conv_id',
 } as const);
 
 export interface SQLServerRLSSessionParameter {
@@ -165,6 +167,16 @@ export function BuildSQLServerSessionStampPrefix(stamp: RLSSessionStamp): SQLSer
       Name: SQLSERVER_RLS_PARAM_NAMES.ActingScopeID,
       Key: RLS_SESSION_KEYS.ActingScopeID,
       Value: stamp.ActingScopeID,
+    },
+    {
+      Name: SQLSERVER_RLS_PARAM_NAMES.SupportScopeUserID,
+      Key: RLS_SESSION_KEYS.SupportScopeUserID,
+      Value: stamp.SupportScopeUserID,
+    },
+    {
+      Name: SQLSERVER_RLS_PARAM_NAMES.SupportScopeConversationID,
+      Key: RLS_SESSION_KEYS.SupportScopeConversationID,
+      Value: stamp.SupportScopeConversationID,
     },
   ];
 

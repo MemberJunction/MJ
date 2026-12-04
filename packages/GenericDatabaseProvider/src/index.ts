@@ -4,8 +4,17 @@ export {
     ExecuteSQLBatchOptions,
     SummarizeSqlParameters,
     FormatSqlParameterTypesForError,
+    FormatRLSLoginExemptionError,
 } from './GenericDatabaseProvider.js';
-export type { SqlParameterSummary, SqlObservation, ISqlObserver } from './GenericDatabaseProvider.js';
+export type {
+    SqlParameterSummary,
+    SqlObservation,
+    ISqlObserver,
+    RLSEnforcementHealthReport,
+    RLSLiveEnforcementState,
+    RLSLiveIntrospectionOptions,
+    RLSIntrospectionQueryRunner,
+} from './GenericDatabaseProvider.js';
 export { NodeAsyncServerOperationScopeTracker } from './NodeAsyncServerOperationScopeTracker.js';
 export { NodeAsyncRLSIdentityTracker } from './NodeAsyncRLSIdentityTracker.js';
 export { RunWithServerRequestCache, GetServerRequestCache } from './requestCacheScope.js';
@@ -20,6 +29,12 @@ export {
     DEFAULT_RLS_BYPASS_ROLE,
     DEFAULT_SCHEMA_BOUND_HELPER_VIEWS,
     SENSITIVE_RLS_ENTITY_NAMES,
+    RLS_RULE_HASH_MARKER_PREFIX,
+    SanitizeSQLBlockComment,
+    ExtractRLSRuleHashFromSQL,
+    ComputeRLSEntityRuleHash,
+    IndentSQLBlock,
+    FormatRLSOperationRoleSummary,
     AuditBaseEngineConfigsForSensitiveEntities,
     BuildRLSAllowedExpression,
     BuildProtectedRLSBaseTableSet,
@@ -40,6 +55,7 @@ export {
     type RLSDialectPrimitives,
     type BuildRLSAllowedExpressionOptions,
     type RLSEnforcementDriverCapabilities,
+    type RLSRoleRef,
     type RLSRoleFilterClause,
     type RLSOperationEnforcementRule,
     type RLSEntityEnforcementRules,

@@ -327,8 +327,13 @@ export class IntegrationTestDriver extends BaseTestDriver {
             checkCtx.Provider instanceof GenericDatabaseProvider
                 ? ArmRLSStampingCensus(checkCtx.Provider)
                 : null;
+        const stampingActive =
+            censusScope !== null ||
+            (transport === 'server' &&
+                checkCtx.Provider instanceof GenericDatabaseProvider &&
+                checkCtx.Provider.EnableRLSSessionStamping);
         const runWithEntryUser = async <R>(fn: () => Promise<R>): Promise<R> => {
-            if (censusScope && checkCtx.User && !RLSSessionContext.Instance.GetAmbientUser()) {
+            if (stampingActive && checkCtx.User && !RLSSessionContext.Instance.GetAmbientUser()) {
                 return RLSSessionContext.Instance.RunWithUser(checkCtx.User, fn);
             }
             return fn();

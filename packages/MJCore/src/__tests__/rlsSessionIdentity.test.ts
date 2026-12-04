@@ -164,7 +164,7 @@ describe('BuildRLSSessionStamp', () => {
         expect(BuildRLSSessionStamp(sysUser).IsSystemUser).toBe(original(sysUser));
     });
 
-    it('exposes all 8 canonical mj.* session key names', () => {
+    it('exposes all 10 canonical mj.* session key names', () => {
         expect(Object.values(RLS_SESSION_KEYS)).toEqual([
             'mj.user_id',
             'mj.role_ids',
@@ -174,6 +174,8 @@ describe('BuildRLSSessionStamp', () => {
             'mj.acting_organization_id',
             'mj.acting_person_id',
             'mj.acting_scope_id',
+            'mj.support_scope_user_id',
+            'mj.support_scope_conversation_id',
         ]);
     });
 });

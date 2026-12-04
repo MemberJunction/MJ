@@ -3970,6 +3970,56 @@
         }
     </mj-collapsible-panel>
 
+    <!-- Field Suggestions (Applied By User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJFieldSuggestionsAppliedByUserID"
+        SectionName="Field Suggestions (Applied By User ID)"
+        Icon="fa-solid fa-comment-dots"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJFieldSuggestionsAppliedByUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Field Suggestions','AppliedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Field Suggestions','AppliedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJFieldSuggestionsAppliedByUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJFieldSuggestionsAppliedByUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Field Suggestions (Undone By User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJFieldSuggestionsUndoneByUserID"
+        SectionName="Field Suggestions (Undone By User ID)"
+        Icon="fa-solid fa-comment-dots"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJFieldSuggestionsUndoneByUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Field Suggestions','UndoneByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Field Suggestions','UndoneByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJFieldSuggestionsUndoneByUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJFieldSuggestionsUndoneByUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <mj-form-panel-slot Entity="{{record.EntityInfo.Name}}" Slot="after-related" [Record]="record" [FormComponent]="this" [FormContext]="formContext"></mj-form-panel-slot>
 </mj-record-form-container>
         
