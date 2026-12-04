@@ -248,7 +248,7 @@ import {
     WorkOSProvider,
 } from '@memberjunction/auth-providers';
 
-// @memberjunction/core-entities (576 classes)
+// @memberjunction/core-entities (578 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -316,7 +316,6 @@ import {
     MJAIAgentPermissionEntity,
     MJAIAgentPersonaEntity,
     MJAIAgentPromptEntity,
-    MJAIAgentProposalBlindReviewEntity,
     MJAIAgentRelationshipEntity,
     MJAIAgentRequestEntity,
     MJAIAgentRequestTypeEntity,
@@ -337,6 +336,7 @@ import {
     MJAIAgentStepTypeEntity,
     MJAIAgentSuggestionEntity,
     MJAIAgentTypeEntity,
+    MJAIAgentUserPolicyCommunicationChannelEntity,
     MJAIAgentUserPolicyEntity,
     MJAIArchitectureEntity,
     MJAIBridgeAgentIdentityEntity,
@@ -454,6 +454,7 @@ import {
     MJCommunicationSenderPermissionEntity,
     MJCommunicationSenderTypeEntity,
     MJCommunicationSendingDomainEntity,
+    MJCommunicationSubscriptionEntity,
     MJCommunicationSuppressionEntity,
     MJCommunicationSuppressionPolicyEntity,
     MJCompanyEntity,
@@ -499,6 +500,7 @@ import {
     MJConversationDetailEntity,
     MJConversationDetailEntityExtended,
     MJConversationDetailRatingEntity,
+    MJConversationDetailSourceTypeEntity,
     MJConversationEntity,
     MJConversationSkillEntity,
     MJConversationTypeEntity,
@@ -1614,7 +1616,7 @@ import {
     UserRoutineDispatcherDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (126 classes)
+// @memberjunction/core-entities-server (124 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1632,7 +1634,6 @@ import {
     MJAIAgentModalityEntityServer,
     MJAIAgentNoteEntityServer,
     MJAIAgentPersonaEntityServer,
-    MJAIAgentProposalBlindReviewEntityServer,
     MJAIAgentRelationshipEntityServer,
     MJAIAgentSessionBridgeEntityServer,
     MJAIAgentSessionBridgeParticipantEntityServer,
@@ -1689,7 +1690,6 @@ import {
     MJFieldSuggestionEntityServer,
     MJFileEntityServer,
     MJGraphConceptEntityServer,
-    MJGraphDecisionClassEntityServer,
     MJGraphEdgeEntityServer,
     MJGraphEdgeProviderEntityServer,
     MJGraphEdgeTypeEntityServer,
@@ -1849,7 +1849,7 @@ import {
     WebSearchQueryServerOperation,
 } from '@memberjunction/web-search-engine';
 
-// @memberjunction/core-actions (210 classes)
+// @memberjunction/core-actions (209 classes)
 import {
     APIRateLimiterAction,
     ActionSmithAgent,
@@ -2018,7 +2018,6 @@ import {
     RetryAction,
     ReverseGeocodeAction,
     RevertInteractiveFormAction,
-    ReviewCanonProposalsAction,
     RevokeListInvitationAction,
     RunAdhocQueryAction,
     RunClusterAnalysisAction,
@@ -2063,10 +2062,9 @@ import {
     XMLParserAction,
 } from '@memberjunction/core-actions';
 
-// @memberjunction/actions-content-autotag (2 classes)
+// @memberjunction/actions-content-autotag (1 classes)
 import {
     AutotagAndVectorizeContentAction,
-    SweepCanonContradictionsAction,
 } from '@memberjunction/actions-content-autotag';
 
 // @memberjunction/work-queue-engine (14 classes)
@@ -2290,7 +2288,6 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAIAgentPermissionEntity,
     MJAIAgentPersonaEntity,
     MJAIAgentPromptEntity,
-    MJAIAgentProposalBlindReviewEntity,
     MJAIAgentRelationshipEntity,
     MJAIAgentRequestEntity,
     MJAIAgentRequestTypeEntity,
@@ -2311,6 +2308,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAIAgentStepTypeEntity,
     MJAIAgentSuggestionEntity,
     MJAIAgentTypeEntity,
+    MJAIAgentUserPolicyCommunicationChannelEntity,
     MJAIAgentUserPolicyEntity,
     MJAIArchitectureEntity,
     MJAIBridgeAgentIdentityEntity,
@@ -2432,6 +2430,7 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJCommunicationSenderPermissionEntity,
     MJCommunicationSenderTypeEntity,
     MJCommunicationSendingDomainEntity,
+    MJCommunicationSubscriptionEntity,
     MJCommunicationSuppressionEntity,
     MJCommunicationSuppressionPolicyEntity,
     MJCompanyEntity,
@@ -2477,6 +2476,7 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJConversationDetailEntity,
     MJConversationDetailEntityExtended,
     MJConversationDetailRatingEntity,
+    MJConversationDetailSourceTypeEntity,
     MJConversationEntity,
     MJConversationSkillEntity,
     MJConversationTypeEntity,
@@ -2549,12 +2549,12 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJEnvironmentEntityExtended,
     MJErrorLogEntity,
     MJExperimentEntity,
-    MJExperimentSessionEntity,
-    MJExperimentSessionIterationEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJExperimentSessionEntity,
+    MJExperimentSessionIterationEntity,
     MJExplorerNavigationItemEntity,
     MJExternalDataSourceEntity,
     MJExternalDataSourceTypeEntity,
@@ -2753,12 +2753,12 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJTestRunEntity,
     MJTestRunFeedbackEntity,
     MJTestRunOutputEntity,
-    MJTestRunOutputTypeEntity,
-    MJTestSuiteEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJTestRunOutputTypeEntity,
+    MJTestSuiteEntity,
     MJTestSuiteRunEntity,
     MJTestSuiteTestEntity,
     MJTestTypeEntity,
@@ -2957,12 +2957,12 @@ const CLASS_REGISTRATIONS_3: any[] = [
     LinkedInSchedulePostAction,
     LinkedInSearchPostsAction,
     SearchVideosAction,
-    TwitterCreateThreadAction,
-    TwitterCreateTweetAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    TwitterCreateThreadAction,
+    TwitterCreateTweetAction,
     TwitterDeleteTweetAction,
     TwitterGetAnalyticsAction,
     TwitterGetMentionsAction,
@@ -3161,12 +3161,12 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AgentStepExecutionHelper,
     AgentSubAgentHelper,
     ArtifactWorkspaceChannelServer,
-    CSVToolLibrary,
-    ChatStepHandler,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    CSVToolLibrary,
+    ChatStepHandler,
     ClientContextChannelServer,
     ClientOnlyChannelServer,
     ClientToolsStepHandler,
@@ -3314,7 +3314,6 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJAIAgentModalityEntityServer,
     MJAIAgentNoteEntityServer,
     MJAIAgentPersonaEntityServer,
-    MJAIAgentProposalBlindReviewEntityServer,
     MJAIAgentRelationshipEntityServer,
     MJAIAgentSessionBridgeEntityServer,
     MJAIAgentSessionBridgeParticipantEntityServer,
@@ -3366,16 +3365,15 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJEntityDocumentEntityServer,
     MJEntityEntityServer,
     MJEntityFieldPermissionEntityServer,
-    MJEntityFormContributionEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJEntityFormContributionEntityServer,
     MJEntityFormOverrideEntityServer,
     MJFieldSuggestionEntityServer,
     MJFileEntityServer,
     MJGraphConceptEntityServer,
-    MJGraphDecisionClassEntityServer,
     MJGraphEdgeEntityServer,
     MJGraphEdgeProviderEntityServer,
     MJGraphEdgeTypeEntityServer,
@@ -3668,7 +3666,6 @@ const CLASS_REGISTRATIONS_7: any[] = [
     RetryAction,
     ReverseGeocodeAction,
     RevertInteractiveFormAction,
-    ReviewCanonProposalsAction,
     RevokeListInvitationAction,
     RunAdhocQueryAction,
     RunClusterAnalysisAction,
@@ -3712,7 +3709,6 @@ const CLASS_REGISTRATIONS_7: any[] = [
     WriteEntityFieldsAction,
     XMLParserAction,
     AutotagAndVectorizeContentAction,
-    SweepCanonContradictionsAction,
     DatabaseTransportDriverFactory,
     MJWorkQueueDeduplicationEntityServer,
     MJWorkQueueDeliveryEntityServer,
@@ -3780,7 +3776,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1587;
+export const CLASS_REGISTRATIONS_COUNT = 1585;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

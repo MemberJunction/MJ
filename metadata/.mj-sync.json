@@ -108,6 +108,8 @@
     "widget-instances",
     "remote-operation-categories",
     "remote-operations",
+    "communication-base-message-types",
+    "conversation-detail-sources",
     "communication-principals",
     "entity-communication-message-types",
     "communication-sender-types",

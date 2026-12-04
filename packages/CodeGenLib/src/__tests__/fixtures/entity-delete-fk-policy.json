@@ -222,6 +222,16 @@
       ]
     },
     {
+      "table": "ConversationDetail",
+      "column": "SourceEntityID",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable provenance reference; cleared with SourceRecordID so conversation history survives without the entity.",
+      "alsoNull": [
+        "SourceRecordID"
+      ]
+    },
+    {
       "table": "DataContextItem",
       "column": "EntityID",
       "nullable": true,
@@ -402,6 +412,17 @@
       "nullable": false,
       "action": "delete",
       "reason": "NOT NULL reference; the row cannot exist without the entity."
+    },
+    {
+      "table": "FieldSuggestion",
+      "column": "EvidenceEntityID",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable evidence reference; cleared with EvidenceRecordID and EvidencePassageRef (CK_FieldSuggestion_EvidencePair both-or-neither CHECK) so the suggestion row survives without the entity.",
+      "alsoNull": [
+        "EvidenceRecordID",
+        "EvidencePassageRef"
+      ]
     },
     {
       "table": "FileEntityRecordLink",
