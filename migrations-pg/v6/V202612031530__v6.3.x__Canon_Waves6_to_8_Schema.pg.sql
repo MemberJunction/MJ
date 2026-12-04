@@ -162,10 +162,10 @@ CREATE TABLE __mj."GraphExtractionEvaluationRun" (
   ),
   CONSTRAINT "FK_GraphExtEvalRun_AIConfig" FOREIGN KEY ("AIConfigurationID") REFERENCES __mj."AIConfiguration" (
     "ID"
-  ),
+  ) ON DELETE SET NULL,
   CONSTRAINT "FK_GraphExtEvalRun_Prompt" FOREIGN KEY ("PromptID") REFERENCES __mj."AIPrompt" (
     "ID"
-  ),
+  ) ON DELETE SET NULL,
   CONSTRAINT "FK_GraphExtEvalRun_JobRun" FOREIGN KEY ("ScheduledJobRunID") REFERENCES __mj."ScheduledJobRun" (
     "ID"
   ),
@@ -334,7 +334,7 @@ CREATE TABLE __mj."GraphExtractionEvaluationItem" (
   ) ON DELETE CASCADE,
   CONSTRAINT "FK_GraphExtEvalItem_PromptRun" FOREIGN KEY ("PromptRunID") REFERENCES __mj."AIPromptRun" (
     "ID"
-  ),
+  ) ON DELETE SET NULL,
   CONSTRAINT "CK_GraphExtEvalItem_ItemKind" CHECK ("ItemKind" IN ('Gold Concept', 'Gold Edge', 'Predicted Concept', 'Predicted Edge')),
   CONSTRAINT "CK_GraphExtEvalItem_Outcome" CHECK ("Outcome" IN (
     'Found',
@@ -740,7 +740,7 @@ CREATE TABLE __mj."GraphMetricTriggerEvent" (
   ),
   CONSTRAINT "FK_GraphMetricTrigEvt_Query" FOREIGN KEY ("QueryID") REFERENCES __mj."Query" (
     "ID"
-  ),
+  ) ON DELETE SET NULL,
   CONSTRAINT "FK_GraphMetricTrigEvt_JobRun" FOREIGN KEY ("ScheduledJobRunID") REFERENCES __mj."ScheduledJobRun" (
     "ID"
   ),
@@ -13102,6 +13102,18 @@ BEGIN
     LOOP
         -- Update related record to set FK to NULL
         UPDATE "__mj"."AIResultCache"
+        SET "PromptRunID" = NULL
+        WHERE "ID" = v_rec."ID";
+    END LOOP;
+
+        -- Cascade: Set MJ: Agent Decision Logs.PromptRunID to NULL
+    FOR v_rec IN
+        SELECT "ID"
+        FROM "__mj"."AgentDecisionLog"
+        WHERE "PromptRunID" = p_id
+    LOOP
+        -- Update related record to set FK to NULL
+        UPDATE "__mj"."AgentDecisionLog"
         SET "PromptRunID" = NULL
         WHERE "ID" = v_rec."ID";
     END LOOP;
