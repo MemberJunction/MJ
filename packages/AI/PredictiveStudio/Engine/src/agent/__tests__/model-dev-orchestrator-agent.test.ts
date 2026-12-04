@@ -282,6 +282,41 @@ describe('attack 7: a failed build consumes the approval; a plain message after 
     expect(settle).toHaveBeenCalledWith('CL1', 'failed', null, expect.anything(), expect.anything());
   });
 
+  it('Task 4: a failed build (claim settled failed) re-presents the plan in the same turn (a new present-plan row and Plan-step request)', async () => {
+    const o = new TestOrchestrator(facts({ Approval: APPROVAL }));
+    const dispatch = await o.Next(params(), retry());
+    const failed: PredictiveStudioBuilderPayload = { ...PLAN, BuildClaimID: 'CL1', BuildResult: { success: false, published: false, readyToPublish: false, heldReason: null, errorMessage: 'train blew up' } };
+    superNext.mockResolvedValueOnce({ step: 'Retry', terminate: false, newPayload: failed } as BaseAgentNextStep);
+    const next = await o.Next(params(), dispatch);
+    expect(settle).toHaveBeenCalledWith('CL1', 'failed', null, expect.anything(), expect.anything());
+    expect(o.Rows.map((r) => r.Decision)).toEqual(['request-build', 'report', 'present-plan']);
+    expect(String(next.step)).toBe('Plan');
+    expect(next.terminate).toBe(false);
+    expect(next.planDetails?.plan).toBe(AgentControlPath.RenderPlan(failed));
+    expect(next.message).toContain('train blew up');
+  });
+
+  it('Task 4: the report reply for an unpublished trained model carries the registry link, Models → Model Registry, Publish, and never "when you ask"', async () => {
+    const builtPayload: PredictiveStudioBuilderPayload = {
+      ...PLAN,
+      BuildClaimID: 'CL1',
+      BestModelID: 'M-42',
+      BuildResult: {
+        success: true, pipelineId: 'PIPE1', modelId: 'M-42',
+        trustTitle: 'Ships — a simple baseline',
+        published: false, readyToPublish: true,
+        heldReason: 'Evaluated to KeepBaseline through the lifecycle gate.', errorMessage: null,
+      },
+    };
+    const o = new TestOrchestrator(facts({ Approval: APPROVAL, BuildDispatchedThisRun: true }));
+    superNext.mockResolvedValueOnce({ step: 'Chat', terminate: true, message: 'Here are your results.', newPayload: builtPayload } as BaseAgentNextStep);
+    const s = await o.Next(params(['ok'], builtPayload), null);
+    expect(s.message).toContain('Models → Model Registry');
+    expect(s.message).toContain('Publish');
+    expect(s.message).toContain('/app/predictive-studio/Models?section=registry&modelId=M-42');
+    expect(s.message).not.toMatch(/when you ask/i);
+  });
+
   it('the dispatch settles the claim built with the pipeline when the build ran', async () => {
     const o = new TestOrchestrator(facts({ Approval: APPROVAL }));
     const dispatch = await o.Next(params(), retry());

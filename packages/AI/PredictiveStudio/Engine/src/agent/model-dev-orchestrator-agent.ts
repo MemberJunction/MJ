@@ -675,7 +675,8 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
 
   /**
    * The `report` row of a dispatched build, once it settled: its outcome and the session's `RunCost` so far with the
-   * stored parts it sums (§5.1.7, G4.9; the report text follows from the prompt).
+   * stored parts it sums (§5.1.7, G4.9; the report text follows from the prompt). A failed build (unless the ML sidecar
+   * stopped) re-presents the plan in the same turn so re-approving is one click.
    */
   private async reportBuild<P>(params: ExecuteAgentParams, claimId: string, result: BaseAgentNextStep<P>): Promise<BaseAgentNextStep<P> | null> {
     const payload = this.payloadOf(params, result);
@@ -683,10 +684,15 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
     const built = outcome?.success === true;
     const rationale = built ? `The approved build finished (pipeline ${outcome?.pipelineId || 'unknown'}).` : `The approved build failed${outcome?.errorMessage ? `: ${outcome.errorMessage}` : '.'}`;
     const cost = await this.runCostOf(params);
-    return this.AppendDecision<P>(params, {
+    const refused = await this.AppendDecision<P>(params, {
       Decision: 'report', Before: payload, After: payload, Rationale: rationale,
       Calls: [{ action: 'build', paramsHash: null, result: { claimId, outcome: built ? 'built' : 'failed', pipelineId: outcome?.pipelineId || null, runCost: cost } }],
     });
+    if (refused !== null || built) return refused;
+    const stopped = await this.sidecarStoppedStep<P>(params, result, 'build', false);
+    if (stopped !== null) return stopped;
+    const failureNote = `The build failed${outcome?.errorMessage ? `: ${outcome.errorMessage}` : '.'} That approval is used up — here is the plan again if you want to approve another build, or reject with a note to change it.`;
+    return this.presentPlanStep<P>(params, payload, result, failureNote);
   }
 
   /**
@@ -917,6 +923,19 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
    */
   private async noteStep<P>(params: ExecuteAgentParams, step: BaseAgentNextStep<P>, facts: AgentControlFacts): Promise<BaseAgentNextStep<P>> {
     if (this.noted || !['Chat', 'Success'].includes(String(step.step))) return step;
+    if (facts.BuildDispatchedThisRun && step.terminate) {
+      const outcome = this.payloadOf(params, step).BuildResult;
+      if (outcome?.success && !outcome.published && outcome.modelId) {
+        const registryUrl = PredictiveStudioPipelineBuilderAgent.RegistryUrl(outcome.modelId);
+        if (!step.message?.includes(registryUrl)) {
+          const linkNote = PredictiveStudioPipelineBuilderAgent.RegistryNextStepNote(outcome);
+          if (linkNote) {
+            this.noted = true;
+            return { ...step, message: step.message ? `${step.message}\n\n${linkNote}` : linkNote };
+          }
+        }
+      }
+    }
     const note = facts.Claim ? AgentControlPath.ClaimNote(facts.Claim)
       : facts.Approval !== null && !BuildApprovals.IsApproval(facts.Approval) ? AgentControlPath.RefusalNote(facts.Approval) : null;
     if (!note) return step;

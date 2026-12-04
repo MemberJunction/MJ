@@ -778,8 +778,8 @@ describe('PredictiveStudioPipelineBuilderAgent — publishing', () => {
     const step = await new TestableBuilderAgent(new DraftBuilder()).Run({ ...plan });
     const payload = payloadOf(step);
     expect([payload.BuildResult?.published, payload.BuildResult?.readyToPublish]).toEqual([false, true]);
-    expect(payload.Markdown).toContain('(Evaluated — ready to publish when you ask)');
-    expect(step.reasoning).toBe('Done — I built and trained your prediction (Ships — the model beats the flat guess). It clears the bar to publish; it is published only when you ask.');
+    expect(payload.Markdown).toContain('(Evaluated — open Models → Model Registry to Publish)');
+    expect(step.reasoning).toBe('Done — I built and trained your prediction (Ships — the model beats the flat guess). It clears the bar to publish. Open [Models → Model Registry](/app/predictive-studio/Models?section=registry&modelId=model-draft) and click Publish to put it in Predictions.');
   });
 
   it('names each catalog status', () => {
@@ -858,5 +858,40 @@ describe('A2 attack 9: a GraphQL RunAIAgent call naming the Pipeline Builder dir
     const step = await new TestableBuilderAgent(builder, null).Run({ ...plan }, undefined, { Trusted: false, SubAgent: false });
     expect(builder.Builds).toBe(0);
     expect(step.step).toBe('Failed');
+  });
+});
+
+describe('Task 4: honest build wording and registry link', () => {
+  it('build reply never says "when you ask", names Models → Model Registry and Publish, and links to the model', () => {
+    const validatedMsg = PredictiveStudioPipelineBuilderAgent.BuildOutcomeMessage({
+      success: true, pipelineId: 'p1', modelId: 'MODEL-123', published: false, readyToPublish: true,
+      trustTitle: 'Ships — the model beats the flat guess',
+      heldReason: PredictiveStudioPipelineBuilder.KeptInDraftReason, errorMessage: null,
+    });
+    expect(validatedMsg).not.toMatch(/when you ask/i);
+    expect(validatedMsg).toContain('Models → Model Registry');
+    expect(validatedMsg).toContain('Publish');
+    expect(validatedMsg).toContain('/app/predictive-studio/Models?section=registry&modelId=MODEL-123');
+    expect(PredictiveStudioPipelineBuilder.KeptInDraftReason).not.toMatch(/when you ask/i);
+  });
+
+  it('keep-simple-baseline reply says the gate kept the baseline and how to publish anyway', () => {
+    const keptReason = PredictiveStudioPipelineBuilder.EvaluatedReason('KeepBaseline', 'the model did not beat the best simple baseline');
+    expect(keptReason).not.toMatch(/when you ask/i);
+    const keptMsg = PredictiveStudioPipelineBuilderAgent.BuildOutcomeMessage({
+      success: true, pipelineId: 'p1', modelId: 'MODEL-KB', published: false, readyToPublish: true,
+      trustTitle: 'Ships — a simple baseline',
+      heldReason: keptReason, errorMessage: null,
+    });
+    expect(keptMsg).not.toMatch(/when you ask/i);
+    expect(keptMsg).toMatch(/kept the (simple )?baseline/i);
+    expect(keptMsg).toContain('Models → Model Registry');
+    expect(keptMsg).toContain('Publish');
+    expect(keptMsg).toContain('/app/predictive-studio/Models?section=registry&modelId=MODEL-KB');
+  });
+
+  it('the report markdown never contains "when you ask" for an evaluated unpublished model', async () => {
+    const payload = payloadOf(await new TestableBuilderAgent(new DraftBuilder()).Run({ ...plan }));
+    expect(payload.Markdown).not.toMatch(/when you ask/i);
   });
 });
