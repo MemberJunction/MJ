@@ -368,9 +368,13 @@ describe('calibration against MJ core entity field names', () => {
         // canonicalized claim, for deduplication) and `ProposalType` (matches `salt` inside
         // `Propo-salt-ype`: a value-list of proposal kinds). Neither holds a credential; they
         // are counted, not exempted.
+        //
+        // Raised to 74 for Canon Waves 6-8 (`MJ: Graph Extraction Evaluation Runs`):
+        // `PromptHash` (matches `hash`: the SHA-256 of the extraction prompt template, for
+        // eval run reproducibility). Not a credential; counted, not exempted.
         const refused = FIELDS.filter((f) => IsSensitiveFieldName(f));
         expect(refused.length).toBeGreaterThanOrEqual(30);
-        expect(refused.length).toBeLessThanOrEqual(73);
+        expect(refused.length).toBeLessThanOrEqual(74);
         // And as a rate, so the bracket keeps its meaning if the fixture doubles in size.
         // 40/2111 is 1.9%; 3% leaves room for real additions and none for a broad one.
         expect(refused.length / FIELDS.length).toBeLessThan(0.03);
