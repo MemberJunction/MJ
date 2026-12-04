@@ -51,9 +51,11 @@ import {
     type CanonProposalBlindReviewRecord,
     type MJActionEntity,
     type MJActionParamEntity,
+    type MJAIAgentContextItemEntity,
     type MJAIAgentLearningCycleProposalEntity,
     type MJAIAgentProposalBlindReviewEntity,
     type MJAIAgentRequestEntity,
+    type MJAIAgentRunEntity,
     type MJAIConfigurationEntity,
     type MJAIPromptEntity,
     type MJAIPromptModelEntity,
@@ -69,9 +71,11 @@ import {
     BuildCanonReviewBrief,
     CANON_PROPOSAL_AI_REVIEW_PROMPT_NAME,
     CANON_PROPOSAL_REVIEWER_CONFIG_NAME,
+    CanonContextResolver,
     DEFAULT_RANDOM_HOLDOUT_ENABLED,
     DEFAULT_RANDOM_HOLDOUT_RATE,
     LoadOverruleCalibrationContext,
+    LoadPastDecisionReplayTrials,
     RenderCanonReviewBriefMarkdown,
     ReviewCanonProposalWithAI,
     RunCanonProposalReviewBatch,
@@ -1634,7 +1638,7 @@ async function verifyW5P3Slice54BatchAndFleet(
     return VerifyW5P3Slice54RealServerChecks(ctx, lookups, suffix, tracker);
 }
 
-async function verifyW5P3Slice55ReplayAndHoldout(
+async function verifySlice55PastDecisionReplay(
     ctx: IntegrationCheckContext,
     lookups: Wave5Lookups,
     graphA: MJGraphEntity,
@@ -1643,6 +1647,19 @@ async function verifyW5P3Slice55ReplayAndHoldout(
     suffix: string,
     tracker: Wave5TeardownTracker,
 ): Promise<void> {
+    const baselineConcept = await CreateWave5Concept(
+        ctx,
+        lookups,
+        {
+            GraphID: graphA.ID,
+            ConceptTypeID: lookups.TermConceptTypeID,
+            Name: `W5P3 Baseline Revenue ${suffix}`,
+            Description: 'Baseline recurring revenue definition already approved in Canon.',
+            Status: 'Approved',
+            Origin: 'Declared',
+        },
+        tracker,
+    );
     const replayConcept = await CreateWave5Concept(
         ctx,
         lookups,
@@ -1656,6 +1673,8 @@ async function verifyW5P3Slice55ReplayAndHoldout(
         },
         tracker,
     );
+    await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
+
     const replayRecorded = await RecordConceptProposalWithRequest(ctx, {
         GraphID: graphA.ID,
         ConceptID: replayConcept.ID,
@@ -1673,68 +1692,168 @@ async function verifyW5P3Slice55ReplayAndHoldout(
         'Slice 5.5: replay proposal must load',
     );
 
-    const responder: ICanonReplayResponder = {
-        ProduceAnswer: async (input) => ({
-            Answer: input.IncludeCandidate
-                ? `WITH_CONCEPT(${input.Trial.TrialID}): ${input.CandidateConceptText}`
-                : `WITHOUT_CONCEPT(${input.Trial.TrialID}): generic baseline`,
-            ModelID: lookups.ModelAID,
-            Vendor: 'OpenAI',
-        }),
-    };
-    const crossVendorJudge: ICanonReplayJudge = {
-        JudgePair: async (input) => {
-            if (input.Trial.TrialID === 'trial-3-position-bias') {
+    // Finding 606: persist 3 real past decisions in MJ: AI Agent Runs + MJ: AI Agent Context Items on graphA,
+    // load them back via LoadPastDecisionReplayTrials, and resolve real CanonContextResolver context with vs without the proposed concept!
+    const pastQuestions = [
+        'Does Net Dollar Retention include one-time onboarding fees?',
+        'How are one-time services fees treated in Net Dollar Retention?',
+        'What is our standard Net Dollar Retention formula?',
+    ];
+    const pastRuns: MJAIAgentRunEntity[] = [];
+    const pastCtxRows: MJAIAgentContextItemEntity[] = [];
+    try {
+        for (const q of pastQuestions) {
+            const run = await ctx.Provider.GetEntityObject<MJAIAgentRunEntity>('MJ: AI Agent Runs', ctx.User);
+            run.NewRecord();
+            run.AgentID = CANON_REVIEWER_AGENT_ID;
+            run.Status = 'Completed';
+            run.StartedAt = new Date(Date.now() - 60_000);
+            run.CompletedAt = new Date(Date.now() - 55_000);
+            run.UserID = ctx.User.ID;
+            run.Data = JSON.stringify({ Question: q });
+            Assert(await run.Save(), `Finding 606 setup: failed saving past agent run: ${run.LatestResult?.CompleteMessage ?? ''}`);
+            pastRuns.push(run);
+
+            const ctxRow = await ctx.Provider.GetEntityObject<MJAIAgentContextItemEntity>('MJ: AI Agent Context Items', ctx.User);
+            ctxRow.NewRecord();
+            ctxRow.AgentRunID = run.ID;
+            ctxRow.EventType = 'Injected';
+            ctxRow.ItemType = 'Graph Concept';
+            ctxRow.GraphConceptID = baselineConcept.ID;
+            ctxRow.Details = JSON.stringify({ Version: 1, Lane: 'Canon', VisibilityOutcome: 'Allowed', GraphID: graphA.ID });
+            Assert(await ctxRow.Save(), `Finding 606 setup: failed saving past context item: ${ctxRow.LatestResult?.CompleteMessage ?? ''}`);
+            pastCtxRows.push(ctxRow);
+        }
+
+        const loadedTrials = await LoadPastDecisionReplayTrials({
+            GraphID: graphA.ID,
+            AgentRunIDs: pastRuns.map((r) => r.ID),
+            MaxTrials: 5,
+            ContextUser: ctx.User,
+            Provider: ctx.Provider,
+        });
+        AssertEqual(loadedTrials.length, 3, 'Finding 606: LoadPastDecisionReplayTrials must load all 3 persisted past decisions from DB');
+        for (const trial of loadedTrials) {
+            Assert(
+                Boolean(trial.SourceAgentRunID && pastRuns.some((r) => UUIDsEqual(r.ID, trial.SourceAgentRunID!))),
+                'Finding 606: loaded trial must carry SourceAgentRunID of a persisted past MJ: AI Agent Runs row',
+            );
+        }
+
+        const conceptsEntityId = ctx.Provider.EntityByName('MJ: Graph Concepts')?.ID;
+        Assert(Boolean(conceptsEntityId), 'Finding 606: MJ: Graph Concepts entity ID required');
+        const resolver = new CanonContextResolver();
+        const biasRunId = pastRuns[2].ID;
+        const responder: ICanonReplayResponder = {
+            ProduceAnswer: async (input) => {
+                // Real CanonContextResolver.Resolve: IncludeProposed=true includes replayConcept; false excludes it!
+                const resolved = await resolver.Resolve({
+                    Seeds: [
+                        { EntityName: 'MJ: Graph Concepts', EntityID: conceptsEntityId!, RecordID: baselineConcept.ID },
+                        { EntityName: 'MJ: Graph Concepts', EntityID: conceptsEntityId!, RecordID: replayConcept.ID },
+                    ],
+                    GraphNames: [graphA.Name],
+                    IncludeProposed: input.IncludeCandidate,
+                    EmitGapAlerts: false,
+                    ContextUser: ctx.User,
+                    Provider: ctx.Provider,
+                });
+                const hasCandidate = resolved.Concepts.some((c) => UUIDsEqual(c.ConceptID, replayConcept.ID));
+                AssertEqual(
+                    hasCandidate,
+                    input.IncludeCandidate,
+                    `Finding 606: CanonContextResolver must ${input.IncludeCandidate ? 'include' : 'exclude'} Proposed candidate concept`,
+                );
                 return {
-                    Winner: 'A',
-                    Rationale: 'Position-biased judge always picks first answer',
+                    Answer: hasCandidate
+                        ? `Grounded with ${replayConcept.Name}: ${resolved.PromptText}`
+                        : `Baseline without candidate: ${resolved.PromptText}`,
+                    ModelID: lookups.ModelAID,
+                    Vendor: 'OpenAI',
+                };
+            },
+        };
+        const crossVendorJudge: ICanonReplayJudge = {
+            JudgePair: async (input) => {
+                if (input.Trial.SourceAgentRunID && UUIDsEqual(input.Trial.SourceAgentRunID, biasRunId)) {
+                    return {
+                        Winner: 'A',
+                        Rationale: 'Position-biased judge always picks slot A',
+                        JudgeModelID: lookups.ModelBID,
+                        JudgeVendor: 'Anthropic',
+                    };
+                }
+                const aHasCandidate = input.AnswerA.includes(replayConcept.Name);
+                const bHasCandidate = input.AnswerB.includes(replayConcept.Name);
+                const winner = aHasCandidate && !bHasCandidate ? 'A' : bHasCandidate && !aHasCandidate ? 'B' : 'Tie';
+                return {
+                    Winner: winner,
+                    Rationale: `Grounded candidate verdict in ${input.Order} order`,
                     JudgeModelID: lookups.ModelBID,
                     JudgeVendor: 'Anthropic',
                 };
-            }
-            const winner = input.Order === 'AB' ? 'A' : 'B';
-            return {
-                Winner: winner,
-                Rationale: 'Consistent with-concept victory across AB/BA swap',
-                JudgeModelID: lookups.ModelBID,
-                JudgeVendor: 'Anthropic',
-            };
-        },
-    };
+            },
+        };
 
-    const replayResult = await VerifyProposalByReplay({
-        Proposal: replayProp,
-        CandidateConceptText: 'Net Dollar Retention excludes one-time services fees.',
-        Trials: [
-            { TrialID: 'trial-1-win', Question: 'Does NDR include onboarding fees?' },
-            { TrialID: 'trial-2-win', Question: 'How are one-time services treated in NDR?' },
-            { TrialID: 'trial-3-position-bias', Question: 'What is our standard NDR formula?' },
-        ],
-        Responder: responder,
-        Judge: crossVendorJudge,
-        ProposingModelVendor: 'OpenAI',
-        ContextUser: ctx.User,
-    });
-    AssertEqual(replayResult.ReplayTrialsCount, 3, 'Slice 5.5: must run 3 trials');
-    AssertEqual(replayResult.ReplayWinsCount, 2, 'Slice 5.5: 2 order-consistent wins');
-    AssertEqual(replayResult.ReplayLossesCount, 0, 'Slice 5.5: 0 losses');
-    AssertEqual(replayResult.ReplayTiesCount, 1, 'Slice 5.5: position-flipped trial must count as tie');
-    AssertEqual(replayResult.ReplayWinDelta, 0.6667, 'Slice 5.5: ReplayWinDelta must equal (2-0)/3 rounded to 4 decimals');
+        const replayResult = await VerifyProposalByReplay({
+            Proposal: replayProp,
+            CandidateConceptText: 'Net Dollar Retention excludes one-time services fees.',
+            Trials: loadedTrials,
+            Responder: responder,
+            Judge: crossVendorJudge,
+            ProposingModelVendor: 'OpenAI',
+            ContextUser: ctx.User,
+        });
+        AssertEqual(replayResult.ReplayTrialsCount, 3, 'Slice 5.5: must run 3 DB-loaded past-decision trials');
+        AssertEqual(replayResult.ReplayWinsCount, 2, 'Slice 5.5: 2 order-consistent wins');
+        AssertEqual(replayResult.ReplayLossesCount, 0, 'Slice 5.5: 0 losses');
+        AssertEqual(replayResult.ReplayTiesCount, 1, 'Slice 5.5: position-flipped trial must count as tie');
+        AssertEqual(replayResult.ReplayWinDelta, 0.6667, 'Slice 5.5: ReplayWinDelta must equal (2-0)/3 rounded to 4 decimals');
 
-    const reloadedReplay = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, ctx.User);
-    Assert(
-        await reloadedReplay.InnerLoad(CompositeKey.FromID(replayRecorded.ProposalID)), // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
-        'Slice 5.5: verified proposal must reload from DB',
-    );
-    AssertEqual(reloadedReplay.VerificationMethod, 'Counterfactual Replay', 'D34: VerificationMethod must persist as Counterfactual Replay');
-    AssertEqual(reloadedReplay.ReplayTrialsCount, 3, 'D34: persisted ReplayTrialsCount must be 3');
-    AssertEqual(reloadedReplay.ReplayWinsCount, 2, 'D34: persisted ReplayWinsCount must be 2');
-    AssertEqual(reloadedReplay.ReplayLossesCount, 0, 'D34: persisted ReplayLossesCount must be 0');
-    AssertEqual(Number(reloadedReplay.ReplayWinDelta), 0.6667, 'D34: persisted ReplayWinDelta must be 0.6667');
-    const persistedEvidence = JSON.parse(reloadedReplay.VerificationEvidence ?? '{}') as CanonReplayVerificationEvidence;
-    AssertEqual(persistedEvidence.PositionBiasCount, 1, 'D34: VerificationEvidence must record 1 position-bias tie');
-    AssertEqual(persistedEvidence.Trials[2]?.Outcome, 'tie', 'D34: trial 3 position flip must be recorded as tie');
-    AssertEqual(persistedEvidence.Trials[2]?.PositionBiasDetected, true, 'D34: trial 3 must flag PositionBiasDetected = true');
+        const reloadedReplay = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, ctx.User);
+        Assert(
+            await reloadedReplay.InnerLoad(CompositeKey.FromID(replayRecorded.ProposalID)), // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
+            'Slice 5.5: verified proposal must reload from DB',
+        );
+        AssertEqual(reloadedReplay.VerificationMethod, 'Counterfactual Replay', 'D34: VerificationMethod must persist as Counterfactual Replay');
+        AssertEqual(reloadedReplay.ReplayTrialsCount, 3, 'D34: persisted ReplayTrialsCount must be 3');
+        AssertEqual(reloadedReplay.ReplayWinsCount, 2, 'D34: persisted ReplayWinsCount must be 2');
+        AssertEqual(reloadedReplay.ReplayLossesCount, 0, 'D34: persisted ReplayLossesCount must be 0');
+        AssertEqual(Number(reloadedReplay.ReplayWinDelta), 0.6667, 'D34: persisted ReplayWinDelta must be 0.6667');
+        const persistedEvidence = JSON.parse(reloadedReplay.VerificationEvidence ?? '{}') as CanonReplayVerificationEvidence;
+        AssertEqual(persistedEvidence.PositionBiasCount, 1, 'D34: VerificationEvidence must record 1 position-bias tie');
+        const biasTrialEvidence = persistedEvidence.Trials.find(
+            (t) => Boolean(t.SourceAgentRunID && UUIDsEqual(t.SourceAgentRunID, biasRunId)),
+        );
+        Assert(Boolean(biasTrialEvidence), 'Finding 606: persisted VerificationEvidence must preserve SourceAgentRunID');
+        AssertEqual(biasTrialEvidence!.Outcome, 'tie', 'D34: position-flipped past decision must be recorded as tie');
+        AssertEqual(biasTrialEvidence!.PositionBiasDetected, true, 'D34: position-flipped past decision must flag PositionBiasDetected = true');
+        AssertEqual(biasTrialEvidence!.ABVerdict, 'A', 'Finding 606: ABVerdict must be persisted');
+        AssertEqual(biasTrialEvidence!.BAVerdict, 'A', 'Finding 606: BAVerdict must be persisted');
+        const winningTrial = persistedEvidence.Trials.find((t) => t.Outcome === 'win');
+        Assert(Boolean(winningTrial), 'Finding 606: winning past decision trial must be persisted');
+        AssertEqual(winningTrial!.ABVerdict, 'A', 'Finding 606: winning trial ABVerdict must be A');
+        AssertEqual(winningTrial!.BAVerdict, 'B', 'Finding 606: winning trial BAVerdict must be B');
+    } finally {
+        for (const row of pastCtxRows) {
+            Assert(await row.Delete(), `Finding 606 cleanup: failed deleting past context item '${row.ID}'`);
+        }
+        for (const run of pastRuns) {
+            Assert(await run.Delete(), `Finding 606 cleanup: failed deleting past agent run '${run.ID}'`);
+        }
+    }
+}
+
+async function verifyW5P3Slice55ReplayAndHoldout(
+    ctx: IntegrationCheckContext,
+    lookups: Wave5Lookups,
+    graphA: MJGraphEntity,
+    trustedSource: W5P2SharedControlSource,
+    proposer: UserInfo,
+    suffix: string,
+    tracker: Wave5TeardownTracker,
+): Promise<void> {
+    await verifySlice55PastDecisionReplay(ctx, lookups, graphA, trustedSource, proposer, suffix, tracker);
 
     // D34 ApplyRandomHoldout: OFF by default & NEVER withholds human-approved Policy concept even at HoldoutRate = 1.0
     AssertEqual(DEFAULT_RANDOM_HOLDOUT_ENABLED, false, 'D34: random holdout must ship OFF by default');

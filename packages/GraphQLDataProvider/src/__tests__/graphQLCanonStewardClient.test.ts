@@ -1,5 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
-import { GraphQLCanonStewardClient } from '../graphQLCanonStewardClient';
+import * as CoreModule from '@memberjunction/core';
+import {
+    CheckCanonDocumentSoleSourceWithLogging,
+    GraphQLCanonStewardClient,
+} from '../graphQLCanonStewardClient';
 import type { GraphQLDataProvider } from '../graphQLDataProvider';
 
 describe('GraphQLCanonStewardClient (Finding 1046)', () => {
@@ -103,5 +107,35 @@ describe('GraphQLCanonStewardClient (Finding 1046)', () => {
         const d43Err = await client.CheckDocumentSoleSourceApprovedConcepts('MJ: Content Sources', 'src-1');
         expect(d43Err.Success).toBe(false);
         expect(d43Err.ErrorMessage).toContain('Network offline');
+    });
+
+    it('Finding 1177: CheckCanonDocumentSoleSourceWithLogging logs an error and returns structured failure when Provider is not a GraphQLDataProvider', async () => {
+        const logErrorSpy = vi.spyOn(CoreModule, 'LogError').mockImplementation(() => undefined);
+        try {
+            const nullProviderRes = await CheckCanonDocumentSoleSourceWithLogging({
+                EntityName: 'MJ: Content Items',
+                RecordID: 'item-null-prov',
+                Provider: null,
+            });
+            expect(nullProviderRes.Success).toBe(false);
+            expect(nullProviderRes.HasWarnings).toBe(false);
+            expect(nullProviderRes.AffectedConcepts).toEqual([]);
+            expect(nullProviderRes.ErrorMessage).toContain('GraphQL provider is unavailable');
+
+            const nonGraphQlProvider = { Entities: [] } as unknown as CoreModule.IMetadataProvider;
+            const nonGqlRes = await CheckCanonDocumentSoleSourceWithLogging({
+                EntityName: 'MJ: Content Sources',
+                RecordID: 'src-non-gql',
+                Provider: nonGraphQlProvider,
+            });
+            expect(nonGqlRes.Success).toBe(false);
+            expect(nonGqlRes.HasWarnings).toBe(false);
+            expect(nonGqlRes.ErrorMessage).toContain('GraphQL provider is unavailable');
+            expect(logErrorSpy).toHaveBeenCalledTimes(2);
+            expect(logErrorSpy).toHaveBeenCalledWith(expect.stringContaining('item-null-prov'));
+            expect(logErrorSpy).toHaveBeenCalledWith(expect.stringContaining('src-non-gql'));
+        } finally {
+            logErrorSpy.mockRestore();
+        }
     });
 });

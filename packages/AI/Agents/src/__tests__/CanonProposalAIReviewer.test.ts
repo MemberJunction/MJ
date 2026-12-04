@@ -134,165 +134,122 @@ describe('CanonProposalAIReviewer (Slice 5.2 / D33 / D41 / A7)', () => {
         });
     });
 
+function createOverruleCalibrationFixture(): {
+    readonly capturedParams: Array<{ EntityName?: string; Fields?: string[]; ExtraFilter?: string }>;
+    readonly mockRunViews: ReturnType<typeof vi.fn>;
+    readonly mockRunView: ReturnType<typeof vi.fn>;
+    readonly mockProvider: IMetadataProvider;
+} {
+    const capturedParams: Array<{ EntityName?: string; Fields?: string[]; ExtraFilter?: string }> = [];
+    const mockRunViews = vi.fn().mockImplementation(async (paramsList: Array<{ EntityName?: string; Fields?: string[]; ExtraFilter?: string }>) => {
+        capturedParams.push(...paramsList);
+        return [
+            {
+                Success: true,
+                Results: [
+                    {
+                        ID: 'p-local-1', ProposalType: 'Create Canon Concept', AppliedGraphConceptID: 'c-pol-1',
+                        Title: 'Overruled Local Concept', Claim: 'Claim that human rejected',
+                        AIReviewerDecision: 'Approve', Status: 'Rejected', ApprovalRequestID: 'req-local-1',
+                        PromotionRoute: 'Human', HumanOverruleReason: 'Lacks CFO sign-off for financial KPIs',
+                    },
+                    {
+                        ID: 'p-local-2', ProposalType: 'Create Canon Concept', AppliedGraphConceptID: 'c-pol-2',
+                        Title: 'Agreed Local Concept', Claim: 'Claim that human approved',
+                        AIReviewerDecision: 'Approve', Status: 'Applied', ApprovalRequestID: 'req-local-2',
+                        PromotionRoute: 'Human', HumanOverruleReason: 'Steward approved in Graph Explorer', // Finding 596: agreement MUST NOT enter FewShotExamples!
+                        ReviewBrief: JSON.stringify({ IsRecommendationHidden: true }),
+                    },
+                    {
+                        ID: 'p-local-3', ProposalType: 'Create Canon Concept', AppliedGraphConceptID: 'c-pol-3',
+                        Title: 'Second Overruled Local Concept', Claim: 'AI rejected but human approved',
+                        AIReviewerDecision: 'Reject', Status: 'Approved', ApprovalRequestID: 'req-local-3',
+                        PromotionRoute: 'Human', HumanOverruleReason: 'Acceptable exception for regional taxonomy',
+                        ReviewBrief: JSON.stringify({ IsRecommendationHidden: true }),
+                    },
+                    {
+                        ID: 'p-local-auto', ProposalType: 'Create Canon Concept', AppliedGraphConceptID: 'c-pol-4',
+                        Title: 'Auto-Promoted Concept', Claim: 'Auto-promoted without human decision',
+                        AIReviewerDecision: 'Approve', Status: 'Applied', PromotionRoute: 'Approved by Policy',
+                        ApprovalRequestID: null, HumanOverruleReason: null,
+                        ReviewBrief: JSON.stringify({ IsRecommendationHidden: true }),
+                    },
+                    {
+                        ID: 'p-local-other-type', ProposalType: 'Create Canon Concept', AppliedGraphConceptID: 'c-term-1',
+                        Title: 'Different ConceptType Term', Claim: 'Must be filtered out for Create Canon Concept: Policy',
+                        AIReviewerDecision: 'Approve', Status: 'Applied', ApprovalRequestID: 'req-term-1',
+                        PromotionRoute: 'Human', HumanOverruleReason: null,
+                    },
+                ],
+            },
+            {
+                Success: true,
+                Results: [
+                    { ID: 'p-other-1', ProposalType: 'Create Canon Concept', AppliedGraphConceptID: 'c-pol-o1', AIReviewerDecision: 'Approve', Status: 'Applied', ApprovalRequestID: 'req-o1', PromotionRoute: 'Human' },
+                    { ID: 'p-other-2', ProposalType: 'Create Canon Concept', AppliedGraphConceptID: 'c-pol-o2', AIReviewerDecision: 'Approve', Status: 'Approved', ApprovalRequestID: 'req-o2', PromotionRoute: 'Human' },
+                    { ID: 'p-other-3', ProposalType: 'Create Canon Concept', AppliedGraphConceptID: 'c-pol-o3', AIReviewerDecision: 'Reject', Status: 'Rejected', ApprovalRequestID: 'req-o3', PromotionRoute: 'Human' },
+                    { ID: 'p-other-4', ProposalType: 'Create Canon Concept', AppliedGraphConceptID: 'c-pol-o4', AIReviewerDecision: 'Approve', Status: 'Rejected', ApprovalRequestID: 'req-o4', PromotionRoute: 'Human' },
+                    // Finding 1165: rejected cross-graph row typed ONLY via ProposedPayload (NULL AppliedGraphConceptID)
+                    // MUST count under 'Create Canon Concept: Policy' while leaking zero text into FewShotExamples.
+                    {
+                        ID: 'p-other-5-payload-only', ProposalType: 'Create Canon Concept', AppliedGraphConceptID: null,
+                        ProposedPayload: JSON.stringify({ conceptType: 'Policy', name: 'Secret Other-Graph Rejected Policy' }),
+                        AIReviewerDecision: 'Approve', Status: 'Rejected', ApprovalRequestID: 'req-o5', PromotionRoute: 'Human',
+                    },
+                    // Different payload conceptType ('Term') must NOT count under 'Create Canon Concept: Policy'
+                    {
+                        ID: 'p-other-6-wrong-type', ProposalType: 'Create Canon Concept', AppliedGraphConceptID: null,
+                        ProposedPayload: JSON.stringify({ conceptType: 'Term', name: 'Other-Graph Term' }),
+                        AIReviewerDecision: 'Approve', Status: 'Rejected', ApprovalRequestID: 'req-o6', PromotionRoute: 'Human',
+                    },
+                    { ID: 'p-other-auto', ProposalType: 'Create Canon Concept', AppliedGraphConceptID: 'c-pol-o5', AIReviewerDecision: 'Approve', Status: 'Applied', ApprovalRequestID: null, PromotionRoute: 'Approved by Policy' },
+                ],
+            },
+        ];
+    });
+    const mockRunView = vi.fn().mockImplementation(async (p: { EntityName: string }) => {
+        if (p.EntityName === 'MJ: Graph Concepts') {
+            return {
+                Success: true,
+                Results: [
+                    { ID: 'c-pol-1', ConceptType: 'Policy' }, { ID: 'c-pol-2', ConceptType: 'Policy' },
+                    { ID: 'c-pol-3', ConceptType: 'Policy' }, { ID: 'c-pol-4', ConceptType: 'Policy' },
+                    { ID: 'c-term-1', ConceptType: 'Term' }, { ID: 'c-pol-o1', ConceptType: 'Policy' },
+                    { ID: 'c-pol-o2', ConceptType: 'Policy' }, { ID: 'c-pol-o3', ConceptType: 'Policy' },
+                    { ID: 'c-pol-o4', ConceptType: 'Policy' }, { ID: 'c-pol-o5', ConceptType: 'Policy' },
+                ],
+            };
+        }
+        if (p.EntityName === 'MJ: AI Agent Requests') {
+            return {
+                Success: true,
+                Results: [
+                    'req-local-1', 'req-local-2', 'req-local-3', 'req-term-1',
+                    'req-o1', 'req-o2', 'req-o3', 'req-o4', 'req-o5', 'req-o6',
+                ].map((ID) => ({ ID, ResponseByUserID: TEST_USER.ID })),
+            };
+        }
+        return { Success: true, Results: [] };
+    });
+    const mockProvider = {
+        EntityByName: (name: string) =>
+            name === 'MJ: Graphs'
+                ? { ID: GRAPHS_ENTITY_ID }
+                : name === 'MJ: Graph Concepts' || name === 'MJ: AI Agent Requests'
+                  ? { ID: `ent:${name}`, Name: name }
+                  : undefined,
+    } as unknown as IMetadataProvider;
+    return { capturedParams, mockRunViews, mockRunView, mockProvider };
+}
+
     describe('LoadOverruleCalibrationContext (local few-shot + cross-graph counts-only zero text leak)', () => {
         it('loads local overrule examples and queries cross-graph with ONLY non-text columns', async () => {
-            const capturedParams: Array<{ EntityName?: string; Fields?: string[]; ExtraFilter?: string }> = [];
-            const mockRunViews = vi.fn().mockImplementation(async (paramsList: Array<{ EntityName?: string; Fields?: string[]; ExtraFilter?: string }>) => {
-                capturedParams.push(...paramsList);
-                return [
-                    {
-                        Success: true,
-                        Results: [
-                            {
-                                ID: 'p-local-1',
-                                ProposalType: 'Create Canon Concept',
-                                AppliedGraphConceptID: 'c-pol-1',
-                                Title: 'Overruled Local Concept',
-                                Claim: 'Claim that human rejected',
-                                AIReviewerDecision: 'Approve',
-                                Status: 'Rejected',
-                                ApprovalRequestID: 'req-local-1',
-                                PromotionRoute: 'Human',
-                                HumanOverruleReason: 'Lacks CFO sign-off for financial KPIs',
-                            },
-                            {
-                                ID: 'p-local-2',
-                                ProposalType: 'Create Canon Concept',
-                                AppliedGraphConceptID: 'c-pol-2',
-                                Title: 'Agreed Local Concept',
-                                Claim: 'Claim that human approved',
-                                AIReviewerDecision: 'Approve',
-                                Status: 'Applied',
-                                ApprovalRequestID: 'req-local-2',
-                                PromotionRoute: 'Human',
-                                HumanOverruleReason: 'Steward approved in Graph Explorer', // Finding 596: agreement MUST NOT enter FewShotExamples!
-                                ReviewBrief: JSON.stringify({ IsRecommendationHidden: true }),
-                            },
-                            {
-                                ID: 'p-local-3',
-                                ProposalType: 'Create Canon Concept',
-                                AppliedGraphConceptID: 'c-pol-3',
-                                Title: 'Second Overruled Local Concept',
-                                Claim: 'AI rejected but human approved',
-                                AIReviewerDecision: 'Reject',
-                                Status: 'Approved',
-                                ApprovalRequestID: 'req-local-3',
-                                PromotionRoute: 'Human',
-                                HumanOverruleReason: 'Acceptable exception for regional taxonomy',
-                                ReviewBrief: JSON.stringify({ IsRecommendationHidden: true }),
-                            },
-                            {
-                                ID: 'p-local-auto',
-                                ProposalType: 'Create Canon Concept',
-                                AppliedGraphConceptID: 'c-pol-4',
-                                Title: 'Auto-Promoted Concept',
-                                Claim: 'Auto-promoted without human decision',
-                                AIReviewerDecision: 'Approve',
-                                Status: 'Applied',
-                                PromotionRoute: 'Approved by Policy',
-                                ApprovalRequestID: null,
-                                HumanOverruleReason: null,
-                                ReviewBrief: JSON.stringify({ IsRecommendationHidden: true }),
-                            },
-                            {
-                                ID: 'p-local-other-type',
-                                ProposalType: 'Create Canon Concept',
-                                AppliedGraphConceptID: 'c-term-1',
-                                Title: 'Different ConceptType Term',
-                                Claim: 'Must be filtered out for Create Canon Concept: Policy',
-                                AIReviewerDecision: 'Approve',
-                                Status: 'Applied',
-                                ApprovalRequestID: 'req-term-1',
-                                PromotionRoute: 'Human',
-                                HumanOverruleReason: null,
-                            },
-                        ],
-                    },
-                    {
-                        Success: true,
-                        Results: [
-                            { ID: 'p-other-1', ProposalType: 'Create Canon Concept', AppliedGraphConceptID: 'c-pol-o1', AIReviewerDecision: 'Approve', Status: 'Applied', ApprovalRequestID: 'req-o1', PromotionRoute: 'Human' },
-                            { ID: 'p-other-2', ProposalType: 'Create Canon Concept', AppliedGraphConceptID: 'c-pol-o2', AIReviewerDecision: 'Approve', Status: 'Approved', ApprovalRequestID: 'req-o2', PromotionRoute: 'Human' },
-                            { ID: 'p-other-3', ProposalType: 'Create Canon Concept', AppliedGraphConceptID: 'c-pol-o3', AIReviewerDecision: 'Reject', Status: 'Rejected', ApprovalRequestID: 'req-o3', PromotionRoute: 'Human' },
-                            { ID: 'p-other-4', ProposalType: 'Create Canon Concept', AppliedGraphConceptID: 'c-pol-o4', AIReviewerDecision: 'Approve', Status: 'Rejected', ApprovalRequestID: 'req-o4', PromotionRoute: 'Human' },
-                            // Finding 1165: rejected cross-graph row typed ONLY via ProposedPayload (NULL AppliedGraphConceptID)
-                            // MUST count under 'Create Canon Concept: Policy' while leaking zero text into FewShotExamples.
-                            {
-                                ID: 'p-other-5-payload-only',
-                                ProposalType: 'Create Canon Concept',
-                                AppliedGraphConceptID: null,
-                                ProposedPayload: JSON.stringify({ conceptType: 'Policy', name: 'Secret Other-Graph Rejected Policy' }),
-                                AIReviewerDecision: 'Approve',
-                                Status: 'Rejected',
-                                ApprovalRequestID: 'req-o5',
-                                PromotionRoute: 'Human',
-                            },
-                            // Different payload conceptType ('Term') must NOT count under 'Create Canon Concept: Policy'
-                            {
-                                ID: 'p-other-6-wrong-type',
-                                ProposalType: 'Create Canon Concept',
-                                AppliedGraphConceptID: null,
-                                ProposedPayload: JSON.stringify({ conceptType: 'Term', name: 'Other-Graph Term' }),
-                                AIReviewerDecision: 'Approve',
-                                Status: 'Rejected',
-                                ApprovalRequestID: 'req-o6',
-                                PromotionRoute: 'Human',
-                            },
-                            { ID: 'p-other-auto', ProposalType: 'Create Canon Concept', AppliedGraphConceptID: 'c-pol-o5', AIReviewerDecision: 'Approve', Status: 'Applied', ApprovalRequestID: null, PromotionRoute: 'Approved by Policy' },
-                        ],
-                    },
-                ];
-            });
+            const { capturedParams, mockRunViews, mockRunView, mockProvider } = createOverruleCalibrationFixture();
 
             vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
                 RunViews: mockRunViews,
-                RunView: vi.fn().mockImplementation(async (p: { EntityName: string }) => {
-                    if (p.EntityName === 'MJ: Graph Concepts') {
-                        return {
-                            Success: true,
-                            Results: [
-                                { ID: 'c-pol-1', ConceptType: 'Policy' },
-                                { ID: 'c-pol-2', ConceptType: 'Policy' },
-                                { ID: 'c-pol-3', ConceptType: 'Policy' },
-                                { ID: 'c-pol-4', ConceptType: 'Policy' },
-                                { ID: 'c-term-1', ConceptType: 'Term' },
-                                { ID: 'c-pol-o1', ConceptType: 'Policy' },
-                                { ID: 'c-pol-o2', ConceptType: 'Policy' },
-                                { ID: 'c-pol-o3', ConceptType: 'Policy' },
-                                { ID: 'c-pol-o4', ConceptType: 'Policy' },
-                                { ID: 'c-pol-o5', ConceptType: 'Policy' },
-                            ],
-                        };
-                    }
-                    if (p.EntityName === 'MJ: AI Agent Requests') {
-                        return {
-                            Success: true,
-                            Results: [
-                                { ID: 'req-local-1', ResponseByUserID: TEST_USER.ID },
-                                { ID: 'req-local-2', ResponseByUserID: TEST_USER.ID },
-                                { ID: 'req-local-3', ResponseByUserID: TEST_USER.ID },
-                                { ID: 'req-term-1', ResponseByUserID: TEST_USER.ID },
-                                { ID: 'req-o1', ResponseByUserID: TEST_USER.ID },
-                                { ID: 'req-o2', ResponseByUserID: TEST_USER.ID },
-                                { ID: 'req-o3', ResponseByUserID: TEST_USER.ID },
-                                { ID: 'req-o4', ResponseByUserID: TEST_USER.ID },
-                                { ID: 'req-o5', ResponseByUserID: TEST_USER.ID },
-                                { ID: 'req-o6', ResponseByUserID: TEST_USER.ID },
-                            ],
-                        };
-                    }
-                    return { Success: true, Results: [] };
-                }),
+                RunView: mockRunView,
             } as unknown as RunView);
-
-            const mockProvider = {
-                EntityByName: (name: string) =>
-                    name === 'MJ: Graphs'
-                        ? { ID: GRAPHS_ENTITY_ID }
-                        : name === 'MJ: Graph Concepts' || name === 'MJ: AI Agent Requests'
-                          ? { ID: `ent:${name}`, Name: name }
-                          : undefined,
-            } as unknown as IMetadataProvider;
 
             const ctx = await LoadOverruleCalibrationContext(
                 GRAPH_A_ID,

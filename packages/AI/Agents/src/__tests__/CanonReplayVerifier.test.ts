@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { UserInfo } from '@memberjunction/core';
+import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import type { MJAIAgentLearningCycleProposalEntity } from '@memberjunction/core-entities';
 import {
     AssertCrossVendorJudgeSeparation,
     COUNTERFACTUAL_REPLAY_VERIFICATION_METHOD,
+    LoadPastDecisionReplayTrials,
     ReconcilePairedJudgeVerdicts,
     VerifyProposalByReplay,
     type CanonReplayJudgeInput,
@@ -171,6 +172,63 @@ describe('CanonReplayVerifier (Slice 5.5 / D34)', () => {
                 }),
             ).rejects.toThrow(/cross-vendor judge separation violated/);
             expect(proposal.Save).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('LoadPastDecisionReplayTrials (Finding 606)', () => {
+        it('loads persisted past decisions from MJ: AI Agent Context Items and MJ: AI Agent Runs scoped to GraphID', async () => {
+            const graphId = '11111111-1111-4111-8111-111111111111';
+            const otherGraphId = '22222222-2222-4222-8222-222222222222';
+            const run1Id = '33333333-3333-4333-8333-333333333331';
+            const run2Id = '33333333-3333-4333-8333-333333333332';
+            const runOtherId = '33333333-3333-4333-8333-333333333333';
+
+            const spy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+                RunView: vi.fn().mockImplementation(async (p: { EntityName: string }) => {
+                    if (p.EntityName === 'MJ: AI Agent Context Items') {
+                        return {
+                            Success: true,
+                            Results: [
+                                { AgentRunID: run1Id, Details: JSON.stringify({ GraphID: graphId }) },
+                                { AgentRunID: runOtherId, Details: JSON.stringify({ GraphID: otherGraphId }) },
+                                { AgentRunID: run2Id, Details: JSON.stringify({ GraphID: graphId }) },
+                            ],
+                        };
+                    }
+                    if (p.EntityName === 'MJ: AI Agent Runs') {
+                        return {
+                            Success: true,
+                            Results: [
+                                { ID: run1Id, Data: JSON.stringify({ Question: 'How is NDR defined?', ReferenceContext: 'Finance Q3' }) },
+                                { ID: run2Id, Data: null, Message: 'Should onboarding fees count toward ARR?' },
+                            ],
+                        };
+                    }
+                    return { Success: true, Results: [] };
+                }),
+            } as unknown as RunView);
+
+            try {
+                const trials = await LoadPastDecisionReplayTrials({
+                    GraphID: graphId,
+                    ContextUser: TEST_USER,
+                    Provider: {} as IMetadataProvider,
+                });
+                expect(trials).toHaveLength(2);
+                expect(trials[0]).toEqual({
+                    TrialID: `past-run-${run1Id}`,
+                    Question: 'How is NDR defined?',
+                    ReferenceContext: 'Finance Q3',
+                    SourceAgentRunID: run1Id,
+                });
+                expect(trials[1]).toEqual({
+                    TrialID: `past-run-${run2Id}`,
+                    Question: 'Should onboarding fees count toward ARR?',
+                    SourceAgentRunID: run2Id,
+                });
+            } finally {
+                spy.mockRestore();
+            }
         });
     });
 });

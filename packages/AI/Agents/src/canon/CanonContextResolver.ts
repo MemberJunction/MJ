@@ -47,7 +47,7 @@ import {
     MatchVisibleEntitySeedsFromQuestion, ParseConceptSynonyms, ResolveCanonGraphScope,
 } from './CanonQuestionTerms';
 import { ExpandCanonSubgraphAcrossGraphs, ResolveCanonContextConfig, type CanonContextConfig } from './CanonContextConfig';
-import { ApplyRandomHoldout } from './CanonRandomHoldout';
+import { ApplyRandomHoldout, type CanonRandomHoldoutArm } from './CanonRandomHoldout';
 import {
     EmitCanonGapAlerts,
     PersistCanonContextItems,
@@ -251,33 +251,14 @@ export class CanonContextResolver {
             conceptPhase.Subgraph.Edges, principals, provider,
         );
 
-        // Finding 597: never fall back to ContextUser.ID as the holdout seed (which would hold a user
-        // out forever or never when AgentRunID and AgentSessionID are omitted); use a fresh per-call UUID.
-        const holdoutSeed = config.RandomHoldoutEnabled
-            ? (params.AgentRunID ?? params.AgentSessionID ?? uuidv4())
-            : null;
-        const holdoutDecisionClass = params.DecisionClass ?? params.Agent?.Name ?? 'default';
-        const holdout =
-            config.RandomHoldoutEnabled && holdoutSeed
-                ? ApplyRandomHoldout(merged.AllVisibleConcepts, {
-                      Enabled: true,
-                      HoldoutRate: config.RandomHoldoutRate,
-                      RunID: holdoutSeed,
-                      DecisionClass: holdoutDecisionClass,
-                  })
-                : null;
-        const holdoutWithheldIdSet = holdout && holdout.WithheldConceptIDs.length > 0 ? new UUIDSet(holdout.WithheldConceptIDs) : null;
-        const randomHoldoutTelemetry: PersistRandomHoldoutTelemetry | null =
-            holdout && holdoutSeed && holdoutWithheldIdSet
-                ? {
-                      WithheldConcepts: merged.AllVisibleConcepts.filter((c) => holdoutWithheldIdSet.Has(c.ConceptID)),
-                      DecisionClass: holdout.DecisionClass,
-                      HoldoutRate: config.RandomHoldoutRate,
-                      Seed: holdoutSeed,
-                  }
-                : null;
+        const holdoutOutcome = this.evaluateRandomHoldoutForResolve({
+            config,
+            params,
+            allVisibleConcepts: merged.AllVisibleConcepts,
+            anchorGraphId: usableGraphs[0]?.ID ?? readableGraphs[0]?.ID ?? null,
+        });
         const assembled = AssembleCanonContextPrompt({
-            Concepts: holdout ? holdout.KeptConcepts : merged.AllVisibleConcepts, Notes: memoryPhase.notes, Examples: memoryPhase.examples,
+            Concepts: holdoutOutcome.KeptConcepts, Notes: memoryPhase.notes, Examples: memoryPhase.examples,
             EvidenceChunks: merged.NonConceptChunks, OpenContradictions: openContradictions,
             StructuralNodes: visibleStructuralNodes, StructuralEdges: visibleStructuralEdges,
             Budget: budget, IncludeSynonymsInPrompt: includeSynonymsInPrompt,
@@ -285,15 +266,18 @@ export class CanonContextResolver {
             DuplicateConceptsCollapsed: merged.DuplicateConceptsCollapsed, ContextUser: params.ContextUser,
         });
         for (const cap of assembled.BudgetStats.CapsHit) capsHit.add(cap);
-        const holdoutWithheldIds = holdout && holdout.WithheldConceptIDs.length > 0 ? holdout.WithheldConceptIDs : undefined;
-        const mergedBudgetStats = { ...assembled.BudgetStats, CapsHit: Array.from(capsHit), ...(holdoutWithheldIds ? { RandomHoldoutWithheldCount: holdoutWithheldIds.length } : {}) };
+        const mergedBudgetStats = {
+            ...assembled.BudgetStats,
+            CapsHit: Array.from(capsHit),
+            ...(holdoutOutcome.WithheldConceptIDs ? { RandomHoldoutWithheldCount: holdoutOutcome.WithheldConceptIDs.length } : {}),
+        };
 
         const sideEffects = await this.persistResolutionSideEffects({
             Params: params, Provider: provider,
             Telemetry: {
                 RetrievedConcepts: merged.AllVisibleConcepts,
                 WithheldConcepts: merged.WithheldTraces,
-                RandomHoldout: randomHoldoutTelemetry,
+                RandomHoldout: holdoutOutcome.Telemetry,
                 Assembled: assembled,
             },
             GapAlerts: {
@@ -314,13 +298,68 @@ export class CanonContextResolver {
             GapAlertAuditLogIDs: sideEffects.GapAlertAuditLogIDs, BudgetStats: mergedBudgetStats,
             InstanceConstraintConflicts: detectedConflicts.Conflicts,
             InstanceConflictRequestIDs: sideEffects.InstanceConflictRequestIDs,
-            ...(holdoutWithheldIds
-                ? {
-                      RandomHoldoutWithheldConceptIDs: holdoutWithheldIds,
-                      RandomHoldoutDecisionClass: holdout!.DecisionClass,
-                      ...(holdoutSeed ? { RandomHoldoutSeed: holdoutSeed } : {}),
-                  }
-                : {}),
+            ...holdoutOutcome.ResultFields,
+        };
+    }
+
+    /** Evaluates D34 per-decision-class random holdout and builds BOTH-arm telemetry & result fields (Findings 597, 1172 & 1176). */
+    private evaluateRandomHoldoutForResolve(input: {
+        readonly config: CanonContextConfig;
+        readonly params: CanonContextResolverParams;
+        readonly allVisibleConcepts: readonly CanonResolvedConceptItem[];
+        readonly anchorGraphId: string | null;
+    }): {
+        readonly KeptConcepts: readonly CanonResolvedConceptItem[];
+        readonly WithheldConceptIDs: readonly string[] | undefined;
+        readonly Telemetry: PersistRandomHoldoutTelemetry | null;
+        readonly ResultFields: {
+            readonly RandomHoldoutWithheldConceptIDs?: readonly string[];
+            readonly RandomHoldoutArm?: CanonRandomHoldoutArm;
+            readonly RandomHoldoutBucket?: number;
+            readonly RandomHoldoutRate?: number;
+            readonly RandomHoldoutDecisionClass?: string;
+            readonly RandomHoldoutSeed?: string;
+        };
+    } {
+        if (!input.config.RandomHoldoutEnabled) {
+            return { KeptConcepts: input.allVisibleConcepts, WithheldConceptIDs: undefined, Telemetry: null, ResultFields: {} };
+        }
+        // Finding 597: never fall back to ContextUser.ID (which pins a user permanently); use a fresh per-call UUID.
+        const seed = input.params.AgentRunID ?? input.params.AgentSessionID ?? uuidv4();
+        const decisionClass = input.params.DecisionClass ?? input.params.Agent?.Name ?? 'default';
+        const holdout = ApplyRandomHoldout(input.allVisibleConcepts, {
+            Enabled: true,
+            HoldoutRate: input.config.RandomHoldoutRate,
+            RunID: seed,
+            DecisionClass: decisionClass,
+        });
+        const arm: CanonRandomHoldoutArm = holdout.HoldoutArm ?? 'Control';
+        const bucket = holdout.HoldoutBucket ?? 0;
+        const withheldIdSet = holdout.WithheldConceptIDs.length > 0 ? new UUIDSet(holdout.WithheldConceptIDs) : null;
+        const withheldConcepts = withheldIdSet
+            ? input.allVisibleConcepts.filter((c) => withheldIdSet.Has(c.ConceptID))
+            : [];
+        const withheldConceptIDs = holdout.WithheldConceptIDs.length > 0 ? holdout.WithheldConceptIDs : undefined;
+        return {
+            KeptConcepts: holdout.KeptConcepts,
+            WithheldConceptIDs: withheldConceptIDs,
+            Telemetry: {
+                Arm: arm,
+                Bucket: bucket,
+                WithheldConcepts: withheldConcepts,
+                DecisionClass: holdout.DecisionClass,
+                HoldoutRate: input.config.RandomHoldoutRate,
+                Seed: seed,
+                AnchorGraphID: input.anchorGraphId,
+            },
+            ResultFields: {
+                ...(withheldConceptIDs ? { RandomHoldoutWithheldConceptIDs: withheldConceptIDs } : {}),
+                RandomHoldoutArm: arm,
+                RandomHoldoutBucket: bucket,
+                RandomHoldoutRate: input.config.RandomHoldoutRate,
+                RandomHoldoutDecisionClass: holdout.DecisionClass,
+                RandomHoldoutSeed: seed,
+            },
         };
     }
 

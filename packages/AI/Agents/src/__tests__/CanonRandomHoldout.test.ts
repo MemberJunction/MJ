@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
     ApplyRandomHoldout,
-    ClampConfigRandomHoldoutRate,
+    ComputeRandomHoldoutBucket,
     DEFAULT_RANDOM_HOLDOUT_ENABLED,
     DEFAULT_RANDOM_HOLDOUT_RATE,
     IsD34ProtectedConcept,
     ShouldApplyRandomHoldoutForClass,
+    ValidateConfigRandomHoldoutRate,
     type CanonHoldoutConceptCandidate,
 } from '../canon/CanonRandomHoldout';
 import { CANON_CONTEXT_SETTING_KEYS, DEFAULT_CANON_CONTEXT_CONFIG } from '../canon/CanonContextConfig';
@@ -66,13 +67,40 @@ describe('CanonRandomHoldout (Slice 5.5 / D34)', () => {
         expect(CANON_CONTEXT_SETTING_KEYS.RandomHoldoutRate).toBe('canon.randomHoldout.rate');
     });
 
-    it('Finding 597 / D38: validates host config random holdout rate in [0, 1] without silently clamping values > 0.5', () => {
-        expect(ClampConfigRandomHoldoutRate(undefined)).toBe(0);
-        expect(ClampConfigRandomHoldoutRate(-0.2)).toBe(0);
-        expect(ClampConfigRandomHoldoutRate(0.25)).toBe(0.25);
-        expect(ClampConfigRandomHoldoutRate(0.75)).toBe(0.75);
-        expect(ClampConfigRandomHoldoutRate(1.0)).toBe(1.0);
-        expect(ClampConfigRandomHoldoutRate(1.5)).toBe(0);
+    it('Findings 597 & 1174 / D38: validates host config random holdout rate in [0, 1] without silently clamping values > 0.5', () => {
+        expect(ValidateConfigRandomHoldoutRate(undefined)).toBe(0);
+        expect(ValidateConfigRandomHoldoutRate(-0.2)).toBe(0);
+        expect(ValidateConfigRandomHoldoutRate(0.25)).toBe(0.25);
+        expect(ValidateConfigRandomHoldoutRate(0.75)).toBe(0.75);
+        expect(ValidateConfigRandomHoldoutRate(1.0)).toBe(1.0);
+        expect(ValidateConfigRandomHoldoutRate(1.5)).toBe(0);
+    });
+
+    it('Finding 1172: returns deterministic HoldoutArm and HoldoutBucket on both arms including empty concept lists', () => {
+        const bucket = ComputeRandomHoldoutBucket(RUN_ID, 'revenue-qa');
+        expect(bucket).toBeGreaterThanOrEqual(0);
+        expect(bucket).toBeLessThan(1);
+        expect(ComputeRandomHoldoutBucket(RUN_ID, 'revenue-qa')).toBe(bucket);
+
+        const emptyHeldOut = ApplyRandomHoldout([], {
+            Enabled: true,
+            HoldoutRate: 1.0,
+            RunID: RUN_ID,
+            DecisionClass: 'revenue-qa',
+        });
+        expect(emptyHeldOut.HoldoutApplied).toBe(true);
+        expect(emptyHeldOut.HoldoutArm).toBe('Holdout');
+        expect(emptyHeldOut.HoldoutBucket).toBe(bucket);
+
+        const emptyControl = ApplyRandomHoldout([], {
+            Enabled: true,
+            HoldoutRate: 0.0,
+            RunID: RUN_ID,
+            DecisionClass: 'revenue-qa',
+        });
+        expect(emptyControl.HoldoutApplied).toBe(false);
+        expect(emptyControl.HoldoutArm).toBe('Control');
+        expect(emptyControl.HoldoutBucket).toBe(bucket);
     });
 
     it('returns all concepts untouched when disabled (even if HoldoutRate = 1.0)', () => {
@@ -88,6 +116,8 @@ describe('CanonRandomHoldout (Slice 5.5 / D34)', () => {
         });
 
         expect(res.HoldoutApplied).toBe(false);
+        expect(res.HoldoutArm).toBeNull();
+        expect(res.HoldoutBucket).toBeNull();
         expect(res.KeptConcepts).toHaveLength(2);
         expect(res.WithheldConceptIDs).toEqual([]);
         expect(res.ProtectedFromHoldoutIDs).toEqual([]);

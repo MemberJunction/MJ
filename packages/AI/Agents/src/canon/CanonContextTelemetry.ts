@@ -141,12 +141,16 @@ export function SanitizeStructuralEdgesForPrincipals(
     });
 }
 
-/** D34 random-holdout telemetry payload persisted alongside the run (Finding 597). */
+/** D34 random-holdout telemetry payload persisted on BOTH Holdout and Control arms (Findings 597 & 1172). */
 export interface PersistRandomHoldoutTelemetry {
+    readonly Arm: 'Holdout' | 'Control';
+    readonly Bucket: number;
     readonly WithheldConcepts: readonly CanonResolvedConceptItem[];
     readonly DecisionClass: string;
     readonly HoldoutRate: number;
     readonly Seed: string;
+    /** Optional graph ID anchoring the arm-marker row when a holdout-enabled run resolves zero concepts. */
+    readonly AnchorGraphID?: string | null;
 }
 
 /** Parameters for writing `'Injected'`, `'Withheld'`, and optional `'Retrieved'` telemetry rows. */
@@ -194,11 +198,27 @@ function buildTelemetryRunScope(params: {
     };
 }
 
+function buildHoldoutDetailsFragment(
+    holdout: PersistRandomHoldoutTelemetry | null | undefined,
+): Partial<CanonContextItemDetails> {
+    if (!holdout) {
+        return {};
+    }
+    return {
+        HoldoutArm: holdout.Arm,
+        HoldoutBucket: holdout.Bucket,
+        HoldoutDecisionClass: holdout.DecisionClass,
+        HoldoutRate: holdout.HoldoutRate,
+        HoldoutSeed: holdout.Seed,
+    };
+}
+
 function buildAllowedConceptPayload(
     concept: CanonResolvedConceptItem,
     eventType: 'Retrieved' | 'Injected',
     rank: number,
     scope: TelemetryRunScope,
+    holdout?: PersistRandomHoldoutTelemetry | null,
 ): ContextItemSavePayload {
     const details: CanonContextItemDetails = {
         Version: 1,
@@ -210,6 +230,7 @@ function buildAllowedConceptPayload(
         VisibilityOutcome: 'Allowed',
         GraphID: concept.GraphID,
         OriginRoute: concept.OriginRoute,
+        ...(eventType === 'Injected' ? buildHoldoutDetailsFragment(holdout) : {}),
     };
     return {
         Kind: 'Concept',
@@ -230,6 +251,7 @@ function buildConceptContextItemPayloads(
     readonly Injected: ContextItemSavePayload[];
     readonly Withheld: ContextItemSavePayload[];
     readonly InjectedConceptCount: number;
+    readonly HoldoutRowRecorded: boolean;
 } {
     const retrieved: ContextItemSavePayload[] = [];
     if (params.RecordRetrieved && params.RetrievedConcepts && params.RetrievedConcepts.length > 0) {
@@ -248,7 +270,7 @@ function buildConceptContextItemPayloads(
         const c = params.InjectedConcepts[i];
         if (seenInjected.Has(c.ConceptID)) continue;
         seenInjected.Add(c.ConceptID);
-        injected.push(buildAllowedConceptPayload(c, 'Injected', i + 1, scope));
+        injected.push(buildAllowedConceptPayload(c, 'Injected', i + 1, scope, params.RandomHoldout));
     }
 
     // Frozen Test #7 — visibility outcome recorded with ZERO hidden concept text.
@@ -279,15 +301,16 @@ function buildConceptContextItemPayloads(
         });
     }
 
-    // D34 / Finding 597 — persist random-holdout withholdings with the run so D34 comparisons
-    // can distinguish a held-out run from a zero-match run (zero permission-hidden text exposed).
+    // D34 / Findings 597 & 1172 — persist random-holdout withholdings AND arm/bucket metadata on BOTH arms.
+    let holdoutWithheldCount = 0;
     if (params.RandomHoldout && params.RandomHoldout.WithheldConcepts.length > 0) {
-        const { DecisionClass, HoldoutRate, Seed, WithheldConcepts: holdoutConcepts } = params.RandomHoldout;
-        for (const c of holdoutConcepts) {
+        const holdoutFragment = buildHoldoutDetailsFragment(params.RandomHoldout);
+        for (const c of params.RandomHoldout.WithheldConcepts) {
             if (!c.ConceptID || seenWithheld.Has(c.ConceptID) || seenInjected.Has(c.ConceptID)) {
                 continue;
             }
             seenWithheld.Add(c.ConceptID);
+            holdoutWithheldCount++;
             const details: CanonContextItemDetails = {
                 Version: 1,
                 Strategy: c.OriginRoute === 'Semantic' ? 'Semantic' : 'Graph Expansion',
@@ -297,9 +320,7 @@ function buildConceptContextItemPayloads(
                 IsCanonicalAtInjection: c.Status === 'Approved',
                 VisibilityOutcome: 'Allowed',
                 WithholdReason: 'Random Holdout',
-                HoldoutDecisionClass: DecisionClass,
-                HoldoutRate: HoldoutRate,
-                HoldoutSeed: Seed,
+                ...holdoutFragment,
                 GraphID: c.GraphID,
                 OriginRoute: c.OriginRoute,
             };
@@ -320,7 +341,46 @@ function buildConceptContextItemPayloads(
         Injected: injected,
         Withheld: withheld,
         InjectedConceptCount: seenInjected.Size,
+        HoldoutRowRecorded: Boolean(params.RandomHoldout) && (injected.length > 0 || holdoutWithheldCount > 0),
     };
+}
+
+function buildHoldoutArmMarkerPayload(
+    holdout: PersistRandomHoldoutTelemetry | null | undefined,
+    alreadyRecorded: boolean,
+    scope: TelemetryRunScope,
+    provider: IMetadataProvider,
+): ContextItemSavePayload[] {
+    if (!holdout || alreadyRecorded) {
+        return [];
+    }
+    const anchorGraphId = holdout.AnchorGraphID?.trim() || null;
+    const graphsEntityId = anchorGraphId ? provider.EntityByName(GRAPHS_ENTITY)?.ID?.trim() || '' : '';
+    const runsEntityId = provider.EntityByName('MJ: AI Agent Runs')?.ID?.trim() || '';
+    const itemEntityId = graphsEntityId || runsEntityId || provider.EntityByName(AI_AGENT_CONTEXT_ITEMS_ENTITY)?.ID?.trim() || '';
+    const itemRecordId = (graphsEntityId && anchorGraphId) || scope.AgentRunID || scope.AgentSessionID || holdout.Seed;
+    if (!itemEntityId || !itemRecordId) {
+        return [];
+    }
+    return [
+        {
+            Kind: 'Structural',
+            ...scope,
+            EventType: 'Retrieved',
+            ItemEntityID: itemEntityId,
+            ItemRecordID: itemRecordId.slice(0, MAX_STRUCTURAL_RECORD_ID_LENGTH),
+            Rank: null,
+            Similarity: null,
+            Details: {
+                Version: 1,
+                Strategy: 'Other',
+                Lane: 'Canon',
+                VisibilityOutcome: 'Allowed',
+                ...buildHoldoutDetailsFragment(holdout),
+                ...(anchorGraphId ? { GraphID: anchorGraphId } : {}),
+            },
+        },
+    ];
 }
 
 function buildStructuralContextItemPayloads(
@@ -428,10 +488,14 @@ async function persistContextItemBatch(
 
 /**
  * Persists `MJ: AI Agent Context Items` rows for:
- * - Every shown concept (`EventType = 'Injected'`, `VisibilityOutcome = 'Allowed'`)
+ * - Every shown concept (`EventType = 'Injected'`, `VisibilityOutcome = 'Allowed'`, stamped with
+ *   `HoldoutArm`/`HoldoutBucket`/`HoldoutRate`/`HoldoutSeed`/`HoldoutDecisionClass` on both arms when holdout is enabled)
  * - Every admitted structural subgraph node/edge (`EventType = 'Injected'`, `ItemType = 'Other'`)
- * - Every withheld/hidden/redacted concept (`EventType = 'Withheld'`, `VisibilityOutcome = 'Hidden' | 'Redacted'`,
- *   storing ZERO hidden concept text — only `GraphConceptID` and structured outcome metadata; Frozen Test #7)
+ * - Every permission-withheld concept (`EventType = 'Withheld'`, `VisibilityOutcome = 'Hidden' | 'Redacted'`,
+ *   `WithholdReason = 'Permission'`, storing ZERO hidden concept text; Frozen Test #7)
+ * - Every D34 random-holdout concept (`EventType = 'Withheld'`, `VisibilityOutcome = 'Allowed'`,
+ *   `WithholdReason = 'Random Holdout'`, plus arm/bucket/rate/seed/class metadata) and an arm-marker row
+ *   when holdout is enabled on a zero-concept run (Findings 597 & 1172)
  * - Optionally every retrieved concept (`EventType = 'Retrieved'`) when `RecordRetrieved` is `true`
  *
  * Requires either `AgentRunID` or `AgentSessionID` (entity table-level validation rule).
@@ -444,7 +508,11 @@ export async function PersistCanonContextItems(
         return [];
     }
     const provider = params.Provider ?? params.ContextUser?.OwningProvider;
-    if (!provider || !provider.EntityByName(AI_AGENT_CONTEXT_ITEMS_ENTITY)) {
+    if (!provider) {
+        LogWarning('CanonContextTelemetry: skipping PersistCanonContextItems because no metadata provider or ContextUser.OwningProvider is available.');
+        return [];
+    }
+    if (!provider.EntityByName(AI_AGENT_CONTEXT_ITEMS_ENTITY)) {
         return [];
     }
     const writer = await resolveTelemetryWriter(provider, params.ContextUser);
@@ -456,11 +524,18 @@ export async function PersistCanonContextItems(
         provider,
         conceptPayloads.InjectedConceptCount,
     );
+    const armMarkerPayloads = buildHoldoutArmMarkerPayload(
+        params.RandomHoldout,
+        conceptPayloads.HoldoutRowRecorded,
+        scope,
+        provider,
+    );
     return persistContextItemBatch(provider, writer, [
         ...conceptPayloads.Retrieved,
         ...conceptPayloads.Injected,
         ...structuralPayloads,
         ...conceptPayloads.Withheld,
+        ...armMarkerPayloads,
     ]);
 }
 
@@ -533,6 +608,9 @@ export async function RecordCitedCanonConcepts(
     const hasRunOrSession = Boolean(params.AgentRunID || params.AgentSessionID);
     const provider = params.Provider ?? params.ContextUser?.OwningProvider;
     const hasAnyCited = citedIds.length > 0 || citedStructuralNodes.length > 0;
+    if (hasRunOrSession && hasAnyCited && !provider) {
+        LogWarning('CanonContextTelemetry: skipping RecordCitedCanonConcepts persistence because no metadata provider or ContextUser.OwningProvider is available.');
+    }
     if (hasRunOrSession && hasAnyCited && provider && provider.EntityByName(AI_AGENT_CONTEXT_ITEMS_ENTITY)) {
         const writer = await resolveTelemetryWriter(provider, params.ContextUser);
         const citationSource = params.CitationSource ?? 'Agent Response';
@@ -631,7 +709,11 @@ export async function EmitCanonGapAlerts(params: EmitGapAlertsParams): Promise<s
         return [];
     }
     const provider = params.Provider ?? params.ContextUser?.OwningProvider;
-    if (!provider || !provider.EntityByName(AUDIT_LOGS_ENTITY)) {
+    if (!provider) {
+        LogWarning('CanonContextTelemetry: skipping EmitCanonGapAlerts because no metadata provider or ContextUser.OwningProvider is available.');
+        return [];
+    }
+    if (!provider.EntityByName(AUDIT_LOGS_ENTITY)) {
         return [];
     }
 

@@ -65,6 +65,9 @@ export interface CanonRandomHoldoutOptions {
     readonly DecisionClass: string;
 }
 
+/** Counterfactual experiment arm recorded when D34 random holdout is enabled (Finding 1172 / D34). */
+export type CanonRandomHoldoutArm = 'Holdout' | 'Control';
+
 /** Output of {@link ApplyRandomHoldout}. */
 export interface CanonRandomHoldoutResult<T extends CanonHoldoutConceptCandidate> {
     readonly KeptConcepts: T[];
@@ -72,13 +75,17 @@ export interface CanonRandomHoldoutResult<T extends CanonHoldoutConceptCandidate
     readonly ProtectedFromHoldoutIDs: string[];
     readonly DecisionClass: string;
     readonly HoldoutApplied: boolean;
+    /** `'Holdout'` or `'Control'` whenever `Enabled === true`; `null` when random holdout is disabled. */
+    readonly HoldoutArm: CanonRandomHoldoutArm | null;
+    /** Deterministic bucket in `[0, 1)` whenever `Enabled === true`; `null` when random holdout is disabled. */
+    readonly HoldoutBucket: number | null;
 }
 
 /**
  * Validates a host-configured `canon.randomHoldout.rate` probability in `[0, 1]` with fallback `0.0`
- * (Finding 597 / D38: no silent clamp at 0.5; values outside `[0, 1]` are rejected with fallback).
+ * (Findings 597 & 1174 / D38: no silent clamp at 0.5; values outside `[0, 1]` are rejected with fallback).
  */
-export function ClampConfigRandomHoldoutRate(
+export function ValidateConfigRandomHoldoutRate(
     rate: number | undefined,
     fallback: number = DEFAULT_RANDOM_HOLDOUT_RATE,
 ): number {
@@ -127,6 +134,17 @@ function deterministicBucketHash32(input: string): number {
 }
 
 /**
+ * Computes the deterministic `[0, 1)` sample bucket for `(runId, decisionClass)` so both
+ * `'Holdout'` and `'Control'` arms can be persisted and re-derived (Finding 1172 / D34).
+ */
+export function ComputeRandomHoldoutBucket(runId: string, decisionClass: string): number {
+    const normRunId = NormalizeUUID(runId ?? '').trim();
+    const normClass = (decisionClass ?? '').trim().toLowerCase() || 'default';
+    const bucketInt = deterministicBucketHash32(`canon:random-holdout:v2:${normRunId}:${normClass}`) % HOLDOUT_HASH_MODULO;
+    return bucketInt / HOLDOUT_HASH_MODULO;
+}
+
+/**
  * Deterministically decides whether random holdout fires for `(runId, decisionClass)` at `holdoutRate`.
  * Always evaluated at the `(RunID, DecisionClass)` level — NEVER per individual concept.
  */
@@ -142,11 +160,9 @@ export function ShouldApplyRandomHoldoutForClass(
     if (clampedRate >= MAX_DIRECT_RANDOM_HOLDOUT_RATE) {
         return true;
     }
-    const normRunId = NormalizeUUID(runId ?? '').trim();
-    const normClass = (decisionClass ?? '').trim().toLowerCase() || 'default';
-    const bucket = deterministicBucketHash32(`canon:random-holdout:v2:${normRunId}:${normClass}`) % HOLDOUT_HASH_MODULO;
+    const bucketInt = Math.round(ComputeRandomHoldoutBucket(runId, decisionClass) * HOLDOUT_HASH_MODULO);
     const threshold = Math.round(clampedRate * HOLDOUT_HASH_MODULO);
-    return bucket < threshold;
+    return bucketInt < threshold;
 }
 
 function getHoldoutConceptId(concept: CanonHoldoutConceptCandidate): string {
@@ -155,8 +171,10 @@ function getHoldoutConceptId(concept: CanonHoldoutConceptCandidate): string {
 
 /**
  * Applies optional D34 per-decision-class random holdout to a list of resolved concepts:
- * - When `options.Enabled === false`, returns all concepts untouched (`HoldoutApplied: false`).
- * - When enabled, samples deterministically per `(RunID, DecisionClass)` against `HoldoutRate`.
+ * - When `options.Enabled === false`, returns all concepts untouched (`HoldoutApplied: false`, `HoldoutArm: null`, `HoldoutBucket: null`).
+ * - When enabled, ALWAYS computes the deterministic `(RunID, DecisionClass)` bucket and arm
+ *   (`'Holdout'` or `'Control'`) — even when `concepts.length === 0` — so D34 counterfactual
+ *   analysis can distinguish both arms cleanly (Finding 1172).
  * - When holdout fires for this class, withholds all non-protected concepts while ALWAYS keeping
  *   every concept where {@link IsD34ProtectedConcept} is `true` (recording their IDs in
  *   `ProtectedFromHoldoutIDs`).
@@ -166,28 +184,34 @@ export function ApplyRandomHoldout<T extends CanonHoldoutConceptCandidate>(
     options: CanonRandomHoldoutOptions,
 ): CanonRandomHoldoutResult<T> {
     const decisionClass = (options.DecisionClass ?? '').trim() || 'default';
-    if (!options.Enabled || concepts.length === 0) {
+    if (!options.Enabled) {
         return {
             KeptConcepts: [...concepts],
             WithheldConceptIDs: [],
             ProtectedFromHoldoutIDs: [],
             DecisionClass: decisionClass,
             HoldoutApplied: false,
+            HoldoutArm: null,
+            HoldoutBucket: null,
         };
     }
 
+    const holdoutBucket = ComputeRandomHoldoutBucket(options.RunID, decisionClass);
     const holdoutApplied = ShouldApplyRandomHoldoutForClass(
         options.RunID,
         decisionClass,
         options.HoldoutRate,
     );
-    if (!holdoutApplied) {
+    const holdoutArm: CanonRandomHoldoutArm = holdoutApplied ? 'Holdout' : 'Control';
+    if (!holdoutApplied || concepts.length === 0) {
         return {
             KeptConcepts: [...concepts],
             WithheldConceptIDs: [],
             ProtectedFromHoldoutIDs: [],
             DecisionClass: decisionClass,
-            HoldoutApplied: false,
+            HoldoutApplied: holdoutApplied,
+            HoldoutArm: holdoutArm,
+            HoldoutBucket: holdoutBucket,
         };
     }
 
@@ -213,5 +237,7 @@ export function ApplyRandomHoldout<T extends CanonHoldoutConceptCandidate>(
         ProtectedFromHoldoutIDs: protectedIds,
         DecisionClass: decisionClass,
         HoldoutApplied: true,
+        HoldoutArm: holdoutArm,
+        HoldoutBucket: holdoutBucket,
     };
 }

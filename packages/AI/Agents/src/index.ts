@@ -127,7 +127,7 @@ export * from './canon/CanonContextConfig';
 export * from './canon/CanonQuestionTerms';
 export * from './canon/CanonContextFormatting';
 export * from './canon/CanonContextTelemetry';
-export * from './canon/CanonContextResolver';
+export { CanonContextResolver } from './canon/CanonContextResolver';
 export * from './canon/CanonReviewBriefBuilder';
 export * from './canon/CanonProposalAIReviewer';
 export * from './canon/CanonProposalReviewBatchHelpers';

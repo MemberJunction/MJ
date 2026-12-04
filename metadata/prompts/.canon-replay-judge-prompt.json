@@ -1,0 +1,65 @@
+[
+  {
+    "fields": {
+      "Name": "Canon Replay Pairwise Judge",
+      "Description": "Cross-vendor pairwise judge prompt for Wave 5 Slice 5.5 counterfactual replay verification (D34). Evaluates two candidate answers in AB and BA presentation orders and returns a strict JSON verdict without position bias.",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "TemplateText": "@file:templates/canon-replay-judge.template.md",
+      "Status": "Active",
+      "ResponseFormat": "JSON",
+      "SelectionStrategy": "Specific",
+      "RequireSpecificModels": true,
+      "PowerPreference": "Balanced",
+      "ParallelizationMode": "None",
+      "MaxRetries": 2,
+      "RetryDelayMS": 1000,
+      "RetryStrategy": "Fixed",
+      "PromptRole": "User",
+      "PromptPosition": "First",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System"
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": [
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Claude Haiku 4.5",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Anthropic",
+            "Priority": 20,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "F479C341-BCAE-4116-A61A-D8BC68F7F494"
+          },
+          "sync": {
+            "lastModified": "2026-12-04T00:27:37.108Z",
+            "checksum": "246c661495ae3ad545077b9011fb08839822ab8240f80537764d982fe51b62e2"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=GPT 4o-mini",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "Priority": 10,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "912D5B3A-48EA-492E-A7DF-AE179D568385"
+          },
+          "sync": {
+            "lastModified": "2026-12-04T00:27:37.224Z",
+            "checksum": "c91d2aa6828e2f163669d152c33ee8445ebb6fd815793e6d5a7f4d786bb39e93"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "FA2049B6-1A2E-4162-934B-52DD5E5B7809"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T00:27:36.182Z",
+      "checksum": "34bdd6ca189663e7c27be5bc967b47b2a7d3c5dfeb7c6e27d02a863ed7de64ce"
+    }
+  }
+]

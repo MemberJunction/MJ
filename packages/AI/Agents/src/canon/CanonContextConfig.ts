@@ -10,7 +10,7 @@
  * @module @memberjunction/ai-agents
  */
 
-import { LogError, LogWarning, Metadata, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { LogError, LogWarning, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import {
     ApplicationSettingEngine,
     FormatGraphNodeKey,
@@ -22,9 +22,10 @@ import {
 import { CleanAndParseJSON, UUIDMap } from '@memberjunction/global';
 import type { CanonContextBudgetStats } from './canon-context-resolver.types';
 import {
-    ClampConfigRandomHoldoutRate,
     DEFAULT_RANDOM_HOLDOUT_ENABLED,
     DEFAULT_RANDOM_HOLDOUT_RATE,
+    MAX_CONFIG_RANDOM_HOLDOUT_RATE,
+    ValidateConfigRandomHoldoutRate,
 } from './CanonRandomHoldout';
 
 const KNOWLEDGE_HUB_APP_NAME = 'Knowledge Hub';
@@ -101,7 +102,7 @@ export const DEFAULT_CANON_CONTEXT_CONFIG: CanonContextConfig = {
     MaxTotalChars: 24_000, // Single run-level rendered character ceiling (D9/D10)
     MaxEntityMatchQuestionLength: DEFAULT_MAX_ENTITY_MATCH_QUESTION_LENGTH, // Bounds entity-seed scan length (100..20,000)
     RandomHoldoutEnabled: DEFAULT_RANDOM_HOLDOUT_ENABLED, // D34 random holdout ships OFF by default
-    RandomHoldoutRate: DEFAULT_RANDOM_HOLDOUT_RATE, // Default 0.0 holdout rate clamped to [0, 0.5]
+    RandomHoldoutRate: DEFAULT_RANDOM_HOLDOUT_RATE, // Default 0.0 holdout probability in [0, 1]
 };
 
 function findKnowledgeHubAppId(provider: IMetadataProvider | undefined): string | undefined {
@@ -155,7 +156,17 @@ function readHoldoutRateSetting(key: string, khAppId: string | undefined, fallba
         }
         return fallback;
     }
-    return ClampConfigRandomHoldoutRate(parsed, fallback);
+    const validated = ValidateConfigRandomHoldoutRate(parsed, fallback);
+    if (validated >= MAX_CONFIG_RANDOM_HOLDOUT_RATE) {
+        const fullWarnKey = `${key}\0FULL_RATE`;
+        if (!warnedInvalidIntSettings.has(fullWarnKey)) {
+            warnedInvalidIntSettings.add(fullWarnKey);
+            LogWarning(
+                `CanonContextConfig: '${key}' is set to 1.0 (100%); this leaves no control arm for D34 counterfactual comparison.`,
+            );
+        }
+    }
+    return validated;
 }
 
 /**
@@ -167,7 +178,7 @@ export async function ResolveCanonContextConfig(
     contextUser?: UserInfo,
     provider?: IMetadataProvider,
 ): Promise<CanonContextConfig> {
-    const resolvedProvider = provider ?? Metadata.Provider;
+    const resolvedProvider = provider ?? contextUser?.OwningProvider;
     const khAppId = findKnowledgeHubAppId(resolvedProvider);
 
     if (resolvedProvider?.EntityByName?.(APPLICATION_SETTINGS_ENTITY)) {

@@ -1985,7 +1985,6 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
         it('Finding 615: Resolve logs missing-provider warning ONCE across repeated calls without throwing', async () => {
             ResetCanonContextResolverMissingProviderWarningForTest();
             const warnSpy = vi.spyOn(CoreModule, 'LogWarning').mockImplementation(() => undefined);
-            const origProvider = GraphEngine.Instance.ProviderToUse;
             vi.spyOn(GraphEngine.Instance, 'ProviderToUse', 'get').mockReturnValue(undefined);
             try {
                 const resolver = new CanonContextResolver();
@@ -2000,7 +1999,44 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
                 expect(missingProviderWarnings).toHaveLength(1);
             } finally {
                 vi.restoreAllMocks();
-                expect(origProvider === undefined || origProvider !== undefined).toBe(true);
+            }
+        });
+
+        it('Finding 1173 & 1174: telemetry helpers log when provider is missing and rate=1.0 emits a no-control-arm warning', async () => {
+            const warnSpy = vi.spyOn(CoreModule, 'LogWarning').mockImplementation(() => undefined);
+            const getSettingSpy = vi.spyOn(ApplicationSettingEngine.Instance, 'GetSetting');
+            try {
+                const noProvUser = makeUser('99999999-0000-4000-8000-000000000098', 'NoProvTelemetry');
+                expect(
+                    await PersistCanonContextItems({
+                        AgentRunID: AGENT_RUN_ID,
+                        InjectedConcepts: [],
+                        WithheldConcepts: [],
+                        RecordRetrieved: false,
+                        ContextUser: noProvUser,
+                    }),
+                ).toEqual([]);
+                expect(
+                    await EmitCanonGapAlerts({
+                        UnknownTerms: ['orphan-term'],
+                        AmbiguousTerms: [],
+                        TargetGraph: null,
+                        ContextUser: noProvUser,
+                    }),
+                ).toEqual([]);
+                expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('skipping PersistCanonContextItems'));
+                expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('skipping EmitCanonGapAlerts'));
+
+                getSettingSpy.mockImplementation((key) => {
+                    if (key === CANON_CONTEXT_SETTING_KEYS.RandomHoldoutEnabled) return 'true';
+                    if (key === CANON_CONTEXT_SETTING_KEYS.RandomHoldoutRate) return '1.0';
+                    return undefined;
+                });
+                const cfgFull = await ResolveCanonContextConfig(noProvUser);
+                expect(cfgFull.RandomHoldoutRate).toBe(1.0);
+                expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('leaves no control arm'));
+            } finally {
+                vi.restoreAllMocks();
             }
         });
 
@@ -2066,10 +2102,13 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
                 InjectedConcepts: [policyConcept],
                 WithheldConcepts: [],
                 RandomHoldout: {
+                    Arm: 'Holdout',
+                    Bucket: 0.1234,
                     WithheldConcepts: [withheldConcept],
                     DecisionClass: 'revenue-qa',
                     HoldoutRate: 0.75,
                     Seed: AGENT_RUN_ID,
+                    AnchorGraphID: GRAPH_ID,
                 },
                 RecordRetrieved: false,
                 ContextUser: makeUser('99999999-0000-4000-8000-000000000001', 'RunUser'),
@@ -2080,15 +2119,74 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
             const holdoutRow = savedRows.find((r) => r['EventType'] === 'Withheld');
             expect(injectedRow?.['GraphConceptID']).toBe(POLICY_CONCEPT_ID);
             expect(holdoutRow?.['GraphConceptID']).toBe(ARR_CONCEPT_ID);
+            const injectedDetails = JSON.parse(String(injectedRow?.['Details'] ?? '{}')) as Record<string, unknown>;
+            expect(injectedDetails['HoldoutArm']).toBe('Holdout');
+            expect(injectedDetails['HoldoutBucket']).toBe(0.1234);
+            expect(injectedDetails['HoldoutRate']).toBe(0.75);
             const holdoutDetails = JSON.parse(String(holdoutRow?.['Details'] ?? '{}')) as Record<string, unknown>;
             expect(holdoutDetails['VisibilityOutcome']).toBe('Allowed');
             expect(holdoutDetails['WithholdReason']).toBe('Random Holdout');
+            expect(holdoutDetails['HoldoutArm']).toBe('Holdout');
+            expect(holdoutDetails['HoldoutBucket']).toBe(0.1234);
             expect(holdoutDetails['HoldoutDecisionClass']).toBe('revenue-qa');
             expect(holdoutDetails['HoldoutRate']).toBe(0.75);
             expect(holdoutDetails['HoldoutSeed']).toBe(AGENT_RUN_ID);
 
-            // (c) Without AgentRunID or AgentSessionID, CanonContextResolver.Resolve generates a fresh per-call
-            // UUID holdout seed instead of reusing ContextUser.ID (which would pin a user in/out of holdout forever).
+            // (b2) Finding 1172: Control arm + empty-concept run still record arm/bucket/rate/seed/class
+            savedRows.length = 0;
+            const controlIds = await PersistCanonContextItems({
+                AgentRunID: AGENT_RUN_ID,
+                InjectedConcepts: [policyConcept, withheldConcept],
+                WithheldConcepts: [],
+                RandomHoldout: {
+                    Arm: 'Control',
+                    Bucket: 0.8765,
+                    WithheldConcepts: [],
+                    DecisionClass: 'revenue-qa',
+                    HoldoutRate: 0.5,
+                    Seed: AGENT_RUN_ID,
+                    AnchorGraphID: GRAPH_ID,
+                },
+                RecordRetrieved: false,
+                ContextUser: makeUser('99999999-0000-4000-8000-000000000001', 'RunUser'),
+                Provider: mockProvider,
+            });
+            expect(controlIds).toHaveLength(2);
+            expect(savedRows.every((r) => r['EventType'] === 'Injected')).toBe(true);
+            const controlDetails = JSON.parse(String(savedRows[0]?.['Details'] ?? '{}')) as Record<string, unknown>;
+            expect(controlDetails['HoldoutArm']).toBe('Control');
+            expect(controlDetails['HoldoutBucket']).toBe(0.8765);
+            expect(controlDetails['HoldoutRate']).toBe(0.5);
+
+            savedRows.length = 0;
+            const emptyHoldoutIds = await PersistCanonContextItems({
+                AgentRunID: AGENT_RUN_ID,
+                InjectedConcepts: [],
+                WithheldConcepts: [],
+                RandomHoldout: {
+                    Arm: 'Holdout',
+                    Bucket: 0.05,
+                    WithheldConcepts: [],
+                    DecisionClass: 'revenue-qa',
+                    HoldoutRate: 0.5,
+                    Seed: AGENT_RUN_ID,
+                    AnchorGraphID: GRAPH_ID,
+                },
+                RecordRetrieved: false,
+                ContextUser: makeUser('99999999-0000-4000-8000-000000000001', 'RunUser'),
+                Provider: mockProvider,
+            });
+            expect(emptyHoldoutIds).toHaveLength(1);
+            const markerDetails = JSON.parse(String(savedRows[0]?.['Details'] ?? '{}')) as Record<string, unknown>;
+            expect(savedRows[0]?.['EventType']).toBe('Retrieved');
+            expect(markerDetails['HoldoutArm']).toBe('Holdout');
+            expect(markerDetails['HoldoutBucket']).toBe(0.05);
+            vi.restoreAllMocks();
+        });
+
+        it('Finding 597: generates a fresh per-call UUID holdout seed when AgentRunID and AgentSessionID are omitted', async () => {
+            const getSettingSpy = vi.spyOn(ApplicationSettingEngine.Instance, 'GetSetting');
+            vi.spyOn(ApplicationSettingEngine.Instance, 'Config').mockResolvedValue(true);
             getSettingSpy.mockImplementation((key) => {
                 if (key === CANON_CONTEXT_SETTING_KEYS.RandomHoldoutEnabled) return 'true';
                 if (key === CANON_CONTEXT_SETTING_KEYS.RandomHoldoutRate) return '1.0';

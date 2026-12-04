@@ -5,25 +5,27 @@
  * `canon.provisional.maxExtensions` = 2 from stored rows + group Provisional extension amending A54).
  */
 
+import { randomUUID } from 'node:crypto';
 import { CompositeKey, RunView, type UserInfo } from '@memberjunction/core';
 import {
+    ApplicationSettingEngine,
     CANON_REVIEWER_AGENT_ID,
+    GraphEngine,
     PROPOSAL_LEDGER_ENTITY,
     ProcessExpiredProvisionalProposals,
     type MJAIAgentContextItemEntity,
     type MJAIAgentLearningCycleProposalEntity,
     type MJAIAgentRequestEntity,
     type MJAIAgentRunEntity,
-    type MJGraphConceptEntity,
+    type MJApplicationSettingEntity,
     type MJGraphEntity,
 } from '@memberjunction/core-entities';
 import {
-    ApplyRandomHoldout,
     BuildCanonReviewBrief,
-    FormatConceptCitationToken,
+    CANON_CONTEXT_SETTING_KEYS,
+    CanonContextResolver,
+    ComputeRandomHoldoutBucket,
     PersistCanonAIReviewStampAtomically,
-    PersistCanonContextItems,
-    type CanonResolvedConceptItem,
 } from '@memberjunction/ai-agents';
 // Subpath import avoids loading `@memberjunction/server` barrel (`LoadConfig()` + top-level
 // `EnsureImpersonationDataHooksRegistered()`) when DB-less unit-test shards load the check registry (Finding 1168).
@@ -364,6 +366,72 @@ export async function VerifyFinding841ProvisionalExtensionCapAndGroupSettle(
  * (withheld at rate 1.0, persisted as `EventType = 'Withheld'` with `Details.WithholdReason = 'Random Holdout'`,
  * `HoldoutDecisionClass`, `HoldoutRate`, and `HoldoutSeed`), then reloads both rows from the database.
  */
+async function upsertKnowledgeHubSetting(
+    ctx: IntegrationCheckContext,
+    khAppId: string,
+    name: string,
+    value: string,
+): Promise<{ readonly RowID: string; readonly WasCreated: boolean; readonly OriginalValue: string | null }> {
+    const rv = RunView.FromMetadataProvider(ctx.Provider);
+    const existing = await rv.RunView<MJApplicationSettingEntity>(
+        {
+            EntityName: 'MJ: Application Settings',
+            ExtraFilter: `[ApplicationID] = '${khAppId}' AND [Name] = '${name}'`,
+            ResultType: 'entity_object',
+        },
+        ctx.User,
+    );
+    Assert(existing.Success, `Finding 1171 setup: failed querying setting '${name}': ${existing.ErrorMessage ?? ''}`);
+    if (existing.Results.length > 0) {
+        const row = existing.Results[0];
+        const orig = row.Value ?? null;
+        row.Value = value;
+        Assert(await row.Save(), `Finding 1171 setup: failed updating setting '${name}': ${row.LatestResult?.CompleteMessage ?? ''}`);
+        return { RowID: row.ID, WasCreated: false, OriginalValue: orig };
+    }
+    const created = await ctx.Provider.GetEntityObject<MJApplicationSettingEntity>('MJ: Application Settings', ctx.User);
+    created.NewRecord();
+    created.ApplicationID = khAppId;
+    created.Name = name;
+    created.Value = value;
+    Assert(await created.Save(), `Finding 1171 setup: failed creating setting '${name}': ${created.LatestResult?.CompleteMessage ?? ''}`);
+    return { RowID: created.ID, WasCreated: true, OriginalValue: null };
+}
+
+async function restoreKnowledgeHubSetting(
+    ctx: IntegrationCheckContext,
+    saved: { readonly RowID: string; readonly WasCreated: boolean; readonly OriginalValue: string | null },
+    label: string,
+): Promise<void> {
+    const row = await ctx.Provider.GetEntityObject<MJApplicationSettingEntity>('MJ: Application Settings', ctx.User);
+    if (!(await row.InnerLoad(CompositeKey.FromID(saved.RowID)))) { // first-pk-ok: MJ: Application Settings single PK ID
+        return;
+    }
+    if (saved.WasCreated) {
+        Assert(await row.Delete(), `${label}: failed deleting temporary Application Setting '${saved.RowID}'`);
+    } else {
+        row.Value = saved.OriginalValue ?? '';
+        Assert(await row.Save(), `${label}: failed restoring Application Setting '${saved.RowID}'`);
+    }
+}
+
+function findRunIdForBucketSide(decisionClass: string, wantHoldout: boolean, rate: number): { readonly RunID: string; readonly Bucket: number } {
+    for (let i = 0; i < 200; i++) {
+        const candidate = randomUUID();
+        const bucket = ComputeRandomHoldoutBucket(candidate, decisionClass);
+        if (wantHoldout ? bucket < rate : bucket >= rate) {
+            return { RunID: candidate, Bucket: bucket };
+        }
+    }
+    throw new Error(`Finding 1171: could not find deterministic RunID on side wantHoldout=${wantHoldout} for rate=${rate}.`);
+}
+
+/**
+ * Findings 597, 1171, 1172 & 1175: real-path dual-DB verification through `CanonContextResolver.Resolve`
+ * with Knowledge Hub settings enabled (`rate = 0.5`) and TWO real `MJ: AI Agent Runs` chosen on
+ * opposite sides of `0.5` (`Holdout` arm vs `Control` arm), reading persisted `MJ: AI Agent Context Items`
+ * rows back from the DB and asserting cleanup `Delete()` results.
+ */
 export async function VerifyFinding597RandomHoldoutTelemetryPersistence(
     ctx: IntegrationCheckContext,
     lookups: Wave5Lookups,
@@ -391,100 +459,128 @@ export async function VerifyFinding597RandomHoldoutTelemetryPersistence(
             GraphID: graphA.ID,
             ConceptTypeID: lookups.TermConceptTypeID,
             Name: `W5P3 F597 Term ${suffix}`,
-            Description: 'Non-policy term withheld at 100% holdout rate for D34 verification.',
+            Description: 'Non-policy term withheld on Holdout arm and injected on Control arm.',
             Status: 'Approved',
             Origin: 'Declared',
         },
         tracker,
     );
+    await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
 
-    const agentRun = await ctx.Provider.GetEntityObject<MJAIAgentRunEntity>('MJ: AI Agent Runs', ctx.User);
-    agentRun.NewRecord();
-    agentRun.AgentID = CANON_REVIEWER_AGENT_ID;
-    agentRun.Status = 'Running';
-    agentRun.StartedAt = new Date();
-    agentRun.UserID = ctx.User.ID;
-    Assert(await agentRun.Save(), `Finding 597 setup: failed creating AI Agent Run: ${agentRun.LatestResult?.CompleteMessage ?? ''}`);
+    const khApp = (ctx.Provider.Applications ?? []).find((a) => a.Name?.trim().toLowerCase() === 'knowledge hub');
+    Assert(Boolean(khApp?.ID), 'Finding 1171 setup: Knowledge Hub application must exist in metadata');
+    const decisionClass = 'Create Canon Concept:Term';
+    const rate = 0.5;
+    const holdoutTarget = findRunIdForBucketSide(decisionClass, true, rate);
+    const controlTarget = findRunIdForBucketSide(decisionClass, false, rate);
+
+    const createRun = async (explicitId: string): Promise<MJAIAgentRunEntity> => {
+        const run = await ctx.Provider.GetEntityObject<MJAIAgentRunEntity>('MJ: AI Agent Runs', ctx.User);
+        run.NewRecord();
+        run.ID = explicitId;
+        run.AgentID = CANON_REVIEWER_AGENT_ID;
+        run.Status = 'Running';
+        run.StartedAt = new Date();
+        run.UserID = ctx.User.ID;
+        Assert(await run.Save(), `Finding 1171 setup: failed creating AI Agent Run '${explicitId}': ${run.LatestResult?.CompleteMessage ?? ''}`);
+        return run;
+    };
+
+    const holdoutRun = await createRun(holdoutTarget.RunID);
+    const controlRun = await createRun(controlTarget.RunID);
+    const savedEnabled = await upsertKnowledgeHubSetting(ctx, khApp!.ID, CANON_CONTEXT_SETTING_KEYS.RandomHoldoutEnabled, 'true');
+    const savedRate = await upsertKnowledgeHubSetting(ctx, khApp!.ID, CANON_CONTEXT_SETTING_KEYS.RandomHoldoutRate, String(rate));
+    await ApplicationSettingEngine.Instance.Config(true, ctx.User, ctx.Provider);
 
     const createdContextItemIds: string[] = [];
+    const conceptsEntityId = ctx.Provider.EntityByName('MJ: Graph Concepts')?.ID;
+    Assert(Boolean(conceptsEntityId), 'Finding 1171: MJ: Graph Concepts entity ID required');
+    const seeds = [
+        { EntityName: 'MJ: Graph Concepts', EntityID: conceptsEntityId!, RecordID: policyConcept.ID },
+        { EntityName: 'MJ: Graph Concepts', EntityID: conceptsEntityId!, RecordID: termConcept.ID },
+    ];
     try {
-        const makeItem = (c: MJGraphConceptEntity, conceptType: string, isPolicy: boolean): CanonResolvedConceptItem => ({
-            ConceptID: c.ID,
-            Name: c.Name,
-            ConceptType: conceptType,
-            Description: c.Description,
-            Specification: null,
-            Synonyms: [],
-            Status: 'Approved',
-            AuthorityTier: null,
-            AuthorityRank: 50,
-            GraphID: graphA.ID,
-            GraphName: graphA.Name,
-            Score: 0.92,
-            CitationToken: FormatConceptCitationToken(c.ID, c.Name),
-            VisibilityOutcome: 'Allowed',
-            OriginRoute: 'Semantic',
-            EffectiveFrom: null,
-            EffectiveTo: null,
-            IsConstraintPolicy: isPolicy,
-            ApprovalMode: 'Person',
-        });
-        const policyItem = makeItem(policyConcept, 'Policy', true);
-        const termItem = makeItem(termConcept, 'Term', false);
-        const holdout = ApplyRandomHoldout([policyItem, termItem], {
-            Enabled: true,
-            HoldoutRate: 1.0,
-            RunID: agentRun.ID,
-            DecisionClass: 'Create Canon Concept:Term',
-        });
-        AssertEqual(holdout.HoldoutApplied, true, 'Finding 597: holdout at rate 1.0 must fire');
-        AssertEqual(holdout.KeptConcepts.length, 1, 'Finding 597: D34 Policy must remain kept');
-        Assert(UUIDsEqual(holdout.KeptConcepts[0].ConceptID, policyConcept.ID), 'Finding 597: kept concept must be Policy');
-
-        const persistedIds = await PersistCanonContextItems({
-            AgentRunID: agentRun.ID,
-            InjectedConcepts: holdout.KeptConcepts,
-            WithheldConcepts: [],
-            RandomHoldout: {
-                WithheldConcepts: [termItem],
-                DecisionClass: holdout.DecisionClass,
-                HoldoutRate: 1.0,
-                Seed: agentRun.ID,
-            },
-            RecordRetrieved: false,
+        const resolver = new CanonContextResolver();
+        const holdoutRes = await resolver.Resolve({
+            Seeds: seeds,
+            GraphNames: [graphA.Name],
+            AgentRunID: holdoutRun.ID,
+            DecisionClass: decisionClass,
+            EmitGapAlerts: false,
             ContextUser: ctx.User,
             Provider: ctx.Provider,
         });
-        createdContextItemIds.push(...persistedIds);
-        AssertEqual(persistedIds.length, 2, `Finding 597: expected 2 persisted context item rows, got ${persistedIds.length}`);
+        createdContextItemIds.push(...holdoutRes.ContextItemIDs);
+        AssertEqual(holdoutRes.RandomHoldoutArm, 'Holdout', 'Finding 1171/1172: Holdout-arm run must report RandomHoldoutArm=Holdout');
+        AssertEqual(holdoutRes.RandomHoldoutBucket, holdoutTarget.Bucket, 'Finding 1172: Holdout-arm bucket must match deterministic hash');
+        AssertEqual(holdoutRes.Concepts.length, 1, 'Finding 1171: Holdout-arm Resolve must keep ONLY D34-protected Policy');
+        Assert(UUIDsEqual(holdoutRes.Concepts[0].ConceptID, policyConcept.ID), 'Finding 1171: kept concept on Holdout arm must be Policy');
+
+        const controlRes = await resolver.Resolve({
+            Seeds: seeds,
+            GraphNames: [graphA.Name],
+            AgentRunID: controlRun.ID,
+            DecisionClass: decisionClass,
+            EmitGapAlerts: false,
+            ContextUser: ctx.User,
+            Provider: ctx.Provider,
+        });
+        createdContextItemIds.push(...controlRes.ContextItemIDs);
+        AssertEqual(controlRes.RandomHoldoutArm, 'Control', 'Finding 1171/1172: Control-arm run must report RandomHoldoutArm=Control');
+        AssertEqual(controlRes.RandomHoldoutBucket, controlTarget.Bucket, 'Finding 1172: Control-arm bucket must match deterministic hash');
+        AssertEqual(controlRes.Concepts.length, 2, 'Finding 1171: Control-arm Resolve must inject BOTH Policy and Term');
 
         const rv = RunView.FromMetadataProvider(ctx.Provider);
-        const rowsRes = await rv.RunView<MJAIAgentContextItemEntity>(
-            {
-                EntityName: 'MJ: AI Agent Context Items',
-                ExtraFilter: `[AgentRunID] = '${agentRun.ID}'`,
-                ResultType: 'entity_object',
-            },
+        const [holdoutRowsRes, controlRowsRes] = await rv.RunViews(
+            [
+                { EntityName: 'MJ: AI Agent Context Items', ExtraFilter: `[AgentRunID] = '${holdoutRun.ID}'`, ResultType: 'entity_object' },
+                { EntityName: 'MJ: AI Agent Context Items', ExtraFilter: `[AgentRunID] = '${controlRun.ID}'`, ResultType: 'entity_object' },
+            ],
             ctx.User,
         );
-        Assert(rowsRes.Success, `Finding 597: failed querying MJ: AI Agent Context Items: ${rowsRes.ErrorMessage ?? ''}`);
-        const injectedRow = rowsRes.Results.find((r) => r.EventType === 'Injected' && UUIDsEqual(r.GraphConceptID, policyConcept.ID));
-        const holdoutRow = rowsRes.Results.find((r) => r.EventType === 'Withheld' && UUIDsEqual(r.GraphConceptID, termConcept.ID));
-        Assert(Boolean(injectedRow), 'Finding 597: D34-protected Policy concept must persist as EventType=Injected');
-        Assert(Boolean(holdoutRow), 'Finding 597: held-out Term concept must persist as EventType=Withheld');
-        const details = JSON.parse(holdoutRow!.Details ?? '{}') as Record<string, unknown>;
-        AssertEqual(details['VisibilityOutcome'], 'Allowed', 'Finding 597: holdout row must record VisibilityOutcome=Allowed');
-        AssertEqual(details['WithholdReason'], 'Random Holdout', 'Finding 597: holdout row must record WithholdReason=Random Holdout');
-        AssertEqual(details['HoldoutDecisionClass'], 'Create Canon Concept:Term', 'Finding 597: holdout row must record HoldoutDecisionClass');
-        AssertEqual(details['HoldoutRate'], 1, 'Finding 597: holdout row must record HoldoutRate=1');
-        Assert(UUIDsEqual(String(details['HoldoutSeed'] ?? ''), agentRun.ID), 'Finding 597: holdout row must record HoldoutSeed=AgentRunID');
+        Assert(holdoutRowsRes.Success && controlRowsRes.Success, 'Finding 1171: failed querying persisted context items');
+        const holdoutRows = holdoutRowsRes.Results as MJAIAgentContextItemEntity[];
+        const controlRows = controlRowsRes.Results as MJAIAgentContextItemEntity[];
+
+        // Holdout arm DB assertions: Policy Injected with Holdout arm/bucket; Term Withheld with Random Holdout
+        const hPolicyRow = holdoutRows.find((r) => r.EventType === 'Injected' && UUIDsEqual(r.GraphConceptID, policyConcept.ID));
+        const hTermRow = holdoutRows.find((r) => r.EventType === 'Withheld' && UUIDsEqual(r.GraphConceptID, termConcept.ID));
+        Assert(Boolean(hPolicyRow), 'Finding 1171: Holdout arm must persist D34-protected Policy as EventType=Injected');
+        Assert(Boolean(hTermRow), 'Finding 1171: Holdout arm must persist withheld Term as EventType=Withheld');
+        const hPolicyDetails = JSON.parse(hPolicyRow!.Details ?? '{}') as Record<string, unknown>;
+        AssertEqual(hPolicyDetails['HoldoutArm'], 'Holdout', 'Finding 1172: Holdout-arm Injected row must record HoldoutArm=Holdout');
+        AssertEqual(hPolicyDetails['HoldoutBucket'], holdoutTarget.Bucket, 'Finding 1172: Holdout-arm Injected row must record HoldoutBucket');
+        const hTermDetails = JSON.parse(hTermRow!.Details ?? '{}') as Record<string, unknown>;
+        AssertEqual(hTermDetails['VisibilityOutcome'], 'Allowed', 'Finding 597: holdout row must record VisibilityOutcome=Allowed');
+        AssertEqual(hTermDetails['WithholdReason'], 'Random Holdout', 'Finding 597: holdout row must record WithholdReason=Random Holdout');
+        AssertEqual(hTermDetails['HoldoutArm'], 'Holdout', 'Finding 1172: holdout row must record HoldoutArm=Holdout');
+        AssertEqual(hTermDetails['HoldoutBucket'], holdoutTarget.Bucket, 'Finding 1172: holdout row must record HoldoutBucket');
+        AssertEqual(hTermDetails['HoldoutDecisionClass'], decisionClass, 'Finding 597: holdout row must record HoldoutDecisionClass');
+        AssertEqual(hTermDetails['HoldoutRate'], rate, 'Finding 597: holdout row must record HoldoutRate=0.5');
+        Assert(UUIDsEqual(String(hTermDetails['HoldoutSeed'] ?? ''), holdoutRun.ID), 'Finding 597: holdout row must record HoldoutSeed=holdoutRun.ID');
+
+        // Control arm DB assertions: BOTH Policy and Term Injected with HoldoutArm='Control' and ZERO Random Holdout Withheld rows!
+        const cWithheldRows = controlRows.filter((r) => r.EventType === 'Withheld');
+        AssertEqual(cWithheldRows.length, 0, 'Finding 1171: Control-arm run must write ZERO Random Holdout Withheld rows');
+        const cPolicyRow = controlRows.find((r) => r.EventType === 'Injected' && UUIDsEqual(r.GraphConceptID, policyConcept.ID));
+        const cTermRow = controlRows.find((r) => r.EventType === 'Injected' && UUIDsEqual(r.GraphConceptID, termConcept.ID));
+        Assert(Boolean(cPolicyRow && cTermRow), 'Finding 1171: Control-arm run must persist BOTH Policy and Term as Injected');
+        const cTermDetails = JSON.parse(cTermRow!.Details ?? '{}') as Record<string, unknown>;
+        AssertEqual(cTermDetails['HoldoutArm'], 'Control', 'Finding 1172: Control-arm Injected row must record HoldoutArm=Control');
+        AssertEqual(cTermDetails['HoldoutBucket'], controlTarget.Bucket, 'Finding 1172: Control-arm Injected row must record HoldoutBucket');
+        AssertEqual(cTermDetails['HoldoutRate'], rate, 'Finding 1172: Control-arm Injected row must record HoldoutRate=0.5');
+        Assert(UUIDsEqual(String(cTermDetails['HoldoutSeed'] ?? ''), controlRun.ID), 'Finding 1172: Control-arm Injected row must record HoldoutSeed=controlRun.ID');
     } finally {
+        await restoreKnowledgeHubSetting(ctx, savedEnabled, 'Finding 1171 cleanup');
+        await restoreKnowledgeHubSetting(ctx, savedRate, 'Finding 1171 cleanup');
+        await ApplicationSettingEngine.Instance.Config(true, ctx.User, ctx.Provider);
         for (const id of createdContextItemIds) {
             const row = await ctx.Provider.GetEntityObject<MJAIAgentContextItemEntity>('MJ: AI Agent Context Items', ctx.User);
             if (await row.InnerLoad(CompositeKey.FromID(id))) { // first-pk-ok: MJ: AI Agent Context Items single PK ID
-                await row.Delete();
+                Assert(await row.Delete(), `Finding 1175: failed deleting context item '${id}': ${row.LatestResult?.CompleteMessage ?? ''}`);
             }
         }
-        await agentRun.Delete();
+        Assert(await holdoutRun.Delete(), `Finding 1175: failed deleting holdout AI Agent Run '${holdoutRun.ID}'`);
+        Assert(await controlRun.Delete(), `Finding 1175: failed deleting control AI Agent Run '${controlRun.ID}'`);
     }
 }

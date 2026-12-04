@@ -1,0 +1,65 @@
+[
+  {
+    "fields": {
+      "Name": "Canon Replay Responder",
+      "Description": "Counterfactual replay responder prompt for Wave 5 Slice 5.5 (D34). Answers a persisted historical question using only the supplied Canon context (evaluated with and without a candidate concept).",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "TemplateText": "@file:templates/canon-replay-responder.template.md",
+      "Status": "Active",
+      "ResponseFormat": "Text",
+      "SelectionStrategy": "Specific",
+      "RequireSpecificModels": true,
+      "PowerPreference": "Balanced",
+      "ParallelizationMode": "None",
+      "MaxRetries": 2,
+      "RetryDelayMS": 1000,
+      "RetryStrategy": "Fixed",
+      "PromptRole": "User",
+      "PromptPosition": "First",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System"
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": [
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Hydrogen",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 10,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "53838236-8DB6-49B1-B686-5BCFB95F04B0"
+          },
+          "sync": {
+            "lastModified": "2026-12-04T00:27:41.433Z",
+            "checksum": "40cb7f244f14427a442ac9543de2e850cdc42ba68800b52b7efa0d0ee13ef5ed"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=GPT 4o-mini",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "Priority": 5,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "2DF29B47-0770-463C-844C-B757640A4401"
+          },
+          "sync": {
+            "lastModified": "2026-12-04T00:27:42.247Z",
+            "checksum": "95542887010acbf8eaee3059e0daad699dfe3b03421d81455158cb996e7896f9"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "CB7BC933-738C-4324-99D7-FC5F36F8D687"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T00:27:41.041Z",
+      "checksum": "e8c34cfe6141932f260812aefcfad80f56b4d14ed7b153c56b751d635653b89f"
+    }
+  }
+]

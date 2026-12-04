@@ -55,9 +55,13 @@ export interface CanonContextItemDetails extends MJAIAgentContextItemEntity_IAge
     OriginRoute?: CanonConceptOriginRoute;
     /** Distinguishes D34 counterfactual random-holdout withholdings from permission-based withholdings (Finding 597). */
     WithholdReason?: 'Permission' | 'Random Holdout';
-    /** Decision class key evaluated when `WithholdReason === 'Random Holdout'` (D34 / Finding 597). */
+    /** D34 counterfactual experiment arm recorded on every run where random holdout is enabled (Finding 1172). */
+    HoldoutArm?: 'Holdout' | 'Control';
+    /** Deterministic `[0, 1)` sample bucket so holdout arms can be re-derived (Finding 1172). */
+    HoldoutBucket?: number;
+    /** Decision class key evaluated when D34 random holdout is enabled (D34 / Findings 597 & 1172). */
     HoldoutDecisionClass?: string;
-    /** Effective holdout probability applied when `WithholdReason === 'Random Holdout'` (D34 / Finding 597). */
+    /** Effective holdout probability applied when D34 random holdout is enabled (D34 / Findings 597 & 1172). */
     HoldoutRate?: number;
     /** Deterministic bucketing seed (AgentRunID, AgentSessionID, or per-call UUID) recorded for D34 holdout reproducibility (Finding 597). */
     HoldoutSeed?: string;
@@ -406,9 +410,15 @@ export interface CanonContextResult {
     readonly InstanceConflictRequestIDs: readonly string[];
     /** Concept IDs withheld by D34 per-decision-class random holdout when enabled. */
     readonly RandomHoldoutWithheldConceptIDs?: readonly string[];
-    /** Decision class evaluated when D34 random holdout withheld concepts on this run (Finding 597). */
+    /** D34 experiment arm (`'Holdout'` or `'Control'`) whenever random holdout is enabled (Finding 1172). */
+    readonly RandomHoldoutArm?: 'Holdout' | 'Control';
+    /** Deterministic `[0, 1)` holdout bucket whenever random holdout is enabled (Finding 1172). */
+    readonly RandomHoldoutBucket?: number;
+    /** Configured holdout probability in `[0, 1]` whenever random holdout is enabled (Finding 1172). */
+    readonly RandomHoldoutRate?: number;
+    /** Decision class evaluated whenever D34 random holdout is enabled (Findings 597 & 1172). */
     readonly RandomHoldoutDecisionClass?: string;
-    /** Deterministic bucketing seed (AgentRunID, AgentSessionID, or per-call UUID) used for D34 random holdout (Finding 597). */
+    /** Deterministic bucketing seed (AgentRunID, AgentSessionID, or per-call UUID) whenever D34 random holdout is enabled (Findings 597 & 1172). */
     readonly RandomHoldoutSeed?: string;
 }
 
