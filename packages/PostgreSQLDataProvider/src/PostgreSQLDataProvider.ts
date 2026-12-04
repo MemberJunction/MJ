@@ -20,7 +20,7 @@ import {
     RestoreContext,
     RecordChangePayload,
 } from '@memberjunction/core';
-
+import { EscapeSQLString } from '@memberjunction/global';
 
 import { GenericDatabaseProvider, SaveCoercedValue, SaveCallBinding, SaveSQLFragment, type TransactionMembership } from '@memberjunction/generic-database-provider';
 import type { IColocatedVectorHost } from '@memberjunction/ai-vectordb';
@@ -150,7 +150,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             const relatedEntityInfo = this.Entities.find(e => e.Name.trim().toLowerCase() === dep.RelatedEntityName?.trim().toLowerCase());
             if (!entityInfo || !relatedEntityInfo) continue;
 
-            const quotes = entityInfo.FirstPrimaryKey.NeedsQuotes ? "'" : '';
+            const pkLiteral = this.RenderPrimaryKeyLiteral(entityInfo.FirstPrimaryKey, compositeKey.GetValueByIndex(0), entityInfo.Name);
             const pkParts: string[] = [];
             for (const pk of entityInfo.PrimaryKeys) {
                 pkParts.push("'" + pk.Name + "' || '|' || CAST(" + pgDialect.QuoteIdentifier(pk.Name) + " AS TEXT)");
@@ -164,14 +164,24 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                 + primaryKeySelectString + ' AS "PrimaryKeyValue", '
                 + "'" + dep.FieldName + '\' AS "FieldName" '
                 + 'FROM ' + pgDialect.QuoteSchema(relatedEntityInfo.SchemaName, relatedEntityInfo.BaseView) + ' '
-                + 'WHERE ' + pgDialect.QuoteIdentifier(dep.FieldName) + ' = ' + quotes + compositeKey.GetValueByIndex(0) + quotes;
+                + 'WHERE ' + pgDialect.QuoteIdentifier(dep.FieldName) + ' = ' + pkLiteral;
         }
         return sSQL;
     }
 
     protected override BuildSoftLinkDependencySQL(entityName: string, compositeKey: CompositeKey): string {
+        // The record key is always written as a quoted, escaped string, whatever any entity's primary
+        // key type is. `entity` in the loop is the *holder* of a soft link, not the record being looked
+        // up, so its key type says nothing about this value, and the payload column it is compared with
+        // is text because it has to hold a key of any entity. Checking the key against each holder's key
+        // type rejected a UUID key as "non-numeric" as soon as metadata held a single integer-keyed
+        // entity, which broke every dependency lookup (and so record merge).
+        // We only use the first primary key value: composite primary keys aren't supported here yet.
+        const recordKeyLiteral = "'" + EscapeSQLString(String(compositeKey.GetValueByIndex(0))) + "'";
+
         let sSQL = '';
         this.Entities.forEach(entity => {
+            // Deliberately unchanged: the discriminator's quoting still follows the holder's key type.
             const quotes = entity.FirstPrimaryKey.NeedsQuotes ? "'" : '';
             const pkParts: string[] = [];
             for (const pk of entity.PrimaryKeys) {
@@ -188,7 +198,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                     + "'" + f.Name + '\' AS "FieldName" '
                     + 'FROM ' + pgDialect.QuoteSchema(entity.SchemaName, entity.BaseView) + ' '
                     + 'WHERE ' + pgDialect.QuoteIdentifier(f.EntityIDFieldName) + ' = ' + quotes + entity.ID + quotes
-                    + ' AND ' + pgDialect.QuoteIdentifier(f.Name) + ' = ' + quotes + compositeKey.GetValueByIndex(0) + quotes;
+                    + ' AND ' + pgDialect.QuoteIdentifier(f.Name) + ' = ' + recordKeyLiteral;
             });
         });
         return sSQL;

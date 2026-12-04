@@ -863,6 +863,15 @@ export class SQLServerDataProvider
   protected override BuildSoftLinkDependencySQL(entityName: string, compositeKey: CompositeKey): string {
     // we need to go through ALL of the entities in the system and find all of the EntityFields that have a non-null EntityIDFieldName
     // for each of these, we generate a SQL Statement that will return the EntityName, RelatedEntityName, FieldName, and the primary key values of the related entity
+    //
+    // The record key is always written as a quoted, escaped string, whatever any entity's primary key type is.
+    // `entity` in the loop is the *holder* of a soft link, not the record being looked up, so its key type says
+    // nothing about this value, and the payload column it is compared with is nvarchar because it has to hold a
+    // key of any entity. Checking the key against the holder's key type rejected a UUID record key as
+    // "non-numeric" for an integer-keyed holder.
+    // We only use the first primary key value, this is because we don't yet support composite primary keys.
+    const recordKeyLiteral = `'${EscapeSQLString(String(compositeKey.GetValueByIndex(0)))}'`;
+
     let sSQL = '';
     this.Entities.forEach((entity) => {
       // we build a string that will concatenate all of the primary key values into a single string, this is because the primary key could be a composite key
@@ -888,7 +897,7 @@ export class SQLServerDataProvider
                             [${entity.SchemaName}].[${entity.BaseView}]
                         WHERE
                             [${f.EntityIDFieldName}] = ${quotes}${entity.ID}${quotes} AND
-                            [${f.Name}] = ${quotes}${compositeKey.GetValueByIndex(0)}${quotes}`; // we only use the first primary key value, this is because we don't yet support composite primary keys
+                            [${f.Name}] = ${recordKeyLiteral}`;
       });
     });
     return sSQL;
@@ -1324,6 +1333,19 @@ export class SQLServerDataProvider
    * @param value The value to set
    * @returns SQL value string
    */
+  /**
+   * Renders a value for a numeric field as a SQL number literal, keeping the caller's digits so a
+   * high-precision decimal isn't rounded through a JS number. Throws for anything else: this text
+   * goes into the save statement as written, and a value that isn't a number must not reach it.
+   */
+  protected static RenderNumberLiteral(value: unknown, fieldName: string): string {
+    const raw = String(value).trim();
+    if (!/^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(raw)) {
+      throw new Error(`Invalid non-numeric value provided for numeric field ${fieldName}`);
+    }
+    return raw;
+  }
+
   private generateSetStatementValue(f: EntityFieldInfo, value: any): string {
     let val: any = value;
     
@@ -1362,7 +1384,7 @@ export class SQLServerDataProvider
         return `'${val}'`;
         
       case EntityFieldTSType.Number:
-        return val.toString();
+        return SQLServerDataProvider.RenderNumberLiteral(val, f.Name);
         
       default:
         // For other types, convert to string and quote if needed
@@ -1473,6 +1495,7 @@ export class SQLServerDataProvider
     if (!payload) return null;
 
     const quotes = wrapRecordIdInQuotes ? "'" : '';
+    const safeRecordID = wrapRecordIdInQuotes ? String(recordID).replace(/'/g, "''") : recordID;
     const restoreClause = payload.source === 'Restore'
       ? `,
                                                                                         @Source='Restore',
@@ -1481,7 +1504,7 @@ export class SQLServerDataProvider
       : '';
 
     return `EXEC [${this.MJCoreSchemaName}].spCreateRecordChange_Internal @EntityName='${entityName}',
-                                                                                        @RecordID=${quotes}${recordID}${quotes},
+                                                                                        @RecordID=${quotes}${safeRecordID}${quotes},
                                                                                         @UserID='${payload.userID}',
                                                                                         @Type='${payload.type}',
                                                                                         @ChangesJSON='${payload.changesJSON}',
@@ -1531,8 +1554,8 @@ export class SQLServerDataProvider
     const spName: string = entity.EntityInfo.spDelete ? entity.EntityInfo.spDelete : `spDelete${entity.EntityInfo.BaseTableCodeName}`;
     const sParams = entity.PrimaryKey.KeyValuePairs.map((kv) => {
       const f = entity.EntityInfo.Fields.find((f) => f.Name.trim().toLowerCase() === kv.FieldName.trim().toLowerCase());
-      const quotes = f.NeedsQuotes ? "'" : '';
-      return `@${f.CodeName}=${quotes}${kv.Value}${quotes}`;
+      // After a load this is the caller's key, not the row's, so it goes through the same renderer as a save.
+      return `@${f.CodeName}=${this.generateSetStatementValue(f, kv.Value)}`;
     }).join(', ');
     const sSimpleSQL: string = `EXEC [${entity.EntityInfo.SchemaName}].[${spName}] ${sParams}`;
     const recordChangesEntityInfo = this.Entities.find((e) => e.Name === 'MJ: Record Changes');
