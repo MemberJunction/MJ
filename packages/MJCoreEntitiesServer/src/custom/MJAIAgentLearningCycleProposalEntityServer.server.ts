@@ -37,15 +37,15 @@ import {
     ValidationResult,
     WellKnownUserSource,
 } from '@memberjunction/core';
-import { EscapeSQLString, RegisterClass, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
     AGENT_REQUESTS_ENTITY,
     ComputeCanonProposalClaimHash,
     GetActiveLedgerCreatedApprovalRequestID,
     GRAPH_PROPOSAL_BIND_APPROVAL_REQUEST_OPERATION,
     GRAPH_PROPOSAL_DETACH_TARGET_OPERATION,
+    GRAPH_PROPOSAL_SCORE_STAMP_OPERATION,
     GRAPH_PROPOSAL_SETTLEMENT_OPERATION,
-    GRAPH_PROPOSAL_WITHDRAW_OPERATION,
     GraphEngine,
     HasRejectedProposalWithClaimHash,
     IsCanonProposalSettlementRequestType,
@@ -57,10 +57,42 @@ import {
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
 import {
+    CheckRedactedProposalClientEditError,
     EnforceProposalDirectLoadVisibility,
+    HydrateUnredactedProposalFieldsForSaveAsync,
+    IsProposalRedactedOnLoad,
+    ReapplyRestrictedContradictionProposalRedaction,
     EnsureCanonProposalAndContextReadHooksRegistered,
     LEARNING_CYCLE_PROPOSALS_ENTITY,
 } from './CanonProposalAndContextReadSecurityHooks';
+import {
+    CheckRequiredRelationalConceptTarget,
+    CheckServerOnlyProposalTxVars,
+    ComputeAndStampServerScoreAsync,
+    ExtractProposalPayloadGraphId,
+    IsInProposalAIReviewStampScope,
+    IsInProposalOverruleStampScope,
+    IsInProposalScoreStampScope,
+    IsInProposalVerificationStampScope,
+    IsInProposalWithdrawScope,
+    IsPureScoreStampUpdate,
+    IsPureTargetDetachUpdate,
+    PROPOSAL_SCORE_RELEVANT_DRAFT_FIELDS,
+    PROPOSAL_SCORE_SERVER_ONLY_FIELDS,
+    ValidateAuthoritativeAIReviewStampInDbAsync,
+    ValidateCreateServerOnlyProposalFields,
+    ValidateUpdateServerOnlyProposalFields,
+    type ServerScoredProposalSnapshot,
+} from './canonProposalServerGuards';
+
+export {
+    IsInProposalAIReviewStampScope,
+    IsInProposalOverruleStampScope,
+    IsInProposalScoreStampScope,
+    IsInProposalVerificationStampScope,
+    IsInProposalWithdrawScope,
+    PROPOSAL_SCORE_SERVER_ONLY_FIELDS,
+};
 
 EnsureCanonProposalAndContextReadHooksRegistered();
 
@@ -141,18 +173,6 @@ export function IsInProposalBindApprovalRequestScope(
     return true;
 }
 
-/** True only inside {@link GRAPH_PROPOSAL_WITHDRAW_OPERATION} scoped to this exact `proposalId` (Finding 451). */
-export function IsInProposalWithdrawScope(proposalId: string | null | undefined): boolean {
-    if (!proposalId || proposalId.trim().length === 0) {
-        return false;
-    }
-    const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
-        [GRAPH_PROPOSAL_WITHDRAW_OPERATION],
-        LEARNING_CYCLE_PROPOSALS_ENTITY,
-    );
-    return Boolean(frame?.targetRecordId && UUIDsEqual(frame.targetRecordId, proposalId));
-}
-
 /** True only inside {@link GRAPH_PROPOSAL_DETACH_TARGET_OPERATION} scoped to this exact `proposalId` (Findings 455 & 457). */
 export function IsInProposalDetachTargetScope(proposalId: string | null | undefined): boolean {
     if (!proposalId || proposalId.trim().length === 0) {
@@ -167,6 +187,9 @@ export function IsInProposalDetachTargetScope(proposalId: string | null | undefi
 
 @RegisterClass(BaseEntity, LEARNING_CYCLE_PROPOSALS_ENTITY)
 export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearningCycleProposalEntity {
+    private _lastServerScoredSnapshot: ServerScoredProposalSnapshot | null = null;
+    private _inSystemUnredactedSave = false;
+
     public override get DefaultSkipAsyncValidation(): boolean {
         return false;
     }
@@ -195,14 +218,30 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
 
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
         if (!this.IsSaved && this.ContextCurrentUser?.ID && this.GetFieldByName('UserID')) {
-            // Finding 449: stamp UserID from authenticated caller even if validation is bypassed.
             this.UserID = this.ContextCurrentUser.ID;
+        }
+        if (this.IsSaved && IsProposalRedactedOnLoad(this)) {
+            const editErr = CheckRedactedProposalClientEditError(this);
+            if (editErr) { return this.refuseOperation('update', editErr.Message); }
+            const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
+            if (!provider) { return this.refuseOperation('update', 'Cannot save redacted proposal without a metadata provider.'); }
+            const hydrateErr = await HydrateUnredactedProposalFieldsForSaveAsync(this, provider);
+            if (hydrateErr) { return this.refuseOperation('update', hydrateErr); }
+            this._inSystemUnredactedSave = true;
+            try {
+                if (options?.ReplayOnly || options?.SkipAsyncValidation) {
+                    const governanceErrors = await this.evaluateProposalGovernanceErrorsAsync();
+                    if (governanceErrors.length > 0) { return this.refuseOperation('update', governanceErrors[0].Message); }
+                }
+                return await super.Save(options);
+            } finally {
+                this._inSystemUnredactedSave = false;
+                ReapplyRestrictedContradictionProposalRedaction(this);
+            }
         }
         if (options?.ReplayOnly || options?.SkipAsyncValidation) {
             const governanceErrors = await this.evaluateProposalGovernanceErrorsAsync();
-            if (governanceErrors.length > 0) {
-                return this.refuseOperation(this.IsSaved ? 'update' : 'create', governanceErrors[0].Message);
-            }
+            if (governanceErrors.length > 0) { return this.refuseOperation(this.IsSaved ? 'update' : 'create', governanceErrors[0].Message); }
         }
         return super.Save(options);
     }
@@ -227,6 +266,11 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
                     ValidationErrorType.Failure,
                 ),
             );
+            return errors;
+        }
+        const serverOnlyTxErr = CheckServerOnlyProposalTxVars(this);
+        if (serverOnlyTxErr) {
+            errors.push(serverOnlyTxErr);
             return errors;
         }
 
@@ -262,6 +306,16 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
                     ValidationErrorType.Failure,
                 ),
             );
+        }
+
+        // Findings 589 & 624: refuse client-supplied server-only columns and payload-only concept targets.
+        const serverOnlyCreateErrors = ValidateCreateServerOnlyProposalFields(this, this._lastServerScoredSnapshot);
+        if (serverOnlyCreateErrors.length > 0) {
+            errors.push(...serverOnlyCreateErrors);
+        }
+        const targetConceptErr = CheckRequiredRelationalConceptTarget(this);
+        if (targetConceptErr) {
+            errors.push(targetConceptErr);
         }
 
         // Findings 448 & 496: creating with a non-null ApprovalRequestID is allowed ONLY inside the
@@ -314,33 +368,41 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
             errors.push(claimHashError);
         }
 
+        // Findings 622 & 636: EVERY created proposal MUST carry computed D29 scores, source trust,
+        // distinct-user count, and D61 PromotionRoute; refuse creating unbacked EmployeeStatement
+        // proposals directly in 'Awaiting Approval'.
+        if (errors.length === 0 && !IsInProposalScoreStampScope(null, this.ContextCurrentUser) && this.ProposalType) {
+            const scored = await ComputeAndStampServerScoreAsync(this, derivedGraphId, provider);
+            if (scored.Error) {
+                errors.push(scored.Error);
+            } else {
+                this._lastServerScoredSnapshot = scored.Snapshot;
+                if (effectiveStatus === 'Awaiting Approval' && scored.D61Policy && !scored.D61Policy.EligibleForApprovalOffering) {
+                    errors.push(
+                        new ValidationErrorInfo('Status', scored.D61Policy.OfferingReason, this.Status, ValidationErrorType.Failure),
+                    );
+                }
+            }
+        }
+
         return errors;
     }
 
     private async evaluateUpdateGovernanceErrorsAsync(errors: ValidationErrorInfo[]): Promise<ValidationErrorInfo[]> {
+        if (IsProposalRedactedOnLoad(this) && !this._inSystemUnredactedSave) {
+            const redactedEditErr = CheckRedactedProposalClientEditError(this);
+            if (redactedEditErr) { errors.push(redactedEditErr); return errors; }
+        }
         const inSettlement = IsInProposalSettlementScope(this.ID);
         const inWithdraw = IsInProposalWithdrawScope(this.ID);
         const inDetachTarget = IsInProposalDetachTargetScope(this.ID);
+        const inScoreStamp = IsInProposalScoreStampScope(this.ID, this.ContextCurrentUser);
 
-        // Finding 449: UserID (proposer) is strictly immutable on update (even inside server scopes).
-        const userIdField = this.GetFieldByName('UserID');
-        if (userIdField?.Dirty) {
-            const oldUser = typeof userIdField.OldValue === 'string' ? userIdField.OldValue : null;
-            const nextUser = this.UserID ?? null;
-            const unchanged = oldUser != null && nextUser != null && UUIDsEqual(oldUser, nextUser);
-            if (!unchanged) {
-                errors.push(
-                    new ValidationErrorInfo(
-                        'UserID',
-                        'UserID (proposer) on MJ: AI Agent Learning Cycle Proposals cannot be changed after creation.',
-                        this.UserID,
-                        ValidationErrorType.Failure,
-                    ),
-                );
-                return errors;
-            }
+        const serverFieldCheck = ValidateUpdateServerOnlyProposalFields(this, inSettlement, this._lastServerScoredSnapshot);
+        if (serverFieldCheck.Errors.length > 0) {
+            errors.push(...serverFieldCheck.Errors);
+            return errors;
         }
-
         const statusField = this.GetFieldByName('Status');
         const storedStatus = statusField?.Dirty
             ? ((statusField.OldValue as ProposalStatus | null | undefined) ?? null)
@@ -348,9 +410,94 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
         const nextStatus = this.Status;
         const statusChanged = Boolean(statusField?.Dirty) && storedStatus !== nextStatus;
 
-        // Findings 463 & 508: Caller-supplied ClaimHash edits are refused, EXCEPT on a Draft update
-        // where this.ClaimHash already equals the server-recomputed hash (e.g. a second ValidateAsync()
-        // call during Save() after the first validation pass wrote the recomputed ClaimHash).
+        const immutableCheck = await this.validateImmutableUpdateFieldsAsync(storedStatus, inSettlement, inWithdraw, inDetachTarget);
+        if (immutableCheck.error) {
+            errors.push(immutableCheck.error);
+            return errors;
+        }
+        const approvalBindErr = await this.validateApprovalRequestBindingUpdateAsync();
+        if (approvalBindErr) {
+            errors.push(approvalBindErr);
+            return errors;
+        }
+        if (inDetachTarget && IsPureTargetDetachUpdate(this)) {
+            return errors;
+        }
+
+        const transitionErr = this.validateTerminalAndSettlementStatusTransition(storedStatus, nextStatus, statusChanged, inSettlement, inWithdraw);
+        if (transitionErr) {
+            errors.push(transitionErr);
+            return errors;
+        }
+        const anyScoreFieldDirty = PROPOSAL_SCORE_SERVER_ONLY_FIELDS.some((f) => this.GetFieldByName(f)?.Dirty === true);
+        if (!statusChanged && (serverFieldCheck.IsPureAuthorizedAIReviewUpdate || serverFieldCheck.IsPureAuthorizedReviewResetUpdate)) {
+            if (storedStatus !== 'Awaiting Approval') {
+                errors.push(
+                    new ValidationErrorInfo(
+                        'Status',
+                        `AI review fields may only be stamped or reset while Status is 'Awaiting Approval' (stored status: '${storedStatus ?? ''}').`,
+                        this.Status,
+                        ValidationErrorType.Failure,
+                    ),
+                );
+                return errors;
+            }
+            const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
+            const dbStampErr = await ValidateAuthoritativeAIReviewStampInDbAsync(this, provider);
+            if (dbStampErr) {
+                errors.push(dbStampErr);
+                return errors;
+            }
+            return errors;
+        }
+        if (
+            !statusChanged &&
+            ((inScoreStamp && anyScoreFieldDirty && IsPureScoreStampUpdate(this)) ||
+                serverFieldCheck.IsPureAuthorizedOverruleUpdate ||
+                serverFieldCheck.IsPureAuthorizedVerificationUpdate)
+        ) {
+            return errors;
+        }
+
+        const openApprovalErrs = this.evaluateOpenApprovalUpdateErrors(storedStatus, nextStatus, statusChanged, inSettlement, inWithdraw);
+        if (openApprovalErrs !== null) {
+            errors.push(...openApprovalErrs);
+            return errors;
+        }
+        await this.evaluateDraftMutationAndSubmitAsync(
+            storedStatus,
+            nextStatus,
+            statusChanged,
+            inSettlement,
+            inWithdraw,
+            immutableCheck.cachedGraphResolution,
+            errors,
+        );
+        return errors;
+    }
+
+    private async validateImmutableUpdateFieldsAsync(
+        storedStatus: ProposalStatus | null,
+        inSettlement: boolean,
+        inWithdraw: boolean,
+        inDetachTarget: boolean,
+    ): Promise<{ readonly error: ValidationErrorInfo | null; readonly cachedGraphResolution: TargetGraphResolution | null }> {
+        const userIdField = this.GetFieldByName('UserID');
+        if (userIdField?.Dirty) {
+            const oldUser = typeof userIdField.OldValue === 'string' ? userIdField.OldValue : null;
+            const nextUser = this.UserID ?? null;
+            if (!(oldUser != null && nextUser != null && UUIDsEqual(oldUser, nextUser))) {
+                return {
+                    error: new ValidationErrorInfo(
+                        'UserID',
+                        'UserID (proposer) on MJ: AI Agent Learning Cycle Proposals cannot be changed after creation.',
+                        this.UserID,
+                        ValidationErrorType.Failure,
+                    ),
+                    cachedGraphResolution: null,
+                };
+            }
+        }
         let cachedGraphResolution: TargetGraphResolution | null = null;
         const claimHashField = this.GetFieldByName('ClaimHash');
         if (claimHashField?.Dirty && claimHashField.OldValue !== this.ClaimHash) {
@@ -359,177 +506,154 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
                 cachedGraphResolution = await this.resolveAndValidateTargetGraphIdAsync();
                 if (!cachedGraphResolution.error) {
                     const expectedHash = await this.computeCanonicalClaimHashAsync(cachedGraphResolution.graphId);
-                    if (expectedHash !== null && this.ClaimHash === expectedHash) {
-                        matchesRecomputedDraftHash = true;
-                    }
+                    matchesRecomputedDraftHash = expectedHash !== null && this.ClaimHash === expectedHash;
                 }
             }
             if (!matchesRecomputedDraftHash) {
-                errors.push(
-                    new ValidationErrorInfo(
+                return {
+                    error: new ValidationErrorInfo(
                         'ClaimHash',
                         'ClaimHash on MJ: AI Agent Learning Cycle Proposals is server-derived and cannot be modified directly.',
                         this.ClaimHash,
                         ValidationErrorType.Failure,
                     ),
-                );
-                return errors;
+                    cachedGraphResolution,
+                };
             }
         }
+        return { error: null, cachedGraphResolution };
+    }
 
-        // Findings 448, 496 & 501: ApprovalRequestID may ONLY transition from null -> existing open Canon
-        // review request ID created by the ledger in this tx scope; once bound, never reassigned or cleared.
+    private async validateApprovalRequestBindingUpdateAsync(): Promise<ValidationErrorInfo | null> {
         const approvalReqField = this.GetFieldByName('ApprovalRequestID');
-        if (approvalReqField?.Dirty) {
-            const oldReqId = typeof approvalReqField.OldValue === 'string' && approvalReqField.OldValue.trim().length > 0
+        if (!approvalReqField?.Dirty) {
+            return null;
+        }
+        const oldReqId =
+            typeof approvalReqField.OldValue === 'string' && approvalReqField.OldValue.trim().length > 0
                 ? approvalReqField.OldValue
                 : null;
-            const nextReqId = this.ApprovalRequestID?.trim() || null;
-            const validInitialBind =
-                oldReqId === null &&
-                nextReqId !== null &&
-                IsInProposalBindApprovalRequestScope(nextReqId, this.ID);
-            if (!validInitialBind) {
-                errors.push(
-                    new ValidationErrorInfo(
-                        'ApprovalRequestID',
-                        'ApprovalRequestID may only be linked once inside the server review-request creation transaction and cannot be changed or cleared.',
-                        this.ApprovalRequestID,
-                        ValidationErrorType.Failure,
-                    ),
-                );
-                return errors;
-            }
-            const requestError = await this.verifyBindApprovalRequestAsync(nextReqId);
-            if (requestError) {
-                errors.push(requestError);
-                return errors;
-            }
+        const nextReqId = this.ApprovalRequestID?.trim() || null;
+        const validInitialBind =
+            oldReqId === null && nextReqId !== null && IsInProposalBindApprovalRequestScope(nextReqId, this.ID);
+        if (!validInitialBind) {
+            return new ValidationErrorInfo(
+                'ApprovalRequestID',
+                'ApprovalRequestID may only be linked once inside the server review-request creation transaction and cannot be changed or cleared.',
+                this.ApprovalRequestID,
+                ValidationErrorType.Failure,
+            );
         }
+        return this.verifyBindApprovalRequestAsync(nextReqId);
+    }
 
-        // Findings 455 & 457: narrow target-delete detachment clears ONLY AppliedGraphConceptID / AppliedGraphEdgeID
-        // to null while keeping the historical proposal row and its Status intact.
-        if (inDetachTarget && this.isPureTargetDetachUpdate()) {
-            return errors;
+    private validateTerminalAndSettlementStatusTransition(
+        storedStatus: ProposalStatus | null,
+        nextStatus: ProposalStatus | null | undefined,
+        statusChanged: boolean,
+        inSettlement: boolean,
+        inWithdraw: boolean,
+    ): ValidationErrorInfo | null {
+        if (inSettlement && (storedStatus !== 'Awaiting Approval' || !nextStatus || !SETTLEMENT_ONLY_STATUSES.has(nextStatus))) {
+            return new ValidationErrorInfo(
+                'Status',
+                `Proposal settlement only permits transitions from "Awaiting Approval" to "Applied" or "Rejected" (got "${storedStatus ?? ''}" -> "${nextStatus ?? ''}").`,
+                this.Status,
+                ValidationErrorType.Failure,
+            );
         }
+        if (nextStatus != null && SETTLEMENT_ONLY_STATUSES.has(nextStatus) && statusChanged && !inSettlement) {
+            return new ValidationErrorInfo(
+                'Status',
+                `Proposal status "${nextStatus}" may only be written through synchronous Canon proposal settlement.`,
+                this.Status,
+                ValidationErrorType.Failure,
+            );
+        }
+        if (nextStatus === 'Rolled Back' && statusChanged && !inWithdraw) {
+            return new ValidationErrorInfo(
+                'Status',
+                'Proposal status "Rolled Back" may only be written through the server proposal withdrawal/retraction scope.',
+                this.Status,
+                ValidationErrorType.Failure,
+            );
+        }
+        if (storedStatus != null && TERMINAL_STATUSES.has(storedStatus)) {
+            return new ValidationErrorInfo(
+                'Status',
+                `Proposal is already in terminal status "${storedStatus}" and cannot be modified.`,
+                this.Status,
+                ValidationErrorType.Failure,
+            );
+        }
+        return null;
+    }
 
+    private evaluateOpenApprovalUpdateErrors(
+        storedStatus: ProposalStatus | null,
+        nextStatus: ProposalStatus | null | undefined,
+        statusChanged: boolean,
+        inSettlement: boolean,
+        inWithdraw: boolean,
+    ): ValidationErrorInfo[] | null {
+        const approvalReqField = this.GetFieldByName('ApprovalRequestID');
         const storedApprovalReqId = approvalReqField?.Dirty
             ? (typeof approvalReqField.OldValue === 'string' && approvalReqField.OldValue.trim().length > 0 ? approvalReqField.OldValue : null)
             : (typeof approvalReqField?.OldValue === 'string' && approvalReqField.OldValue.trim().length > 0
                   ? approvalReqField.OldValue
                   : (this.ApprovalRequestID?.trim() || null));
-
-        // Finding 480: even INSIDE GRAPH_PROPOSAL_SETTLEMENT_OPERATION, ONLY allow transitions whose
-        // stored status is 'Awaiting Approval' -> 'Applied' | 'Rejected'. Refuse double settlement
-        // ('Applied' -> 'Rejected', 'Applied' -> 'Applied', 'Rejected' -> 'Applied') and 'Draft' -> 'Applied'.
-        if (inSettlement) {
-            if (storedStatus !== 'Awaiting Approval' || !nextStatus || !SETTLEMENT_ONLY_STATUSES.has(nextStatus)) {
-                errors.push(
-                    new ValidationErrorInfo(
-                        'Status',
-                        `Proposal settlement only permits transitions from "Awaiting Approval" to "Applied" or "Rejected" (got "${storedStatus ?? ''}" -> "${nextStatus ?? ''}").`,
-                        this.Status,
-                        ValidationErrorType.Failure,
-                    ),
-                );
-                return errors;
-            }
+        if (!(storedStatus === 'Awaiting Approval' || storedApprovalReqId !== null) || inSettlement) {
+            return null;
         }
-
-        // Rule 1: Terminal statuses (Applied, Rejected, Rolled Back) cannot be entered or mutated outside their server scopes.
-        const enteringSettlementStatus = nextStatus != null && SETTLEMENT_ONLY_STATUSES.has(nextStatus) && statusChanged;
-        const enteringRolledBack = nextStatus === 'Rolled Back' && statusChanged;
-        const alreadyTerminal = storedStatus != null && TERMINAL_STATUSES.has(storedStatus);
-        if (enteringSettlementStatus && !inSettlement) {
-            errors.push(
+        const errs: ValidationErrorInfo[] = [];
+        if (statusChanged && !(inWithdraw && nextStatus === 'Rolled Back')) {
+            errs.push(
                 new ValidationErrorInfo(
                     'Status',
-                    `Proposal status "${nextStatus}" may only be written through synchronous Canon proposal settlement.`,
+                    `Cannot change status from "${storedStatus ?? ''}" to "${nextStatus ?? ''}" while an approval request is open; settle or withdraw the request instead.`,
                     this.Status,
                     ValidationErrorType.Failure,
                 ),
             );
-            return errors;
+            return errs;
         }
-        if (enteringRolledBack && !inWithdraw) {
-            errors.push(
+        if (IsSetByTransactionVariable(this, [...PROPOSAL_FROZEN_FIELDS_AWAITING_APPROVAL])) {
+            errs.push(
                 new ValidationErrorInfo(
-                    'Status',
-                    'Proposal status "Rolled Back" may only be written through the server proposal withdrawal/retraction scope.',
-                    this.Status,
+                    'ProposedPayload',
+                    'Proposal payload and target fields cannot be bound via transaction variables while Awaiting Approval.',
+                    this.ProposedPayload,
                     ValidationErrorType.Failure,
                 ),
             );
-            return errors;
+            return errs;
         }
-        if (alreadyTerminal) {
-            errors.push(
+        for (const fieldName of PROPOSAL_FROZEN_FIELDS_AWAITING_APPROVAL) {
+            const field = this.GetFieldByName(fieldName);
+            if (!field?.Dirty || (inWithdraw && DETACHABLE_TARGET_FIELDS.has(fieldName) && field.Value == null)) {
+                continue;
+            }
+            errs.push(
                 new ValidationErrorInfo(
-                    'Status',
-                    `Proposal is already in terminal status "${storedStatus}" and cannot be modified.`,
-                    this.Status,
+                    fieldName,
+                    `Field "${fieldName}" is frozen while the proposal is Awaiting Approval.`,
+                    field.Value,
                     ValidationErrorType.Failure,
                 ),
             );
-            return errors;
         }
+        return errs;
+    }
 
-        // Rule 2 (Finding 451): While stored status is Awaiting Approval OR an ApprovalRequestID is open,
-        // refuse EVERY status change (including Awaiting Approval -> Draft) and freeze all payload/target
-        // fields except through settlement (Applied/Rejected) or explicit server withdraw (Rolled Back).
-        const hasOpenApproval = storedStatus === 'Awaiting Approval' || storedApprovalReqId !== null;
-        if (hasOpenApproval && !inSettlement) {
-            if (statusChanged) {
-                const allowedWithdraw = inWithdraw && nextStatus === 'Rolled Back';
-                if (!allowedWithdraw) {
-                    errors.push(
-                        new ValidationErrorInfo(
-                            'Status',
-                            `Cannot change status from "${storedStatus ?? ''}" to "${nextStatus ?? ''}" while an approval request is open; settle or withdraw the request instead.`,
-                            this.Status,
-                            ValidationErrorType.Failure,
-                        ),
-                    );
-                    return errors;
-                }
-            }
-
-            if (IsSetByTransactionVariable(this, [...PROPOSAL_FROZEN_FIELDS_AWAITING_APPROVAL])) {
-                errors.push(
-                    new ValidationErrorInfo(
-                        'ProposedPayload',
-                        'Proposal payload and target fields cannot be bound via transaction variables while Awaiting Approval.',
-                        this.ProposedPayload,
-                        ValidationErrorType.Failure,
-                    ),
-                );
-                return errors;
-            }
-
-            for (const fieldName of PROPOSAL_FROZEN_FIELDS_AWAITING_APPROVAL) {
-                const field = this.GetFieldByName(fieldName);
-                if (!field?.Dirty) {
-                    continue;
-                }
-                // Inside withdraw/retraction, allow clearing AppliedGraphConceptID/AppliedGraphEdgeID to null.
-                if (inWithdraw && DETACHABLE_TARGET_FIELDS.has(fieldName) && field.Value == null) {
-                    continue;
-                }
-                errors.push(
-                    new ValidationErrorInfo(
-                        fieldName,
-                        `Field "${fieldName}" is frozen while the proposal is Awaiting Approval.`,
-                        field.Value,
-                        ValidationErrorType.Failure,
-                    ),
-                );
-            }
-            return errors;
-        }
-
-        // Findings 481 & 500: on Draft updates, enforce the exact same authoritative target-graph /
-        // PrimaryScope* / Use-permission rule whenever scope, target, or payload fields change, AND
-        // re-derive ClaimHash + D68 deduplication whenever claim fields change or status leaves 'Draft'.
+    private async evaluateDraftMutationAndSubmitAsync(
+        storedStatus: ProposalStatus | null,
+        nextStatus: ProposalStatus | null | undefined,
+        statusChanged: boolean,
+        inSettlement: boolean,
+        inWithdraw: boolean,
+        cachedGraphResolution: TargetGraphResolution | null,
+        errors: ValidationErrorInfo[],
+    ): Promise<void> {
         const scopeOrTargetDirty = [
             'PrimaryScopeEntityID',
             'PrimaryScopeRecordID',
@@ -546,31 +670,50 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
             'AppliedGraphConceptID',
             'AppliedGraphEdgeID',
         ].some((f) => this.GetFieldByName(f)?.Dirty === true);
+        const scoreFieldDirty = PROPOSAL_SCORE_RELEVANT_DRAFT_FIELDS.some((f) => this.GetFieldByName(f)?.Dirty === true);
         const leavingDraft = storedStatus === 'Draft' && statusChanged && nextStatus !== 'Draft';
-        if ((scopeOrTargetDirty || claimFieldDirty || leavingDraft) && !inSettlement && !inWithdraw) {
-            const graphResolution = cachedGraphResolution ?? (await this.resolveAndValidateTargetGraphIdAsync());
-            if (graphResolution.error) {
-                errors.push(graphResolution.error);
-                return errors;
+        if (!(scopeOrTargetDirty || claimFieldDirty || scoreFieldDirty || leavingDraft) || inSettlement || inWithdraw) {
+            return;
+        }
+        const targetConceptErr = CheckRequiredRelationalConceptTarget(this);
+        if (targetConceptErr) {
+            errors.push(targetConceptErr);
+            return;
+        }
+        const graphResolution = cachedGraphResolution ?? (await this.resolveAndValidateTargetGraphIdAsync());
+        if (graphResolution.error) {
+            errors.push(graphResolution.error);
+            return;
+        }
+        const derivedGraphId = graphResolution.graphId;
+        const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
+        if (derivedGraphId && (!this.PrimaryScopeEntityID || !this.PrimaryScopeRecordID)) {
+            const graphsEntityId = provider?.EntityByName?.('MJ: Graphs')?.ID ?? null;
+            if (graphsEntityId && this.GetFieldByName('PrimaryScopeEntityID') && this.GetFieldByName('PrimaryScopeRecordID')) {
+                this.PrimaryScopeEntityID = graphsEntityId;
+                this.PrimaryScopeRecordID = derivedGraphId;
             }
-            const derivedGraphId = graphResolution.graphId;
-            if (derivedGraphId && (!this.PrimaryScopeEntityID || !this.PrimaryScopeRecordID)) {
-                const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
-                const graphsEntityId = provider?.EntityByName?.('MJ: Graphs')?.ID ?? null;
-                if (graphsEntityId && this.GetFieldByName('PrimaryScopeEntityID') && this.GetFieldByName('PrimaryScopeRecordID')) {
-                    this.PrimaryScopeEntityID = graphsEntityId;
-                    this.PrimaryScopeRecordID = derivedGraphId;
-                }
+        }
+        if (claimFieldDirty || leavingDraft) {
+            const claimHashError = await this.recomputeClaimHashAndCheckD68Async(derivedGraphId);
+            if (claimHashError) {
+                errors.push(claimHashError);
             }
-            if (claimFieldDirty || leavingDraft) {
-                const claimHashError = await this.recomputeClaimHashAndCheckD68Async(derivedGraphId);
-                if (claimHashError) {
-                    errors.push(claimHashError);
+        }
+        // Findings 623, 636, 639: recompute D29 score (preserving asserted signals) & enforce D61 on Draft edit/submit.
+        if (errors.length === 0 && (scoreFieldDirty || leavingDraft) && this.ProposalType) {
+            const scored = await ComputeAndStampServerScoreAsync(this, derivedGraphId, provider);
+            if (scored.Error) {
+                errors.push(scored.Error);
+            } else {
+                this._lastServerScoredSnapshot = scored.Snapshot;
+                if (leavingDraft && nextStatus === 'Awaiting Approval' && scored.D61Policy && !scored.D61Policy.EligibleForApprovalOffering) {
+                    errors.push(
+                        new ValidationErrorInfo('Status', scored.D61Policy.OfferingReason, this.Status, ValidationErrorType.Failure),
+                    );
                 }
             }
         }
-
-        return errors;
     }
 
     private async computeCanonicalClaimHashAsync(derivedGraphId: string | null): Promise<string | null> {
@@ -593,6 +736,8 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
         }
         const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
         if (provider && this.ContextCurrentUser) {
+            // D68 duplicate rejection check (Finding 1244): always re-check authoritatively inside
+            // ValidateAsync/transaction so concurrent rejections cannot slip through.
             const alreadyRejected = await HasRejectedProposalWithClaimHash(computedHash, this.ContextCurrentUser, provider);
             if (alreadyRejected) {
                 return new ValidationErrorInfo(
@@ -658,6 +803,7 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
                 Fields: ['ID', 'Status', 'RequestTypeID', 'RequestType'],
                 ExtraFilter: `[ID] = '${EscapeSQLString(approvalRequestId)}'`,
                 MaxRows: 1,
+                SkipTotalRowCount: true,
                 ResultType: 'simple',
                 BypassCache: true,
             },
@@ -691,36 +837,6 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
         return null;
     }
 
-    private isPureTargetDetachUpdate(): boolean {
-        let detachedAtLeastOne = false;
-        for (const field of this.Fields) {
-            if (!field.Dirty) {
-                continue;
-            }
-            if (!DETACHABLE_TARGET_FIELDS.has(field.Name)) {
-                return false;
-            }
-            if (field.Value != null) {
-                return false;
-            }
-            detachedAtLeastOne = true;
-        }
-        return detachedAtLeastOne;
-    }
-
-    private extractPayloadGraphId(): string | null {
-        if (!this.ProposedPayload || this.ProposedPayload.trim().length === 0) {
-            return null;
-        }
-        const parsed = SafeJSONParse<Record<string, string | number | boolean | null | undefined>>(this.ProposedPayload);
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-            return null;
-        }
-        const g1 = typeof parsed.graphId === 'string' && parsed.graphId.trim().length > 0 ? parsed.graphId.trim() : null;
-        const g2 = typeof parsed.graphID === 'string' && parsed.graphID.trim().length > 0 ? parsed.graphID.trim() : null;
-        return g1 ?? g2;
-    }
-
     /**
      * Finding 500: loads target concept (`AppliedGraphConceptID`) or edge (`AppliedGraphEdgeID`) FIRST
      * so its stored `GraphID` is authoritative, treats retracted targets (`Deprecated`/`Rejected` concepts,
@@ -739,7 +855,7 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
             this.PrimaryScopeRecordID.trim().length > 0
                 ? this.PrimaryScopeRecordID.trim()
                 : null;
-        const payloadGraphId = this.extractPayloadGraphId();
+        const payloadGraphId = ExtractProposalPayloadGraphId(this.ProposedPayload);
 
         const hasTargetConcept = Boolean(this.AppliedGraphConceptID && this.AppliedGraphConceptID.trim().length > 0);
         const hasTargetEdge = Boolean(this.AppliedGraphEdgeID && this.AppliedGraphEdgeID.trim().length > 0);
@@ -793,50 +909,38 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
                 }
                 edgeGraphId = edge.GraphID;
             }
+            const failGraph = (field: string, msg: string, val: unknown): TargetGraphResolution => ({
+                graphId: null,
+                error: new ValidationErrorInfo(field, msg, val, ValidationErrorType.Failure),
+            });
             if (conceptGraphId && edgeGraphId && !UUIDsEqual(conceptGraphId, edgeGraphId)) {
-                return {
-                    graphId: null,
-                    error: new ValidationErrorInfo(
-                        'AppliedGraphEdgeID',
-                        `Target concept graph '${conceptGraphId}' conflicts with target edge graph '${edgeGraphId}'.`,
-                        this.AppliedGraphEdgeID,
-                        ValidationErrorType.Failure,
-                    ),
-                };
+                return failGraph(
+                    'AppliedGraphEdgeID',
+                    `Target concept graph '${conceptGraphId}' conflicts with target edge graph '${edgeGraphId}'.`,
+                    this.AppliedGraphEdgeID,
+                );
             }
             const authoritativeGraphId = conceptGraphId ?? edgeGraphId!;
             if (graphsEntityId && this.PrimaryScopeEntityID && !UUIDsEqual(this.PrimaryScopeEntityID, graphsEntityId)) {
-                return {
-                    graphId: null,
-                    error: new ValidationErrorInfo(
-                        'PrimaryScopeEntityID',
-                        `PrimaryScopeEntityID '${this.PrimaryScopeEntityID}' must target MJ: Graphs when referencing a graph concept or edge.`,
-                        this.PrimaryScopeEntityID,
-                        ValidationErrorType.Failure,
-                    ),
-                };
+                return failGraph(
+                    'PrimaryScopeEntityID',
+                    `PrimaryScopeEntityID '${this.PrimaryScopeEntityID}' must target MJ: Graphs when referencing a graph concept or edge.`,
+                    this.PrimaryScopeEntityID,
+                );
             }
             if (scopeGraphId && !UUIDsEqual(scopeGraphId, authoritativeGraphId)) {
-                return {
-                    graphId: null,
-                    error: new ValidationErrorInfo(
-                        'PrimaryScopeRecordID',
-                        `PrimaryScopeRecordID '${scopeGraphId}' does not match the target record's authoritative graph '${authoritativeGraphId}'.`,
-                        this.PrimaryScopeRecordID,
-                        ValidationErrorType.Failure,
-                    ),
-                };
+                return failGraph(
+                    'PrimaryScopeRecordID',
+                    `PrimaryScopeRecordID '${scopeGraphId}' does not match the target record's authoritative graph '${authoritativeGraphId}'.`,
+                    this.PrimaryScopeRecordID,
+                );
             }
             if (payloadGraphId && !UUIDsEqual(payloadGraphId, authoritativeGraphId)) {
-                return {
-                    graphId: null,
-                    error: new ValidationErrorInfo(
-                        'ProposedPayload',
-                        `ProposedPayload graphId '${payloadGraphId}' does not match the target record's authoritative graph '${authoritativeGraphId}'.`,
-                        this.ProposedPayload,
-                        ValidationErrorType.Failure,
-                    ),
-                };
+                return failGraph(
+                    'ProposedPayload',
+                    `ProposedPayload graphId '${payloadGraphId}' does not match the target record's authoritative graph '${authoritativeGraphId}'.`,
+                    this.ProposedPayload,
+                );
             }
             return { graphId: authoritativeGraphId, error: null };
         }

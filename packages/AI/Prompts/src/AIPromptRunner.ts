@@ -20,7 +20,7 @@ import { ExecutionPlanner } from './ExecutionPlanner';
 import { AIPromptTimeoutError } from './AIPromptTimeoutError';
 import { BuildNoModelFoundMessage, NOT_EVALUATED_REASON } from './no-model-found-message';
 import { ContainsPlaceholderPhrase, ParseManifestEntryMime, TrimSpacesAndTabs } from './linearTextScan';
-import { ResultSelectionConfig, type IParallelExecutionCoordinator } from './ParallelExecution';
+import { ResultSelectionConfig, type ExecutionTask, type IParallelExecutionCoordinator } from './ParallelExecution';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { SystemPlaceholderManager } from '@memberjunction/ai-core-plus';
@@ -293,6 +293,13 @@ export class AIPromptRunner extends BaseModelRunner {
    * runner with a copy of the params (see {@link ShareNativeRerender}).
    */
   private static readonly _nativeRerenderers = new WeakMap<AIPromptParams, (data: Record<string, unknown>) => Promise<string>>();
+  /** Tracks prompt runs whose input messages and output results must be redacted in `MJ: AI Prompt Runs` (Finding 772). */
+  private static readonly _redactedRunLogs = new WeakSet<MJAIPromptRunEntityExtended>();
+  protected static readonly REDACTED_BLIND_LOG_MARKER = '[redacted: blind calibration sample]';
+
+  protected override isPromptRunRedacted(promptRun: MJAIPromptRunEntityExtended): boolean {
+    return AIPromptRunner._redactedRunLogs.has(promptRun);
+  }
   /** Per result: the prompt run's `Messages`, when the attempt sent a prompt rendered again for its own path. */
   private static readonly _rerenderedMessages = new WeakMap<ChatResult, string>();
   /** Per result: media attachments stripped because the executed driver did not support their MIME type. */
@@ -624,10 +631,11 @@ export class AIPromptRunner extends BaseModelRunner {
 
       // Update prompt run with error if it was created
       if (promptRun) {
+        const isRedactedLog = AIPromptRunner._redactedRunLogs.has(promptRun);
         promptRun.CompletedAt = endTime;
         promptRun.ExecutionTimeMS = executionTimeMS;
         promptRun.Success = false;
-        promptRun.Result = `ERROR: ${error.message}`;
+        promptRun.Result = isRedactedLog ? AIPromptRunner.REDACTED_BLIND_LOG_MARKER : `ERROR: ${error.message}`;
         
         // Set Status and Cancelled based on error type
         if (error.message.includes('cancelled')) {
@@ -636,7 +644,7 @@ export class AIPromptRunner extends BaseModelRunner {
           promptRun.CancellationReason = 'user_requested';
         } else {
           promptRun.Status = 'Failed';
-          promptRun.ErrorDetails = error.message;
+          promptRun.ErrorDetails = isRedactedLog ? AIPromptRunner.REDACTED_BLIND_LOG_MARKER : error.message;
         }
         
         const saveResult = await promptRun.Save({ SaveReturnMode: 'datestamps_only' });
@@ -842,7 +850,8 @@ export class AIPromptRunner extends BaseModelRunner {
     // Load AI Engine to get models and prompt models
     await AIEngine.Instance.Config(false, params.contextUser);
 
-    let executionTasks: any[];
+    // Finding 949: strongly type executionTasks so field-name drift is caught at compile time.
+    let executionTasks: ExecutionTask[];
 
     // If a model is already selected (from hierarchical template composition),
     // create a single task with that model instead of using the planner
@@ -850,11 +859,14 @@ export class AIPromptRunner extends BaseModelRunner {
       // Create a single execution task with the pre-selected model
       executionTasks = [{
         taskId: 'pre-selected',
+        prompt,
         model: existingSelection.model,
+        executionGroup: 0,
+        priority: 1,
         vendorDriverClass: existingSelection.vendorDriverClass,
         vendorApiName: existingSelection.vendorApiName,
-        messages: params.conversationMessages || [],
-        promptText: renderedPromptText,
+        conversationMessages: params.conversationMessages || [],
+        renderedPrompt: renderedPromptText,
         templateMessageRole: params.templateMessageRole || 'system',
         contextUser: params.contextUser
       }];
@@ -1029,6 +1041,9 @@ export class AIPromptRunner extends BaseModelRunner {
     const consolidatedStatus: MJAIPromptRunEntityExtended['Status'] =
       parallelResult.successCount > 0 ? 'Completed' : 'Failed';
 
+    const isConsolidatedRedacted =
+      params.OmitResultAndMessagesInRunLog === true || AIPromptRunner._redactedRunLogs.has(consolidatedPromptRun);
+
     const applyConsolidatedFields = (): void => {
       consolidatedPromptRun.ModelID = selectedModelId;
       if (selectedVendorId) {
@@ -1036,7 +1051,10 @@ export class AIPromptRunner extends BaseModelRunner {
       }
       consolidatedPromptRun.CompletedAt = endTime;
       consolidatedPromptRun.ExecutionTimeMS = parallelResult.totalExecutionTimeMS;
-      consolidatedPromptRun.Result = selectedResult.rawResult || '';
+      // Finding 802: preserve blind-sample redaction on parallel parent consolidated runs.
+      consolidatedPromptRun.Result = isConsolidatedRedacted
+        ? AIPromptRunner.REDACTED_BLIND_LOG_MARKER
+        : (selectedResult.rawResult || '');
       consolidatedPromptRun.TokensUsed = parallelResult.totalTokensUsed;
 
       // Layer 4 instrumentation, same as the single-model path. This path reaches the same
@@ -1061,8 +1079,10 @@ export class AIPromptRunner extends BaseModelRunner {
         }
       }
 
-      // Store the parallel execution summary in the Messages field, with the messages and the allowed template inputs
-      consolidatedPromptRun.Messages = storedMessagesJSON;
+      // Store the parallel execution summary in the Messages field (redacted for blind samples, Finding 802).
+      consolidatedPromptRun.Messages = isConsolidatedRedacted
+        ? JSON.stringify([{ role: 'system', content: AIPromptRunner.REDACTED_BLIND_LOG_MARKER }])
+        : storedMessagesJSON;
 
       // For parallel execution, set rollup fields to match totals
       consolidatedPromptRun.TokensPromptRollup = totalPromptTokens;
@@ -4595,9 +4615,16 @@ export class AIPromptRunner extends BaseModelRunner {
     // (data, templateData) that the run's template-data capture mode allows.
     // Also capture callers that supply conversationMessages directly (e.g. templateMessageRole='none',
     // no rendered system prompt) — otherwise their assembled prompt would never be persisted.
-    const storedMessages = this.storedMessagesJSON(prompt, params, model, systemPromptText, vendorId);
-    if (storedMessages) {
-      promptRun.Messages = storedMessages;
+    // Finding 772: when OmitResultAndMessagesInRunLog is set (e.g., D41 blind-sampled Canon review),
+    // record this promptRun in _redactedRunLogs and store only a fixed redaction marker in Messages.
+    if (params.OmitResultAndMessagesInRunLog === true) {
+      AIPromptRunner._redactedRunLogs.add(promptRun);
+      promptRun.Messages = JSON.stringify([{ role: 'system', content: AIPromptRunner.REDACTED_BLIND_LOG_MARKER }]);
+    } else {
+      const storedMessages = this.storedMessagesJSON(prompt, params, model, systemPromptText, vendorId);
+      if (storedMessages) {
+        promptRun.Messages = storedMessages;
+      }
     }
 
     // Populate new retry tracking columns with initial values
@@ -4766,9 +4793,11 @@ export class AIPromptRunner extends BaseModelRunner {
         // happened, which is the honest value.
         run.ToolCallingMode = GetToolCallingMode(modelResult) ?? null;
         // The prompt this attempt actually sent, when it was rendered again for its own path.
-        const rerenderedMessages = AIPromptRunner._rerenderedMessages.get(modelResult);
-        if (rerenderedMessages) {
-          run.Messages = rerenderedMessages;
+        if (!AIPromptRunner._redactedRunLogs.has(run)) {
+          const rerenderedMessages = AIPromptRunner._rerenderedMessages.get(modelResult);
+          if (rerenderedMessages) {
+            run.Messages = rerenderedMessages;
+          }
         }
         this.applyChatResultFields(run, prompt, modelResult, parsedResult, endTime, executionTimeMS, validationAttempts, cumulativeTokens);
       }
@@ -4828,7 +4857,11 @@ export class AIPromptRunner extends BaseModelRunner {
       resultToSave = JSON.stringify(parsedResult.result);
     }
     
-    promptRun.Result = resultToSave;
+    const isRedactedLog = AIPromptRunner._redactedRunLogs.has(promptRun);
+    promptRun.Result = isRedactedLog ? AIPromptRunner.REDACTED_BLIND_LOG_MARKER : resultToSave;
+    if (isRedactedLog && promptRun.ErrorMessage) {
+      promptRun.ErrorMessage = AIPromptRunner.REDACTED_BLIND_LOG_MARKER;
+    }
 
     // Extract token usage and cost - use cumulative if retries occurred
     if (cumulativeTokens && validationAttempts && validationAttempts.length > 1) {
@@ -4881,20 +4914,46 @@ export class AIPromptRunner extends BaseModelRunner {
       promptRun.TokensCacheWrite = modelResult.data.usage.cacheWriteTokens ?? 0;
     }
 
-    // Save model-specific response details if available
+    // Save model-specific response details if available (redacted for blind samples, Finding 802)
     if (modelResult.modelSpecificResponseDetails) {
-      promptRun.ModelSpecificResponseDetails = JSON.stringify(modelResult.modelSpecificResponseDetails);
+      promptRun.ModelSpecificResponseDetails = isRedactedLog
+        ? JSON.stringify({ redacted: AIPromptRunner.REDACTED_BLIND_LOG_MARKER })
+        : JSON.stringify(modelResult.modelSpecificResponseDetails);
     }
 
-    // Populate retry tracking columns
+    this.applyValidationTrackingFields(
+      promptRun,
+      prompt,
+      modelResult,
+      parsedResult,
+      endTime,
+      executionTimeMS,
+      isRedactedLog,
+      validationAttempts,
+    );
+  }
+
+  /**
+   * Populates validation-retry, cancellation, and error-detail fields on `promptRun`, enforcing
+   * complete blind-sample redaction across every error/validation column (Findings 802 & 832).
+   */
+  private applyValidationTrackingFields(
+    promptRun: MJAIPromptRunEntityExtended,
+    prompt: MJAIPromptEntityExtended,
+    modelResult: ChatResult,
+    parsedResult: { result: unknown; validationResult?: ValidationResult },
+    endTime: Date,
+    executionTimeMS: number,
+    isRedactedLog: boolean,
+    validationAttempts?: ValidationAttempt[],
+  ): void {
+    const marker = AIPromptRunner.REDACTED_BLIND_LOG_MARKER;
     if (validationAttempts && validationAttempts.length > 0) {
-      // Update retry tracking columns
       promptRun.ValidationAttemptCount = validationAttempts.length;
       promptRun.SuccessfulValidationCount = validationAttempts.filter(a => a.success).length;
       promptRun.FinalValidationPassed = parsedResult.validationResult?.Success === true;
       promptRun.LastAttemptAt = endTime;
-      
-      // Calculate total retry duration (excluding first attempt)
+
       if (validationAttempts.length > 1) {
         const firstAttemptTime = validationAttempts[0].timestamp;
         const lastAttemptTime = validationAttempts[validationAttempts.length - 1].timestamp;
@@ -4902,15 +4961,13 @@ export class AIPromptRunner extends BaseModelRunner {
       } else {
         promptRun.TotalRetryDurationMS = 0;
       }
-      
-      // Get final validation error if any
+
       const finalAttempt = validationAttempts[validationAttempts.length - 1];
       if (!finalAttempt.success && finalAttempt.errorMessage) {
-        promptRun.FinalValidationError = finalAttempt.errorMessage.substring(0, 500); // Truncate to fit column
+        promptRun.FinalValidationError = isRedactedLog ? marker : finalAttempt.errorMessage.substring(0, 500);
         promptRun.ValidationErrorCount = finalAttempt.validationErrors?.length || 0;
       }
-      
-      // Find most common validation error
+
       if (validationAttempts.some(a => !a.success)) {
         const errorCounts = new Map<string, number>();
         validationAttempts.forEach(attempt => {
@@ -4919,23 +4976,22 @@ export class AIPromptRunner extends BaseModelRunner {
             errorCounts.set(attempt.errorMessage, count + 1);
           }
         });
-        
+
         if (errorCounts.size > 0) {
           const [commonError] = [...errorCounts.entries()].sort((a, b) => b[1] - a[1])[0];
-          promptRun.CommonValidationError = commonError.substring(0, 255); // Truncate to fit column
+          promptRun.CommonValidationError = isRedactedLog ? marker : commonError.substring(0, 255);
         }
       }
-      
-      // Store detailed attempts in JSON columns
+
       promptRun.ValidationAttempts = JSON.stringify(validationAttempts.map(a => ({
         attemptNumber: a.attemptNumber,
         success: a.success,
-        errorMessage: a.errorMessage,
+        errorMessage: isRedactedLog ? marker : a.errorMessage,
         validationErrorCount: a.validationErrors?.length || 0,
         timestamp: a.timestamp.toISOString(),
         outputLength: a.rawOutput?.length || 0
       })));
-      
+
       promptRun.ValidationSummary = JSON.stringify({
         totalAttempts: validationAttempts.length,
         successfulAttempts: validationAttempts.filter(a => a.success).length,
@@ -4951,44 +5007,41 @@ export class AIPromptRunner extends BaseModelRunner {
         schemaValidationUsed: !!(prompt.OutputExample && prompt.OutputType === 'object'),
         finalValidationErrors: parsedResult.validationResult?.Errors?.map(e => ({
           source: e.Source,
-          message: e.Message,
+          message: isRedactedLog ? marker : e.Message,
           type: e.Type,
-          value: e.Value
+          value: isRedactedLog ? marker : e.Value
         })) || [],
         validationDecision: this.getValidationDecisionDescription(
           parsedResult.validationResult?.Success || false,
           validationAttempts.length,
           promptRun.ValidationBehavior || 'Warn'
         ),
-        jsonRepairInfo: promptRun._jsonRepairInfo || null
+        jsonRepairInfo: isRedactedLog ? (promptRun._jsonRepairInfo ? { redacted: marker } : null) : (promptRun._jsonRepairInfo || null)
       });
     } else {
-      // No validation attempts (possibly skipped validation)
-      promptRun.ValidationAttemptCount = 1; // At least one attempt was made
+      promptRun.ValidationAttemptCount = 1;
       promptRun.SuccessfulValidationCount = parsedResult.validationResult?.Success !== false ? 1 : 0;
       promptRun.FinalValidationPassed = parsedResult.validationResult?.Success !== false;
       promptRun.LastAttemptAt = endTime;
       promptRun.TotalRetryDurationMS = 0;
 
-      // Even without validation, persist JSON repair info if a repair occurred
       if (promptRun._jsonRepairInfo) {
         promptRun.ValidationSummary = JSON.stringify({
-          jsonRepairInfo: promptRun._jsonRepairInfo
+          jsonRepairInfo: isRedactedLog ? { redacted: marker } : promptRun._jsonRepairInfo
         });
       }
     }
 
-    // Success and Status were set by FinalizeRunRecord from the outcome updatePromptRun passed it.
-    // A call the caller cancelled is recorded as cancelled, not as a failed model call.
     if (!modelResult.success && this.IsCallerCancellation(modelResult.errorInfo)) {
       promptRun.Status = 'Cancelled';
       promptRun.Cancelled = true;
       promptRun.CancellationReason = 'user_requested';
     }
 
-    // Set ErrorDetails if failed
     if (!promptRun.Success) {
-      if (!modelResult.success && modelResult.errorMessage) {
+      if (isRedactedLog) {
+        promptRun.ErrorDetails = marker;
+      } else if (!modelResult.success && modelResult.errorMessage) {
         promptRun.ErrorDetails = modelResult.errorMessage;
       } else if (parsedResult.validationResult?.Success === false) {
         promptRun.ErrorDetails = `Validation failed: ${parsedResult.validationResult.Errors?.map(e => e.Message).join(', ')}`;

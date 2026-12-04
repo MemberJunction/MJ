@@ -40,6 +40,7 @@ import { MJAIAgentNoteTypeFormComponent } from "./Entities/MJAIAgentNoteType/mja
 import { MJAIAgentPermissionFormComponent } from "./Entities/MJAIAgentPermission/mjaiagentpermission.form.component";
 import { MJAIAgentPersonaFormComponent } from "./Entities/MJAIAgentPersona/mjaiagentpersona.form.component";
 import { MJAIAgentPromptFormComponent } from "./Entities/MJAIAgentPrompt/mjaiagentprompt.form.component";
+import { MJAIAgentProposalBlindReviewFormComponent } from "./Entities/MJAIAgentProposalBlindReview/mjaiagentproposalblindreview.form.component";
 import { MJAIAgentRelationshipFormComponent } from "./Entities/MJAIAgentRelationship/mjaiagentrelationship.form.component";
 import { MJAIAgentRequestFormComponent } from "./Entities/MJAIAgentRequest/mjaiagentrequest.form.component";
 import { MJAIAgentRequestTypeFormComponent } from "./Entities/MJAIAgentRequestType/mjaiagentrequesttype.form.component";
@@ -1147,6 +1148,7 @@ export class GeneratedForms_SubModule_18 { }
 @NgModule({
 declarations: [
     MJAIAgentModelFormComponent,
+    MJAIAgentProposalBlindReviewFormComponent,
     MJAICredentialBindingFormComponent,
     MJAIModelModalityFormComponent,
     MJAIPromptFormComponent,

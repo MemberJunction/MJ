@@ -919,6 +919,14 @@
       "reason": "NOT NULL reference to an AIAgentLearningCycleProposal row this proc deletes; deleted first."
     },
     {
+      "table": "AIAgentProposalBlindReview",
+      "column": "ProposalID",
+      "references": "AIAgentLearningCycleProposal",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL 1:1 blind-sample holdout reference to an AIAgentLearningCycleProposal row this proc deletes; deleted first (Decision A50/A52)."
+    },
+    {
       "table": "AIAgentLearningCycleProposalSource",
       "column": "SourceGraphEdgeID",
       "references": "GraphEdge",

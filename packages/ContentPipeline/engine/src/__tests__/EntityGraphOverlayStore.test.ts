@@ -4,8 +4,8 @@
  * `MJGraphEdgeEntityServer` can accept the content source's policy-approved `Inferred` edges for a run
  * user who holds no `Graph: Approve Edges` (and nothing outside the save sees the scope).
  */
-import { describe, expect, it } from 'vitest';
-import { ServerOperationScopeManager, type IMetadataProvider, type RunViewParams, type RunViewResult, type UserInfo } from '@memberjunction/core';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ServerOperationScopeManager, WellKnownUserSource, type IMetadataProvider, type RunViewParams, type RunViewResult, type UserInfo } from '@memberjunction/core';
 import { GetGlobalObjectStore } from '@memberjunction/global';
 import {
     CANON_REVIEWER_AGENT_ID,
@@ -35,6 +35,14 @@ const CONCEPT_ID = '9C1E2F00-0000-4000-8000-000000000002';
 const CONTENT_ITEM_ID = '9C1E2F00-0000-4000-8000-000000000003';
 
 const runUser = { ID: '9C1E2F00-0000-4000-8000-0000000000AA', Name: 'Uploader', UserRoles: [] } as unknown as UserInfo;
+
+beforeEach(() => {
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(runUser);
+});
+
+afterEach(() => {
+    vi.restoreAllMocks();
+});
 
 /** What one edge save saw: its field values and whether the pipeline's approval scope was active for its user. */
 interface SaveRecord {
@@ -181,7 +189,9 @@ function makeProvider(
         ]);
     const entities = [
         { ID: ENTITY_IDS.Concepts, Name: 'MJ: Graph Concepts' },
+        { ID: '9C1E2F00-0000-4000-8000-0000000000E8', Name: 'MJ: Graph Edges' },
         { ID: ENTITY_IDS.Items, Name: 'MJ: Content Items' },
+        { ID: '9C1E2F00-0000-4000-8000-0000000000E9', Name: 'MJ: Content Sources' },
         { ID: ENTITY_IDS.Chunks, Name: 'MJ: Content Item Chunks' },
         { ID: ENTITY_IDS.Queries, Name: 'MJ: Queries' },
         { ID: ENTITY_IDS.Graphs, Name: 'MJ: Graphs' },
@@ -198,6 +208,13 @@ function makeProvider(
         }
         if (params.EntityName === 'MJ: Graph Edges') {
             return existingEdgeRows;
+        }
+        if (params.EntityName === 'MJ: Content Items') {
+            return [{ ID: CONTENT_ITEM_ID, ContentSourceID: '9C1E2F00-0000-4000-8000-0000000000C1' }];
+        }
+        if (params.EntityName === 'MJ: Content Sources') {
+            // Finding 707: no SourceTrustTier — proves document backing (not trust tier) qualifies the proposal for review!
+            return [{ ID: '9C1E2F00-0000-4000-8000-0000000000C1', Configuration: JSON.stringify({ GraphOverlay: { Enabled: true } }) }];
         }
         return params.EntityName === 'MJ: Graph Edge Type Endpoints' ? endpoints : [];
     };
@@ -313,7 +330,7 @@ describe('EntityGraphOverlayStore.UpsertEdges', () => {
         ).rejects.toThrow(/MJ: AI Agent Learning Cycle Proposals/);
     });
 
-    it('Finding 426: Add Synonym proposal on concept-to-concept edge targets the matched anchor concept ID', async () => {
+    it('Finding 426 & 707: Add Synonym proposal on concept-to-concept edge targets the matched anchor concept ID and both edge and synonym proposals raise review requests', async () => {
         const saves: SaveRecord[] = [];
         const captures: LedgerCaptures = { proposals: [], requests: [] };
         const OTHER_CONCEPT = '9C1E2F00-0000-4000-8000-000000000099';
@@ -327,6 +344,7 @@ describe('EntityGraphOverlayStore.UpsertEdges', () => {
             Confidence: 0.9,
             Description: 'Related concept with synonym',
             Attributes: { proposedSynonym: 'Grace Window Alias' },
+            SourceContentItemID: CONTENT_ITEM_ID,
         };
         const written = await new EntityGraphOverlayStore().UpsertEdges(
             GRAPH_ID,
@@ -334,12 +352,47 @@ describe('EntityGraphOverlayStore.UpsertEdges', () => {
             [edge],
             'Proposed',
             runUser,
-            makeProvider(saves, [], [], { captures }),
+            makeProvider(saves, [], [], {
+                captures,
+                // Both endpoints still Proposed (not Approved) — proves extracting document source raises the review requests!
+                conceptsById: new Map([
+                    [CONCEPT_ID, { GraphID: GRAPH_ID, Status: 'Proposed' }],
+                    [OTHER_CONCEPT, { GraphID: GRAPH_ID, Status: 'Proposed' }],
+                ]),
+            }),
         );
         expect(written).toBe(1);
         const synProposal = captures.proposals.find((p) => p.ProposalType === 'Add Synonym');
         expect(synProposal).toBeDefined();
         expect(synProposal?.AppliedGraphConceptID).toBe(CONCEPT_ID);
+        expect(captures.proposals).toHaveLength(2);
+        expect(captures.requests).toHaveLength(2);
+        expect(captures.requests.every((r) => r.RequestForUserID === null)).toBe(true);
+    });
+
+    it('Finding 707: Measures (query -> Proposed concept) edge citing its extracting document raises an unassigned review request even without SourceTrustTier', async () => {
+        const saves: SaveRecord[] = [];
+        const captures: LedgerCaptures = { proposals: [], requests: [] };
+        const measuresEdge: SynthesizedGraphEdge = {
+            ...measures(false),
+            SourceContentItemID: CONTENT_ITEM_ID,
+        };
+        const written = await new EntityGraphOverlayStore().UpsertEdges(
+            GRAPH_ID,
+            CONCEPT_ID,
+            [measuresEdge],
+            'Proposed',
+            runUser,
+            makeProvider(saves, MEASURES_ENDPOINTS, [], {
+                captures,
+                conceptsById: new Map([[CONCEPT_ID, { GraphID: GRAPH_ID, Status: 'Proposed' }]]),
+            }),
+        );
+        expect(written).toBe(1);
+        expect(captures.proposals).toHaveLength(1);
+        expect(captures.requests).toHaveLength(1);
+        expect(captures.requests[0].AgentID).toBe(CANON_REVIEWER_AGENT_ID);
+        expect(captures.requests[0].RequestForUserID).toBeNull();
     });
 
     it('Finding 540: refuses Add Synonym proposal when target concept belongs to another graph or does not exist', async () => {
@@ -549,7 +602,9 @@ function makeConceptProvider(
     const persistedEdges = new Map<string, { ID: string; GraphID: string; Status: string }>();
     const entities = [
         { ID: ENTITY_IDS.Concepts, Name: 'MJ: Graph Concepts' },
+        { ID: '9C1E2F00-0000-4000-8000-0000000000E8', Name: 'MJ: Graph Edges' },
         { ID: ENTITY_IDS.Items, Name: 'MJ: Content Items' },
+        { ID: '9C1E2F00-0000-4000-8000-0000000000E9', Name: 'MJ: Content Sources' },
         { ID: ENTITY_IDS.Chunks, Name: 'MJ: Content Item Chunks' },
         { ID: ENTITY_IDS.Graphs, Name: 'MJ: Graphs' },
         ...(options?.includeLedgerEntity === false ? [] : [{ ID: ENTITY_IDS.Proposals, Name: PROPOSAL_LEDGER_ENTITY }]),
@@ -586,6 +641,20 @@ function makeConceptProvider(
             }
             if (params.EntityName === 'MJ: Graph Edge Types') {
                 return viewResult([{ ID: EDGE_TYPE_IDS.SourcedFrom, Name: 'SourcedFrom', GraphID: null, IsDirected: true }]);
+            }
+            if (params.EntityName === 'MJ: Content Item Chunks') {
+                return viewResult([
+                    { ID: '9C1E2F00-0000-4000-8000-0000000000C9', ContentItemID: CONTENT_ITEM_ID },
+                    { ID: '9C1E2F00-0000-4000-8000-0000000000C1', ContentItemID: CONTENT_ITEM_ID },
+                    { ID: '9C1E2F00-0000-4000-8000-0000000000C2', ContentItemID: CONTENT_ITEM_ID },
+                    { ID: '9C1E2F00-0000-4000-8000-0000000000C3', ContentItemID: CONTENT_ITEM_ID },
+                ]);
+            }
+            if (params.EntityName === 'MJ: Content Items') {
+                return viewResult([{ ID: CONTENT_ITEM_ID, ContentSourceID: '9C1E2F00-0000-4000-8000-0000000000C1' }]);
+            }
+            if (params.EntityName === 'MJ: Content Sources') {
+                return viewResult([{ ID: '9C1E2F00-0000-4000-8000-0000000000C1', Configuration: JSON.stringify({ GraphOverlay: { Enabled: true } }) }]);
             }
             return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
         },
@@ -772,6 +841,7 @@ describe('EntityGraphOverlayStore.UpsertConcept', () => {
         expect(txEvents).toEqual({ commits: 1, rollbacks: 0 });
         expect(edgeSaves).toHaveLength(1);
         expect(edgeSaves[0].InitialProvToken).toBeTruthy();
+        expect(captures.requests).toHaveLength(2); // 1 for initial SourcedFrom edge + 1 for concept proposal (Finding 707)
         expect(captures.requests.every((r) => r.RequestForUserID === null)).toBe(true);
         expect(captures.requests.every((r) => !String(r.Request).includes('Grace Period'))).toBe(true);
 

@@ -293,9 +293,10 @@ def _unique_constraints_nulls_not_distinct(node: exp.Expression) -> exp.Expressi
 
 
 def _rewrite_insert_booleans(node: exp.Expression) -> exp.Expression:
-    """In `INSERT INTO t (…cols…) VALUES (…)`, coerce 1/0 → TRUE/FALSE for any column
-    known to be BIT/BOOLEAN (file-level + MJ_EXTRA_BIT_COLS registry). SS seeds bit
-    columns with 1/0; PG won't implicitly cast integer → boolean, so the INSERT aborts."""
+    """In `INSERT INTO t (…cols…) VALUES (…)` and `INSERT INTO t (…cols…) SELECT …`, coerce
+    1/0 → TRUE/FALSE for any column known to be BIT/BOOLEAN (file-level + MJ_EXTRA_BIT_COLS
+    registry). SS seeds bit columns with 1/0; PG won't implicitly cast integer → boolean, so
+    the INSERT aborts."""
     if not isinstance(node, exp.Insert) or not isinstance(node.this, exp.Schema):
         return node
     tbl = node.this.this
@@ -307,19 +308,37 @@ def _rewrite_insert_booleans(node: exp.Expression) -> exp.Expression:
     if not bool_pos:
         return node
     values = node.expression
-    if not isinstance(values, exp.Values):
-        return node
-    for tup in values.expressions:
-        if not isinstance(tup, exp.Tuple):
-            continue
+    if isinstance(values, exp.Values):
+        for tup in values.expressions:
+            if not isinstance(tup, exp.Tuple):
+                continue
+            for i in bool_pos:
+                if i < len(tup.expressions):
+                    v = tup.expressions[i]
+                    if isinstance(v, exp.Literal) and not v.is_string and v.name in ("0", "1"):
+                        tup.set("expressions", [
+                            (exp.true() if v.name == "1" else exp.false()) if j == i else e
+                            for j, e in enumerate(tup.expressions)
+                        ])
+    elif isinstance(values, exp.Select):
+        exprs = list(values.expressions)
+        changed = False
         for i in bool_pos:
-            if i < len(tup.expressions):
-                v = tup.expressions[i]
+            if i < len(exprs):
+                v = exprs[i]
                 if isinstance(v, exp.Literal) and not v.is_string and v.name in ("0", "1"):
-                    tup.set("expressions", [
-                        (exp.true() if v.name == "1" else exp.false()) if j == i else e
-                        for j, e in enumerate(tup.expressions)
-                    ])
+                    exprs[i] = exp.true() if v.name == "1" else exp.false()
+                    changed = True
+                elif (
+                    isinstance(v, exp.Alias)
+                    and isinstance(v.this, exp.Literal)
+                    and not v.this.is_string
+                    and v.this.name in ("0", "1")
+                ):
+                    v.set("this", exp.true() if v.this.name == "1" else exp.false())
+                    changed = True
+        if changed:
+            values.set("expressions", exprs)
     return node
 
 
