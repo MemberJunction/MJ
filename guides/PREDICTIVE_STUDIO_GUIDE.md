@@ -59,6 +59,7 @@ This guide ties together the packages that each document one layer:
 16. [The Business-User Experience](#16-the-business-user-experience)
 17. [Roadmap / future phases](#17-roadmap--future-phases)
 18. [The Studio UI](#18-the-studio-ui)
+- [Setting up Predictive Studio](#setting-up-predictive-studio)
 19. [Getting started — train and score a model](#19-getting-started--train-and-score-a-model)
 20. [Quick reference — what's built](#20-quick-reference--whats-built)
 
@@ -1621,6 +1622,27 @@ Predictive Studio is an MJ Explorer dashboard built to the ng-dashboards world-c
 - **Lazy load**: `PredictiveStudioDashboardsModule` is exported via the `./predictive-studio-dashboards.module` subpath in the dashboards `package.json`; `LoadPSPredictionsResource()`, `LoadPSStudioResource()` and `LoadPSModelsResource()` are the tree-shaking anchors; the ClassFactory resolves the three resource drivers to the code-split chunk on demand.
 
 The HTML option mockups that informed the pinned designs are at [`plans/predictive-studio/mockups/`](../plans/predictive-studio/mockups/).
+
+---
+
+## Setting up Predictive Studio
+
+Before Predictive Studio can train a model or let the Model Development Agent draft and present a plan on a fresh MemberJunction install, four server/admin prerequisites must be in place:
+
+1. **Storage (`PS_STORAGE_PROVIDER` and `STORAGE_LOCAL_ROOT`).** Predictive Studio writes every Training Snapshot and trained model artifact through the `MJ: File Storage Providers` row named by `PS_STORAGE_PROVIDER` (default: `Local File System`, selected by name regardless of `IsActive`).
+   - **Single-host install (default):** set `STORAGE_LOCAL_ROOT` on the MJAPI server to a writable directory on disk. MJAPI and the Python sidecar must share that host and disk because local storage passes `file://` URLs.
+   - **Multi-host or remote-sidecar install:** configure a cloud storage provider (S3, Azure Blob, Google Cloud Storage, etc.) and set `PS_STORAGE_PROVIDER` to that provider's `Name` in `MJ: File Storage Providers`.
+2. **Python ML sidecar (`npm run setup:python` or `PREDICTIVE_STUDIO_SIDECAR_URL`).**
+   - **Managed mode (default, Docker-free):** `MLSidecar` spawns the bundled FastAPI service locally on demand. From an installed `@memberjunction/predictive-studio-sidecar` npm package (which ships `scripts/setup-python.mjs` alongside `dist/` and `src/python/`), run:
+     ```bash
+     npm run setup:python
+     ```
+     In an MJ workspace checkout, run `pnpm --filter @memberjunction/predictive-studio-sidecar run setup:python`. This creates `.venv/` using CPython 3.11 or 3.12 (pass `-- --python <path>` if needed) and installs `src/python/requirements.txt`. On macOS, also install OpenMP (`brew install libomp`; on Linux, `libgomp1`). Alternatively, set `PREDICTIVE_STUDIO_PYTHON` to a Python 3.11/3.12 executable that already has the sidecar's pinned requirements installed.
+   - **Remote mode:** run the FastAPI sidecar service separately and set `PREDICTIVE_STUDIO_SIDECAR_URL` (for example `http://predictive-studio-sidecar:8000`) on MJAPI. `MLSidecar` connects over HTTP and never spawns a local Python process.
+3. **AI vendor keys (Gemini is enough).** The Model Development Agent and its three planning sub-agents (`Goal Analyst`, `Data Scout`, `Experiment Designer`) rank `Gemini 4 Hydrogen` (Google) first in their prompt model lists (`metadata/prompts/.model-development-agent-prompts.json`). Setting `AI_VENDOR_API_KEY__GEMINILLM` on MJAPI is enough to run the full conversational planning and reporting flow (OpenAI `AI_VENDOR_API_KEY__OPENAILLM`, Vertex AI, and Anthropic `AI_VENDOR_API_KEY__ANTHROPICLLM` are configured as fallbacks; the `Pipeline Builder` sub-agent runs deterministic TypeScript with no LLM calls).
+4. **Enabling the Predictive Studio app for users (`MJ: User Applications`).** The `Predictive Studio` application ships with `DefaultForNewUser = false` (`metadata/applications/.predictive-studio-application.json`), so new users do not see it in MJ Explorer until an administrator assigns it. Grant each user access by adding an `MJ: User Applications` row linking that user to the `Predictive Studio` application (via MJ Explorer's Admin / Users screen or metadata). Once granted, the Predictions, Studio, and Models surfaces—and deep links from Chat to trained models—open for that user.
+
+**What the readiness preflight message means.** Before the Model Development Agent calls any planning sub-agent, profiles data, or presents a plan for approval (checked on the first turn and again before presenting a plan), `PredictiveStudioReadiness.Check` tests storage writability (`StorageProviderArtifactStore.AssertWritable`) and sidecar readiness (`MLSidecar.Readiness`, which checks `PREDICTIVE_STUDIO_SIDECAR_URL` reachability or `PREDICTIVE_STUDIO_PYTHON` / bundled `.venv` without starting the sidecar). If any check fails, the agent stops immediately with a Chat reply naming the missing setting(s)—`STORAGE_LOCAL_ROOT`, `PS_STORAGE_PROVIDER`, or `PREDICTIVE_STUDIO_SIDECAR` (`npm run setup:python`, `PREDICTIVE_STUDIO_PYTHON`, `PREDICTIVE_STUDIO_SIDECAR_URL`)—and pointing to this section (`guides/PREDICTIVE_STUDIO_GUIDE.md#setting-up-predictive-studio`), so no sub-agent runs and no approval is spent on a build that cannot run.
 
 ---
 
