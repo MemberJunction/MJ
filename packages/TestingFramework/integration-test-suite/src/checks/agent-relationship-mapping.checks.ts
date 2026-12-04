@@ -1,5 +1,5 @@
 /**
- * agent-relationship-mapping.checks.ts — the 'agent-relationship-mapping' bundle (IT218).
+ * agent-relationship-mapping.checks.ts — the 'agent-relationship-mapping' bundle (IT223).
  *
  * Deterministic, server-transport, zero-LLM. A Flow parent reaches a sub-agent through its
  * `MJ: AI Agent Relationships` row, so row resolution, the input mapping, the sub-agent's starting
