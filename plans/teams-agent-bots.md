@@ -16,14 +16,15 @@ Every bot is an MJ record. `mj.config.cjs` only turns the Teams extension on. It
 - The table `MJ: Messaging Bots`, with secrets in MJ Credentials.
 - MJAPI runs one Bot Framework adapter for each bot, on one route that takes a path value.
 - A one-time import of the existing environment settings into the main bot record.
-- Remote operations to set up, check, package and delete bots.
-- Explorer: a Chat Apps tab, a publish dialog, and a "Publish to Teams" button on the agent form.
+- Remote operations to set up, check, package and delete bots, and to get bot icons.
+- Explorer: a Chat Apps tab with the live state of each bot, a publish panel, an edit panel, and a "Publish to Teams" button on the agent form.
+- Bot icons made from the agent's MJ icon, for Teams app packages and for Slack messages.
 - A single-agent mode in the Teams app package generator, and records mode in `mj teams manifest`.
 
 ### Out of scope
 
 - Microsoft 365 Copilot custom engine agents. A later PR adds them after a live Copilot test.
-- Slack bots. The table has a `Platform` column, but only `Teams` is allowed.
+- Slack bot records. The table has a `Platform` column, but only `Teams` is allowed. Slack messages get agent icons (see "Bot icons").
 - Making the Azure Bot or uploading the app to Teams from MJ. Both stay manual, because MJ would need broad Microsoft Graph rights to do them.
 
 ## Architecture
@@ -92,9 +93,9 @@ export interface IMessagingBotAppSettings {
     FullName?: string | null;           // at most 100 characters
     ShortDescription?: string | null;   // at most 80 characters
     FullDescription?: string | null;    // at most 4000 characters
-    ColorIconPngBase64?: string | null; // 192×192 PNG
     Scopes?: Array<'personal' | 'team' | 'groupChat'> | null;
     RequestFileUploadPermission?: boolean | null;
+    SendArtifactFiles?: boolean | null; // file buttons on answers, default false
 }
 ```
 
@@ -187,10 +188,19 @@ The extension registers `POST {RootPath}` and `POST {RootPath}/:bot`, with one h
 - `AllowedAgentIDs` is not set. The agent run gets no allow-list, so the agent's sub-agent steps, task graphs and handoffs work the same as in Explorer.
 - MJ agent permissions apply to every agent that is used.
 
+### Artifact files
+
+- `SendArtifactFiles` of each adapter comes from its bot record (`AppSettings.SendArtifactFiles`). A value in the Teams extension settings is ignored. The main bot without a record sends no files.
+- When it is on, an answer that has an artifact gets a button for each export file type, in 1:1 chats, channels and group chats.
+- The file is made with the MJ permissions of the person who selects a button. Teams's upload card always goes to that person's 1:1 chat with the same bot, and the file is saved to their OneDrive.
+- A click in a channel or group chat:
+  - The person must match an active MJ user by email. The service account is never used. Otherwise the bot replies in the thread that the account does not match.
+  - The bot uses the 1:1 chat that it saved for that MJ user. If there is none, the bot replies in the thread: open a 1:1 chat with the bot, then select the button again.
+
 ### Changes while MJAPI runs
 
 - `MessagingBotEngine` reports saves and deletes. `TeamsBotHost` also watches `MJ: Credentials` events for the credential IDs that bots use.
-- A changed bot is rebuilt and replaces its map entry. Requests already in progress finish on the old adapter.
+- A changed bot is rebuilt and replaces its map entry. The fields that cause a rebuild are the name, agent, app ID, credential, path, status and `AppSettings.SendArtifactFiles`. Requests already in progress finish on the old adapter.
 - A disabled or deleted bot leaves the map.
 - If a rebuild fails, the bot leaves the map and the error is logged.
 - When the main bot changes, MJAPI registers the sender again and restarts the job alerts with the new adapter.
@@ -199,6 +209,8 @@ The extension registers `POST {RootPath}` and `POST {RootPath}/:bot`, with one h
 ### Status
 
 The extension status lists each bot's name, path and state: `Running`, `Disabled`, or `Failed` with the reason.
+
+`MessagingBots.GetSetupInfo` returns these states, so the Chat Apps tab can show them. MJServer reads them from the health check of the running Teams extension (through `GetServerExtensionLoader()`), with a type check on the result, because MJServer does not depend on MessagingAdapters. With more than one MJAPI server, the states come from the server that answers.
 
 ## Remote operations
 
@@ -210,11 +222,12 @@ The operations are declared in `metadata/remote-operations/`, with types in `met
 
 | Key | Input | Output | What it does |
 |---|---|---|---|
-| `MessagingBots.GetSetupInfo` | none | `TeamsEnabled`, `EndpointBaseURL`, `PublisherDetails` | Finds the Teams extension's `RootPath` in the server extensions and builds the URL with `ApiRoute(rootPath, { absolute: true })` |
+| `MessagingBots.GetSetupInfo` | none | `TeamsEnabled`, `EndpointBaseURL`, `PublisherDetails`, `BotStates` | Finds the Teams extension's `RootPath` in the server extensions and builds the URL with `ApiRoute(rootPath, { absolute: true })`. `BotStates` has the path, state and reason of each bot (see "Status") |
 | `MessagingBots.CheckLogin` | `BotID`, or `AppID` + `TenantID` + `ClientSecret` | `Success`, `Message` | Asks `login.microsoftonline.com/<tenant>/oauth2/v2.0/token` for a token with the scope `https://api.botframework.com/.default`. On failure, returns Microsoft's error text |
 | `MessagingBots.Save` | `BotID` (empty = new), `AgentID` (empty = main bot), `Name`, `AppID`, `TenantID`, `ClientSecret` (empty on update = keep), `AppSettings` | `BotID`, `Path`, `EndpointURL` | Checks the input, makes the path, and saves the credential and the bot in one transaction |
 | `MessagingBots.BuildAppPackage` | `BotID` | `FileName`, `ZipBase64`, `AppVersion` | Runs the shared package step |
 | `MessagingBots.Delete` | `BotID` | `Deleted` | Deletes the bot and its credential in one transaction |
+| `MessagingBots.GetIcon` | `AgentID` | `PngBase64`, `Source` (`Logo`, `FontAwesome` or `MJ`) | Makes the agent's 192×192 color icon with the icon function (see "Bot icons") |
 
 `Save` checks:
 - `AppID` is a GUID.
@@ -222,7 +235,6 @@ The operations are declared in `metadata/remote-operations/`, with types in `met
 - `AppID` is not used by another bot.
 - The agent is active and can be run directly.
 - The names and descriptions are within the Teams lengths.
-- The icon is a 192×192 PNG.
 
 `Save` makes the path from the agent name. It changes the name to lowercase, changes each run of other characters to a hyphen, and removes hyphens at the start and end. If the path is taken, it adds `-2`, `-3` and so on. An existing bot keeps its path.
 
@@ -230,23 +242,63 @@ Disabling a bot is a normal entity update of `Status`.
 
 ## Explorer
 
-- **`@memberjunction/ng-messaging-bots`** (`packages/Angular/Generic/messaging-bots`) holds `MessagingBotDialogComponent`. It is a shared component with no routing.
-- **The Communication dashboard** gets a **Chat Apps** tab. It lists each bot with its status, agent and endpoint URL. From it you can:
-  - add the main bot or an agent bot;
-  - edit, disable or delete a bot;
-  - download its app package;
-  - edit the publisher details through `ApplicationSettingEngine`.
-- **The AI Agent form** gets a **Publish to Teams** button that opens the dialog with the agent set. When the agent already has a bot, the form shows "In Teams" and **Download app package**.
-- **The dialog** has these fields:
-  - **From Azure:** Microsoft App ID, Tenant ID (filled in from the publisher details) and Client secret, plus a **Check** button that calls `CheckLogin`.
-  - **Endpoint URL:** read only, with a Copy button.
-  - **Teams app:** name, short description and full description (filled in from the agent), color icon upload, and where the app can be used (default: 1:1 chat and teams).
-- **If the publisher details are not set,** the dialog shows a warning with a link to the Chat Apps tab.
-- **Icons:**
-  - If the agent's `LogoURL` is a 192×192 PNG data URL, it is the default color icon.
-  - Otherwise the MJ icon is the default.
-  - The server never fetches a URL.
-- **Download** turns `ZipBase64` into a file in the browser.
+`@memberjunction/ng-messaging-bots` (`packages/Angular/Generic/messaging-bots`) holds the components. They have no routing.
+
+| Component | Job |
+|---|---|
+| `mj-messaging-bot-list` | The Chat Apps page, shown in the Chat Apps tab of the Communication dashboard |
+| `mj-messaging-bot-publish-panel` | `mj-slide-panel` with the 4 publish steps |
+| `mj-messaging-bot-edit-panel` | `mj-slide-panel` to edit one bot |
+| `mj-teams-publisher-dialog` | `mj-dialog` for the publisher details |
+| `mj-messaging-bot-icon` | The agent icon in HTML: the logo, else the Font Awesome icon on the accent color, else the MJ icon |
+
+The form logic is in `messaging-bot-form.ts`. The row logic (state chip, reason and menu items) is in `bot-row-view.ts`. Both are plain functions with unit tests.
+
+### Chat Apps page
+
+- **Setup strip:** whether Teams is on, with the number of bots that run or need attention; the endpoint base URL with a Copy button; whether the publisher details are complete.
+- **Bots:** one row for each bot, with the main bot first. A row shows the icon, name, agent, live state (`Running`, `Disabled` or `Failed`), endpoint path with a Copy button, an "Export files" tag when `SendArtifactFiles` is on, and the app version.
+  - The "…" menu (`mj-menu`) has Edit, Copy endpoint URL, Download app package, Disable or Enable, and Delete.
+  - A failed bot shows its reason under the row, with a **Fix login** button. It opens the edit panel with the secret field open.
+  - Delete asks with `MJConfirmService.ConfirmDelete`.
+  - A refresh button loads the states again. The page also loads them after each save, enable, disable and delete.
+  - With no bots, the page shows `mj-empty-state` with a **Publish a bot** button.
+- **Publisher details card:** the saved values, and **Edit**, which opens the publisher dialog.
+- **Ready to publish card:** active agents that can run directly and have no bot. **Publish** opens the publish panel at step 2 with that agent.
+- **Publish an agent** opens the publish panel at step 1.
+
+### Publish panel
+
+1. **Agent:** a search field and the active agents that can run directly. An agent that has a bot shows "In Teams" and cannot be chosen. With no main bot, **Main bot (all agents)** is first.
+2. **Connect:** the Azure steps (make an Azure Bot with Single Tenant, set its messaging endpoint to the URL shown with a Copy button, turn on the Teams channel, make a client secret) and a link to the Azure portal. Fields: Microsoft App ID, Tenant ID (filled in from the publisher details) and Client secret. **Check login** calls `CheckLogin`.
+3. **Teams app:** a preview tile with the icon from `GetIcon`, the publisher name and the short description. Fields: short name, short description and full description (filled in from the agent, with character counts), where the app can be used (default: 1:1 chats and team channels), and the **Send export files** switch (`AppSettings.SendArtifactFiles`, default off). **Save and start the bot** calls `Save`.
+4. **Install:** the bot state, **Download** for the app package, and the steps to upload it to Teams.
+
+- **Continue** is on only when the required fields of the step are filled.
+- `Save` errors show at their fields. Errors with no field show at the top of the panel.
+- If the publisher details are not set, step 3 shows a warning with a button that opens the publisher dialog.
+
+### Edit panel
+
+- **Header:** icon, name, live state, agent and app version, with **Download app package** and **Disable** or **Enable**.
+- **Connection:** the endpoint URL with Copy; the App ID with **Change**, which also opens the secret field, because `Save` needs the secret of a new app ID; the tenant and the secret as "Saved" with **Replace**, which opens the field; **Check login**.
+- **Teams app:**
+  - The Icon row: the icon from `GetIcon` and its source, for example "From the agent's Font Awesome icon. To change it, change the agent's logo or icon, then download the package again."
+  - The texts and where the app can be used. Changed fields are marked.
+  - A note says that Teams gets the texts and the icon from the package, so you download it again after a change.
+- **Send export files** switch.
+- **Delete this bot**, with `ConfirmDelete`. The text says that the Azure Bot and the Teams app stay.
+- **Footer:** **Save changes**, **Cancel**, and the number of unsaved changes.
+
+### Publisher dialog
+
+Publisher name (at most 32 characters), website, privacy and terms URLs (`https://`), default tenant ID, and icon color (5 color buttons and a `#RRGGBB` field, with an icon preview). Each field shows its error under it. **Save** is off while a field has an error. It saves through `ApplicationSettingEngine`.
+
+### AI Agent form
+
+The **Publish to Teams** button opens the publish panel at step 2 with the agent. When the agent already has a bot, the form shows "In Teams" and the button opens the edit panel.
+
+**Download** turns `ZipBase64` into a file in the browser.
 
 ## Package generator and CLI
 
@@ -260,16 +312,53 @@ Disabling a bot is a normal entity update of `Status`.
      - **Main bot:** today's names, descriptions and command menu (`agents`, `new` and up to 34 agent commands).
      - **Agent bot:** `ForSingleAgent`. The names come from `AppSettings` or the agent's `Name`, and the descriptions from `AppSettings` or the agent's `Description`.
      - **Scopes:** from `AppSettings`, else `personal` and `team`.
-  3. Sets the icons: the color icon from `AppSettings`, else the MJ icon. The outline icon is always the MJ icon.
+  3. Sets the icons with the icon function (see "Bot icons").
   4. Sets the version with `NextAppVersion(bot.AppVersion)` and saves the bot.
   5. Returns the zip and `TeamsAppPackageFileName(manifest)`.
 
 ### `mj teams manifest`
 
 - **Records mode (default).** No flag builds the main bot's package; `--agent "<name>"` builds the package of that agent's bot. Both use `BuildMessagingBotAppPackage`.
-- **Overrides.** Today's flags override record values for that run. Only `--app-version` is saved. `--app-version`, `--bot-id` and the publisher flags are optional.
+- **Overrides.** Today's flags override record values for that run. Only `--app-version` is saved. `--app-version`, `--bot-id` and the publisher flags are optional. `--color-icon` and `--outline-icon` set the icons for that run.
 - **Flags-only mode.** `--bot-id` with the publisher flags builds the package as before, without records.
 - **No record and no `--bot-id`:** the command stops with "No Teams main bot found. Start MJAPI once to import it, or add it in Explorer > Communication > Chat Apps."
+
+## Bot icons
+
+### Which icon
+
+For an agent bot, MJ uses the first of these that exists. Teams packages, `GetIcon` and Slack messages use the same rule.
+
+1. The `mj teams manifest` flags `--color-icon` and `--outline-icon`.
+2. The agent's `LogoURL`: a data URL or an `https://` URL, in PNG, JPEG, GIF, WebP or SVG.
+   - Color icon (192×192): the logo, centered and scaled to fit, on a transparent background.
+   - Outline icon (32×32): the logo's shape in white on a transparent background. A logo with no transparent pixel gives the MJ outline icon.
+3. The agent's `IconClass`, when it names a Font Awesome Free 6 icon:
+   - The style comes from `fa-solid` or `fas`, `fa-regular` or `far`, and `fa-brands` or `fab`. No style means solid. A Pro-only style (`fa-light`, `fa-thin`, `fa-duotone`) uses the solid icon of the same name.
+   - Older names work (`fa-search` gives `magnifying-glass`), from the aliases in `metadata/icon-families.json`. Other `fa-` words, such as `fa-fw` or `fa-lg`, are ignored.
+   - Color icon: the icon in white, centered, on the accent color (the publisher `AccentColor`, else `#0076B6`).
+   - Outline icon: the icon in white on a transparent background.
+4. Else, the MJ icons. This includes custom classes such as `mj-icon-betty`.
+
+The main bot uses the MJ icons, unless the CLI flags are given.
+
+### The icon function
+
+- It is in `@memberjunction/teams-app-manifest`. It takes the agent ID, `LogoURL`, `IconClass` and the accent color. It returns the color PNG, the outline PNG and the source (`Logo`, `FontAwesome` or `MJ`).
+- It draws with `@resvg/resvg-js` and reads the icon SVGs from `@fortawesome/fontawesome-free` 6.7.2. Both are dependencies of the package.
+- `@resvg/resvg-js` is a native binary that can be missing on a platform. It loads once, at the first icon, behind a memoized promise in a try/catch, with a comment that gives this reason. If it cannot load, MJ logs one warning and uses the MJ icons.
+- The function never throws. On a problem it logs a warning with the agent name and the reason, and uses the MJ icons.
+- **Logo download:** `https://` only, also after redirects. At most 5 seconds and 2 MB. The content type must be one of the image types above.
+- **Cache:** one entry in memory for each agent, keyed by a hash of `LogoURL`, `IconClass` and the accent color. A changed key makes the icons again, so an `https://` logo is downloaded once for each change.
+
+### Slack
+
+- The Slack extension adds `GET {RootPath}/agent-icons/:agentID.png`, for example `/webhook/slack/agent-icons/<id>.png?v=<key>`. It needs no MJ login and is outside the Slack signature check.
+  - An active agent gets its 192×192 color icon, with `Content-Type: image/png` and `Cache-Control: public, max-age=86400`. If the icon cannot be made, the route returns the MJ color icon.
+  - An unknown or inactive agent gets 404.
+  - `v` is the cache key, so a changed icon gets a new URL. Slack keeps images by URL. The key needs no drawing.
+- The Slack adapter sends this URL as `icon_url` (with `chat:write.customize`) when MJAPI's public URL from the server extension context starts with `https://`. Otherwise it keeps the old rule: the agent's `LogoURL` when it is an `https://` URL.
+- Anyone who has an agent ID can get that agent's icon. Agent IDs are random UUIDs, and icons are not secret.
 
 ## Errors
 
@@ -285,6 +374,11 @@ Disabling a bot is a normal entity update of `Status`.
 | `BuildAppPackage` without publisher details | An error that names the missing fields |
 | `CheckLogin` fails | Microsoft's error text, for example `AADSTS7000215` |
 | The caller has no permission | The operation refuses it |
+| An agent icon cannot be made (bad URL, download limit, unknown file type, unknown icon name) | A warning with the agent name and the reason. The MJ icons are used. The package build does not fail |
+| `@resvg/resvg-js` cannot load | One warning. All bots use the MJ icons. MJAPI runs |
+| Slack icon route for an unknown or inactive agent | 404 |
+| `GetIcon` for an unknown agent | "The agent was not found." |
+| The Teams extension health check cannot be read | `BotStates` is empty. The page shows the record status only |
 
 A wrong secret does not stop a bot from starting, because the SDK gets tokens only when it sends. The **Check** button finds a wrong secret before you save.
 
@@ -301,6 +395,8 @@ Each test is written first and seen to fail before the code is written.
     - the run gets no allow-list, so a task graph that names sub-agents is not refused.
   - Changes: a saved bot rebuilds only itself, a disabled bot leaves the map, a credential change rebuilds its bot, and a main bot change registers the sender again.
   - Import: it runs once, it does not run when a main bot exists, and a failed save falls back to the env values.
+  - Slack `icon_url`: the route URL when the public URL is `https://`, else the `https://` logo, else none.
+  - The Slack icon route returns a PNG with the cache header for an active agent, and 404 for an unknown or inactive agent.
 - **MJServer operations**
   - Each `Save` check, including a path collision.
   - A failed bot save leaves no credential.
@@ -310,19 +406,28 @@ Each test is written first and seen to fail before the code is written.
   - `CheckLogin` returns Microsoft's error, with the request faked.
   - `Delete` removes both rows.
   - `GetSetupInfo` respects the API base path.
+  - `GetSetupInfo` returns `BotStates` from the health check, and an empty list for bad health data.
+  - `GetIcon` returns the PNG and its source, and refuses an unknown agent.
   - A caller without permission is refused.
 - **TeamsAppManifest**
   - `ForSingleAgent` gives a menu with only `new`.
   - `NextAppVersion` works.
-  - The shared step uses the agent's names and the uploaded icon.
+  - The shared step uses the agent's names and puts the agent icons in the zip.
+  - Icons: the source order (CLI flags, logo, Font Awesome icon, MJ icons).
+  - Font Awesome classes: style and name, an older name, a Pro style, an ignored word such as `fa-fw`, an unknown name, and a custom class.
+  - The color PNG is 192×192 and the outline PNG is 32×32. Each outline pixel is white or transparent. A logo with no transparent pixel gives the MJ outline icon.
+  - Logo download with a fake fetch: `http`, too large, wrong type, timeout, and a redirect to `http`.
   - It stops when the publisher details are missing.
+- **ng-messaging-bots**
+  - `bot-row-view.ts`: the state chip, the reason and the menu items for each state.
+  - The rule that turns **Continue** on for each publish step.
 - **MJCLI**
   - Records mode and `--agent`.
   - Overrides, and the saved `--app-version`.
   - Flags-only mode.
   - The "no main bot" message.
 - **Integration tier (deterministic):** a bundle that runs Save → BuildAppPackage → Delete against the database and checks that a UI-role user is refused. The test environment needs an encryption key.
-- **Explorer regression test** (`metadata-optional/regression-test`): open Chat Apps, add an agent bot, and see its endpoint URL.
+- **Explorer regression test** (`metadata-optional/regression-test`): open Chat Apps, publish an agent bot through the publish panel, and see its endpoint URL.
 - **Gates:** `check:guards` and `check:standards`.
 - **Live test on a clean database:**
   1. Import the main bot from the env values, then check that DMs and job alerts still work.
@@ -330,6 +435,8 @@ Each test is written first and seen to fail before the code is written.
   3. Upload the zip to Teams and chat with Sage.
   4. Check one handoff.
   5. Change the secret while MJAPI runs.
+  6. The Teams app shows the agent icon.
+  7. A Slack reply shows the agent icon, when a Slack app is set up.
 
 ## Admin setup
 
@@ -340,39 +447,37 @@ Each test is written first and seen to fail before the code is written.
 3. Set up an encryption key for MJ field-level encryption.
 4. Make the MJ user named by `ContextUserEmail`.
 5. In Explorer > Communication > Chat Apps, fill in the publisher details.
-6. Add the main bot with its Azure Bot's app ID, tenant ID and secret. An install that already has the env values gets the main bot from the import.
+6. Publish the main bot: in the publish panel, step 1 lists **Main bot (all agents)** first. An install that already has the env values gets the main bot from the import.
 
 ### For each agent
 
-1. **In Azure:**
+1. **In Explorer,** select **Publish an agent** in Communication > Chat Apps, or **Publish to Teams** on the agent form.
+2. **Step 2 (Connect):** follow the Azure steps in the panel:
    1. Make an Azure Bot.
-   2. Copy the Microsoft App ID and App Tenant ID.
-   3. Make a client secret.
-   4. Turn on the Microsoft Teams channel.
-2. **In Explorer,** on the agent form, select **Publish to Teams**:
-   1. Enter the three values.
-   2. Select **Check**, then **Publish**.
-   3. Copy the endpoint URL.
-3. **In Azure,** paste the endpoint URL into the Azure Bot's messaging endpoint.
-4. **In Explorer,** select **Download app package**.
-5. **In the Teams admin center,** upload the zip.
+   2. Paste the endpoint URL from the panel into its messaging endpoint.
+   3. Turn on the Microsoft Teams channel.
+   4. Make a client secret.
+
+   Then enter the App ID, tenant ID and secret, and select **Check login**.
+3. **Step 3:** check the Teams app texts and the icon, then select **Save and start the bot**.
+4. **Step 4:** download the app package and upload it in Teams or in the Teams admin center.
 
 ## Delivery
 
-- **Order:** the connector PR (`CB-teams-notification-dm`), then the notification channel PR (`CB-teams-notification-channel`), then this PR.
-- **Branch:** `CB-teams-agent-bots`, in the worktree `~/workplace/MJ-teams-bots`. It is cut from the committed channel branch and rebased onto `next` after the two PRs merge.
+- **Order:** the connector PR (`CB-teams-notification-dm`), then the notification channel PR (`CB-teams-notification-channel`). This branch goes into the channel PR.
+- **Branch:** `CB-teams-agent-bots`, in the worktree `~/workplace/MJ-teams-bots`. It is cut from the committed channel branch and merges into it.
 - **Database:** `MJ_6_3_CLEAN_teams_bots`, built clean.
 - **Migration:** one T-SQL migration in `migrations/v6/`, named for the next release, with the CodeGen output appended. The PostgreSQL migration is made at release time.
 - **Metadata:**
   - the entity permissions;
-  - the five remote operations and their types;
+  - the six remote operations and their types;
   - the `IMessagingBotAppSettings` JSON type.
 - **Changeset:** `minor`. It lists every changed package.
 - **Packages:**
   - core-entities: the engine and the entity subclass;
-  - MessagingAdapters;
+  - MessagingAdapters, including the Slack icon route;
   - MJServer;
-  - TeamsAppManifest;
+  - TeamsAppManifest, including the icon function and its two new dependencies;
   - MJCLI;
   - the new `ng-messaging-bots`;
   - the Explorer dashboards and core entity forms.
