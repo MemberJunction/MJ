@@ -95,6 +95,17 @@ function extractSuffix(sql: string, codeName: string): string {
   return (match as RegExpExecArray)[1];
 }
 
+const DUPLICATE_KEY_ERROR =
+  "Cannot insert duplicate key row in object 'dbo.Widget' with unique index 'UQ_Widget'. The duplicate key value is (Doomed, stored-secret).";
+
+/** A Widget entity on which the test user is denied reading one field. */
+function restrictedWidgetEntityInfo(options: Parameters<typeof makeWidgetEntityInfo>[0] = {}): EntityInfo {
+  const entityInfo = makeWidgetEntityInfo(options);
+  entityInfo.EnableFieldLevelSecurity = true;
+  vi.spyOn(entityInfo, 'GetDeniedReadFields').mockReturnValue(new Set(['description']));
+  return entityInfo;
+}
+
 describe('SQLServerDataProvider save path (real Save() → GenerateSaveSQL → mssql request)', () => {
   beforeEach(() => {
     mssqlState.Reset();
@@ -246,6 +257,46 @@ describe('SQLServerDataProvider save path (real Save() → GenerateSaveSQL → m
     expect(sql).toContain('SELECT * FROM @ResultTable');
   });
 
+  it('a failed save gives a caller denied a field of the entity the message without the SQL or the quoted values', async () => {
+    const provider = makeProvider();
+    const entity = makeSavedWidgetEntity(restrictedWidgetEntityInfo(), TEST_USER);
+    entity.Set('Name', 'Doomed');
+    mssqlState.QueueResult({ error: new Error(DUPLICATE_KEY_ERROR) });
+
+    await provider.Save(entity, TEST_USER, new EntitySaveOptions()).catch(() => undefined);
+
+    const message = entity.LatestResult?.Message ?? '';
+    expect(message).toContain("unique index 'UQ_Widget'");
+    expect(message).toContain('(values withheld)');
+    expect(message).not.toContain('stored-secret');
+    expect(message).not.toContain("N'Doomed'");
+  });
+
+  it('a failed save keeps the full message for a caller with no denials', async () => {
+    const provider = makeProvider();
+    const entity = makeSavedWidgetEntity(makeWidgetEntityInfo(), TEST_USER);
+    entity.Set('Name', 'Doomed');
+    mssqlState.QueueResult({ error: new Error(DUPLICATE_KEY_ERROR) });
+
+    await provider.Save(entity, TEST_USER, new EntitySaveOptions()).catch(() => undefined);
+
+    expect(entity.LatestResult?.Message).toContain('stored-secret');
+  });
+
+  it('a save that returns no rows gives a caller denied a field of the entity the message without the inline SQL', async () => {
+    const provider = makeProvider();
+    const entity = makeSavedWidgetEntity(restrictedWidgetEntityInfo(), TEST_USER);
+    entity.Set('Name', 'Vanished');
+    mssqlState.QueueResult({ rows: [] });
+
+    await provider.Save(entity, TEST_USER, new EntitySaveOptions()).catch(() => undefined);
+
+    const message = entity.LatestResult?.Message ?? '';
+    expect(message).toMatch(/Error updating record, no MATCHING rows found within the database:$/);
+    expect(message).not.toContain("N'Vanished'");
+    expect(message).not.toContain('spUpdateWidget');
+  });
+
   it('CREATE: throws when the proc returns no rows (create must produce a record)', async () => {
     const provider = makeProvider();
     const entity = makeNewWidgetEntity(makeWidgetEntityInfo(), TEST_USER);
@@ -314,6 +365,31 @@ describe('SQLServerDataProvider delete path (real Delete() → GenerateDeleteSQL
 
     expect(deleted).toBe(false);
     expect(entity.LatestResult?.Message).toBe('No result returned from SQL');
+  });
+
+  it('a failed delete gives a caller denied a field of the entity the message without the SQL or the quoted values', async () => {
+    const provider = makeProvider();
+    provider.SetTestEntities([makeRecordChangesEntityInfo()]);
+    const entity = makeSavedWidgetEntity(restrictedWidgetEntityInfo({ trackRecordChanges: true }), TEST_USER);
+    mssqlState.QueueResult({ error: new Error(DUPLICATE_KEY_ERROR) });
+
+    expect(await provider.Delete(entity, new EntityDeleteOptions(), TEST_USER)).toBe(false);
+
+    const message = entity.LatestResult?.Message ?? '';
+    expect(message).toContain("unique index 'UQ_Widget'");
+    expect(message).toContain('(values withheld)');
+    expect(message).not.toContain('stored-secret');
+    expect(message).not.toContain('spCreateRecordChange_Internal');
+  });
+
+  it('a failed delete keeps the full message for a caller with no denials', async () => {
+    const provider = makeProvider();
+    const entity = makeSavedWidgetEntity(makeWidgetEntityInfo(), TEST_USER);
+    mssqlState.QueueResult({ error: new Error(DUPLICATE_KEY_ERROR) });
+
+    expect(await provider.Delete(entity, new EntityDeleteOptions(), TEST_USER)).toBe(false);
+
+    expect(entity.LatestResult?.Message).toContain('stored-secret');
   });
 
   it('validates against the LAST result set when CASCADE deletes return multiple result sets', async () => {
