@@ -21,6 +21,7 @@ import {
     DatabaseProviderBase,
     EntityInfo,
     EntityFieldInfo,
+    EntityRelationshipInfo,
     EntityFieldTSType,
     ProjectRowsToFields,
     ProviderBase,
@@ -4194,15 +4195,16 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                         continue;
                     }
 
-                    const quotes = entity.FirstPrimaryKey.NeedsQuotes ? "'" : '';
-                    const pkValue = ret[entity.FirstPrimaryKey.Name];
-                    let relSql: string;
-
-                    if (relInfo.Type.trim().toLowerCase() === 'one to many') {
-                        relSql = `SELECT * FROM ${this.QuoteSchemaAndView(relEntityInfo.SchemaName, relInfo.RelatedEntityBaseView)} WHERE ${this.QuoteIdentifier(relInfo.RelatedEntityJoinField)} = ${quotes}${pkValue}${quotes}`;
-                    } else {
-                        // many to many — use join view
-                        relSql = `SELECT _theview.* FROM ${this.QuoteSchemaAndView(relEntityInfo.SchemaName, relInfo.RelatedEntityBaseView)} _theview INNER JOIN ${this.QuoteSchemaAndView(relEntityInfo.SchemaName, relInfo.JoinView)} _jv ON _theview.${this.QuoteIdentifier(relInfo.RelatedEntityJoinField)} = _jv.${this.QuoteIdentifier(relInfo.JoinEntityInverseJoinField)} WHERE _jv.${this.QuoteIdentifier(relInfo.JoinEntityJoinField)} = ${quotes}${pkValue}${quotes}`;
+                    const relSql = this.BuildRelatedRowsLoadSQL(
+                        relInfo,
+                        relEntityInfo,
+                        ret[entity.FirstPrimaryKey.Name],
+                        entity.FirstPrimaryKey.NeedsQuotes,
+                        user,
+                    );
+                    if (relSql === null) {
+                        LogStatus(`[GenericDatabaseProvider] Skipping relationship '${rel}' on '${entityInfo.Name}': the user cannot read '${relEntityInfo.Name}'.`);
+                        continue;
                     }
 
                     const rawRelData = await this.ExecuteSQL<Record<string, unknown>>(relSql, undefined, undefined, user);
@@ -4214,6 +4216,43 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             return ret;
         }
         return null;
+    }
+
+    /**
+     * Builds the SELECT for one relationship of a single-record load, or returns null when the
+     * user may not read the related entity at all (the caller skips the relationship).
+     *
+     * The related rows get the same row protection the parent row gets: the user's Read row
+     * filter narrows them. A user with no row filter gets the same SQL as before. With no user
+     * (server-side system work) nothing is narrowed, which matches the parent load.
+     *
+     * For a many-to-many relationship the row filter is applied inside a derived table over the
+     * related view, so its column names cannot clash with the join view's.
+     */
+    protected BuildRelatedRowsLoadSQL(
+        relInfo: EntityRelationshipInfo,
+        relEntityInfo: EntityInfo,
+        pkValue: unknown,
+        pkNeedsQuotes: boolean,
+        user: UserInfo | undefined,
+    ): string | null {
+        if (user && !relEntityInfo.GetUserPermisions(user)?.CanRead) {
+            return null;
+        }
+        const quotes = pkNeedsQuotes ? "'" : '';
+        const safeValue = pkNeedsQuotes ? String(pkValue).replace(/'/g, "''") : String(pkValue);
+        const keyLiteral = `${quotes}${safeValue}${quotes}`;
+        const rowFilter = user ? relEntityInfo.GetUserRowLevelSecurityWhereClause(user, EntityPermissionType.Read, '') : '';
+        const relatedView = this.QuoteSchemaAndView(relEntityInfo.SchemaName, relInfo.RelatedEntityBaseView);
+
+        if (relInfo.Type.trim().toLowerCase() === 'one to many') {
+            const filterClause = rowFilter ? ` AND (${rowFilter})` : '';
+            return `SELECT * FROM ${relatedView} WHERE ${this.QuoteIdentifier(relInfo.RelatedEntityJoinField)} = ${keyLiteral}${filterClause}`;
+        }
+
+        // many to many — through the join view
+        const source = rowFilter ? `(SELECT * FROM ${relatedView} WHERE (${rowFilter}))` : relatedView;
+        return `SELECT _theview.* FROM ${source} _theview INNER JOIN ${this.QuoteSchemaAndView(relEntityInfo.SchemaName, relInfo.JoinView)} _jv ON _theview.${this.QuoteIdentifier(relInfo.RelatedEntityJoinField)} = _jv.${this.QuoteIdentifier(relInfo.JoinEntityInverseJoinField)} WHERE _jv.${this.QuoteIdentifier(relInfo.JoinEntityJoinField)} = ${keyLiteral}`;
     }
 
     /**************************************************************************/
