@@ -108,6 +108,15 @@ export interface IEntityCommentsConfiguration {
      * {@link RequiredPermission} may comment.
      */
     AllowedRoles?: string[];
+
+    /**
+     * Optional list of comment type codes or names (`MJ: Comment Types.Code` or `Name`,
+     * case-insensitive, or `'*'` for all registered comment types) allowed on this entity.
+     *
+     * When omitted, plain discussion comments (`'COMMENT'`) are allowed and specialized
+     * comment types (such as `'FIELD_SUGGESTION'`) require explicit opt-in.
+     */
+    AllowedCommentTypes?: string[];
 }
 
 /**
@@ -180,9 +189,20 @@ export interface IEntityFormConfiguration {
 
     /**
      * Section-count threshold used when {@link Layout} is `'auto'` (or omitted).
-     * Defaults to 8. Ignored for an explicit `'accordion'` or `'left-nav'`.
+     * Defaults to 2. Ignored for an explicit `'accordion'` or `'left-nav'`.
      */
     AutoLeftNavAt?: number;
+
+    /**
+     * Default content width mode for the generated form when the user has not
+     * persisted an explicit width preference via `UserInfoEngine`.
+     *
+     * - `'centered'` — constrained centered reading column (default).
+     * - `'full-width'` — edge-to-edge full-width layout.
+     *
+     * Omit to fall back to the form component's `DefaultWidthMode` (default `'centered'`).
+     */
+    DefaultWidthMode?: 'centered' | 'full-width';
 
     /**
      * How Auto (omitted inclusion) relationships are resolved.

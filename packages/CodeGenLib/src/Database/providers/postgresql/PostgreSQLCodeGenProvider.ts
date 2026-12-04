@@ -20,6 +20,7 @@ import {
     shouldIncludeFieldInParams,
     useJsonArgShape,
     UserCache,
+    GetServerPrincipal,
 } from '@memberjunction/generic-database-provider';
 import {
     POSTGRESQL_PROCEDURE_PARAM_LIMIT,
@@ -95,10 +96,9 @@ export class PostgreSQLCodeGenProvider extends CodeGenDatabaseProvider {
         const conn = new PostgreSQLCodeGenConnection(pool);
 
         await UserCache.Instance.Refresh(provider);
-        const userMatch = UserCache.Users.find((u) => u?.Type?.trim().toLowerCase() === 'owner');
-        const currentUser = userMatch ?? UserCache.Users[0];
+        const currentUser = GetServerPrincipal();
         if (!currentUser) {
-            throw new Error('No users found in PostgreSQL. Ensure vwUsers has at least one user.');
+            throw new Error('No active system user or Owner found in PostgreSQL; CodeGen needs one to run as.');
         }
 
         // Run MJ startup with the same 'task' entry-point default as the SQL Server path
@@ -218,6 +218,7 @@ export class PostgreSQLCodeGenProvider extends CodeGenDatabaseProvider {
         const quotedView = pgDialect.QuoteSchema(entity.SchemaName, viewName);
         const schemaLit = entity.SchemaName.replace(/'/g, "''");
         const viewNameLit = viewName.replace(/'/g, "''");
+        const isUnfilteredWrapper = viewName.toLowerCase().endsWith('_unfiltered');
 
         // Inner CREATE OR REPLACE statement (no trailing semicolon — embedded inside
         // the DO block via dollar-quoted literal).
@@ -229,6 +230,57 @@ FROM
     ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)} AS ${alias}${fromParts}
 ${whereClause}`;
 
+        // Helper SQL fragment to restore captured reloptions and enforce
+        // (security_invoker = true, security_barrier = true) whenever the view
+        // transitively reads any table with ROW LEVEL SECURITY enabled (or
+        // previously carried security_invoker/security_barrier options).
+        const reassertTargetOptionsSQL = isUnfilteredWrapper
+            ? ''
+            : `
+  IF v_target_reloptions IS NOT NULL AND array_length(v_target_reloptions, 1) > 0 THEN
+    EXECUTE format('ALTER VIEW %I.%I SET (%s)', '${schemaLit}', '${viewNameLit}', array_to_string(v_target_reloptions, ', '));
+  END IF;
+  SELECT EXISTS (
+    WITH RECURSIVE ref_objs(obj_oid) AS (
+      SELECT DISTINCT d.refobjid
+      FROM pg_catalog.pg_class vc
+      JOIN pg_catalog.pg_namespace vn ON vn.oid = vc.relnamespace
+      JOIN pg_catalog.pg_rewrite rw ON rw.ev_class = vc.oid
+      JOIN pg_catalog.pg_depend d ON d.objid = rw.oid
+      WHERE vn.nspname = '${schemaLit}'
+        AND vc.relname = '${viewNameLit}'
+        AND vc.relkind = 'v'
+        AND d.classid = 'pg_catalog.pg_rewrite'::regclass
+        AND d.refclassid = 'pg_catalog.pg_class'::regclass
+        AND d.deptype = 'n'
+        AND d.refobjid <> vc.oid
+      UNION
+      SELECT DISTINCT d.refobjid
+      FROM ref_objs ro
+      JOIN pg_catalog.pg_rewrite rw ON rw.ev_class = ro.obj_oid
+      JOIN pg_catalog.pg_depend d ON d.objid = rw.oid
+      WHERE d.classid = 'pg_catalog.pg_rewrite'::regclass
+        AND d.refclassid = 'pg_catalog.pg_class'::regclass
+        AND d.deptype = 'n'
+        AND d.refobjid <> ro.obj_oid
+    )
+    SELECT 1
+    FROM ref_objs ro
+    JOIN pg_catalog.pg_class tc ON tc.oid = ro.obj_oid
+    WHERE tc.relkind IN ('r', 'p')
+      AND tc.relrowsecurity = TRUE
+      AND EXISTS (
+        SELECT 1 FROM pg_catalog.pg_policy p
+        WHERE p.polrelid = tc.oid
+          AND p.polname LIKE 'pol_rls_%'
+          AND p.polcmd = 'r'
+          AND COALESCE(pg_catalog.obj_description(p.oid, 'pg_policy'), '') NOT LIKE '%PassThrough%'
+      )
+  ) INTO v_needs_rls_opts;
+  IF v_needs_rls_opts THEN
+    EXECUTE format('ALTER VIEW %I.%I SET (security_invoker = true, security_barrier = true)', '${schemaLit}', '${viewNameLit}');
+  END IF;`;
+
         return `
 ------------------------------------------------------------
 ----- BASE VIEW FOR ENTITY:      ${entity.Name}
@@ -239,14 +291,23 @@ ${whereClause}`;
 DO $vw_regen$
 DECLARE
   vsql CONSTANT TEXT := $vsql$${createOrReplaceSQL}$vsql$;
+  v_target_reloptions TEXT[];
+  v_needs_rls_opts BOOLEAN := FALSE;
   rec RECORD;
 BEGIN
-  EXECUTE vsql;
+  SELECT c.reloptions INTO v_target_reloptions
+  FROM pg_catalog.pg_class c
+  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname = '${schemaLit}'
+    AND c.relname = '${viewNameLit}'
+    AND c.relkind = 'v';
+
+  EXECUTE vsql;${reassertTargetOptionsSQL}
 EXCEPTION WHEN invalid_table_definition THEN
   -- 42P16: column rename/reorder/type change. CREATE OR REPLACE can't handle
   -- non-additive shape changes — must DROP CASCADE + recreate. CASCADE drops
   -- every dependent view (anything that JOINs this view in its body), so we
-  -- capture each dependent's definition + grants BEFORE the drop and replay
+  -- capture each dependent's definition + grants + reloptions BEFORE the drop and replay
   -- them afterward (best-effort). Without this, on a fresh-DB replay where
   -- one entity's wrapper triggers (e.g. vwAIModelTypes shape changed since
   -- baseline V202605021056), CASCADE wipes downstream views (vwAIModels)
@@ -258,6 +319,7 @@ EXCEPTION WHEN invalid_table_definition THEN
     relkind     CHAR(1),
     definition  TEXT,
     grants_sql  TEXT,
+    reloptions  TEXT[],
     depth       INT
   ) ON COMMIT DROP;
   DELETE FROM _vw_regen_deps;
@@ -333,7 +395,7 @@ EXCEPTION WHEN invalid_table_definition THEN
   --   - PUBLIC is grantee oid 0; pg_get_userbyid(0) returns 'unknown
   --     (OID=0)' so handle the PUBLIC case explicitly and use it as the
   --     literal 'PUBLIC' rather than quote_ident on the synthetic name.
-  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, definition, grants_sql, depth)
+  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, definition, grants_sql, reloptions, depth)
   SELECT
       dn.nspname,
       dc.relname,
@@ -348,6 +410,7 @@ EXCEPTION WHEN invalid_table_definition THEN
                   (aclexplode(dc.relacl)).privilege_type AS privilege
        ) g
        WHERE g.privilege IN ('SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER')),
+      dc.reloptions,
       o.depth
   FROM _vw_regen_dep_oids o
   JOIN pg_class dc ON dc.oid = o.view_oid
@@ -391,7 +454,7 @@ EXCEPTION WHEN invalid_table_definition THEN
   );
 
   DROP VIEW IF EXISTS ${quotedView} CASCADE;
-  EXECUTE vsql;
+  EXECUTE vsql;${reassertTargetOptionsSQL}
 
   -- Replay captured dependents. Best-effort: log + continue on failure.
   -- IMPORTANT: the CREATE VIEW and the GRANTs run in SEPARATE inner BEGIN
@@ -401,12 +464,18 @@ EXCEPTION WHEN invalid_table_definition THEN
   -- present in target environment), the just-recreated VIEW would also
   -- get rolled back and stay missing — the exact failure mode this
   -- wrapper exists to prevent.
-  FOR rec IN SELECT schema_name, view_name, relkind, definition, grants_sql FROM _vw_regen_deps ORDER BY depth, view_name LOOP
+  FOR rec IN SELECT schema_name, view_name, relkind, definition, grants_sql, reloptions FROM _vw_regen_deps ORDER BY depth, view_name LOOP
     BEGIN
       IF rec.relkind = 'm' THEN
         EXECUTE 'CREATE MATERIALIZED VIEW ' || quote_ident(rec.schema_name) || '.' || quote_ident(rec.view_name) || ' AS ' || rec.definition;
       ELSE
         EXECUTE 'CREATE VIEW ' || quote_ident(rec.schema_name) || '.' || quote_ident(rec.view_name) || ' AS ' || rec.definition;
+        IF rec.reloptions IS NOT NULL AND array_length(rec.reloptions, 1) > 0 THEN
+          EXECUTE format('ALTER VIEW %I.%I SET (%s)', rec.schema_name, rec.view_name, array_to_string(rec.reloptions, ', '));
+        END IF;
+        IF v_needs_rls_opts AND rec.view_name NOT ILIKE '%_Unfiltered' THEN
+          EXECUTE format('ALTER VIEW %I.%I SET (security_invoker = true, security_barrier = true)', rec.schema_name, rec.view_name);
+        END IF;
       END IF;
     EXCEPTION WHEN OTHERS THEN
       RAISE NOTICE 'Best-effort restore skipped dependent %.%: %', rec.schema_name, rec.view_name, SQLERRM;
@@ -1149,9 +1218,44 @@ EXECUTE FUNCTION ${pgDialect.QuoteSchema(entity.SchemaName, trigFnName)}();
     }
 
     protected formatIndexStatement(entity: EntityInfo, f: EntityFieldInfo, indexName: string): string {
-        return (
+        return this.guardedCreateIndex(
+            entity,
+            [f],
             `CREATE INDEX IF NOT EXISTS ${pgDialect.QuoteIdentifier(indexName)}\n` +
-            `    ON ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)} (${pgDialect.QuoteIdentifier(f.Name)});`
+            `            ON ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)} (${pgDialect.QuoteIdentifier(f.Name)});`
+        );
+    }
+
+    /**
+     * Wraps a generated `CREATE INDEX IF NOT EXISTS` in a `DO` block that skips it when another
+     * non-partial index on the table already has `fields` as its leading key columns, in order
+     * (#6466). `IF NOT EXISTS` still covers the generated name itself.
+     */
+    protected guardedCreateIndex(entity: EntityInfo, fields: EntityFieldInfo[], createStatement: string): string {
+        const literal = (value: string) => `'${value.replace(/'/g, "''")}'`;
+        const leading = fields
+            .map((f, i) =>
+                `              AND ix.indkey[${i}] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = ${literal(f.Name)})`)
+            .join('\n');
+        return (
+            `-- Skipped when another non-partial index already leads with ${fields.length === 1 ? 'the column' : 'these columns'}.\n` +
+            `DO $$\n` +
+            `BEGIN\n` +
+            `    IF NOT EXISTS (\n` +
+            `        SELECT 1\n` +
+            `        FROM pg_index ix\n` +
+            `        INNER JOIN pg_class t ON t.oid = ix.indrelid\n` +
+            `        INNER JOIN pg_namespace n ON n.oid = t.relnamespace\n` +
+            `        WHERE n.nspname = ${literal(entity.SchemaName)}\n` +
+            `          AND t.relname = ${literal(entity.BaseTable)}\n` +
+            `          AND ix.indpred IS NULL\n` +
+            `          AND ix.indnkeyatts >= ${fields.length}\n` +
+            `${leading}\n` +
+            `    ) THEN\n` +
+            `        ${createStatement}\n` +
+            `    END IF;\n` +
+            `END\n` +
+            `$$;`
         );
     }
 
@@ -1175,8 +1279,12 @@ EXECUTE FUNCTION ${pgDialect.QuoteSchema(entity.SchemaName, trigFnName)}();
             `-- Index for the soft primary key (${fields.map(f => f.Name).join(', ')}) in table ${entity.BaseTable}.\n` +
             `-- The key is metadata-only — no PRIMARY KEY constraint — so without this the per-record\n` +
             `-- existence check on the create path scans the whole table.\n` +
-            `CREATE INDEX IF NOT EXISTS ${pgDialect.QuoteIdentifier(indexName)}\n` +
-            `    ON ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)} (${cols});`
+            this.guardedCreateIndex(
+                entity,
+                fields,
+                `CREATE INDEX IF NOT EXISTS ${pgDialect.QuoteIdentifier(indexName)}\n` +
+                `            ON ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)} (${cols});`
+            )
         );
     }
 
@@ -1347,12 +1455,17 @@ CREATE OR REPLACE FUNCTION ${pgDialect.QuoteSchema(entity.SchemaName, fnName)}(
     )
     SELECT
         a.${pgDialect.QuoteIdentifier(primaryKey)} AS "RootID",
-        (SELECT MAX(depth) FROM cte_ancestors)::INTEGER AS "Depth",
-        (SELECT path FROM cte_ancestors ORDER BY depth DESC LIMIT 1)::TEXT AS "Path",
-        (NOT EXISTS (SELECT 1 FROM ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)} WHERE ${pgDialect.QuoteIdentifier(fieldName)} = p_record_id))::BOOLEAN AS "IsLeaf",
-        (SELECT COUNT(1)::INTEGER FROM ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)} WHERE ${pgDialect.QuoteIdentifier(fieldName)} = p_record_id) AS "ChildCount"
+        a.depth::INTEGER AS "Depth",
+        a.path::TEXT AS "Path",
+        (ch.child_count = 0)::BOOLEAN AS "IsLeaf",
+        ch.child_count AS "ChildCount"
     FROM
         cte_ancestors a
+    CROSS JOIN LATERAL (
+        SELECT COUNT(1)::INTEGER AS child_count
+        FROM ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)}
+        WHERE ${pgDialect.QuoteIdentifier(fieldName)} = p_record_id
+    ) ch
     WHERE
         a.${pgDialect.QuoteIdentifier(fieldName)} IS NULL OR p_parent_id IS NULL
     ORDER BY
@@ -2621,6 +2734,7 @@ WHERE p.prokind IN ('f', 'p')
         indexStatements?: ReadonlyArray<string>;
         viewPermSQL: string;
         willRegenerate?: Set<string>;
+        OnDependentViewUnrestored?: (schema: string, viewName: string) => void;
     }): Promise<PhasedExecutionResult> {
         // [Large Schema Series] pooled client (was `new pg.Client()` per entity —
         // the per-entity handshake that dominated manageSQLScriptsAndExecution).
@@ -2653,6 +2767,7 @@ WHERE p.prokind IN ('f', 'p')
                         CreateOrReplaceSQL: opts.viewSQL,
                         WillRegenerate: opts.willRegenerate,
                         BaseTableQualified: pgDialect.QuoteSchema(opts.entity.SchemaName, opts.entity.BaseTable),
+                        OnDependentViewUnrestored: opts.OnDependentViewUnrestored,
                     });
                     await this.rebindLayeredOuterIfPresent(client, opts.entity, opts.willRegenerate);
                     await this.rebindAlternateBaseViewsIfPresent(client, opts.entity, opts.willRegenerate);
@@ -2961,10 +3076,13 @@ WHERE p.prokind IN ('f', 'p')
             };
         }
 
-        // Composite keys or non-auto, non-UUID PKs
-        const selectWhere = entity.PrimaryKeys.map((k: EntityFieldInfo) =>
-            `${pgDialect.QuoteIdentifier(k.Name)} = ${pgDialect.ParameterRef(k.CodeName)}`
-        ).join(' AND ');
+        // Composite keys or non-auto, non-UUID PKs. #3526: a key column that allows NULL is matched
+        // NULL-safely (IS NOT DISTINCT FROM would not use a btree index).
+        const selectWhere = entity.PrimaryKeys.map((k: EntityFieldInfo) => {
+            const col = pgDialect.QuoteIdentifier(k.Name);
+            const param = pgDialect.ParameterRef(k.CodeName);
+            return k.AllowsNull ? `(${col} = ${param} OR (${col} IS NULL AND ${param} IS NULL))` : `${col} = ${param}`;
+        }).join(' AND ');
 
         // Composite-PK tables: every PK column has AllowUpdateAPI=0, so generateInsertFieldString
         // filters them all out. Prepend them to finalColumns/finalValues so the INSERT is valid.
@@ -3235,17 +3353,42 @@ WHERE p.prokind IN ('f', 'p')
             ? `AND e."SchemaName" NOT IN (${excludeSchemas.map(s => `'${s.replace(/'/g, "''")}'`).join(',')})`
             : '';
         return `
-WITH fk_cache AS (
-   SELECT "column", "table", "schema_name", "referenced_table", "referenced_column", "referenced_schema"
+WITH fk_all AS (
+   SELECT "column", "table", "schema_name", "referenced_table", "referenced_column", "referenced_schema",
+          COUNT(*) OVER (PARTITION BY "FK_NAME", "schema_name", "table") AS "ComponentCount"
    FROM ${qs(schema, 'vwForeignKeys')}
 ),
+-- "KeyColumnCount": a column of a composite primary key is not unique on its own (#4536)
 pk_cache AS (
-   SELECT "TableName", "ColumnName", "SchemaName"
+   SELECT "TableName", "ColumnName", "SchemaName",
+          COUNT(*) OVER (PARTITION BY "SchemaName", "TableName") AS "KeyColumnCount"
    FROM ${qs(schema, 'vwTablePrimaryKeys')}
 ),
+-- Only columns that are, alone, the key of a non-partial unique index or constraint (#4536).
+-- Composite unique keys are recorded as key sets in EntityUniqueKey, not on their columns.
 uk_cache AS (
-   SELECT "TableName", "ColumnName", "SchemaName"
+   SELECT DISTINCT "TableName", "ColumnName", "SchemaName"
    FROM ${qs(schema, 'vwTableUniqueKeys')}
+   WHERE "KeyColumnCount" = 1
+     AND NOT "IsFiltered"
+),
+-- A column of a multi-column foreign key is a usable single-column reference only when the column
+-- it references is unique on its own. Joined alone, any other component matches many referenced
+-- rows and the base view's label join multiplies rows, so it gets no related entity.
+fk_cache AS (
+   SELECT fk.*
+   FROM fk_all fk
+   WHERE fk."ComponentCount" = 1
+      OR EXISTS (
+            SELECT 1 FROM pk_cache pk
+            WHERE pk."SchemaName" = fk."referenced_schema" AND pk."TableName" = fk."referenced_table"
+              AND pk."ColumnName" = fk."referenced_column" AND pk."KeyColumnCount" = 1
+         )
+      OR EXISTS (
+            SELECT 1 FROM uk_cache uk
+            WHERE uk."SchemaName" = fk."referenced_schema" AND uk."TableName" = fk."referenced_table"
+              AND uk."ColumnName" = fk."referenced_column"
+         )
 ),
 max_sequences AS (
    SELECT
@@ -3283,7 +3426,7 @@ numbered_rows AS (
       CASE WHEN sf."FieldName" = 'Name' THEN TRUE ELSE FALSE END AS "IsNameField",
       CASE WHEN pk."ColumnName" IS NOT NULL THEN TRUE ELSE FALSE END AS "IsPrimaryKey",
       CASE
-            WHEN pk."ColumnName" IS NOT NULL THEN TRUE
+            WHEN pk."ColumnName" IS NOT NULL AND pk."KeyColumnCount" = 1 THEN TRUE
             WHEN uk."ColumnName" IS NOT NULL THEN TRUE
             ELSE FALSE
       END AS "IsUnique",

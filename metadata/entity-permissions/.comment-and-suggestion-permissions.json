@@ -1,0 +1,46 @@
+[
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Comments",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": false,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Accessible Conversations",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Conversations",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Conversations",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Conversations"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Comments&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:53.151Z",
+      "checksum": "e89960d8c1496b9c53bfab831062f0e23c91108e012935e0f56263f0fd045920"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Field Suggestions",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": false,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Accessible Conversations",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Conversations",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own or Resolvable Conversations",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Conversations"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Field Suggestions&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:53.166Z",
+      "checksum": "b9437af3b9547a70de3338ee786179c3235c64c6f80d276064c8790e89cb6b9f"
+    }
+  }
+]

@@ -6,6 +6,7 @@ import {
     Metadata,
     PostRunViewHook,
     RegisterDataHook,
+    RegisterPostRunViewProtectedEntity,
     RunView,
     RunViewParams,
     RunViewResult,
@@ -18,6 +19,11 @@ import {
     FilterAnchoredConversationsForUser,
     type MJConversationEntity
 } from '@memberjunction/core-entities';
+import { EntityNamesMatch, ResolveTargetEntityNameAsync } from './ArtifactSecurityHookHelpers';
+import {
+    IsConversationSqlScopedExact,
+    IsInternalConversationSecurityQuery,
+} from './ConversationChildReadHelpers';
 
 const INTERNAL_SECURITY_QUERY_PARAMS = new WeakSet<object>();
 
@@ -92,6 +98,36 @@ function hasOwnOrEntityField(row: unknown, fieldName: string): boolean {
  * Never mutates `results.Results` in place (safe with frozen cache entries); returns a replacement
  * `RunViewResult` whenever rows are filtered out.
  */
+function isConversationOrISADescendant(
+    provider: IMetadataProvider | null,
+    entityName: string
+): boolean {
+    const normalized = entityName.trim().toLowerCase();
+    if (
+        normalized === 'mj: conversations' ||
+        normalized === 'mj: comments' ||
+        normalized === 'mj: field suggestions'
+    ) {
+        return true;
+    }
+    if (!provider) {
+        return false;
+    }
+    const entityInfo =
+        (typeof provider.EntityByName === 'function'
+            ? provider.EntityByName(entityName.trim())
+            : undefined) ??
+        provider.Entities?.find((e) => e.Name.trim().toLowerCase() === normalized);
+    let cur = entityInfo?.ParentEntityInfo ?? null;
+    while (cur) {
+        if (cur.Name.trim().toLowerCase() === 'mj: conversations') {
+            return true;
+        }
+        cur = cur.ParentEntityInfo;
+    }
+    return false;
+}
+
 export const AnchoredConversationPostRunViewHook: PostRunViewHook = async (
     params: RunViewParams,
     results: RunViewResult,
@@ -99,20 +135,26 @@ export const AnchoredConversationPostRunViewHook: PostRunViewHook = async (
 ): Promise<RunViewResult> => {
     if (
         !results?.Success ||
-        !Array.isArray(results.Results) ||
-        results.Results.length === 0 ||
         !contextUser ||
-        INTERNAL_SECURITY_QUERY_PARAMS.has(params)
+        INTERNAL_SECURITY_QUERY_PARAMS.has(params) ||
+        IsInternalConversationSecurityQuery(params)
     ) {
         return results;
     }
 
-    const entityName = resolveTargetEntityName(params);
-    if (entityName !== 'MJ: Conversations' && entityName !== 'MJ: Conversation Details') {
+    const provider = resolveProviderForUser(contextUser);
+    const entityName =
+        (await ResolveTargetEntityNameAsync(params, provider, contextUser)) ??
+        resolveTargetEntityName(params);
+    if (!entityName) {
         return results;
     }
 
-    const provider = resolveProviderForUser(contextUser);
+    const isConvFamily = isConversationOrISADescendant(provider, entityName);
+    if (!isConvFamily && !EntityNamesMatch(entityName, 'MJ: Conversation Details', provider)) {
+        return results;
+    }
+
     if (!provider || provider.ProviderType !== 'Database') {
         return results;
     }
@@ -121,8 +163,23 @@ export const AnchoredConversationPostRunViewHook: PostRunViewHook = async (
         return results;
     }
 
+    if (!Array.isArray(results.Results) || results.Results.length === 0) {
+        if (IsConversationSqlScopedExact(params)) {
+            return results;
+        }
+        if ((results.TotalRowCount ?? 0) > 0 || params.ResultType === 'count_only') {
+            return {
+                ...results,
+                Results: [],
+                RowCount: 0,
+                TotalRowCount: 0,
+            };
+        }
+        return results;
+    }
+
     try {
-        if (entityName === 'MJ: Conversations') {
+        if (isConvFamily) {
             return await filterConversationsRunViewResult(provider, contextUser, results);
         }
         return await filterConversationDetailsRunViewResult(provider, contextUser, results);
@@ -132,7 +189,12 @@ export const AnchoredConversationPostRunViewHook: PostRunViewHook = async (
                 error instanceof Error ? error.message : String(error)
             }`
         );
-        return results;
+        return {
+            ...results,
+            Results: [],
+            RowCount: 0,
+            TotalRowCount: 0,
+        };
     }
 };
 
@@ -242,15 +304,18 @@ async function filterConversationsRunViewResult(
         (_row, index) => !anchoredRowIndexes.has(index) || allowedRowIndexes.has(index)
     );
     const removedCount = rows.length - filteredRows.length;
+    const isPaged = (results.TotalRowCount ?? rows.length) > rows.length;
 
     return {
         ...results,
         Results: filteredRows,
         RowCount: filteredRows.length,
-        TotalRowCount: Math.max(
-            filteredRows.length,
-            (results.TotalRowCount ?? results.RowCount ?? rows.length) - removedCount
-        )
+        TotalRowCount: isPaged
+            ? filteredRows.length
+            : Math.max(
+                  filteredRows.length,
+                  (results.TotalRowCount ?? results.RowCount ?? rows.length) - removedCount
+              )
     };
 }
 
@@ -348,15 +413,18 @@ async function filterConversationDetailsRunViewResult(
         return !convNorm || !deniedNormIds.has(convNorm);
     });
     const removedCount = rows.length - filteredRows.length;
+    const isPaged = (results.TotalRowCount ?? rows.length) > rows.length;
 
     return {
         ...results,
         Results: filteredRows,
         RowCount: filteredRows.length,
-        TotalRowCount: Math.max(
-            filteredRows.length,
-            (results.TotalRowCount ?? results.RowCount ?? rows.length) - removedCount
-        )
+        TotalRowCount: isPaged
+            ? filteredRows.length
+            : Math.max(
+                  filteredRows.length,
+                  (results.TotalRowCount ?? results.RowCount ?? rows.length) - removedCount
+              )
     };
 }
 
@@ -395,7 +463,7 @@ async function fetchConversationsSecurityMetadataByIds(
 
     const res = await rv.RunView<ConversationRowProjection>(params, systemUser);
     if (!res?.Success || !Array.isArray(res.Results)) {
-        return [];
+        throw new Error(`Failed to fetch anchored conversation security metadata: ${res?.ErrorMessage ?? 'unknown error'}`);
     }
     return res.Results;
 }
@@ -429,7 +497,7 @@ async function fetchDetailConversationIdsByIds(
 
     const res = await rv.RunView<ConversationDetailRowProjection>(params, systemUser);
     if (!res?.Success || !Array.isArray(res.Results)) {
-        return [];
+        throw new Error(`Failed to fetch conversation detail parent IDs: ${res?.ErrorMessage ?? 'unknown error'}`);
     }
     return res.Results;
 }
@@ -438,10 +506,20 @@ async function fetchDetailConversationIdsByIds(
  * Ensures {@link AnchoredConversationPostRunViewHook} is registered in the global `PostRunView`
  * data hooks store. Safe to call multiple times (idempotent).
  */
+export const ANCHORED_CONVERSATION_POST_RUN_VIEW_PROTECTED_ENTITIES: readonly string[] = [
+    'MJ: Conversations',
+    'MJ: Comments',
+    'MJ: Field Suggestions',
+    'MJ: Conversation Details'
+];
+
 export function EnsureAnchoredConversationReadHookRegistered(): void {
     const existing = GetDataHooks<PostRunViewHook>('PostRunView');
     if (!existing.includes(AnchoredConversationPostRunViewHook)) {
         RegisterDataHook('PostRunView', AnchoredConversationPostRunViewHook);
+    }
+    for (const entityName of ANCHORED_CONVERSATION_POST_RUN_VIEW_PROTECTED_ENTITIES) {
+        RegisterPostRunViewProtectedEntity(entityName);
     }
 }
 

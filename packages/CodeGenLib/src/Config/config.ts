@@ -176,6 +176,31 @@ const schemaOutputOverrideSchema = z.object({
 export type FileEmitConfig = z.infer<typeof fileEmitSchema>;
 export type SchemaOutputOverrideConfig = z.infer<typeof schemaOutputOverrideSchema>;
 
+const rlsEnforcementConfigSchema = z.object({
+  /**
+   * Rollout mode for database-level RLS enforcement DDL generation (W1).
+   * Upgrades / unspecified configs default to `'off'` so existing installs do not unexpectedly
+   * gain policies until opted in (`mj rls reconcile --mode sensitive`); new installs scaffolded
+   * by MJInstaller set `'sensitive'` explicitly.
+   */
+  mode: z.enum(['off', 'sensitive', 'all']).default('off'),
+  /** Optional per-entity override (`'on'` or `'off'`) keyed by entity name. */
+  entityOverrides: z.record(z.string(), z.enum(['on', 'off'])).optional(),
+  /** Must be explicitly true to allow database RLS on cold-boot bootstrap entities (`MJ: Users`, `MJ: User Roles`). */
+  allowBootstrapEntities: z.boolean().default(false),
+  /** Database role granted RLS bypass for CodeGen, migrations, and MetadataSync. */
+  bypassRoleName: z.string().default('mj_rls_bypass'),
+  /** Re-classify all RowLevelSecurityFilter records on each CodeGen run. Default true. */
+  classifyFilters: z.boolean().default(true),
+}).default({
+  mode: 'off',
+  allowBootstrapEntities: false,
+  bypassRoleName: 'mj_rls_bypass',
+  classifyFilters: true,
+});
+
+export type RLSEnforcementConfig = z.infer<typeof rlsEnforcementConfigSchema>;
+
 /**
  * Configuration bundle for generating database schema JSON output
  */
@@ -386,6 +411,15 @@ const advancedGenerationSchema = z.object({
    *  — can bound spend, and so that bound is enforced in the one place every call is already
    *  counted rather than estimated after the fact. */
   maxRunCostUSD: z.number().min(0).default(0),
+  /** How Smart Field Identification is answered (`Misc/smart-field-decision.ts`):
+   *  - `Prompt` (default): only the `CodeGen: Smart Field Identification` prompt answers, as before.
+   *  - `Shadow`: the prompt answers; a decision model is asked the same closed-set questions beside
+   *    it, and its run records how far the two agreed (`RunName = 'Shadow: codegen-smart-fields'`).
+   *  - `Decision`: the decision answers, and the prompt runs only when it fails or the answering model
+   *    has no calibration for this use.
+   *  Opt-in: a decision cannot give the prompt's reasons, search predicates or full-text settings, and
+   *  CodeGen's output is committed, so a deployment chooses this deliberately. */
+  smartFieldDecisionMode: z.enum(['Prompt', 'Shadow', 'Decision']).default('Prompt'),
   // NOTE: AIVendor and AIModel have been removed. Model configuration is now per-prompt
   // in the AI Prompts table via the MJ: AI Prompt Models relationship.
   features: advancedGenerationFeatureSchema.array().default(() => CopyDefaultAdvancedGenerationFeatures()),
@@ -705,6 +739,11 @@ const configInfoSchema = z.object({
    * Schema is the incremental unit — see `guides/CODEGEN_LARGE_SCHEMA_GUIDE.md`.
    */
   fileEmit: fileEmitSchema,
+  /**
+   * Database-level Row-Level Security enforcement classification and rollout settings.
+   * Ships switched off (`mode: 'off'`) by default.
+   */
+  rlsEnforcement: rlsEnforcementConfigSchema,
   /**
    * Route (or skip) generated artifacts for matching schemas to a directory
    * other than the default `output.*` entry. First match wins.
@@ -1167,6 +1206,7 @@ export const DEFAULT_CODEGEN_CONFIG: Partial<ConfigInfo> = {
     callTimeoutMS: 90_000,
     stallFailureCircuitThreshold: 3,
     maxRunCostUSD: 0,
+    smartFieldDecisionMode: 'Prompt',
     features: CopyDefaultAdvancedGenerationFeatures(),
   },
   SQLOutput: {

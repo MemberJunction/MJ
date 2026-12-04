@@ -198,13 +198,26 @@ describe('the RLS clause renders the platform variant of each filter', () => {
     const entity = (): EntityInfo => buildEntityInfo([buildPermission({ RoleID: ROLE_A_ID, ReadRLSFilterID: FILTER_3_ID })]);
 
     it('uses the PostgreSQL variant when the platform is postgresql', () => {
-        const clause = entity().GetEffectiveRowFilterWhereClause(buildUser([ROLE_A_ID]), EntityPermissionType.Read, '', 'postgresql');
+        const clause = entity().GetEffectiveRowFilterWhereClause(buildUser([ROLE_A_ID]), EntityPermissionType.Read, '', undefined, 'postgresql');
         expect(clause).toBe(`(("UserID" = '${USER_ID}'))`);
+    });
+
+    it('uses the PostgreSQL variant through a parameter binder', () => {
+        const values: unknown[] = [];
+        const binder = {
+            Bind: (value: unknown) => {
+                values.push(value);
+                return `$${values.length}`;
+            },
+        };
+        const clause = entity().GetEffectiveRowFilterWhereClause(buildUser([ROLE_A_ID]), EntityPermissionType.Read, '', binder, 'postgresql');
+        expect(clause).toBe(`(("UserID" = $1))`);
+        expect(values).toEqual([USER_ID]);
     });
 
     it('uses the base text for sqlserver and when no platform is given', () => {
         const user = buildUser([ROLE_A_ID]);
-        expect(entity().GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '', 'sqlserver')).toBe(`(([UserID] = '${USER_ID}'))`);
+        expect(entity().GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '', undefined, 'sqlserver')).toBe(`(([UserID] = '${USER_ID}'))`);
         expect(entity().GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '')).toBe(`(([UserID] = '${USER_ID}'))`);
     });
 

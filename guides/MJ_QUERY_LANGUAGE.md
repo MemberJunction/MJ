@@ -367,8 +367,17 @@ Uses are counted in holes (and their filter arguments), `{% if %}` / `{% elif %}
 - Any use in an inline if is conditional: its condition (a `Condition` use) and its branches. A parameter used in an
   inline if is required only when it is also used unconditionally elsewhere.
 - A `{% for %}` body is **not** conditional. A loop at the top level makes its iterable required.
-- `default(…)` makes only the hole it sits in optional. Only a hole has filters, so a use in a `{% set %}` value or a
-  composition argument outside every `{% if %}` is required.
+- `default(…)` makes only the hole it sits in optional, or the composition argument it wraps
+  (`Child(X=X | default('ARP'))`). A use in a `{% set %}` value outside every `{% if %}` is required.
+- A composition argument that is the parameter itself (`Child(X=X)`) passes nothing when the parameter has no value,
+  so it does not make the parameter required on its own: the parameter is required exactly when the composed query's
+  parameter is. `Parameters()` reads only this template, so it reports such a parameter as optional and lists the
+  composed parameters in `ForwardedTo`; saving the query resolves them against the composed queries' stored parameter
+  rows, and the stored `IsRequired` is the result. A chain of pass-throughs resolves one level at a time, because
+  each composed query's row was set the same way when it was saved. A composed query that cannot be read leaves the
+  parameter optional, with a note in the extraction message.
+- Any other composition argument that reads the parameter (`Lo=Floor + 4`) always passes a value, so it makes the
+  parameter required like a hole does.
 
 | Template | Region | Search |
 |---|---|---|
@@ -912,8 +921,8 @@ token, `if` / `elif`, a `for` loop with `loop.first`, and whitespace control.
 
 | Name | InferredType | IsRequired | DefaultValue | Filters | Why |
 |---|---|---|---|---|---|
-| `Year` | number | true | null | `sqlNumber` | Used outside every `if` (the `set`, the composition argument, a hole). |
-| `Region` | string | true | null | `sqlString` | Used outside every `if`. |
+| `Year` | number | true | null | `sqlNumber` | Used outside every `if` (the `set`, the arithmetic composition argument, a hole). |
+| `Region` | string | true | null | `sqlString` | Used outside every `if` (a hole; the pass-through alone would leave it to `Regional Targets`). |
 | `StartDate` | date | false | `'2020-01-01'` | `default`, `sqlDate` | Its only use has `default`. |
 | `Statuses` | array | false | null | `sqlIn` | Used only in an `if` condition and body. |
 | `Search` | string | false | null | `sqlLikeContains` | Only inside an `if`. |
@@ -937,3 +946,50 @@ With a resolver that reports `Sales/Targets/Regional Targets` as Reusable with r
 `Validate({ Mode: 'Save', ResolveComposition })` finds no errors. If that target also had an optional `Search`
 parameter, the save would be refused with `MJQ_COMPOSITION_IMPLICIT_ARGUMENT` until the composition passes
 `Search=Search` (or the parameter is renamed).
+
+---
+
+## 15. Typed Query Wrappers (`DefineTypedQuery` & `Queries`)
+
+`DefineTypedQuery`, `TypedQuery`, `ComputeTypedQuerySignature`, `SetTypedQueryDriftMode` and the rest of the typed-query API are exported from `@memberjunction/core-entities`.
+
+For every saved query with `Status = 'Approved'` and `Reusable = 1`, MemberJunction CodeGen (`typed_query_codegen.ts`) emits strongly-typed parameter and row interfaces, a Zod row schema, a `DefineTypedQuery<TParams, TRow>(...)` descriptor, and a hierarchical `Queries.<Category>.<Name>` namespace object (`packages/MJCoreEntities/src/generated/queries/__mj.ts` for core queries, and `packages/GeneratedEntities/src/generated/queries/<schema>.ts` for OpenApp / tenant queries).
+
+```ts
+import { Queries } from '@memberjunction/core-entities';
+
+// Zero-parameter query — params argument is optional:
+const activeUsers = await Queries.MJ.Demos.ActiveUsers.Run();
+for (const u of activeUsers.Results) {
+    console.log(u.ID, u.Email); // fully typed ActiveUsersRow
+}
+
+// Parameterized query — required and optional parameters are compile-time checked:
+const tagged = await Queries.MJ.Tags.EntityRecordsByTag.Run(
+    { entityName: 'MJ: Users', tagName: 'VIP' },
+    { contextUser, CacheLocal: true },
+);
+```
+
+### How CodeGen derives `TParams` and `TRow`
+
+- **Parameters (`TParams`)**:
+  - Server-set parameters (`QueryParameter.IsServerSet = 1`) are excluded from `TParams` (they are injected by the server at execution time).
+  - Type precedence per parameter:
+    1. MJQ header `@param {<type>}` declaration (`template.DocComments().Value.Parameters[].DeclaredType`).
+    2. `Manual` parameter row (`DetectionMethod = 'Manual'`) `Type` on `QueryParameter`.
+    3. Filter-inferred type (`template.Parameters().Value[].InferredType`: `'string' | 'number' | 'date' | 'boolean' | 'array'`).
+    4. Fallback `'unknown'` → emits `string | number | boolean | Date | null` and logs a CodeGen warning.
+  - A parameter is optional (`?:`) when `IsRequired` is `false` or a `DefaultValue` is present.
+- **Output columns (`TRow`)**:
+  - Column types map from `QueryField.SQLBaseType` via `TypeScriptTypeFromSQLType`.
+  - When `QueryField.SourceEntityID` + `SourceFieldName` resolve to a non-computed `EntityField` with `AllowsNull = false`, the property is non-null (`T`); computed, summary, and unsourced columns include `| null`.
+  - **Branch-conditional columns (`QueryField.InAllBranchVariants`)**: During query extraction (`describeFacts.ts`), columns that appear in some `BranchVariants()` renders of a `{% if %}` block but not all are persisted with `QueryField.InAllBranchVariants = 0` and emitted as optional properties (`col?: T | null`) on `TRow`.
+
+### Signature drift detection & runtime row validation
+
+Each generated `DefineTypedQuery` descriptor embeds a deterministic `Signature: 'sha256:...'` computed via `ComputeTypedQuerySignature` over the query's normalized parameter and field metadata. Before `TypedQuery.Run()` dispatches to `RunQuery`:
+
+- **`'warn'` mode (default)**: logs a warning once per query per process if the live query metadata in `QueryEngine` (its `QueryParameters` and `QueryFields`) has drifted since CodeGen ran, then executes the query. A query `QueryEngine` does not hold (not loaded yet, or unknown) is not checked. Pass `metadataProvider` in the run options to check against the `QueryEngine` of another provider's connection.
+- **`'throw'` mode**: throws `TypedQueryDriftError` before executing the query. Configure via `databaseSettings.typedQueryDrift: 'warn' | 'throw'` in `mj.config.cjs`, `SetTypedQueryDriftMode('throw')` in tests/CI, or per call via `Run(params, { driftMode: 'throw' })`.
+- **Optional Zod row validation**: enable via `MJ_TYPED_QUERY_VALIDATE=1` or `SetTypedQueryRowValidation(true)` to validate the first `validateMaxRows` (default 10) result rows against the generated `RowSchema`.

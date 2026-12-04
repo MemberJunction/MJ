@@ -343,6 +343,19 @@ getExecutionDetails(id: string, type: 'prompt' | 'agent'): Promise<ExecutionDeta
 @Input() config?: HeatmapConfig
 ```
 
+## 🧩 UI Primitives & Pluggable `AIAgentActivityWidgetComponent` (Wave S5 Slice 3)
+
+Upgraded AI dashboards and widgets compose verified `@memberjunction/ui-primitives-core/angular` elements with semantic `--mj-*` CSS design tokens while preserving `BaseResourceComponent` and `NotifyLoadComplete()` lifecycles:
+
+- **`AIAgentActivityWidgetComponent` (`src/AI/components/widgets/ai-agent-activity-widget.component.*`)**:
+  - Standalone `BaseDashboardPart` decorated with `@RegisterClass(BaseDashboardPart, 'AIAgentActivityWidget')`, exported and retained via `src/ai-dashboards.module.ts` (`LoadAIAgentActivityWidget()`).
+  - Exposes `static readonly WidgetDiscoveryMetadata` with `SupportedSurfaces: ['home', 'dashboard', 'companion']`, `DefaultSizeClass: 'md'`, `DefaultColSpan: 6`, `DefaultRowSpan: 2`, properties (`maxItems`, `failedOnly`), and JSON `SettingsSchema`.
+  - Queries `MJ: AI Agent Runs` (`ResultType: 'simple'`), strips Markdown syntax from agent names and error previews, persists filter toggles via `WidgetHostProps.onSaveUserSettings` and `UserSettingsChanged`, emits upward `NavigationRequested` (`open-entity-record`), and renders `<mj-surface>`, `<mj-stat-tile>`, `<mj-card>`, `<mj-metric>`, `<mj-badge>`, `<mj-row>`, and `<mj-icon>`.
+- **AI Dashboards Primitives Adoption**:
+  - `AIOverviewHubComponent`: `<mj-surface class="stats-strip">` + 4 `<mj-stat-tile>` summary tiles + interactive `<mj-card>` navigation cards with `<mj-badge class="nav-stat">` pills.
+  - Analytics (`executive-summary`, `agent-runs`, `prompt-runs`, `cost-budget`): `<mj-surface>` KPI strips, `<mj-card>` metric/panel cards, and `<mj-badge>` status/delta chips.
+  - Operations (`ModelManagementComponent`, `PromptManagementComponent`, `AgentConfigurationComponent`): `<mj-card>` resource cards and `<mj-badge>` active/template/compression status indicators.
+
 ## 🤝 Contributing
 
 This dashboard follows MemberJunction's development patterns:

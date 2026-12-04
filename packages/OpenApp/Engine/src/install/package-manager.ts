@@ -82,11 +82,34 @@ export interface PackageManagerOptions {
   AdditionalTargets?: WorkspaceTarget[];
   /**
    * Package names that must SURVIVE a removal because another installed app still declares
-   * them (shared npm deps). Only honored by {@link RemoveAppPackages}: any package whose
-   * name is in this list is skipped, so removing one app cannot strip a dependency a
-   * surviving app needs to boot.
+   * them (shared npm deps). Honored by {@link RemoveAppPackages} and by the
+   * {@link PackageManagerOptions.PreviousPackages} pruning in {@link AddAppPackages}: any package
+   * whose name is in this list is never removed, so changing one app cannot strip a dependency
+   * another installed app needs to boot.
    */
   RetainPackages?: string[];
+  /**
+   * Upgrade only: the packages the version being replaced declared, by group. {@link AddAppPackages}
+   * then removes, from each workspace, every one of them the new manifest does not place there — a
+   * package moved between groups (shared → server leaves a client pin) or dropped. Without this an
+   * upgrade only ever adds, and the old pin installs a second copy of the app's packages (#6789).
+   * Dependencies the previous version did not declare are never touched.
+   */
+  PreviousPackages?: AppPackageGroups;
+  /**
+   * Package names already present as local workspace members (e.g. inside a joined pnpm dev
+   * workspace or when `--local-workspace` is enabled). Each matching package is written as
+   * `workspace:*` instead of the default version range, and excluded from npm registry
+   * preflight; packages not in this set continue to use `VersionStrategy` and are preflighted.
+   */
+  WorkspacePackageNames?: ReadonlySet<string>;
+}
+
+/** An app's packages by manifest group. */
+export interface AppPackageGroups {
+  Server: ManifestPackageEntry[];
+  Client: ManifestPackageEntry[];
+  Shared: ManifestPackageEntry[];
 }
 
 /**
@@ -97,7 +120,7 @@ export interface PackageOperationResult {
   Success: boolean;
   /** Packages that were added */
   Added: string[];
-  /** Packages that were removed */
+  /** Packages that were removed (from AddAppPackages: stale pins removed from at least one workspace) */
   Removed: string[];
   /** Error message if the operation failed */
   ErrorMessage?: string;
@@ -116,11 +139,16 @@ export interface PackageOperationResult {
  * - Shared packages -> all workspaces (dependency DECLARATION only — see `SharedPackages` on
  *   {@link PackageManagerOptions}; this is intentional, not a missed platform-routing call site)
  *
+ * With `PreviousPackages` (an upgrade), each workspace first loses the previous version's pins
+ * that the new manifest does not place there. Both edits share the snapshot below, so a failure
+ * puts every workspace back as it was, stale pins included.
+ *
  * @param options - Package manager configuration
  * @returns Operation result
  */
 export function AddAppPackages(options: PackageManagerOptions): PackageOperationResult {
   const added: string[] = [];
+  const removed: string[] = [];
   const versionStr = resolveVersionString(options);
   // Original text of each package.json, taken before its first write, so a failure on a later
   // target puts the earlier ones back instead of leaving a half-written workspace (#3796).
@@ -128,24 +156,55 @@ export function AddAppPackages(options: PackageManagerOptions): PackageOperation
 
   try {
     const targets = buildTargetList(options);
-    const serverPkgs = [...options.ServerPackages, ...options.SharedPackages];
-    const clientPkgs = [...options.ClientPackages, ...options.SharedPackages];
+    const wanted = PackagesByRole({ Server: options.ServerPackages, Client: options.ClientPackages, Shared: options.SharedPackages });
+    const stale = FindStalePins(wanted, options.PreviousPackages, options.RetainPackages);
 
     for (const target of targets) {
-      const pkgs = target.Role === 'server' ? serverPkgs : clientPkgs;
+      const pkgs = wanted[target.Role];
+      const stalePkgs = stale[target.Role];
+      if (pkgs.length === 0 && stalePkgs.length === 0) continue;
+      const pkgJsonPath = resolve(options.RepoRoot, target.Path, 'package.json');
+      SnapshotPackageJson(snapshots, pkgJsonPath);
+      if (stalePkgs.length > 0) {
+        RemoveDependenciesFromPackageJson(pkgJsonPath, stalePkgs);
+        removed.push(...stalePkgs.map((p) => p.name));
+      }
       if (pkgs.length > 0) {
-        const pkgJsonPath = resolve(options.RepoRoot, target.Path, 'package.json');
-        SnapshotPackageJson(snapshots, pkgJsonPath);
-        AddDependenciesToPackageJson(pkgJsonPath, pkgs, versionStr);
+        AddDependenciesToPackageJson(pkgJsonPath, pkgs, versionStr, options.WorkspacePackageNames);
         added.push(...pkgs.map((p) => p.name));
       }
     }
 
-    return { Success: true, Added: [...new Set(added)], Removed: [] };
+    return { Success: true, Added: [...new Set(added)], Removed: [...new Set(removed)] };
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
     return { Success: false, Added: [], Removed: [], ErrorMessage: `${message}${RestorePackageJsonSnapshots(snapshots)}` };
   }
+}
+
+/** What each workspace role declares: its own group plus shared. */
+function PackagesByRole(groups: AppPackageGroups): Record<WorkspaceTarget['Role'], ManifestPackageEntry[]> {
+  return { server: [...groups.Server, ...groups.Shared], client: [...groups.Client, ...groups.Shared] };
+}
+
+/**
+ * Per role, the previous version's packages the new manifest no longer places there, minus any
+ * package another installed app still declares. Empty for both roles when there is no previous
+ * version (an install).
+ */
+function FindStalePins(
+  wanted: Record<WorkspaceTarget['Role'], ManifestPackageEntry[]>,
+  previous: AppPackageGroups | undefined,
+  retainPackages: string[] | undefined,
+): Record<WorkspaceTarget['Role'], ManifestPackageEntry[]> {
+  if (!previous) return { server: [], client: [] };
+  const retained = new Set(retainPackages ?? []);
+  const was = PackagesByRole(previous);
+  const staleFor = (role: WorkspaceTarget['Role']): ManifestPackageEntry[] => {
+    const keep = new Set(wanted[role].map((p) => p.name));
+    return was[role].filter((p) => !keep.has(p.name) && !retained.has(p.name));
+  };
+  return { server: staleFor('server'), client: staleFor('client') };
 }
 
 /** Records a package.json's current text the first time it is about to be written. An unreadable file is left to the write to report. */
@@ -383,6 +442,54 @@ function BuildPackageInstallPlan(
   return { Target: target, Bin: process.platform === 'win32' ? `${pm}.cmd` : pm, Argv: argv };
 }
 
+/** Matches an active pnpm hoisting configuration in `.npmrc`. */
+const PNPM_HOIST_SETTING_RE = /^\s*(?:shamefully-hoist\s*=|node-linker\s*=\s*hoisted|public-hoist-pattern\[\]\s*=\s*\*)/m;
+
+/** True when `repoRoot` is a dev-workspace parent or member (carries `.mj-dev-workspace.json`). */
+function IsInsideDevWorkspace(repoRoot: string): boolean {
+  if (existsSync(join(repoRoot, DEV_WORKSPACE_SENTINEL))) {
+    return true;
+  }
+  const parent = dirname(repoRoot);
+  return parent !== repoRoot && existsSync(join(parent, DEV_WORKSPACE_SENTINEL));
+}
+
+/**
+ * Ensures `<root>/.npmrc` sets `shamefully-hoist=true` for standalone pnpm distribution
+ * workspaces so Angular/Vite can resolve transitive Open App client dependencies when
+ * `@scope/*` is excluded from prebundling. Never modifies `.npmrc` if `shamefully-hoist`,
+ * `node-linker=hoisted`, or `public-hoist-pattern[]=*` is already present.
+ */
+export function EnsurePnpmHoistNpmrc(root: string): boolean {
+  const npmrcPath = join(root, '.npmrc');
+  let existing = '';
+  try {
+    existing = readFileSync(npmrcPath, 'utf-8') ?? '';
+  } catch (error: unknown) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code && code !== 'ENOENT') {
+      throw error;
+    }
+  }
+  if (PNPM_HOIST_SETTING_RE.test(existing)) {
+    return false;
+  }
+  const prefix = existing.length === 0 || existing.endsWith('\n') ? '' : '\n';
+  writeFileSync(
+    npmrcPath,
+    `${existing}${prefix}# Hoist dependencies so Angular/Vite can resolve transitive Open App imports\nshamefully-hoist=true\n`,
+    'utf-8',
+  );
+  return true;
+}
+
+/** Ensures `.npmrc` hoisting before running `pnpm install` on standalone (non-dev-workspace) roots. */
+function PreparePnpmHoistingIfStandalone(repoRoot: string, target: InstallRootResolution): void {
+  if (target.PackageManager === 'pnpm' && !target.DevWorkspaceParent && !IsInsideDevWorkspace(repoRoot)) {
+    EnsurePnpmHoistNpmrc(target.Root);
+  }
+}
+
 function InstallSucceeded(target: PackageInstallPlan['Target']): PackageOperationResult {
   return { Success: true, Added: [], Removed: [], InstallRoot: target.Root, DevWorkspaceParent: target.DevWorkspaceParent };
 }
@@ -413,6 +520,7 @@ function InstallFailed(message: string, target?: PackageInstallPlan['Target']): 
 export function RunPackageInstall(repoRoot: string, verbose?: boolean, registryUrl?: string, packageManager?: PackageManagerType): PackageOperationResult {
   const plan = BuildPackageInstallPlan(repoRoot, verbose, registryUrl, packageManager);
   if ('ErrorMessage' in plan) return InstallFailed(plan.ErrorMessage);
+  PreparePnpmHoistingIfStandalone(repoRoot, plan.Target);
   try {
     execFileSync(plan.Bin, plan.Argv, {
       cwd: plan.Target.Root,
@@ -449,6 +557,7 @@ export async function RunPackageInstallAsync(
 ): Promise<PackageOperationResult> {
   const plan = BuildPackageInstallPlan(repoRoot, verbose, registryUrl, packageManager);
   if ('ErrorMessage' in plan) return InstallFailed(plan.ErrorMessage);
+  PreparePnpmHoistingIfStandalone(repoRoot, plan.Target);
   const outcome = await RunChildProcess(plan.Bin, plan.Argv, plan.Target.Root, verbose === true, timeoutMs);
   if (outcome.Kind === 'ok') return InstallSucceeded(plan.Target);
   const pm = plan.Target.PackageManager;
@@ -545,7 +654,7 @@ export interface PackagePreflightCheck {
 /** Options for {@link PreflightAppPackages}. Same fields as an install, so the check asks for what will be written. */
 export type PackagePreflightOptions = Pick<
   PackageManagerOptions,
-  'RepoRoot' | 'ServerPackages' | 'ClientPackages' | 'SharedPackages' | 'Version' | 'PackageManager' | 'VersionStrategy'
+  'RepoRoot' | 'ServerPackages' | 'ClientPackages' | 'SharedPackages' | 'Version' | 'PackageManager' | 'VersionStrategy' | 'WorkspacePackageNames'
 > & {
   /** Custom registry from the manifest, passed to `npm view` as it is to the install */
   RegistryUrl?: string;
@@ -580,11 +689,23 @@ export async function PreflightAppPackages(options: PackagePreflightOptions): Pr
   const skippedReason = PreflightSkipReason(options);
   if (skippedReason) return { Success: true, Checks: [], SkippedReason: skippedReason, Warnings: [] };
 
+  const allNames = [...new Set([...options.ServerPackages, ...options.ClientPackages, ...options.SharedPackages].map((p) => p.name))];
+  const names = options.WorkspacePackageNames
+    ? allNames.filter((name) => !options.WorkspacePackageNames!.has(name))
+    : allNames;
+  if (allNames.length > 0 && names.length === 0) {
+    return {
+      Success: true,
+      Checks: [],
+      SkippedReason: 'all app packages are present as local workspace members',
+      Warnings: [],
+    };
+  }
+
   const registryArgs = BuildPreflightRegistryArgs(options.RegistryUrl);
   if ('ErrorMessage' in registryArgs) return { Success: false, Checks: [], Warnings: [], ErrorMessage: registryArgs.ErrorMessage };
 
   const versionStr = resolveVersionString(options);
-  const names = [...new Set([...options.ServerPackages, ...options.ClientPackages, ...options.SharedPackages].map((p) => p.name))];
   const specs = names.map((name) => (versionStr === 'catalog:' ? name : `${name}@${versionStr}`));
   const timeoutMs = options.TimeoutMs ?? PACKAGE_PREFLIGHT_TIMEOUT_MS;
   const checks = await Promise.all(specs.map((spec) => CheckPackageInRegistry(spec, options.RepoRoot, registryArgs.Args, timeoutMs)));
@@ -594,6 +715,10 @@ export async function PreflightAppPackages(options: PackagePreflightOptions): Pr
 /** Returns why the preflight does not apply, or undefined when it should run. */
 function PreflightSkipReason(options: PackagePreflightOptions): string | undefined {
   if (options.VersionStrategy === 'workspace') return "the 'workspace' version strategy resolves packages from the workspace, not a registry";
+  // When WorkspacePackageNames is explicitly supplied, we know the exact per-package workspace
+  // membership — so locally-present packages are skipped individually above while any external
+  // npm packages are STILL preflighted against the registry.
+  if (options.WorkspacePackageNames !== undefined) return undefined;
   const root = ResolveInstallRoot(options.RepoRoot, options.PackageManager);
   if (root.DevWorkspaceParent) return `this repo is a member of the mj dev workspace at ${root.DevWorkspaceParent}, which links sibling checkouts`;
   return undefined;
@@ -756,7 +881,12 @@ function ParsePackageJson<T>(pkgJsonPath: string): T {
 /**
  * Adds dependencies to a specific package.json file.
  */
-function AddDependenciesToPackageJson(pkgJsonPath: string, packages: ManifestPackageEntry[], versionStr: string): void {
+function AddDependenciesToPackageJson(
+  pkgJsonPath: string,
+  packages: ManifestPackageEntry[],
+  versionStr: string,
+  workspacePackageNames?: ReadonlySet<string>,
+): void {
   const pkgJson = ParsePackageJson<{ dependencies?: Record<string, string> }>(pkgJsonPath);
 
   if (!pkgJson.dependencies) {
@@ -764,7 +894,7 @@ function AddDependenciesToPackageJson(pkgJsonPath: string, packages: ManifestPac
   }
 
   for (const pkg of packages) {
-    pkgJson.dependencies[pkg.name] = versionStr;
+    pkgJson.dependencies[pkg.name] = workspacePackageNames?.has(pkg.name) ? 'workspace:*' : versionStr;
   }
 
   writeFileSync(pkgJsonPath, JSON.stringify(pkgJson, null, 2) + '\n', 'utf-8');
@@ -818,6 +948,8 @@ export function BumpPrefixedDependencies(repoRoot: string, prefix: string, bareV
         if (!depName.startsWith(prefix)) continue;
 
         const currentValue = section[depName];
+        // Never rewrite pnpm/yarn workspace: or catalog: protocol specs into invalid ranges like `workspace:*1.0.7`
+        if (currentValue.startsWith('workspace:') || currentValue.startsWith('catalog:')) continue;
         // Extract existing range prefix (^, ~, >=, etc.) and preserve it
         const rangePrefix = currentValue.match(/^([^\d]*)/)?.[1] ?? '';
         const newValue = `${rangePrefix}${bareVersion}`;

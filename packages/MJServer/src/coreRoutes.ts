@@ -17,6 +17,7 @@ import { configInfo } from './config.js';
 import { ApiRoute } from './apiRoot.js';
 import { CreateOAuthCallbackHandler } from './rest/OAuthCallbackHandler.js';
 import { CreateSignatureWebhookHandler } from './rest/SignatureWebhookHandler.js';
+import { CreateCommsWebhookHandler } from './rest/CommsWebhookHandler.js';
 import { CreateMediaStreamRouter } from './rest/MediaStreamHandler.js';
 import { CreateRealtimeSdpBrokerRouter } from './rest/RealtimeSdpBrokerHandler.js';
 import { CreateMagicLinkHandler, CreateMagicLinkJwksRouter, MagicLinkService, RegisterMagicLinkAuthProvider, MAGIC_LINK_MOUNT_PATH } from './auth/magicLink/index.js';
@@ -25,6 +26,9 @@ import { CreateRealtimeVerifyRouter, REALTIME_VERIFY_MOUNT_PATH, RealtimeSession
 import { CreateAuthProviderCatalogRouter, AUTH_CATALOG_MOUNT_PATH } from './auth/AuthProviderCatalogRouter.js';
 import { AssertLocalDevAuthAllowed, IsLocalDevAuthEnabled, RegisterLocalDevAuthProvider } from './auth/localDevAuth.js';
 import type { StartupLogger } from './logging/StartupLogger.js';
+import { Metadata } from '@memberjunction/core';
+import { GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
+import { EventLoopStallMonitor, BuildHealthcheckPayload, type HealthcheckRLSEnforcementStatus } from './eventLoopStallMonitor.js';
 
 type RouteLog = Pick<StartupLogger, 'LogIf'>;
 
@@ -41,9 +45,25 @@ export interface CoreAuthenticatedRouters {
  * meet the auth middleware. These answer once the server is ready; before that the startup gate
  * (`startupGate.ts`) answers the same paths (503 with the phase, and 200 for liveness).
  */
-export function MountHealthcheckRoute(app: Application): void {
+function getHealthcheckRLSEnforcementStatus(): HealthcheckRLSEnforcementStatus | null {
+    const provider = Metadata.Provider; // global-provider-ok: readiness probe reflects the installed server provider's RLS health
+    if (!(provider instanceof GenericDatabaseProvider)) {
+        return null;
+    }
+    const report = provider.LastRLSEnforcementHealthReport;
+    const runtimeDriftCount = provider.GetRLSEntitiesNeedingReconciliation().length;
+    if (report && report.Status !== 'healthy') {
+        return { status: report.Status, mode: report.Mode };
+    }
+    if (runtimeDriftCount > 0) {
+        return { status: 'degraded', mode: provider.RLSEnforcementRolloutConfig.Mode };
+    }
+    return null;
+}
+
+export function MountHealthcheckRoute(app: Application, eventLoopMonitor?: EventLoopStallMonitor | null): void {
     app.get(ApiRoute('/healthcheck'), cors<cors.CorsRequest>(), (_req, res) => {
-        res.status(200).json({ status: 'ok' });
+        res.status(200).json(BuildHealthcheckPayload(eventLoopMonitor?.GetSnapshot() ?? null, getHealthcheckRLSEnforcementStatus()));
     });
     app.get(ApiRoute('/healthcheck/live'), cors<cors.CorsRequest>(), (_req, res) => {
         res.status(200).json({ status: 'alive' });
@@ -60,6 +80,14 @@ export function MountPublicCoreRoutes(app: Application, publicUrl: string, log: 
 
     app.use(ApiRoute('/esignature'), cors<cors.CorsRequest>(), CreateSignatureWebhookHandler());
     log.LogIf('verbose', `[eSignature] Webhook route registered at ${ApiRoute('/esignature')}/webhook/:driverKey`);
+
+    app.use(ApiRoute('/comms'), cors<cors.CorsRequest>(), CreateCommsWebhookHandler({
+        WebhookRateLimit: configInfo.rateLimiting?.routes?.commsWebhooks,
+        TrackingRateLimit: configInfo.rateLimiting?.routes?.commsTracking,
+        UnsubscribeRateLimit: configInfo.rateLimiting?.routes?.commsUnsubscribe,
+        RateLimit: configInfo.rateLimiting?.routes?.comms,
+    }));
+    log.LogIf('verbose', `[Comms] Public webhook/tracking/unsubscribe routes registered at ${ApiRoute('/comms')}`);
 
     // The `?token=` query param is the capability; an <audio>/<video> element can't send Authorization headers.
     app.use(ApiRoute('/media'), cors<cors.CorsRequest>(), CreateMediaStreamRouter({
@@ -91,8 +119,7 @@ function mountLocalDevAuthPublic(app: Application, publicUrl: string, log: Route
     }
     RegisterLocalDevAuthProvider(publicUrl);
     if (!configInfo.magicLink?.enabled && !configInfo.widget?.enabled) {
-        app.use(ApiRoute(MAGIC_LINK_MOUNT_PATH), cors<cors.CorsRequest>(), CreateMagicLinkJwksRouter());
-        log.LogIf('verbose', `[LocalDevAuth] Published RS256 signing key at ${ApiRoute(MAGIC_LINK_MOUNT_PATH)}/jwks.json`);
+        log.LogIf('verbose', `[LocalDevAuth] Reusing shared RS256 JWKS endpoint at ${ApiRoute(MAGIC_LINK_MOUNT_PATH)}/jwks.json`);
     }
     log.LogIf('verbose', `[LocalDevAuth] Local dev auth routes enabled at ${ApiRoute(AUTH_CATALOG_MOUNT_PATH)}/dev-login (localhost only)`);
 }
@@ -123,15 +150,30 @@ function mountMagicLinkPublic(
     app: Application,
     publicUrl: string,
     log: RouteLog,
-): { authenticatedRouter: Router; service: MagicLinkService } | undefined {
-    if (!configInfo.magicLink?.enabled) {
-        return undefined;
+): { authenticatedRouter: Router | undefined; service: MagicLinkService } | undefined {
+    const magicLinkEnabled = Boolean(configInfo.magicLink?.enabled);
+    const guestShareEnabled = Boolean(configInfo.magicLink?.artifactGuestSharing?.enabled);
+
+    if (magicLinkEnabled || guestShareEnabled) {
+        const { publicRouter, authenticatedRouter, service } = CreateMagicLinkHandler(publicUrl, configInfo.magicLink);
+        MagicLinkService.SetActiveInstance(service);
+        RegisterMagicLinkAuthProvider(publicUrl, configInfo.magicLink);
+        app.use(ApiRoute(MAGIC_LINK_MOUNT_PATH), cors<cors.CorsRequest>(), publicRouter);
+        log.LogIf('verbose', `[MagicLink] Public routes registered at ${ApiRoute(MAGIC_LINK_MOUNT_PATH)}/redeem and ${ApiRoute(MAGIC_LINK_MOUNT_PATH)}/jwks.json`);
+        return {
+            authenticatedRouter: magicLinkEnabled ? authenticatedRouter : undefined,
+            service,
+        };
     }
-    const { publicRouter, authenticatedRouter, service } = CreateMagicLinkHandler(publicUrl, configInfo.magicLink);
-    RegisterMagicLinkAuthProvider(publicUrl, configInfo.magicLink);
-    app.use(ApiRoute(MAGIC_LINK_MOUNT_PATH), cors<cors.CorsRequest>(), publicRouter);
-    log.LogIf('verbose', `[MagicLink] Public routes registered at ${ApiRoute(MAGIC_LINK_MOUNT_PATH)}/redeem and ${ApiRoute(MAGIC_LINK_MOUNT_PATH)}/jwks.json`);
-    return { authenticatedRouter, service };
+
+    // Public web widget and local-dev auth share the /magic-link/jwks.json endpoint without
+    // exposing /magic-link/redeem or registering invite-redemption auth when magicLink & guest sharing are off.
+    if (configInfo.widget?.enabled || IsLocalDevAuthEnabled()) {
+        app.use(ApiRoute(MAGIC_LINK_MOUNT_PATH), cors<cors.CorsRequest>(), CreateMagicLinkJwksRouter());
+        log.LogIf('verbose', `[MagicLink] Shared JWKS-only route registered at ${ApiRoute(MAGIC_LINK_MOUNT_PATH)}/jwks.json`);
+    }
+
+    return undefined;
 }
 
 /**
@@ -145,8 +187,7 @@ function mountWidgetPublic(app: Application, publicUrl: string, log: RouteLog): 
     const { publicRouter, authenticatedRouter } = CreateWidgetHandler(publicUrl, configInfo.widget);
     app.use(ApiRoute(WIDGET_MOUNT_PATH), cors<cors.CorsRequest>(), publicRouter);
     if (!configInfo.magicLink?.enabled) {
-        app.use(ApiRoute(MAGIC_LINK_MOUNT_PATH), cors<cors.CorsRequest>(), CreateMagicLinkJwksRouter());
-        log.LogIf('verbose', `[Widget] Published reused signing key at ${ApiRoute(MAGIC_LINK_MOUNT_PATH)}/jwks.json (magic-link flow disabled)`);
+        log.LogIf('verbose', `[Widget] Reusing shared RS256 signing key at ${ApiRoute(MAGIC_LINK_MOUNT_PATH)}/jwks.json (magic-link flow disabled)`);
     }
     log.LogIf('verbose', `[Widget] Public routes registered at ${ApiRoute(WIDGET_MOUNT_PATH)}/session and ${ApiRoute(WIDGET_MOUNT_PATH)}/session/refresh`);
     return authenticatedRouter;

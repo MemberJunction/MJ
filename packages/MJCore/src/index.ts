@@ -9,6 +9,7 @@ export * from "./generic/baseEngine";
 export * from "./generic/sharedLoad";
 export * from "./generic/wellKnownUserSource";
 export * from "./views/runView";
+export * from "./views/decisionReadGuard";
 export * from "./views/viewProperties";
 export * from "./generic/runQuery";
 export * from "./generic/queryResultEnricher";
@@ -32,6 +33,7 @@ export * from "./generic/entityRecordNameCache";
 export * from "./generic/recordChangeFieldSecurity";
 export * from "./generic/entityValueFieldSecurity";
 export * from "./generic/indexRestrictedFields";
+export * from "./generic/constraintErrorRedaction";
 export * from "./generic/fieldSecuritySQLGate";
 export * from "./generic/baseRemotableOperation";
 export * from "./generic/remoteOperationDispatch";
@@ -85,12 +87,17 @@ export * from "./generic/column-descriptors";
 export * from "./generic/data-table";
 export * from "./generic/data-snapshot";
 export * from "./generic/permissionInterfaces";
+export * from "./generic/visibility";
+export * from "./generic/visibilityAudit";
 export * from "./generic/entitySubtypeResolver";
+export * from "./generic/entitySubtypeDriver";
 export * from "./generic/contextTokens";
 export * from "./generic/queryTemplateContext";
 export * from "./generic/JSONType-interfaces/IFileStorageProviderConfiguration";
 export * from "./generic/JSONType-interfaces/IEntitySubtypeSelectorConfig";
 export * from "./generic/JSONType-interfaces/IQueryConfiguration";
+export * from "./generic/limitsConfig";
+export * from "./generic/rlsSessionIdentity";
 
 export function SetProvider(provider) {
     Metadata.Provider = provider; // global-provider-ok: this IS the global provider setter

@@ -5,6 +5,19 @@ export {
   SQLServerProviderConfigData,
 } from "./types";
 export { NodeFileSystemProvider } from "./NodeFileSystemProvider";
+export {
+  MAX_SQLSERVER_SESSION_CONTEXT_CHARS,
+  SQLSERVER_RLS_PARAM_NAMES,
+  SQLServerRLSSessionParameter,
+  SQLServerRLSSessionStampBatch,
+  StripLeadingTSQLTrivia,
+  IsSQLServerBatchFirstDDL,
+  IsSQLServerTransactionControlSQL,
+  BuildSQLServerSessionStampPrefix,
+  ApplySQLServerSessionStamp,
+  ApplySQLServerSessionStampForSkipMode,
+} from "./rlsSessionStamping";
+export { SQLServerRLSEnforcementDriver } from "./rlsEnforcementDriver";
 
 /**
  * @deprecated Import from `@memberjunction/generic-database-provider` instead — `UserCache` moved there

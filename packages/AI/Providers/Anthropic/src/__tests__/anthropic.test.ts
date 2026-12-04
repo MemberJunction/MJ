@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import * as actualChatTypes from '../../../../Core/src/generic/chat.types';
 
 // Hoisted mock variables
 const mockStream = vi.hoisted(() => vi.fn());
@@ -36,17 +37,47 @@ vi.mock('@memberjunction/global', () => ({
     ToJSONSafe: (value: unknown) => value
 }));
 
+const mockCustomFetch = vi.hoisted(() => vi.fn<() => ((input: RequestInfo | URL, init?: RequestInit) => Promise<Response>) | undefined>(() => undefined));
+
 // Mock @memberjunction/ai
 vi.mock('@memberjunction/ai', () => {
     class BaseModel {
         protected _apiKey: string;
+        protected _additionalSettings: Record<string, unknown> = {};
         constructor(apiKey: string) {
             this._apiKey = apiKey;
         }
+        protected get CustomFetch() {
+            return mockCustomFetch();
+        }
+        protected BuildTransportClientOptions() {
+            const customFetch = this.CustomFetch;
+            return customFetch ? { fetch: customFetch } : {};
+        }
     }
     class BaseLLM extends BaseModel {
-        protected _additionalSettings: Record<string, unknown> = {};
         public get SupportsStreaming(): boolean { return false; }
+        protected BuildNormalizedModelUsage(p: {
+            rawPromptTokens: number;
+            completionTokens: number;
+            cacheReadTokens?: number;
+            cacheWriteTokens?: number;
+            cost?: number;
+            costCurrency?: string;
+            promptTokensAlreadyExcludesCache?: boolean;
+        }) {
+            const cacheRead = Math.max(0, p.cacheReadTokens ?? 0);
+            const cacheWrite = Math.max(0, p.cacheWriteTokens ?? 0);
+            const netPrompt = p.promptTokensAlreadyExcludesCache
+                ? Math.max(0, p.rawPromptTokens ?? 0)
+                : Math.max(0, (p.rawPromptTokens ?? 0) - cacheRead);
+            const u = new ModelUsage(netPrompt, Math.max(0, p.completionTokens ?? 0));
+            u.cacheReadTokens = cacheRead;
+            u.cacheWriteTokens = cacheWrite;
+            if (p.cost !== undefined) u.cost = p.cost;
+            if (p.costCurrency !== undefined) u.costCurrency = p.costCurrency;
+            return u;
+        }
         // The trailing volatile-state seam, mirroring @memberjunction/ai's BaseLLM: the base test is
         // the metadata flag alone; AnthropicLLM's override adds its tag-literal fallback on top.
         protected isVolatileStateMessage(message?: { metadata?: { volatileState?: boolean } }): boolean {
@@ -67,6 +98,10 @@ vi.mock('@memberjunction/ai', () => {
         promptTokens: number;
         completionTokens: number;
         totalTokens: number;
+        cacheReadTokens: number = 0;
+        cacheWriteTokens: number = 0;
+        cost?: number;
+        costCurrency?: string;
         constructor(promptTokens: number, completionTokens: number) {
             this.promptTokens = promptTokens;
             this.completionTokens = completionTokens;
@@ -137,7 +172,8 @@ vi.mock('@memberjunction/ai', () => {
                 return { mediaType: match[1], data: match[2] };
             }
             return null;
-        }
+        },
+        NormalizeFinishReason: actualChatTypes.NormalizeFinishReason,
     };
 });
 
@@ -161,6 +197,19 @@ describe('AnthropicLLM', () => {
         it('should expose the Anthropic client via getter', () => {
             expect(instance.AnthropicClient).toBeDefined();
             expect(instance.AnthropicClient.messages).toBeDefined();
+        });
+
+        it('should forward BaseModel.CustomFetch to the Anthropic SDK constructor when configured (B6 / R2-15)', async () => {
+            const scopedFetch = vi.fn(async () => new Response('ok'));
+            mockCustomFetch.mockReturnValueOnce(scopedFetch);
+            vi.clearAllMocks();
+            new AnthropicLLM('test-key');
+            expect(MockAnthropic).toHaveBeenCalledTimes(1);
+            const passedOptions = MockAnthropic.mock.calls[0]?.[0] as { apiKey?: string; fetch?: (url: RequestInfo | URL, init?: RequestInit) => Promise<Response> };
+            expect(passedOptions.apiKey).toBe('test-key');
+            expect(passedOptions.fetch).toBeTypeOf('function');
+            await passedOptions.fetch!('https://api.anthropic.com/v1/messages', { method: 'POST' });
+            expect(scopedFetch).toHaveBeenCalledWith('https://api.anthropic.com/v1/messages', { method: 'POST' });
         });
     });
 
@@ -1285,11 +1334,28 @@ describe('AnthropicLLM — native tool calling', () => {
             expect(result.data.choices[0].message.toolCalls).toHaveLength(1);
         });
 
-        it('leaves toolCalls undefined and finish_reason untouched on an ordinary turn', async () => {
+        it("leaves toolCalls undefined and reports 'stop' on an ordinary turn", async () => {
             const result = await run({ messages: [{ role: ChatMessageRole.user, content: 'x' }] });
 
             expect(result.data.choices[0].message.toolCalls).toBeUndefined();
-            expect(result.data.choices[0].finish_reason).toBe('completed');
+            expect(result.data.choices[0].finish_reason).toBe('stop');
+        });
+
+        it("normalizes stop_reason max_tokens to 'length' (#4335)", async () => {
+            stubResponse({ content: [{ type: 'text', text: 'cut off' }], stop_reason: 'max_tokens' });
+            const result = await run({ messages: [{ role: ChatMessageRole.user, content: 'x' }] });
+
+            expect(result.data.choices[0].finish_reason).toBe('length');
+        });
+
+        it("reads the streamed message_delta stop_reason (max_tokens -> 'length')", () => {
+            const driver = instance as unknown as {
+                processStreamingChunk(chunk: unknown): unknown;
+                finalizeStreamingResponse(content: string, last: unknown, usage: unknown): { data: { choices: Array<{ finish_reason: string }> } };
+            };
+            driver.processStreamingChunk({ type: 'message_delta', delta: { stop_reason: 'max_tokens' }, usage: { output_tokens: 4 } });
+            const result = driver.finalizeStreamingResponse('cut off', null, null);
+            expect(result.data.choices[0].finish_reason).toBe('length');
         });
 
         it('normalizes a malformed tool_use input to an empty argument set rather than passing a non-object', async () => {

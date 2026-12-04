@@ -14,7 +14,7 @@
     <mj-collapsible-panel
         SectionKey="pipelineOverview"
         SectionName="Pipeline Overview"
-        Icon="fa fa-info-circle"
+        Icon="fa-solid fa-circle-info"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -56,7 +56,7 @@
     <mj-collapsible-panel
         SectionKey="modelDefinition"
         SectionName="Model Definition"
-        Icon="fa fa-brain"
+        Icon="fa-solid fa-brain"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -93,6 +93,15 @@
             [FormContext]="formContext"
             LinkType="Record"
         ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="PredictionUnitID"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+            LinkType="Record"
+        ></mj-form-field>
 
     </mj-collapsible-panel>
 
@@ -100,7 +109,7 @@
     <mj-collapsible-panel
         SectionKey="configuration"
         SectionName="Configuration"
-        Icon="fa fa-sliders-h"
+        Icon="fa-solid fa-sliders"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -142,7 +151,7 @@
     <mj-collapsible-panel
         SectionKey="validationAndSafety"
         SectionName="Validation and Safety"
-        Icon="fa fa-shield-alt"
+        Icon="fa-solid fa-shield-alt"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -161,6 +170,15 @@
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="EvaluationProtocolID"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+            LinkType="Record"
+        ></mj-form-field>
 
     </mj-collapsible-panel>
 
@@ -168,7 +186,7 @@
     <mj-collapsible-panel
         SectionKey="systemMetadata"
         SectionName="System Metadata"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -200,7 +218,7 @@
     <mj-collapsible-panel
         SectionKey="mJMLTrainingRuns"
         SectionName="ML Training Runs"
-        Icon="fa fa-microchip"
+        Icon="fa-solid fa-microchip"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -225,7 +243,7 @@
     <mj-collapsible-panel
         SectionKey="mJMLModels"
         SectionName="ML Models"
-        Icon="fa fa-brain"
+        Icon="fa-solid fa-brain"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -240,6 +258,56 @@
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
                 (AfterDataLoad)="SetSectionRowCount('mJMLModels', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- ML Training Snapshots Section -->
+    <mj-collapsible-panel
+        SectionKey="mJMLTrainingSnapshots"
+        SectionName="ML Training Snapshots"
+        Icon="fa-solid fa-database"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJMLTrainingSnapshots')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: ML Training Snapshots','PipelineID')"
+                [NewRecordValues]="NewRecordValues('MJ: ML Training Snapshots','PipelineID')"
+                [AllowLoad]="IsSectionExpanded('mJMLTrainingSnapshots')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJMLTrainingSnapshots', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- ML Model Scoring Bindings Section -->
+    <mj-collapsible-panel
+        SectionKey="mJMLModelScoringBindings"
+        SectionName="ML Model Scoring Bindings"
+        Icon="fa-solid fa-project-diagram"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJMLModelScoringBindings')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: ML Model Scoring Bindings','MLTrainingPipelineID')"
+                [NewRecordValues]="NewRecordValues('MJ: ML Model Scoring Bindings','MLTrainingPipelineID')"
+                [AllowLoad]="IsSectionExpanded('mJMLModelScoringBindings')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJMLModelScoringBindings', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

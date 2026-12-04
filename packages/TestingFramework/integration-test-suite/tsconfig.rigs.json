@@ -4,6 +4,16 @@
     "noEmit": true,
     "rootDir": "."
   },
-  "include": ["rigs/feature-pipelines/**/*.ts", "rigs/schema-mutating/**/*.ts"],
+  "include": [
+    "rigs/feature-pipelines/**/*.ts",
+    "rigs/schema-mutating/**/*.ts",
+    "rigs/ps-inproc-*.ts",
+    "rigs/ps-live-*.ts",
+    "rigs/fit-decision-calibration.ts",
+    "rigs/record-sg5-graph-extraction.ts",
+    "rigs/run-canon-wave1b-baselines.ts",
+    "rigs/run-canon-wave1b-slice61-eval.ts",
+    "rigs/run-canon-wave1b4-multimodal-eval.ts"
+  ],
   "exclude": ["node_modules"]
 }

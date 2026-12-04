@@ -3,6 +3,7 @@ import {
   AssertClientInputWritableForUser,
   BaseEntity,
   BaseEntityEvent,
+  CompositeFilterDescriptor,
   CompositeKey,
   DatabaseProviderBase,
   EntityFieldInfo,
@@ -11,6 +12,7 @@ import {
   EntityLifecyclePolicyEngine,
   EntityPermissionType,
   EntitySaveOptions,
+  GetEntitySingleRecordReadChecker,
   IMetadataProvider,
   IRunViewProvider,
   KeyValuePair,
@@ -31,8 +33,10 @@ import {
   ServerOperationScopeManager,
   UserInfo,
   ViewPropertyValues,
+  WellKnownUserSource,
 } from '@memberjunction/core';
-import { MJAuditLogEntity, MJErrorLogEntity, MJUserViewEntityExtended, UserViewEngine } from '@memberjunction/core-entities';
+import { ArtifactPermissionEngine, MJAuditLogEntity, MJErrorLogEntity, MJUserViewEntityExtended, UserViewEngine, type MJConversationEntity } from '@memberjunction/core-entities';
+import { IsValidUUID } from '@memberjunction/global';
 
 /**
  * Extended RunViewResult carrying a non-enumerable reference to the resolved view entity
@@ -42,11 +46,30 @@ export type RunViewResultWithResolvedView<T = unknown> = RunViewResult<T> & {
   _resolvedViewEntity?: MJUserViewEntityExtended;
 };
 import { SQLServerDataProvider } from '@memberjunction/sqlserver-dataprovider';
-import { ClientClauseScreen, UserCache, type EntityBaseViewAllowList } from '@memberjunction/generic-database-provider';
+import {
+  AreEntityFieldValuesDifferent,
+  ClientClauseScreen,
+  ClientOldValueToFieldValue,
+  DatesEqualAtColumnResolution,
+  DetectFieldConcurrencyConflicts,
+  FindEntityFieldByCodeNameOrName,
+  IsFieldOpaqueToClient,
+  JsonStringsEquivalent,
+  RedactEncryptedConflictValues,
+  UserCache,
+  WithoutEchoedOpaqueValues,
+  type ConflictDiagnosticEntry,
+  type EntityBaseViewAllowList,
+} from '@memberjunction/generic-database-provider';
 import { PubSubEngine, AuthorizationError } from 'type-graphql';
 import { GraphQLError } from 'graphql';
 import { RefusalExtensions } from './refusalExtensions.js';
-import { GetAPIKeyEngine } from '@memberjunction/api-keys';
+import { AssertAPIKeyScopeForRequest } from '../auth/APIKeyRequestScope.js';
+import {
+  GetImpersonationSession,
+  IMPERSONATION_FORBIDDEN_ENTITY_NAMES,
+  IsEntityForbiddenDuringImpersonation,
+} from '../auth/impersonationGuard.js';
 import sql from 'mssql';
 import { httpTransport, CloudEvent, emitterFor } from 'cloudevents';
 
@@ -77,6 +100,19 @@ import { Subscription } from 'rxjs';
  *
  * `mj: diagnostic sender registrations` is refused a change to its guarded fields by a rule that decides on
  * `Dirty`, so the baseline must be the stored row.
+ *
+ * `mj: graph edges` and `mj: graph concepts` gate approval/deprecation on the stored `Status` and on `Dirty`
+ * governed columns (and `Attributes` review stamp on edges) in `MJGraphEdgeEntityServer` /
+ * `MJGraphConceptEntityServer`, so the baseline must always come from the stored row even if a host stops
+ * tracking changes.
+ *
+ * `mj: actions` gates code approval on `Dirty` (`Code`, `UserPrompt`, `Type`, `RuntimeActionConfiguration`)
+ * and stored `CodeApprovalStatus` in `MJActionEntityServer`, so the baseline must always come from the
+ * stored row rather than client-supplied prior values.
+ *
+ * `mj: ai agent notes` gates canonical authority and material-field approval invalidation on `Dirty`
+ * and stored `IsCanonical`/`Status`/material columns in `MJAIAgentNoteEntityServer` (Finding 60), so
+ * the baseline must always come from the stored row even when `TrackRecordChanges` is off.
  */
 const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: record changes',
@@ -85,17 +121,23 @@ const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: conversations',
   'mj: ai agent sessions',
   'mj: ai agent runs',
+  'mj: ai agent notes',
   'mj: projects',
   'mj: diagnostic sender registrations',
+  'mj: graph edges',
+  'mj: graph concepts',
+  'mj: actions',
+  'mj: artifacts',
+  'mj: artifact versions',
+  'mj: artifact permissions',
+  'mj: artifact version attributes',
+  'mj: collections',
+  'mj: collection permissions',
+  'mj: collection artifacts',
+  'mj: artifact working states',
+  'mj: artifact guest share links',
+  'mj: api keys',
 ]);
-
-/** One field's values in a concurrency-conflict diagnostic. */
-interface ConflictDiagnosticEntry<TValue> {
-  FieldName: string;
-  ClientOldValue?: TValue;
-  ClientNewValue?: TValue;
-  DBValue?: TValue;
-}
 
 interface ActiveEntitySessionListener {
   pubSub: PubSubEngine;
@@ -103,32 +145,65 @@ interface ActiveEntitySessionListener {
   lastSeenAt: number;
 }
 
-const ACTIVE_ENTITY_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+export const ACTIVE_ENTITY_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const ACTIVE_ENTITY_SESSION_MAX_PER_ENTITY = 2048;
+
+interface SharedEntityListenerEntry {
+  Resolver: ResolverBase;
+  Sessions: Map<string, ActiveEntitySessionListener>;
+}
 
 export class ResolverBase {
   private static _emit = process.env.CLOUDEVENTS_HTTP_TRANSPORT ? emitterFor(httpTransport(process.env.CLOUDEVENTS_HTTP_TRANSPORT)) : null;
   private static _cloudeventsHeaders = process.env.CLOUDEVENTS_HTTP_HEADERS ? JSON.parse(process.env.CLOUDEVENTS_HTTP_HEADERS) : {};
 
-  private static _eventSubscriptionKey: string = '___MJServer___ResolverBase___EventSubscriptions';
-  private static _activeEntitySessionsKey: string = '___MJServer___ResolverBase___ActiveEntitySessions';
-  private get eventSubscriptions(): Map<string, Subscription> {
-    // here we use the global object store instead of a static member becuase in some cases based on import code paths/bundling/etc, the static member
-    // could actually be duplicated and we'd end up with multiple instances of the same map, which would be bad.
+  private static readonly _sharedEntityListenersKey = '___MJServer___ResolverBase___SharedEntityListeners';
+  private static readonly _sharedSubscriptionKey = '___MJServer___ResolverBase___SharedEventSubscription';
+
+  private static getSharedEntityListeners(): Map<string, SharedEntityListenerEntry> {
     const g = MJGlobal.Instance.GetGlobalObjectStore();
-    if (!g[ResolverBase._eventSubscriptionKey]) {
-      LogDebug(`>>>>> MJServer.ResolverBase.EventSubscriptions: Creating new Map - this should only happen once per server instance <<<<<<`);
-      g[ResolverBase._eventSubscriptionKey] = new Map<string, Subscription>();
+    if (!g[ResolverBase._sharedEntityListenersKey]) {
+      g[ResolverBase._sharedEntityListenersKey] = new Map<string, SharedEntityListenerEntry>();
     }
-    return g[ResolverBase._eventSubscriptionKey] as Map<string, Subscription>;
+    return g[ResolverBase._sharedEntityListenersKey] as Map<string, SharedEntityListenerEntry>;
   }
 
-  private get activeEntitySessions(): Map<string, Map<string, ActiveEntitySessionListener>> {
+  private static getSharedSubscription(): Subscription | null {
     const g = MJGlobal.Instance.GetGlobalObjectStore();
-    if (!g[ResolverBase._activeEntitySessionsKey]) {
-      g[ResolverBase._activeEntitySessionsKey] = new Map<string, Map<string, ActiveEntitySessionListener>>();
+    return (g[ResolverBase._sharedSubscriptionKey] as Subscription | undefined) ?? null;
+  }
+
+  private static setSharedSubscription(sub: Subscription | null): void {
+    const g = MJGlobal.Instance.GetGlobalObjectStore();
+    g[ResolverBase._sharedSubscriptionKey] = sub;
+  }
+
+  /**
+   * Resets process-shared entity message listeners and unsubscribes the shared MJGlobal listener.
+   * Exposed for tests to guarantee clean isolation.
+   */
+  public static ResetEntityMessageListenersForTests(): void {
+    const sub = ResolverBase.getSharedSubscription();
+    if (sub) {
+      sub.unsubscribe();
+      ResolverBase.setSharedSubscription(null);
     }
-    return g[ResolverBase._activeEntitySessionsKey] as Map<string, Map<string, ActiveEntitySessionListener>>;
+    const sharedMap = ResolverBase.getSharedEntityListeners();
+    sharedMap.clear();
+  }
+
+  /**
+   * Number of distinct entities currently registered for message listening.
+   */
+  public static get ActiveEntityListenerCount(): number {
+    return ResolverBase.getSharedEntityListeners().size;
+  }
+
+  /**
+   * Whether the single shared MJGlobal subscription is currently active.
+   */
+  public static get HasActiveSharedSubscription(): boolean {
+    return ResolverBase.getSharedSubscription() !== null;
   }
 
   /**
@@ -289,6 +364,294 @@ export class ResolverBase {
     }
   }
 
+  private async canMapEntityRecordForUser(
+    entityName: string,
+    dataObject: {
+      ID?: string | null;
+      ArtifactID?: string | null;
+      CollectionID?: string | null;
+      ArtifactVersionID?: string | null;
+      ConversationID?: string | null;
+      ConversationDetailID?: string | null;
+      AnchorType?: MJConversationEntity['AnchorType'] | null;
+      UserID?: string | null;
+      ParentID?: string | null;
+      ProjectID?: string | null;
+      AdditionalData?: string | null;
+      LinkedEntityID?: string | null;
+      LinkedRecordID?: string | null;
+      AnchorKey?: string | null;
+      AnchorMetadata?: string | null;
+      TypeID?: string | null;
+      ExternalID?: string | null;
+    },
+    contextUser?: UserInfo,
+    provider?: IMetadataProvider
+  ): Promise<boolean> {
+    const impersonationSession = GetImpersonationSession(contextUser);
+    if (impersonationSession) {
+      const entityMeta = (provider ?? contextUser?.OwningProvider)?.EntityByName?.(entityName);
+      if (IsEntityForbiddenDuringImpersonation(entityName, contextUser, entityMeta)) {
+        return false;
+      }
+      if (entityName === 'MJ: Conversations') {
+        if (
+          !dataObject.AnchorType &&
+          (!dataObject.UserID || !UUIDsEqual(dataObject.UserID, impersonationSession.targetUserId))
+        ) {
+          return false;
+        }
+      } else if (entityName === 'MJ: Conversation Details') {
+        const convId = typeof dataObject.ConversationID === 'string' ? dataObject.ConversationID.trim() : '';
+        if (!IsValidUUID(convId)) {
+          return false;
+        }
+        const aclProvider = provider ?? contextUser?.OwningProvider ?? Metadata.Provider;
+        const systemUser = UserCache.Instance.GetSystemUser();
+        if (!aclProvider || !systemUser) {
+          return false;
+        }
+        const rv = RunView.FromMetadataProvider(aclProvider);
+        const convRes = await rv.RunView<{ ID: string; UserID?: string | null; AnchorType?: string | null }>(
+          {
+            EntityName: 'MJ: Conversations',
+            ExtraFilter: `ID='${EscapeSQLString(convId)}'`,
+            Fields: ['ID', 'UserID', 'AnchorType'],
+            SkipTotalRowCount: true,
+            ResultType: 'simple',
+          },
+          systemUser
+        );
+        const parentConv = convRes.Success ? convRes.Results?.[0] : undefined;
+        if (
+          !parentConv ||
+          (!parentConv.AnchorType &&
+            (!parentConv.UserID || !UUIDsEqual(parentConv.UserID, impersonationSession.targetUserId)))
+        ) {
+          return false;
+        }
+      }
+    }
+
+    if (
+      entityName === 'MJ: Artifact Working States' ||
+      entityName === 'MJ: Artifact Guest Share Links'
+    ) {
+      return false;
+    }
+
+    const resolvedProviderForCheck = provider ?? contextUser?.OwningProvider ?? Metadata.Provider ?? null;
+    let singleRecordChecker = GetEntitySingleRecordReadChecker(entityName);
+    if (!singleRecordChecker && resolvedProviderForCheck) {
+      let parentCursor = resolvedProviderForCheck.EntityByName?.(entityName)?.ParentEntityInfo ?? null;
+      while (parentCursor && !singleRecordChecker) {
+        singleRecordChecker = GetEntitySingleRecordReadChecker(parentCursor.Name);
+        parentCursor = parentCursor.ParentEntityInfo;
+      }
+    }
+    if (singleRecordChecker) {
+      const sysId = UserCache.Instance.GetSystemUser()?.ID;
+      const isSystem = Boolean(
+        contextUser &&
+          ((sysId && UUIDsEqual(contextUser.ID, sysId)) ||
+            WellKnownUserSource.Instance.IsSystemUser(contextUser))
+      );
+      if (isSystem) {
+        return true;
+      }
+      if (!contextUser || !resolvedProviderForCheck) {
+        return false;
+      }
+      try {
+        return await singleRecordChecker(
+          resolvedProviderForCheck,
+          contextUser,
+          entityName,
+          dataObject as Record<string, unknown>
+        );
+      } catch (err) {
+        LogError(
+          `ResolverBase.canMapEntityRecordForUser failed single-record ACL check on ${entityName}: ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        );
+        return false;
+      }
+    }
+
+    const gatedEntities = new Set<string>([
+      'MJ: Artifacts',
+      'MJ: Artifact Versions',
+      'MJ: Artifact Version Attributes',
+      'MJ: Artifact Permissions',
+      'MJ: Collections',
+      'MJ: Collection Permissions',
+      'MJ: Collection Artifacts',
+    ]);
+    if (!gatedEntities.has(entityName)) {
+      return true;
+    }
+
+    const sysId = UserCache.Instance.GetSystemUser()?.ID;
+    const isSystem = Boolean(
+      contextUser &&
+        ((sysId && UUIDsEqual(contextUser.ID, sysId)) ||
+          WellKnownUserSource.Instance.IsSystemUser(contextUser))
+    );
+    if (isSystem) {
+      return true;
+    }
+
+    if (!contextUser) {
+      return false;
+    }
+
+    const aclProvider = provider ?? contextUser.OwningProvider ?? Metadata.Provider;
+    if (!aclProvider) {
+      return false;
+    }
+
+    try {
+      if (entityName === 'MJ: Artifacts') {
+        const artifactId = typeof dataObject.ID === 'string' ? dataObject.ID.trim() : '';
+        if (!IsValidUUID(artifactId)) {
+          return false;
+        }
+        return await ArtifactPermissionEngine.Instance.CheckPermission(
+          aclProvider,
+          artifactId,
+          contextUser,
+          'Read'
+        );
+      }
+
+      if (entityName === 'MJ: Artifact Versions' || entityName === 'MJ: Artifact Permissions') {
+        const artifactId = typeof dataObject.ArtifactID === 'string' ? dataObject.ArtifactID.trim() : '';
+        if (!IsValidUUID(artifactId)) {
+          return false;
+        }
+        return await ArtifactPermissionEngine.Instance.CheckPermission(
+          aclProvider,
+          artifactId,
+          contextUser,
+          'Read'
+        );
+      }
+
+      if (entityName === 'MJ: Collections') {
+        const collectionId = typeof dataObject.ID === 'string' ? dataObject.ID.trim() : '';
+        if (!IsValidUUID(collectionId)) {
+          return false;
+        }
+        const perms = await ArtifactPermissionEngine.Instance.ResolveCollectionAncestryPermissions(
+          aclProvider,
+          collectionId,
+          contextUser
+        );
+        return perms.CanRead;
+      }
+
+      if (entityName === 'MJ: Collection Permissions') {
+        const collectionId = typeof dataObject.CollectionID === 'string' ? dataObject.CollectionID.trim() : '';
+        if (!IsValidUUID(collectionId)) {
+          return false;
+        }
+        const perms = await ArtifactPermissionEngine.Instance.ResolveCollectionAncestryPermissions(
+          aclProvider,
+          collectionId,
+          contextUser
+        );
+        return perms.CanRead;
+      }
+
+      if (entityName === 'MJ: Artifact Version Attributes') {
+        const versionId = typeof dataObject.ArtifactVersionID === 'string' ? dataObject.ArtifactVersionID.trim() : '';
+        if (!IsValidUUID(versionId)) {
+          return false;
+        }
+        const systemUser = UserCache.Instance.GetSystemUser();
+        if (!systemUser) {
+          return false;
+        }
+        const rv = RunView.FromMetadataProvider(aclProvider);
+        const verParams: RunViewParams = {
+          EntityName: 'MJ: Artifact Versions',
+          ExtraFilter: `ID='${EscapeSQLString(versionId)}'`,
+          Fields: ['ID', 'ArtifactID'],
+          SkipTotalRowCount: true,
+          ResultType: 'simple',
+        };
+        ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(verParams);
+        const verRes = await rv.RunView<{ ID: string; ArtifactID: string }>(verParams, systemUser);
+        const artifactId =
+          verRes.Success && verRes.Results && verRes.Results.length > 0
+            ? verRes.Results[0].ArtifactID?.trim()
+            : '';
+        if (!artifactId || !IsValidUUID(artifactId)) {
+          return false;
+        }
+        return await ArtifactPermissionEngine.Instance.CheckPermission(
+          aclProvider,
+          artifactId,
+          contextUser,
+          'Read'
+        );
+      }
+
+      if (entityName === 'MJ: Collection Artifacts') {
+        const collectionId = typeof dataObject.CollectionID === 'string' ? dataObject.CollectionID.trim() : '';
+        const versionId = typeof dataObject.ArtifactVersionID === 'string' ? dataObject.ArtifactVersionID.trim() : '';
+        if (!IsValidUUID(collectionId) || !IsValidUUID(versionId)) {
+          return false;
+        }
+        const colPerms = await ArtifactPermissionEngine.Instance.ResolveCollectionAncestryPermissions(
+          aclProvider,
+          collectionId,
+          contextUser
+        );
+        if (!colPerms.CanRead) {
+          return false;
+        }
+        const systemUser = UserCache.Instance.GetSystemUser();
+        if (!systemUser) {
+          return false;
+        }
+        const rv = RunView.FromMetadataProvider(aclProvider);
+        const verParams: RunViewParams = {
+          EntityName: 'MJ: Artifact Versions',
+          ExtraFilter: `ID='${EscapeSQLString(versionId)}'`,
+          Fields: ['ID', 'ArtifactID'],
+          SkipTotalRowCount: true,
+          ResultType: 'simple',
+        };
+        ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(verParams);
+        const verRes = await rv.RunView<{ ID: string; ArtifactID: string }>(verParams, systemUser);
+        const artifactId =
+          verRes.Success && verRes.Results && verRes.Results.length > 0
+            ? verRes.Results[0].ArtifactID?.trim()
+            : '';
+        if (!artifactId || !IsValidUUID(artifactId)) {
+          return false;
+        }
+        return await ArtifactPermissionEngine.Instance.CheckPermission(
+          aclProvider,
+          artifactId,
+          contextUser,
+          'Read'
+        );
+      }
+
+      return false;
+    } catch (err) {
+      LogError(
+        `ResolverBase.canMapEntityRecordForUser failed ACL check on ${entityName}: ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
+      return false;
+    }
+  }
+
   protected async MapFieldNamesToCodeNames(
     entityName: string,
     dataObject: any,
@@ -298,6 +661,9 @@ export class ResolverBase {
     recordChangeProjector?: RecordChangeFieldSecurityProjector
   ): Promise<any> {
     if (!dataObject || Object.keys(dataObject).length === 0) {
+      return null;
+    }
+    if (!(await this.canMapEntityRecordForUser(entityName, dataObject, contextUser, provider))) {
       return null;
     }
     const plan = this.buildFieldMappingPlan(entityName, contextUser, provider, deniedReadFields, recordChangeProjector);
@@ -365,15 +731,95 @@ export class ResolverBase {
     if (!dataObjectArray || dataObjectArray.length === 0) {
       return dataObjectArray;
     }
+    if (entityName === 'MJ: Artifact Working States') {
+      return [];
+    }
+    if (GetImpersonationSession(contextUser)) {
+      const entityMeta = (provider ?? contextUser?.OwningProvider)?.EntityByName?.(entityName);
+      if (IsEntityForbiddenDuringImpersonation(entityName, contextUser, entityMeta)) {
+        return [];
+      }
+      if (entityName === 'MJ: Conversations' || entityName === 'MJ: Conversation Details') {
+        const permittedRows: typeof dataObjectArray = [];
+        for (let i = 0; i < dataObjectArray.length; i++) {
+          if (await this.canMapEntityRecordForUser(entityName, dataObjectArray[i], contextUser, provider)) {
+            permittedRows.push(dataObjectArray[i]);
+          }
+        }
+        if (permittedRows.length === 0) {
+          return [];
+        }
+        dataObjectArray = permittedRows;
+      }
+    }
+    const isGuestShareLinks = entityName === 'MJ: Artifact Guest Share Links';
+    let isSystem = false;
+    let sourceRows = dataObjectArray;
+    if (isGuestShareLinks) {
+      const sysId = UserCache?.Instance?.GetSystemUser()?.ID;
+      isSystem = Boolean(
+        contextUser &&
+          ((sysId && UUIDsEqual(contextUser.ID, sysId)) ||
+            WellKnownUserSource?.Instance?.IsSystemUser(contextUser))
+      );
+      if (!isSystem) {
+        if (!contextUser) {
+          return [];
+        }
+        const aclProvider = provider ?? contextUser.OwningProvider ?? Metadata.Provider;
+        if (!aclProvider) {
+          return [];
+        }
+        const permCache = new Map<string, boolean>();
+        const permitted: typeof dataObjectArray = [];
+        for (let i = 0; i < dataObjectArray.length; i++) {
+          const candidate = dataObjectArray[i] as { ArtifactID?: string | null };
+          const artifactId = typeof candidate?.ArtifactID === 'string' ? candidate.ArtifactID.trim() : '';
+          if (!IsValidUUID(artifactId)) {
+            continue;
+          }
+          const cacheKey = artifactId.toLowerCase();
+          let allowed = permCache.get(cacheKey);
+          if (allowed === undefined) {
+            try {
+              const perms = await ArtifactPermissionEngine.Instance.ResolvePermissions(
+                aclProvider,
+                artifactId,
+                contextUser
+              );
+              allowed = Boolean(perms.CanShare || perms.CanDelete);
+            } catch {
+              allowed = false;
+            }
+            permCache.set(cacheKey, allowed);
+          }
+          if (allowed) {
+            permitted.push(dataObjectArray[i]);
+          }
+        }
+        if (permitted.length === 0) {
+          return [];
+        }
+        sourceRows = permitted;
+      }
+    }
     // Precompute the entity lookup, FieldMapper plan, denied-fields set, readable-fields list,
     // and Record Changes projector ONCE for the whole array rather than per row.
     const plan = this.buildFieldMappingPlan(entityName, contextUser, provider);
     const hasEncryptedFields = plan.encryptedFields.length > 0;
-    const mapped: Array<Record<string, unknown> | null> = new Array(dataObjectArray.length);
-    for (let i = 0; i < dataObjectArray.length; i++) {
-      const row = this.mapRowSynchronously(dataObjectArray[i] as Record<string, unknown>, plan);
+    const mapped: Array<Record<string, unknown> | null> = new Array(sourceRows.length);
+    for (let i = 0; i < sourceRows.length; i++) {
+      const row = this.mapRowSynchronously(sourceRows[i] as Record<string, unknown>, plan);
       if (row && hasEncryptedFields) {
         await this.decryptRowEncryptedFields(row, plan.encryptedFields, contextUser);
+      }
+      if (row && isGuestShareLinks && !isSystem) {
+        if (Object.prototype.hasOwnProperty.call(row, 'TokenHash')) {
+          row['TokenHash'] = '';
+        }
+        if (Object.prototype.hasOwnProperty.call(row, 'tokenHash')) {
+          row['tokenHash'] = '';
+        }
       }
       mapped[i] = row;
     }
@@ -700,7 +1146,8 @@ export class ResolverBase {
           viewInput.AlternateBaseView,
           viewInput.Properties,
           viewInput.SkipTotalRowCount,
-          viewInput.Parameters
+          viewInput.Parameters,
+          viewInput.Filter
         );
       }
       else {
@@ -751,7 +1198,8 @@ export class ResolverBase {
         viewInput.AlternateBaseView,
         viewInput.Properties,
         viewInput.SkipTotalRowCount,
-        viewInput.Parameters
+        viewInput.Parameters,
+        viewInput.Filter
       );
     } catch (err) {
       console.log(err);
@@ -767,12 +1215,15 @@ export class ResolverBase {
       }
 
       const md = provider;
-      const entity = md.Entities.find((e) => e.Name === viewInput.EntityName);
+      const entity =
+        typeof md.EntityByName === 'function'
+          ? md.EntityByName(viewInput.EntityName)
+          : md.Entities?.find((e) => e.Name.trim().toLowerCase() === viewInput.EntityName.trim().toLowerCase());
       if (!entity) throw new Error(`Entity ${viewInput.EntityName} not found in metadata`);
 
       const viewInfo: MJUserViewEntityExtended = {
         ID: '',
-        Entity: viewInput.EntityName,
+        Entity: entity.Name,
         EntityID: entity.ID,
         EntityBaseView: entity.BaseView as string,
       } as MJUserViewEntityExtended; // only providing a few bits of data here, but it's enough to get the view to run
@@ -803,7 +1254,8 @@ export class ResolverBase {
         viewInput.AlternateBaseView,
         undefined,
         viewInput.SkipTotalRowCount,
-        viewInput.Parameters
+        viewInput.Parameters,
+        viewInput.Filter
       );
     } catch (err) {
       console.log(err);
@@ -825,27 +1277,39 @@ export class ResolverBase {
 
         if (viewInput.ViewName) {
           viewInfo = await this.resolveUserViewByName(viewInput.ViewName, provider, userPayload.userRecord);
-          // Populate EntityName on the input so callers (e.g. RunViews resolver) can
-          // look up the entity without re-querying the view
-          if (viewInfo && !viewInput.EntityName) {
+          if (viewInfo) {
+            if (viewInput.EntityName && viewInput.EntityName.trim().toLowerCase() !== (viewInfo.Entity ?? '').trim().toLowerCase()) {
+              throw new Error(
+                `EntityName '${viewInput.EntityName}' does not match resolved User View entity '${viewInfo.Entity}'`
+              );
+            }
             viewInput.EntityName = viewInfo.Entity;
           }
         } else if (viewInput.ViewID) {
           viewInfo = await this.resolveUserViewByID(viewInput.ViewID, provider, contextUser);
-          // Populate EntityName on the input so callers can look up the entity
-          if (viewInfo && !viewInput.EntityName) {
+          if (viewInfo) {
+            if (viewInput.EntityName && viewInput.EntityName.trim().toLowerCase() !== (viewInfo.Entity ?? '').trim().toLowerCase()) {
+              throw new Error(
+                `EntityName '${viewInput.EntityName}' does not match resolved User View entity '${viewInfo.Entity}'`
+              );
+            }
             viewInput.EntityName = viewInfo.Entity;
           }
         } else if (viewInput.EntityName) {
-          const entity = md.Entities.find((e) => e.Name === viewInput.EntityName);
+          const requestedEntityName = viewInput.EntityName;
+          const entity =
+            typeof md.EntityByName === 'function'
+              ? md.EntityByName(requestedEntityName)
+              : md.Entities?.find((e) => e.Name.trim().toLowerCase() === requestedEntityName.trim().toLowerCase());
           if (!entity) {
-            throw new Error(`Entity ${viewInput.EntityName} not found in metadata`);
+            throw new Error(`Entity ${requestedEntityName} not found in metadata`);
           }
+          viewInput.EntityName = entity.Name;
 
           // only providing a few bits of data here, but it's enough to get the view to run
           viewInfo = {
             ID: '',
-            Entity: viewInput.EntityName,
+            Entity: entity.Name,
             EntityID: entity.ID,
             EntityBaseView: entity.BaseView,
           } as MJUserViewEntityExtended;
@@ -882,6 +1346,7 @@ export class ResolverBase {
           alternateBaseView: viewInput.AlternateBaseView,
           properties: viewInput.Properties,
           parameters: viewInput.Parameters,
+          filter: viewInput.Filter,
         });
       } catch (err) {
         LogError(err);
@@ -978,11 +1443,20 @@ export class ResolverBase {
       // for per-session synthesized identities. Fall back to the cache lookup when the payload
       // user has no roles attached (older/edge auth paths).
       const payloadUser = this.GetUserFromPayload(userPayload);
-      const userInfo = (payloadUser && payloadUser.UserRoles && payloadUser.UserRoles.length > 0)
+      const isImpersonatedRequest = GetImpersonationSession(userPayload) !== null;
+      const userInfo = isImpersonatedRequest
         ? payloadUser
-        : UserCache.Users.find((u) => u.Email.toLowerCase().trim() === userPayload.email.toLowerCase().trim());
+        : (payloadUser && payloadUser.UserRoles && payloadUser.UserRoles.length > 0)
+          ? payloadUser
+          : UserCache.Users.find((u) => u.Email.toLowerCase().trim() === userPayload.email.toLowerCase().trim());
       if (!userInfo) {
         throw new Error(`User ${userPayload.email} not found in metadata`);
+      }
+
+      if (isImpersonatedRequest && IsEntityForbiddenDuringImpersonation(entityInfo.Name, userInfo, entityInfo)) {
+        throw new AuthorizationError(
+          `Access to '${entityInfo.Name}' is prohibited during user impersonation sessions.`
+        );
       }
 
       const userPermissions = entityInfo.GetUserPermisions(userInfo);
@@ -1014,68 +1488,14 @@ export class ResolverBase {
     if (!userPayload.apiKeyHash) {
       return;
     }
-
-    // Get system user for authorization call
-    // NOTE: We use system user here because Authorize() needs to run internal
-    // database queries (loading scope rules, logging decisions). The system user
-    // ensures these queries work regardless of what permissions the API key's
-    // user has. The API key's associated user (in userPayload.userRecord) is
-    // used later when the actual operation executes - their permissions are
-    // the ultimate ceiling that scopes can only narrow, never expand.
-    const systemUser = UserCache.Instance.GetSystemUser();
-    if (!systemUser) {
-      throw new Error('System user not found');
-    }
-
-    const apiKeyEngine = GetAPIKeyEngine();
-
-    // Check for full_access scope first (god power - bypasses all other checks).
-    // Use skipLogging to avoid polluting the usage log with expected denials —
-    // this is a fast-path optimization, not the real authorization decision.
-    const fullAccessResult = await apiKeyEngine.Authorize(
+    // One implementation for every transport: the REST routes run the same check.
+    await AssertAPIKeyScopeForRequest(
       userPayload.apiKeyHash,
-      'MJAPI',
-      'full_access',
-      '*',
-      systemUser,
-      { endpoint: '/graphql', method: 'POST' },
-      { skipLogging: true }
-    );
-
-    if (fullAccessResult.Allowed) {
-      // full_access granted - skip specific scope check
-      return;
-    }
-
-    // Check specific scope. The acting context stamped on the session user (set
-    // server-side in context.ts, never client-supplied) rides along so filtered
-    // rules with {{Acting*}} tokens can validate their required values — without
-    // it, a filtered rule fails closed even for a session carrying valid context.
-    const sessionUser = this.GetUserFromPayload(userPayload);
-    const result = await apiKeyEngine.Authorize(
-      userPayload.apiKeyHash,
-      'MJAPI',
       scopePath,
       resource,
-      systemUser,
-      {
-        endpoint: '/graphql',
-        method: 'POST'
-      },
-      {
-        actingContext: sessionUser?.APIKeyActingContext
-      }
+      this.GetUserFromPayload(userPayload),
+      { endpoint: '/graphql', method: 'POST' }
     );
-
-    if (!result.Allowed) {
-      // Provide specific, actionable error message
-      throw new AuthorizationError(
-        `Access denied. This API key requires the '${scopePath}' scope ` +
-        `for resource '${resource}' to perform this operation. ` +
-        `Please update the API key's scopes or use an API key with appropriate permissions. ` +
-        `Denial reason: ${result.Reason}`
-      );
-    }
   }
 
   /**
@@ -1134,7 +1554,56 @@ export class ResolverBase {
       throw new Error(`Invalid ${label}: a backslash inside a quoted string or identifier is not permitted in client-supplied filters`);
     }
 
-    ClientClauseScreen.AssertClauseUsesEntityBaseViews(clause, label, provider?.Entities ?? [], dialect, user, options);
+    const protectedBaseTables = ClientClauseScreen.ProtectedBaseTablesOf?.(provider);
+    const screenOptions = protectedBaseTables
+      ? { ...options, ProtectedBaseTables: protectedBaseTables }
+      : options;
+    ClientClauseScreen.AssertClauseUsesEntityBaseViews(clause, label, provider?.Entities ?? [], dialect, user, screenOptions);
+    this.assertClauseSubqueriesAllowedForImpersonation(clause, dialect, provider, user, label);
+  }
+
+  /**
+   * Blocks SQL subquery smuggling (e.g. `ExtraFilter: "EXISTS (SELECT 1 FROM __mj.vwCredentials ...)"`)
+   * against sensitive entities during user impersonation sessions, even if the target user's role
+   * otherwise holds unscoped `CanRead` on that entity.
+   */
+  private assertClauseSubqueriesAllowedForImpersonation(
+    clause: string,
+    dialect: SQLParserDialect,
+    provider: IMetadataProvider | undefined,
+    user: UserInfo | undefined,
+    label: string
+  ): void {
+    if (!GetImpersonationSession(user) || !/\bselect\b/i.test(clause)) {
+      return;
+    }
+    const wrapped = `SELECT 1 WHERE (${clause})`;
+    const parsed = StrictFragmentValidator.ValidateReadOnlyStatement(wrapped, dialect, { CollectReads: true });
+    if (!parsed.IsValid || !parsed.Reads) {
+      throw new Error(`Invalid ${label}: subquery rejected under user impersonation`);
+    }
+    const allowed = this.entityBaseViewAllowList(provider);
+    for (const relation of parsed.Reads.Relations) {
+      if (relation.IsCTEReference) continue;
+      this.assertRelationNotForbiddenForImpersonation(allowed, relation, user, label);
+    }
+  }
+
+  private assertRelationNotForbiddenForImpersonation(
+    allowed: EntityBaseViewAllowList,
+    relation: StrictStatementReads['Relations'][number],
+    user: UserInfo | undefined,
+    label: string
+  ): void {
+    if (!GetImpersonationSession(user)) {
+      return;
+    }
+    const entity = ClientClauseScreen.AssertRelationReadable(allowed, relation, label, user);
+    if (entity && IsEntityForbiddenDuringImpersonation(entity.Name, user, entity)) {
+      throw new Error(
+        `Invalid ${label}: reading '${entity.Name}' is prohibited during user impersonation sessions`
+      );
+    }
   }
 
   /**
@@ -1167,6 +1636,13 @@ export class ResolverBase {
       throw new Error(`Invalid ${label}: no acting user resolved for ad-hoc SQL — refusing`);
     }
     const dialect = this.dialectForProvider(provider);
+    const protectedBaseTables = ClientClauseScreen.ProtectedBaseTablesOf?.(provider);
+    if (protectedBaseTables) {
+      ClientClauseScreen.AssertStatementRelationsAllowListed(sqlText, provider?.Entities ?? [], dialect, {
+        ProtectedBaseTables: protectedBaseTables,
+        Label: label,
+      });
+    }
     ClientClauseScreen.AssertNoIdentifierAliasNames(sqlText, dialect, label);
     const reads = this.strictReadOnlyStatementReads(sqlText, dialect, label);
     ClientClauseScreen.AssertEverySelectAccountedFor(sqlText, dialect, reads, label);
@@ -1174,6 +1650,11 @@ export class ResolverBase {
     for (const relation of reads.Relations) {
       if (relation.IsCTEReference) continue;
       const entity = ClientClauseScreen.AssertRelationReadable(allowed, relation, label, user);
+      if (entity && GetImpersonationSession(user) && IsEntityForbiddenDuringImpersonation(entity.Name, user, entity)) {
+        throw new Error(
+          `Invalid ${label}: reading '${entity.Name}' is prohibited during user impersonation sessions`
+        );
+      }
       if (entity) this.assertUnscopedRead(entity, user, label);
     }
   }
@@ -1274,6 +1755,32 @@ export class ResolverBase {
   }
 
   /**
+   * Parses a client-supplied JSON string into a {@link CompositeFilterDescriptor}.
+   */
+  protected parseStructuredRunViewFilter(raw: string | undefined | null): CompositeFilterDescriptor | undefined {
+    if (!raw || !raw.trim()) {
+      return undefined;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new Error('Invalid RunView Filter: must be a valid JSON-encoded CompositeFilterDescriptor.');
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Invalid RunView Filter: must be a JSON object representing a CompositeFilterDescriptor.');
+    }
+    const candidate = parsed as { logic?: unknown; filters?: unknown };
+    if (candidate.logic !== 'and' && candidate.logic !== 'or') {
+      throw new Error("Invalid RunView Filter: root 'logic' must be 'and' or 'or'.");
+    }
+    if (!Array.isArray(candidate.filters)) {
+      throw new Error("Invalid RunView Filter: root 'filters' must be an array.");
+    }
+    return parsed as CompositeFilterDescriptor;
+  }
+
+  /**
    * Optimized RunViewGenericInternal implementation with:
    * - Field filtering at source (Fix #7)
    * - Improved error handling (Fix #9)
@@ -1304,12 +1811,14 @@ export class ResolverBase {
     alternateBaseView?: string,
     properties?: ViewPropertyValues,
     skipTotalRowCount?: boolean,
-    parameters?: RunViewParameters
+    parameters?: RunViewParameters,
+    filter?: string
   ) {
     try {
       if (!viewInfo || !userPayload) return null;
 
       const sanitizedParameters = this.sanitizeRunViewParameters(parameters);
+      const parsedFilter = this.parseStructuredRunViewFilter(filter);
 
       // Prefer the authenticated session's payload user — it is the authoritative per-request
       // identity and (for magic-link sessions) carries the per-session resource scope / synthesized
@@ -1393,6 +1902,7 @@ export class ResolverBase {
           AlternateBaseView: alternateBaseView,
           Properties: properties,
           Parameters: sanitizedParameters,
+          Filter: parsedFilter,
           TimeZone: userPayload?.TimeZone,
           PreserveRestrictedApiCiphertext: true,
         },
@@ -1532,6 +2042,7 @@ export class ResolverBase {
         }
 
         const sanitizedParameters = this.sanitizeRunViewParameters(param.parameters);
+        const parsedFilter = this.parseStructuredRunViewFilter(param.filter);
 
         // Build parameters
         runViewParams.push({
@@ -1562,6 +2073,7 @@ export class ResolverBase {
           AlternateBaseView: param.alternateBaseView,
           Properties: param.properties,
           Parameters: sanitizedParameters,
+          Filter: parsedFilter,
           TimeZone: param.userPayload?.TimeZone,
           PreserveRestrictedApiCiphertext: true,
         });
@@ -1672,7 +2184,32 @@ export class ResolverBase {
       if (status?.trim().toLowerCase() === 'success') auditLog.Status = 'Success';
       else auditLog.Status = 'Failed';
 
-      if (details) auditLog.Details = details;
+      const impersonationSession = GetImpersonationSession(userPayload) ?? GetImpersonationSession(userInfo);
+      if (impersonationSession) {
+        const impersonationMeta = {
+          actorUserId: impersonationSession.actorUserId,
+          targetUserId: impersonationSession.targetUserId,
+          apiKeyId: impersonationSession.apiKeyId,
+          mode: impersonationSession.mode,
+        };
+        let mergedDetails: Record<string, unknown> = { impersonation: impersonationMeta };
+        if (details) {
+          try {
+            const parsed: unknown = JSON.parse(details);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              mergedDetails = { ...(parsed as Record<string, unknown>), impersonation: impersonationMeta };
+            } else {
+              mergedDetails = { originalDetails: details, impersonation: impersonationMeta };
+            }
+          } catch {
+            mergedDetails = { originalDetails: details, impersonation: impersonationMeta };
+          }
+        }
+        auditLog.Details = JSON.stringify(mergedDetails);
+        auditLog.Description = `${auditLogTypeName} [Impersonated by ActorUserID=${impersonationSession.actorUserId ?? 'unknown'}, APIKeyID=${impersonationSession.apiKeyId}, Mode=${impersonationSession.mode}]`;
+      } else if (details) {
+        auditLog.Details = details;
+      }
 
       auditLog.EntityID = entityId;
 
@@ -1688,19 +2225,29 @@ export class ResolverBase {
     }
   }
 
-  protected safeFirstArrayElement<T = any>(arr: T[]) {
+  protected safeFirstArrayElement<T>(arr: T[]) {
     if (arr && arr.length > 0) {
       return arr[0];
     }
     return null;
   }
 
-  protected packageSPParam(paramValue: any, quoteString: string) {
-    return paramValue === null || paramValue === undefined ? null : quoteString + paramValue + quoteString;
+  protected packageSPParam(paramValue: string | number | boolean | Date | null | undefined, quoteString: string) {
+    return paramValue === null || paramValue === undefined ? null : quoteString + String(paramValue) + quoteString;
+  }
+
+  private findCachedUserByEmail(email: string): UserInfo | undefined {
+    const cacheInstance = UserCache.Instance;
+    if (cacheInstance && typeof cacheInstance.UserByEmail === 'function') {
+      return cacheInstance.UserByEmail(email);
+    }
+    const normalizedTarget = email.toLowerCase().trim();
+    const fallbackUsers = cacheInstance?.Users ?? UserCache.Users;
+    return fallbackUsers?.find((u) => u.Email?.toLowerCase().trim() === normalizedTarget);
   }
 
   protected GetUserFromEmail(email: string): UserInfo | undefined {
-    return UserCache.Users.find((u) => u.Email.toLowerCase().trim() === email.toLowerCase().trim());
+    return email ? this.findCachedUserByEmail(email) : undefined;
   }
   protected GetUserFromPayload(userPayload: UserPayload): UserInfo | undefined {
     if (!userPayload) 
@@ -1712,7 +2259,7 @@ export class ResolverBase {
     if (!userPayload.email) 
       return undefined;
 
-    return UserCache.Users.find((u) => u.Email.toLowerCase().trim() === userPayload.email.toLowerCase().trim());
+    return this.findCachedUserByEmail(userPayload.email);
   }
 
   public get MJCoreSchema(): string {
@@ -1763,29 +2310,92 @@ export class ResolverBase {
     });
   }
 
-  protected ListenForEntityMessages(entityObject: BaseEntity, pubSub: PubSubEngine, userPayload: UserPayload) {
-    // Maintain a single MJGlobal event listener per entity name so CloudEvents are emitted once
-    // per event, while routing WebSocket status updates dynamically across all active user sessions
-    // that have interacted with this entity type (instead of closing over only the first caller).
-    const uniqueKey = entityObject.EntityInfo.Name;
-    const now = Date.now();
-    const isFreshSubscription = !this.eventSubscriptions.has(uniqueKey);
+  private static ensureSharedEventListener(): void {
+    if (ResolverBase.getSharedSubscription()) {
+      return;
+    }
+    LogDebug(`ResolverBase.ensureSharedEventListener: Subscribing shared MJGlobal listener`);
+    const sub = MJGlobal.Instance.GetEventListener(false).subscribe(async (event: MJEvent) => {
+      if (!event) {
+        return;
+      }
+      const baseEntity = event.args?.baseEntity as BaseEntity | undefined;
+      const entityName = baseEntity?.EntityInfo?.Name;
+      if (!entityName) {
+        return;
+      }
 
-    let sessionsForEntity = isFreshSubscription ? undefined : this.activeEntitySessions.get(uniqueKey);
-    if (!sessionsForEntity) {
-      sessionsForEntity = new Map<string, ActiveEntitySessionListener>();
-      this.activeEntitySessions.set(uniqueKey, sessionsForEntity);
-    } else {
-      // Opportunistically evict expired session entries and enforce a safe per-entity cap
-      for (const [key, entry] of sessionsForEntity) {
-        if (now - entry.lastSeenAt > ACTIVE_ENTITY_SESSION_TTL_MS) {
-          sessionsForEntity.delete(key);
+      const sharedMap = ResolverBase.getSharedEntityListeners();
+      const entry = sharedMap.get(entityName);
+      if (!entry) {
+        return;
+      }
+
+      const eventNow = Date.now();
+      for (const [sKey, session] of entry.Sessions) {
+        if (eventNow - session.lastSeenAt > ACTIVE_ENTITY_SESSION_TTL_MS) {
+          entry.Sessions.delete(sKey);
         }
       }
-      if (sessionsForEntity.size >= ACTIVE_ENTITY_SESSION_MAX_PER_ENTITY) {
-        const oldestKey = sessionsForEntity.keys().next().value;
+
+      if (entry.Sessions.size === 0) {
+        sharedMap.delete(entityName);
+        if (sharedMap.size === 0) {
+          const activeSub = ResolverBase.getSharedSubscription();
+          if (activeSub) {
+            activeSub.unsubscribe();
+            ResolverBase.setSharedSubscription(null);
+          }
+        }
+        return;
+      }
+
+      const baseEntityValues = baseEntity
+        ? entry.Resolver.EntityEventPayload(baseEntity, event.args instanceof BaseEntityEvent ? event.args.ChangedFieldNames : undefined)
+        : null;
+      const eventToLog = { entityName, baseEntity: baseEntityValues, event: event.event, eventCode: event.eventCode };
+      LogDebug(`ResolverBase.ListenForEntityMessages: Received Event from within shared MJGlobal callback. Will call EmitCloudEvent() next\nEvent data:\n${JSON.stringify(eventToLog)}`);
+      await entry.Resolver.EmitCloudEvent(event);
+      LogDebug(`ResolverBase.ListenForEntityMessages: EmitCloudEvent() completed successfully`);
+
+      if (event.args && event.args instanceof BaseEntityEvent) {
+        let serializedMessage: string | undefined;
+        for (const [, session] of entry.Sessions) {
+          if (entry.Resolver.EntityEventBelongsToSession(event.args, session.userPayload)) {
+            LogDebug('ResolverBase.ListenForEntityMessages: About to publish PUSH_STATUS_UPDATES_TOPIC');
+            serializedMessage ??= entry.Resolver.EntityStatusMessage(event.args);
+            entry.Resolver.PublishStatusUpdate(session.pubSub, session.userPayload.sessionId, serializedMessage, session.userPayload);
+          }
+        }
+      }
+    });
+    ResolverBase.setSharedSubscription(sub);
+  }
+
+  protected ListenForEntityMessages(entityObject: BaseEntity, pubSub: PubSubEngine, userPayload: UserPayload) {
+    const uniqueKey = entityObject?.EntityInfo?.Name;
+    if (!uniqueKey) {
+      return;
+    }
+    const now = Date.now();
+    const sharedMap = ResolverBase.getSharedEntityListeners();
+
+    let entry = sharedMap.get(uniqueKey);
+    if (!entry) {
+      entry = { Resolver: this, Sessions: new Map<string, ActiveEntitySessionListener>() };
+      sharedMap.set(uniqueKey, entry);
+    } else {
+      entry.Resolver = this;
+      // Opportunistically evict expired session entries and enforce a safe per-entity cap
+      for (const [key, session] of entry.Sessions) {
+        if (now - session.lastSeenAt > ACTIVE_ENTITY_SESSION_TTL_MS) {
+          entry.Sessions.delete(key);
+        }
+      }
+      if (entry.Sessions.size >= ACTIVE_ENTITY_SESSION_MAX_PER_ENTITY) {
+        const oldestKey = entry.Sessions.keys().next().value;
         if (oldestKey !== undefined) {
-          sessionsForEntity.delete(oldestKey);
+          entry.Sessions.delete(oldestKey);
         }
       }
     }
@@ -1794,50 +2404,10 @@ export class ResolverBase {
       const sessionKey = userPayload.sessionId
         ? `${userPayload.userRecord?.ID ?? ''}:${userPayload.sessionId}`
         : (userPayload.userRecord?.ID ?? '__anonymous__');
-      sessionsForEntity.set(sessionKey, { pubSub, userPayload, lastSeenAt: now });
+      entry.Sessions.set(sessionKey, { pubSub, userPayload, lastSeenAt: now });
     }
 
-    if (isFreshSubscription) {
-      // listen for events from the entityObject in case it is a long running task and we can push messages back to the client via pubSub
-      LogDebug(`ResolverBase.ListenForEntityMessages: About to call MJGlobal.Instance.GetEventListener() to get the event listener subscription for ${uniqueKey}`);
-      const theSub = MJGlobal.Instance.GetEventListener(false).subscribe(async (event: MJEvent) => {
-        if (event) {
-          const baseEntity = <BaseEntity>event.args?.baseEntity;
-
-          // Only process events for the entity type this subscription was created for
-          // This prevents duplicate CloudEvents when multiple entity types have active subscriptions
-          if (baseEntity?.EntityInfo?.Name !== uniqueKey) {
-            return;
-          }
-
-          const baseEntityValues = baseEntity ? this.EntityEventPayload(baseEntity, event.args instanceof BaseEntityEvent ? event.args.ChangedFieldNames : undefined) : null;
-          const eventToLog = { entityName: uniqueKey, baseEntity: baseEntityValues, event: event.event, eventCode: event.eventCode };
-          LogDebug(`ResolverBase.ListenForEntityMessages: Received Event from within MJGlobal.Instance.GetEventListener() callback. Will call EmitCloudEvent() next\nEvent data:\n${JSON.stringify(eventToLog)}`);
-          await this.EmitCloudEvent(event);
-          LogDebug(`ResolverBase.ListenForEntityMessages: EmitCloudEvent() completed successfully`);
-
-          if (event.args && event.args instanceof BaseEntityEvent) {
-            const activeSessions = this.activeEntitySessions.get(uniqueKey);
-            if (activeSessions && activeSessions.size > 0) {
-              const eventNow = Date.now();
-              let serializedMessage: string | undefined;
-              for (const [sKey, session] of activeSessions) {
-                if (eventNow - session.lastSeenAt > ACTIVE_ENTITY_SESSION_TTL_MS) {
-                  activeSessions.delete(sKey);
-                  continue;
-                }
-                if (this.EntityEventBelongsToSession(event.args, session.userPayload)) {
-                  LogDebug('ResolverBase.ListenForEntityMessages: About to publish PUSH_STATUS_UPDATES_TOPIC');
-                  serializedMessage ??= this.EntityStatusMessage(event.args);
-                  this.PublishStatusUpdate(session.pubSub, session.userPayload.sessionId, serializedMessage, session.userPayload);
-                }
-              }
-            }
-          }
-        }
-      });
-      this.eventSubscriptions.set(uniqueKey, theSub);
-    }
+    ResolverBase.ensureSharedEventListener();
   }
 
   /**
@@ -2020,6 +2590,7 @@ export class ResolverBase {
       // that hydrates from those values — never loading what the database actually holds.
       const hasNarrowedAuditPayload = this.StripRecordChangePayloadFromClientInput(entityInfo, userInfo, input, clientNewValues);
 
+      let concurrencyBaseline: Record<string, unknown> | undefined;
       if (this.MustLoadTruthFromDatabase(entityInfo, input, hasDeniedReadFields, hasNarrowedAuditPayload, userInfo)) {
         // We get here because the entity tracks record changes, OR the client did not provide OldValues,
         // OR field-level security or an Update row filter is in play — in every case we need the true
@@ -2037,7 +2608,7 @@ export class ResolverBase {
           // load worked, now, only IF we have OldValues, we need to check them against the values in the DB we just loaded.
           if (input.OldValues___) {
             // we DO have OldValues, so we need to do a more in depth analysis
-            await this.TestAndSetClientOldValuesToDBValues(input, clientNewValues, entityObject, userInfo);
+            concurrencyBaseline = await this.TestAndSetClientOldValuesToDBValues(input, clientNewValues, entityObject, userInfo);
           } else {
             // no OldValues, so we can just set the new values from input
             entityObject.SetMany(clientNewValues);
@@ -2051,7 +2622,7 @@ export class ResolverBase {
         }
       } else {
         // we get here if we are NOT tracking changes and we DO have OldValues, so we can load from them
-        const oldValues = {};
+        const oldValues: Record<string, unknown> = {};
         // for each item in the oldValues array, add it to the oldValues object, typed like the field
         input.OldValues___?.forEach((item) => {
           const field = entityObject.EntityInfo.Fields.find((f) => f.CodeName === item.Key);
@@ -2071,7 +2642,15 @@ export class ResolverBase {
 
       this.ListenForEntityMessages(entityObject, pubSub, userPayload);
 
-      if (await entityObject.Save()) {
+      const saveOptions = new EntitySaveOptions();
+      if (Array.isArray(input.OldValues___) && input.OldValues___.length > 0) {
+        saveOptions.ConcurrencyCheck = 'enforce';
+      }
+      if (concurrencyBaseline && Object.keys(concurrencyBaseline).length > 0) {
+        saveOptions.ConcurrencyBaseline = concurrencyBaseline;
+      }
+
+      if (await entityObject.Save(saveOptions)) {
         // save worked, fire afterevent and return all the data
         await this.AfterUpdate(provider, input); // fire event
         // Cache invalidation is now handled globally by the MJGlobal listener in index.ts
@@ -2080,6 +2659,14 @@ export class ResolverBase {
         // fls-guard: MapFieldNamesToCodeNames drops the fields the caller may not read
         return await this.MapFieldNamesToCodeNames(entityName, entityObject.GetAll(), userInfo);
       } else {
+        if (entityObject.LatestResult?.ConcurrencyConflict) {
+          await this.persistSaveInconsistencyErrorLog(entityObject, userInfo, {
+            Message:
+              entityObject.LatestResult.CompleteMessage ??
+              'Concurrent modification conflict detected inside save transaction.',
+            ConflictingFields: entityObject.LatestResult.ConcurrencyConflict.ConflictingFields,
+          });
+        }
         // CompleteMessage, not Message. A validation refusal puts its reasons in `Errors` and leaves
         // `Message` unset, so reading `Message` here fell through to 'Unknown error' and discarded
         // every field-named explanation the entity had just produced. CreateRecord already read
@@ -2310,113 +2897,32 @@ export class ResolverBase {
    * old value becomes an Invalid Date and an unchanged date field reads as edited.
    */
   protected ClientOldValueToFieldValue(field: EntityFieldInfo | undefined, raw: unknown): string | number | boolean | Date | null {
-    let val: unknown = raw;
-    if ((val === null || val === undefined) && field && field.DefaultValue !== null && field.DefaultValue !== undefined && !field.AllowsNull)
-      val = field.DefaultValue; // set default value as the field was never set and it does NOT allow nulls
-    if (val === undefined) val = null;
-    // A null old value stays null, except a boolean, which the comparison has always read as false.
-    if (field?.TSType === EntityFieldTSType.Boolean && val === null) return false;
-    if (val === null) return null;
-    if (!field) {
-      // No field metadata to convert by: pass scalars through, stringify anything else.
-      return typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean' || val instanceof Date ? val : String(val);
-    }
-
-    const text = String(val);
-    switch (field.TSType) {
-      case EntityFieldTSType.Number: {
-        const integer = ['int', 'smallint', 'bigint', 'tinyint'].includes((field.Type as string).toLowerCase());
-        return integer ? parseInt(text) : parseFloat(text);
-      }
-      case EntityFieldTSType.Boolean:
-        return !(text === 'false' || text === '0' || parseInt(text) === 0);
-      case EntityFieldTSType.Date:
-        // Epoch milliseconds (the GraphQL Timestamp form) arrive as a numeric string.
-        return new Date(text.trim() !== '' && !isNaN(Number(text)) ? parseInt(text) : text);
-      default:
-        return text; // already a string
-    }
+    return ClientOldValueToFieldValue(field, raw);
   }
 
-  /**
-   * Compares the client-supplied `OldValues___` array in `input` against the authoritative database
-   * values just loaded onto `entityObject` via `InnerLoad`, checks for overlapping concurrent field
-   * modifications, and then applies `clientNewValues` onto `entityObject` via `SetMany`.
-   *
-   * Supports both full-record and delta-only `OldValues___` payloads: only keys present in
-   * `input.OldValues___` (e.g. primary keys + dirty writable fields) are compared against `dbValues`,
-   * and `entityObject.SetMany(clientNewValues)` mutates only the fields sent in `clientNewValues`
-   * while preserving all untouched DB-loaded fields on `entityObject`.
-   *
-   * ASSUMES: `input` has an `OldValues___` property that is an array of Key/Value pairs representing
-   * the pre-mutation values of the fields the client is updating.
-   */
-  /**
-   * Resolves a field on `entityInfo` by `CodeName` or `Name` in $O(1)$ via `FieldByCodeName` /
-   * `FieldByName` when available on `EntityInfo`, falling back to `.Fields.find()` for test stubs.
-   */
   private findEntityFieldByCodeNameOrName(entityInfo: EntityInfo, key: string): EntityFieldInfo | undefined {
-    if (typeof entityInfo.FieldByCodeName === 'function') {
-      return entityInfo.FieldByCodeName(key) ?? entityInfo.FieldByName(key);
-    }
-    return entityInfo.Fields.find((f) => f.CodeName === key || f.Name === key);
+    return FindEntityFieldByCodeNameOrName(entityInfo, key);
   }
 
-  /**
-   * Whether the API never gives a client this field's stored value: an encrypted field that is not
-   * decrypted for the API reaches the client only as the sentinel or as fresh ciphertext, so the
-   * client's old value for it can never be compared with the database value.
-   */
   private isFieldOpaqueToClient(field: EntityFieldInfo | undefined): boolean {
-    return Boolean(field?.Encrypt && !field.AllowDecryptInAPI);
+    return IsFieldOpaqueToClient(field);
   }
 
-  /**
-   * The client's new values without the opaque fields it only echoed back: the sentinel, or the same
-   * value it received as the old value. Writing either would replace the stored secret.
-   */
   private withoutEchoedOpaqueValues<TOldVal, TNewVal>(
     entityInfo: EntityInfo,
     clientNewValues: Record<string, TNewVal>,
     clientOldValues: Record<string, TOldVal>,
   ): Record<string, TNewVal> {
-    const kept: Record<string, TNewVal> = {};
-    for (const key of Object.keys(clientNewValues)) {
-      const f = this.findEntityFieldByCodeNameOrName(entityInfo, key);
-      const newValue = clientNewValues[key];
-      const unchanged = key in clientOldValues && !this.areEntityFieldValuesDifferent(f, clientOldValues[key], newValue, false);
-      const echoed = this.isFieldOpaqueToClient(f) && (newValue === ENCRYPTED_SENTINEL || unchanged);
-      if (!echoed) {
-        kept[key] = newValue;
-      }
-    }
-    return kept;
+    return WithoutEchoedOpaqueValues(entityInfo, clientNewValues, clientOldValues);
   }
 
-  /**
-   * Copies concurrency-conflict diagnostic entries with every encrypted field's values replaced by
-   * the sentinel, so the console, the error log and `MJ: Error Logs` never hold a secret.
-   */
   private redactEncryptedConflictValues<TValue>(
     entityInfo: EntityInfo,
     entries: ReadonlyArray<ConflictDiagnosticEntry<TValue>>,
   ): ConflictDiagnosticEntry<TValue | string>[] {
-    return entries.map((entry) => {
-      if (!this.findEntityFieldByCodeNameOrName(entityInfo, entry.FieldName)?.Encrypt) {
-        return entry;
-      }
-      const redacted: ConflictDiagnosticEntry<TValue | string> = { FieldName: entry.FieldName };
-      if ('ClientOldValue' in entry) redacted.ClientOldValue = ENCRYPTED_SENTINEL;
-      if ('ClientNewValue' in entry) redacted.ClientNewValue = ENCRYPTED_SENTINEL;
-      if ('DBValue' in entry) redacted.DBValue = ENCRYPTED_SENTINEL;
-      return redacted;
-    });
+    return RedactEncryptedConflictValues(entityInfo, entries);
   }
 
-  /**
-   * Compares two typed entity field values for semantic inequality, handling `Date` epoch equality
-   * (plus optional non-`datetimeoffset` timezone-hour-shift tolerance) and `null`/`undefined` normalization.
-   */
   private areEntityFieldValuesDifferent<TLeft, TRight>(
     field: EntityFieldInfo | undefined,
     left: TLeft,
@@ -2424,90 +2930,15 @@ export class ResolverBase {
     allowTimezoneShiftWarning: boolean,
     fieldKeyForLog?: string
   ): boolean {
-    const normalizedLeft = left === undefined ? null : left;
-    const normalizedRight = right === undefined ? null : right;
-
-    if (normalizedLeft instanceof Date) {
-      const rightDate =
-        normalizedRight instanceof Date
-          ? normalizedRight
-          : field?.TSType === EntityFieldTSType.Date && normalizedRight !== null
-            ? this.ClientOldValueToFieldValue(field, normalizedRight)
-            : null;
-      if (!(rightDate instanceof Date) || isNaN(rightDate.getTime())) {
-        return true;
-      }
-      if (this.datesEqualAtColumnResolution(field, normalizedLeft, rightDate)) {
-        return false;
-      }
-      const sqlType = field?.SQLFullType?.trim().toLowerCase() || '';
-      if (sqlType !== 'datetimeoffset' && IsOnlyTimezoneShift(normalizedLeft, rightDate)) {
-        if (allowTimezoneShiftWarning && fieldKeyForLog) {
-          console.warn(
-            `Timezone hour shift detected on field "${fieldKeyForLog}" (${sqlType || 'datetime'}). ` +
-            `Client: ${normalizedLeft.toISOString()}, DB: ${rightDate.toISOString()}. ` +
-            `Consider using datetimeoffset to avoid timezone ambiguity.`
-          );
-        }
-        return false;
-      }
-      return true;
-    }
-
-    if (normalizedRight instanceof Date && field?.TSType === EntityFieldTSType.Date && normalizedLeft !== null) {
-      const leftDate = this.ClientOldValueToFieldValue(field, normalizedLeft);
-      if (leftDate instanceof Date && !isNaN(leftDate.getTime())) {
-        return !this.datesEqualAtColumnResolution(field, leftDate, normalizedRight);
-      }
-    }
-
-    if (typeof normalizedLeft === 'string' && typeof normalizedRight === 'string' && this.jsonStringsEquivalent(normalizedLeft, normalizedRight)) {
-      return false;
-    }
-
-    return Object.is(normalizedLeft, normalizedRight) ? false : normalizedLeft !== (normalizedRight as never);
+    return AreEntityFieldValuesDifferent(field, left, right, allowTimezoneShiftWarning, fieldKeyForLog);
   }
 
-  /**
-   * True when two instants would be stored as the same value in the field's column: SQL Server
-   * `datetime` resolves to 1/300 s and `smalldatetime` to one minute; every other type keeps milliseconds.
-   */
   private datesEqualAtColumnResolution(field: EntityFieldInfo | undefined, left: Date, right: Date): boolean {
-    return Math.abs(left.getTime() - right.getTime()) < this.dateColumnResolutionMs(field);
+    return DatesEqualAtColumnResolution(field, left, right);
   }
 
-  private dateColumnResolutionMs(field: EntityFieldInfo | undefined): number {
-    switch ((field?.Type ?? '').trim().toLowerCase()) {
-      case 'datetime':
-        return 1000 / 300;
-      case 'smalldatetime':
-        return 60_000;
-      default:
-        return 1;
-    }
-  }
-
-  /**
-   * True when both strings are JSON documents with the same content, ignoring whitespace and key order.
-   */
   private jsonStringsEquivalent(left: string, right: string): boolean {
-    const canonicalLeft = this.canonicalJSONDocument(left);
-    return canonicalLeft !== null && canonicalLeft === this.canonicalJSONDocument(right);
-  }
-
-  /**
-   * Canonical form of a JSON object or array string, or null when the text is not one.
-   */
-  private canonicalJSONDocument(text: string): string | null {
-    const first = text.trimStart().charAt(0);
-    if (first !== '{' && first !== '[') {
-      return null;
-    }
-    try {
-      return Canonicalize(JSON.parse(text));
-    } catch {
-      return null;
-    }
+    return JsonStringsEquivalent(left, right);
   }
 
   protected async TestAndSetClientOldValuesToDBValues<
@@ -2519,7 +2950,7 @@ export class ResolverBase {
     rawClientNewValues: Record<string, TNewVal>,
     entityObject: BaseEntity,
     contextUser: UserInfo
-  ): Promise<void> {
+  ): Promise<Record<string, ReturnType<ResolverBase['ClientOldValueToFieldValue']>>> {
     type ConvertedFieldValue = ReturnType<ResolverBase['ClientOldValueToFieldValue']>;
     const clientOldValues: Record<string, ConvertedFieldValue> = {};
     for (const item of input.OldValues___ ?? []) {
@@ -2532,155 +2963,57 @@ export class ResolverBase {
     // fls-guard: compared on the server only, never returned
     const dbValues = entityObject.GetAll();
 
-    interface DBDifferenceEntry {
-      FieldName: string;
-      ClientOldValue: ConvertedFieldValue;
-      DBValue: ConvertedFieldValue;
-    }
-    interface ClientDifferenceEntry {
-      FieldName: string;
-      ClientOldValue: ConvertedFieldValue;
-      ClientNewValue: TNewVal;
-    }
+    const checkResult = DetectFieldConcurrencyConflicts(
+      entityObject.EntityInfo,
+      clientOldValues,
+      clientNewValues,
+      dbValues,
+    );
 
-    const dbDifferences: DBDifferenceEntry[] = [];
-    const dbDiffByField = new Map<string, DBDifferenceEntry>();
+    if (checkResult.ConflictingFields.length > 0) {
+      const conflictingFields = checkResult.ConflictingFields;
+      const shownClientDifferences = checkResult.ClientDifferences;
+      const shownDBDifferences = checkResult.DBDifferences;
+      const shownOverlap = checkResult.Overlap;
+      const msg = {
+        Message:
+          'Concurrent modification conflict: one or more fields modified by the client were updated in the database since the record was loaded. Save rejected to prevent overwriting concurrent changes.',
+        ClientDifferences: shownClientDifferences,
+        DBDifferences: shownDBDifferences,
+        Overlap: shownOverlap,
+      };
 
-    for (const key of Object.keys(clientOldValues)) {
-      const f = this.findEntityFieldByCodeNameOrName(entityObject.EntityInfo, key);
-      if (this.isFieldOpaqueToClient(f)) {
-        continue;
-      }
-      const dbVal: ConvertedFieldValue = f && f.Name in dbValues ? dbValues[f.Name] : dbValues[key];
-      const different = this.areEntityFieldValuesDifferent(f, clientOldValues[key], dbVal, true, key);
-      if (different && f && !f.ReadOnly) {
-        const entry: DBDifferenceEntry = {
-          FieldName: key,
-          ClientOldValue: clientOldValues[key],
-          DBValue: dbVal,
-        };
-        dbDifferences.push(entry);
-        dbDiffByField.set(key, entry);
-      }
-    }
-
-    let fieldsToPreserveFromDB: Set<string> | undefined;
-
-    if (dbDifferences.length > 0) {
-      const clientDifferences: ClientDifferenceEntry[] = [];
-      const clientDiffFieldNames = new Set<string>();
-
-      for (const key of Object.keys(clientOldValues)) {
-        const f = this.findEntityFieldByCodeNameOrName(entityObject.EntityInfo, key);
-        if (
-          key in clientNewValues &&
-          f &&
-          f.AllowUpdateAPI &&
-          !f.IsPrimaryKey &&
-          this.areEntityFieldValuesDifferent(f, clientOldValues[key], clientNewValues[key], false)
-        ) {
-          clientDifferences.push({
-            FieldName: key,
-            ClientOldValue: clientOldValues[key],
-            ClientNewValue: clientNewValues[key],
-          });
-          clientDiffFieldNames.add(key);
-        }
-      }
-
-      // True conflicting overlap: client modified a field whose authoritative DB value differs from BOTH
-      // ClientOldValue AND ClientNewValue (idempotent concurrent writes to the same value converge cleanly).
-      const overlap = clientDifferences.filter((cd) => {
-        const dd = dbDiffByField.get(cd.FieldName);
-        if (!dd) {
-          return false;
-        }
-        const f = this.findEntityFieldByCodeNameOrName(entityObject.EntityInfo, cd.FieldName);
-        return this.areEntityFieldValuesDifferent(f, cd.ClientNewValue, dd.DBValue, true);
+      console.warn('Entity save concurrency conflict detected — rejecting conflicting update:', JSON.stringify(msg));
+      LogErrorEx({
+        message: `Entity save inconsistency detected: ${JSON.stringify(msg)}`,
+        severity: 'warning',
+        category: 'ResolverBase.TestAndSetClientOldValuesToDBValues',
+        metadata: {
+          entityName: entityObject.EntityInfo.Name,
+          clientDifferences: shownClientDifferences,
+          dbDifferences: shownDBDifferences,
+          overlap: shownOverlap,
+        },
       });
 
-      if (overlap.length > 0) {
-        const conflictingFields = overlap.map((o) => o.FieldName);
-        const entityInfo = entityObject.EntityInfo;
-        const shownClientDifferences = this.redactEncryptedConflictValues<ConvertedFieldValue | TNewVal>(entityInfo, clientDifferences);
-        const shownDBDifferences = this.redactEncryptedConflictValues<ConvertedFieldValue | TNewVal>(entityInfo, dbDifferences);
-        const shownOverlap = this.redactEncryptedConflictValues<ConvertedFieldValue | TNewVal>(entityInfo, overlap);
-        const msg = {
-          Message:
-            'Concurrent modification conflict: one or more fields modified by the client were updated in the database since the record was loaded. Save rejected to prevent overwriting concurrent changes.',
-          ClientDifferences: shownClientDifferences,
-          DBDifferences: shownDBDifferences,
-          Overlap: shownOverlap,
-        };
+      // Persist SAVE_INCONSISTENCY ErrorLog record on the entity's bound provider before rejecting
+      await this.persistSaveInconsistencyErrorLog(entityObject, contextUser, msg);
 
-        console.warn('Entity save concurrency conflict detected — rejecting conflicting update:', JSON.stringify(msg));
-        LogErrorEx({
-          message: `Entity save inconsistency detected: ${JSON.stringify(msg)}`,
-          severity: 'warning',
-          category: 'ResolverBase.TestAndSetClientOldValuesToDBValues',
-          metadata: {
+      throw new GraphQLError(
+        `Concurrent modification conflict on ${entityObject.EntityInfo.Name} for field(s): ${conflictingFields.join(', ')}. Reload the record and retry your changes.`,
+        {
+          extensions: {
+            code: 'CONCURRENT_MODIFICATION_CONFLICT',
             entityName: entityObject.EntityInfo.Name,
-            clientDifferences: shownClientDifferences,
-            dbDifferences: shownDBDifferences,
-            overlap: shownOverlap,
+            conflictingFields,
           },
-        });
-
-        // Persist SAVE_INCONSISTENCY ErrorLog record on the entity's bound provider before rejecting
-        try {
-          const hasEntityObjectFactory = (
-            p: object | null | undefined
-          ): p is Pick<IMetadataProvider, 'GetEntityObject'> => Boolean(p && 'GetEntityObject' in p);
-          const providerCandidate = entityObject.ProviderToUse;
-          if (hasEntityObjectFactory(providerCandidate)) {
-            const errorLogEntity = await providerCandidate.GetEntityObject<MJErrorLogEntity>('MJ: Error Logs', contextUser);
-            // Code is NCHAR(20); a longer value is rejected at the database
-            errorLogEntity.Code = 'SAVE_INCONSISTENCY';
-            errorLogEntity.Message = `Entity save inconsistency detected for ${entityObject.EntityInfo.Name}: ${JSON.stringify(msg)}`;
-            errorLogEntity.Status = 'Warning';
-            errorLogEntity.Category = 'Entity Save';
-            errorLogEntity.CreatedBy = contextUser.Email || contextUser.Name;
-
-            const saveResult = await errorLogEntity.Save();
-            if (!saveResult) {
-              console.error(
-                `Failed to save ErrorLog record for ${entityObject.EntityInfo.Name}: ${errorLogEntity.LatestResult?.CompleteMessage}`
-              );
-            }
-          }
-        } catch (errorLogError) {
-          console.error('Error creating ErrorLog record:', errorLogError);
         }
-
-        throw new GraphQLError(
-          `Concurrent modification conflict on ${entityObject.EntityInfo.Name} for field(s): ${conflictingFields.join(', ')}. Reload the record and retry your changes.`,
-          {
-            extensions: {
-              code: 'CONCURRENT_MODIFICATION_CONFLICT',
-              entityName: entityObject.EntityInfo.Name,
-              conflictingFields,
-            },
-          }
-        );
-      }
-
-      // Non-overlapping concurrent DB edits: preserve any field that changed in the database
-      // when the client itself did NOT modify that field (prevents full-payload clients or forged
-      // OldValues___ from clobbering concurrent DB updates on untouched columns).
-      fieldsToPreserveFromDB = new Set<string>();
-      for (const dd of dbDifferences) {
-        if (!clientDiffFieldNames.has(dd.FieldName)) {
-          fieldsToPreserveFromDB.add(dd.FieldName);
-          const f = this.findEntityFieldByCodeNameOrName(entityObject.EntityInfo, dd.FieldName);
-          if (f) {
-            fieldsToPreserveFromDB.add(f.Name);
-            fieldsToPreserveFromDB.add(f.CodeName);
-          }
-        }
-      }
+      );
     }
 
-    if (fieldsToPreserveFromDB && fieldsToPreserveFromDB.size > 0) {
+    const fieldsToPreserveFromDB = checkResult.FieldsToPreserveFromDB;
+
+    if (fieldsToPreserveFromDB.size > 0) {
       const mergedValues: Record<string, TNewVal> = {};
       for (const key of Object.keys(clientNewValues)) {
         if (!fieldsToPreserveFromDB.has(key)) {
@@ -2690,6 +3023,43 @@ export class ResolverBase {
       entityObject.SetMany(mergedValues);
     } else {
       entityObject.SetMany(clientNewValues);
+    }
+
+    const clientModifiedBaseline: Record<string, ConvertedFieldValue> = {};
+    for (const diff of checkResult.ClientDifferences) {
+      clientModifiedBaseline[diff.FieldName] = clientOldValues[diff.FieldName];
+    }
+    return clientModifiedBaseline;
+  }
+
+  protected async persistSaveInconsistencyErrorLog(
+    entityObject: BaseEntity,
+    contextUser: UserInfo | undefined,
+    diagnosticPayload: Record<string, unknown>,
+  ): Promise<void> {
+    try {
+      const hasEntityObjectFactory = (
+        p: object | null | undefined
+      ): p is Pick<IMetadataProvider, 'GetEntityObject'> => Boolean(p && 'GetEntityObject' in p);
+      const providerCandidate = entityObject.ProviderToUse;
+      if (hasEntityObjectFactory(providerCandidate)) {
+        const errorLogEntity = await providerCandidate.GetEntityObject<MJErrorLogEntity>('MJ: Error Logs', contextUser);
+        // Code is NCHAR(20); a longer value is rejected at the database
+        errorLogEntity.Code = 'SAVE_INCONSISTENCY';
+        errorLogEntity.Message = `Entity save inconsistency detected for ${entityObject.EntityInfo.Name}: ${JSON.stringify(diagnosticPayload)}`;
+        errorLogEntity.Status = 'Warning';
+        errorLogEntity.Category = 'Entity Save';
+        errorLogEntity.CreatedBy = contextUser?.Email || contextUser?.Name || '';
+
+        const saveResult = await errorLogEntity.Save();
+        if (!saveResult) {
+          console.error(
+            `Failed to save ErrorLog record for ${entityObject.EntityInfo.Name}: ${errorLogEntity.LatestResult?.CompleteMessage}`
+          );
+        }
+      }
+    } catch (errorLogError) {
+      console.error('Error creating ErrorLog record:', errorLogError);
     }
   }
 
