@@ -14,13 +14,14 @@ import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import {
     BuildRLSFilterCatalogFromMetadata,
     ClassifyRLSFilterRecord,
-    ExtractRLSRuleHashFromSQL,
+    FormatRLSLoginExemptionError,
     GenerateEntityRLSEnforcementPlan,
     type IRowLevelSecurityEnforcementDriver,
     type RLSEntityDDLPlan,
+    type RLSLiveEnforcementState,
 } from '@memberjunction/generic-database-provider';
-import { SQLServerRLSEnforcementDriver } from '@memberjunction/sqlserver-dataprovider';
-import { PostgreSQLRLSEnforcementDriver } from '@memberjunction/postgresql-dataprovider';
+import { SQLServerDataProvider, SQLServerRLSEnforcementDriver } from '@memberjunction/sqlserver-dataprovider';
+import { PostgreSQLDataProvider, PostgreSQLRLSEnforcementDriver } from '@memberjunction/postgresql-dataprovider';
 import type { IRowLevelSecurityEnforcementAnalysis } from '@memberjunction/sql-parser';
 import type { RLSEnforcementConfig } from '../Config/config';
 import type { CodeGenConnection } from './codeGenDatabaseProvider';
@@ -44,12 +45,40 @@ export interface RLSEnforcementReconciliationResult {
 }
 
 export interface LiveRLSEnforcementDBState {
+    /** Database login name reported by the target server. */
+    readonly LoginName: string;
+    /** Whether the current login is exempt from RLS (`mj_rls_bypass` / `BYPASSRLS` / `SUPERUSER`). */
+    readonly LoginExempt: boolean;
+    /** Number of active MJ RLS policies found in the live database catalog. */
+    readonly ActivePolicyCount: number;
     /** Map of lowercased `schema.basetable` -> compiled rule hash extracted from DB catalog (or `null` if legacy/unhashed). */
     readonly PolicyHashesByTable: ReadonlyMap<string, string | null>;
     /** Map of lowercased `schema.baseview` -> compiled rule hash extracted from DB view wrapper (or `null`). */
     readonly ViewWrapperHashesByView: ReadonlyMap<string, string | null>;
     /** Existing index column signatures (`schema.table:col1,col2` lowercased) to avoid re-emitting existing indexes. */
     readonly ExistingIndexSignatures: ReadonlySet<string>;
+}
+
+export interface DBLoginRLSExemptionCheckOptions {
+    /**
+     * When `true` (used when enabling/creating RLS policies for the first time), reports an error
+     * even when 0 policies currently exist so a non-exempt login never creates policies that lock
+     * out future `migrate`, `sync push`, and `codegen` runs.
+     */
+    readonly RequireExemptionEvenWithoutPolicies?: boolean;
+    /** Core MJ schema name for SQL Server VIEW DEFINITION check (default `__mj`). */
+    readonly CoreSchemaName?: string;
+}
+
+export interface ReconcileRLSEnforcementOptions {
+    /**
+     * Must be `true` to drop live database RLS policies when `mode === 'off'` (or entity override
+     * is `'off'`). Defaults to `false` so `mj codegen` never drops live protection as a side effect;
+     * only explicit `mj rls reconcile --mode off` removes protection.
+     */
+    readonly AllowDropPolicies?: boolean;
+    /** Skip pre-create login-exemption enforcement (used only in unit tests with mocked connections). */
+    readonly SkipExemptionCheck?: boolean;
 }
 
 export interface DBLoginRLSExemptionCheckResult {
@@ -61,245 +90,99 @@ export interface DBLoginRLSExemptionCheckResult {
     readonly ErrorMessage?: string;
 }
 
+async function introspectViaProviderMethod(
+    conn: CodeGenConnection,
+    activePlatform: 'sqlserver' | 'postgresql',
+    bypassRoleName: string,
+    includeIndexSignatures: boolean,
+    coreSchemaName = '__mj'
+): Promise<RLSLiveEnforcementState> {
+    const queryRunner = async <T extends Record<string, unknown>>(sql: string): Promise<T[]> => {
+        const res = await conn.query(sql);
+        return (res.recordset ?? []) as T[];
+    };
+    return activePlatform === 'postgresql'
+        ? PostgreSQLDataProvider.IntrospectLiveRLSEnforcementStateWithRunner(queryRunner, bypassRoleName, {
+              IncludeIndexSignatures: includeIndexSignatures,
+          })
+        : SQLServerDataProvider.IntrospectLiveRLSEnforcementStateWithRunner(
+              queryRunner,
+              bypassRoleName,
+              coreSchemaName,
+              { IncludeIndexSignatures: includeIndexSignatures }
+          );
+}
+
 /**
- * Verifies that when the target database currently has active MJ Row-Level Security policies,
- * the active database connection is exempt (`mj_rls_bypass` member on SQL Server/PostgreSQL, or
- * `BYPASSRLS` / superuser on PostgreSQL). Used by `mj codegen`, `mj migrate`, and `mj sync push`
- * to refuse running with a non-exempt login (W2).
+ * Verifies that the active database connection is exempt (`mj_rls_bypass` member on SQL Server/
+ * PostgreSQL, or `BYPASSRLS` / superuser on PostgreSQL) whenever policies are active or about to
+ * be enabled. Delegates catalog/login queries to the canonical provider method per dialect.
  */
 export async function CheckDBLoginRLSExemption(
     conn: CodeGenConnection,
     activePlatform: 'sqlserver' | 'postgresql',
-    bypassRoleName = 'mj_rls_bypass'
+    bypassRoleName = 'mj_rls_bypass',
+    options?: DBLoginRLSExemptionCheckOptions
 ): Promise<DBLoginRLSExemptionCheckResult> {
-    const escapedRole = bypassRoleName.replace(/'/g, "''");
-    if (activePlatform === 'postgresql') {
-        const res = await conn.query(
-            `SELECT
-                (SELECT COUNT(*) FROM pg_catalog.pg_policy WHERE polname LIKE 'pol_rls_%') AS active_policies,
-                current_user::text AS current_user_name,
-                (
-                    COALESCE((SELECT rolsuper OR rolbypassrls FROM pg_catalog.pg_roles WHERE rolname = current_user), FALSE)
-                    OR (
-                        EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${escapedRole}')
-                        AND pg_has_role(current_user, '${escapedRole}', 'MEMBER')
-                    )
-                ) AS is_exempt;`
-        );
-        const row = (res.recordset?.[0] ?? {}) as {
-            active_policies?: string | number;
-            current_user_name?: string;
-            is_exempt?: boolean;
-        };
-        const count = Number(row?.active_policies ?? 0);
-        const login = row?.current_user_name ?? 'unknown';
-        const isExempt = Boolean(row?.is_exempt);
-        if (count > 0 && !isExempt) {
-            return {
-                HasActivePolicies: true,
-                ActivePolicyCount: count,
-                IsLoginExempt: false,
-                CurrentLoginName: login,
-                BypassRoleName: bypassRoleName,
-                ErrorMessage:
-                    `Database login '${login}' is NOT exempt from Row-Level Security while ${count} MJ RLS polic(ies) are active. ` +
-                    `Grant role '${bypassRoleName}' (e.g. GRANT "${bypassRoleName}" TO "${login}") or BYPASSRLS to your migration/CodeGen login, ` +
-                    `or drop RLS policies first with \`mj rls reconcile --mode off\`.`,
-            };
-        }
-        return {
-            HasActivePolicies: count > 0,
-            ActivePolicyCount: count,
-            IsLoginExempt: isExempt,
-            CurrentLoginName: login,
-            BypassRoleName: bypassRoleName,
-        };
-    }
-
-    // SQL Server: note that `dbo` / `db_owner` (including `sa` mapped to `dbo`) are NOT members of
-    // user-defined database roles (`IS_MEMBER('mj_rls_bypass')` returns 0 for `dbo`, and SQL Server
-    // forbids `ALTER ROLE [mj_rls_bypass] ADD MEMBER [dbo]`). A dedicated non-dbo database user
-    // added to [mj_rls_bypass] is required when policies are active.
-    const res = await conn.query(
-        `SELECT
-            (SELECT COUNT(*) FROM sys.security_policies WHERE name LIKE N'sp_rls_%' AND is_enabled = 1) AS active_policies,
-            USER_NAME() AS current_user_name,
-            CASE WHEN IS_MEMBER(N'${escapedRole}') = 1 THEN 1 ELSE 0 END AS is_exempt;`
+    const state = await introspectViaProviderMethod(
+        conn,
+        activePlatform,
+        bypassRoleName,
+        false,
+        options?.CoreSchemaName ?? '__mj'
     );
-    const row = (res.recordset?.[0] ?? {}) as {
-        active_policies?: number;
-        current_user_name?: string;
-        is_exempt?: number;
-    };
-    const count = Number(row?.active_policies ?? 0);
-    const login = row?.current_user_name ?? 'unknown';
-    const isExempt = Number(row?.is_exempt ?? 0) === 1;
-    if (count > 0 && !isExempt) {
-        const dboNote = login.toLowerCase() === 'dbo'
-            ? ` Note: on SQL Server, 'dbo' (including 'sa' and db_owner logins mapped to dbo) is NOT a member of user-defined roles and cannot be added to [${bypassRoleName}]; create a dedicated non-dbo CodeGen/migration database user, grant it DDL/DML permissions, and run ALTER ROLE [${bypassRoleName}] ADD MEMBER [<user>].`
-            : ` Run ALTER ROLE [${bypassRoleName}] ADD MEMBER [${login}].`;
+    if (state.CatalogWarning) {
+        throw new Error(`RLS catalog inspection failed: ${state.CatalogWarning}`);
+    }
+    const hasActivePolicies = state.ActivePolicyCount > 0;
+    const requireExemption = hasActivePolicies || options?.RequireExemptionEvenWithoutPolicies === true;
+    if (requireExemption && !state.LoginExempt) {
         return {
-            HasActivePolicies: true,
-            ActivePolicyCount: count,
+            HasActivePolicies: hasActivePolicies,
+            ActivePolicyCount: state.ActivePolicyCount,
             IsLoginExempt: false,
-            CurrentLoginName: login,
+            CurrentLoginName: state.LoginName,
             BypassRoleName: bypassRoleName,
-            ErrorMessage:
-                `Database user '${login}' is NOT a member of [${bypassRoleName}] while ${count} SQL Server RLS security polic(ies) are active.${dboNote} ` +
-                `Alternatively, drop RLS policies first with \`mj rls reconcile --mode off\`.`,
+            ErrorMessage: FormatRLSLoginExemptionError(
+                state,
+                activePlatform,
+                bypassRoleName,
+                hasActivePolicies ? 'active-policies' : 'enabling-policies'
+            ),
         };
     }
     return {
-        HasActivePolicies: count > 0,
-        ActivePolicyCount: count,
-        IsLoginExempt: isExempt,
-        CurrentLoginName: login,
+        HasActivePolicies: hasActivePolicies,
+        ActivePolicyCount: state.ActivePolicyCount,
+        IsLoginExempt: state.LoginExempt,
+        CurrentLoginName: state.LoginName,
         BypassRoleName: bypassRoleName,
     };
 }
 
 /**
  * Inspects the live database catalog for existing MJ RLS policies (`sp_rls_*` / `pol_rls_*`),
- * embedded `@mj-rls-rule-hash:` markers, filtered view wrappers (`*_Unfiltered`), and existing
- * index column signatures so reconciliation can skip unchanged entities (W5) and drop disabled
- * policies cleanly (W1).
+ * embedded `@mj-rls-rule-hash:` markers, filtered view wrappers (`*_Unfiltered`), login exemption,
+ * and existing index column signatures via the canonical provider introspection method per dialect.
+ * Throws on inspection failure so callers never act on incomplete/empty state.
  */
 export async function LoadLiveRLSEnforcementState(
     conn: CodeGenConnection,
-    activePlatform: 'sqlserver' | 'postgresql'
+    activePlatform: 'sqlserver' | 'postgresql',
+    bypassRoleName = 'mj_rls_bypass',
+    coreSchemaName = '__mj'
 ): Promise<LiveRLSEnforcementDBState> {
-    const policyHashes = new Map<string, string | null>();
-    const viewHashes = new Map<string, string | null>();
-    const indexSigs = new Set<string>();
-
-    try {
-        if (activePlatform === 'postgresql') {
-            const polRes = await conn.query(
-                `SELECT
-                    n.nspname AS schema_name,
-                    c.relname AS table_name,
-                    p.polname AS policy_name,
-                    pg_catalog.obj_description(p.oid, 'pg_policy') AS comment
-                 FROM pg_catalog.pg_policy p
-                 INNER JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
-                 INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-                 WHERE p.polname LIKE 'pol_rls_%';`
-            );
-            for (const row of (polRes.recordset ?? []) as Array<{ schema_name: string; table_name: string; comment: string | null }>) {
-                const key = `${row.schema_name.toLowerCase()}.${row.table_name.toLowerCase()}`;
-                const hash = ExtractRLSRuleHashFromSQL(row.comment);
-                if (!policyHashes.has(key) || (policyHashes.get(key) === null && hash !== null)) {
-                    policyHashes.set(key, hash);
-                }
-            }
-
-            const viewRes = await conn.query(
-                `SELECT
-                    n.nspname AS schema_name,
-                    c.relname AS view_name,
-                    pg_catalog.obj_description(c.oid, 'pg_class') AS comment
-                 FROM pg_catalog.pg_class c
-                 INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-                 WHERE c.relkind = 'v'
-                   AND EXISTS (
-                       SELECT 1 FROM pg_catalog.pg_class u
-                       WHERE u.relnamespace = c.relnamespace
-                         AND u.relkind = 'v'
-                         AND u.relname = c.relname || '_Unfiltered'
-                   );`
-            );
-            for (const row of (viewRes.recordset ?? []) as Array<{ schema_name: string; view_name: string; comment: string | null }>) {
-                const key = `${row.schema_name.toLowerCase()}.${row.view_name.toLowerCase()}`;
-                viewHashes.set(key, ExtractRLSRuleHashFromSQL(row.comment));
-            }
-
-            const idxRes = await conn.query(
-                `SELECT
-                    ns.nspname AS schema_name,
-                    t.relname AS table_name,
-                    string_agg(a.attname, ',' ORDER BY k.ord) AS cols
-                 FROM pg_catalog.pg_index i
-                 INNER JOIN pg_catalog.pg_class t ON t.oid = i.indrelid
-                 INNER JOIN pg_catalog.pg_namespace ns ON ns.oid = t.relnamespace
-                 CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
-                 INNER JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
-                 WHERE ns.nspname NOT IN ('pg_catalog', 'information_schema')
-                   AND k.ord <= i.indnkeyatts
-                 GROUP BY ns.nspname, t.relname, i.indexrelid;`
-            );
-            for (const row of (idxRes.recordset ?? []) as Array<{ schema_name: string; table_name: string; cols: string | null }>) {
-                if (row.cols) {
-                    indexSigs.add(`${row.schema_name.toLowerCase()}.${row.table_name.toLowerCase()}:${row.cols.toLowerCase()}`);
-                }
-            }
-        } else {
-            const polRes = await conn.query(
-                `SELECT DISTINCT
-                    s.name AS schema_name,
-                    t.name AS table_name,
-                    m.definition AS fn_definition
-                 FROM sys.security_policies sp
-                 INNER JOIN sys.security_predicates pred ON pred.object_id = sp.object_id
-                 INNER JOIN sys.tables t ON t.object_id = pred.target_object_id
-                 INNER JOIN sys.schemas s ON s.schema_id = t.schema_id
-                 LEFT JOIN sys.objects fn ON fn.schema_id = s.schema_id AND fn.name = N'fn_rls_' + t.name + N'_read'
-                 LEFT JOIN sys.sql_modules m ON m.object_id = fn.object_id
-                 WHERE sp.name LIKE N'sp_rls_%';`
-            );
-            for (const row of (polRes.recordset ?? []) as Array<{ schema_name: string; table_name: string; fn_definition: string | null }>) {
-                const key = `${row.schema_name.toLowerCase()}.${row.table_name.toLowerCase()}`;
-                const hash = ExtractRLSRuleHashFromSQL(row.fn_definition);
-                if (!policyHashes.has(key) || (policyHashes.get(key) === null && hash !== null)) {
-                    policyHashes.set(key, hash);
-                }
-            }
-
-            const viewRes = await conn.query(
-                `SELECT
-                    s.name AS schema_name,
-                    v.name AS view_name,
-                    m.definition AS view_definition
-                 FROM sys.views v
-                 INNER JOIN sys.schemas s ON s.schema_id = v.schema_id
-                 LEFT JOIN sys.sql_modules m ON m.object_id = v.object_id
-                 WHERE EXISTS (
-                     SELECT 1 FROM sys.views u
-                     WHERE u.schema_id = v.schema_id
-                       AND u.name = v.name + N'_Unfiltered'
-                 );`
-            );
-            for (const row of (viewRes.recordset ?? []) as Array<{ schema_name: string; view_name: string; view_definition: string | null }>) {
-                const key = `${row.schema_name.toLowerCase()}.${row.view_name.toLowerCase()}`;
-                viewHashes.set(key, ExtractRLSRuleHashFromSQL(row.view_definition));
-            }
-
-            const idxRes = await conn.query(
-                `SELECT
-                    s.name AS schema_name,
-                    t.name AS table_name,
-                    STRING_AGG(c.name, ',') WITHIN GROUP (ORDER BY ic.key_ordinal) AS cols
-                 FROM sys.indexes i
-                 INNER JOIN sys.tables t ON t.object_id = i.object_id
-                 INNER JOIN sys.schemas s ON s.schema_id = t.schema_id
-                 INNER JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id AND ic.is_included_column = 0 AND ic.key_ordinal > 0
-                 INNER JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
-                 WHERE i.name IS NOT NULL
-                 GROUP BY s.name, t.name, i.index_id;`
-            );
-            for (const row of (idxRes.recordset ?? []) as Array<{ schema_name: string; table_name: string; cols: string | null }>) {
-                if (row.cols) {
-                    indexSigs.add(`${row.schema_name.toLowerCase()}.${row.table_name.toLowerCase()}:${row.cols.toLowerCase()}`);
-                }
-            }
-        }
-    } catch (e) {
-        LogWarning(`   RLS live catalog inspection skipped: ${e instanceof Error ? e.message : String(e)}`);
+    const state = await introspectViaProviderMethod(conn, activePlatform, bypassRoleName, true, coreSchemaName);
+    if (state.CatalogWarning) {
+        throw new Error(`RLS live catalog inspection failed: ${state.CatalogWarning}`);
     }
-
     return {
-        PolicyHashesByTable: policyHashes,
-        ViewWrapperHashesByView: viewHashes,
-        ExistingIndexSignatures: indexSigs,
+        LoginName: state.LoginName,
+        LoginExempt: state.LoginExempt,
+        ActivePolicyCount: state.ActivePolicyCount,
+        PolicyHashesByTable: state.PolicyHashes,
+        ViewWrapperHashesByView: state.ViewHashes,
+        ExistingIndexSignatures: state.ExistingIndexSignatures,
     };
 }
 
@@ -323,7 +206,8 @@ export async function ReconcileRLSEnforcement(
     currentUser: UserInfo,
     config?: Partial<RLSEnforcementConfig>,
     sqlOutputDir?: string | null,
-    conn?: CodeGenConnection | null
+    conn?: CodeGenConnection | null,
+    options?: ReconcileRLSEnforcementOptions
 ): Promise<RLSEnforcementReconciliationResult> {
     const effectiveConfig: RLSEnforcementConfig = {
         mode: config?.mode ?? 'off',
@@ -415,10 +299,74 @@ export async function ReconcileRLSEnforcement(
     const policiesDropped: string[] = [];
 
     const liveState: LiveRLSEnforcementDBState | null = conn
-        ? await LoadLiveRLSEnforcementState(conn, activePlatform)
+        ? await LoadLiveRLSEnforcementState(conn, activePlatform, effectiveConfig.bypassRoleName)
         : null;
 
     const hasAnyEnabledOverride = Object.values(effectiveConfig.entityOverrides ?? {}).some(v => v === 'on');
+    const allowDropPolicies = options?.AllowDropPolicies === true;
+
+    // W2 (first-enable guard): Refuse creating or reconciling RLS policies if the active login
+    // is NOT exempt — even when 0 policies currently exist — so we never lock out future runs.
+    if (
+        liveState &&
+        (effectiveConfig.mode !== 'off' || hasAnyEnabledOverride) &&
+        !options?.SkipExemptionCheck &&
+        !liveState.LoginExempt
+    ) {
+        const msg = FormatRLSLoginExemptionError(
+            liveState,
+            activePlatform,
+            effectiveConfig.bypassRoleName,
+            liveState.ActivePolicyCount > 0 ? 'active-policies' : 'enabling-policies'
+        );
+        logError(`   RLS reconciliation refused: ${msg}`);
+        return {
+            Success: false,
+            FiltersClassified: filtersClassified,
+            FiltersUpdated: filtersUpdated,
+            PlansGenerated: plansGenerated,
+            FilesWritten: filesWritten,
+            Warnings: [...warnings, msg],
+            FailedApplyEntities: failedApplyEntities,
+            PoliciesApplied: policiesApplied,
+            PoliciesSkippedUnchanged: policiesSkippedUnchanged,
+            PoliciesDropped: policiesDropped,
+        };
+    }
+
+    // W1 (no accidental side-effect drop): `mj codegen` (AllowDropPolicies=false) must NEVER drop
+    // live database RLS policies when `mode === 'off'`. Only explicit `mj rls reconcile --mode off`
+    // removes database-level protection.
+    if (
+        liveState &&
+        effectiveConfig.mode === 'off' &&
+        !hasAnyEnabledOverride &&
+        (liveState.PolicyHashesByTable.size > 0 || liveState.ViewWrapperHashesByView.size > 0) &&
+        !allowDropPolicies
+    ) {
+        const liveTargets = [
+            ...liveState.PolicyHashesByTable.keys(),
+            ...liveState.ViewWrapperHashesByView.keys(),
+        ].sort();
+        const msg =
+            `Live database RLS policies exist (${liveTargets.join(', ')}) while rlsEnforcement.mode='off'. ` +
+            `Refusing to drop database RLS protection as a side effect. ` +
+            `Run \`mj rls reconcile --mode off\` explicitly to remove protection, or update mj.config.cjs (\`rlsEnforcement: { mode: 'sensitive' }\`) to match the database.`;
+        logError(`   RLS reconciliation refused: ${msg}`);
+        return {
+            Success: false,
+            FiltersClassified: filtersClassified,
+            FiltersUpdated: filtersUpdated,
+            PlansGenerated: plansGenerated,
+            FilesWritten: filesWritten,
+            Warnings: [...warnings, msg],
+            FailedApplyEntities: failedApplyEntities,
+            PoliciesApplied: policiesApplied,
+            PoliciesSkippedUnchanged: policiesSkippedUnchanged,
+            PoliciesDropped: policiesDropped,
+        };
+    }
+
     const shouldInspectEntities =
         effectiveConfig.mode !== 'off' ||
         hasAnyEnabledOverride ||
@@ -452,9 +400,18 @@ export async function ReconcileRLSEnforcement(
                 const hasLiveViewWrapper = liveState?.ViewWrapperHashesByView.has(viewKey) ?? false;
 
                 if (!plan.Enabled) {
-                    // W1: When mode === 'off' (or an entity override sets 'off'), actually drop any
-                    // live DB RLS policies / view wrappers so DB state always matches config.
+                    // W1: Dropping live DB RLS policies / view wrappers requires AllowDropPolicies=true
+                    // (passed only by explicit `mj rls reconcile --mode off` / entity override reconciliation).
                     if ((hasLiveNativePolicy || hasLiveViewWrapper) && conn && typeof driver.GenerateDropEnforcement === 'function') {
+                        if (!allowDropPolicies) {
+                            failures++;
+                            const msg =
+                                `Entity '${entity.Name}' has live database RLS policies while disabled in config; ` +
+                                `refusing to drop policies as a side effect. Run \`mj rls reconcile\` explicitly to drop.`;
+                            warnings.push(msg);
+                            logError(`   ${msg}`);
+                            continue;
+                        }
                         const dropDDL = driver.GenerateDropEnforcement(
                             entity,
                             { SchemaName: entity.SchemaName, BaseTable: entity.BaseTable, BaseView: entity.BaseView },

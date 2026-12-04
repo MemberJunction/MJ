@@ -103,7 +103,13 @@ import {
   RecordChangeSnapshotColumnKindOf,
   ExtractRLSRuleHashFromSQL,
 } from '@memberjunction/generic-database-provider';
-import type { DatabasePoolStats, DescribeStatementResult, RLSLiveEnforcementState } from '@memberjunction/generic-database-provider';
+import type {
+  DatabasePoolStats,
+  DescribeStatementResult,
+  RLSIntrospectionQueryRunner,
+  RLSLiveEnforcementState,
+  RLSLiveIntrospectionOptions,
+} from '@memberjunction/generic-database-provider';
 import { BindTypedParameters } from './typedParameters';
 import { MapSQLServerDescribeRows, SQLSERVER_DESCRIBE_SQL, type SQLServerDescribeRow } from './statementDescription';
 import { MJQueryEntityExtended } from '@memberjunction/core-entities';
@@ -910,27 +916,45 @@ export class SQLServerDataProvider
     return BuildSQLServerSessionStampPrefix(stamp);
   }
 
-  protected override async IntrospectLiveRLSEnforcementState(
-    bypassRoleName: string
+  /**
+   * Canonical SQL Server live RLS catalog & login-exemption introspection routine shared by
+   * `SQLServerDataProvider.IntrospectLiveRLSEnforcementState`, CodeGen reconciliation, and CLI
+   * preflight guards (single source of truth for SQL Server catalog queries).
+   */
+  public static async IntrospectLiveRLSEnforcementStateWithRunner(
+    queryRunner: RLSIntrospectionQueryRunner,
+    bypassRoleName: string = 'mj_rls_bypass',
+    coreSchemaName: string = '__mj',
+    options?: RLSLiveIntrospectionOptions
   ): Promise<RLSLiveEnforcementState> {
     const escapedRole = bypassRoleName.replace(/'/g, "''");
+    const escapedSchema = coreSchemaName.replace(/'/g, "''");
     const policyHashes = new Map<string, string | null>();
     const viewHashes = new Map<string, string | null>();
+    const indexSigs = new Set<string>();
 
-    const loginRows = (await this.ExecuteSQL(
+    const loginRows = await queryRunner<{
+      current_user_name?: string;
+      is_exempt?: number;
+      can_view_def?: number;
+      active_policy_count?: number;
+    }>(
       `SELECT
           USER_NAME() AS current_user_name,
           CASE WHEN IS_MEMBER(N'${escapedRole}') = 1 THEN 1 ELSE 0 END AS is_exempt,
-          ISNULL(HAS_PERMS_BY_NAME(N'${this.MJCoreSchemaName.replace(/'/g, "''")}', N'SCHEMA', N'VIEW DEFINITION'), 0) AS can_view_def`,
-      undefined,
-      { description: 'RLS startup login exemption check', ignoreLogging: true },
-      this.CurrentUser
-    )) as Array<{ current_user_name?: string; is_exempt?: number; can_view_def?: number }> | undefined;
+          ISNULL(HAS_PERMS_BY_NAME(N'${escapedSchema}', N'SCHEMA', N'VIEW DEFINITION'), 0) AS can_view_def,
+          (SELECT COUNT(*) FROM sys.security_policies WHERE name LIKE N'sp_rls_%' AND is_enabled = 1) AS active_policy_count`
+    );
     const loginName = loginRows?.[0]?.current_user_name ?? 'unknown';
     const loginExempt = Number(loginRows?.[0]?.is_exempt ?? 0) === 1;
     const canViewDef = Number(loginRows?.[0]?.can_view_def ?? 1) === 1;
+    const activePolicyCount = Number(loginRows?.[0]?.active_policy_count ?? 0);
 
-    const polRows = (await this.ExecuteSQL(
+    const polRows = await queryRunner<{
+      schema_name: string;
+      table_name: string;
+      fn_definition: string | null;
+    }>(
       `SELECT DISTINCT
           s.name AS schema_name,
           t.name AS table_name,
@@ -941,11 +965,8 @@ export class SQLServerDataProvider
        INNER JOIN sys.schemas s ON s.schema_id = t.schema_id
        LEFT JOIN sys.objects fn ON fn.schema_id = s.schema_id AND fn.name = N'fn_rls_' + t.name + N'_read'
        LEFT JOIN sys.sql_modules m ON m.object_id = fn.object_id
-       WHERE sp.name LIKE N'sp_rls_%' AND sp.is_enabled = 1`,
-      undefined,
-      { description: 'RLS startup policy catalog check', ignoreLogging: true },
-      this.CurrentUser
-    )) as Array<{ schema_name: string; table_name: string; fn_definition: string | null }> | undefined;
+       WHERE sp.name LIKE N'sp_rls_%' AND sp.is_enabled = 1`
+    );
     for (const row of polRows ?? []) {
       const key = `${row.schema_name.toLowerCase()}.${row.table_name.toLowerCase()}`;
       const hash = ExtractRLSRuleHashFromSQL(row.fn_definition);
@@ -954,7 +975,11 @@ export class SQLServerDataProvider
       }
     }
 
-    const viewRows = (await this.ExecuteSQL(
+    const viewRows = await queryRunner<{
+      schema_name: string;
+      view_name: string;
+      view_definition: string | null;
+    }>(
       `SELECT
           s.name AS schema_name,
           v.name AS view_name,
@@ -966,28 +991,78 @@ export class SQLServerDataProvider
            SELECT 1 FROM sys.views u
            WHERE u.schema_id = v.schema_id
              AND u.name = v.name + N'_Unfiltered'
-       )`,
-      undefined,
-      { description: 'RLS startup view wrapper catalog check', ignoreLogging: true },
-      this.CurrentUser
-    )) as Array<{ schema_name: string; view_name: string; view_definition: string | null }> | undefined;
+       )`
+    );
     for (const row of viewRows ?? []) {
       const key = `${row.schema_name.toLowerCase()}.${row.view_name.toLowerCase()}`;
       viewHashes.set(key, ExtractRLSRuleHashFromSQL(row.view_definition));
     }
 
+    if (options?.IncludeIndexSignatures) {
+      const idxRows = await queryRunner<{
+        schema_name: string;
+        table_name: string;
+        cols: string | null;
+      }>(
+        `SELECT
+            s.name AS schema_name,
+            t.name AS table_name,
+            STRING_AGG(c.name, ',') WITHIN GROUP (ORDER BY ic.key_ordinal) AS cols
+         FROM sys.indexes i
+         INNER JOIN sys.tables t ON t.object_id = i.object_id
+         INNER JOIN sys.schemas s ON s.schema_id = t.schema_id
+         INNER JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id AND ic.is_included_column = 0 AND ic.key_ordinal > 0
+         INNER JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+         WHERE i.name IS NOT NULL
+         GROUP BY s.name, t.name, i.index_id`
+      );
+      for (const row of idxRows ?? []) {
+        if (row.cols) {
+          indexSigs.add(`${row.schema_name.toLowerCase()}.${row.table_name.toLowerCase()}:${row.cols.toLowerCase()}`);
+        }
+      }
+    }
+
     const catalogWarning =
       !canViewDef && policyHashes.size === 0
-        ? `SQL Server login '${loginName}' lacks VIEW DEFINITION on schema [${this.MJCoreSchemaName}]; grant \`GRANT VIEW DEFINITION ON SCHEMA::[${this.MJCoreSchemaName}] TO [${loginName}]\` so startup RLS parity and rule-hash drift checks can inspect sys.security_policies.`
+        ? `SQL Server login '${loginName}' lacks VIEW DEFINITION on schema [${coreSchemaName}]; grant \`GRANT VIEW DEFINITION ON SCHEMA::[${coreSchemaName}] TO [${loginName}]\` so RLS parity and rule-hash drift checks can inspect sys.security_policies.`
         : undefined;
+
+    const grantBypassHint =
+      loginName.toLowerCase() === 'dbo'
+        ? `On SQL Server, 'dbo' (including 'sa' and db_owner logins mapped to dbo) is NOT a member of user-defined roles and cannot be added to [${bypassRoleName}]; create a dedicated non-dbo CodeGen/migration database user, grant it DDL/DML permissions, and run ALTER ROLE [${bypassRoleName}] ADD MEMBER [<user>].`
+        : `Run ALTER ROLE [${bypassRoleName}] ADD MEMBER [${loginName}].`;
 
     return {
       LoginName: loginName,
       LoginExempt: loginExempt,
+      ActivePolicyCount: Math.max(activePolicyCount, policyHashes.size),
       PolicyHashes: policyHashes,
       ViewHashes: viewHashes,
+      ExistingIndexSignatures: indexSigs,
+      GrantBypassHint: grantBypassHint,
       ...(catalogWarning ? { CatalogWarning: catalogWarning } : {}),
     };
+  }
+
+  public override async IntrospectLiveRLSEnforcementState(
+    bypassRoleName: string = 'mj_rls_bypass',
+    options?: RLSLiveIntrospectionOptions
+  ): Promise<RLSLiveEnforcementState> {
+    return SQLServerDataProvider.IntrospectLiveRLSEnforcementStateWithRunner(
+      async <T extends Record<string, unknown>>(sql: string): Promise<T[]> => {
+        const rows = (await this.ExecuteSQL(
+          sql,
+          undefined,
+          { description: 'RLS live catalog introspection', ignoreLogging: true },
+          this.CurrentUser
+        )) as T[] | undefined;
+        return rows ?? [];
+      },
+      bypassRoleName,
+      this.MJCoreSchemaName,
+      options
+    );
   }
 
   public async Config(configData: SQLServerProviderConfigData, providerToUse?: IMetadataProvider): Promise<boolean> {

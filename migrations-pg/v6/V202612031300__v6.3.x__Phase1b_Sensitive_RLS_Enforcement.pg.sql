@@ -30,6 +30,12 @@ BEGIN
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') THEN
         GRANT USAGE ON SCHEMA "__mj" TO mj_rls_bypass;
         GRANT SELECT ON ALL TABLES IN SCHEMA "__mj" TO mj_rls_bypass;
+        BEGIN
+            EXECUTE format('GRANT mj_rls_bypass TO %I', current_user);
+        EXCEPTION
+            WHEN insufficient_privilege OR feature_not_supported THEN
+                NULL;
+        END;
     END IF;
 END $$;
 
@@ -66,9 +72,6 @@ CREATE INDEX IF NOT EXISTS "idx_rls_userrole_roleid_userid"
 
 -- W4 benchmark-driven indexes: fast owner conversation pagination, partial rated-detail lookup,
 -- and ResourcePermission record lookup (placed BEFORE DML to avoid SQLSTATE 55006).
--- Note: SQL Server's trgConversationDetail_AssignSequence FORCESEEK update has no PostgreSQL
--- counterpart because PostgreSQL assigns Sequence in a BEFORE INSERT trigger without an AFTER
--- INSERT self-UPDATE.
 CREATE INDEX IF NOT EXISTS "idx_rls_conversation_userid_createdat"
     ON "__mj"."Conversation" ("UserID", "__mj_CreatedAt" DESC);
 
@@ -78,6 +81,27 @@ CREATE INDEX IF NOT EXISTS "idx_rls_conversationdetail_rated_conversationid"
 
 CREATE INDEX IF NOT EXISTS "idx_rls_resourcepermission_type_status_lowerrecordid"
     ON "__mj"."ResourcePermission" ("ResourceTypeID", "Status", LOWER("ResourceRecordID"));
+
+-- Ensure trgConversationDetail_AssignSequence_func runs SECURITY DEFINER (owned by the RLS-exempt
+-- migration role) so MAX("Sequence") always spans ALL rows of the conversation under active RLS,
+-- never only caller-visible rows.
+CREATE OR REPLACE FUNCTION "__mj"."trgConversationDetail_AssignSequence_func"()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = __mj, pg_temp
+AS $$
+BEGIN
+    PERFORM pg_advisory_xact_lock(1296126789, hashtext(NEW."ConversationID"::text));
+
+    SELECT COALESCE(MAX("Sequence"), 0) + 1
+      INTO NEW."Sequence"
+      FROM "__mj"."ConversationDetail"
+     WHERE "ConversationID" = NEW."ConversationID";
+
+    RETURN NEW;
+END;
+$$;
 
 INSERT INTO "__mj"."Role" ("ID", "Name", "Description")
 SELECT

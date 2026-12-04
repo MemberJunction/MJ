@@ -179,7 +179,7 @@ function makeRecord(id, name, description, sqlserverText, postgresqlText) {
         _meta: { translatedBy: 'generator', sourceDialect: 'sqlserver', verified: true },
       }),
     },
-    primaryKey: { ID: id },
+    primaryKey: { ID: id.toUpperCase() },
   };
 }
 
@@ -417,10 +417,15 @@ const __dirname = path.dirname(__filename);
 const TARGET_FILE = path.join(__dirname, '.sensitive-entity-rls-filters.json');
 
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
-  const rendered = `${JSON.stringify(BuildSensitiveRLSFilterRecords(), null, 2)}\n`;
+  const generated = BuildSensitiveRLSFilterRecords();
   if (process.argv.includes('--check')) {
-    const existing = fs.readFileSync(TARGET_FILE, 'utf8');
-    if (existing !== rendered) {
+    const existing = JSON.parse(fs.readFileSync(TARGET_FILE, 'utf8')).map(({ fields, primaryKey }) => ({
+      fields,
+      primaryKey: { ID: String(primaryKey?.ID ?? '').toUpperCase() },
+    }));
+    const expectedStr = `${JSON.stringify(generated, null, 2)}\n`;
+    const actualStr = `${JSON.stringify(existing, null, 2)}\n`;
+    if (actualStr !== expectedStr) {
       console.error(
         'ERROR: metadata/row-level-security-filters/.sensitive-entity-rls-filters.json is out of sync with generate-sensitive-rls-filters.mjs.\n' +
           'Run: node metadata/row-level-security-filters/generate-sensitive-rls-filters.mjs'
@@ -429,7 +434,19 @@ if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
     }
     console.log('OK: .sensitive-entity-rls-filters.json matches generate-sensitive-rls-filters.mjs.');
   } else {
-    fs.writeFileSync(TARGET_FILE, rendered, 'utf8');
-    console.log(`Wrote ${TARGET_FILE} (${BuildSensitiveRLSFilterRecords().length} filter records).`);
+    const existingSyncById = new Map();
+    if (fs.existsSync(TARGET_FILE)) {
+      for (const rec of JSON.parse(fs.readFileSync(TARGET_FILE, 'utf8'))) {
+        if (rec?.primaryKey?.ID && rec?.sync) {
+          existingSyncById.set(String(rec.primaryKey.ID).toUpperCase(), rec.sync);
+        }
+      }
+    }
+    const merged = generated.map((rec) => {
+      const existingSync = existingSyncById.get(rec.primaryKey.ID);
+      return existingSync ? { ...rec, sync: existingSync } : rec;
+    });
+    fs.writeFileSync(TARGET_FILE, `${JSON.stringify(merged, null, 2)}\n`, 'utf8');
+    console.log(`Wrote ${TARGET_FILE} (${generated.length} filter records).`);
   }
 }

@@ -4,8 +4,17 @@ export {
     ExecuteSQLBatchOptions,
     SummarizeSqlParameters,
     FormatSqlParameterTypesForError,
+    FormatRLSLoginExemptionError,
 } from './GenericDatabaseProvider.js';
-export type { SqlParameterSummary, SqlObservation, ISqlObserver, RLSEnforcementHealthReport, RLSLiveEnforcementState } from './GenericDatabaseProvider.js';
+export type {
+    SqlParameterSummary,
+    SqlObservation,
+    ISqlObserver,
+    RLSEnforcementHealthReport,
+    RLSLiveEnforcementState,
+    RLSLiveIntrospectionOptions,
+    RLSIntrospectionQueryRunner,
+} from './GenericDatabaseProvider.js';
 export { NodeAsyncServerOperationScopeTracker } from './NodeAsyncServerOperationScopeTracker.js';
 export { NodeAsyncRLSIdentityTracker } from './NodeAsyncRLSIdentityTracker.js';
 export { RunWithServerRequestCache, GetServerRequestCache } from './requestCacheScope.js';

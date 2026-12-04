@@ -254,7 +254,12 @@ describe('ReconcileRLSEnforcement (CodeGen pass)', () => {
             };
             const mockConn = {
                 beginTransaction: vi.fn(async () => mockTx),
-                query: vi.fn(async () => ({ recordset: [] })),
+                query: vi.fn(async (sql: string) => {
+                    if (sql.includes('USER_NAME()')) {
+                        return { recordset: [{ current_user_name: 'mj_codegen', is_exempt: 1, can_view_def: 1, active_policy_count: 0 }] };
+                    }
+                    return { recordset: [] };
+                }),
             } as unknown as CodeGenConnection;
 
             const result = await ReconcileRLSEnforcement(
@@ -350,7 +355,12 @@ describe('ReconcileRLSEnforcement (CodeGen pass)', () => {
                     commit: rejectCommit,
                     rollback: rejectRollback,
                 })),
-                query: vi.fn(async () => ({ recordset: [] })),
+                query: vi.fn(async (sql: string) => {
+                    if (sql.includes('current_user::text')) {
+                        return { recordset: [{ current_user_name: 'mj_codegen', is_exempt: true, active_policy_count: 0 }] };
+                    }
+                    return { recordset: [] };
+                }),
             } as unknown as CodeGenConnection;
 
             const rejected = await ReconcileRLSEnforcement(
@@ -376,7 +386,12 @@ describe('ReconcileRLSEnforcement (CodeGen pass)', () => {
                     commit: okCommit,
                     rollback: okRollback,
                 })),
-                query: vi.fn(async () => ({ recordset: [] })),
+                query: vi.fn(async (sql: string) => {
+                    if (sql.includes('current_user::text')) {
+                        return { recordset: [{ current_user_name: 'mj_codegen', is_exempt: true, active_policy_count: 0 }] };
+                    }
+                    return { recordset: [] };
+                }),
             } as unknown as CodeGenConnection;
 
             const applied = await ReconcileRLSEnforcement(
@@ -464,7 +479,12 @@ describe('ReconcileRLSEnforcement (CodeGen pass)', () => {
                     commit: txCommit,
                     rollback: txRollback,
                 })),
-                query: vi.fn(async () => ({ recordset: [] })),
+                query: vi.fn(async (sql: string) => {
+                    if (sql.includes('USER_NAME()')) {
+                        return { recordset: [{ current_user_name: 'mj_codegen', is_exempt: 1, can_view_def: 1, active_policy_count: 0 }] };
+                    }
+                    return { recordset: [] };
+                }),
             } as unknown as CodeGenConnection;
 
             const result = await ReconcileRLSEnforcement(
@@ -486,5 +506,153 @@ describe('ReconcileRLSEnforcement (CodeGen pass)', () => {
         } finally {
             fs.rmSync(tmpDir, { recursive: true, force: true });
         }
+    });
+
+    it('refuses first-enable with a non-exempt login even when 0 policies exist (Review 2 item 2)', async () => {
+        const filterInfo = new RowLevelSecurityFilterInfo({
+            ID: FILTER_ID,
+            Name: 'Own Conversations',
+            FilterText: "UserID = '{{UserID}}'",
+        });
+        const convEntity = makeEntity({
+            ID: CONV_ID,
+            Name: 'MJ: Conversations',
+            SchemaName: '__mj',
+            BaseTable: 'Conversation',
+            BaseView: 'vwConversations',
+            Fields: [{ Name: 'ID', IsPrimaryKey: true }, { Name: 'UserID' }],
+            Permissions: [
+                new EntityPermissionInfo({
+                    EntityID: CONV_ID,
+                    RoleID: ROLE_UI,
+                    CanRead: true,
+                    ReadRLSFilterID: FILTER_ID,
+                }),
+            ],
+        });
+        const mockProvider = {
+            Entities: [convEntity],
+            RowLevelSecurityFilters: [filterInfo],
+            GetEntityObject: vi.fn(),
+        } as unknown as IMetadataProvider;
+
+        const beginTx = vi.fn();
+        const nonExemptConn = {
+            beginTransaction: beginTx,
+            query: vi.fn(async (sql: string) => {
+                if (sql.includes('USER_NAME()')) {
+                    return { recordset: [{ current_user_name: 'dbo', is_exempt: 0, can_view_def: 1, active_policy_count: 0 }] };
+                }
+                return { recordset: [] };
+            }),
+        } as unknown as CodeGenConnection;
+
+        const result = await ReconcileRLSEnforcement(
+            mockProvider,
+            mockUser,
+            { mode: 'sensitive', classifyFilters: false },
+            null,
+            nonExemptConn
+        );
+        expect(result.Success).toBe(false);
+        expect(beginTx).not.toHaveBeenCalled();
+        expect(result.Warnings.some(w => w.includes('before enabling Row-Level Security policies') && w.includes('dbo'))).toBe(true);
+    });
+
+    it('fails loudly when live catalog inspection throws instead of assuming empty state (Review 2 item 2)', async () => {
+        const mockProvider = {
+            Entities: [],
+            RowLevelSecurityFilters: [],
+            GetEntityObject: vi.fn(),
+        } as unknown as IMetadataProvider;
+
+        const brokenConn = {
+            beginTransaction: vi.fn(),
+            query: vi.fn(async () => {
+                throw new Error('permission denied for table pg_policy');
+            }),
+        } as unknown as CodeGenConnection;
+
+        await expect(
+            ReconcileRLSEnforcement(
+                mockProvider,
+                mockUser,
+                { mode: 'off', classifyFilters: false },
+                null,
+                brokenConn,
+                { AllowDropPolicies: true }
+            )
+        ).rejects.toThrow(/permission denied for table pg_policy/);
+    });
+
+    it('refuses to drop live policies as a side effect when AllowDropPolicies is false (mj codegen), and drops only when AllowDropPolicies is true (Review 2 item 1)', async () => {
+        const convEntity = makeEntity({
+            ID: CONV_ID,
+            Name: 'MJ: Conversations',
+            SchemaName: '__mj',
+            BaseTable: 'Conversation',
+            BaseView: 'vwConversations',
+            Fields: [{ Name: 'ID', IsPrimaryKey: true }, { Name: 'UserID' }],
+            Permissions: [],
+        });
+        const mockProvider = {
+            Entities: [convEntity],
+            RowLevelSecurityFilters: [],
+            GetEntityObject: vi.fn(),
+        } as unknown as IMetadataProvider;
+
+        const makeLivePolicyConn = () => {
+            const txQuery = vi.fn(async () => ({ recordset: [] }));
+            const txCommit = vi.fn(async () => undefined);
+            return {
+                txQuery,
+                txCommit,
+                conn: {
+                    beginTransaction: vi.fn(async () => ({
+                        query: txQuery,
+                        commit: txCommit,
+                        rollback: vi.fn(async () => undefined),
+                    })),
+                    query: vi.fn(async (sql: string) => {
+                        if (sql.includes('USER_NAME()')) {
+                            return { recordset: [{ current_user_name: 'mj_codegen', is_exempt: 1, can_view_def: 1, active_policy_count: 1 }] };
+                        }
+                        if (sql.includes('sys.security_policies sp')) {
+                            return { recordset: [{ schema_name: '__mj', table_name: 'Conversation', fn_definition: null }] };
+                        }
+                        return { recordset: [] };
+                    }),
+                } as unknown as CodeGenConnection,
+            };
+        };
+
+        // 1. Default / CodeGen path (AllowDropPolicies: false): MUST refuse without dropping
+        const codegenAttempt = makeLivePolicyConn();
+        const refused = await ReconcileRLSEnforcement(
+            mockProvider,
+            mockUser,
+            { mode: 'off', classifyFilters: false },
+            null,
+            codegenAttempt.conn,
+            { AllowDropPolicies: false }
+        );
+        expect(refused.Success).toBe(false);
+        expect(refused.PoliciesDropped).toEqual([]);
+        expect(codegenAttempt.txQuery).not.toHaveBeenCalled();
+        expect(refused.Warnings.some(w => w.includes('mj rls reconcile --mode off'))).toBe(true);
+
+        // 2. Explicit `mj rls reconcile --mode off` (AllowDropPolicies: true): drops live policy cleanly
+        const explicitDrop = makeLivePolicyConn();
+        const dropped = await ReconcileRLSEnforcement(
+            mockProvider,
+            mockUser,
+            { mode: 'off', classifyFilters: false },
+            null,
+            explicitDrop.conn,
+            { AllowDropPolicies: true }
+        );
+        expect(dropped.Success).toBe(true);
+        expect(dropped.PoliciesDropped).toEqual(['MJ: Conversations']);
+        expect(explicitDrop.txCommit).toHaveBeenCalledTimes(1);
     });
 });

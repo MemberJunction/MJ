@@ -56,7 +56,13 @@ import {
     DoomedTransactionError,
     ExtractRLSRuleHashFromSQL,
 } from '@memberjunction/generic-database-provider';
-import type { DatabasePoolStats, DescribeStatementResult, RLSLiveEnforcementState } from '@memberjunction/generic-database-provider';
+import type {
+    DatabasePoolStats,
+    DescribeStatementResult,
+    RLSIntrospectionQueryRunner,
+    RLSLiveEnforcementState,
+    RLSLiveIntrospectionOptions,
+} from '@memberjunction/generic-database-provider';
 import {
     DescribeCatalogParameters, DescribeWrapperSQL, FieldDescriptionOf, MapPostgreSQLDescribeFields, POSTGRESQL_DESCRIBE_CATALOG_SQL, POSTGRESQL_DESCRIBE_TIMEOUT_MS,
     type PostgreSQLDescribeCatalogRow,
@@ -187,16 +193,25 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         return 'postgresql';
     }
 
-    protected override async IntrospectLiveRLSEnforcementState(
-        bypassRoleName: string
+    /**
+     * Canonical PostgreSQL live RLS catalog & login-exemption introspection routine shared by
+     * `PostgreSQLDataProvider.IntrospectLiveRLSEnforcementState`, CodeGen reconciliation, and CLI
+     * preflight guards (single source of truth for PostgreSQL catalog queries).
+     */
+    public static async IntrospectLiveRLSEnforcementStateWithRunner(
+        queryRunner: RLSIntrospectionQueryRunner,
+        bypassRoleName: string = 'mj_rls_bypass',
+        options?: RLSLiveIntrospectionOptions
     ): Promise<RLSLiveEnforcementState> {
         const escapedRole = bypassRoleName.replace(/'/g, "''");
         const policyHashes = new Map<string, string | null>();
         const viewHashes = new Map<string, string | null>();
+        const indexSigs = new Set<string>();
 
-        const loginRows = await this.ExecuteSQL<{
-            current_user_name: string;
-            is_exempt: boolean;
+        const loginRows = await queryRunner<{
+            current_user_name?: string;
+            is_exempt?: boolean;
+            active_policy_count?: string | number;
         }>(
             `SELECT
                 current_user::text AS current_user_name,
@@ -206,15 +221,14 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                         EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${escapedRole}')
                         AND pg_has_role(current_user, '${escapedRole}', 'MEMBER')
                     )
-                ) AS is_exempt`,
-            undefined,
-            { description: 'RLS startup login exemption check', ignoreLogging: true },
-            this.CurrentUser
+                ) AS is_exempt,
+                (SELECT COUNT(*) FROM pg_catalog.pg_policy WHERE polname LIKE 'pol_rls_%') AS active_policy_count`
         );
         const loginName = loginRows?.[0]?.current_user_name ?? 'unknown';
         const loginExempt = Boolean(loginRows?.[0]?.is_exempt);
+        const activePolicyCount = Number(loginRows?.[0]?.active_policy_count ?? 0);
 
-        const polRows = await this.ExecuteSQL<{
+        const polRows = await queryRunner<{
             schema_name: string;
             table_name: string;
             comment: string | null;
@@ -226,10 +240,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
              FROM pg_catalog.pg_policy p
              INNER JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
              INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-             WHERE p.polname LIKE 'pol_rls_%'`,
-            undefined,
-            { description: 'RLS startup policy catalog check', ignoreLogging: true },
-            this.CurrentUser
+             WHERE p.polname LIKE 'pol_rls_%'`
         );
         for (const row of polRows ?? []) {
             const key = `${row.schema_name.toLowerCase()}.${row.table_name.toLowerCase()}`;
@@ -239,7 +250,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             }
         }
 
-        const viewRows = await this.ExecuteSQL<{
+        const viewRows = await queryRunner<{
             schema_name: string;
             view_name: string;
             comment: string | null;
@@ -256,22 +267,67 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                    WHERE u.relnamespace = c.relnamespace
                      AND u.relkind = 'v'
                      AND u.relname = c.relname || '_Unfiltered'
-               )`,
-            undefined,
-            { description: 'RLS startup view wrapper catalog check', ignoreLogging: true },
-            this.CurrentUser
+               )`
         );
         for (const row of viewRows ?? []) {
             const key = `${row.schema_name.toLowerCase()}.${row.view_name.toLowerCase()}`;
             viewHashes.set(key, ExtractRLSRuleHashFromSQL(row.comment));
         }
 
+        if (options?.IncludeIndexSignatures) {
+            const idxRows = await queryRunner<{
+                schema_name: string;
+                table_name: string;
+                cols: string | null;
+            }>(
+                `SELECT
+                    ns.nspname AS schema_name,
+                    t.relname AS table_name,
+                    string_agg(a.attname, ',' ORDER BY k.ord) AS cols
+                 FROM pg_catalog.pg_index i
+                 INNER JOIN pg_catalog.pg_class t ON t.oid = i.indrelid
+                 INNER JOIN pg_catalog.pg_namespace ns ON ns.oid = t.relnamespace
+                 CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
+                 INNER JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
+                 WHERE ns.nspname NOT IN ('pg_catalog', 'information_schema')
+                   AND k.ord <= i.indnkeyatts
+                 GROUP BY ns.nspname, t.relname, i.indexrelid`
+            );
+            for (const row of idxRows ?? []) {
+                if (row.cols) {
+                    indexSigs.add(`${row.schema_name.toLowerCase()}.${row.table_name.toLowerCase()}:${row.cols.toLowerCase()}`);
+                }
+            }
+        }
+
         return {
             LoginName: loginName,
             LoginExempt: loginExempt,
+            ActivePolicyCount: Math.max(activePolicyCount, policyHashes.size),
             PolicyHashes: policyHashes,
             ViewHashes: viewHashes,
+            ExistingIndexSignatures: indexSigs,
+            GrantBypassHint: `Grant role '${bypassRoleName}' (e.g. GRANT "${bypassRoleName}" TO "${loginName}") or BYPASSRLS to your migration/CodeGen login.`,
         };
+    }
+
+    public override async IntrospectLiveRLSEnforcementState(
+        bypassRoleName: string = 'mj_rls_bypass',
+        options?: RLSLiveIntrospectionOptions
+    ): Promise<RLSLiveEnforcementState> {
+        return PostgreSQLDataProvider.IntrospectLiveRLSEnforcementStateWithRunner(
+            async <T extends Record<string, unknown>>(sql: string): Promise<T[]> => {
+                const rows = await this.ExecuteSQL<T>(
+                    sql,
+                    undefined,
+                    { description: 'RLS live catalog introspection', ignoreLogging: true },
+                    this.CurrentUser
+                );
+                return rows ?? [];
+            },
+            bypassRoleName,
+            options
+        );
     }
 
     /**

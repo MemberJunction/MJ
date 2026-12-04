@@ -672,12 +672,15 @@ function configureRLSEnforcementOnServerProvider(provider: GenericDatabaseProvid
 /**
  * Verifies live database RLS enforcement parity, rule-hash alignment, and non-exempt MJAPI login
  * status at startup (W1, W2, W5). Logs errors with actionable fix hints and exposes degraded
- * status on `/healthcheck`; refuses startup when `rlsEnforcement.strictStartupCheck` is true.
+ * status on `/healthcheck`. Refuses startup by default whenever `rlsEnforcement.mode !== 'off'`
+ * (unless `rlsEnforcement.strictStartupCheck` is explicitly set to `false`).
  */
 async function verifyRLSEnforcementRuntimeHealthAtStartup(provider: GenericDatabaseProvider): Promise<void> {
   const rlsCfg = configInfo.rlsEnforcement;
+  const effectiveMode = rlsCfg?.mode ?? 'off';
+  const strictStartup = rlsCfg?.strictStartupCheck ?? effectiveMode !== 'off';
   const report = await provider.VerifyRLSEnforcementRuntimeHealth(rlsCfg?.bypassRoleName);
-  if (report.Status === 'misconfigured' && rlsCfg?.strictStartupCheck) {
+  if (report.Status === 'misconfigured' && strictStartup) {
     throw new Error(
       `MJAPI startup refused due to RLS enforcement misconfiguration: ${report.Errors.join(' | ')}` +
       (report.FixHint ? ` Fix: ${report.FixHint}` : '')

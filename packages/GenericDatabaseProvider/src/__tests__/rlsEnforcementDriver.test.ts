@@ -259,6 +259,29 @@ describe('Generic RLS Enforcement Orchestrator', () => {
             expect(() => SafetyGate.AssertSafeToExecute('SELECT * FROM __mj.vwConversations_Unfiltered', dialect, true)).toThrow(/_Unfiltered/);
             expect(() => SafetyGate.AssertSafeToExecute('SELECT * FROM __mj.Conversation', dialect, true, { ProtectedBaseTables: protectedSet, Entities: entities })).toThrow(/Conversation/);
             expect(() => SafetyGate.AssertSafeToExecute('SELECT __mj.fn_rls_conversation_read(1)', dialect, true)).toThrow(/fn_rls_conversation_read/);
+            // Item 7: Approved saved queries (SkipRelationAllowList: true) MUST STILL refuse *_Unfiltered,
+            // fn_rls_* predicate functions, and RLS-protected base tables on both dialects.
+            expect(() =>
+                SafetyGate.AssertSafeToExecute('SELECT * FROM __mj.vwConversations_Unfiltered', dialect, true, {
+                    ProtectedBaseTables: protectedSet,
+                    Entities: entities,
+                    SkipRelationAllowList: true,
+                })
+            ).toThrow(/_Unfiltered/);
+            expect(() =>
+                SafetyGate.AssertSafeToExecute('SELECT * FROM __mj.fn_rls_Conversation_read(1)', dialect, true, {
+                    ProtectedBaseTables: protectedSet,
+                    Entities: entities,
+                    SkipRelationAllowList: true,
+                })
+            ).toThrow(/fn_rls_Conversation_read/i);
+            expect(() =>
+                SafetyGate.AssertSafeToExecute('SELECT * FROM __mj.Conversation', dialect, true, {
+                    ProtectedBaseTables: protectedSet,
+                    Entities: entities,
+                    SkipRelationAllowList: true,
+                })
+            ).toThrow(/Conversation/);
             // Fail closed when ProtectedBaseTables is active but Entities is omitted:
             expect(() => SafetyGate.AssertSafeToExecute('SELECT ID FROM __mj.vwConversations', dialect, true, { ProtectedBaseTables: protectedSet })).toThrow(/entity metadata is required/);
             expect(() => SafetyGate.AssertSafeToExecute('SELECT ID FROM __mj.vwConversations', dialect, true, { ProtectedBaseTables: protectedSet, Entities: entities })).not.toThrow();

@@ -20,93 +20,72 @@ BEGIN
 END
 GO
 
+-- Least-privilege loginless user for trgConversationDetail_AssignSequence so Sequence calculation
+-- (MAX(Sequence) across all rows of the conversation) and the trigger's self-UPDATE on inserted rows
+-- run outside the caller's RLS UPDATE/SELECT predicates (e.g. an Edit-sharee inserting a UserID NULL
+-- agent reply) while the caller's INSERT still passes fn_rls_ConversationDetail_create normally.
+IF DATABASE_PRINCIPAL_ID(N'mj_rls_trigger_exec') IS NULL
+BEGIN
+    CREATE USER [mj_rls_trigger_exec] WITHOUT LOGIN;
+END
+GO
+ALTER ROLE [mj_rls_bypass] ADD MEMBER [mj_rls_trigger_exec];
+GRANT SELECT, UPDATE ON [${flyway:defaultSchema}].[ConversationDetail] TO [mj_rls_trigger_exec];
+GO
+
 -- Genuinely missing composite RLS filter/join indexes (pre-existing FK/PK indexes excluded)
-IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IDX_RLS_AIAgentRun_ConversationID_UserID' AND object_id = OBJECT_ID(N'[${flyway:defaultSchema}].[AIAgentRun]'))
-BEGIN
-    CREATE NONCLUSTERED INDEX [IDX_RLS_AIAgentRun_ConversationID_UserID] ON [${flyway:defaultSchema}].[AIAgentRun] ([ConversationID], [UserID]);
-END
+CREATE NONCLUSTERED INDEX [IDX_RLS_AIAgentRun_ConversationID_UserID] ON [${flyway:defaultSchema}].[AIAgentRun] ([ConversationID], [UserID]);
 GO
 
-IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IDX_RLS_AIAgentRunStep_AgentRunID_StepType_TargetLogID' AND object_id = OBJECT_ID(N'[${flyway:defaultSchema}].[AIAgentRunStep]'))
-BEGIN
-    CREATE NONCLUSTERED INDEX [IDX_RLS_AIAgentRunStep_AgentRunID_StepType_TargetLogID] ON [${flyway:defaultSchema}].[AIAgentRunStep] ([AgentRunID], [StepType], [TargetLogID]);
-END
+CREATE NONCLUSTERED INDEX [IDX_RLS_AIAgentRunStep_AgentRunID_StepType_TargetLogID] ON [${flyway:defaultSchema}].[AIAgentRunStep] ([AgentRunID], [StepType], [TargetLogID]);
 GO
 
-IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IDX_RLS_Conversation_LinkedEntityID_ProjectID_TypeID_UserID_AnchorType_ParentID' AND object_id = OBJECT_ID(N'[${flyway:defaultSchema}].[Conversation]'))
-BEGIN
-    CREATE NONCLUSTERED INDEX [IDX_RLS_Conversation_LinkedEntityID_ProjectID_TypeID_UserID_AnchorType_ParentID] ON [${flyway:defaultSchema}].[Conversation] ([LinkedEntityID], [ProjectID], [TypeID], [UserID], [AnchorType], [ParentID]);
-END
+CREATE NONCLUSTERED INDEX [IDX_RLS_Conversation_LinkedEntityID_ProjectID_TypeID_UserID_AnchorType_ParentID] ON [${flyway:defaultSchema}].[Conversation] ([LinkedEntityID], [ProjectID], [TypeID], [UserID], [AnchorType], [ParentID]);
 GO
 
-IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IDX_RLS_ConversationBranch_ConversationID_UserID' AND object_id = OBJECT_ID(N'[${flyway:defaultSchema}].[ConversationBranch]'))
-BEGIN
-    CREATE NONCLUSTERED INDEX [IDX_RLS_ConversationBranch_ConversationID_UserID] ON [${flyway:defaultSchema}].[ConversationBranch] ([ConversationID], [UserID]);
-END
+CREATE NONCLUSTERED INDEX [IDX_RLS_ConversationBranch_ConversationID_UserID] ON [${flyway:defaultSchema}].[ConversationBranch] ([ConversationID], [UserID]);
 GO
 
-IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IDX_RLS_ConversationDetail_ConversationID_UserID_UserRating' AND object_id = OBJECT_ID(N'[${flyway:defaultSchema}].[ConversationDetail]'))
-BEGIN
-    CREATE NONCLUSTERED INDEX [IDX_RLS_ConversationDetail_ConversationID_UserID_UserRating] ON [${flyway:defaultSchema}].[ConversationDetail] ([ConversationID], [UserID], [UserRating]);
-END
+CREATE NONCLUSTERED INDEX [IDX_RLS_ConversationDetail_ConversationID_UserID_UserRating] ON [${flyway:defaultSchema}].[ConversationDetail] ([ConversationID], [UserID], [UserRating]);
 GO
 
-IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IDX_RLS_ConversationDetail_UserRating' AND object_id = OBJECT_ID(N'[${flyway:defaultSchema}].[ConversationDetail]'))
-BEGIN
-    CREATE NONCLUSTERED INDEX [IDX_RLS_ConversationDetail_UserRating] ON [${flyway:defaultSchema}].[ConversationDetail] ([UserRating]);
-END
+CREATE NONCLUSTERED INDEX [IDX_RLS_ConversationDetail_UserRating] ON [${flyway:defaultSchema}].[ConversationDetail] ([UserRating]);
 GO
 
-IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IDX_RLS_EntityPermission_CanRead_RoleID_Type' AND object_id = OBJECT_ID(N'[${flyway:defaultSchema}].[EntityPermission]'))
-BEGIN
-    CREATE NONCLUSTERED INDEX [IDX_RLS_EntityPermission_CanRead_RoleID_Type] ON [${flyway:defaultSchema}].[EntityPermission] ([CanRead], [RoleID], [Type]);
-END
+CREATE NONCLUSTERED INDEX [IDX_RLS_EntityPermission_CanRead_RoleID_Type] ON [${flyway:defaultSchema}].[EntityPermission] ([CanRead], [RoleID], [Type]);
 GO
 
-IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IDX_RLS_ResourcePermission_PermissionLevel_ResourceTypeID_RoleID_Status_Type_UserID_EndSharingAt_StartSharingAt' AND object_id = OBJECT_ID(N'[${flyway:defaultSchema}].[ResourcePermission]'))
-BEGIN
-    CREATE NONCLUSTERED INDEX [IDX_RLS_ResourcePermission_PermissionLevel_ResourceTypeID_RoleID_Status_Type_UserID_EndSharingAt_StartSharingAt] ON [${flyway:defaultSchema}].[ResourcePermission] ([PermissionLevel], [ResourceTypeID], [RoleID], [Status], [Type], [UserID], [EndSharingAt], [StartSharingAt]);
-END
+CREATE NONCLUSTERED INDEX [IDX_RLS_ResourcePermission_PermissionLevel_ResourceTypeID_RoleID_Status_Type_UserID_EndSharingAt_StartSharingAt] ON [${flyway:defaultSchema}].[ResourcePermission] ([PermissionLevel], [ResourceTypeID], [RoleID], [Status], [Type], [UserID], [EndSharingAt], [StartSharingAt]);
 GO
 
-IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IDX_RLS_ResourcePermission_ResourceTypeID_RoleID_Status_Type_UserID_EndSharingAt_StartSharingAt' AND object_id = OBJECT_ID(N'[${flyway:defaultSchema}].[ResourcePermission]'))
-BEGIN
-    CREATE NONCLUSTERED INDEX [IDX_RLS_ResourcePermission_ResourceTypeID_RoleID_Status_Type_UserID_EndSharingAt_StartSharingAt] ON [${flyway:defaultSchema}].[ResourcePermission] ([ResourceTypeID], [RoleID], [Status], [Type], [UserID], [EndSharingAt], [StartSharingAt]);
-END
+CREATE NONCLUSTERED INDEX [IDX_RLS_ResourcePermission_ResourceTypeID_RoleID_Status_Type_UserID_EndSharingAt_StartSharingAt] ON [${flyway:defaultSchema}].[ResourcePermission] ([ResourceTypeID], [RoleID], [Status], [Type], [UserID], [EndSharingAt], [StartSharingAt]);
 GO
 
-IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IDX_RLS_UserRole_RoleID_UserID' AND object_id = OBJECT_ID(N'[${flyway:defaultSchema}].[UserRole]'))
-BEGIN
-    CREATE NONCLUSTERED INDEX [IDX_RLS_UserRole_RoleID_UserID] ON [${flyway:defaultSchema}].[UserRole] ([RoleID], [UserID]);
-END
+CREATE NONCLUSTERED INDEX [IDX_RLS_UserRole_RoleID_UserID] ON [${flyway:defaultSchema}].[UserRole] ([RoleID], [UserID]);
 GO
 
 -- W4 benchmark-driven indexes: fast owner conversation pagination, filtered rated-detail lookup,
 -- and ResourcePermission record seek
-IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IDX_RLS_Conversation_UserID_CreatedAt' AND object_id = OBJECT_ID(N'[${flyway:defaultSchema}].[Conversation]'))
-BEGIN
-    CREATE NONCLUSTERED INDEX [IDX_RLS_Conversation_UserID_CreatedAt] ON [${flyway:defaultSchema}].[Conversation] ([UserID], [__mj_CreatedAt] DESC);
-END
+CREATE NONCLUSTERED INDEX [IDX_RLS_Conversation_UserID_CreatedAt] ON [${flyway:defaultSchema}].[Conversation] ([UserID], [__mj_CreatedAt] DESC);
 GO
 
-IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IDX_RLS_ConversationDetail_Rated_ConversationID' AND object_id = OBJECT_ID(N'[${flyway:defaultSchema}].[ConversationDetail]'))
-BEGIN
-    CREATE NONCLUSTERED INDEX [IDX_RLS_ConversationDetail_Rated_ConversationID] ON [${flyway:defaultSchema}].[ConversationDetail] ([ConversationID]) WHERE [UserRating] IS NOT NULL;
-END
+CREATE NONCLUSTERED INDEX [IDX_RLS_ConversationDetail_Rated_ConversationID] ON [${flyway:defaultSchema}].[ConversationDetail] ([ConversationID]) WHERE [UserRating] IS NOT NULL;
 GO
 
-IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IDX_RLS_ResourcePermission_Type_Status_RecordID' AND object_id = OBJECT_ID(N'[${flyway:defaultSchema}].[ResourcePermission]'))
-BEGIN
-    CREATE NONCLUSTERED INDEX [IDX_RLS_ResourcePermission_Type_Status_RecordID] ON [${flyway:defaultSchema}].[ResourcePermission] ([ResourceTypeID], [Status], [ResourceRecordID]) INCLUDE ([Type], [UserID], [RoleID], [StartSharingAt], [EndSharingAt]);
-END
+CREATE NONCLUSTERED INDEX [IDX_RLS_ResourcePermission_Type_Status_RecordID] ON [${flyway:defaultSchema}].[ResourcePermission] ([ResourceTypeID], [Status], [ResourceRecordID]) INCLUDE ([Type], [UserID], [RoleID], [StartSharingAt], [EndSharingAt]);
 GO
 
--- W4 SQL Server trigger plan guard: under active DB RLS, joining the virtual `inserted` table to
--- ConversationDetail can cause SQL Server to choose a full 500k-row scan before joining on PK.
--- Adding WITH (FORCESEEK) and setting __mj_UpdatedAt in the same UPDATE avoids both the full scan
--- and the redundant AFTER UPDATE trigger cascade (measured 19,024ms -> 6.3ms at 500k rows).
+-- W4 SQL Server trigger plan + RLS context guard:
+-- 1. WITH EXECUTE AS N'mj_rls_trigger_exec' (a loginless member of [mj_rls_bypass] granted only
+--    SELECT, UPDATE on ConversationDetail) ensures MAX(Sequence) spans ALL rows of the conversation
+--    (not only caller-visible rows) and prevents the self-UPDATE on newly inserted rows from failing
+--    the caller's UPDATE RLS block predicate (e.g., an Edit-sharee inserting a UserID=NULL agent reply).
+--    The caller's INSERT still executes under the caller's RLS CREATE block predicate before this trigger.
+-- 2. WITH (FORCESEEK) + setting __mj_UpdatedAt avoids the 500k-row full scan and redundant AFTER UPDATE
+--    trigger cascade (measured 19,024ms -> 6.3ms at 500k rows).
 CREATE OR ALTER TRIGGER [${flyway:defaultSchema}].[trgConversationDetail_AssignSequence]
 ON [${flyway:defaultSchema}].[ConversationDetail]
+WITH EXECUTE AS N'mj_rls_trigger_exec'
 AFTER INSERT
 AS
 BEGIN

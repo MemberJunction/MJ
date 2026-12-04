@@ -329,16 +329,24 @@ export class RunCodeGenBase {
 
       const skipDB = skipDatabaseGeneration || GetSettingValue('skip_database_generation', false);
       if (!skipDB) {
-        // W2: Refuse running CodeGen against a database with active MJ RLS policies unless the
-        // connected database login is exempt (member of mj_rls_bypass or PG BYPASSRLS).
+        // W2: Refuse running CodeGen against a database with active MJ RLS policies (or when
+        // rlsEnforcement is configured to enable policies) unless the connected database login is
+        // exempt (member of mj_rls_bypass or PG BYPASSRLS).
         const rlsPlatform: 'sqlserver' | 'postgresql' = DbPlatform() === 'postgresql' ? 'postgresql' : 'sqlserver';
+        const rlsEnabling =
+          (configInfo.rlsEnforcement?.mode ?? 'off') !== 'off' ||
+          Object.values(configInfo.rlsEnforcement?.entityOverrides ?? {}).some((v) => v === 'on');
         const rlsBypassCheck = await CheckDBLoginRLSExemption(
           conn,
           rlsPlatform,
-          configInfo.rlsEnforcement?.bypassRoleName ?? 'mj_rls_bypass'
+          configInfo.rlsEnforcement?.bypassRoleName ?? 'mj_rls_bypass',
+          {
+            RequireExemptionEvenWithoutPolicies: rlsEnabling,
+            CoreSchemaName: configInfo.mjCoreSchema ?? '__mj',
+          }
         );
-        if (rlsBypassCheck.HasActivePolicies && !rlsBypassCheck.IsLoginExempt) {
-          const msg = rlsBypassCheck.ErrorMessage ?? 'CodeGen DB login is not exempt from active Row-Level Security policies.';
+        if ((rlsBypassCheck.HasActivePolicies || rlsEnabling) && !rlsBypassCheck.IsLoginExempt) {
+          const msg = rlsBypassCheck.ErrorMessage ?? 'CodeGen DB login is not exempt from Row-Level Security policies.';
           logError(`ERROR: ${msg}`);
           this.RecordStepFailure('RLS_BYPASS_LOGIN_REQUIRED', msg);
           return false;
@@ -430,7 +438,9 @@ export class RunCodeGenBase {
             // and BEFORE SyncEntityIndexes (so newly created RLS indexes are recorded in the same pass).
             // Ships mode='off' by default so zero RLS DDL is generated or applied until opted in.
             const rlsResult = await reporter.phase('reconcileRLSEnforcement', () =>
-              ReconcileRLSEnforcement(provider, currentUser, configInfo.rlsEnforcement, sqlOutputDir, conn),
+              ReconcileRLSEnforcement(provider, currentUser, configInfo.rlsEnforcement, sqlOutputDir, conn, {
+                AllowDropPolicies: false,
+              }),
             );
             if (!rlsResult.Success) {
               this.RecordStepFailure('ROW_LEVEL_SECURITY', 'Row-level security classification/enforcement reconciliation failed');

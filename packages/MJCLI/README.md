@@ -1144,18 +1144,16 @@ Reconcile database-level Row-Level Security enforcement policies (`sp_rls_*` on 
 
 ```bash
 # Reconcile policies using rlsEnforcement.mode from mj.config.cjs
+# (Update mj.config.cjs to `rlsEnforcement: { mode: 'sensitive' }` first before enabling)
 mj rls reconcile
 
-# Explicitly apply policies for the sensitive entity set
-mj rls reconcile --mode sensitive
-
-# Drop all MJ-managed database RLS policies cleanly
+# Explicitly drop all MJ-managed database RLS policies cleanly (allowed as a recovery tool)
 mj rls reconcile --mode off
 ```
 
 | Subcommand | Key Flags / Args |
 |------------|------------------|
-| `mj rls reconcile` | `--mode <off\|sensitive\|all>`, `--bypass-role <name>` |
+| `mj rls reconcile` | `--mode <off\|sensitive\|all>` (must match `mj.config.cjs` except `--mode off` recovery), `--bypass-role <name>` |
 
 ---
 

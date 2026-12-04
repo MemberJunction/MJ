@@ -160,10 +160,12 @@ import type { RecordChangePayload } from '@memberjunction/core';
 import {
     GetQueryApprovalStateAsync,
     MJEntityAIActionEntity,
+    MJEntityPermissionEntity,
     MJQueryCategoryEntity,
     MJQueryEntityExtended,
     RenderedSQLCheckResult,
     MJQueryParameterEntity,
+    MJRowLevelSecurityFilterEntity,
     MJUserViewEntityExtended,
     QueryEngine,
     UserCanApproveQueries,
@@ -218,17 +220,55 @@ RLSSessionContext.Instance.SetTracker(new NodeAsyncRLSIdentityTracker());
 import { EncryptionEngine, IsEncryptionKeyUnavailable, ReportEncryptionKeyUnavailable } from '@memberjunction/encryption';
 import { GeoCodeSyncService, GeocodeResult } from '@memberjunction/geo-core';
 
+/** Options for {@link GenericDatabaseProvider.IntrospectLiveRLSEnforcementState}. */
+export interface RLSLiveIntrospectionOptions {
+    /** When true, also loads existing index key-column signatures (`schema.table:col1,col2`). */
+    readonly IncludeIndexSignatures?: boolean;
+}
+
+/** Minimal SQL query runner callback used by static provider RLS catalog introspection helpers. */
+export type RLSIntrospectionQueryRunner = <T extends Record<string, unknown> = Record<string, unknown>>(
+    sql: string
+) => Promise<T[]>;
+
 /**
  * Live database RLS catalog & login-exemption state returned by platform-specific providers
- * to {@link GenericDatabaseProvider.VerifyRLSEnforcementRuntimeHealth}.
+ * to {@link GenericDatabaseProvider.VerifyRLSEnforcementRuntimeHealth}, CodeGen reconciliation,
+ * and CLI preflight guards (single canonical introspection contract per dialect).
  */
 export interface RLSLiveEnforcementState {
     readonly LoginName: string;
     readonly LoginExempt: boolean;
+    readonly ActivePolicyCount: number;
     readonly PolicyHashes: Map<string, string | null>;
     readonly ViewHashes: Map<string, string | null>;
+    readonly ExistingIndexSignatures: Set<string>;
+    /** Dialect-specific remediation instruction for granting RLS bypass to `LoginName`. */
+    readonly GrantBypassHint?: string;
     /** Set when the database login lacks metadata visibility (e.g. SQL Server VIEW DEFINITION) to inspect policy catalogs. */
     readonly CatalogWarning?: string;
+}
+
+/**
+ * Formats an actionable operator error when a CLI/CodeGen database login is not exempt from
+ * database-level Row-Level Security using the dialect-specific {@link RLSLiveEnforcementState.GrantBypassHint}.
+ */
+export function FormatRLSLoginExemptionError(
+    state: Pick<RLSLiveEnforcementState, 'LoginName' | 'ActivePolicyCount' | 'GrantBypassHint'>,
+    _platform: 'sqlserver' | 'postgresql',
+    bypassRoleName: string = DEFAULT_RLS_BYPASS_ROLE,
+    reason: 'active-policies' | 'enabling-policies' = 'active-policies'
+): string {
+    const scopePhrase =
+        reason === 'enabling-policies'
+            ? 'before enabling Row-Level Security policies (creating policies with a non-exempt login would immediately block future migrate, sync push, and codegen runs)'
+            : `while ${state.ActivePolicyCount} MJ RLS polic(ies) are active`;
+    const hint = state.GrantBypassHint ?? `Grant role '${bypassRoleName}' to '${state.LoginName}'.`;
+    const recovery =
+        reason === 'active-policies'
+            ? ` Alternatively, drop RLS policies first with \`mj rls reconcile --mode off\`.`
+            : '';
+    return `Database login '${state.LoginName}' is NOT exempt from Row-Level Security ${scopePhrase}. ${hint}${recovery}`;
 }
 
 /**
@@ -246,6 +286,8 @@ export interface RLSEnforcementHealthReport {
     readonly LoginExempt: boolean;
     readonly UnstampedProbeRan: boolean;
     readonly UnstampedProbePassed: boolean;
+    /** Explicit probe outcome: `'inconclusive'` when all checked enforced tables are empty (0 rows). */
+    readonly UnstampedProbeStatus: 'passed' | 'failed' | 'inconclusive' | 'skipped';
     readonly Errors: readonly string[];
     readonly Warnings: readonly string[];
     readonly FixHint?: string;
@@ -886,7 +928,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         }
         const entityName = entity.EntityInfo?.Name;
         if (entityName === 'MJ: Entity Permissions') {
-            const targetEntityId = entity.Fields.find(f => f.Name === 'EntityID')?.Value;
+            const targetEntityId = (entity as MJEntityPermissionEntity).EntityID;
             if (typeof targetEntityId === 'string' && targetEntityId.trim().length > 0) {
                 const target = (this.Entities ?? []).find(e => UUIDsEqual(e.ID, targetEntityId));
                 if (target) {
@@ -900,7 +942,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 }
             }
         } else if (entityName === 'MJ: Row Level Security Filters') {
-            const filterId = entity.Fields.find(f => f.Name === 'ID')?.Value;
+            const filterId = (entity as MJRowLevelSecurityFilterEntity).ID;
             if (typeof filterId === 'string' && filterId.trim().length > 0) {
                 const filterIds = new UUIDSet([filterId]);
                 for (const candidate of this.Entities ?? []) {
@@ -927,17 +969,21 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     /**
-     * Platform-specific live RLS catalog & login-exemption introspection hook overridden by
-     * SQL Server and PostgreSQL data providers.
+     * Platform-specific live RLS catalog & login-exemption introspection method overridden by
+     * SQL Server and PostgreSQL data providers. Called by startup health checks, CodeGen
+     * reconciliation, and CLI preflight guards (single source per dialect).
      */
-    protected async IntrospectLiveRLSEnforcementState(
-        _bypassRoleName: string
+    public async IntrospectLiveRLSEnforcementState(
+        _bypassRoleName: string = DEFAULT_RLS_BYPASS_ROLE,
+        _options?: RLSLiveIntrospectionOptions
     ): Promise<RLSLiveEnforcementState> {
         return {
             LoginName: 'unknown',
             LoginExempt: false,
+            ActivePolicyCount: 0,
             PolicyHashes: new Map<string, string | null>(),
             ViewHashes: new Map<string, string | null>(),
+            ExistingIndexSignatures: new Set<string>(),
         };
     }
 
@@ -1081,7 +1127,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
         // 3. W2: When enforcement is active, verify MJAPI's login is NOT exempt and passes an unstamped probe.
         let unstampedProbeRan = false;
-        let unstampedProbePassed = true;
+        let unstampedProbePassed = false;
+        let unstampedProbeStatus: RLSEnforcementHealthReport['UnstampedProbeStatus'] = 'skipped';
         if (expectedEnforcedEntities.length > 0 && missingEntities.length < expectedEnforcedEntities.length) {
             if (loginExempt) {
                 errors.push(
@@ -1091,39 +1138,82 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 fixHints.push(`Configure MJAPI to connect with a dedicated non-exempt database login (not in '${bypassRoleName}' and without BYPASSRLS).`);
             }
 
-            // Pick the first enforced table that actually has a live native policy (or fallback to the
-            // first expected enforced entity when catalog metadata visibility is restricted) and probe it unstamped.
-            const probeEntity =
-                expectedEnforcedEntities.find(e =>
+            // Probe enforced tables unstamped (starting with tables known to have live policies).
+            // To distinguish real zero-row RLS blocking from an empty table, verify whether the table
+            // contains at least one row when read under the provider's System context. If every
+            // checked enforced table is empty (0 rows), report 'inconclusive' instead of 'passed'.
+            const candidateProbeEntities = expectedEnforcedEntities.filter(
+                e =>
+                    catalogInspectionLimited ||
                     policyHashes.has(`${e.SchemaName.toLowerCase()}.${e.BaseTable.toLowerCase()}`)
-                ) ?? (catalogInspectionLimited ? expectedEnforcedEntities[0] : undefined);
-            if (probeEntity) {
+            );
+            if (candidateProbeEntities.length > 0) {
                 unstampedProbeRan = true;
-                try {
-                    const targetObj = this.QuoteSchemaAndView(probeEntity.SchemaName, probeEntity.BaseTable);
-                    const idCol = this.QuoteIdentifier(probeEntity.FirstPrimaryKey?.Name ?? 'ID'); // first-pk-ok: startup unstamped RLS probe
-                    const lim = this.Dialect.LimitClause(1);
-                    const probeSQL = `SELECT ${lim.prefix ? `${lim.prefix} ` : ''}${idCol} FROM ${targetObj}${lim.suffix ? ` ${lim.suffix}` : ''}`;
-                    const probeRows = await RLSSessionContext.Instance.RunWithoutUser(() =>
-                        this.ExecuteSQL<Record<string, unknown>>(
-                            probeSQL,
-                            undefined,
-                            { description: `RLS startup unstamped probe (${probeEntity.Name})`, ignoreLogging: true },
-                            undefined
-                        )
-                    );
-                    if (probeRows && probeRows.length > 0) {
-                        unstampedProbePassed = false;
-                        errors.push(
-                            `RLS startup unstamped probe FAILED: an unstamped query against '${probeEntity.SchemaName}.${probeEntity.BaseTable}' ` +
-                            `as MJAPI login '${loginName}' returned ${probeRows.length} row(s) instead of 0. Database RLS is NOT enforcing on this login.`
+                let probeConfirmedBlocked = false;
+                let probeFailedLeak = false;
+                let probeEncounteredError = false;
+                for (const probeEntity of candidateProbeEntities) {
+                    try {
+                        const targetObj = this.QuoteSchemaAndView(probeEntity.SchemaName, probeEntity.BaseTable);
+                        const idCol = this.QuoteIdentifier(probeEntity.FirstPrimaryKey?.Name ?? 'ID'); // first-pk-ok: startup unstamped RLS probe
+                        const lim = this.Dialect.LimitClause(1);
+                        const probeSQL = `SELECT ${lim.prefix ? `${lim.prefix} ` : ''}${idCol} FROM ${targetObj}${lim.suffix ? ` ${lim.suffix}` : ''}`;
+                        const probeRows = await RLSSessionContext.Instance.RunWithoutUser(() =>
+                            this.ExecuteSQL<Record<string, unknown>>(
+                                probeSQL,
+                                undefined,
+                                { description: `RLS startup unstamped probe (${probeEntity.Name})`, ignoreLogging: true },
+                                undefined
+                            )
                         );
-                        fixHints.push(`Ensure MJAPI connects with a non-exempt login and policies are enabled with FORCE ROW LEVEL SECURITY (PG) / STATE = ON (SQL Server).`);
+                        if (probeRows && probeRows.length > 0) {
+                            probeFailedLeak = true;
+                            errors.push(
+                                `RLS startup unstamped probe FAILED: an unstamped query against '${probeEntity.SchemaName}.${probeEntity.BaseTable}' ` +
+                                `as MJAPI login '${loginName}' returned ${probeRows.length} row(s) instead of 0. Database RLS is NOT enforcing on this login.`
+                            );
+                            fixHints.push(`Ensure MJAPI connects with a non-exempt login and policies are enabled with FORCE ROW LEVEL SECURITY (PG) / STATE = ON (SQL Server).`);
+                            break;
+                        }
+                        // Confirm whether this table actually holds any rows under System context so
+                        // an empty table is reported as 'inconclusive' rather than 'passed'.
+                        const probeSystemUser = UserCache.Instance.GetSystemUser() ?? this.CurrentUser;
+                        if (probeSystemUser) {
+                            const systemRows = await RLSSessionContext.Instance.RunWithUser(probeSystemUser, () =>
+                                this.ExecuteSQL<Record<string, unknown>>(
+                                    probeSQL,
+                                    undefined,
+                                    { description: `RLS startup probe row-presence check (${probeEntity.Name})`, ignoreLogging: true },
+                                    probeSystemUser
+                                )
+                            );
+                            if (systemRows && systemRows.length > 0) {
+                                probeConfirmedBlocked = true;
+                                break;
+                            }
+                        }
+                    } catch (probeErr) {
+                        probeEncounteredError = true;
+                        warnings.push(
+                            `RLS startup unstamped probe on '${probeEntity.Name}' raised an error: ${probeErr instanceof Error ? probeErr.message : String(probeErr)}`
+                        );
                     }
-                } catch (probeErr) {
-                    warnings.push(
-                        `RLS startup unstamped probe on '${probeEntity.Name}' raised an error: ${probeErr instanceof Error ? probeErr.message : String(probeErr)}`
-                    );
+                }
+                if (probeFailedLeak) {
+                    unstampedProbeStatus = 'failed';
+                    unstampedProbePassed = false;
+                } else if (probeConfirmedBlocked) {
+                    unstampedProbeStatus = 'passed';
+                    unstampedProbePassed = true;
+                } else {
+                    unstampedProbeStatus = 'inconclusive';
+                    unstampedProbePassed = false;
+                    if (!probeEncounteredError) {
+                        warnings.push(
+                            `RLS startup unstamped probe was inconclusive: all ${candidateProbeEntities.length} checked enforced table(s) currently contain 0 rows, ` +
+                            `so zero-row filtering could not be empirically confirmed against populated rows.`
+                        );
+                    }
                 }
             }
         }
@@ -1141,6 +1231,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             LoginExempt: loginExempt,
             UnstampedProbeRan: unstampedProbeRan,
             UnstampedProbePassed: unstampedProbePassed,
+            UnstampedProbeStatus: unstampedProbeStatus,
             Errors: errors,
             Warnings: warnings,
             ...(fixHints.length > 0 ? { FixHint: fixHints.join(' ') } : {}),
@@ -4876,17 +4967,29 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
 
             // 5. Row-Level Security — role RLS AND API-key row filters (GetEffectiveRowFilterWhereClause; the role-RLS exemption applies only to the role layer)
-            //    The user's values bind as parameters (#5713), so every user runs the same SQL text and
-            //    the database reuses one plan per query shape. Two paths keep literals because their
-            //    statement cannot carry parameters: the coalesced count batch (one UNION ALL across
-            //    views) and view-run logging (which rebuilds the statement around this WHERE). A
-            //    parameterized ExtraFilter also keeps them literal: its placeholders are numbered from
-            //    the same dialect sequence, and one statement binds a single parameter list.
+            //    When a PreRunView security hook has already attached an exact index-friendly ServerSecurityPredicate
+            //    AND native database-level RLS is active for this entity (and not reported missing by startup health),
+            //    skip duplicating the role-RLS SQL clause in the outer WHERE (API-key row filters still apply!).
+            //    This keeps double defense-in-depth (app ServerSecurityPredicate + DB RLS policy) while preventing
+            //    PostgreSQL from abandoning BitmapOr index scans under two ANDed multi-branch OR subquery trees.
+            const serverSecurityPredicates = GetServerSecurityPredicates(params);
+            const hasNativeDBRLS =
+                serverSecurityPredicates.length > 0 &&
+                this.EnableRLSSessionStamping &&
+                EvaluateRLSEntityRollout(entityInfo, this.RLSEnforcementRolloutConfig, SENSITIVE_RLS_ENTITY_NAMES).Enabled &&
+                !(this._lastRLSEnforcementHealthReport?.MissingEntities ?? []).includes(entityInfo.Name);
             const logsViewRun = !!(viewEntity?.ID && String(viewEntity.ID).length > 0 && saveViewResults && user);
             const rlsBinder = countExecutor || logsViewRun || queryParameters.length > 0
                 ? null
                 : this.CreateRowFilterParameterBinder();
-            const rlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '', rlsBinder ?? undefined);
+            const rlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(
+                user,
+                EntityPermissionType.Read,
+                '',
+                rlsBinder ?? undefined,
+                undefined,
+                hasNativeDBRLS ? { SkipRoleClause: true } : undefined
+            );
             const rlsParameters: RowFilterBoundParameter[] = rlsBinder?.Parameters ?? [];
             const boundParameters: RowFilterBoundParameter[] | undefined = rlsParameters.length > 0 ? rlsParameters : undefined;
             if (rlsWhereClause && rlsWhereClause.length > 0) {
@@ -4898,7 +5001,6 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             //     AttachServerSecurityPredicate Symbol channel so server security hooks (such as
             //     PostgreSQL's bounded WITH RECURSIVE artifact delegation walk) are ANDed beside
             //     Row-Level Security without weakening ValidateUserProvidedSQLClause for caller ExtraFilter.
-            const serverSecurityPredicates = GetServerSecurityPredicates(params);
             for (const pred of serverSecurityPredicates) {
                 whereSQL = bHasWhere ? `${whereSQL} AND (${pred})` : `(${pred})`;
                 bHasWhere = true;

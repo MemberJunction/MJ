@@ -7,7 +7,11 @@
       "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(((\\\"AnchorType\\\" IS NULL OR \\\"LinkedEntityID\\\" IS NULL OR \\\"LinkedRecordID\\\" IS NULL) AND \\\"UserID\\\" = '{{UserID}}') OR ((\\\"AnchorType\\\" IS NULL OR \\\"LinkedEntityID\\\" IS NULL OR \\\"LinkedRecordID\\\" IS NULL) AND (\\\"TypeID\\\" IS NULL OR \\\"TypeID\\\" <> '09E7A069-DB29-4329-BB29-4DF8CB998D94') AND \\\"ID\\\" IN (SELECT CASE WHEN rp.\\\"ResourceRecordID\\\" ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN rp.\\\"ResourceRecordID\\\"::uuid ELSE NULL END FROM \\\"__mj\\\".\\\"ResourcePermission\\\" rp WHERE rp.\\\"ResourceTypeID\\\" = '81D4BC3D-9FEB-EF11-B01A-286B35C04427' AND rp.\\\"Status\\\" = 'Approved' AND (rp.\\\"StartSharingAt\\\" IS NULL OR rp.\\\"StartSharingAt\\\" <= NOW()) AND (rp.\\\"EndSharingAt\\\" IS NULL OR rp.\\\"EndSharingAt\\\" > NOW()) AND ((rp.\\\"Type\\\" = 'User' AND rp.\\\"UserID\\\" = '{{UserID}}') OR (rp.\\\"Type\\\" = 'Role' AND rp.\\\"RoleID\\\" IN (SELECT ur.\\\"RoleID\\\" FROM \\\"__mj\\\".\\\"UserRole\\\" ur WHERE ur.\\\"UserID\\\" = '{{UserID}}'))))) OR ((\\\"AnchorType\\\" IS NULL OR \\\"LinkedEntityID\\\" IS NULL OR \\\"LinkedRecordID\\\" IS NULL) AND \\\"TypeID\\\" = '09E7A069-DB29-4329-BB29-4DF8CB998D94' AND \\\"ID\\\" IN (SELECT acp.\\\"AgentChannelID\\\" FROM \\\"__mj\\\".\\\"AgentChannelParticipant\\\" acp WHERE acp.\\\"UserID\\\" = '{{UserID}}')) OR ((\\\"AnchorType\\\" IS NULL OR \\\"LinkedEntityID\\\" IS NULL OR \\\"LinkedRecordID\\\" IS NULL) AND (\\\"TypeID\\\" IS NULL OR \\\"TypeID\\\" <> '09E7A069-DB29-4329-BB29-4DF8CB998D94') AND \\\"ParentID\\\" IS NULL AND \\\"ProjectID\\\" IS NOT NULL AND (LOWER(\\\"AdditionalData\\\") LIKE '%\\\"inheritfolderaccess\\\":true%' OR LOWER(\\\"AdditionalData\\\") LIKE '%\\\"inheritfolderaccess\\\": true%' OR LOWER(\\\"AdditionalData\\\") LIKE '%\\\"inheritfolderaccess\\\":\\\"true\\\"%' OR LOWER(\\\"AdditionalData\\\") LIKE '%\\\"inheritfolderaccess\\\": \\\"true\\\"%' OR LOWER(\\\"AdditionalData\\\") LIKE '%\\\"inheritfolderaccess\\\":1%' OR LOWER(\\\"AdditionalData\\\") LIKE '%\\\"inheritfolderaccess\\\": 1%') AND \\\"ProjectID\\\" IN (SELECT p.\\\"ID\\\" FROM \\\"__mj\\\".\\\"Project\\\" p WHERE p.\\\"OwnerUserID\\\" IS NULL OR p.\\\"OwnerUserID\\\" = '{{UserID}}' OR p.\\\"ID\\\" IN (SELECT CASE WHEN rp.\\\"ResourceRecordID\\\" ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN rp.\\\"ResourceRecordID\\\"::uuid ELSE NULL END FROM \\\"__mj\\\".\\\"ResourcePermission\\\" rp WHERE rp.\\\"ResourceTypeID\\\" = '88D0DF27-AF8F-43AC-9EC4-2AC314F49355' AND rp.\\\"Status\\\" = 'Approved' AND (rp.\\\"StartSharingAt\\\" IS NULL OR rp.\\\"StartSharingAt\\\" <= NOW()) AND (rp.\\\"EndSharingAt\\\" IS NULL OR rp.\\\"EndSharingAt\\\" > NOW()) AND ((rp.\\\"Type\\\" = 'User' AND rp.\\\"UserID\\\" = '{{UserID}}') OR (rp.\\\"Type\\\" = 'Role' AND rp.\\\"RoleID\\\" IN (SELECT ur.\\\"RoleID\\\" FROM \\\"__mj\\\".\\\"UserRole\\\" ur WHERE ur.\\\"UserID\\\" = '{{UserID}}')))))) OR (\\\"AnchorType\\\" IS NOT NULL AND \\\"LinkedEntityID\\\" IS NOT NULL AND \\\"LinkedRecordID\\\" IS NOT NULL AND \\\"LinkedEntityID\\\" IN (SELECT ep.\\\"EntityID\\\" FROM \\\"__mj\\\".\\\"EntityPermission\\\" ep INNER JOIN \\\"__mj\\\".\\\"UserRole\\\" ur ON ur.\\\"RoleID\\\" = ep.\\\"RoleID\\\" WHERE ur.\\\"UserID\\\" = '{{UserID}}' AND ep.\\\"CanRead\\\" = TRUE AND (ep.\\\"Type\\\" IS NULL OR ep.\\\"Type\\\" <> 'Deny')) AND \\\"LinkedEntityID\\\" NOT IN (SELECT epd.\\\"EntityID\\\" FROM \\\"__mj\\\".\\\"EntityPermission\\\" epd INNER JOIN \\\"__mj\\\".\\\"UserRole\\\" urd ON urd.\\\"RoleID\\\" = epd.\\\"RoleID\\\" WHERE urd.\\\"UserID\\\" = '{{UserID}}' AND epd.\\\"CanRead\\\" = TRUE AND epd.\\\"Type\\\" = 'Deny')))\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
-      "ID": "3b30ec22-0e54-45f1-9f3a-a6b7100662a4"
+      "ID": "3B30EC22-0E54-45F1-9F3A-A6B7100662A4"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T23:21:58.297Z",
+      "checksum": "182766ef6906501679cc2979fb02a568eaf5e75e6e523d3ab9da2a74b0473566"
     }
   },
   {
@@ -18,7 +22,11 @@
       "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"UserID\\\" = '{{UserID}}'\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
-      "ID": "99ca05e3-c5db-4264-b871-26ac073c2204"
+      "ID": "99CA05E3-C5DB-4264-B871-26AC073C2204"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T23:21:58.375Z",
+      "checksum": "7063186cd23d868c0def28c1de97cb074030f969313382735af524901813a884"
     }
   },
   {
@@ -29,7 +37,11 @@
       "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"UserID\\\" = '{{UserID}}' OR ((\\\"AnchorType\\\" IS NULL OR \\\"LinkedEntityID\\\" IS NULL OR \\\"LinkedRecordID\\\" IS NULL) AND (\\\"TypeID\\\" IS NULL OR \\\"TypeID\\\" <> '09E7A069-DB29-4329-BB29-4DF8CB998D94') AND \\\"ID\\\" IN (SELECT CASE WHEN rp.\\\"ResourceRecordID\\\" ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN rp.\\\"ResourceRecordID\\\"::uuid ELSE NULL END FROM \\\"__mj\\\".\\\"ResourcePermission\\\" rp WHERE rp.\\\"ResourceTypeID\\\" = '81D4BC3D-9FEB-EF11-B01A-286B35C04427' AND rp.\\\"Status\\\" = 'Approved' AND rp.\\\"PermissionLevel\\\" IN ('Edit', 'Owner') AND (rp.\\\"StartSharingAt\\\" IS NULL OR rp.\\\"StartSharingAt\\\" <= NOW()) AND (rp.\\\"EndSharingAt\\\" IS NULL OR rp.\\\"EndSharingAt\\\" > NOW()) AND ((rp.\\\"Type\\\" = 'User' AND rp.\\\"UserID\\\" = '{{UserID}}') OR (rp.\\\"Type\\\" = 'Role' AND rp.\\\"RoleID\\\" IN (SELECT ur.\\\"RoleID\\\" FROM \\\"__mj\\\".\\\"UserRole\\\" ur WHERE ur.\\\"UserID\\\" = '{{UserID}}'))))) OR (\\\"AnchorType\\\" = 'Field' AND \\\"LinkedEntityID\\\" IS NOT NULL AND \\\"LinkedRecordID\\\" IS NOT NULL AND \\\"LinkedEntityID\\\" IN (SELECT ep.\\\"EntityID\\\" FROM \\\"__mj\\\".\\\"EntityPermission\\\" ep INNER JOIN \\\"__mj\\\".\\\"UserRole\\\" ur ON ur.\\\"RoleID\\\" = ep.\\\"RoleID\\\" WHERE ur.\\\"UserID\\\" = '{{UserID}}' AND ep.\\\"CanRead\\\" = TRUE AND (ep.\\\"Type\\\" IS NULL OR ep.\\\"Type\\\" <> 'Deny')) AND \\\"LinkedEntityID\\\" NOT IN (SELECT epd.\\\"EntityID\\\" FROM \\\"__mj\\\".\\\"EntityPermission\\\" epd INNER JOIN \\\"__mj\\\".\\\"UserRole\\\" urd ON urd.\\\"RoleID\\\" = epd.\\\"RoleID\\\" WHERE urd.\\\"UserID\\\" = '{{UserID}}' AND epd.\\\"CanRead\\\" = TRUE AND epd.\\\"Type\\\" = 'Deny')))\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
-      "ID": "d7037433-7e4e-4191-a81b-8642840cb19c"
+      "ID": "D7037433-7E4E-4191-A81B-8642840CB19C"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T23:21:58.506Z",
+      "checksum": "9e797c5ff7e042cf953a7293e82f645810e3fb67ee292e17988a121576ddf791"
     }
   },
   {
@@ -40,7 +52,11 @@
       "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"Conversation\\\" c WHERE c.\\\"ID\\\" = \\\"ConversationID\\\" AND ((((c.\\\"AnchorType\\\" IS NULL OR c.\\\"LinkedEntityID\\\" IS NULL OR c.\\\"LinkedRecordID\\\" IS NULL) AND c.\\\"UserID\\\" = '{{UserID}}') OR ((c.\\\"AnchorType\\\" IS NULL OR c.\\\"LinkedEntityID\\\" IS NULL OR c.\\\"LinkedRecordID\\\" IS NULL) AND (c.\\\"TypeID\\\" IS NULL OR c.\\\"TypeID\\\" <> '09E7A069-DB29-4329-BB29-4DF8CB998D94') AND c.\\\"ID\\\" IN (SELECT CASE WHEN rp.\\\"ResourceRecordID\\\" ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN rp.\\\"ResourceRecordID\\\"::uuid ELSE NULL END FROM \\\"__mj\\\".\\\"ResourcePermission\\\" rp WHERE rp.\\\"ResourceTypeID\\\" = '81D4BC3D-9FEB-EF11-B01A-286B35C04427' AND rp.\\\"Status\\\" = 'Approved' AND (rp.\\\"StartSharingAt\\\" IS NULL OR rp.\\\"StartSharingAt\\\" <= NOW()) AND (rp.\\\"EndSharingAt\\\" IS NULL OR rp.\\\"EndSharingAt\\\" > NOW()) AND ((rp.\\\"Type\\\" = 'User' AND rp.\\\"UserID\\\" = '{{UserID}}') OR (rp.\\\"Type\\\" = 'Role' AND rp.\\\"RoleID\\\" IN (SELECT ur.\\\"RoleID\\\" FROM \\\"__mj\\\".\\\"UserRole\\\" ur WHERE ur.\\\"UserID\\\" = '{{UserID}}'))))) OR ((c.\\\"AnchorType\\\" IS NULL OR c.\\\"LinkedEntityID\\\" IS NULL OR c.\\\"LinkedRecordID\\\" IS NULL) AND c.\\\"TypeID\\\" = '09E7A069-DB29-4329-BB29-4DF8CB998D94' AND c.\\\"ID\\\" IN (SELECT acp.\\\"AgentChannelID\\\" FROM \\\"__mj\\\".\\\"AgentChannelParticipant\\\" acp WHERE acp.\\\"UserID\\\" = '{{UserID}}')) OR ((c.\\\"AnchorType\\\" IS NULL OR c.\\\"LinkedEntityID\\\" IS NULL OR c.\\\"LinkedRecordID\\\" IS NULL) AND (c.\\\"TypeID\\\" IS NULL OR c.\\\"TypeID\\\" <> '09E7A069-DB29-4329-BB29-4DF8CB998D94') AND c.\\\"ParentID\\\" IS NULL AND c.\\\"ProjectID\\\" IS NOT NULL AND (LOWER(c.\\\"AdditionalData\\\") LIKE '%\\\"inheritfolderaccess\\\":true%' OR LOWER(c.\\\"AdditionalData\\\") LIKE '%\\\"inheritfolderaccess\\\": true%' OR LOWER(c.\\\"AdditionalData\\\") LIKE '%\\\"inheritfolderaccess\\\":\\\"true\\\"%' OR LOWER(c.\\\"AdditionalData\\\") LIKE '%\\\"inheritfolderaccess\\\": \\\"true\\\"%' OR LOWER(c.\\\"AdditionalData\\\") LIKE '%\\\"inheritfolderaccess\\\":1%' OR LOWER(c.\\\"AdditionalData\\\") LIKE '%\\\"inheritfolderaccess\\\": 1%') AND c.\\\"ProjectID\\\" IN (SELECT p.\\\"ID\\\" FROM \\\"__mj\\\".\\\"Project\\\" p WHERE p.\\\"OwnerUserID\\\" IS NULL OR p.\\\"OwnerUserID\\\" = '{{UserID}}' OR p.\\\"ID\\\" IN (SELECT CASE WHEN rp.\\\"ResourceRecordID\\\" ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN rp.\\\"ResourceRecordID\\\"::uuid ELSE NULL END FROM \\\"__mj\\\".\\\"ResourcePermission\\\" rp WHERE rp.\\\"ResourceTypeID\\\" = '88D0DF27-AF8F-43AC-9EC4-2AC314F49355' AND rp.\\\"Status\\\" = 'Approved' AND (rp.\\\"StartSharingAt\\\" IS NULL OR rp.\\\"StartSharingAt\\\" <= NOW()) AND (rp.\\\"EndSharingAt\\\" IS NULL OR rp.\\\"EndSharingAt\\\" > NOW()) AND ((rp.\\\"Type\\\" = 'User' AND rp.\\\"UserID\\\" = '{{UserID}}') OR (rp.\\\"Type\\\" = 'Role' AND rp.\\\"RoleID\\\" IN (SELECT ur.\\\"RoleID\\\" FROM \\\"__mj\\\".\\\"UserRole\\\" ur WHERE ur.\\\"UserID\\\" = '{{UserID}}')))))) OR (c.\\\"AnchorType\\\" IS NOT NULL AND c.\\\"LinkedEntityID\\\" IS NOT NULL AND c.\\\"LinkedRecordID\\\" IS NOT NULL AND c.\\\"LinkedEntityID\\\" IN (SELECT ep.\\\"EntityID\\\" FROM \\\"__mj\\\".\\\"EntityPermission\\\" ep INNER JOIN \\\"__mj\\\".\\\"UserRole\\\" ur ON ur.\\\"RoleID\\\" = ep.\\\"RoleID\\\" WHERE ur.\\\"UserID\\\" = '{{UserID}}' AND ep.\\\"CanRead\\\" = TRUE AND (ep.\\\"Type\\\" IS NULL OR ep.\\\"Type\\\" <> 'Deny')) AND c.\\\"LinkedEntityID\\\" NOT IN (SELECT epd.\\\"EntityID\\\" FROM \\\"__mj\\\".\\\"EntityPermission\\\" epd INNER JOIN \\\"__mj\\\".\\\"UserRole\\\" urd ON urd.\\\"RoleID\\\" = epd.\\\"RoleID\\\" WHERE urd.\\\"UserID\\\" = '{{UserID}}' AND epd.\\\"CanRead\\\" = TRUE AND epd.\\\"Type\\\" = 'Deny')))))\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
-      "ID": "1c886d5b-8c31-4b31-b428-5dcc1de9463a"
+      "ID": "1C886D5B-8C31-4B31-B428-5DCC1DE9463A"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T23:21:58.617Z",
+      "checksum": "87f3e1ce6abade0c70d85ef357e138d35b152dbf1d6d1a13b284bd99ae0cf0fa"
     }
   },
   {
@@ -51,7 +67,11 @@
       "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"Conversation\\\" c WHERE c.\\\"ID\\\" = \\\"ConversationID\\\" AND ((((c.\\\"AnchorType\\\" IS NULL OR c.\\\"LinkedEntityID\\\" IS NULL OR c.\\\"LinkedRecordID\\\" IS NULL) AND c.\\\"UserID\\\" = '{{UserID}}') OR ((c.\\\"AnchorType\\\" IS NULL OR c.\\\"LinkedEntityID\\\" IS NULL OR c.\\\"LinkedRecordID\\\" IS NULL) AND (c.\\\"TypeID\\\" IS NULL OR c.\\\"TypeID\\\" <> '09E7A069-DB29-4329-BB29-4DF8CB998D94') AND c.\\\"ID\\\" IN (SELECT CASE WHEN rp.\\\"ResourceRecordID\\\" ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN rp.\\\"ResourceRecordID\\\"::uuid ELSE NULL END FROM \\\"__mj\\\".\\\"ResourcePermission\\\" rp WHERE rp.\\\"ResourceTypeID\\\" = '81D4BC3D-9FEB-EF11-B01A-286B35C04427' AND rp.\\\"Status\\\" = 'Approved' AND rp.\\\"PermissionLevel\\\" IN ('Edit', 'Owner') AND (rp.\\\"StartSharingAt\\\" IS NULL OR rp.\\\"StartSharingAt\\\" <= NOW()) AND (rp.\\\"EndSharingAt\\\" IS NULL OR rp.\\\"EndSharingAt\\\" > NOW()) AND ((rp.\\\"Type\\\" = 'User' AND rp.\\\"UserID\\\" = '{{UserID}}') OR (rp.\\\"Type\\\" = 'Role' AND rp.\\\"RoleID\\\" IN (SELECT ur.\\\"RoleID\\\" FROM \\\"__mj\\\".\\\"UserRole\\\" ur WHERE ur.\\\"UserID\\\" = '{{UserID}}'))))) OR ((c.\\\"AnchorType\\\" IS NULL OR c.\\\"LinkedEntityID\\\" IS NULL OR c.\\\"LinkedRecordID\\\" IS NULL) AND c.\\\"TypeID\\\" = '09E7A069-DB29-4329-BB29-4DF8CB998D94' AND c.\\\"ID\\\" IN (SELECT acp.\\\"AgentChannelID\\\" FROM \\\"__mj\\\".\\\"AgentChannelParticipant\\\" acp WHERE acp.\\\"UserID\\\" = '{{UserID}}')) OR (c.\\\"AnchorType\\\" IS NOT NULL AND c.\\\"LinkedEntityID\\\" IS NOT NULL AND c.\\\"LinkedRecordID\\\" IS NOT NULL AND c.\\\"LinkedEntityID\\\" IN (SELECT ep.\\\"EntityID\\\" FROM \\\"__mj\\\".\\\"EntityPermission\\\" ep INNER JOIN \\\"__mj\\\".\\\"UserRole\\\" ur ON ur.\\\"RoleID\\\" = ep.\\\"RoleID\\\" WHERE ur.\\\"UserID\\\" = '{{UserID}}' AND ep.\\\"CanRead\\\" = TRUE AND (ep.\\\"Type\\\" IS NULL OR ep.\\\"Type\\\" <> 'Deny')) AND c.\\\"LinkedEntityID\\\" NOT IN (SELECT epd.\\\"EntityID\\\" FROM \\\"__mj\\\".\\\"EntityPermission\\\" epd INNER JOIN \\\"__mj\\\".\\\"UserRole\\\" urd ON urd.\\\"RoleID\\\" = epd.\\\"RoleID\\\" WHERE urd.\\\"UserID\\\" = '{{UserID}}' AND epd.\\\"CanRead\\\" = TRUE AND epd.\\\"Type\\\" = 'Deny')))))\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
-      "ID": "32d51146-3c51-4af2-86e2-1cd700b034d6"
+      "ID": "32D51146-3C51-4AF2-86E2-1CD700B034D6"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T23:21:58.677Z",
+      "checksum": "b01ce18f6cec3bc555557fbe71be392a0af76cfb7533f95f47f81fe52d0ae34f"
     }
   },
   {
@@ -62,7 +82,11 @@
       "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"((\\\"UserID\\\" IS NULL OR \\\"UserID\\\" = '{{UserID}}') AND EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"Conversation\\\" c WHERE c.\\\"ID\\\" = \\\"ConversationID\\\" AND ((((c.\\\"AnchorType\\\" IS NULL OR c.\\\"LinkedEntityID\\\" IS NULL OR c.\\\"LinkedRecordID\\\" IS NULL) AND c.\\\"UserID\\\" = '{{UserID}}') OR ((c.\\\"AnchorType\\\" IS NULL OR c.\\\"LinkedEntityID\\\" IS NULL OR c.\\\"LinkedRecordID\\\" IS NULL) AND (c.\\\"TypeID\\\" IS NULL OR c.\\\"TypeID\\\" <> '09E7A069-DB29-4329-BB29-4DF8CB998D94') AND c.\\\"ID\\\" IN (SELECT CASE WHEN rp.\\\"ResourceRecordID\\\" ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN rp.\\\"ResourceRecordID\\\"::uuid ELSE NULL END FROM \\\"__mj\\\".\\\"ResourcePermission\\\" rp WHERE rp.\\\"ResourceTypeID\\\" = '81D4BC3D-9FEB-EF11-B01A-286B35C04427' AND rp.\\\"Status\\\" = 'Approved' AND rp.\\\"PermissionLevel\\\" IN ('Edit', 'Owner') AND (rp.\\\"StartSharingAt\\\" IS NULL OR rp.\\\"StartSharingAt\\\" <= NOW()) AND (rp.\\\"EndSharingAt\\\" IS NULL OR rp.\\\"EndSharingAt\\\" > NOW()) AND ((rp.\\\"Type\\\" = 'User' AND rp.\\\"UserID\\\" = '{{UserID}}') OR (rp.\\\"Type\\\" = 'Role' AND rp.\\\"RoleID\\\" IN (SELECT ur.\\\"RoleID\\\" FROM \\\"__mj\\\".\\\"UserRole\\\" ur WHERE ur.\\\"UserID\\\" = '{{UserID}}'))))) OR ((c.\\\"AnchorType\\\" IS NULL OR c.\\\"LinkedEntityID\\\" IS NULL OR c.\\\"LinkedRecordID\\\" IS NULL) AND c.\\\"TypeID\\\" = '09E7A069-DB29-4329-BB29-4DF8CB998D94' AND c.\\\"ID\\\" IN (SELECT acp.\\\"AgentChannelID\\\" FROM \\\"__mj\\\".\\\"AgentChannelParticipant\\\" acp WHERE acp.\\\"UserID\\\" = '{{UserID}}')) OR (c.\\\"AnchorType\\\" IS NOT NULL AND c.\\\"LinkedEntityID\\\" IS NOT NULL AND c.\\\"LinkedRecordID\\\" IS NOT NULL AND c.\\\"LinkedEntityID\\\" IN (SELECT ep.\\\"EntityID\\\" FROM \\\"__mj\\\".\\\"EntityPermission\\\" ep INNER JOIN \\\"__mj\\\".\\\"UserRole\\\" ur ON ur.\\\"RoleID\\\" = ep.\\\"RoleID\\\" WHERE ur.\\\"UserID\\\" = '{{UserID}}' AND ep.\\\"CanRead\\\" = TRUE AND (ep.\\\"Type\\\" IS NULL OR ep.\\\"Type\\\" <> 'Deny')) AND c.\\\"LinkedEntityID\\\" NOT IN (SELECT epd.\\\"EntityID\\\" FROM \\\"__mj\\\".\\\"EntityPermission\\\" epd INNER JOIN \\\"__mj\\\".\\\"UserRole\\\" urd ON urd.\\\"RoleID\\\" = epd.\\\"RoleID\\\" WHERE urd.\\\"UserID\\\" = '{{UserID}}' AND epd.\\\"CanRead\\\" = TRUE AND epd.\\\"Type\\\" = 'Deny'))))))\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
-      "ID": "b9d568d1-3be6-4b5e-a1d0-d65e86b3200b"
+      "ID": "B9D568D1-3BE6-4B5E-A1D0-D65E86B3200B"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T23:21:58.743Z",
+      "checksum": "52366c97d7204eb967b6407cf12a2e0d1893f3c4da355809eb0c507a2b6f0db8"
     }
   },
   {
@@ -73,7 +97,11 @@
       "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"Conversation\\\" c WHERE c.\\\"ID\\\" = \\\"ConversationID\\\" AND (c.\\\"UserID\\\" = '{{UserID}}'))\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
-      "ID": "2e0fde80-493d-438c-b44a-1129e794128a"
+      "ID": "2E0FDE80-493D-438C-B44A-1129E794128A"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T23:21:58.800Z",
+      "checksum": "d61c32fe9a6c97b6c01c5604c88d554316f1347411b5562997b76fd64d0e5bb1"
     }
   },
   {
@@ -84,7 +112,11 @@
       "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"UserID\\\" = '{{UserID}}' OR EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"Conversation\\\" c WHERE c.\\\"ID\\\" = \\\"ConversationID\\\" AND (c.\\\"UserID\\\" = '{{UserID}}')))\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
-      "ID": "d3cd173c-f112-4044-b6a6-bb5bf2235030"
+      "ID": "D3CD173C-F112-4044-B6A6-BB5BF2235030"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T23:21:58.860Z",
+      "checksum": "0947ce5367b22f73fb38a4b8386b1b7b0a904cbaf27ae1518f0251a2c78b18c2"
     }
   },
   {
@@ -95,7 +127,11 @@
       "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"ConversationDetail\\\" cd INNER JOIN \\\"__mj\\\".\\\"Conversation\\\" c ON c.\\\"ID\\\" = cd.\\\"ConversationID\\\" WHERE cd.\\\"ID\\\" = \\\"ConversationDetailID\\\" AND ((((c.\\\"AnchorType\\\" IS NULL OR c.\\\"LinkedEntityID\\\" IS NULL OR c.\\\"LinkedRecordID\\\" IS NULL) AND c.\\\"UserID\\\" = '{{UserID}}') OR ((c.\\\"AnchorType\\\" IS NULL OR c.\\\"LinkedEntityID\\\" IS NULL OR c.\\\"LinkedRecordID\\\" IS NULL) AND (c.\\\"TypeID\\\" IS NULL OR c.\\\"TypeID\\\" <> '09E7A069-DB29-4329-BB29-4DF8CB998D94') AND c.\\\"ID\\\" IN (SELECT CASE WHEN rp.\\\"ResourceRecordID\\\" ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN rp.\\\"ResourceRecordID\\\"::uuid ELSE NULL END FROM \\\"__mj\\\".\\\"ResourcePermission\\\" rp WHERE rp.\\\"ResourceTypeID\\\" = '81D4BC3D-9FEB-EF11-B01A-286B35C04427' AND rp.\\\"Status\\\" = 'Approved' AND (rp.\\\"StartSharingAt\\\" IS NULL OR rp.\\\"StartSharingAt\\\" <= NOW()) AND (rp.\\\"EndSharingAt\\\" IS NULL OR rp.\\\"EndSharingAt\\\" > NOW()) AND ((rp.\\\"Type\\\" = 'User' AND rp.\\\"UserID\\\" = '{{UserID}}') OR (rp.\\\"Type\\\" = 'Role' AND rp.\\\"RoleID\\\" IN (SELECT ur.\\\"RoleID\\\" FROM \\\"__mj\\\".\\\"UserRole\\\" ur WHERE ur.\\\"UserID\\\" = '{{UserID}}'))))) OR ((c.\\\"AnchorType\\\" IS NULL OR c.\\\"LinkedEntityID\\\" IS NULL OR c.\\\"LinkedRecordID\\\" IS NULL) AND c.\\\"TypeID\\\" = '09E7A069-DB29-4329-BB29-4DF8CB998D94' AND c.\\\"ID\\\" IN (SELECT acp.\\\"AgentChannelID\\\" FROM \\\"__mj\\\".\\\"AgentChannelParticipant\\\" acp WHERE acp.\\\"UserID\\\" = '{{UserID}}')) OR ((c.\\\"AnchorType\\\" IS NULL OR c.\\\"LinkedEntityID\\\" IS NULL OR c.\\\"LinkedRecordID\\\" IS NULL) AND (c.\\\"TypeID\\\" IS NULL OR c.\\\"TypeID\\\" <> '09E7A069-DB29-4329-BB29-4DF8CB998D94') AND c.\\\"ParentID\\\" IS NULL AND c.\\\"ProjectID\\\" IS NOT NULL AND (LOWER(c.\\\"AdditionalData\\\") LIKE '%\\\"inheritfolderaccess\\\":true%' OR LOWER(c.\\\"AdditionalData\\\") LIKE '%\\\"inheritfolderaccess\\\": true%' OR LOWER(c.\\\"AdditionalData\\\") LIKE '%\\\"inheritfolderaccess\\\":\\\"true\\\"%' OR LOWER(c.\\\"AdditionalData\\\") LIKE '%\\\"inheritfolderaccess\\\": \\\"true\\\"%' OR LOWER(c.\\\"AdditionalData\\\") LIKE '%\\\"inheritfolderaccess\\\":1%' OR LOWER(c.\\\"AdditionalData\\\") LIKE '%\\\"inheritfolderaccess\\\": 1%') AND c.\\\"ProjectID\\\" IN (SELECT p.\\\"ID\\\" FROM \\\"__mj\\\".\\\"Project\\\" p WHERE p.\\\"OwnerUserID\\\" IS NULL OR p.\\\"OwnerUserID\\\" = '{{UserID}}' OR p.\\\"ID\\\" IN (SELECT CASE WHEN rp.\\\"ResourceRecordID\\\" ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN rp.\\\"ResourceRecordID\\\"::uuid ELSE NULL END FROM \\\"__mj\\\".\\\"ResourcePermission\\\" rp WHERE rp.\\\"ResourceTypeID\\\" = '88D0DF27-AF8F-43AC-9EC4-2AC314F49355' AND rp.\\\"Status\\\" = 'Approved' AND (rp.\\\"StartSharingAt\\\" IS NULL OR rp.\\\"StartSharingAt\\\" <= NOW()) AND (rp.\\\"EndSharingAt\\\" IS NULL OR rp.\\\"EndSharingAt\\\" > NOW()) AND ((rp.\\\"Type\\\" = 'User' AND rp.\\\"UserID\\\" = '{{UserID}}') OR (rp.\\\"Type\\\" = 'Role' AND rp.\\\"RoleID\\\" IN (SELECT ur.\\\"RoleID\\\" FROM \\\"__mj\\\".\\\"UserRole\\\" ur WHERE ur.\\\"UserID\\\" = '{{UserID}}')))))) OR (c.\\\"AnchorType\\\" IS NOT NULL AND c.\\\"LinkedEntityID\\\" IS NOT NULL AND c.\\\"LinkedRecordID\\\" IS NOT NULL AND c.\\\"LinkedEntityID\\\" IN (SELECT ep.\\\"EntityID\\\" FROM \\\"__mj\\\".\\\"EntityPermission\\\" ep INNER JOIN \\\"__mj\\\".\\\"UserRole\\\" ur ON ur.\\\"RoleID\\\" = ep.\\\"RoleID\\\" WHERE ur.\\\"UserID\\\" = '{{UserID}}' AND ep.\\\"CanRead\\\" = TRUE AND (ep.\\\"Type\\\" IS NULL OR ep.\\\"Type\\\" <> 'Deny')) AND c.\\\"LinkedEntityID\\\" NOT IN (SELECT epd.\\\"EntityID\\\" FROM \\\"__mj\\\".\\\"EntityPermission\\\" epd INNER JOIN \\\"__mj\\\".\\\"UserRole\\\" urd ON urd.\\\"RoleID\\\" = epd.\\\"RoleID\\\" WHERE urd.\\\"UserID\\\" = '{{UserID}}' AND epd.\\\"CanRead\\\" = TRUE AND epd.\\\"Type\\\" = 'Deny')))))\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
-      "ID": "4f736a20-451f-4a2c-b8ce-56edc63ddba3"
+      "ID": "4F736A20-451F-4A2C-B8CE-56EDC63DDBA3"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T23:21:58.933Z",
+      "checksum": "77704f173dee72b716722ac21db3b56d6b4908bd82a7a461701f8508b448e92c"
     }
   },
   {
@@ -106,7 +142,11 @@
       "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"ConversationDetail\\\" cd INNER JOIN \\\"__mj\\\".\\\"Conversation\\\" c ON c.\\\"ID\\\" = cd.\\\"ConversationID\\\" WHERE cd.\\\"ID\\\" = \\\"ConversationDetailID\\\" AND ((((c.\\\"AnchorType\\\" IS NULL OR c.\\\"LinkedEntityID\\\" IS NULL OR c.\\\"LinkedRecordID\\\" IS NULL) AND c.\\\"UserID\\\" = '{{UserID}}') OR ((c.\\\"AnchorType\\\" IS NULL OR c.\\\"LinkedEntityID\\\" IS NULL OR c.\\\"LinkedRecordID\\\" IS NULL) AND (c.\\\"TypeID\\\" IS NULL OR c.\\\"TypeID\\\" <> '09E7A069-DB29-4329-BB29-4DF8CB998D94') AND c.\\\"ID\\\" IN (SELECT CASE WHEN rp.\\\"ResourceRecordID\\\" ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN rp.\\\"ResourceRecordID\\\"::uuid ELSE NULL END FROM \\\"__mj\\\".\\\"ResourcePermission\\\" rp WHERE rp.\\\"ResourceTypeID\\\" = '81D4BC3D-9FEB-EF11-B01A-286B35C04427' AND rp.\\\"Status\\\" = 'Approved' AND rp.\\\"PermissionLevel\\\" IN ('Edit', 'Owner') AND (rp.\\\"StartSharingAt\\\" IS NULL OR rp.\\\"StartSharingAt\\\" <= NOW()) AND (rp.\\\"EndSharingAt\\\" IS NULL OR rp.\\\"EndSharingAt\\\" > NOW()) AND ((rp.\\\"Type\\\" = 'User' AND rp.\\\"UserID\\\" = '{{UserID}}') OR (rp.\\\"Type\\\" = 'Role' AND rp.\\\"RoleID\\\" IN (SELECT ur.\\\"RoleID\\\" FROM \\\"__mj\\\".\\\"UserRole\\\" ur WHERE ur.\\\"UserID\\\" = '{{UserID}}'))))) OR ((c.\\\"AnchorType\\\" IS NULL OR c.\\\"LinkedEntityID\\\" IS NULL OR c.\\\"LinkedRecordID\\\" IS NULL) AND c.\\\"TypeID\\\" = '09E7A069-DB29-4329-BB29-4DF8CB998D94' AND c.\\\"ID\\\" IN (SELECT acp.\\\"AgentChannelID\\\" FROM \\\"__mj\\\".\\\"AgentChannelParticipant\\\" acp WHERE acp.\\\"UserID\\\" = '{{UserID}}')) OR (c.\\\"AnchorType\\\" IS NOT NULL AND c.\\\"LinkedEntityID\\\" IS NOT NULL AND c.\\\"LinkedRecordID\\\" IS NOT NULL AND c.\\\"LinkedEntityID\\\" IN (SELECT ep.\\\"EntityID\\\" FROM \\\"__mj\\\".\\\"EntityPermission\\\" ep INNER JOIN \\\"__mj\\\".\\\"UserRole\\\" ur ON ur.\\\"RoleID\\\" = ep.\\\"RoleID\\\" WHERE ur.\\\"UserID\\\" = '{{UserID}}' AND ep.\\\"CanRead\\\" = TRUE AND (ep.\\\"Type\\\" IS NULL OR ep.\\\"Type\\\" <> 'Deny')) AND c.\\\"LinkedEntityID\\\" NOT IN (SELECT epd.\\\"EntityID\\\" FROM \\\"__mj\\\".\\\"EntityPermission\\\" epd INNER JOIN \\\"__mj\\\".\\\"UserRole\\\" urd ON urd.\\\"RoleID\\\" = epd.\\\"RoleID\\\" WHERE urd.\\\"UserID\\\" = '{{UserID}}' AND epd.\\\"CanRead\\\" = TRUE AND epd.\\\"Type\\\" = 'Deny')))))\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
-      "ID": "da33ae0d-f1bc-4815-994d-7c31017018a2"
+      "ID": "DA33AE0D-F1BC-4815-994D-7C31017018A2"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T23:21:59.011Z",
+      "checksum": "615ef81b643e41432950b79581e949c1a0f4c4f7e8912cb38e3531839141e431"
     }
   },
   {
@@ -117,7 +157,11 @@
       "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"ConversationDetail\\\" cd INNER JOIN \\\"__mj\\\".\\\"Conversation\\\" c ON c.\\\"ID\\\" = cd.\\\"ConversationID\\\" WHERE cd.\\\"ID\\\" = \\\"ConversationDetailID\\\" AND (c.\\\"UserID\\\" = '{{UserID}}'))\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
-      "ID": "1e7ad775-5cc5-4607-ae3b-1b309a31d61e"
+      "ID": "1E7AD775-5CC5-4607-AE3B-1B309A31D61E"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T23:21:59.071Z",
+      "checksum": "5d1f83abb91f5f09e2283c3af91ef79d1740bff5004f4c0829aa0e52ee2eb31b"
     }
   },
   {
@@ -128,7 +172,11 @@
       "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"UserID\\\" = '{{UserID}}' OR EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"ConversationDetail\\\" cd INNER JOIN \\\"__mj\\\".\\\"Conversation\\\" c ON c.\\\"ID\\\" = cd.\\\"ConversationID\\\" WHERE cd.\\\"ID\\\" = \\\"ConversationDetailID\\\" AND ((((c.\\\"AnchorType\\\" IS NULL OR c.\\\"LinkedEntityID\\\" IS NULL OR c.\\\"LinkedRecordID\\\" IS NULL) AND c.\\\"UserID\\\" = '{{UserID}}') OR ((c.\\\"AnchorType\\\" IS NULL OR c.\\\"LinkedEntityID\\\" IS NULL OR c.\\\"LinkedRecordID\\\" IS NULL) AND (c.\\\"TypeID\\\" IS NULL OR c.\\\"TypeID\\\" <> '09E7A069-DB29-4329-BB29-4DF8CB998D94') AND c.\\\"ID\\\" IN (SELECT CASE WHEN rp.\\\"ResourceRecordID\\\" ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN rp.\\\"ResourceRecordID\\\"::uuid ELSE NULL END FROM \\\"__mj\\\".\\\"ResourcePermission\\\" rp WHERE rp.\\\"ResourceTypeID\\\" = '81D4BC3D-9FEB-EF11-B01A-286B35C04427' AND rp.\\\"Status\\\" = 'Approved' AND (rp.\\\"StartSharingAt\\\" IS NULL OR rp.\\\"StartSharingAt\\\" <= NOW()) AND (rp.\\\"EndSharingAt\\\" IS NULL OR rp.\\\"EndSharingAt\\\" > NOW()) AND ((rp.\\\"Type\\\" = 'User' AND rp.\\\"UserID\\\" = '{{UserID}}') OR (rp.\\\"Type\\\" = 'Role' AND rp.\\\"RoleID\\\" IN (SELECT ur.\\\"RoleID\\\" FROM \\\"__mj\\\".\\\"UserRole\\\" ur WHERE ur.\\\"UserID\\\" = '{{UserID}}'))))) OR ((c.\\\"AnchorType\\\" IS NULL OR c.\\\"LinkedEntityID\\\" IS NULL OR c.\\\"LinkedRecordID\\\" IS NULL) AND c.\\\"TypeID\\\" = '09E7A069-DB29-4329-BB29-4DF8CB998D94' AND c.\\\"ID\\\" IN (SELECT acp.\\\"AgentChannelID\\\" FROM \\\"__mj\\\".\\\"AgentChannelParticipant\\\" acp WHERE acp.\\\"UserID\\\" = '{{UserID}}')) OR ((c.\\\"AnchorType\\\" IS NULL OR c.\\\"LinkedEntityID\\\" IS NULL OR c.\\\"LinkedRecordID\\\" IS NULL) AND (c.\\\"TypeID\\\" IS NULL OR c.\\\"TypeID\\\" <> '09E7A069-DB29-4329-BB29-4DF8CB998D94') AND c.\\\"ParentID\\\" IS NULL AND c.\\\"ProjectID\\\" IS NOT NULL AND (LOWER(c.\\\"AdditionalData\\\") LIKE '%\\\"inheritfolderaccess\\\":true%' OR LOWER(c.\\\"AdditionalData\\\") LIKE '%\\\"inheritfolderaccess\\\": true%' OR LOWER(c.\\\"AdditionalData\\\") LIKE '%\\\"inheritfolderaccess\\\":\\\"true\\\"%' OR LOWER(c.\\\"AdditionalData\\\") LIKE '%\\\"inheritfolderaccess\\\": \\\"true\\\"%' OR LOWER(c.\\\"AdditionalData\\\") LIKE '%\\\"inheritfolderaccess\\\":1%' OR LOWER(c.\\\"AdditionalData\\\") LIKE '%\\\"inheritfolderaccess\\\": 1%') AND c.\\\"ProjectID\\\" IN (SELECT p.\\\"ID\\\" FROM \\\"__mj\\\".\\\"Project\\\" p WHERE p.\\\"OwnerUserID\\\" IS NULL OR p.\\\"OwnerUserID\\\" = '{{UserID}}' OR p.\\\"ID\\\" IN (SELECT CASE WHEN rp.\\\"ResourceRecordID\\\" ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN rp.\\\"ResourceRecordID\\\"::uuid ELSE NULL END FROM \\\"__mj\\\".\\\"ResourcePermission\\\" rp WHERE rp.\\\"ResourceTypeID\\\" = '88D0DF27-AF8F-43AC-9EC4-2AC314F49355' AND rp.\\\"Status\\\" = 'Approved' AND (rp.\\\"StartSharingAt\\\" IS NULL OR rp.\\\"StartSharingAt\\\" <= NOW()) AND (rp.\\\"EndSharingAt\\\" IS NULL OR rp.\\\"EndSharingAt\\\" > NOW()) AND ((rp.\\\"Type\\\" = 'User' AND rp.\\\"UserID\\\" = '{{UserID}}') OR (rp.\\\"Type\\\" = 'Role' AND rp.\\\"RoleID\\\" IN (SELECT ur.\\\"RoleID\\\" FROM \\\"__mj\\\".\\\"UserRole\\\" ur WHERE ur.\\\"UserID\\\" = '{{UserID}}')))))) OR (c.\\\"AnchorType\\\" IS NOT NULL AND c.\\\"LinkedEntityID\\\" IS NOT NULL AND c.\\\"LinkedRecordID\\\" IS NOT NULL AND c.\\\"LinkedEntityID\\\" IN (SELECT ep.\\\"EntityID\\\" FROM \\\"__mj\\\".\\\"EntityPermission\\\" ep INNER JOIN \\\"__mj\\\".\\\"UserRole\\\" ur ON ur.\\\"RoleID\\\" = ep.\\\"RoleID\\\" WHERE ur.\\\"UserID\\\" = '{{UserID}}' AND ep.\\\"CanRead\\\" = TRUE AND (ep.\\\"Type\\\" IS NULL OR ep.\\\"Type\\\" <> 'Deny')) AND c.\\\"LinkedEntityID\\\" NOT IN (SELECT epd.\\\"EntityID\\\" FROM \\\"__mj\\\".\\\"EntityPermission\\\" epd INNER JOIN \\\"__mj\\\".\\\"UserRole\\\" urd ON urd.\\\"RoleID\\\" = epd.\\\"RoleID\\\" WHERE urd.\\\"UserID\\\" = '{{UserID}}' AND epd.\\\"CanRead\\\" = TRUE AND epd.\\\"Type\\\" = 'Deny'))))))\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
-      "ID": "40f10eab-11c2-4beb-9d38-c5c8e1f7c816"
+      "ID": "40F10EAB-11C2-4BEB-9D38-C5C8E1F7C816"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T23:21:59.141Z",
+      "checksum": "aa33d9e4d5e7c17120a6ad00fa17550784aa6f373e2ccb25f2f51a6c625e40ec"
     }
   },
   {
@@ -139,7 +187,11 @@
       "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"UserID\\\" = '{{UserID}}' AND EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"ConversationDetail\\\" cd INNER JOIN \\\"__mj\\\".\\\"Conversation\\\" c ON c.\\\"ID\\\" = cd.\\\"ConversationID\\\" WHERE cd.\\\"ID\\\" = \\\"ConversationDetailID\\\" AND ((((c.\\\"AnchorType\\\" IS NULL OR c.\\\"LinkedEntityID\\\" IS NULL OR c.\\\"LinkedRecordID\\\" IS NULL) AND c.\\\"UserID\\\" = '{{UserID}}') OR ((c.\\\"AnchorType\\\" IS NULL OR c.\\\"LinkedEntityID\\\" IS NULL OR c.\\\"LinkedRecordID\\\" IS NULL) AND (c.\\\"TypeID\\\" IS NULL OR c.\\\"TypeID\\\" <> '09E7A069-DB29-4329-BB29-4DF8CB998D94') AND c.\\\"ID\\\" IN (SELECT CASE WHEN rp.\\\"ResourceRecordID\\\" ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN rp.\\\"ResourceRecordID\\\"::uuid ELSE NULL END FROM \\\"__mj\\\".\\\"ResourcePermission\\\" rp WHERE rp.\\\"ResourceTypeID\\\" = '81D4BC3D-9FEB-EF11-B01A-286B35C04427' AND rp.\\\"Status\\\" = 'Approved' AND (rp.\\\"StartSharingAt\\\" IS NULL OR rp.\\\"StartSharingAt\\\" <= NOW()) AND (rp.\\\"EndSharingAt\\\" IS NULL OR rp.\\\"EndSharingAt\\\" > NOW()) AND ((rp.\\\"Type\\\" = 'User' AND rp.\\\"UserID\\\" = '{{UserID}}') OR (rp.\\\"Type\\\" = 'Role' AND rp.\\\"RoleID\\\" IN (SELECT ur.\\\"RoleID\\\" FROM \\\"__mj\\\".\\\"UserRole\\\" ur WHERE ur.\\\"UserID\\\" = '{{UserID}}'))))) OR ((c.\\\"AnchorType\\\" IS NULL OR c.\\\"LinkedEntityID\\\" IS NULL OR c.\\\"LinkedRecordID\\\" IS NULL) AND c.\\\"TypeID\\\" = '09E7A069-DB29-4329-BB29-4DF8CB998D94' AND c.\\\"ID\\\" IN (SELECT acp.\\\"AgentChannelID\\\" FROM \\\"__mj\\\".\\\"AgentChannelParticipant\\\" acp WHERE acp.\\\"UserID\\\" = '{{UserID}}')) OR ((c.\\\"AnchorType\\\" IS NULL OR c.\\\"LinkedEntityID\\\" IS NULL OR c.\\\"LinkedRecordID\\\" IS NULL) AND (c.\\\"TypeID\\\" IS NULL OR c.\\\"TypeID\\\" <> '09E7A069-DB29-4329-BB29-4DF8CB998D94') AND c.\\\"ParentID\\\" IS NULL AND c.\\\"ProjectID\\\" IS NOT NULL AND (LOWER(c.\\\"AdditionalData\\\") LIKE '%\\\"inheritfolderaccess\\\":true%' OR LOWER(c.\\\"AdditionalData\\\") LIKE '%\\\"inheritfolderaccess\\\": true%' OR LOWER(c.\\\"AdditionalData\\\") LIKE '%\\\"inheritfolderaccess\\\":\\\"true\\\"%' OR LOWER(c.\\\"AdditionalData\\\") LIKE '%\\\"inheritfolderaccess\\\": \\\"true\\\"%' OR LOWER(c.\\\"AdditionalData\\\") LIKE '%\\\"inheritfolderaccess\\\":1%' OR LOWER(c.\\\"AdditionalData\\\") LIKE '%\\\"inheritfolderaccess\\\": 1%') AND c.\\\"ProjectID\\\" IN (SELECT p.\\\"ID\\\" FROM \\\"__mj\\\".\\\"Project\\\" p WHERE p.\\\"OwnerUserID\\\" IS NULL OR p.\\\"OwnerUserID\\\" = '{{UserID}}' OR p.\\\"ID\\\" IN (SELECT CASE WHEN rp.\\\"ResourceRecordID\\\" ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN rp.\\\"ResourceRecordID\\\"::uuid ELSE NULL END FROM \\\"__mj\\\".\\\"ResourcePermission\\\" rp WHERE rp.\\\"ResourceTypeID\\\" = '88D0DF27-AF8F-43AC-9EC4-2AC314F49355' AND rp.\\\"Status\\\" = 'Approved' AND (rp.\\\"StartSharingAt\\\" IS NULL OR rp.\\\"StartSharingAt\\\" <= NOW()) AND (rp.\\\"EndSharingAt\\\" IS NULL OR rp.\\\"EndSharingAt\\\" > NOW()) AND ((rp.\\\"Type\\\" = 'User' AND rp.\\\"UserID\\\" = '{{UserID}}') OR (rp.\\\"Type\\\" = 'Role' AND rp.\\\"RoleID\\\" IN (SELECT ur.\\\"RoleID\\\" FROM \\\"__mj\\\".\\\"UserRole\\\" ur WHERE ur.\\\"UserID\\\" = '{{UserID}}')))))) OR (c.\\\"AnchorType\\\" IS NOT NULL AND c.\\\"LinkedEntityID\\\" IS NOT NULL AND c.\\\"LinkedRecordID\\\" IS NOT NULL AND c.\\\"LinkedEntityID\\\" IN (SELECT ep.\\\"EntityID\\\" FROM \\\"__mj\\\".\\\"EntityPermission\\\" ep INNER JOIN \\\"__mj\\\".\\\"UserRole\\\" ur ON ur.\\\"RoleID\\\" = ep.\\\"RoleID\\\" WHERE ur.\\\"UserID\\\" = '{{UserID}}' AND ep.\\\"CanRead\\\" = TRUE AND (ep.\\\"Type\\\" IS NULL OR ep.\\\"Type\\\" <> 'Deny')) AND c.\\\"LinkedEntityID\\\" NOT IN (SELECT epd.\\\"EntityID\\\" FROM \\\"__mj\\\".\\\"EntityPermission\\\" epd INNER JOIN \\\"__mj\\\".\\\"UserRole\\\" urd ON urd.\\\"RoleID\\\" = epd.\\\"RoleID\\\" WHERE urd.\\\"UserID\\\" = '{{UserID}}' AND epd.\\\"CanRead\\\" = TRUE AND epd.\\\"Type\\\" = 'Deny'))))))\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
-      "ID": "e6c62d31-7a15-421f-ae86-d7df379a62f0"
+      "ID": "E6C62D31-7A15-421F-AE86-D7DF379A62F0"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T23:21:59.210Z",
+      "checksum": "d57383eeb00d13fd73535841548a531d9d7def64996bab55b8ef36f562566964"
     }
   },
   {
@@ -150,7 +202,11 @@
       "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"((\\\"AnchorType\\\" IS NULL OR \\\"LinkedEntityID\\\" IS NULL OR \\\"LinkedRecordID\\\" IS NULL) AND (\\\"TypeID\\\" IS NULL OR \\\"TypeID\\\" <> '09E7A069-DB29-4329-BB29-4DF8CB998D94') AND (\\\"ID\\\" IN (SELECT cd.\\\"ConversationID\\\" FROM \\\"__mj\\\".\\\"ConversationDetail\\\" cd WHERE cd.\\\"UserRating\\\" IS NOT NULL) OR \\\"ID\\\" IN (SELECT cd2.\\\"ConversationID\\\" FROM \\\"__mj\\\".\\\"ConversationDetail\\\" cd2 INNER JOIN \\\"__mj\\\".\\\"ConversationDetailRating\\\" cdr ON cdr.\\\"ConversationDetailID\\\" = cd2.\\\"ID\\\")))\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
-      "ID": "660e87e4-3abe-4ee9-98d1-59bf630d3149"
+      "ID": "660E87E4-3ABE-4EE9-98D1-59BF630D3149"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T23:21:59.276Z",
+      "checksum": "2cfea339727f72faff49562cb77eb5179ba3b7716d780ea1c5be3b67a25de603"
     }
   },
   {
@@ -161,7 +217,11 @@
       "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"((\\\"UserRating\\\" IS NOT NULL OR \\\"ID\\\" IN (SELECT cdr.\\\"ConversationDetailID\\\" FROM \\\"__mj\\\".\\\"ConversationDetailRating\\\" cdr)) AND EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"Conversation\\\" c WHERE c.\\\"ID\\\" = \\\"ConversationID\\\" AND ((c.\\\"AnchorType\\\" IS NULL OR c.\\\"LinkedEntityID\\\" IS NULL OR c.\\\"LinkedRecordID\\\" IS NULL) AND (c.\\\"TypeID\\\" IS NULL OR c.\\\"TypeID\\\" <> '09E7A069-DB29-4329-BB29-4DF8CB998D94'))))\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
-      "ID": "2ca99705-b7de-411f-bee7-b8dd7d68c085"
+      "ID": "2CA99705-B7DE-411F-BEE7-B8DD7D68C085"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T23:21:59.366Z",
+      "checksum": "f974238589debb05d28b78857756ca3418aaf3a3521f52caa293ab975a334b0f"
     }
   },
   {
@@ -172,7 +232,11 @@
       "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"((\\\"AnchorType\\\" IS NULL OR \\\"LinkedEntityID\\\" IS NULL OR \\\"LinkedRecordID\\\" IS NULL) AND (\\\"UserID\\\" = '{{SupportScopeUserID}}' OR \\\"ID\\\" = '{{SupportScopeConversationID}}'))\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
-      "ID": "bd7674b5-b7f7-4ab6-b171-e1c824c66c48"
+      "ID": "BD7674B5-B7F7-4AB6-B171-E1C824C66C48"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T23:21:59.465Z",
+      "checksum": "16c252294959648f931b7bf89df74ec166c3a3e57a78214f2f91b2a3eda322da"
     }
   },
   {
@@ -183,7 +247,11 @@
       "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"Conversation\\\" c WHERE c.\\\"ID\\\" = \\\"ConversationID\\\" AND (((c.\\\"AnchorType\\\" IS NULL OR c.\\\"LinkedEntityID\\\" IS NULL OR c.\\\"LinkedRecordID\\\" IS NULL) AND (c.\\\"UserID\\\" = '{{SupportScopeUserID}}' OR c.\\\"ID\\\" = '{{SupportScopeConversationID}}'))))\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
-      "ID": "69c8c429-4714-4028-8819-124f903d2393"
+      "ID": "69C8C429-4714-4028-8819-124F903D2393"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T23:21:59.550Z",
+      "checksum": "a9a2bab653207caec56c30bdee1dccbcd244909c22485f69684f06f8af86fde1"
     }
   },
   {
@@ -194,7 +262,11 @@
       "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"ConversationDetail\\\" cd INNER JOIN \\\"__mj\\\".\\\"Conversation\\\" c ON c.\\\"ID\\\" = cd.\\\"ConversationID\\\" WHERE cd.\\\"ID\\\" = \\\"ConversationDetailID\\\" AND (((c.\\\"AnchorType\\\" IS NULL OR c.\\\"LinkedEntityID\\\" IS NULL OR c.\\\"LinkedRecordID\\\" IS NULL) AND (c.\\\"UserID\\\" = '{{SupportScopeUserID}}' OR c.\\\"ID\\\" = '{{SupportScopeConversationID}}'))))\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
-      "ID": "e24a5ea9-74b7-41c0-8222-6617eaa6658d"
+      "ID": "E24A5EA9-74B7-41C0-8222-6617EAA6658D"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T23:21:59.623Z",
+      "checksum": "ba9833c5d5f2a9a4c39dcb0ccbb59421fdf111e3d5c0a44d0e9f7de9a6d49132"
     }
   },
   {
@@ -205,7 +277,11 @@
       "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"ConversationDetail\\\" cd INNER JOIN \\\"__mj\\\".\\\"Conversation\\\" c ON c.\\\"ID\\\" = cd.\\\"ConversationID\\\" WHERE cd.\\\"ID\\\" = \\\"ConversationDetailID\\\" AND (((c.\\\"AnchorType\\\" IS NULL OR c.\\\"LinkedEntityID\\\" IS NULL OR c.\\\"LinkedRecordID\\\" IS NULL) AND (c.\\\"UserID\\\" = '{{SupportScopeUserID}}' OR c.\\\"ID\\\" = '{{SupportScopeConversationID}}'))))\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
-      "ID": "6d3fe98d-cf5c-4800-9192-877e3c4c5eee"
+      "ID": "6D3FE98D-CF5C-4800-9192-877E3C4C5EEE"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T23:21:59.681Z",
+      "checksum": "1569fdbc25a3efa41f9ee6aaf7393518bda7c340d0f2f777ab8c88ee693b4a93"
     }
   },
   {
@@ -216,7 +292,11 @@
       "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"UserID\\\" = '{{UserID}}' OR \\\"AgentChannelID\\\" IN (SELECT c.\\\"ID\\\" FROM \\\"__mj\\\".\\\"Conversation\\\" c WHERE c.\\\"UserID\\\" = '{{UserID}}') OR \\\"AgentChannelID\\\" IN (SELECT acp.\\\"AgentChannelID\\\" FROM \\\"__mj\\\".\\\"AgentChannelParticipant\\\" acp WHERE acp.\\\"UserID\\\" = '{{UserID}}'))\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
-      "ID": "77bdb024-9d7f-4f50-92d6-139bd7f14551"
+      "ID": "77BDB024-9D7F-4F50-92D6-139BD7F14551"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T23:21:59.740Z",
+      "checksum": "6b8981649d06c483eee6957f1d303b110fa0b153bcef493894083bee1c75d01d"
     }
   },
   {
@@ -227,7 +307,11 @@
       "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"UserID\\\" = '{{UserID}}' OR \\\"AgentChannelID\\\" IN (SELECT c.\\\"ID\\\" FROM \\\"__mj\\\".\\\"Conversation\\\" c WHERE c.\\\"UserID\\\" = '{{UserID}}'))\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
-      "ID": "b78f43de-de76-4fa3-b8f8-1bf84a11f1b7"
+      "ID": "B78F43DE-DE76-4FA3-B8F8-1BF84A11F1B7"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T23:21:59.798Z",
+      "checksum": "4e651ee608a3e402c0ca76331d821f73f44e66ef01e75f6c630bb3a3b399f8f5"
     }
   },
   {
@@ -238,7 +322,11 @@
       "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"UserID\\\" = '{{UserID}}'\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
-      "ID": "16050ea0-f8da-4479-b4c8-4c7ca5a707ca"
+      "ID": "16050EA0-F8DA-4479-B4C8-4C7CA5A707CA"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T23:21:59.867Z",
+      "checksum": "87ff5f71e3a3e3070140f630a15b821d7d8fef80a86b1fed994746cec77b34ed"
     }
   },
   {
@@ -249,7 +337,11 @@
       "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"UserID\\\" = '{{UserID}}'\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
-      "ID": "d7114066-7a70-428e-a2a4-198f7420cb17"
+      "ID": "D7114066-7A70-428E-A2A4-198F7420CB17"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T23:21:59.950Z",
+      "checksum": "afcb5ffa5c4f5941fed560f2be5a5c4fc78ea9457ca30de91d79e474ee06c436"
     }
   }
 ]

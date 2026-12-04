@@ -25,14 +25,23 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '../../../..');
 
 describe('Sensitive RLS filter generator, formatting, rule hashing, and SupportScope isolation (W3, W5, W7, #1005)', () => {
-    it('W7: checked-in .sensitive-entity-rls-filters.json matches generate-sensitive-rls-filters.mjs byte-for-byte', async () => {
+    it('W7: checked-in .sensitive-entity-rls-filters.json matches generate-sensitive-rls-filters.mjs (ignoring sync metadata)', async () => {
         const generatorPath = path.join(REPO_ROOT, 'metadata/row-level-security-filters/generate-sensitive-rls-filters.mjs');
         const targetPath = path.join(REPO_ROOT, 'metadata/row-level-security-filters/.sensitive-entity-rls-filters.json');
         const mod = (await import(pathToFileURL(generatorPath).href)) as {
             BuildSensitiveRLSFilterRecords: () => unknown[];
         };
         const expected = `${JSON.stringify(mod.BuildSensitiveRLSFilterRecords(), null, 2)}\n`;
-        const actual = fs.readFileSync(targetPath, 'utf8');
+        const parsedActual = (
+            JSON.parse(fs.readFileSync(targetPath, 'utf8')) as Array<{
+                fields: Record<string, unknown>;
+                primaryKey: { ID: string };
+            }>
+        ).map(({ fields, primaryKey }) => ({
+            fields,
+            primaryKey: { ID: String(primaryKey.ID).toUpperCase() },
+        }));
+        const actual = `${JSON.stringify(parsedActual, null, 2)}\n`;
         expect(actual).toBe(expected);
     });
 
