@@ -343,5 +343,20 @@
       "lastModified": "2026-12-03T23:21:59.950Z",
       "checksum": "afcb5ffa5c4f5941fed560f2be5a5c4fc78ea9457ca30de91d79e474ee06c436"
     }
+  },
+  {
+    "fields": {
+      "Name": "UI: User Connected Accounts - Owner Rows",
+      "Description": "Restricts UserConnectedAccount rows strictly to the owning user.",
+      "FilterText": "[UserID] = '{{UserID}}'",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"UserID\\\" = '{{UserID}}'\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "91f4d2c8-3a67-4e51-b8d2-6e4c1a9f7031"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T21:12:11.790Z",
+      "checksum": "d598e4c25ca78d7539183a6864d06b81e0f09c73b5c384f09cc86a8a21311fe1"
+    }
   }
 ]

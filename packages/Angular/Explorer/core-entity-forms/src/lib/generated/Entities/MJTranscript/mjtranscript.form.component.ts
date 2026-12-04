@@ -20,6 +20,7 @@ export class MJTranscriptFormComponent extends BaseFormComponent {
             { sectionKey: 'ownershipAndVisibility', sectionName: 'Ownership and Visibility', isExpanded: true },
             { sectionKey: 'hostContext', sectionName: 'Host Context', isExpanded: true },
             { sectionKey: 'metricsAndContent', sectionName: 'Metrics and Content', isExpanded: true },
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false },
             { sectionKey: 'mJTranscriptionRuns', sectionName: 'Transcription Runs', isExpanded: false },
             { sectionKey: 'mJTranscriptSegments', sectionName: 'Transcript Segments', isExpanded: false },

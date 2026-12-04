@@ -161,6 +161,9 @@ export * from './custom/MJTaskEntityServer.server';
 export * from './custom/MJTaskDependencyEntityServer.server';
 export * from './custom/MJNotetakerRecordingShardEntityServer.server';
 export * from './custom/MJNotetakerSessionEntityServer.server';
+export * from './custom/MJTranscriptEntityServer.server';
+export * from './custom/MJUserConnectedAccountEntityServer.server';
+export * from './custom/MJUserConnectedAccountTokenEntityServer.server';
 export {
     ARTIFACT_POST_RUN_VIEW_PROTECTED_ENTITIES,
     RegisterArtifactPostRunViewProtectedEntityRegistry,
@@ -179,6 +182,8 @@ export {
 
 import { RegisterArtifactPostRunViewProtectedEntityRegistry } from './custom/ArtifactSecurityHookHelpers';
 import { RegisterSpreadsheetServerWorkerRunner } from './custom/SpreadsheetWorkerRunner';
+import { RegisterUserConnectedAccountReadSecurityHook } from './custom/MJUserConnectedAccountEntityServer.server';
+import { RegisterUserConnectedAccountTokenReadSecurityHook } from './custom/MJUserConnectedAccountTokenEntityServer.server';
 
 // Register all 9 artifact/collection PostRunView-protected entities at module load so
 // GenericDatabaseProvider / AgentDataPolicyGuard / ClientClauseScreen enforce fail-closed
@@ -187,3 +192,6 @@ RegisterArtifactPostRunViewProtectedEntityRegistry();
 // Isolate server-side .xlsx import/patch and workbook formula evaluation in a heap-bounded,
 // wall-clock-timed worker_threads Worker by default (R6-1).
 RegisterSpreadsheetServerWorkerRunner();
+// Fail-closed read-security hooks for per-user connected accounts and encrypted token vault.
+RegisterUserConnectedAccountReadSecurityHook();
+RegisterUserConnectedAccountTokenReadSecurityHook();
