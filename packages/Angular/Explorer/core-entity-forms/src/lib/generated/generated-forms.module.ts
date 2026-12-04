@@ -60,6 +60,7 @@ import { MJAIAgentStepPathFormComponent } from "./Entities/MJAIAgentStepPath/mja
 import { MJAIAgentStepTypeFormComponent } from "./Entities/MJAIAgentStepType/mjaiagentsteptype.form.component";
 import { MJAIAgentSuggestionFormComponent } from "./Entities/MJAIAgentSuggestion/mjaiagentsuggestion.form.component";
 import { MJAIAgentTypeFormComponent } from "./Entities/MJAIAgentType/mjaiagenttype.form.component";
+import { MJAIAgentUserPolicyCommunicationChannelFormComponent } from "./Entities/MJAIAgentUserPolicyCommunicationChannel/mjaiagentuserpolicycommunicationchannel.form.component";
 import { MJAIAgentUserPolicyFormComponent } from "./Entities/MJAIAgentUserPolicy/mjaiagentuserpolicy.form.component";
 import { MJAIArchitectureFormComponent } from "./Entities/MJAIArchitecture/mjaiarchitecture.form.component";
 import { MJAIBridgeAgentIdentityFormComponent } from "./Entities/MJAIBridgeAgentIdentity/mjaibridgeagentidentity.form.component";
@@ -174,6 +175,7 @@ import { MJCommunicationSenderFormComponent } from "./Entities/MJCommunicationSe
 import { MJCommunicationSenderPermissionFormComponent } from "./Entities/MJCommunicationSenderPermission/mjcommunicationsenderpermission.form.component";
 import { MJCommunicationSenderTypeFormComponent } from "./Entities/MJCommunicationSenderType/mjcommunicationsendertype.form.component";
 import { MJCommunicationSendingDomainFormComponent } from "./Entities/MJCommunicationSendingDomain/mjcommunicationsendingdomain.form.component";
+import { MJCommunicationSubscriptionFormComponent } from "./Entities/MJCommunicationSubscription/mjcommunicationsubscription.form.component";
 import { MJCommunicationSuppressionFormComponent } from "./Entities/MJCommunicationSuppression/mjcommunicationsuppression.form.component";
 import { MJCommunicationSuppressionPolicyFormComponent } from "./Entities/MJCommunicationSuppressionPolicy/mjcommunicationsuppressionpolicy.form.component";
 import { MJCompanyFormComponent } from "./Entities/MJCompany/mjcompany.form.component";
@@ -216,6 +218,7 @@ import { MJConversationDetailArtifactFormComponent } from "./Entities/MJConversa
 import { MJConversationDetailAttachmentFormComponent } from "./Entities/MJConversationDetailAttachment/mjconversationdetailattachment.form.component";
 import { MJConversationDetailFormComponent } from "./Entities/MJConversationDetail/mjconversationdetail.form.component";
 import { MJConversationDetailRatingFormComponent } from "./Entities/MJConversationDetailRating/mjconversationdetailrating.form.component";
+import { MJConversationDetailSourceTypeFormComponent } from "./Entities/MJConversationDetailSourceType/mjconversationdetailsourcetype.form.component";
 import { MJConversationFormComponent } from "./Entities/MJConversation/mjconversation.form.component";
 import { MJConversationSkillFormComponent } from "./Entities/MJConversationSkill/mjconversationskill.form.component";
 import { MJConversationTypeFormComponent } from "./Entities/MJConversationType/mjconversationtype.form.component";
@@ -1169,10 +1172,12 @@ export class GeneratedForms_SubModule_19 { }
 @NgModule({
 declarations: [
     MJAIAgentPersonaFormComponent,
+    MJAIAgentUserPolicyCommunicationChannelFormComponent,
     MJAIModalityFormComponent,
     MJAISkillSearchScopeFormComponent,
     MJArtifactGuestShareLinkFormComponent,
     MJCommunicationActivityFormComponent,
+    MJCommunicationSubscriptionFormComponent,
     MJCompanyIntegrationRunDetailFormComponent,
     MJConversationArtifactFormComponent,
     MJEntityIndexFormComponent,
@@ -1240,6 +1245,7 @@ declarations: [
     MJAIAgentConfigurationFormComponent,
     MJAPIKeyApplicationFormComponent,
     MJContentItemDuplicateFormComponent,
+    MJConversationDetailSourceTypeFormComponent,
     MJDashboardCategoryPermissionFormComponent,
     MJDiagnosticBundleFormComponent,
     MJDuplicateRunDetailFormComponent,
