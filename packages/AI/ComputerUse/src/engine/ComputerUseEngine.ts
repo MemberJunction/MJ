@@ -78,6 +78,7 @@ import {
     EntryUrlMatches,
     ClassifyTargetIdentity,
     DescribeReplayedStep,
+    REPLAY_STEP_NOT_DONE,
     ReplayScreenshotDepth,
     TargetIdentity,
     EvaluatePostcondition,
@@ -1774,7 +1775,7 @@ export class ComputerUseEngine {
         step.UrlBefore = this.browserAdapter.CurrentUrl;
         step.Url = step.UrlBefore;
         step.UrlAfter = step.UrlBefore;
-        step.ControllerReasoning = `[replay] ${traceStep.Instruction}`;
+        step.ControllerReasoning = REPLAY_STEP_NOT_DONE;
         context.CurrentUrl = step.UrlBefore;
         return step;
     }
@@ -1860,6 +1861,7 @@ export class ComputerUseEngine {
             result.Outcome = 'healed';
             result.Detail = `healed after: ${reason}`;
             step.UrlAfter = this.browserAdapter.CurrentUrl;
+            step.ControllerReasoning = DescribeReplayedStep(trace.Steps[index]);
             context.CurrentUrl = step.UrlAfter;
         } else {
             result.Outcome = 'diverged';

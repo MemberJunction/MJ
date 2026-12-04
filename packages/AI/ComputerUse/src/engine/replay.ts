@@ -239,10 +239,14 @@ export function ReplayScreenshotDepth(configuredDepth: number, stepCount: number
     return Math.max(configuredDepth, Math.min(stepCount + 1, MAX_REPLAY_JUDGE_FRAMES));
 }
 
+/** Step text of a replayed step whose action has not completed. */
+export const REPLAY_STEP_NOT_DONE = '[replay] NOT DONE: the action of this step did not complete.';
+
 /**
- * Describes a replayed step for the judge. The completed action comes first, as a
- * fact, because the recorded instruction is written as a plan and a judge reads a
- * plan as work that is not done. Typed text is left out.
+ * Describes a replayed step for the judge: the action that replay completed, as a
+ * fact. The reasoning of the recording run is left out, because it often claims a
+ * checkpoint, and the judge must confirm a checkpoint only on what the screen shows.
+ * Typed text is left out.
  */
 export function DescribeReplayedStep(traceStep: TraceStep): string {
     const action = traceStep.Action;
@@ -272,7 +276,7 @@ export function DescribeReplayedStep(traceStep: TraceStep): string {
         default:
             done = `did the recorded action (${action.Method})`;
     }
-    return `[replay] DONE: ${done}. This action was executed and it succeeded. Intent recorded in the passing run: ${traceStep.Instruction}`;
+    return `[replay] DONE: ${done}. This action was executed and it succeeded.`;
 }
 
 /** How the live element at a recorded selector compares with the recorded element. */

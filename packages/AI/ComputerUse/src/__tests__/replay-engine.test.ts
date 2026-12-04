@@ -959,6 +959,59 @@ describe('ComputerUseEngine.Replay — tour sections that are still pending at t
     });
 });
 
+describe('ComputerUseEngine.Replay — what the judge reads about the replayed steps', () => {
+    /**
+     * The recording run's reasoning often claims a checkpoint ("verifying checkpoint
+     * (1) panel"). A judge that reads that claim confirms the checkpoint on it, not
+     * on the screen, so replay gives the judge only what replay did.
+     */
+    class SummaryRecordingJudgeEngine extends ComputerUseEngine {
+        public summaries: string[] = [];
+        protected async executeJudgePrompt(r: JudgePromptRequest): Promise<JudgePromptResponse> {
+            this.summaries.push(r.StepSummary ?? '');
+            const resp = new JudgePromptResponse();
+            resp.RawResponse = JSON.stringify({ done: true, confidence: 0.9, reason: 'met' });
+            return resp;
+        }
+    }
+
+    it('gives the judge no reasoning of the recording run, for a step that hit or healed', async () => {
+        const engine = new SummaryRecordingJudgeEngine();
+        const adapter = new FakeAdapter();
+        adapter.visible.set('#tile3', true);
+        adapter.visible.set('#tile9', true);
+        adapter.visible.set('#open', true);
+        adapter.clickNavigates.set('#tile9', 'http://localhost:4200/app/studio');
+        const lists = Object.assign(new InteractiveElement(), { Index: 0, Role: 'link', Name: 'Lists', Selector: '#tile3' });
+        const studio = Object.assign(new InteractiveElement(), { Index: 1, Role: 'link', Name: 'Predictive Studio', Selector: '#tile9' });
+        adapter.elements = [lists];
+        adapter.allElements = [lists, studio];
+        engine.SetBrowserAdapter(adapter);
+
+        const healed = clickStep('#tile3', { postUrl: '/app/studio' });
+        healed.Action.Target = Object.assign(new TraceTarget(), { Selector: '#tile3', Role: 'link', Name: 'Predictive Studio' });
+        healed.Instruction = 'RECORDED REASONING 1: the studio tile is visible, verifying checkpoint (1) panel';
+        const hit = clickStep('#open');
+        hit.Instruction = 'RECORDED REASONING 2: the panel is open, verifying checkpoint (1) panel';
+        const t = trace([healed, hit]);
+        t.EndCheckpoints = ['panel'];
+        const params = baseParams();
+        params.BrowserConfig!.ActionTimeoutMs = 4000;
+        params.AppProfile!.Settle!.MaxWaitMs = 10;
+        const cp = new RunCheckpoint();
+        cp.Name = 'panel';
+        cp.VisualCriteria = ['the panel is open'];
+        params.Checkpoints = [cp];
+
+        const result = await engine.Replay(t, params);
+
+        expect(result.Replay?.Steps.map(s => s.Outcome)).toEqual(['healed', 'hit']);
+        expect(engine.summaries.length).toBeGreaterThan(0);
+        expect(engine.summaries.join('\n')).not.toContain('RECORDED REASONING');
+        expect(engine.summaries.at(-1)).toContain('DONE: clicked link "Predictive Studio"');
+    });
+});
+
 describe('ComputerUseEngine.Replay — a tour section that its recorded frame or the end state does not show', () => {
     /**
      * The judge confirms a section only on a frame where it is on screen. A recorded

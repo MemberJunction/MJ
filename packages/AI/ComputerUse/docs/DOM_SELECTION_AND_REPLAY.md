@@ -118,6 +118,8 @@ A test with checkpoints walks several sections, and each section is on screen fo
 
 A checkpoint whose own frame did not confirm it takes the order 1, 2, 3. A checkpoint with no own frame takes 3, then 2, because the end state is the real frame of the last section and needs no extra call. So a recorded frame that is one step off, or a section the recording confirmed only at the end, does not fail a replay whose frames show every section.
 
+The judge reads the screenshots and what replay did at each step (for example `[replay] DONE: clicked button "Save"`). It does not read the reasoning of the recording run, which often claims a checkpoint ("verifying checkpoint (4) …"). So a checkpoint passes only when a screenshot shows it, and a criterion that no screenshot can show (a part below the fold that the script never scrolls to, or two states at once) fails until its criterion or its script changes.
+
 ---
 
 ## Part 4 — When a selector goes stale: the heal ladder

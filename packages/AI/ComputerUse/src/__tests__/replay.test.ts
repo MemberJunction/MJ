@@ -565,14 +565,14 @@ describe('ClassifyTargetIdentity', () => {
 });
 
 describe('DescribeReplayedStep', () => {
-    it('states the completed click and its target as a fact, then the recorded intent', () => {
+    it('states the completed click and its target as a fact, without the reasoning of the recording run', () => {
         const s = withTarget({ Method: 'click' }, '#t');
         s.Action.Target!.Role = 'button';
         s.Action.Target!.Name = 'Toggle auto-refresh';
         s.Instruction = 'First signal the checkpoint. Then, click the toggle.';
         const text = DescribeReplayedStep(s);
         expect(text.startsWith('[replay] DONE: clicked button "Toggle auto-refresh".')).toBe(true);
-        expect(text).toContain('First signal the checkpoint');
+        expect(text).not.toContain('First signal the checkpoint');
     });
 
     it('names the modifier keys held during a click', () => {
