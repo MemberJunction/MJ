@@ -340,7 +340,7 @@ in `metadata/queries/` (PS's pattern: `predictive-studio-lock-agent-session.sql`
 
 ### Task 15: Guide and READMEs match what ships
 
-- [ ] Correct `PREDICTIVE_STUDIO_GUIDE.md` §12.6/§12.7 (chat and inbox approval as now built), §16.8/§20 (scoring is set up in Models in Production → Operate; remove the non-existent file reference), the agent's status in `guides/README.md` and `packages/AI/PredictiveStudio/Engine/README.md`; add M1–M4 behaviour. Check: every changed claim names the code or UI that backs it. Commit `docs(ps): the guide matches what ships`.
+- [x] Correct `PREDICTIVE_STUDIO_GUIDE.md` §12.6/§12.7 (chat and inbox approval as now built), §16.8/§20 (scoring is set up in Models in Production → Operate; remove the non-existent file reference), the agent's status in `guides/README.md` and `packages/AI/PredictiveStudio/Engine/README.md`; add M1–M4 behaviour. Check: every changed claim names the code or UI that backs it. Commit `docs(ps): the guide matches what ships`.
 
 ### Task 16: Program records and gate waivers (plans repo + MJ plan)
 
