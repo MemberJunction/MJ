@@ -13,12 +13,14 @@
 
 import { WebClient, type KnownBlock } from '@slack/web-api';
 import { ExecuteAgentResult, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
-import { LogError, LogStatus } from '@memberjunction/core';
+import { LogError, LogStatus, LogWarning } from '@memberjunction/core';
+import { MessagingBotEngine } from '@memberjunction/core-entities';
 import { SanitizeForLog } from '@memberjunction/global';
 import { BaseMessagingAdapter, type UploadableFile } from '../base/BaseMessagingAdapter.js';
-import { IncomingMessage, FormattedResponse, MessagingAdapterSettings, AgentResponseMetadata } from '../base/types.js';
+import { IncomingMessage, FormattedResponse, MessagingAdapterSettings, AgentResponseMetadata, AgentIdentity } from '../base/types.js';
 import { BuildRichResponse, BuildErrorBlocks, BuildAgentContextBlock, BuildDivider } from './slack-block-builder.js';
 import { MarkdownToBlocks } from './slack-formatter.js';
+import { AgentIconURL } from './slack-agent-icon-route.js';
 
 /**
  * Slack-specific adapter that implements all platform operations
@@ -74,6 +76,9 @@ export class SlackAdapter extends BaseMessagingAdapter {
      * 3,900 leaves room for the truncation notice appended below.
      */
     private static readonly MAX_TEXT_LENGTH = 3_900;
+
+    /** The public URL of the agent icon route, or null to send the agent's https logo. */
+    private agentIconBaseURL: string | null = null;
 
     protected get PlatformName(): string { return 'Slack'; }
 
@@ -490,7 +495,39 @@ export class SlackAdapter extends BaseMessagingAdapter {
 
     /** Build identity params from an agent entity. */
     private buildSlackIdentityParams(agent: MJAIAgentEntityExtended): Record<string, string> {
-        return this.buildIdentityParams(agent.Name, agent.LogoURL);
+        return this.buildSlackIdentityParamsFromIdentity(this.buildAgentIdentity(agent));
+    }
+
+    /**
+     * Sends agent icons from MJAPI's icon route (`baseURL`), or the agent's https logo when null.
+     * Loads the publisher details for the icon color.
+     */
+    public async UseAgentIconRoute(baseURL: string | null): Promise<void> {
+        if (baseURL) {
+            try {
+                await MessagingBotEngine.Instance.Config(false, this.fallbackContextUser ?? undefined);
+            } catch (error) {
+                LogWarning(`Slack: agent icons use the default color, because the Teams publisher details could not load: ${error instanceof Error ? error.message : String(error)}`);
+            }
+        }
+        this.agentIconBaseURL = baseURL;
+    }
+
+    /** The publisher accent color, or null. */
+    public IconAccentColor(): string | null {
+        try {
+            return MessagingBotEngine.Instance.TeamsPublisherDetails?.AccentColor ?? null;
+        } catch {
+            return null;
+        }
+    }
+
+    protected override buildAgentIdentity(agent: MJAIAgentEntityExtended): AgentIdentity {
+        if (!this.agentIconBaseURL) {
+            return super.buildAgentIdentity(agent);
+        }
+        const iconAgent = { ID: agent.ID, Name: agent.Name ?? 'Agent', LogoURL: agent.LogoURL ?? null, IconClass: agent.IconClass ?? null };
+        return { Name: iconAgent.Name, IconURL: AgentIconURL(this.agentIconBaseURL, iconAgent, this.IconAccentColor()) };
     }
 
     /** Build identity params from an AgentIdentity object. */

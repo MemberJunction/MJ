@@ -43,7 +43,7 @@
 import express, { Application, Request, Response, Router } from 'express';
 import { WebClient } from '@slack/web-api';
 import { rateLimit } from 'express-rate-limit';
-import { RegisterClass, SanitizeForLog } from '@memberjunction/global';
+import { RegisterClass, SanitizeForLog, UUIDsEqual } from '@memberjunction/global';
 import { LogError, LogStatus } from '@memberjunction/core';
 import { SocketModeClient } from '@slack/socket-mode';
 import {
@@ -51,12 +51,21 @@ import {
     ServerExtensionConfig,
     ServerExtensionPhase,
     ExtensionInitResult,
-    ExtensionHealthResult
+    ExtensionHealthResult,
+    ServerExtensionInitContext
 } from '@memberjunction/server-extensions-core';
+import { AIEngineBase } from '@memberjunction/ai-engine-base';
+import { GetAgentIcons } from '@memberjunction/teams-app-manifest';
 import { SlackAdapter } from './SlackAdapter.js';
 import { MessagingAdapterSettings, RequestWithRawBody, WebhookRateLimitSettings } from '../base/types.js';
 import { VerifySlackSignature } from './slack-routes.js';
 import { HandleSlackInteraction } from './slack-interactivity.js';
+import {
+    AGENT_ICON_ROUTE_SEGMENT,
+    AgentIconBaseURL,
+    CreateAgentIconHandler,
+    type AgentIconRouteDeps,
+} from './slack-agent-icon-route.js';
 
 /** Returns a request-supplied value as one length-capped line for a log message. */
 function logValue(value: unknown): string {
@@ -279,12 +288,21 @@ export class SlackMessagingExtension extends BaseServerExtension {
         slashRouter.post('/', this.handleSlashCommand.bind(this));
         app.use(config.RootPath + '/slash', slashRouter);
 
+        // Public agent icon route: Slack downloads icon_url images with no login.
+        const iconRouter = Router();
+        if (limiter.length > 0) {
+            iconRouter.use(...limiter);
+        }
+        iconRouter.get('/:file', CreateAgentIconHandler(this.agentIconDeps()));
+        app.use(config.RootPath + AGENT_ICON_ROUTE_SEGMENT, iconRouter);
+
         app.use(config.RootPath, router);
 
         const registeredRoutes = [
             `POST ${config.RootPath}`,
             `POST ${config.RootPath}/interact`,
             `POST ${config.RootPath}/slash`,
+            `GET ${config.RootPath}${AGENT_ICON_ROUTE_SEGMENT}/:agentID.png`,
         ];
 
         return {
@@ -292,6 +310,25 @@ export class SlackMessagingExtension extends BaseServerExtension {
             Message: `Slack extension loaded (HTTP mode) for agent ${settings.DefaultAgentName}`,
             RegisteredRoutes: registeredRoutes,
             Service: this.adapter ?? undefined
+        };
+    }
+
+    /** Sends agent icons from the icon route when MJAPI's public URL uses https (HTTP mode only). */
+    async OnAllExtensionsMounted(context: ServerExtensionInitContext): Promise<void> {
+        if (this.connectionMode !== 'http' || !this.adapter) {
+            return;
+        }
+        await this.adapter.UseAgentIconRoute(AgentIconBaseURL(context.publicUrl, context.apiRootPath, context.config.RootPath));
+    }
+
+    private agentIconDeps(): AgentIconRouteDeps {
+        return {
+            FindActiveAgent: (agentID) => {
+                const agent = AIEngineBase.Instance.Agents.find((candidate) => UUIDsEqual(candidate.ID, agentID) && candidate.Status === 'Active');
+                return agent ? { ID: agent.ID, Name: agent.Name ?? 'Agent', LogoURL: agent.LogoURL ?? null, IconClass: agent.IconClass ?? null } : null;
+            },
+            AccentColor: () => this.adapter?.IconAccentColor() ?? null,
+            GetIcons: (request) => GetAgentIcons(request),
         };
     }
 

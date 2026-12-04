@@ -97,7 +97,8 @@ vi.mock('../slack/slack-interactivity.js', () => ({
 
 import { SlackMessagingExtension } from '../slack/SlackMessagingExtension.js';
 import { VerifySlackSignature } from '../slack/slack-routes.js';
-import { ServerExtensionConfig } from '@memberjunction/server-extensions-core';
+import { ServerExtensionConfig, ServerExtensionInitContext } from '@memberjunction/server-extensions-core';
+import { SlackAdapter } from '../slack/SlackAdapter.js';
 
 // ─── Test helpers ────────────────────────────────────────────────────────────
 
@@ -126,6 +127,11 @@ function createConfig(overrides: Record<string, unknown> = {}): ServerExtensionC
             ...overrides,
         }
     } as ServerExtensionConfig;
+}
+
+/** The context MJServer passes to `OnAllExtensionsMounted`. */
+function createMountedContext(app: Application, config: ServerExtensionConfig, publicUrl: string): ServerExtensionInitContext {
+    return { app, config, publicUrl, apiRootPath: '', services: {} as ServerExtensionInitContext['services'], phase: 'post-auth' };
 }
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
@@ -167,7 +173,12 @@ describe('SlackMessagingExtension', () => {
 
             expect(result.Success).toBe(true);
             expect(result.Message).toContain('Slack extension loaded (HTTP mode)');
-            expect(result.RegisteredRoutes).toEqual(['POST /webhook/slack', 'POST /webhook/slack/interact', 'POST /webhook/slack/slash']);
+            expect(result.RegisteredRoutes).toEqual([
+                'POST /webhook/slack',
+                'POST /webhook/slack/interact',
+                'POST /webhook/slack/slash',
+                'GET /webhook/slack/agent-icons/:agentID.png',
+            ]);
         });
 
         it('should mount router on the configured root path', async () => {
@@ -202,6 +213,39 @@ describe('SlackMessagingExtension', () => {
 
             expect(result.Success).toBe(false);
             expect(result.Message).toContain('Failed to initialize Slack extension');
+        });
+    });
+
+    describe('agent icons', () => {
+        it('mounts the public icon route in HTTP mode', async () => {
+            const app = createMockApp();
+            await extension.Initialize(app, createConfig());
+
+            expect(app.use).toHaveBeenCalledWith('/webhook/slack/agent-icons', expect.anything());
+        });
+
+        it('uses the icon route when the public URL is https', async () => {
+            const useRoute = vi.spyOn(SlackAdapter.prototype, 'UseAgentIconRoute').mockResolvedValue(undefined);
+            const app = createMockApp();
+            const config = createConfig();
+            await extension.Initialize(app, config);
+
+            await extension.OnAllExtensionsMounted(createMountedContext(app, config, 'https://mj.example.org'));
+
+            expect(useRoute).toHaveBeenCalledWith('https://mj.example.org/webhook/slack/agent-icons');
+            useRoute.mockRestore();
+        });
+
+        it('sends no route URL when the public URL is not https', async () => {
+            const useRoute = vi.spyOn(SlackAdapter.prototype, 'UseAgentIconRoute').mockResolvedValue(undefined);
+            const app = createMockApp();
+            const config = createConfig();
+            await extension.Initialize(app, config);
+
+            await extension.OnAllExtensionsMounted(createMountedContext(app, config, 'http://localhost:4001'));
+
+            expect(useRoute).toHaveBeenCalledWith(null);
+            useRoute.mockRestore();
         });
     });
 

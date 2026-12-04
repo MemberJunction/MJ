@@ -80,6 +80,15 @@ export { SlackMessagingExtension } from './slack/SlackMessagingExtension.js';
 export { SlackAdapter } from './slack/SlackAdapter.js';
 export { MarkdownToBlocks, markdownToBlocks } from './slack/slack-formatter.js';
 export { VerifySlackSignature, verifySlackSignature } from './slack/slack-routes.js';
+export {
+    AgentIconBaseURL,
+    AgentIconURL,
+    AgentIconRequestFor,
+    CreateAgentIconHandler,
+    AGENT_ICON_MAX_AGE_SECONDS,
+    AGENT_ICON_ROUTE_SEGMENT,
+} from './slack/slack-agent-icon-route.js';
+export type { AgentIconAgent, AgentIconRouteDeps } from './slack/slack-agent-icon-route.js';
 export { HandleSlackInteraction, handleSlackInteraction, RegisterActiveForm, registerActiveForm } from './slack/slack-interactivity.js';
 export {
     BuildRichResponse, buildRichResponse,

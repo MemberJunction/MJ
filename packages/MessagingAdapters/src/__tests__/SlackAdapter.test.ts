@@ -96,6 +96,24 @@ vi.mock('@memberjunction/ai-engine-base', async (importOriginal) => {
     };
 });
 
+const botEngineMocks = vi.hoisted(() => ({
+    Config: vi.fn(),
+    publisherDetails: { value: null as { AccentColor?: string | null } | null },
+}));
+
+vi.mock('@memberjunction/core-entities', async (importOriginal) => {
+    const orig = await importOriginal<typeof import('@memberjunction/core-entities')>();
+    return {
+        ...orig,
+        MessagingBotEngine: {
+            Instance: {
+                Config: botEngineMocks.Config,
+                get TeamsPublisherDetails() { return botEngineMocks.publisherDetails.value; },
+            },
+        },
+    };
+});
+
 vi.mock('@memberjunction/ai-agents', () => ({
     AgentRunner: vi.fn().mockImplementation(() => ({
         RunAgent: vi.fn().mockResolvedValue({ success: true, payload: 'ok', agentRun: { Steps: [] } })
@@ -428,6 +446,53 @@ describe('SlackAdapter', () => {
             expect(self(adapter, 'UHUMAN001')).toBe(false);
             expect(self(adapter, '')).toBe(false);
             expect(self(adapter, undefined)).toBe(false);
+        });
+    });
+
+    describe('agent icons', () => {
+        const SAGE_ID = 'AAAAAAAA-0000-0000-0000-000000000001';
+
+        async function sentIdentity(adapter: SlackAdapter, logoURL: string | null): Promise<Record<string, unknown>> {
+            const agent = { ID: SAGE_ID, Name: 'Sage', LogoURL: logoURL, IconClass: 'fa-solid fa-brain' };
+            const show = (adapter as unknown as {
+                showTypingIndicator(message: unknown, agent: unknown): Promise<void>
+            }).showTypingIndicator.bind(adapter);
+            await show({ ChannelID: 'C1', MessageID: 'm1', ThreadID: null }, agent);
+            return mocks.postMessage.mock.calls[mocks.postMessage.mock.calls.length - 1][0] as Record<string, unknown>;
+        }
+
+        beforeEach(() => {
+            botEngineMocks.Config.mockReset().mockResolvedValue(undefined);
+            botEngineMocks.publisherDetails.value = null;
+        });
+
+        it('sends the icon route URL when the route is in use', async () => {
+            const adapter = await createInitializedAdapter();
+            await adapter.UseAgentIconRoute('https://mj.example.org/webhook/slack/agent-icons');
+
+            const params = await sentIdentity(adapter, null);
+
+            expect(params.username).toBe('Sage');
+            expect(params.icon_url).toMatch(new RegExp(`^https://mj\\.example\\.org/webhook/slack/agent-icons/${SAGE_ID}\\.png\\?v=[0-9a-f]{16}$`));
+        });
+
+        it('sends the https logo when the route is not in use', async () => {
+            const adapter = await createInitializedAdapter();
+            await adapter.UseAgentIconRoute(null);
+
+            const params = await sentIdentity(adapter, 'https://cdn.example.org/sage.png');
+
+            expect(params.icon_url).toBe('https://cdn.example.org/sage.png');
+        });
+
+        it('sends no icon for an http logo when the route is not in use', async () => {
+            const adapter = await createInitializedAdapter();
+            await adapter.UseAgentIconRoute(null);
+
+            const params = await sentIdentity(adapter, 'http://cdn.example.org/sage.png');
+
+            expect(params.username).toBe('Sage');
+            expect(params).not.toHaveProperty('icon_url');
         });
     });
 
