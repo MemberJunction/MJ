@@ -271,18 +271,8 @@ export class RubricEngine {
         }
         const result = done.output?.result;
         const answers = done.output?.answers ?? [];
-        let costUSD: number | undefined;
-        const evalMeta = (done.evaluation as { metadata?: Record<string, unknown>; evaluatorMetadataJson?: string | null });
-        if (typeof evalMeta.metadata?.CostUSD === 'number' && Number.isFinite(evalMeta.metadata.CostUSD)) {
-            costUSD = evalMeta.metadata.CostUSD;
-        } else if (evalMeta.evaluatorMetadataJson) {
-            try {
-                const parsed = JSON.parse(evalMeta.evaluatorMetadataJson) as Record<string, unknown>;
-                if (typeof parsed?.CostUSD === 'number' && Number.isFinite(parsed.CostUSD)) {
-                    costUSD = parsed.CostUSD;
-                }
-            } catch { /* ignore malformed metadata json */ }
-        }
+        const runCost = done.output?.metadata?.CostUSD;
+        const costUSD = typeof runCost === 'number' && Number.isFinite(runCost) && runCost > 0 ? runCost : undefined;
         return {
             evaluationId: done.evaluation.id,
             score: result?.normalizedScore ?? null,

@@ -118,7 +118,7 @@ export class LLMRubricEvaluator extends BaseRubricEvaluator {
                     ModelID: settings.ModelID, ModelSelection: settings.ModelSelection,
                 });
                 if (output.PromptRunID) promptRunIds.push(output.PromptRunID);
-                if (typeof output.Cost === 'number' && Number.isFinite(output.Cost)) {
+                if (typeof output.Cost === 'number' && Number.isFinite(output.Cost) && output.Cost > 0) {
                     costAccumulator.total += output.Cost;
                     costAccumulator.hasCost = true;
                 }
