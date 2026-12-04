@@ -1,5 +1,6 @@
 export * from './transcript-parsing';
 export * from './meeting-provider-credentials';
+export * from './transcript-persistence-store';
 export * from './base-transcript-source';
 export * from './zoom-transcript-source';
 export * from './teams-transcript-source';
