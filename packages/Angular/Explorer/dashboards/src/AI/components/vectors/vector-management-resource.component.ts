@@ -1583,10 +1583,6 @@ export class VectorManagementResourceComponent extends BaseResourceComponent imp
     }
 
     /**
-     * Populate required foreign key fields on an Entity Document before saving.
-     * Throws if prerequisites are not met.
-     */
-    /**
      * Warns (does not block) when the document being saved as an active Search document is not the
      * entity's only one: search reads just the oldest, so the other's vectors are never searched.
      */
@@ -1597,6 +1593,10 @@ export class VectorManagementResourceComponent extends BaseResourceComponent imp
         }
     }
 
+    /**
+     * Populate required foreign key fields on an Entity Document before saving.
+     * Throws if prerequisites are not met.
+     */
     private async populateEntityDocumentFKs(entityDoc: MJEntityDocumentEntity): Promise<void> {
         if (!this.PrerequisitesMet) {
             const missing: string[] = [];

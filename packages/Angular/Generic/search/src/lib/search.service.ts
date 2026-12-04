@@ -74,13 +74,13 @@ interface RecentSearchJson {
     ResultCount: number;
 }
 
+/** The facet category the results page filters match type under (values `text` and `meaning`). */
+export const MATCH_TYPE_FILTER_CATEGORY = 'Match type';
+
 /**
  * Multi-provider note: callers under a non-default provider should set
  * `service.Provider = component.ProviderToUse` before invoking any methods.
  */
-/** The facet category the results page filters match type under (values `text` and `meaning`). */
-export const MATCH_TYPE_FILTER_CATEGORY = 'Match type';
-
 @Injectable({ providedIn: 'root' })
 export class SearchService {
     private _provider: IMetadataProvider | null = null;

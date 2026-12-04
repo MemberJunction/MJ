@@ -1968,12 +1968,6 @@ export class EntityVectorSyncer extends VectorBase {
 }
 
 /**
- * Whether a finished run may prune orphaned Entity Record Documents. Only a run that paged every
- * record the document covers can tell an orphan from a record it did not look at: not a list run,
- * not one that started at an offset, not one whose paging stopped early, and not when the document
- * opts out with `Configuration.pipeline.pruneOrphans: false`.
- */
-/**
  * Why the seen set cannot be trusted for the prune, or null when it can: some page was read as a
  * user other than the run's own (another run on the same syncer replaced `CurrentUser`), so the
  * permission checks for the run's user say nothing about what those pages left out.
@@ -1987,6 +1981,12 @@ export function PagingUserDenial(pagingState: Pick<PagingState, 'PagedAs'>, cont
   return null;
 }
 
+/**
+ * Whether a finished run may prune orphaned Entity Record Documents. Only a run that paged every
+ * record the document covers can tell an orphan from a record it did not look at: not a list run,
+ * not one that started at an offset, not one whose paging stopped early, and not when the document
+ * opts out with `Configuration.pipeline.pruneOrphans: false`.
+ */
 export function ShouldPruneAfterRun(
   params: Pick<VectorizeEntityParams, 'listID' | 'StartingOffset'>,
   pagingState: Pick<PagingState, 'Completed'>,

@@ -41,8 +41,10 @@ function erdEntity(canDelete: boolean, deleteRowFilter = ''): unknown {
 function fakeProvider(existing: string[], failDelete: string[] = [], canDelete = true, deleteRowFilter = ''): { md: IMetadataProvider; deleted: string[] } {
   const rows = new Set(existing);
   const deleted: string[] = [];
+  const erd = erdEntity(canDelete, deleteRowFilter);
   const md = {
-    Entities: [erdEntity(canDelete, deleteRowFilter)],
+    Entities: [erd],
+    EntityByName: (name: string) => name.trim().toLowerCase() === erd.Name.toLowerCase() ? erd : undefined,
     GetEntityObject: async () => {
       let id = '';
       return {
@@ -173,7 +175,10 @@ describe('RemoveRecordDocuments', () => {
 describe('prune permission checks', () => {
   function providerWith(canDelete: boolean | null, deleteRowFilter = ''): IMetadataProvider {
     const entities = canDelete == null ? [] : [erdEntity(canDelete, deleteRowFilter)];
-    return { Entities: entities } as unknown as IMetadataProvider;
+    return {
+      Entities: entities,
+      EntityByName: (name: string) => entities.find(e => e.Name.toLowerCase() === name.trim().toLowerCase()),
+    } as unknown as IMetadataProvider;
   }
   function sourceEntity(rowFilter: string): EntityInfo {
     return { Name: 'Members', GetEffectiveRowFilterWhereClause: vi.fn(() => rowFilter) } as unknown as EntityInfo;

@@ -218,8 +218,10 @@ describe('PruneOrphanedRecordDocuments', () => {
     });
     const deleted: string[] = [];
     const syncer = new TestableSyncer();
+    const erd = { Name: 'MJ: Entity Record Documents', GetUserPermisions: () => ({ CanDelete: true }), GetEffectiveRowFilterWhereClause: () => '' };
     syncer.Provider = {
-      Entities: [{ Name: 'MJ: Entity Record Documents', GetUserPermisions: () => ({ CanDelete: true }), GetEffectiveRowFilterWhereClause: () => '' }],
+      Entities: [erd],
+      EntityByName: (name: string) => name.trim().toLowerCase() === erd.Name.toLowerCase() ? erd : undefined,
       GetEntityObject: async () => {
         let id = '';
         return { Load: async (k: string) => { id = k; return true; }, Delete: async () => { deleted.push(id); return true; } };
@@ -251,8 +253,10 @@ describe('UpsertEntityRecordDocumentBatch with duplicate rows for one record', (
     runViews.mockResolvedValueOnce([{ Success: true, Results: [older, newer] }]);
     const deleted: string[] = [];
     const syncer = new TestableSyncer();
+    const erd = { Name: 'MJ: Entity Record Documents', GetUserPermisions: () => ({ CanDelete: true }), GetEffectiveRowFilterWhereClause: () => '' };
     const md = {
-      Entities: [{ Name: 'MJ: Entity Record Documents', GetUserPermisions: () => ({ CanDelete: true }), GetEffectiveRowFilterWhereClause: () => '' }],
+      Entities: [erd],
+      EntityByName: (name: string) => name.trim().toLowerCase() === erd.Name.toLowerCase() ? erd : undefined,
       GetEntityObject: async () => {
         let id = '';
         return { Load: async (k: string) => { id = k; return true; }, Delete: async () => { deleted.push(id); return true; } };
@@ -274,8 +278,10 @@ describe('UpsertEntityRecordDocumentBatch with duplicate rows for one record', (
     runViews.mockResolvedValueOnce([{ Success: true, Results: [older, newer] }]);
     const deleted: string[] = [];
     const syncer = new TestableSyncer();
+    const erd = { Name: 'MJ: Entity Record Documents', GetUserPermisions: () => ({ CanDelete: false }), GetEffectiveRowFilterWhereClause: () => '' };
     const md = {
-      Entities: [{ Name: 'MJ: Entity Record Documents', GetUserPermisions: () => ({ CanDelete: false }), GetEffectiveRowFilterWhereClause: () => '' }],
+      Entities: [erd],
+      EntityByName: (name: string) => name.trim().toLowerCase() === erd.Name.toLowerCase() ? erd : undefined,
       GetEntityObject: async () => ({ Load: async () => true, Delete: async () => { deleted.push('x'); return true; } }),
     };
     (syncer as unknown as { TestMetadata: unknown }).TestMetadata = md;
@@ -378,8 +384,10 @@ function runFixture(perms: Permissions, onPage?: (syncer: EntityVectorSyncer, pa
     GetEffectiveRowFilterWhereClause: vi.fn(() => perms.erdDeleteFilter ?? ''),
   };
   const deleted: string[] = [];
+  const entities = [source, erd];
   const provider = {
-    Entities: [source, erd],
+    Entities: entities,
+    EntityByName: (name: string) => entities.find(e => e.Name.toLowerCase() === name.trim().toLowerCase()),
     ConfigData: { MJCoreSchemaName: '__mj' },
     GetEntityObject: async () => {
       let id = '';

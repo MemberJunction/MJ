@@ -50,7 +50,7 @@ const ENTITY_RECORD_DOCUMENTS = 'MJ: Entity Record Documents';
  */
 export function RecordDocumentDeleteDenial(user: UserInfo, provider?: IMetadataProvider): string | null {
   const md: IMetadataProvider = provider ?? Metadata.Provider;
-  const erdEntity = md.Entities.find(e => e.Name === ENTITY_RECORD_DOCUMENTS);
+  const erdEntity = md.EntityByName(ENTITY_RECORD_DOCUMENTS);
   if (!erdEntity) {
     return `entity "${ENTITY_RECORD_DOCUMENTS}" not found`;
   }
