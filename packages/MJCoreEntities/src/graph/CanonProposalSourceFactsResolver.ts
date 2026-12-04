@@ -50,6 +50,7 @@ import type {
     MJUserRoleEntity,
 } from '../generated/entity_subclasses';
 import {
+    GetActiveCanonExtractionReadMemo,
     INTERNAL_DOMAIN_WRITER_VERIFIED_SCHEMA_KEY,
     INTERNAL_SOURCE_RETRACTION_REQUEST_TYPE_ID,
     IsInDomainProposalWriterScope,
@@ -597,6 +598,7 @@ async function collectStage1RefsAndProposerOrThrow(
                 Fields: ['ID', 'UserID', 'SamplerStrategy', 'ProposalType', 'ApprovalRequestID'],
                 ExtraFilter: `[ID] = '${EscapeSQLString(trimmedProposalId)}'`,
                 MaxRows: 1,
+                SkipTotalRowCount: true,
                 ResultType: 'simple',
                 BypassCache: true,
             },
@@ -643,6 +645,7 @@ async function collectStage1RefsAndProposerOrThrow(
                 Fields: ['ID', 'Name', 'Email', 'FirstName', 'LastName', 'Type', 'IsActive'],
                 ExtraFilter: `[ID] = '${safeUid}'`,
                 MaxRows: 1,
+                SkipTotalRowCount: true,
                 ResultType: 'simple',
                 BypassCache: true,
             },
@@ -863,6 +866,7 @@ function buildStage2ReadSpecs(
                 Fields: ['ID', 'RequestTypeID', 'ResponseSchema'],
                 ExtraFilter: `[ID] = '${EscapeSQLString(persistedProposal.ApprovalRequestID.trim())}'`,
                 MaxRows: 1,
+                SkipTotalRowCount: true,
                 ResultType: 'simple',
                 BypassCache: true,
             },
@@ -1287,6 +1291,32 @@ export async function ResolveProposalSourceFactsOrThrow(
         };
     }
 
+    const isPurePendingDocSources =
+        !input.ProposalID?.trim() &&
+        Array.isArray(input.PendingSources) &&
+        (buckets.contentChunkIds.Size > 0 || buckets.contentItemIds.Size > 0) &&
+        buckets.noteIds.Size === 0 &&
+        buckets.conversationDetailIds.Size === 0 &&
+        buckets.agentRunIds.Size === 0 &&
+        buckets.conceptIds.Size === 0 &&
+        buckets.edgeIds.Size === 0 &&
+        buckets.entityMetadataIds.Size === 0 &&
+        !buckets.hasOpaqueOtherSource &&
+        !buckets.hasEmployeeStatementSource;
+    const extractionMemo = isPurePendingDocSources ? GetActiveCanonExtractionReadMemo() : null;
+    const docMemoKey =
+        extractionMemo && proposerUser?.ID
+            ? `${NormalizeUUID(proposerUser.ID)}|${(input.PendingSources ?? [])
+                  .map((s) => `${s.Kind}:${s.EntityID ?? ''}:${s.RecordID ?? ''}`)
+                  .join(',')}`
+            : null;
+    if (docMemoKey && extractionMemo) {
+        const cached = extractionMemo.PendingDocSourceFactsByKey.get(docMemoKey) as ResolvedProposalSourceFacts | undefined;
+        if (cached) {
+            return cached;
+        }
+    }
+
     const stage2Specs = buildStage2ReadSpecs(buckets, persistedProposal, provider);
     const [stage2Batch, readable, noteCreatorRows] = await Promise.all([
         runBatchedViewsOrThrow(stage2Specs, readUser, provider),
@@ -1350,7 +1380,7 @@ export async function ResolveProposalSourceFactsOrThrow(
         ...directResult.TrustTiers,
     ];
 
-    return {
+    const resolved: ResolvedProposalSourceFacts = {
         HasDocumentSource: contentResult.HasReadableDocumentSource,
         HasVerifiedNonEmployeeSource:
             contentResult.HasReadableDocumentSource || directResult.HasReadableApprovedGraphSource,
@@ -1367,4 +1397,8 @@ export async function ResolveProposalSourceFactsOrThrow(
         IsVerifiedSourceRetractionProposal: isVerifiedSourceRetractionProposal,
         DerivedTrustTierByPendingIndex: buildPendingSourceTrustMap(buckets, contentResult, directResult),
     };
+    if (docMemoKey && extractionMemo) {
+        extractionMemo.PendingDocSourceFactsByKey.set(docMemoKey, resolved);
+    }
+    return resolved;
 }

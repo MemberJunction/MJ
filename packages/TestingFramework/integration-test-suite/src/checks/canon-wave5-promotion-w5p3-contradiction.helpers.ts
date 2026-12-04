@@ -22,6 +22,8 @@ import {
     type MJAIAgentLearningCycleProposalEntity,
     type MJAIAgentRequestEntity,
     type MJAuditLogEntity,
+    type MJConversationDetailEntity,
+    type MJConversationEntity,
     type MJGraphConceptEntity,
     type MJGraphEdgeEntity,
     type MJGraphEntity,
@@ -33,7 +35,7 @@ import {
     type ICanonContradictionJudge,
     type ICanonContradictionNeighborFinder,
 } from '@memberjunction/content-pipeline';
-import { UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { NormalizeUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { Assert, AssertEqual } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext } from '@memberjunction/testing-integration';
 import {
@@ -427,6 +429,10 @@ export async function VerifyW5P3Slice56ContradictionSweep(
     const reopenedAttrs = JSON.parse(reopenedEdge.Attributes ?? '{}') as Record<string, unknown>;
     Assert(Array.isArray(reopenedAttrs['priorRejections']) && (reopenedAttrs['priorRejections'] as unknown[]).length >= 1, 'A67 (F1214): re-opened edge must preserve priorRejections history in Attributes');
 
+    // Finding 1230 (A67) & Decision A69 (Finding 1231)
+    await verifyExtractionEdgeFingerprintRejection(ctx, lookups, fixture, NeighborFinder, tracker);
+    await verifyA69RestrictedContradictionBlanking(ctx, lookups, fixture, suffix, tracker);
+
     // Finding 1217: direct RunCanonContradictionSweep call by unauthorized user MUST fail closed
     let unauthDirectThrew = false;
     try {
@@ -444,4 +450,259 @@ export async function VerifyW5P3Slice56ContradictionSweep(
     Assert(unauthDirectThrew, 'Finding 1217: direct RunCanonContradictionSweep must refuse callers lacking Use permission');
 
     await verifyActionAndSeededMetadata(ctx, fixture);
+}
+
+async function verifyExtractionEdgeFingerprintRejection(
+    ctx: IntegrationCheckContext,
+    lookups: Wave5Lookups,
+    fixture: SweepFixtureData,
+    neighborFinder: ICanonContradictionNeighborFinder,
+    tracker: Wave5TeardownTracker,
+): Promise<void> {
+    // Finding 1230 (A67): extraction-proposed Contradicts edge (created WITHOUT conceptContentFingerprints)
+    // gets fingerprints stamped on rejection, skips on unrelated __mj_UpdatedAt touch, and re-opens in place on edit.
+    const extractionEdge = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', ctx.User);
+    extractionEdge.NewRecord();
+    extractionEdge.GraphID = fixture.Graph.ID;
+    extractionEdge.EdgeTypeID = lookups.ContradictsEdgeTypeID;
+    extractionEdge.SourceEntityID = lookups.ConceptsEntityID;
+    extractionEdge.SourceRecordID = fixture.Unrelated[0].ID;
+    extractionEdge.TargetEntityID = lookups.ConceptsEntityID;
+    extractionEdge.TargetRecordID = fixture.Unrelated[1].ID;
+    extractionEdge.Status = 'Proposed';
+    extractionEdge.Origin = 'Inferred';
+    extractionEdge.Description = 'Extraction-proposed contradiction without initial fingerprints (F1230).';
+    Assert(await extractionEdge.Save(), `Finding 1230: failed creating extraction-proposed Contradicts edge: ${extractionEdge.LatestResult?.CompleteMessage ?? ''}`);
+    tracker.EdgeIDs.push(extractionEdge.ID);
+
+    const extEdgeSteward = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', fixture.Steward);
+    Assert(await extEdgeSteward.InnerLoad(CompositeKey.FromID(extractionEdge.ID)), 'Finding 1230: extraction edge must load as steward'); // first-pk-ok: MJ: Graph Edges single PK ID
+    extEdgeSteward.Status = 'Rejected';
+    Assert(
+        await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => extEdgeSteward.Save()),
+        `Finding 1230: steward must be able to reject extraction-proposed edge: ${extEdgeSteward.LatestResult?.CompleteMessage ?? ''}`,
+    );
+    const extAttrsAfterReject = JSON.parse(extEdgeSteward.Attributes ?? '{}') as Record<string, unknown>;
+    const extFps = extAttrsAfterReject['conceptContentFingerprints'] as Record<string, string> | undefined;
+    Assert(
+        Boolean(extFps && typeof extFps[NormalizeUUID(fixture.Unrelated[0].ID)] === 'string' && typeof extFps[NormalizeUUID(fixture.Unrelated[1].ID)] === 'string'),
+        'Finding 1230 (A67): rejecting an extraction-proposed Contradicts edge MUST stamp conceptContentFingerprints on Attributes',
+    );
+
+    // Touch non-judge ParentID on Unrelated[0] -> sweep MUST skip (not re-open!)
+    const extPairIds = new UUIDSet([fixture.Unrelated[0].ID, fixture.Unrelated[1].ID]);
+    const extJudge: ICanonContradictionJudge = {
+        JudgePair: async (req) => ({
+            RawPayload:
+                extPairIds.Has(req.ConceptA.ID) && extPairIds.Has(req.ConceptB.ID)
+                    ? { verdict: 'contradicts', confidence: 0.91, reason: 'Updated unrelated concept now conflicts.' }
+                    : { verdict: 'unrelated', confidence: 0.9, reason: 'Unrelated.' },
+            CostUSD: 0.001,
+            PromptRunID: null,
+            ModelID: lookups.ModelAID,
+        }),
+    };
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    const u0Touch = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
+    Assert(await u0Touch.InnerLoad(CompositeKey.FromID(fixture.Unrelated[0].ID)), 'Finding 1230: Unrelated[0] must load for non-judge touch'); // first-pk-ok: MJ: Graph Concepts single PK ID
+    u0Touch.ParentID = fixture.Unrelated[2].ID;
+    Assert(await u0Touch.Save(), `Finding 1230: failed touching ParentID on Unrelated[0]: ${u0Touch.LatestResult?.CompleteMessage ?? ''}`);
+
+    const extRunSkipped = await RunCanonContradictionSweep({
+        GraphID: fixture.Graph.ID,
+        ContextUser: ctx.User,
+        Provider: ctx.Provider,
+        TopK: SWEEP_TOP_K,
+        NeighborFinder: neighborFinder,
+        Judge: extJudge,
+    });
+    if (extRunSkipped.RunAuditLogID) {
+        tracker.Cleanups.push(async () => {
+            const al = await ctx.Provider.GetEntityObject<MJAuditLogEntity>('MJ: Audit Logs', ctx.User);
+            if (await al.InnerLoad(CompositeKey.FromID(extRunSkipped.RunAuditLogID!))) await al.Delete(); // first-pk-ok: MJ: Audit Logs single PK ID
+        });
+    }
+    AssertEqual(extRunSkipped.SkippedRejectedUnchangedPairs, 1, 'Finding 1230: non-judge touch on extraction-proposed Rejected edge must STILL skip');
+    AssertEqual(extRunSkipped.ContradictionsFound, 0, 'Finding 1230: extraction-proposed Rejected edge must not re-open on __mj_UpdatedAt touch');
+
+    // Edit judge-visible Description on Unrelated[0] -> sweep re-opens exact same extractionEdge.ID!
+    const u0Edit = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
+    Assert(await u0Edit.InnerLoad(CompositeKey.FromID(fixture.Unrelated[0].ID)), 'Finding 1230: Unrelated[0] must load for judge-visible edit'); // first-pk-ok: MJ: Graph Concepts single PK ID
+    u0Edit.Description = 'Edited operational term now contradicting Unrelated Term 2.';
+    Assert(await u0Edit.Save(), `Finding 1230: failed editing Description on Unrelated[0]: ${u0Edit.LatestResult?.CompleteMessage ?? ''}`);
+
+    const extRunReopened = await RunCanonContradictionSweep({
+        GraphID: fixture.Graph.ID,
+        ContextUser: ctx.User,
+        Provider: ctx.Provider,
+        TopK: SWEEP_TOP_K,
+        NeighborFinder: neighborFinder,
+        Judge: extJudge,
+    });
+    if (extRunReopened.RunAuditLogID) {
+        tracker.Cleanups.push(async () => {
+            const al = await ctx.Provider.GetEntityObject<MJAuditLogEntity>('MJ: Audit Logs', ctx.User);
+            if (await al.InnerLoad(CompositeKey.FromID(extRunReopened.RunAuditLogID!))) await al.Delete(); // first-pk-ok: MJ: Audit Logs single PK ID
+        });
+    }
+    AssertEqual(extRunReopened.ContradictionsFound, 1, 'Finding 1230: judge-visible edit must re-open extraction-proposed Rejected edge');
+    Assert(UUIDsEqual(extRunReopened.Matches[0].EdgeID, extractionEdge.ID), 'Finding 1230: re-opened extraction edge must keep exact same EdgeID');
+}
+
+async function verifyA69RestrictedContradictionBlanking(
+    ctx: IntegrationCheckContext,
+    lookups: Wave5Lookups,
+    fixture: SweepFixtureData,
+    suffix: string,
+    tracker: Wave5TeardownTracker,
+): Promise<void> {
+    // Decision A69 (Finding 1231): rejected contradiction proposal referencing a concept the Approve-holder
+    // cannot see (private Conversation provenance) STILL counts on read, with Title and Claim blanked.
+    const privateConv = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', ctx.User);
+    privateConv.NewRecord();
+    privateConv.Name = `W5P3 A69 Private Conv ${suffix}`;
+    privateConv.UserID = ctx.User.ID;
+    Assert(await privateConv.Save(), `A69: failed creating private conversation: ${privateConv.LatestResult?.CompleteMessage ?? ''}`);
+    const privateDetail = await ctx.Provider.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', ctx.User);
+    privateDetail.NewRecord();
+    privateDetail.ConversationID = privateConv.ID;
+    privateDetail.UserID = ctx.User.ID;
+    privateDetail.Role = 'User';
+    privateDetail.Message = 'Confidential executive policy detail hidden from Steward.';
+    Assert(await privateDetail.Save(), `A69: failed creating private conversation detail: ${privateDetail.LatestResult?.CompleteMessage ?? ''}`);
+    tracker.Cleanups.push(async () => {
+        const d = await ctx.Provider.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', ctx.User);
+        if (await d.InnerLoad(CompositeKey.FromID(privateDetail.ID))) await d.Delete(); // first-pk-ok: MJ: Conversation Details single PK ID
+        const c = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', ctx.User);
+        if (await c.InnerLoad(CompositeKey.FromID(privateConv.ID))) await c.Delete(); // first-pk-ok: MJ: Conversations single PK ID
+    });
+
+    const restrictedConcept = await CreateWave5Concept(
+        ctx,
+        lookups,
+        {
+            GraphID: fixture.Graph.ID,
+            ConceptTypeID: lookups.PolicyConceptTypeID,
+            Name: `W5P3 A69 Restricted Policy ${suffix}`,
+            Description: 'Confidential restricted policy text that Steward must never read.',
+            Status: 'Approved',
+            Origin: 'Inferred',
+        },
+        tracker,
+    );
+    const provenanceEdge = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', ctx.User);
+    provenanceEdge.NewRecord();
+    provenanceEdge.GraphID = fixture.Graph.ID;
+    provenanceEdge.EdgeTypeID = lookups.SourcedFromEdgeTypeID;
+    provenanceEdge.SourceEntityID = lookups.ConceptsEntityID;
+    provenanceEdge.SourceRecordID = restrictedConcept.ID;
+    provenanceEdge.TargetEntityID = lookups.ConversationDetailsEntityID;
+    provenanceEdge.TargetRecordID = privateDetail.ID;
+    provenanceEdge.Status = 'Approved';
+    provenanceEdge.Origin = 'Inferred';
+    Assert(await provenanceEdge.Save(), `A69: failed linking restricted concept to private detail: ${provenanceEdge.LatestResult?.CompleteMessage ?? ''}`);
+    tracker.EdgeIDs.push(provenanceEdge.ID);
+
+    const a69NeighborFinder: ICanonContradictionNeighborFinder = {
+        FindNearestNeighbors: async (q) =>
+            UUIDsEqual(q.Concept.ID, restrictedConcept.ID)
+                ? [{ ConceptID: fixture.Unrelated[2].ID, Similarity: 0.92 }]
+                : [],
+    };
+    const a69PairIds = new UUIDSet([restrictedConcept.ID, fixture.Unrelated[2].ID]);
+    const a69Judge: ICanonContradictionJudge = {
+        JudgePair: async (req) => ({
+            RawPayload:
+                a69PairIds.Has(req.ConceptA.ID) && a69PairIds.Has(req.ConceptB.ID)
+                    ? { verdict: 'contradicts', confidence: 0.96, reason: 'Confidential restricted policy text conflicts with Unrelated Term 3.' }
+                    : { verdict: 'unrelated', confidence: 0.9, reason: 'Unrelated.' },
+            CostUSD: 0.001,
+            PromptRunID: null,
+            ModelID: lookups.ModelAID,
+        }),
+    };
+    const a69Run = await RunCanonContradictionSweep({
+        GraphID: fixture.Graph.ID,
+        ContextUser: ctx.User,
+        Provider: ctx.Provider,
+        TopK: SWEEP_TOP_K,
+        NeighborFinder: a69NeighborFinder,
+        Judge: a69Judge,
+    });
+    if (a69Run.RunAuditLogID) {
+        tracker.Cleanups.push(async () => {
+            const al = await ctx.Provider.GetEntityObject<MJAuditLogEntity>('MJ: Audit Logs', ctx.User);
+            if (await al.InnerLoad(CompositeKey.FromID(a69Run.RunAuditLogID!))) await al.Delete(); // first-pk-ok: MJ: Audit Logs single PK ID
+        });
+    }
+    AssertEqual(a69Run.ContradictionsFound, 1, 'A69: sweep as System must detect contradiction involving restricted concept');
+    const a69Match = a69Run.Matches[0];
+    tracker.EdgeIDs.push(a69Match.EdgeID);
+
+    // Verify Decision A69 (positive case): when Steward CAN see both endpoint concepts of a
+    // rejected contradiction proposal, Title and Claim remain intact.
+    const visibleEdge = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', ctx.User);
+    Assert(await visibleEdge.InnerLoad(CompositeKey.FromID(a69Match.EdgeID)), 'A69: contradiction edge must load'); // first-pk-ok: MJ: Graph Edges single PK ID
+    visibleEdge.Status = 'Rejected';
+    Assert(await visibleEdge.Save(), `A69: rejecting contradiction edge failed: ${visibleEdge.LatestResult?.CompleteMessage ?? ''}`);
+
+    const rvSteward = RunView.FromMetadataProvider(ctx.Provider);
+    const visibleReadRes = await rvSteward.RunView<{ ID: string; Title: string | null; Claim: string | null }>(
+        {
+            EntityName: PROPOSAL_LEDGER_ENTITY,
+            Fields: ['ID', 'Title', 'Claim'],
+            ExtraFilter: `[ID] = '${a69Match.ProposalID}'`,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        fixture.Steward,
+    );
+    Assert(visibleReadRes.Success, `A69: steward visible proposal query failed: ${visibleReadRes.ErrorMessage ?? ''}`);
+    AssertEqual(visibleReadRes.Results?.length ?? 0, 1, 'A69 (F1231): rejected contradiction proposal with two visible endpoints must return 1 row');
+    Assert(
+        typeof visibleReadRes.Results![0].Title === 'string' && visibleReadRes.Results![0].Title.length > 0,
+        'A69 (F1231): Title must remain populated when reader can see BOTH endpoint concepts',
+    );
+    Assert(
+        typeof visibleReadRes.Results![0].Claim === 'string' && visibleReadRes.Results![0].Claim.length > 0,
+        'A69 (F1231): Claim must remain populated when reader can see BOTH endpoint concepts',
+    );
+
+    // Now move restrictedConcept back to Provisional so its private ConversationDetail provenance
+    // makes it Hidden from Steward even though Steward holds Approve on the graph.
+    const demoteRestricted = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
+    Assert(await demoteRestricted.InnerLoad(CompositeKey.FromID(restrictedConcept.ID)), 'A69: restricted concept must load for demotion'); // first-pk-ok: MJ: Graph Concepts single PK ID
+    demoteRestricted.Status = 'Provisional';
+    Assert(await demoteRestricted.Save(), `A69: demoting restricted concept to Provisional failed: ${demoteRestricted.LatestResult?.CompleteMessage ?? ''}`);
+
+    // Confirm Steward truly cannot read restrictedConcept directly
+    const restrictedReadRes = await rvSteward.RunView<{ ID: string }>(
+        {
+            EntityName: 'MJ: Graph Concepts',
+            Fields: ['ID'],
+            ExtraFilter: `[ID] = '${restrictedConcept.ID}'`,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        fixture.Steward,
+    );
+    Assert(restrictedReadRes.Success, `A69: steward restricted concept check failed: ${restrictedReadRes.ErrorMessage ?? ''}`);
+    AssertEqual(restrictedReadRes.Results?.length ?? 0, 0, 'A69: Steward must NOT be able to read provenance-restricted Provisional concept');
+
+    // Decision A69 (negative case): rejected contradiction proposal STILL counts (1 row),
+    // with Title and Claim blanked to null so restrictedConcept's name/claim never leak.
+    const a69ReadRes = await rvSteward.RunView<{ ID: string; Title: string | null; Claim: string | null }>(
+        {
+            EntityName: PROPOSAL_LEDGER_ENTITY,
+            Fields: ['ID', 'Title', 'Claim'],
+            ExtraFilter: `[ID] = '${a69Match.ProposalID}'`,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        fixture.Steward,
+    );
+    Assert(a69ReadRes.Success, `A69: steward proposal query failed: ${a69ReadRes.ErrorMessage ?? ''}`);
+    AssertEqual(a69ReadRes.Results?.length ?? 0, 1, 'A69 (F1231): rejected contradiction proposal must still count for Approve holder');
+    AssertEqual(a69ReadRes.Results![0].Title, null, 'A69 (F1231): Title must be blanked when Approve holder cannot see both endpoint concepts');
+    AssertEqual(a69ReadRes.Results![0].Claim, null, 'A69 (F1231): Claim must be blanked when Approve holder cannot see both endpoint concepts');
 }

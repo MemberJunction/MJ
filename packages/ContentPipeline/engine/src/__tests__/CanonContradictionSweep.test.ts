@@ -572,9 +572,8 @@ describe('CanonContradictionSweep (Slice 5.6 / D37 / D63)', () => {
                 Description: 'Already flagged',
                 Attributes: null,
             },
-            // Existing Rejected Contradicts edge between c5 and c6: when concepts have been edited
-            // after the rejection timestamp (Finding 602), re-evaluation is permitted and the stale
-            // Rejected edge is cleared if a new contradiction is proposed.
+            // Existing Rejected Contradicts edge between c5 and c6: when stored conceptContentFingerprints
+            // differ from current judge-visible concept fields (Decision A67 / F1230), re-evaluation is permitted.
             {
                 ID: 'EE000000-0000-4000-8000-000000000902',
                 GraphID: GRAPH_ID,
@@ -588,7 +587,12 @@ describe('CanonContradictionSweep (Slice 5.6 / D37 / D63)', () => {
                 Origin: 'Inferred',
                 Status: 'Rejected',
                 Description: 'Previously dismissed',
-                Attributes: null,
+                Attributes: JSON.stringify({
+                    conceptContentFingerprints: {
+                        [c5.ID.toLowerCase()]: 'prior-fingerprint-before-edit-c5',
+                        [c6.ID.toLowerCase()]: 'prior-fingerprint-before-edit-c6',
+                    },
+                }),
                 __mj_UpdatedAt: '2026-01-01T00:00:00Z',
             },
         ];

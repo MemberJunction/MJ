@@ -6,16 +6,24 @@
  * @module @memberjunction/core-entities-server
  */
 
+import { createHash } from 'node:crypto';
 import {
     IMetadataProvider,
+    LogError,
     RunView,
     RunViewParams,
     UserInfo,
     ValidationErrorInfo,
     ValidationErrorType,
+    WellKnownUserSource,
 } from '@memberjunction/core';
-import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
-import { GraphEngine, MJGraphEdgeTypeEntity } from '@memberjunction/core-entities';
+import { EscapeSQLString, NormalizeUUID, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import {
+    BuildCanonicalContradictionConceptPayload,
+    GraphEngine,
+    MJGraphEdgeTypeEntity,
+    type ContradictionConceptJudgeFields,
+} from '@memberjunction/core-entities';
 
 /** Maximum character length permitted for `SourceRecordID` and `TargetRecordID`. */
 export const MAX_GRAPH_EDGE_RECORD_ID_LENGTH = 400;
@@ -230,4 +238,111 @@ export async function CheckGraphEdgeEndpointsExist(
         errors.push(endpointError('SourceRecordID', `Could not verify graph edge endpoints: ${msg}`, input.SourceRecordID));
     }
     return errors;
+}
+
+interface ConceptFingerprintQueryRow extends ContradictionConceptJudgeFields {
+    readonly ID: string;
+}
+
+/**
+ * Stamps `conceptContentFingerprints` onto a `Contradicts` edge's `Attributes` JSON when the edge
+ * enters `Rejected` status (Decision A67 / Finding 1230), regardless of whether the edge was
+ * proposed by extraction, contradiction sweep, or manual entry, and capturing any edits made
+ * between proposal and rejection.
+ *
+ * Returns the updated `Attributes` JSON string, or `null` if endpoints are not both
+ * `MJ: Graph Concepts` or could not be loaded.
+ */
+export async function ComputeRejectedContradictionEdgeAttributesAsync(
+    input: {
+        readonly SourceEntityID: string | null | undefined;
+        readonly SourceRecordID: string | null | undefined;
+        readonly TargetEntityID: string | null | undefined;
+        readonly TargetRecordID: string | null | undefined;
+        readonly ExistingAttributes: string | null | undefined;
+    },
+    provider: IMetadataProvider,
+    fallbackUser: UserInfo | undefined,
+): Promise<string | null> {
+    const conceptsEntity = provider.EntityByName?.('MJ: Graph Concepts');
+    if (
+        !conceptsEntity?.ID ||
+        !input.SourceEntityID ||
+        !input.TargetEntityID ||
+        !input.SourceRecordID?.trim() ||
+        !input.TargetRecordID?.trim() ||
+        !UUIDsEqual(input.SourceEntityID, conceptsEntity.ID) ||
+        !UUIDsEqual(input.TargetEntityID, conceptsEntity.ID)
+    ) {
+        return null;
+    }
+
+    const sourceId = input.SourceRecordID.trim();
+    const targetId = input.TargetRecordID.trim();
+    const readUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? fallbackUser;
+    if (!readUser) {
+        return null;
+    }
+
+    try {
+        const res = await RunView.FromMetadataProvider(provider).RunView<ConceptFingerprintQueryRow>(
+            {
+                EntityName: 'MJ: Graph Concepts',
+                Fields: [
+                    'ID',
+                    'Name',
+                    'ConceptType',
+                    'Synonyms',
+                    'Description',
+                    'Specification',
+                    'AuthorityTier',
+                    'EffectiveFrom',
+                    'EffectiveTo',
+                ],
+                ExtraFilter: `[ID] IN ('${EscapeSQLString(sourceId)}', '${EscapeSQLString(targetId)}')`,
+                ResultType: 'simple',
+                IgnoreMaxRows: true,
+            },
+            readUser,
+        );
+        if (!res.Success || !res.Results || res.Results.length === 0) {
+            return null;
+        }
+        const byNormId = new Map<string, ConceptFingerprintQueryRow>();
+        for (const row of res.Results) {
+            if (row.ID) {
+                byNormId.set(NormalizeUUID(row.ID), row);
+            }
+        }
+        const sourceRow = byNormId.get(NormalizeUUID(sourceId));
+        const targetRow = byNormId.get(NormalizeUUID(targetId));
+        if (!sourceRow || !targetRow) {
+            return null;
+        }
+        const fpSource = createHash('sha256')
+            .update(BuildCanonicalContradictionConceptPayload(sourceRow))
+            .digest('hex');
+        const fpTarget = createHash('sha256')
+            .update(BuildCanonicalContradictionConceptPayload(targetRow))
+            .digest('hex');
+
+        const parsedExisting =
+            input.ExistingAttributes && input.ExistingAttributes.trim().length > 0
+                ? SafeJSONParse<Record<string, unknown>>(input.ExistingAttributes)
+                : null;
+        const attrsObj: Record<string, unknown> =
+            parsedExisting && typeof parsedExisting === 'object' && !Array.isArray(parsedExisting)
+                ? { ...parsedExisting }
+                : {};
+        attrsObj['conceptContentFingerprints'] = {
+            [NormalizeUUID(sourceRow.ID)]: fpSource,
+            [NormalizeUUID(targetRow.ID)]: fpTarget,
+        };
+        return JSON.stringify(attrsObj);
+    } catch (err: unknown) {
+        LogError(
+            `ComputeRejectedContradictionEdgeAttributesAsync: failed stamping fingerprints for (${sourceId}, ${targetId}): ${err instanceof Error ? err.message : String(err)}`,
+        );
+        return null;
+    }
 }

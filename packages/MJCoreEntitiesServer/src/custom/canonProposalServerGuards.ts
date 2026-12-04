@@ -606,6 +606,7 @@ export async function ValidateAuthoritativeAIReviewStampInDbAsync(
             Fields: ['ID', 'Status', 'AIReviewedAt'],
             ExtraFilter: `[ID] = '${EscapeSQLString(entity.ID)}'`,
             MaxRows: 1,
+            SkipTotalRowCount: true,
             ResultType: 'simple',
             BypassCache: true,
         },

@@ -309,6 +309,9 @@ describe('LoadPastDecisionReplayTrials (Findings 1180, 1182, 1184)', () => {
                 }
                 return { Success: true, Results: [], UserViewRunID: '', RowCount: 0, TotalRowCount: 0, ExecutionTime: 1, ErrorMessage: '' };
             },
+            RunViews: async function (this: { RunView: (p: RunViewParams) => Promise<RunViewResult> }, ps: RunViewParams[]): Promise<RunViewResult[]> {
+                return Promise.all(ps.map((p) => this.RunView(p)));
+            },
         } as unknown as IMetadataProvider;
 
         // Non-Owner passing IncludeOtherUsersRuns: true MUST throw (Finding 1184)
@@ -616,6 +619,9 @@ describe('RunCanonProposalReplayVerification (Findings 1186, 1187/A64, 1189, A65
                     };
                 }
                 return { Success: true, Results: [], UserViewRunID: '', RowCount: 0, TotalRowCount: 0, ExecutionTime: 1, ErrorMessage: '' };
+            },
+            RunViews: async function (this: { RunView: (p: RunViewParams) => Promise<RunViewResult> }, ps: RunViewParams[]): Promise<RunViewResult[]> {
+                return Promise.all(ps.map((p) => this.RunView(p)));
             },
         } as unknown as IMetadataProvider;
 

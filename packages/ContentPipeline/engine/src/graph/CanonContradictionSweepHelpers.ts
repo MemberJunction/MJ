@@ -16,6 +16,8 @@ import {
 } from '@memberjunction/core';
 import {
     ApplicationSettingEngine,
+    BuildCanonicalContradictionConceptPayload,
+    ParseContradictionConceptTimestampMs,
     type MJAuditLogEntity,
     type MJGraphEdgeEntity,
 } from '@memberjunction/core-entities';
@@ -327,21 +329,7 @@ export async function ResolveCanonContradictionSweepRunMaxTotalCostUSD(
  * unrelated touches to `__mj_UpdatedAt` NEVER re-open a `Rejected` contradiction edge (Decision A67).
  */
 export function ComputeContradictionConceptFingerprint(concept: ConceptJudgeVisibleFields): string {
-    const normalizeDateIso = (value: Date | string | null | undefined): string | null => {
-        const ms = ParseOptionalTimestampMs(value);
-        return ms === null ? null : new Date(ms).toISOString();
-    };
-    const canonical = {
-        name: (concept.Name ?? '').trim(),
-        conceptType: (concept.ConceptType ?? '').trim(),
-        synonyms: [...(concept.Synonyms ?? [])].map((s) => s.trim()).filter((s) => s.length > 0).sort(),
-        description: (concept.Description ?? '').trim(),
-        specification: (concept.Specification ?? '').trim(),
-        authorityTier: (concept.AuthorityTier ?? '').trim(),
-        effectiveFrom: normalizeDateIso(concept.EffectiveFrom),
-        effectiveTo: normalizeDateIso(concept.EffectiveTo),
-    };
-    return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+    return createHash('sha256').update(BuildCanonicalContradictionConceptPayload(concept)).digest('hex');
 }
 
 /**
@@ -364,9 +352,7 @@ export function ComputeContradictionPairFingerprintHash(
  * Converts a `Date | string | null | undefined` to UTC epoch milliseconds, or `null` when absent/invalid.
  */
 export function ParseOptionalTimestampMs(value: Date | string | null | undefined): number | null {
-    if (value == null) return null;
-    const ms = value instanceof Date ? value.getTime() : Date.parse(String(value));
-    return Number.isFinite(ms) ? ms : null;
+    return ParseContradictionConceptTimestampMs(value);
 }
 
 /**
@@ -387,14 +373,15 @@ export function DoEffectiveDateRangesOverlap(
 
 /**
  * Evaluates whether an existing `Contradicts` edge between `(conceptA, conceptB)` should skip
- * re-judging (Finding 602 / Decision A67 / Finding 1214):
+ * re-judging (Finding 602 / Decision A67 / Findings 1214 & 1230):
  * - Active (`Approved`, `Provisional`, `Proposed`) edges always skip.
  * - `Rejected` edges compare stored `conceptContentFingerprints` in `edge.Attributes` against
  *   the current judge-visible fingerprints of `(conceptA, conceptB)` so an unrelated touch to
- *   `__mj_UpdatedAt` NEVER re-opens a rejected pair. Only when judge-visible fields changed does
- *   it return `ReopenRejectedEdgeID` to re-open the same edge row in place (never deleting it).
- * - Legacy `Rejected` edges created before `conceptContentFingerprints` existed fall back to
- *   comparing `UpdatedAt` against `existing.UpdatedAtMs`.
+ *   `__mj_UpdatedAt` NEVER re-opens a rejected pair. Only when BOTH stored fingerprints exist
+ *   and at least one endpoint's judge-visible fields changed does it return `ReopenRejectedEdgeID`
+ *   to re-open the same edge row in place (never deleting it).
+ * - If a `Rejected` edge has no stored `conceptContentFingerprints`, it is skipped (fail-closed,
+ *   no timestamp fallback — Finding 1230).
  */
 export function EvaluateExistingContradictionEdge(
     existing: ExistingContradictionEdgeInfo | undefined,
@@ -421,14 +408,8 @@ export function EvaluateExistingContradictionEdge(
                 return { Skip: false, Reason: null, ReopenRejectedEdgeID: existing.EdgeID };
             }
         }
-        // Legacy fallback for pre-A67 rejected edges that lack conceptContentFingerprints
-        const aUpdated = ParseOptionalTimestampMs(conceptA.UpdatedAt) ?? 0;
-        const bUpdated = ParseOptionalTimestampMs(conceptB.UpdatedAt) ?? 0;
-        const latestConceptUpdated = Math.max(aUpdated, bUpdated);
-        if (latestConceptUpdated <= existing.UpdatedAtMs) {
-            return { Skip: true, Reason: 'RejectedUnchanged', ReopenRejectedEdgeID: null };
-        }
-        return { Skip: false, Reason: null, ReopenRejectedEdgeID: existing.EdgeID };
+        // Finding 1230 (A67): fail closed without stored fingerprints — never fall back to __mj_UpdatedAt.
+        return { Skip: true, Reason: 'RejectedUnchanged', ReopenRejectedEdgeID: null };
     }
     return { Skip: false, Reason: null, ReopenRejectedEdgeID: null };
 }

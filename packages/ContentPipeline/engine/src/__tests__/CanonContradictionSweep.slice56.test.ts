@@ -612,4 +612,44 @@ describe('CanonContradictionSweep Slice 5.6 (Findings 602, 603, 605, 612, 613)',
         expect(statusRes.ContradictionsFound).toBe(0);
         expect(statusChanged.savedEdges).toHaveLength(0);
     });
+
+    it('Finding 1230 (A67): skips a Rejected edge with no stored conceptContentFingerprints even when concept UpdatedAt is newer (no timestamp fallback)', () => {
+        const c1 = makeConcept(80, { __mj_UpdatedAt: '2026-12-04T12:00:00Z' });
+        const c2 = makeConcept(81, { __mj_UpdatedAt: '2026-12-04T12:00:00Z' });
+        const decision = EvaluateExistingContradictionEdge(
+            {
+                EdgeID: 'EE000000-0000-4000-8000-000000001230',
+                Status: 'Rejected',
+                UpdatedAtMs: Date.parse('2026-12-01T00:00:00Z'),
+                Attributes: JSON.stringify({ ReviewedByUserID: RUN_USER_ID }), // no conceptContentFingerprints
+            },
+            {
+                ID: c1.ID,
+                Name: c1.Name,
+                ConceptType: c1.ConceptType,
+                Synonyms: [],
+                Description: c1.Description,
+                Specification: c1.Specification,
+                AuthorityTier: c1.AuthorityTier,
+                EffectiveFrom: null,
+                EffectiveTo: null,
+                UpdatedAt: c1.__mj_UpdatedAt,
+            },
+            {
+                ID: c2.ID,
+                Name: c2.Name,
+                ConceptType: c2.ConceptType,
+                Synonyms: [],
+                Description: c2.Description,
+                Specification: c2.Specification,
+                AuthorityTier: c2.AuthorityTier,
+                EffectiveFrom: null,
+                EffectiveTo: null,
+                UpdatedAt: c2.__mj_UpdatedAt,
+            },
+        );
+        expect(decision.Skip).toBe(true);
+        expect(decision.Reason).toBe('RejectedUnchanged');
+        expect(decision.ReopenRejectedEdgeID).toBeNull();
+    });
 });

@@ -26,6 +26,7 @@ import {
     MJGraphEdgeTypeEntity,
     MJGraphEntity,
     MJGraphTypeEntity,
+    RunWithCanonExtractionReadMemo,
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, GetGlobalObjectStore, IndexByUUID, NormalizeUUID, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
@@ -186,7 +187,7 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
         const state = createRunTrackingState();
         this.runTrackingByToken.set(runToken, state);
         try {
-            return await this.activeRunTokenALS.run(runToken, work);
+            return await RunWithCanonExtractionReadMemo(() => this.activeRunTokenALS.run(runToken, work));
         } finally {
             const finished = this.runTrackingByToken.get(runToken);
             if (finished) {

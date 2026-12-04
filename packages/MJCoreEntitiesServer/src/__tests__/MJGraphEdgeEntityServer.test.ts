@@ -895,6 +895,104 @@ describe('MJGraphEdgeEntityServer.ValidateAsync', () => {
             () => wrongTypeEdge.ValidateAsync(),
         );
         expect(wrongTypeRes.Success).toBe(false);
+
+        // 4. Finding 1234: mismatched targetRecordId, Rejected -> Approved inside scope, and client boundary MUST all be refused
+        const wrongTargetEdge = makeEdge({ EdgeTypeID: contradictsTypeId, Status: 'Proposed', IsSaved: true }, staff, makeProvider({ Authorizations: auths }));
+        wrongTargetEdge.ID = edgeId;
+        wrongTargetEdge.Attributes = reopenedAttrs;
+        markSaved(wrongTargetEdge, 'Rejected', [], priorStamp);
+        const wrongTargetRes = await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_CONTRADICTION_SWEEP_REOPEN_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: ['MJ: Graph Edges'],
+                userId: staff.ID,
+                targetRecordId: 'E0000000-0000-4000-8000-000000000888',
+            },
+            () => wrongTargetEdge.ValidateAsync(),
+        );
+        expect(wrongTargetRes.Success).toBe(false);
+
+        const approveInsideScope = makeEdge({ EdgeTypeID: contradictsTypeId, Status: 'Approved', IsSaved: true }, staff, makeProvider({ Authorizations: auths }));
+        approveInsideScope.ID = edgeId;
+        approveInsideScope.Attributes = reopenedAttrs;
+        markSaved(approveInsideScope, 'Rejected', [], priorStamp);
+        const approveInsideRes = await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_CONTRADICTION_SWEEP_REOPEN_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: ['MJ: Graph Edges'],
+                userId: staff.ID,
+                targetRecordId: edgeId,
+            },
+            () => approveInsideScope.ValidateAsync(),
+        );
+        expect(approveInsideRes.Success).toBe(false);
+
+        const clientBoundaryEdge = makeEdge({ EdgeTypeID: contradictsTypeId, Status: 'Proposed', IsSaved: true }, staff, makeProvider({ Authorizations: auths }));
+        clientBoundaryEdge.ID = edgeId;
+        clientBoundaryEdge.Attributes = reopenedAttrs;
+        markSaved(clientBoundaryEdge, 'Rejected', [], priorStamp);
+        const clientBoundaryRes = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+            clientBoundaryEdge.ValidateAsync(),
+        );
+        expect(clientBoundaryRes.Success).toBe(false);
+    });
+
+    it('Finding 1230 (A67): stamps conceptContentFingerprints onto Attributes when rejecting an extraction-proposed Contradicts edge', async () => {
+        const contradictsTypeId = 'C0000000-0000-4000-8000-000000000099';
+        const conceptAId = '11111111-1111-4111-8111-000000001230';
+        const conceptBId = '22222222-2222-4222-8222-000000001230';
+        engine.EdgeTypes = [
+            storedEdgeType,
+            { ID: contradictsTypeId, Name: 'Contradicts', GraphID: null, IsDirected: false, AllowStored: true },
+        ];
+        const auths = makeApproveAuthorizations();
+        const provider = makeProvider({ Authorizations: auths }) as unknown as Record<string, unknown>;
+        provider['EntityByName'] = (name: string) =>
+            name === 'MJ: Graph Concepts' ? { ID: ENTITY_CONCEPTS_ID, Name: name } : undefined;
+        provider['RunView'] = async (params: { EntityName?: string }) => {
+            if (params.EntityName === 'MJ: Graph Concepts') {
+                return {
+                    Success: true,
+                    Results: [
+                        { ID: conceptAId, Name: 'Policy A', ConceptType: 'Policy', Synonyms: null, Description: '21-day quarantine', Specification: null, AuthorityTier: 'Board Policy', EffectiveFrom: null, EffectiveTo: null },
+                        { ID: conceptBId, Name: 'SOP B', ConceptType: 'Process', Synonyms: '["fast-release"]', Description: '14-day release', Specification: null, AuthorityTier: 'Executive SOP', EffectiveFrom: null, EffectiveTo: null },
+                    ],
+                    RowCount: 2,
+                    TotalRowCount: 2,
+                };
+            }
+            return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0 };
+        };
+
+        const extractionEdge = makeEdge(
+            {
+                EdgeTypeID: contradictsTypeId,
+                SourceEntityID: ENTITY_CONCEPTS_ID,
+                SourceRecordID: conceptAId,
+                TargetEntityID: ENTITY_CONCEPTS_ID,
+                TargetRecordID: conceptBId,
+                Status: 'Rejected',
+                IsSaved: true,
+            },
+            curator,
+            provider,
+        );
+        extractionEdge.Attributes = JSON.stringify({ originNote: 'extracted' });
+        markSaved(extractionEdge, 'Proposed', [], JSON.stringify({ originNote: 'extracted' }));
+
+        const res = await extractionEdge.ValidateAsync();
+        expect(res.Success).toBe(true);
+        const parsed = JSON.parse(extractionEdge.Attributes ?? '{}') as Record<string, unknown>;
+        expect(parsed['originNote']).toBe('extracted');
+        expect(parsed['ReviewedByUserID']).toBe(curator.ID);
+        const fps = parsed['conceptContentFingerprints'] as Record<string, string>;
+        expect(fps).toBeDefined();
+        expect(typeof fps[conceptAId.toLowerCase()]).toBe('string');
+        expect(fps[conceptAId.toLowerCase()]).toHaveLength(64);
+        expect(typeof fps[conceptBId.toLowerCase()]).toBe('string');
+        expect(fps[conceptBId.toLowerCase()]).toHaveLength(64);
     });
 });
 

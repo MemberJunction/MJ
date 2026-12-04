@@ -26,6 +26,7 @@ import {
     LogWarning,
     RunInEntityTransaction,
     RunView,
+    type RunViewParams,
     ServerOperationScopeManager,
     type UserInfo,
     WellKnownUserSource,
@@ -608,6 +609,7 @@ export async function HasRejectedProposalWithClaimHash(
             Fields: ['ID'],
             ExtraFilter: `[ClaimHash] = '${EscapeSQLString(claimHash.trim())}' AND [Status] = 'Rejected'`,
             MaxRows: 1,
+            SkipTotalRowCount: true,
             ResultType: 'simple',
             BypassCache: true,
         },
@@ -872,6 +874,7 @@ function saveCreatedProposalInServerScopes(
             source: 'ServerEngine',
             allowedEntities: [PROPOSAL_LEDGER_ENTITY],
             userId,
+            operationToken: proposal.ClaimHash ?? undefined,
         },
         () =>
             approvalRequestID
@@ -1121,6 +1124,7 @@ export async function FindProposalForApprovalRequest(
             EntityName: PROPOSAL_LEDGER_ENTITY,
             ExtraFilter: `[ApprovalRequestID] = '${EscapeSQLString(requestID)}'`,
             MaxRows: 2,
+            SkipTotalRowCount: true,
             ResultType: 'entity_object',
             BypassCache: true,
         },
@@ -1455,6 +1459,7 @@ async function lockAndReadRecordColumnsInTx<TRow>(
             Fields: [...columns],
             ExtraFilter: `[ID] = '${EscapeSQLString(recordID)}'`,
             MaxRows: 1,
+            SkipTotalRowCount: true,
             ResultType: 'simple',
             BypassCache: true,
         },
@@ -1948,6 +1953,7 @@ async function resolveAuditRequestCreatorFromRecordChanges(
             ExtraFilter: extraFilter,
             OrderBy: 'ChangedAt ASC',
             MaxRows: 1,
+            SkipTotalRowCount: true,
             ResultType: 'simple',
             BypassCache: true,
         },
@@ -2352,34 +2358,85 @@ export async function DetachProposalReferencesForGraphTarget(
     const targetEntityID = provider.EntityByName?.(targetEntityName)?.ID ?? null;
 
     const rv = RunView.FromMetadataProvider(provider);
-    const [sourcesRes, proposalsRes] = await rv.RunViews(
+    // Finding 1236: probe IDs first with a narrow projection so deleting edges/concepts with 0
+    // referencing proposals skips the full 65-column vwAIAgentLearningCycleProposals view join.
+    const [sourceIdRes, proposalIdRes] = await rv.RunViews<{ ID?: string }>(
         [
             {
                 EntityName: PROPOSAL_SOURCE_ENTITY,
+                Fields: ['ID'],
                 ExtraFilter: `[${sourceCol}] = ${escaped}`,
-                ResultType: 'entity_object',
+                ResultType: 'simple',
                 IgnoreMaxRows: true,
+                SkipTotalRowCount: true,
                 BypassCache: true,
             },
             {
                 EntityName: PROPOSAL_LEDGER_ENTITY,
+                Fields: ['ID'],
                 ExtraFilter: `[${appliedCol}] = ${escaped}`,
-                ResultType: 'entity_object',
+                ResultType: 'simple',
                 IgnoreMaxRows: true,
+                SkipTotalRowCount: true,
                 BypassCache: true,
             },
         ],
         adminUser,
     );
-    if (!sourcesRes?.Success) {
-        throw new Error(`Failed reading proposal sources referencing ${kind} '${recordID}': ${sourcesRes?.ErrorMessage ?? 'unknown error'}`);
+    if (!sourceIdRes?.Success) {
+        throw new Error(`Failed reading proposal sources referencing ${kind} '${recordID}': ${sourceIdRes?.ErrorMessage ?? 'unknown error'}`);
     }
-    if (!proposalsRes?.Success) {
-        throw new Error(`Failed reading proposals referencing ${kind} '${recordID}': ${proposalsRes?.ErrorMessage ?? 'unknown error'}`);
+    if (!proposalIdRes?.Success) {
+        throw new Error(`Failed reading proposals referencing ${kind} '${recordID}': ${proposalIdRes?.ErrorMessage ?? 'unknown error'}`);
     }
 
-    const sources = (sourcesRes.Results ?? []) as MJAIAgentLearningCycleProposalSourceEntity[];
-    const proposals = (proposalsRes.Results ?? []) as MJAIAgentLearningCycleProposalEntity[];
+    const sourceIds = (sourceIdRes.Results ?? [])
+        .map((r) => (typeof r?.ID === 'string' ? r.ID.trim() : ''))
+        .filter((id) => id.length > 0);
+    const proposalIds = (proposalIdRes.Results ?? [])
+        .map((r) => (typeof r?.ID === 'string' ? r.ID.trim() : ''))
+        .filter((id) => id.length > 0);
+    if (sourceIds.length === 0 && proposalIds.length === 0) {
+        return;
+    }
+
+    const loadQueries: RunViewParams[] = [];
+    let sourceLoadIdx = -1;
+    let proposalLoadIdx = -1;
+    if (sourceIds.length > 0) {
+        sourceLoadIdx = loadQueries.length;
+        loadQueries.push({
+            EntityName: PROPOSAL_SOURCE_ENTITY,
+            ExtraFilter: `[ID] IN (${sourceIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`,
+            ResultType: 'entity_object',
+            IgnoreMaxRows: true,
+            SkipTotalRowCount: true,
+            BypassCache: true,
+        });
+    }
+    if (proposalIds.length > 0) {
+        proposalLoadIdx = loadQueries.length;
+        loadQueries.push({
+            EntityName: PROPOSAL_LEDGER_ENTITY,
+            ExtraFilter: `[ID] IN (${proposalIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`,
+            ResultType: 'entity_object',
+            IgnoreMaxRows: true,
+            SkipTotalRowCount: true,
+            BypassCache: true,
+        });
+    }
+    const loadedResults = await rv.RunViews(loadQueries, adminUser);
+    const sourcesRes = sourceLoadIdx >= 0 ? loadedResults[sourceLoadIdx] : undefined;
+    const proposalsRes = proposalLoadIdx >= 0 ? loadedResults[proposalLoadIdx] : undefined;
+    if (sourcesRes && !sourcesRes.Success) {
+        throw new Error(`Failed reading proposal sources referencing ${kind} '${recordID}': ${sourcesRes.ErrorMessage ?? 'unknown error'}`);
+    }
+    if (proposalsRes && !proposalsRes.Success) {
+        throw new Error(`Failed reading proposals referencing ${kind} '${recordID}': ${proposalsRes.ErrorMessage ?? 'unknown error'}`);
+    }
+
+    const sources = (sourcesRes?.Results ?? []) as MJAIAgentLearningCycleProposalSourceEntity[];
+    const proposals = (proposalsRes?.Results ?? []) as MJAIAgentLearningCycleProposalEntity[];
     if (sources.length === 0 && proposals.length === 0) {
         return;
     }

@@ -1,11 +1,11 @@
 {
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
-    "Name": "IT221 - Canon Wave 5: Proposal Scoring, AI Reviewer, Governed Promotion, Batch Settlement, Replay Verification, and Contradiction Sweep (Slices 5.1-5.6 / Frozen Tests #9-#12)",
-    "Description": "Real-database deterministic verification for Canon Factory Run Wave 5 Slices 5.1-5.6 and Frozen Tests #9-#12 across SQL Server and PostgreSQL: deterministic D29 Impact/Confidence scoring, strict D33 AI Reviewer model separation and structured ReviewBrief with D41 blind-recommendation sampling and zero-text-leak overrule calibration (W5P1); D30 Review default (FT #9), MJGraphDecisionClassEntityServer direct-human + per-graph Approve gate with server stamps (FT #12), all four D32 auto-approval hard-floor blocks (FT #11), D31/D42 source-bound AI Reviewer promotion while PublishNonHumanApprovals=false (FT #10), D61 source kinds, D28 Provisional ReviewByDate, and D54 Promote To Canon on AI Agent Notes (W5P2); Slice 5.4 individual-row batch settlement and D41 Fleet View visibility, Slice 5.5 D34 AB/BA cross-vendor replay verification and Policy-protected random holdout, and Slice 5.6 D37/D63 top-K vector contradiction sweep (W5P3).",
+    "Name": "IT221 - Canon Wave 5: Proposal Scoring, AI Reviewer, and Governed Promotion (Slices 5.1-5.3 / Frozen Tests #9-#12)",
+    "Description": "Real-database deterministic verification for Canon Factory Run Wave 5 Slices 5.1-5.3 and Frozen Tests #9-#12 across SQL Server and PostgreSQL: deterministic D29 Impact/Confidence scoring, strict D33 AI Reviewer model separation and structured ReviewBrief with D41 blind-recommendation sampling and zero-text-leak overrule calibration (W5P1); D30 Review default (FT #9), MJGraphDecisionClassEntityServer direct-human + per-graph Approve gate with server stamps (FT #12), all four D32 auto-approval hard-floor blocks (FT #11), D31/D42 source-bound AI Reviewer promotion while PublishNonHumanApprovals=false (FT #10), D61 source kinds, D28 Provisional ReviewByDate, and D54 Promote To Canon on AI Agent Notes (W5P2). Slices 5.4-5.6 (W5P3) run in IT224.",
     "InputDefinition": {},
     "ExpectedOutcomes": {
-      "summary": "W5P1, W5P2, and W5P3 pass against SQL Server and PostgreSQL with clean idempotent teardown."
+      "summary": "W5P1 and W5P2 pass against SQL Server and PostgreSQL with clean idempotent teardown."
     },
     "Configuration": {
       "tier": "deterministic",

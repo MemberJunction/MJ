@@ -41,6 +41,7 @@ import {
 } from './canonAutoPromotionServerGuard';
 import {
     CheckGraphEdgeEndpointsExist,
+    ComputeRejectedContradictionEdgeAttributesAsync,
     MAX_GRAPH_EDGE_RECORD_ID_LENGTH,
     ValidateGraphEdgeInvariants,
     type GraphEdgeValidationInput,
@@ -480,6 +481,7 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
             return result;
         }
 
+        await this.maybeStampContradictionRejectionFingerprintsAsync(provider, edgeType, approvalInput);
         this.applyServerApprovalStamp(approvalInput, approval.ShouldStampReview);
         return result;
     }
@@ -521,6 +523,7 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
             if (approval.ShouldStampReview && this.ContextCurrentUser?.ID) {
                 this.stampReview(this.ContextCurrentUser.ID);
             }
+            await this.maybeStampContradictionRejectionFingerprintsAsync(provider, edgeType, approvalInput);
             this.applyServerApprovalStamp(approvalInput, approval.ShouldStampReview);
         }
         const saved = await super.Save(options);
@@ -795,6 +798,36 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
 
         if (leavingApproved) {
             this.setApprovalStamp(null, null, null);
+        }
+    }
+
+    private async maybeStampContradictionRejectionFingerprintsAsync(
+        provider: GraphDataProvider,
+        edgeType: MJGraphEdgeTypeEntity | undefined,
+        approvalInput: GraphEdgeApprovalInput,
+    ): Promise<void> {
+        if (
+            approvalInput.NextStatus !== 'Rejected' ||
+            (edgeType?.Name ?? '').trim().toLowerCase() !== 'contradicts'
+        ) {
+            return;
+        }
+        if (approvalInput.IsSaved && approvalInput.PreviousStatus === 'Rejected') {
+            return;
+        }
+        const stamped = await ComputeRejectedContradictionEdgeAttributesAsync(
+            {
+                SourceEntityID: this.SourceEntityID,
+                SourceRecordID: this.SourceRecordID,
+                TargetEntityID: this.TargetEntityID,
+                TargetRecordID: this.TargetRecordID,
+                ExistingAttributes: this.Attributes,
+            },
+            provider,
+            this.ContextCurrentUser,
+        );
+        if (stamped !== null) {
+            this.Attributes = stamped;
         }
     }
 

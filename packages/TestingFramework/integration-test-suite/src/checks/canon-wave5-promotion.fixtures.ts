@@ -260,6 +260,12 @@ export async function CreateWave5User(
     tracker.UserIDs.push(userEntity.ID);
     tracker.Cleanups.push(async () => {
         await FlushPendingVisibilityAuditWrites();
+        // Finding 1224: delete per-user ActionExecutionLog rows right alongside AuditLog inside
+        // the per-user cleanup closure so an earlier cleanup error never leaves FK_ActionExecutionLog_User blocking user delete.
+        await ExecDialectSQL(
+            ctx,
+            `DELETE FROM ${QuoteTable(ctx, 'ActionExecutionLog')} WHERE ${QuoteIdent(ctx, 'UserID')} = '${EscapeSQLString(userEntity.ID)}'`,
+        );
         await ExecDialectSQL(
             ctx,
             `DELETE FROM ${QuoteTable(ctx, 'AuditLog')} WHERE ${QuoteIdent(ctx, 'UserID')} = '${EscapeSQLString(userEntity.ID)}'`,
@@ -917,15 +923,5 @@ async function cleanupProposalsRequestsAndSweepEdges(
             await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Graph Edges', edge.ID);
             await edge.Delete();
         }
-    }
-
-    // 5. Delete any ActionExecutionLog rows persisted outside the caller's tx (MJ#6378) for tracked test users
-    //    so deleting test users never hits FK_ActionExecutionLog_User.
-    if (tracker.UserIDs.length > 0) {
-        const userList = tracker.UserIDs.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
-        await ExecDialectSQL(
-            ctx,
-            `DELETE FROM ${QuoteTable(ctx, 'ActionExecutionLog')} WHERE ${QuoteIdent(ctx, 'UserID')} IN (${userList})`,
-        );
     }
 }

@@ -107,6 +107,8 @@ const PROPOSAL_REQUIRED_FIELDS = [
     'AppliedGraphConceptID',
     'AppliedGraphEdgeID',
     'AppliedGraphConcept',
+    'ProposalType',
+    'ProblemKey',
     'ProposedPayload',
 ] as const;
 
@@ -130,6 +132,8 @@ interface ProposalPayloadGraphRef {
     graphID?: string;
     conceptId?: string;
     conceptID?: string;
+    conceptAID?: string;
+    conceptBID?: string;
 }
 
 type ConceptStatus = MJGraphConceptEntity['Status'];
@@ -151,6 +155,8 @@ const RETRACTED_EDGE_STATUSES: ReadonlySet<EdgeStatus> = new Set<EdgeStatus>(RET
 interface LiveEdgeMeta {
     readonly GraphID: string;
     readonly Status: EdgeStatus | null;
+    readonly EdgeType: string | null;
+    readonly IsContradicts: boolean;
     readonly ConceptIds: string[];
 }
 
@@ -161,6 +167,9 @@ interface ProposalRowMeta {
     readonly TargetGraphId: string | null;
     readonly ConceptId: string | null;
     readonly EdgeId: string | null;
+    readonly ProposalType: string | null;
+    readonly ProblemKey: string | null;
+    readonly PayloadContradictionConceptIds: readonly string[];
 }
 
 async function resolveSystemReadUser(provider: IMetadataProvider, fallback: UserInfo): Promise<UserInfo> {
@@ -218,7 +227,7 @@ async function lookupEdgesMeta(
     }
     const params: RunViewParams = {
         EntityName: GRAPH_EDGES_ENTITY,
-        Fields: ['ID', 'GraphID', 'Status', 'SourceEntityID', 'SourceRecordID', 'TargetEntityID', 'TargetRecordID'],
+        Fields: ['ID', 'GraphID', 'Status', 'EdgeType', 'SourceEntityID', 'SourceRecordID', 'TargetEntityID', 'TargetRecordID'],
         ExtraFilter: `${quoteColForProvider(provider, 'ID')} IN (${unique.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
         ResultType: 'simple',
         IgnoreMaxRows: true,
@@ -228,6 +237,7 @@ async function lookupEdgesMeta(
         ID: string;
         GraphID: string;
         Status?: EdgeStatus | null;
+        EdgeType?: string | null;
         SourceEntityID: string | null;
         SourceRecordID: string | null;
         TargetEntityID: string | null;
@@ -245,7 +255,14 @@ async function lookupEdgesMeta(
         if (conceptsEntityId && row.TargetEntityID && UUIDsEqual(row.TargetEntityID, conceptsEntityId) && row.TargetRecordID?.trim()) {
             cids.push(row.TargetRecordID.trim());
         }
-        out.Set(row.ID, { GraphID: row.GraphID, Status: row.Status ?? null, ConceptIds: cids });
+        const edgeType = row.EdgeType ?? null;
+        out.Set(row.ID, {
+            GraphID: row.GraphID,
+            Status: row.Status ?? null,
+            EdgeType: edgeType,
+            IsContradicts: (edgeType ?? '').trim().toLowerCase() === 'contradicts',
+            ConceptIds: cids,
+        });
     }
     return out;
 }
@@ -319,6 +336,16 @@ function parseProposalMeta(rows: readonly unknown[], graphsEntityId: string | nu
             (typeof payload?.conceptId === 'string' && payload.conceptId.trim().length > 0 ? payload.conceptId.trim() : null) ??
             (typeof payload?.conceptID === 'string' && payload.conceptID.trim().length > 0 ? payload.conceptID.trim() : null);
 
+        const proposalType = ReadProtectedRowStringField(row, 'ProposalType');
+        const problemKey = ReadProtectedRowStringField(row, 'ProblemKey');
+        const payloadContradictionConceptIds: string[] = [];
+        if (typeof payload?.conceptAID === 'string' && payload.conceptAID.trim().length > 0) {
+            payloadContradictionConceptIds.push(payload.conceptAID.trim());
+        }
+        if (typeof payload?.conceptBID === 'string' && payload.conceptBID.trim().length > 0) {
+            payloadContradictionConceptIds.push(payload.conceptBID.trim());
+        }
+
         parsed.push({
             Index: i,
             ProposalId: proposalId,
@@ -326,6 +353,9 @@ function parseProposalMeta(rows: readonly unknown[], graphsEntityId: string | nu
             TargetGraphId: targetGraphId,
             ConceptId: appliedConceptId ?? payloadConceptId,
             EdgeId: appliedEdgeId,
+            ProposalType: proposalType,
+            ProblemKey: problemKey,
+            PayloadContradictionConceptIds: payloadContradictionConceptIds,
         });
     }
     return parsed;
@@ -623,6 +653,8 @@ async function evaluateProposalRows(
         readonly LinkedConceptIds: string[];
         readonly HasLinkedGraphRow: boolean;
         readonly HasDeletedOrRetractedTarget: boolean;
+        readonly IsContradictionProposal: boolean;
+        readonly ContradictionEndpointConceptIds: string[];
     }
 
     const resolved: ResolvedProposalRow[] = metas.map((m) => {
@@ -652,8 +684,22 @@ async function evaluateProposalRows(
                 hasDeletedOrRetractedTarget = true;
             }
         }
+        const isContradictionProposal = Boolean(
+            edgeMeta?.IsContradicts ||
+            m.ProposalType === 'Resolve Graph Contradiction' ||
+            (m.ProblemKey ?? '').startsWith('canon:contradiction:'),
+        );
+        // Decision A69 (Finding 1231): always resolve endpoint visibility for contradiction proposals
+        // (even after the Contradicts edge is Rejected) so Title and Claim are only returned when
+        // the reader can see BOTH concepts.
+        const contradictionEndpointConceptIds = isContradictionProposal
+            ? (edgeMeta && edgeMeta.ConceptIds.length > 0 ? [...edgeMeta.ConceptIds] : [...m.PayloadContradictionConceptIds])
+            : [];
         const hasLinkedGraphRow = Boolean(m.ConceptId || m.EdgeId);
         for (const cid of linkedConceptIds) {
+            conceptIdsToCheck.Add(cid);
+        }
+        for (const cid of contradictionEndpointConceptIds) {
             conceptIdsToCheck.Add(cid);
         }
         if (effectiveGraphId) {
@@ -669,6 +715,8 @@ async function evaluateProposalRows(
             LinkedConceptIds: linkedConceptIds,
             HasLinkedGraphRow: hasLinkedGraphRow,
             HasDeletedOrRetractedTarget: hasDeletedOrRetractedTarget,
+            IsContradictionProposal: isContradictionProposal,
+            ContradictionEndpointConceptIds: contradictionEndpointConceptIds,
         };
     });
 
@@ -716,11 +764,25 @@ async function evaluateProposalRows(
         if (!isProposer && !canApprove) {
             return { Action: 'Drop' };
         }
-        // Defense-in-depth (Findings 429 & 465): blank AppliedGraphConcept label whenever the concept is absent or not Allowed.
+        // Defense-in-depth (Findings 429 & 465) + Decision A69 (Finding 1231):
+        // - Blank AppliedGraphConcept label whenever the concept is absent or retracted.
+        // - For contradiction proposals, return Title and Claim ONLY to a reader who can see BOTH
+        //   endpoint concepts; otherwise blank Title and Claim while keeping the row so it still counts.
         const rawRow = rows[idx];
-        const joinedConceptLabel = ReadProtectedRowStringField(rawRow, 'AppliedGraphConcept');
-        if (joinedConceptLabel) {
-            return { Action: 'Transform', Row: BlankFieldsOnProtectedRow(rawRow, ['AppliedGraphConcept']) };
+        const fieldsToBlank: string[] = [];
+        if (ReadProtectedRowStringField(rawRow, 'AppliedGraphConcept')) {
+            fieldsToBlank.push('AppliedGraphConcept');
+        }
+        if (entry.IsContradictionProposal) {
+            const canSeeBothEndpoints =
+                entry.ContradictionEndpointConceptIds.length >= 2 &&
+                entry.ContradictionEndpointConceptIds.every((cid) => allowedConceptIds.Has(cid));
+            if (!canSeeBothEndpoints) {
+                fieldsToBlank.push('Title', 'Claim');
+            }
+        }
+        if (fieldsToBlank.length > 0) {
+            return { Action: 'Transform', Row: BlankFieldsOnProtectedRow(rawRow, fieldsToBlank) };
         }
         return { Action: 'Keep' };
     });
@@ -1109,6 +1171,7 @@ export class MJAIAgentLearningCycleProposalSourceEntityServer extends MJAIAgentL
             Fields: ['ID', 'Status', 'AIReviewedAt'],
             ExtraFilter: `${quoteColForProvider(provider, 'ID')} = '${EscapeSQLString(effectiveProposalId)}'`,
             MaxRows: 1,
+            SkipTotalRowCount: true,
             ResultType: 'simple',
             BypassCache: true,
         };

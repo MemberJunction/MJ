@@ -177,6 +177,7 @@ DECLARE
         'CompanyIntegrationRunDetail.EntityID',
         'ContentSource.EntityID',
         'Conversation.LinkedEntityID',
+        'ConversationDetail.SourceEntityID',
         'DataContextItem.EntityID',
         'DatasetItem.EntityID',
         'DuplicateRun.EntityID',
@@ -202,6 +203,7 @@ DECLARE
         'EntitySetting.EntityID',
         'EntityUniqueKey.EntityID',
         'FeatureValue.EntityID',
+        'FieldSuggestion.EvidenceEntityID',
         'FileEntityRecordLink.EntityID',
         'FormChromeRule.EntityID',
         'FormChromeRule.RelatedEntityID',
@@ -411,9 +413,13 @@ BEGIN
     UPDATE __mj."CommunicationSenderType" SET "EntityID" = NULL WHERE "EntityID" = p_EntityID;
     -- CK_Conversation_LinkBinding / CK_Conversation_AnchorLinkBinding: clear LinkedRecordID and anchor columns with LinkedEntityID
     UPDATE __mj."Conversation" SET "LinkedEntityID" = NULL, "LinkedRecordID" = NULL, "AnchorType" = NULL, "AnchorKey" = NULL, "AnchorMetadata" = NULL WHERE "LinkedEntityID" = p_EntityID;
+    -- CK_ConversationDetail_SourcePair: both SourceEntityID and SourceRecordID or neither
+    UPDATE __mj."ConversationDetail" SET "SourceEntityID" = NULL, "SourceRecordID" = NULL WHERE "SourceEntityID" = p_EntityID;
     UPDATE __mj."DataContextItem" SET "EntityID" = NULL WHERE "EntityID" = p_EntityID;
     -- Other entities' fields that point AT this entity (#3561)
     UPDATE __mj."EntityField" SET "RelatedEntityID" = NULL WHERE "RelatedEntityID" = p_EntityID;
+    -- CK_FieldSuggestion_EvidencePair: clear EvidenceRecordID and EvidencePassageRef with EvidenceEntityID
+    UPDATE __mj."FieldSuggestion" SET "EvidenceEntityID" = NULL, "EvidenceRecordID" = NULL, "EvidencePassageRef" = NULL WHERE "EvidenceEntityID" = p_EntityID;
     UPDATE __mj."GeneratedCode" SET "LinkedEntityID" = NULL WHERE "LinkedEntityID" = p_EntityID;
     UPDATE __mj."IdentityClaim" SET "EntityID" = NULL WHERE "EntityID" = p_EntityID;
     UPDATE __mj."MaterializedResult" SET "GeneratedEntityID" = NULL WHERE "GeneratedEntityID" = p_EntityID;
@@ -676,6 +682,8 @@ BEGIN
 
 END
 $spdel$;
+
+GRANT EXECUTE ON FUNCTION __mj."spDeleteEntityWithCoreDependencies"(uuid) TO "cdp_Developer", "cdp_Integration";
 
 /* =============================================================================
    5. CodeGen validator metadata (Findings 874 & 882) — ship as DATA
@@ -1258,6 +1266,140 @@ FROM __mj."EntityIndex" AS "ei"
 WHERE
   "ei"."EntityID" = 'F967CB64-3229-46C8-93BB-C46296A199EF'
   AND "ei"."Name" = 'UX_AIAgentLearningCycleProposal_ApprovalRequestID'
+  AND "ei"."Status" = 'Active'
+  AND NOT EXISTS(
+    SELECT
+      1
+    FROM __mj."EntityIndexField" AS "existingField"
+    WHERE
+      "existingField"."EntityIndexID" = "ei"."ID" AND "existingField"."Sequence" = 1
+  );
+INSERT INTO __mj."EntityIndex" (
+  "ID",
+  "EntityID",
+  "Name",
+  "IndexType",
+  "NativeType",
+  "IsUnique",
+  "IsPrimaryKey",
+  "IsClustered",
+  "FilterDefinition",
+  "HasExpressions",
+  "Source",
+  "Status",
+  "Description"
+)
+SELECT
+  '59737f43-c572-4d34-b02d-4e0e78cec54f',
+  'F967CB64-3229-46C8-93BB-C46296A199EF',
+  'IDX_AUTO_MJ_FKEY_AIAgentLearningCycleProposal_AppliedRecordID',
+  'BTree',
+  'NONCLUSTERED',
+  FALSE,
+  FALSE,
+  FALSE,
+  NULL,
+  FALSE,
+  'CodeGen',
+  'Active',
+  NULL
+WHERE
+  NOT EXISTS(
+    SELECT
+      1
+    FROM __mj."EntityIndex" AS "existing"
+    WHERE
+      "existing"."EntityID" = 'F967CB64-3229-46C8-93BB-C46296A199EF'
+      AND "existing"."Name" = 'IDX_AUTO_MJ_FKEY_AIAgentLearningCycleProposal_AppliedRecordID'
+  );
+INSERT INTO __mj."EntityIndexField" (
+  "ID",
+  "EntityIndexID",
+  "EntityFieldID",
+  "Expression",
+  "Sequence",
+  "Role",
+  "SortDirection"
+)
+SELECT
+  'c2c49503-e875-4a1f-9f55-48c353d64839',
+  "ei"."ID",
+  '3034353B-BC92-48F7-926C-2BC1FCBD19F1',
+  NULL,
+  1,
+  'Key',
+  'ASC'
+FROM __mj."EntityIndex" AS "ei"
+WHERE
+  "ei"."EntityID" = 'F967CB64-3229-46C8-93BB-C46296A199EF'
+  AND "ei"."Name" = 'IDX_AUTO_MJ_FKEY_AIAgentLearningCycleProposal_AppliedRecordID'
+  AND "ei"."Status" = 'Active'
+  AND NOT EXISTS(
+    SELECT
+      1
+    FROM __mj."EntityIndexField" AS "existingField"
+    WHERE
+      "existingField"."EntityIndexID" = "ei"."ID" AND "existingField"."Sequence" = 1
+  );
+INSERT INTO __mj."EntityIndex" (
+  "ID",
+  "EntityID",
+  "Name",
+  "IndexType",
+  "NativeType",
+  "IsUnique",
+  "IsPrimaryKey",
+  "IsClustered",
+  "FilterDefinition",
+  "HasExpressions",
+  "Source",
+  "Status",
+  "Description"
+)
+SELECT
+  'fa3d96f2-a4b8-40f5-a15b-af35a8db5caf',
+  'F967CB64-3229-46C8-93BB-C46296A199EF',
+  'IDX_AUTO_MJ_FKEY_AIAgentLearningCycleProposal_PrimaryScopeRecordID',
+  'BTree',
+  'NONCLUSTERED',
+  FALSE,
+  FALSE,
+  FALSE,
+  NULL,
+  FALSE,
+  'CodeGen',
+  'Active',
+  NULL
+WHERE
+  NOT EXISTS(
+    SELECT
+      1
+    FROM __mj."EntityIndex" AS "existing"
+    WHERE
+      "existing"."EntityID" = 'F967CB64-3229-46C8-93BB-C46296A199EF'
+      AND "existing"."Name" = 'IDX_AUTO_MJ_FKEY_AIAgentLearningCycleProposal_PrimaryScopeRecordID'
+  );
+INSERT INTO __mj."EntityIndexField" (
+  "ID",
+  "EntityIndexID",
+  "EntityFieldID",
+  "Expression",
+  "Sequence",
+  "Role",
+  "SortDirection"
+)
+SELECT
+  '99cb3aab-9ccc-430d-b357-66d90696820f',
+  "ei"."ID",
+  '4D6544BA-6064-4795-B639-C1BAA143C6F3',
+  NULL,
+  1,
+  'Key',
+  'ASC'
+FROM __mj."EntityIndex" AS "ei"
+WHERE
+  "ei"."EntityID" = 'F967CB64-3229-46C8-93BB-C46296A199EF'
+  AND "ei"."Name" = 'IDX_AUTO_MJ_FKEY_AIAgentLearningCycleProposal_PrimaryScopeRecordID'
   AND "ei"."Status" = 'Active'
   AND NOT EXISTS(
     SELECT

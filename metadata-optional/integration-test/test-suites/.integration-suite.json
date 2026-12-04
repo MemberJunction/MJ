@@ -519,7 +519,7 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
-            "TestID": "@lookup:MJ: Tests.Name=IT221 - Canon Wave 5: Proposal Scoring, AI Reviewer, Governed Promotion, Batch Settlement, Replay Verification, and Contradiction Sweep (Slices 5.1-5.6 / Frozen Tests #9-#12)",
+            "TestID": "@lookup:MJ: Tests.Name=IT221 - Canon Wave 5: Proposal Scoring, AI Reviewer, and Governed Promotion (Slices 5.1-5.3 / Frozen Tests #9-#12)",
             "Sequence": 49,
             "Status": "Active"
           },

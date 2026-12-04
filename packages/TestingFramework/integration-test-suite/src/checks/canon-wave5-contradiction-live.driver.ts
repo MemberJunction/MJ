@@ -7,7 +7,7 @@
  *   1. Loads all 7 committed Slice 4.4 CWRS documents (4 public + 3 fictional org docs containing
  *      the 2 planted contradictions between BP-2026-01 and SOP-404).
  *   2. Runs the real 4-stage Content Pipeline (`SegmentStage -> TagStage -> EmbedStage -> GraphStage`,
- *      `ConceptTaxonomyMode: 'propose-only'`, `AIConfigurationName: 'Canon Extraction Draft'`) into
+ *      `ConceptTaxonomyMode: 'propose-only'`, `AIConfigurationName: 'Canon Extraction Strong'`) into
  *      a fresh Canon graph backed by the real Canon vector index (`CanonEmbeddingConfigResolver`).
  *   3. Approves ALL extracted concepts verbatim **without editing any concept text or metadata**.
  *   4. Indexes all Approved concepts (`EnsureCanonConceptsIndexedForGraph`) and runs the real
@@ -55,6 +55,7 @@ import {
 } from '@memberjunction/content-pipeline-base';
 import {
     CanonEmbeddingConfigResolver,
+    ComputeContradictionConceptFingerprint,
     DETERMINISTIC_MARKDOWN_KEYWORD_CLASSIFIER,
     EmbedStage,
     EnsureCanonConceptsIndexedForGraph,
@@ -66,8 +67,9 @@ import {
     SegmentStage,
     TagStage,
     type CanonContradictionSweepResult,
+    type ConceptJudgeVisibleFields,
 } from '@memberjunction/content-pipeline';
-import { MJGlobal, UUIDsEqual } from '@memberjunction/global';
+import { MJGlobal, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 
 /** Committed Slice 4.4 CWRS corpus manifest (4 public reference + 3 fictional org documents). */
 export const SLICE44_CWRS_CORPUS_FILES: ReadonlyArray<{
@@ -126,12 +128,14 @@ export interface Slice56LiveContradictionReport {
     readonly RecordedAtIso: string;
     readonly CorpusSource: string;
     readonly AIConfigurationName: string;
+    readonly EmbeddingModelName: string;
+    readonly EmbeddingModelID: string;
     readonly DocumentsIngested: number;
     readonly PublicReferenceDocs: number;
     readonly FictionalOrgDocs: number;
     readonly ConceptsExtracted: number;
     readonly ConceptsApprovedWithoutEditing: number;
-    readonly ConceptsEditedBeforeSweep: 0;
+    readonly ConceptsEditedBeforeSweep: number;
     readonly ExtractionContradictsEdgesProposed: number;
     readonly SettingsUsed: CanonContradictionSweepResult['SettingsUsed'];
     readonly AllPairsCount: number;
@@ -303,10 +307,25 @@ function matchesPlantedContradiction(
     reason: string,
     planted: (typeof SLICE44_PLANTED_CONTRADICTIONS)[number],
 ): boolean {
-    const combined = `${textA}\n${textB}\n${reason}`.toLowerCase();
-    const hasA = planted.MatcherTokensA.some((t) => combined.includes(t));
-    const hasB = planted.MatcherTokensB.some((t) => combined.includes(t));
-    return hasA && hasB;
+    const normA = textA.toLowerCase();
+    const normB = textB.toLowerCase();
+    const normReason = reason.toLowerCase();
+    const aHitsSideA = planted.MatcherTokensA.filter((t) => normA.includes(t)).length;
+    const bHitsSideB = planted.MatcherTokensB.filter((t) => normB.includes(t)).length;
+    const aHitsSideB = planted.MatcherTokensB.filter((t) => normA.includes(t)).length;
+    const bHitsSideA = planted.MatcherTokensA.filter((t) => normB.includes(t)).length;
+    const directCross = aHitsSideA >= 1 && bHitsSideB >= 1 && aHitsSideA + bHitsSideB >= 2;
+    const swappedCross = aHitsSideB >= 1 && bHitsSideA >= 1 && aHitsSideB + bHitsSideA >= 2;
+    if (directCross || swappedCross) {
+        return true;
+    }
+    const reasonA = planted.MatcherTokensA.filter((t) => normReason.includes(t)).length;
+    const reasonB = planted.MatcherTokensB.filter((t) => normReason.includes(t)).length;
+    return (
+        ((aHitsSideA >= 1 || bHitsSideA >= 1) && (aHitsSideB >= 1 || bHitsSideB >= 1)) &&
+        reasonA >= 1 &&
+        reasonB >= 1
+    );
 }
 
 interface IngestCorpusResult {
@@ -447,10 +466,36 @@ async function ingestSlice44CorpusIntoGraph(params: {
     return { Graph: graph, SourceID: source.ID, ItemIDs: createdItemIDs };
 }
 
+function conceptEntityToJudgeFields(c: MJGraphConceptEntity): ConceptJudgeVisibleFields {
+    let synonyms: string[] = [];
+    if (c.Synonyms && c.Synonyms.trim().length > 0) {
+        const parsed = SafeJSONParse<unknown>(c.Synonyms);
+        if (Array.isArray(parsed)) {
+            synonyms = parsed.filter((s): s is string => typeof s === 'string');
+        } else {
+            synonyms = c.Synonyms.split(',').map((s) => s.trim()).filter((s) => s.length > 0);
+        }
+    }
+    return {
+        ID: c.ID,
+        Name: c.Name,
+        ConceptType: c.ConceptType ?? '',
+        Synonyms: synonyms,
+        Description: c.Description ?? null,
+        Specification: c.Specification ?? null,
+        AuthorityTier: c.AuthorityTier ?? null,
+        EffectiveFrom: c.EffectiveFrom ?? null,
+        EffectiveTo: c.EffectiveTo ?? null,
+    };
+}
+
 function buildSlice56LiveReport(input: {
     readonly AIConfigurationName: string;
+    readonly EmbeddingModelName: string;
+    readonly EmbeddingModelID: string;
     readonly ExtractedConcepts: readonly MJGraphConceptEntity[];
     readonly ApprovedWithoutEditing: number;
+    readonly ConceptsEditedBeforeSweep: number;
     readonly PreSweepContradictsEdges: readonly MJGraphEdgeEntity[];
     readonly SweepRes: CanonContradictionSweepResult;
     readonly StartedAtMs: number;
@@ -501,12 +546,14 @@ function buildSlice56LiveReport(input: {
         RecordedAtIso: new Date().toISOString(),
         CorpusSource: 'packages/TestingFramework/integration-test-suite/fixtures/canon-wave4-eval',
         AIConfigurationName: input.AIConfigurationName,
+        EmbeddingModelName: input.EmbeddingModelName,
+        EmbeddingModelID: input.EmbeddingModelID,
         DocumentsIngested: SLICE44_CWRS_CORPUS_FILES.length,
         PublicReferenceDocs: SLICE44_CWRS_CORPUS_FILES.filter((d) => d.Kind === 'public-reference').length,
         FictionalOrgDocs: SLICE44_CWRS_CORPUS_FILES.filter((d) => d.Kind === 'fictional-org').length,
         ConceptsExtracted: input.ExtractedConcepts.length,
         ConceptsApprovedWithoutEditing: input.ApprovedWithoutEditing,
-        ConceptsEditedBeforeSweep: 0,
+        ConceptsEditedBeforeSweep: input.ConceptsEditedBeforeSweep,
         ExtractionContradictsEdgesProposed: input.PreSweepContradictsEdges.length,
         SettingsUsed: input.SweepRes.SettingsUsed,
         AllPairsCount: input.SweepRes.AllPairsCount,
@@ -550,10 +597,12 @@ export async function RunSlice44ContradictionSweepLive(
     await ApplicationSettingEngine.Instance.Config(false, user, provider);
 
     const rv = RunView.FromMetadataProvider(provider);
+    const requestedTier = (process.env['CANON_CONTRADICTION_SWEEP_TIER'] ?? 'strong').trim().toLowerCase();
+    const targetConfigName = requestedTier === 'draft' ? 'canon extraction draft' : 'canon extraction strong';
     const extractionConfig = AIEngine.Instance.Configurations.find(
-        (c) => (c.Name ?? '').trim().toLowerCase() === 'canon extraction draft',
+        (c) => (c.Name ?? '').trim().toLowerCase() === targetConfigName,
     );
-    if (!extractionConfig) throw new Error("AI Configuration 'Canon Extraction Draft' not found.");
+    if (!extractionConfig) throw new Error(`AI Configuration '${targetConfigName}' not found.`);
 
     const [canonTypeRes, ctRes, cstRes, cftRes] = await Promise.all([
         rv.RunView<{ ID: string }>({ EntityName: 'MJ: Graph Types', Fields: ['ID'], ExtraFilter: "Name = 'Canon'", ResultType: 'simple' }, user),
@@ -592,13 +641,17 @@ export async function RunSlice44ContradictionSweepLive(
         createdSourceID = ingested.SourceID;
         createdItemIDs.push(...ingested.ItemIDs);
 
-        // Approve EVERY extracted concept verbatim WITHOUT editing any field (Finding 1216)
+        // Approve EVERY extracted concept verbatim WITHOUT editing any field (Finding 1216 / 1226)
         const conceptsRes = await rv.RunView<MJGraphConceptEntity>(
             { EntityName: 'MJ: Graph Concepts', ExtraFilter: `GraphID = '${createdGraphID}'`, ResultType: 'entity_object' },
             user,
         );
         const extractedConcepts = conceptsRes.Results ?? [];
+        const preApprovalFingerprints = new Map<string, string>(
+            extractedConcepts.map((c) => [c.ID.toLowerCase(), ComputeContradictionConceptFingerprint(conceptEntityToJudgeFields(c))]),
+        );
         let approvedWithoutEditing = 0;
+        let conceptsEditedBeforeSweep = 0;
         for (const concept of extractedConcepts) {
             if (concept.Status !== 'Approved') {
                 concept.Status = 'Approved';
@@ -606,7 +659,12 @@ export async function RunSlice44ContradictionSweepLive(
                     throw new Error(`Failed approving concept '${concept.Name}': ${concept.LatestResult?.CompleteMessage ?? ''}`);
                 }
             }
-            approvedWithoutEditing++;
+            const afterFp = ComputeContradictionConceptFingerprint(conceptEntityToJudgeFields(concept));
+            if (afterFp === preApprovalFingerprints.get(concept.ID.toLowerCase())) {
+                approvedWithoutEditing++;
+            } else {
+                conceptsEditedBeforeSweep++;
+            }
         }
 
         const contradictsTypeRes = await rv.RunView<{ ID: string }>(
@@ -629,18 +687,28 @@ export async function RunSlice44ContradictionSweepLive(
         }
         await EnsureCanonConceptsIndexedForGraph(createdGraphID, resolvedVec, user, provider);
 
+        // Omit AIConfigurationID when running the default Strong tier so RunCanonContradictionSweep
+        // exercises the exact shipped default configuration (Findings 605 / 1232).
         const sweepRes = await RunCanonContradictionSweep({
             GraphID: createdGraphID,
-            AIConfigurationID: extractionConfig.ID,
+            ...(requestedTier === 'draft' ? { AIConfigurationID: extractionConfig.ID } : {}),
             ContextUser: user,
             Provider: provider,
         });
         if (sweepRes.RunAuditLogID) createdAuditLogIDs.push(sweepRes.RunAuditLogID);
 
+        const embeddingModelName =
+            AIEngine.Instance.Models.find((m) => UUIDsEqual(m.ID, resolvedVec.ModelID))?.Name ??
+            resolvedVec.VectorIndex.EmbeddingModel ??
+            resolvedVec.ModelID;
+
         return buildSlice56LiveReport({
             AIConfigurationName: extractionConfig.Name,
+            EmbeddingModelName: embeddingModelName,
+            EmbeddingModelID: resolvedVec.ModelID,
             ExtractedConcepts: extractedConcepts,
             ApprovedWithoutEditing: approvedWithoutEditing,
+            ConceptsEditedBeforeSweep: conceptsEditedBeforeSweep,
             PreSweepContradictsEdges: preSweepEdgesRes.Results ?? [],
             SweepRes: sweepRes,
             StartedAtMs: startedAtMs,

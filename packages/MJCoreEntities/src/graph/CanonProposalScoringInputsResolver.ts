@@ -31,7 +31,7 @@ import {
     type RunViewParams,
     type UserInfo,
 } from '@memberjunction/core';
-import { EscapeSQLString, SafeJSONParse, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, NormalizeUUID, SafeJSONParse, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type {
     MJAIAgentLearningCycleProposalEntity,
     MJGraphAuthorityTierEntity,
@@ -51,7 +51,8 @@ import {
     ResolveProposalSourceFactsOrThrow,
     type PendingProposalSourceRef,
 } from './CanonProposalSourceFactsResolver';
-import { IsInSourceRetractionReviewScope } from './canonProposalInternalScopes';
+import { GetActiveCanonExtractionReadMemo, IsInSourceRetractionReviewScope } from './canonProposalInternalScopes';
+import { GraphEngine } from './GraphEngine';
 import type { CanonSourceKind } from './GraphOverlayConfig';
 
 const CONCEPTS_ENTITY = 'MJ: Graph Concepts';
@@ -428,6 +429,7 @@ export async function ResolveGraphExternalAudiencePolicy(
             Fields: ['DecisionClass', 'Mode'],
             ExtraFilter: `[GraphID] = '${safeGraphId}' AND [DecisionClass] = '${EscapeSQLString(GRAPH_EXTERNAL_AUDIENCE_DECISION_CLASS)}'`,
             MaxRows: 1,
+            SkipTotalRowCount: true,
             ResultType: 'simple',
             BypassCache: true,
         },
@@ -531,6 +533,7 @@ async function loadEdgeInfoOrThrow(
                 Fields: ['ID', 'Name'],
                 ExtraFilter: `[ID] = '${EscapeSQLString(edge.EdgeTypeID.trim())}'`,
                 MaxRows: 1,
+                SkipTotalRowCount: true,
                 ResultType: 'simple',
             });
         }
@@ -541,7 +544,9 @@ async function loadEdgeInfoOrThrow(
                 EntityName: CONCEPTS_ENTITY,
                 Fields: ['ID'],
                 ExtraFilter: `[ID] IN (${inList}) AND [Status] = 'Approved'`,
-                ResultType: 'count_only',
+                MaxRows: 1,
+                SkipTotalRowCount: true,
+                ResultType: 'simple',
                 BypassCache: true,
             });
         }
@@ -561,7 +566,7 @@ async function loadEdgeInfoOrThrow(
                     const row = res.Results?.[0] as Pick<MJGraphEdgeTypeEntity, 'Name'> | undefined;
                     edgeTypeName = row?.Name?.trim() || null;
                 } else {
-                    touchesApprovedConcept = (res.TotalRowCount ?? 0) > 0;
+                    touchesApprovedConcept = (res.Results?.length ?? 0) > 0 || (res.TotalRowCount ?? 0) > 0;
                 }
             }
         }
@@ -609,6 +614,7 @@ function buildStage2Specs(params: {
                 Fields: ['ID', 'Name'],
                 ExtraFilter: `[ID] = '${EscapeSQLString(params.effectiveConceptTypeId)}'`,
                 MaxRows: 1,
+                SkipTotalRowCount: true,
                 ResultType: 'simple',
             },
         });
@@ -621,6 +627,7 @@ function buildStage2Specs(params: {
                 Fields: ['ID', 'Name', 'Rank'],
                 ExtraFilter: `[ID] = '${EscapeSQLString(params.conceptAuthorityTierId)}'`,
                 MaxRows: 1,
+                SkipTotalRowCount: true,
                 ResultType: 'simple',
             },
         });
@@ -636,21 +643,27 @@ function buildStage2Specs(params: {
                 Fields: ['ID', 'Name', 'Rank'],
                 ExtraFilter: filter,
                 MaxRows: 1,
+                SkipTotalRowCount: true,
                 ResultType: 'simple',
             },
         });
     }
     if (params.appliedConceptId && provider.EntityByName?.(EDGES_ENTITY)) {
-        // Findings 653, 659 & 673: case-insensitive LOWER() match for PG; exclude outgoing DependsOn/PartOf/IsA.
-        const safeLower = EscapeSQLString(params.appliedConceptId.toLowerCase());
+        // Findings 653, 659, 673 & 1236: PostgreSQL needs LOWER() for case-insensitive UUID match on
+        // varchar SourceRecordID/TargetRecordID, whereas SQL Server uses a CI collation natively —
+        // omitting LOWER() on SQL Server lets it seek IDX_AUTO_MJ_FKEY_GraphEdge_* instead of scanning.
+        const isSqlServer = (provider as { PlatformKey?: string }).PlatformKey === 'sqlserver';
+        const safeId = EscapeSQLString(isSqlServer ? params.appliedConceptId : params.appliedConceptId.toLowerCase());
+        const srcExpr = isSqlServer ? `[SourceRecordID] = '${safeId}'` : `LOWER([SourceRecordID]) = '${safeId}'`;
+        const tgtExpr = isSqlServer ? `[TargetRecordID] = '${safeId}'` : `LOWER([TargetRecordID]) = '${safeId}'`;
         const excludedList = NON_DEPENDENT_EDGE_TYPES.map((t) => `'${t}'`).join(', ');
         specs.push({
             key: 'depCount',
             params: {
                 EntityName: EDGES_ENTITY,
                 ExtraFilter:
-                    `((LOWER([TargetRecordID]) = '${safeLower}' AND [EdgeType] NOT IN (${excludedList})) ` +
-                    `OR (LOWER([SourceRecordID]) = '${safeLower}' AND [EdgeType] NOT IN (${excludedList}, 'DependsOn', 'PartOf', 'IsA'))) ` +
+                    `((${tgtExpr} AND [EdgeType] NOT IN (${excludedList})) ` +
+                    `OR (${srcExpr} AND [EdgeType] NOT IN (${excludedList}, 'DependsOn', 'PartOf', 'IsA'))) ` +
                     `AND [Status] IN ('Approved', 'Provisional', 'Proposed')`,
                 ResultType: 'count_only',
                 BypassCache: true,
@@ -662,10 +675,11 @@ function buildStage2Specs(params: {
                 EntityName: EDGES_ENTITY,
                 Fields: ['EdgeType', 'SourceEntityID', 'SourceRecordID', 'TargetEntityID', 'TargetRecordID'],
                 ExtraFilter:
-                    `(LOWER([SourceRecordID]) = '${safeLower}' OR LOWER([TargetRecordID]) = '${safeLower}') ` +
+                    `(${srcExpr} OR ${tgtExpr}) ` +
                     `AND [EdgeType] IN ('Contradicts', 'Supersedes') ` +
                     `AND [Status] IN ('Approved', 'Provisional', 'Proposed')`,
                 IgnoreMaxRows: true,
+                SkipTotalRowCount: true,
                 ResultType: 'simple',
                 BypassCache: true,
             },
@@ -679,12 +693,39 @@ function buildStage2Specs(params: {
                 Fields: ['DecisionClass', 'Mode'],
                 ExtraFilter: `[GraphID] = '${EscapeSQLString(params.graphId)}' AND [DecisionClass] = '${EscapeSQLString(GRAPH_EXTERNAL_AUDIENCE_DECISION_CLASS)}'`,
                 MaxRows: 1,
+                SkipTotalRowCount: true,
                 ResultType: 'simple',
                 BypassCache: true,
             },
         });
     }
     return specs;
+}
+
+function lookupCachedConceptTypeName(conceptTypeId: string | null): string | null {
+    if (!conceptTypeId) return null;
+    const types = GraphEngine.Instance?.ConceptTypes;
+    if (!Array.isArray(types) || types.length === 0) return null;
+    const match = types.find((t) => t?.ID && UUIDsEqual(t.ID, conceptTypeId));
+    return match?.Name?.trim() || null;
+}
+
+function lookupCachedAuthorityTier(
+    tierId: string | null,
+    tierName: string | null,
+): { readonly Name: string; readonly Rank: number | null } | null {
+    const tiers = GraphEngine.Instance?.AuthorityTiers;
+    if (!Array.isArray(tiers) || tiers.length === 0) return null;
+    const match = tierId
+        ? tiers.find((t) => t?.ID && UUIDsEqual(t.ID, tierId))
+        : tierName
+          ? tiers.find((t) => (t?.Name ?? '').trim().toLowerCase() === tierName.trim().toLowerCase())
+          : undefined;
+    if (!match?.Name?.trim()) return null;
+    return {
+        Name: match.Name.trim(),
+        Rank: typeof match.Rank === 'number' && Number.isFinite(match.Rank) ? match.Rank : null,
+    };
 }
 
 /** Executes all stage-2 metadata/edge/decision-class lookups in ONE batched `RunViews` call (Finding 670). */
@@ -717,14 +758,22 @@ async function resolveStage2FactsInOneBatchOrThrow(
         };
     }
 
+    const extractionMemo = GetActiveCanonExtractionReadMemo();
+    const memoGraphKey = params.graphId?.trim() ? NormalizeUUID(params.graphId.trim()) : null;
+    const cachedExternalPolicy = memoGraphKey ? (extractionMemo?.ExternalAudienceByGraphId.get(memoGraphKey) ?? null) : null;
+
+    const cachedConceptTypeName = params.knownConceptTypeName ?? lookupCachedConceptTypeName(params.effectiveConceptTypeId);
+    const cachedConceptTier = lookupCachedAuthorityTier(params.conceptAuthorityTierId, null);
+    const cachedSourceTier = lookupCachedAuthorityTier(params.sourceAuthorityTierId, params.sourceAuthorityTierName);
+
     const specs = buildStage2Specs({
-        effectiveConceptTypeId: params.effectiveConceptTypeId,
-        conceptTypeAlreadyKnown: Boolean(params.knownConceptTypeName),
-        conceptAuthorityTierId: params.conceptAuthorityTierId,
-        sourceAuthorityTierId: params.sourceAuthorityTierId,
-        sourceAuthorityTierName: params.sourceAuthorityTierName,
+        effectiveConceptTypeId: cachedConceptTypeName ? null : params.effectiveConceptTypeId,
+        conceptTypeAlreadyKnown: Boolean(cachedConceptTypeName),
+        conceptAuthorityTierId: cachedConceptTier ? null : params.conceptAuthorityTierId,
+        sourceAuthorityTierId: cachedSourceTier ? null : params.sourceAuthorityTierId,
+        sourceAuthorityTierName: cachedSourceTier ? null : params.sourceAuthorityTierName,
         appliedConceptId: params.appliedConceptId,
-        graphId: params.graphId,
+        graphId: cachedExternalPolicy ? null : params.graphId,
         provider,
     });
     const rv = RunView.FromMetadataProvider(provider);
@@ -751,21 +800,26 @@ async function resolveStage2FactsInOneBatchOrThrow(
     const catRow = byKey.get('conceptAuthorityTier')?.Results[0] as Pick<MJGraphAuthorityTierEntity, 'Name' | 'Rank'> | undefined;
     const satRow = byKey.get('sourceAuthorityTier')?.Results[0] as Pick<MJGraphAuthorityTierEntity, 'Name' | 'Rank'> | undefined;
     const extRow = byKey.get('externalAudience')?.Results[0] as Pick<MJGraphDecisionClassEntity, 'Mode'> | undefined;
-    const extPolicy: GraphExternalAudiencePolicy = extRow
-        ? {
-              ExternalAudienceGraph: true,
-              AllowAutoApprovalForExternalAudience: extRow.Mode === 'Auto' || extRow.Mode === 'Auto With Audit',
-              ExplicitExternalAudienceGraph: !(extRow.Mode === 'Auto' || extRow.Mode === 'Auto With Audit'),
-          }
-        : defaultExternal;
+    const extPolicy: GraphExternalAudiencePolicy =
+        cachedExternalPolicy ??
+        (extRow
+            ? {
+                  ExternalAudienceGraph: true,
+                  AllowAutoApprovalForExternalAudience: extRow.Mode === 'Auto' || extRow.Mode === 'Auto With Audit',
+                  ExplicitExternalAudienceGraph: !(extRow.Mode === 'Auto' || extRow.Mode === 'Auto With Audit'),
+              }
+            : defaultExternal);
+    if (!cachedExternalPolicy && memoGraphKey && extractionMemo) {
+        extractionMemo.ExternalAudienceByGraphId.set(memoGraphKey, extPolicy);
+    }
 
     return {
-        ConceptTypeName: params.knownConceptTypeName ?? ctRow?.Name?.trim() ?? null,
-        ConceptAuthorityTier: {
+        ConceptTypeName: cachedConceptTypeName ?? ctRow?.Name?.trim() ?? null,
+        ConceptAuthorityTier: cachedConceptTier ?? {
             Name: catRow?.Name?.trim() || null,
             Rank: typeof catRow?.Rank === 'number' && Number.isFinite(catRow.Rank) ? catRow.Rank : null,
         },
-        SourceAuthorityTier: {
+        SourceAuthorityTier: cachedSourceTier ?? {
             Name: satRow?.Name?.trim() || params.sourceAuthorityTierName || null,
             Rank: typeof satRow?.Rank === 'number' && Number.isFinite(satRow.Rank) ? satRow.Rank : null,
         },

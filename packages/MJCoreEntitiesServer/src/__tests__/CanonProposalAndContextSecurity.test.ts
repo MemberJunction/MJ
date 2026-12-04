@@ -1588,4 +1588,129 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Finding 421 / Frozen Test 
             visSpy.mockRestore();
         }
     });
+
+    it('Decision A69 (Finding 1231): blanks Title and Claim on rejected contradiction proposals unless reader can see BOTH endpoint concepts', async () => {
+        const EDGE_CONTRADICTS = 'eeeeeeee-1111-4111-8111-000000001231';
+        const CONCEPT_PUBLIC = 'cccccccc-1111-4111-8111-000000001231';
+        const CONCEPT_RESTRICTED = 'cccccccc-2222-4222-8222-000000001231';
+        const PROPOSAL_CONTRADICTION = 'dddddddd-1111-4111-8111-000000001231';
+        const EDGES_ENTITY_ID_LOCAL = 'eeeeeeee-0000-4000-8000-000000000001';
+        const PROPOSALS_ENTITY_ID_LOCAL = 'ffffffff-0000-4000-8000-000000000001';
+
+        const ents: EntityInfo[] = [
+            { ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs', BaseView: 'vwGraphs' } as EntityInfo,
+            { ID: CONCEPTS_ENTITY_ID, Name: 'MJ: Graph Concepts', BaseView: 'vwGraphConcepts' } as EntityInfo,
+            { ID: EDGES_ENTITY_ID_LOCAL, Name: 'MJ: Graph Edges', BaseView: 'vwGraphEdges' } as EntityInfo,
+            { ID: PROPOSALS_ENTITY_ID_LOCAL, Name: LEARNING_CYCLE_PROPOSALS_ENTITY, BaseView: 'vwAIAgentLearningCycleProposals' } as EntityInfo,
+        ];
+
+        const baseProposalRow = {
+            ID: PROPOSAL_CONTRADICTION,
+            UserID: PROPOSER_ID,
+            PrimaryScopeEntityID: GRAPHS_ENTITY_ID,
+            PrimaryScopeRecordID: GRAPH_1,
+            AppliedGraphConceptID: null,
+            AppliedGraphEdgeID: EDGE_CONTRADICTS,
+            AppliedGraphConcept: null,
+            ProposalType: 'Resolve Graph Contradiction',
+            ProblemKey: 'canon:contradiction:test-pair',
+            Title: 'Contradiction: Public Policy vs Secret Executive Note',
+            Claim: 'Secret Executive Note states confidential override details.',
+            ProposedPayload: JSON.stringify({ graphId: GRAPH_1, conceptAID: CONCEPT_PUBLIC, conceptBID: CONCEPT_RESTRICTED }),
+        };
+
+        const provider = {
+            ProviderType: CoreModule.ProviderType.Database,
+            PlatformKey: 'sqlserver',
+            ConfigData: { MJCoreSchemaName: '__mj' },
+            Authorizations: [],
+            Roles: [],
+            Entities: ents,
+            EntityByName: (name: string) => ents.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
+            EntityByID: (id: string) => ents.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
+            QuoteIdentifier: (n: string) => `[${n}]`,
+            QuoteSchemaAndView: (s: string, o: string) => `[${s}].[${o}]`,
+            RunView: async (params: RunViewParams): Promise<RunViewResult> => {
+                if (params.EntityName === 'MJ: Graph Edges') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: EDGE_CONTRADICTS,
+                                GraphID: GRAPH_1,
+                                Status: 'Rejected',
+                                EdgeType: 'Contradicts',
+                                SourceEntityID: CONCEPTS_ENTITY_ID,
+                                SourceRecordID: CONCEPT_PUBLIC,
+                                TargetEntityID: CONCEPTS_ENTITY_ID,
+                                TargetRecordID: CONCEPT_RESTRICTED,
+                            },
+                        ],
+                        RowCount: 1,
+                        TotalRowCount: 1,
+                        ExecutionTime: 0,
+                        ErrorMessage: '',
+                        UserViewRunID: '',
+                    };
+                }
+                return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            },
+            RunViews: async (paramsList: RunViewParams[]): Promise<RunViewResult[]> =>
+                Promise.all(paramsList.map((p) => provider.RunView(p))),
+        };
+        Object.setPrototypeOf(provider, DatabaseProviderBase.prototype);
+
+        const approverUser = makeUser(APPROVER_ID, 'User');
+        const fullReaderUser = makeUser('99999999-9999-4999-8999-000000001231', 'User');
+
+        vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockResolvedValue(true);
+        const visSpy = vi.spyOn(CoreModule, 'ResolveVisibility').mockImplementation(async (refs, user, opts) => {
+            const prov = opts?.Provider!;
+            const map = new Map<string, CoreModule.VisibilityDecision>();
+            for (const r of refs) {
+                const isRestricted = r.RecordID.toLowerCase() === CONCEPT_RESTRICTED.toLowerCase();
+                const allowed = user.ID.toLowerCase() === fullReaderUser.ID.toLowerCase() || !isRestricted;
+                map.set(CoreModule.FormatVisibilityNodeKey(r, prov), {
+                    Node: r,
+                    Outcome: allowed ? 'Allowed' : 'Denied',
+                    DecidingStep: 'Rule',
+                    Reason: allowed ? 'visible' : 'restricted-concept',
+                });
+            }
+            return map;
+        });
+
+        try {
+            // 1. Reader with Approve on the graph who CANNOT see CONCEPT_RESTRICTED:
+            //    row still counts (kept), but Title and Claim MUST be blanked (null).
+            const resPartial = await CanonProposalPostRunViewHook(
+                { EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY, ResultType: 'simple' },
+                { Success: true, Results: [{ ...baseProposalRow }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                approverUser,
+                provider as unknown as IMetadataProvider,
+            );
+            expect(resPartial.Success).toBe(true);
+            expect(resPartial.Results).toHaveLength(1);
+            const partialRow = resPartial.Results[0] as Record<string, unknown>;
+            expect(partialRow['ID']).toBe(PROPOSAL_CONTRADICTION);
+            expect(partialRow['Title']).toBeNull();
+            expect(partialRow['Claim']).toBeNull();
+
+            // 2. Reader with Approve on the graph who CAN see BOTH concepts:
+            //    Title and Claim are preserved intact.
+            const resFull = await CanonProposalPostRunViewHook(
+                { EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY, ResultType: 'simple' },
+                { Success: true, Results: [{ ...baseProposalRow }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                fullReaderUser,
+                provider as unknown as IMetadataProvider,
+            );
+            expect(resFull.Success).toBe(true);
+            expect(resFull.Results).toHaveLength(1);
+            const fullRow = resFull.Results[0] as Record<string, unknown>;
+            expect(fullRow['Title']).toBe(baseProposalRow.Title);
+            expect(fullRow['Claim']).toBe(baseProposalRow.Claim);
+        } finally {
+            visSpy.mockRestore();
+        }
+    });
 });

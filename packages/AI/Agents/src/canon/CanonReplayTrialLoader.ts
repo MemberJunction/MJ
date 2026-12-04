@@ -359,9 +359,23 @@ async function batchResolveConversationUserQuestions(
         runsByOwnedConvId.Set(item.ConvID, list);
     }
 
-    // Finding 1201 (D38): read per conversation bounded by time ([__mj_CreatedAt] <= maxDetailTs)
-    // and MaxRows = maxTurnsPerConversation, recording TurnCapHitRunIds whenever the per-conversation
-    // cap saturates before reaching an earlier run's timestamp.
+    // Findings 1201 & 1219 (D38): read all owned conversations in ONE batched RunViews call
+    // (one view per conversation with its own [__mj_CreatedAt] <= maxDetailIso and MaxRows =
+    // maxTurnsPerConversation), recording TurnCapHitRunIds whenever a conversation's cap saturates
+    // before reaching an earlier run's timestamp.
+    const batchEntries: Array<{
+        readonly ConvId: string;
+        readonly ConvOwner: string | undefined;
+        readonly ConvRuns: Array<{ readonly Run: PastAgentRunRow; readonly ConvID: string; readonly DetailTs: number }>;
+        readonly Params: {
+            readonly EntityName: string;
+            readonly Fields: string[];
+            readonly ExtraFilter: string;
+            readonly OrderBy: string;
+            readonly MaxRows: number;
+            readonly ResultType: 'simple';
+        };
+    }> = [];
     for (const convId of ownedConvIds) {
         const convRuns = runsByOwnedConvId.Get(convId) ?? [];
         if (convRuns.length === 0) continue;
@@ -371,9 +385,11 @@ async function batchResolveConversationUserQuestions(
         const senderFilter = convOwner
             ? ` AND ([UserID] IS NULL OR [UserID] = '${EscapeSQLString(convOwner)}')`
             : ' AND [UserID] IS NULL';
-
-        const priorRes = await rv.RunView<ConversationDetailRow>(
-            {
+        batchEntries.push({
+            ConvId: convId,
+            ConvOwner: convOwner,
+            ConvRuns: convRuns,
+            Params: {
                 EntityName: 'MJ: Conversation Details',
                 Fields: ['ID', 'ConversationID', 'UserID', 'Role', 'Message', '__mj_CreatedAt'],
                 ExtraFilter: `[ConversationID] = '${EscapeSQLString(convId)}' AND [Role] = 'User'${senderFilter} AND [__mj_CreatedAt] <= '${EscapeSQLString(maxDetailIso)}'`,
@@ -381,17 +397,29 @@ async function batchResolveConversationUserQuestions(
                 MaxRows: maxTurnsPerConversation,
                 ResultType: 'simple',
             },
-            contextUser,
-        );
-        if (!priorRes.Success) {
-            const errMsg = `LoadPastDecisionReplayTrials: failed querying preceding user turns in MJ: Conversation Details: ${priorRes.ErrorMessage ?? 'unknown error'}`;
+        });
+    }
+    if (batchEntries.length === 0) {
+        return { QuestionsByRunId: resolvedByRunId, TurnCapHitRunIds: turnCapHitRunIds };
+    }
+
+    const batchResults = await rv.RunViews<ConversationDetailRow>(
+        batchEntries.map((entry) => entry.Params),
+        contextUser,
+    );
+
+    for (let i = 0; i < batchEntries.length; i++) {
+        const entry = batchEntries[i];
+        const priorRes = batchResults[i];
+        if (!priorRes?.Success) {
+            const errMsg = `LoadPastDecisionReplayTrials: failed querying preceding user turns in MJ: Conversation Details: ${priorRes?.ErrorMessage ?? 'unknown error'}`;
             LogError(errMsg);
             throw new Error(errMsg);
         }
 
         const returnedRows = priorRes.Results ?? [];
         const limitReached = returnedRows.length >= maxTurnsPerConversation;
-        const convOwnerNorm = convOwner ? NormalizeUUID(convOwner) : null;
+        const convOwnerNorm = entry.ConvOwner ? NormalizeUUID(entry.ConvOwner) : null;
         const ownerEligibleTurns = returnedRows
             .filter((row) => {
                 if (!(row.Message ?? '').trim()) return false;
@@ -411,7 +439,7 @@ async function batchResolveConversationUserQuestions(
             }
         }
 
-        for (const item of convRuns) {
+        for (const item of entry.ConvRuns) {
             const preceding = ownerEligibleTurns.find((row) => {
                 const rowTs = row.__mj_CreatedAt ? Date.parse(String(row.__mj_CreatedAt)) : Number.NaN;
                 return Number.isFinite(rowTs) && rowTs <= item.DetailTs;

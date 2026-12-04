@@ -324,5 +324,117 @@ describe('CanonReplayVerifier (Slice 5.5 / D34)', () => {
                 settingsSpy.mockRestore();
             }
         });
+
+        it('Findings 1219 & 1220: batches preceding user-turn lookups across multiple conversations in a single RunViews call', async () => {
+            const graphId = '11111111-1111-4111-8111-111111111219';
+            const run1Id = '33333333-3333-4333-8333-333333331211';
+            const run2Id = '33333333-3333-4333-8333-333333331212';
+            const conv1Id = '44444444-4444-4444-8444-444444441211';
+            const conv2Id = '44444444-4444-4444-8444-444444441212';
+            const detail1Id = '55555555-5555-4555-8555-555555551211';
+            const detail2Id = '55555555-5555-4555-8555-555555551212';
+
+            const settingsSpy = vi
+                .spyOn(coreEntities, 'ReadKnowledgeHubSettingsWithSystemAuthority')
+                .mockResolvedValue(new Map([['canon.replay.maxTurnsPerConversation', '15']]));
+
+            const runViewsMock = vi.fn().mockImplementation(async (views: Array<{ ExtraFilter?: string; MaxRows?: number }>) => {
+                return views.map((v) => {
+                    if (v.ExtraFilter?.includes(conv1Id)) {
+                        return {
+                            Success: true,
+                            Results: [
+                                {
+                                    ID: 'u-1',
+                                    ConversationID: conv1Id,
+                                    UserID: TEST_USER.ID,
+                                    Role: 'User',
+                                    Message: 'Question from conversation 1',
+                                    __mj_CreatedAt: '2026-12-01T10:00:00Z',
+                                },
+                            ],
+                        };
+                    }
+                    if (v.ExtraFilter?.includes(conv2Id)) {
+                        return {
+                            Success: true,
+                            Results: [
+                                {
+                                    ID: 'u-2',
+                                    ConversationID: conv2Id,
+                                    UserID: TEST_USER.ID,
+                                    Role: 'User',
+                                    Message: 'Question from conversation 2',
+                                    __mj_CreatedAt: '2026-12-02T10:00:00Z',
+                                },
+                            ],
+                        };
+                    }
+                    return { Success: true, Results: [] };
+                });
+            });
+
+            const spy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+                RunView: vi.fn().mockImplementation(async (p: { EntityName: string }) => {
+                    if (p.EntityName === 'MJ: AI Agent Context Items') {
+                        return {
+                            Success: true,
+                            Results: [
+                                { AgentRunID: run1Id, Details: JSON.stringify({ GraphID: graphId }) },
+                                { AgentRunID: run2Id, Details: JSON.stringify({ GraphID: graphId }) },
+                            ],
+                        };
+                    }
+                    if (p.EntityName === 'MJ: AI Agent Runs') {
+                        return {
+                            Success: true,
+                            Results: [
+                                { ID: run1Id, UserID: TEST_USER.ID, ConversationDetailID: detail1Id, Data: null },
+                                { ID: run2Id, UserID: TEST_USER.ID, ConversationDetailID: detail2Id, Data: null },
+                            ],
+                        };
+                    }
+                    if (p.EntityName === 'MJ: Conversation Details') {
+                        return {
+                            Success: true,
+                            Results: [
+                                { ID: detail1Id, ConversationID: conv1Id, UserID: TEST_USER.ID, Role: 'Assistant', Message: 'Reply 1', __mj_CreatedAt: '2026-12-01T10:01:00Z' },
+                                { ID: detail2Id, ConversationID: conv2Id, UserID: TEST_USER.ID, Role: 'Assistant', Message: 'Reply 2', __mj_CreatedAt: '2026-12-02T10:01:00Z' },
+                            ],
+                        };
+                    }
+                    if (p.EntityName === 'MJ: Conversations') {
+                        return {
+                            Success: true,
+                            Results: [
+                                { ID: conv1Id, UserID: TEST_USER.ID },
+                                { ID: conv2Id, UserID: TEST_USER.ID },
+                            ],
+                        };
+                    }
+                    return { Success: true, Results: [] };
+                }),
+                RunViews: runViewsMock,
+            } as unknown as RunView);
+
+            try {
+                const loaded = await LoadPastDecisionReplayTrials({
+                    GraphID: graphId,
+                    ContextUser: TEST_USER,
+                    Provider: {} as IMetadataProvider,
+                });
+                expect(runViewsMock).toHaveBeenCalledTimes(1);
+                const batchedParams = runViewsMock.mock.calls[0][0] as Array<{ ExtraFilter: string; MaxRows: number }>;
+                expect(batchedParams).toHaveLength(2);
+                expect(batchedParams.every((p) => p.MaxRows === 15)).toBe(true);
+                expect(loaded.MaxTurnsPerConversationApplied).toBe(15);
+                expect(loaded.Trials).toHaveLength(2);
+                expect(loaded.Trials.find((t) => t.SourceAgentRunID === run1Id)?.Question).toBe('Question from conversation 1');
+                expect(loaded.Trials.find((t) => t.SourceAgentRunID === run2Id)?.Question).toBe('Question from conversation 2');
+            } finally {
+                spy.mockRestore();
+                settingsSpy.mockRestore();
+            }
+        });
     });
 });
