@@ -32,6 +32,7 @@ export {
     RLS_RULE_HASH_MARKER_PREFIX,
     RLS_EXPR_MD5_MARKER_PREFIX,
     SanitizeSQLBlockComment,
+    SanitizeSQLLineComment,
     ExtractRLSRuleHashFromSQL,
     ExtractRLSExprMd5FromSQL,
     ComputeRLSEntityRuleHash,

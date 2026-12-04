@@ -13,6 +13,8 @@ import {
     EvaluateRLSEntityRollout,
     FindDependentViewsForEntity,
     GenerateEntityRLSEnforcementPlan,
+    SanitizeSQLBlockComment,
+    SanitizeSQLLineComment,
     ValidateRLSRolloutAtStartup,
     type IRowLevelSecurityEnforcementDriver,
     type RLSEntityEnforcementRules,
@@ -774,5 +776,21 @@ describe('Generic RLS Enforcement Orchestrator', () => {
         expect(idxCols).toContain('UserID');
         expect(idxCols).not.toContain('AdditionalData');
         expect(idxCols).not.toContain('Notes');
+    });
+
+    it('SanitizeSQLBlockComment and SanitizeSQLLineComment neutralize block/line comments, newlines, control chars, and PostgreSQL dollar-quote delimiters', () => {
+        const hostile = "Role */ DROP TABLE x; /* -- $$ $mj_rls_fn$ $tag$\r\nSELECT 1\x00";
+        for (const fn of [SanitizeSQLBlockComment, SanitizeSQLLineComment]) {
+            const cleaned = fn(hostile);
+            expect(cleaned).not.toContain('/*');
+            expect(cleaned).not.toContain('*/');
+            expect(cleaned).not.toContain('--');
+            expect(cleaned).not.toContain('$$');
+            expect(cleaned).not.toContain('$mj_rls_fn$');
+            expect(cleaned).not.toContain('$tag$');
+            expect(cleaned).not.toMatch(/[\r\n\t\x00-\x1F\x7F]/);
+            // Nested/constructed breakout patterns must also converge to fixed point
+            expect(fn('/*/ *//* $$$ $a$$b$')).not.toMatch(/\/\*|\*\/|--|\$[A-Za-z0-9_]*\$/);
+        }
     });
 });

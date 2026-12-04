@@ -379,10 +379,10 @@ export async function ReconcileRLSEnforcement(
         for (const entity of entities) {
             try {
                 const entityPerms: EntityPermissionInfo[] = entity.Permissions ?? [];
-                const baseViewSelectSQL = sqlOutputDir
+                let baseViewSelectSQL = sqlOutputDir
                     ? extractGeneratedBaseViewSelectBody(sqlOutputDir, entity)
                     : undefined;
-                const plan = GenerateEntityRLSEnforcementPlan(
+                let plan = GenerateEntityRLSEnforcementPlan(
                     driver,
                     entity,
                     entityPerms,
@@ -401,6 +401,34 @@ export async function ReconcileRLSEnforcement(
                 const viewKey = `${entity.SchemaName.toLowerCase()}.${entity.BaseView.toLowerCase()}`;
                 const hasLiveNativePolicy = liveState?.PolicyHashesByTable.has(tableKey) ?? false;
                 const hasLiveViewWrapper = liveState?.ViewWrapperHashesByView.has(viewKey) ?? false;
+
+                // When running standalone `mj rls reconcile` without generated `.view.generated.sql`
+                // files on disk, fall back to inspecting the live DB catalog (`${BaseView}_Unfiltered`
+                // first, else `${BaseView}`) so View-layer entities wrap AND restore cleanly.
+                if (
+                    !baseViewSelectSQL &&
+                    conn &&
+                    ((plan.Enabled && plan.Rules.Operations.Read.EffectiveLayer === 'View') ||
+                        (!plan.Enabled && hasLiveViewWrapper && allowDropPolicies))
+                ) {
+                    baseViewSelectSQL = await extractLiveBaseViewSelectBody(conn, activePlatform, entity);
+                    if (baseViewSelectSQL && plan.Enabled) {
+                        plan = GenerateEntityRLSEnforcementPlan(
+                            driver,
+                            entity,
+                            entityPerms,
+                            filtersById,
+                            catalog,
+                            rolloutConfig,
+                            {
+                                BypassRoleName: effectiveConfig.bypassRoleName,
+                                BaseViewSelectSQL: baseViewSelectSQL,
+                                ...(liveState ? { ExistingIndexSignatures: liveState.ExistingIndexSignatures } : {}),
+                            },
+                            entities
+                        );
+                    }
+                }
 
                 if (!plan.Enabled) {
                     // W1: Dropping live DB RLS policies / view wrappers requires AllowDropPolicies=true
@@ -756,6 +784,60 @@ function extractGeneratedBaseViewSelectBody(
         .replace(/\$\{flyway:defaultSchema\}/g, () => entity.SchemaName)
         .replace(/;\s*$/, '')
         .trim();
+}
+
+/**
+ * Fallback view-body extractor for standalone `mj rls reconcile` (when `sqlOutputDir` is null or
+ * `.view.generated.sql` is absent): reads `${BaseView}_Unfiltered` first (preserving the original
+ * unfiltered SELECT if already wrapped), else `${BaseView}`, from the live database catalog.
+ */
+async function extractLiveBaseViewSelectBody(
+    conn: CodeGenConnection,
+    platform: 'sqlserver' | 'postgresql',
+    entity: Pick<EntityInfo, 'SchemaName' | 'BaseView'>
+): Promise<string | undefined> {
+    if (!entity.BaseView) {
+        return undefined;
+    }
+    const candidates = [`${entity.BaseView}_Unfiltered`, entity.BaseView];
+    const escSchema = entity.SchemaName.replace(/'/g, "''");
+    for (const viewName of candidates) {
+        const escView = viewName.replace(/'/g, "''");
+        try {
+            if (platform === 'sqlserver') {
+                const res = await conn.query(
+                    `SELECT m.definition AS def ` +
+                    `FROM sys.views v ` +
+                    `INNER JOIN sys.schemas s ON s.schema_id = v.schema_id ` +
+                    `INNER JOIN sys.sql_modules m ON m.object_id = v.object_id ` +
+                    `WHERE s.name = N'${escSchema}' AND v.name = N'${escView}'`
+                );
+                const def = res.recordset?.[0]?.def;
+                if (typeof def !== 'string' || !def.trim()) continue;
+                const match = /CREATE\s+(?:OR\s+ALTER\s+)?VIEW\s+[\s\S]*?\bAS\b\s*([\s\S]*)$/i.exec(def);
+                const body = match?.[1]?.trim().replace(/;\s*$/, '').trim();
+                if (body && /^(?:--[^\n]*\n|\s|\/\*[\s\S]*?\*\/)*(?:SELECT|WITH)\b/i.test(body)) {
+                    return body;
+                }
+            } else {
+                const res = await conn.query(
+                    `SELECT pg_catalog.pg_get_viewdef(c.oid, true) AS def ` +
+                    `FROM pg_catalog.pg_class c ` +
+                    `INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace ` +
+                    `WHERE n.nspname = '${escSchema}' AND c.relname = '${escView}' AND c.relkind = 'v'`
+                );
+                const def = res.recordset?.[0]?.def;
+                if (typeof def !== 'string' || !def.trim()) continue;
+                const body = def.trim().replace(/;\s*$/, '').trim();
+                if (body && /^(?:SELECT|WITH)\b/i.test(body)) {
+                    return body;
+                }
+            }
+        } catch {
+            // Try next candidate view name
+        }
+    }
+    return undefined;
 }
 
 function resolveActivePlatform(provider: IMetadataProvider): 'sqlserver' | 'postgresql' {

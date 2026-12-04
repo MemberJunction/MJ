@@ -7,6 +7,8 @@ import {
     IndentSQLBlock,
     RLS_EXPR_MD5_MARKER_PREFIX,
     RLS_RULE_HASH_MARKER_PREFIX,
+    SanitizeSQLBlockComment,
+    SanitizeSQLLineComment,
     type IRowLevelSecurityEnforcementDriver,
     type RLSDialectPrimitives,
     type RLSEnforcementDDLOptions,
@@ -89,10 +91,13 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
         const tableQ = quotePGIdent(rules.BaseTable);
         const qualifiedTable = `${schemaQ}.${tableQ}`;
 
+        const safeEntityName = SanitizeSQLLineComment(rules.EntityName);
+        const safeSchemaTable = SanitizeSQLLineComment(`${rules.SchemaName}.${rules.BaseTable}`);
+        const safeBypassComment = SanitizeSQLBlockComment(bypassRoleRaw);
         const ruleHash = options?.RuleHash ?? ComputeRLSEntityRuleHash(rules, bypassRoleRaw);
         const statements: string[] = [];
         statements.push(
-            `-- Native PostgreSQL RLS enforcement for ${rules.EntityName} (${rules.SchemaName}.${rules.BaseTable}) [ops: ${[...targetOps].join(', ')}]\n` +
+            `-- Native PostgreSQL RLS enforcement for ${safeEntityName} (${safeSchemaTable}) [ops: ${[...targetOps].join(', ')}]\n` +
             `-- ${RLS_RULE_HASH_MARKER_PREFIX} ${ruleHash}`
         );
         statements.push(`ALTER TABLE ${qualifiedTable} ENABLE ROW LEVEL SECURITY;`);
@@ -166,12 +171,12 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
                         `STABLE`,
                         `SECURITY DEFINER`,
                         `SET search_path = pg_catalog, ${schemaQ}, pg_temp`,
-                        `AS $$`,
+                        `AS $mj_rls_fn$`,
                         `    -- ${RLS_RULE_HASH_MARKER_PREFIX} ${ruleHash}`,
-                        `    -- Entity: ${rules.EntityName} | Operation: ${spec.Op} | ${roleSummary}`,
+                        `    -- Entity: ${safeEntityName} | Operation: ${spec.Op} | ${roleSummary}`,
                         `    SELECT`,
                         IndentSQLBlock(POSTGRESQL_RLS_PRIMITIVES.RenderNullSafeAllow(helperAllowed), 4) + `;`,
-                        `$$;`,
+                        `$mj_rls_fn$;`,
                     ].join('\n')
                 );
                 const referencedSchemas = new Set<string>([rules.SchemaName]);
@@ -192,18 +197,40 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
                         ];
                     });
                 statements.push(
+                    `REVOKE ALL ON FUNCTION ${fnQ}(${paramTypes}) FROM PUBLIC;`
+                );
+                statements.push(
                     [
-                        `DO $$`,
+                        `DO $mj_rls_owner$`,
+                        `DECLARE`,
+                        `    v_grantee RECORD;`,
                         `BEGIN`,
                         `    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${bypassRole}') THEN`,
                         ...grantLines,
                         `        EXECUTE 'ALTER FUNCTION ${escapePGString(fnQ)}(${escapePGString(paramTypes)}) OWNER TO ${escapePGString(quotePGIdent(bypassRoleRaw))}';`,
+                        `        EXECUTE 'GRANT EXECUTE ON FUNCTION ${escapePGString(fnQ)}(${escapePGString(paramTypes)}) TO ${escapePGString(quotePGIdent(bypassRoleRaw))}';`,
                         `    END IF;`,
-                        `END $$;`,
+                        `    -- Grant EXECUTE only to roles that already hold DML privilege on the protected table`,
+                        `    -- (never PUBLIC), so unrelated database logins cannot invoke SECURITY DEFINER RLS helpers.`,
+                        `    FOR v_grantee IN`,
+                        `        SELECT r.rolname`,
+                        `        FROM pg_catalog.pg_roles r`,
+                        `        WHERE r.rolname NOT LIKE 'pg_%'`,
+                        `          AND (`,
+                        `              has_table_privilege(r.oid, '${escapePGString(qualifiedTable)}', 'SELECT')`,
+                        `              OR has_table_privilege(r.oid, '${escapePGString(qualifiedTable)}', 'INSERT')`,
+                        `              OR has_table_privilege(r.oid, '${escapePGString(qualifiedTable)}', 'UPDATE')`,
+                        `              OR has_table_privilege(r.oid, '${escapePGString(qualifiedTable)}', 'DELETE')`,
+                        `              OR r.rolname IN ('cdp_UI', 'cdp_Developer', 'cdp_Integration')`,
+                        `          )`,
+                        `    LOOP`,
+                        `        EXECUTE format('GRANT EXECUTE ON FUNCTION ${escapePGString(fnQ)}(${escapePGString(paramTypes)}) TO %I', v_grantee.rolname);`,
+                        `    END LOOP;`,
+                        `END $mj_rls_owner$;`,
                     ].join('\n')
                 );
                 const argList = helperCols.map(col => `${tableQ}.${quotePGIdent(col)}`).join(', ');
-                policyExpr = `(\n    ${buildPGBypassBranch(bypassRole)} /* Bypass role: ${bypassRole} */\n    OR ${fnQ}(${argList})\n)`;
+                policyExpr = `(\n    ${buildPGBypassBranch(bypassRole)} /* Bypass role: ${safeBypassComment} */\n    OR ${fnQ}(${argList})\n)`;
             } else {
                 const allowed = BuildRLSAllowedExpression(POSTGRESQL_RLS_PRIMITIVES, {
                     Entity: entity,
@@ -218,17 +245,17 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
 
             if (spec.Command === 'SELECT' || spec.Command === 'DELETE') {
                 statements.push(
-                    `-- Entity: ${rules.EntityName} | Operation: ${spec.Op} | ${roleSummary}\n` +
+                    `-- Entity: ${safeEntityName} | Operation: ${spec.Op} | ${roleSummary}\n` +
                     `CREATE POLICY ${quotePGIdent(policyName)} ON ${qualifiedTable}\nFOR ${spec.Command}\nUSING (\n${IndentSQLBlock(policyExpr, 4)}\n);`
                 );
             } else if (spec.Command === 'INSERT') {
                 statements.push(
-                    `-- Entity: ${rules.EntityName} | Operation: ${spec.Op} | ${roleSummary}\n` +
+                    `-- Entity: ${safeEntityName} | Operation: ${spec.Op} | ${roleSummary}\n` +
                     `CREATE POLICY ${quotePGIdent(policyName)} ON ${qualifiedTable}\nFOR INSERT\nWITH CHECK (\n${IndentSQLBlock(policyExpr, 4)}\n);`
                 );
             } else {
                 statements.push(
-                    `-- Entity: ${rules.EntityName} | Operation: ${spec.Op} | ${roleSummary}\n` +
+                    `-- Entity: ${safeEntityName} | Operation: ${spec.Op} | ${roleSummary}\n` +
                     `CREATE POLICY ${quotePGIdent(policyName)} ON ${qualifiedTable}\nFOR UPDATE\nUSING (\n${IndentSQLBlock(policyExpr, 4)}\n)\nWITH CHECK (\n${IndentSQLBlock(policyExpr, 4)}\n);`
                 );
             }
@@ -289,8 +316,10 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
         });
         const roleSummary = FormatRLSOperationRoleSummary(rules.Operations.Read);
 
+        const safeEntityName = SanitizeSQLLineComment(rules.EntityName);
+        const safeSchemaView = SanitizeSQLLineComment(`${rules.SchemaName}.${rules.BaseView}`);
         const statements: string[] = [
-            `-- Filtered View Wrapper RLS enforcement for ${rules.EntityName} (${rules.SchemaName}.${rules.BaseView})\n` +
+            `-- Filtered View Wrapper RLS enforcement for ${safeEntityName} (${safeSchemaView})\n` +
             `-- ${RLS_RULE_HASH_MARKER_PREFIX} ${ruleHash}`,
         ];
         if (!options?.KeepNativeWritePolicies) {
@@ -302,7 +331,7 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
         statements.push(
             `CREATE OR REPLACE VIEW ${unfilteredViewQ} AS\n${innerSelect};`,
             [
-                `-- Entity: ${rules.EntityName} | Operation: Read (View Wrapper) | ${roleSummary}`,
+                `-- Entity: ${safeEntityName} | Operation: Read (View Wrapper) | ${roleSummary}`,
                 `CREATE OR REPLACE VIEW ${publicViewQ} WITH (security_barrier = true) AS`,
                 `SELECT *`,
                 `FROM ${unfilteredViewQ}`,
@@ -326,7 +355,7 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
         const qualifiedTable = `${schemaQ}.${quotePGIdent(baseTable)}`;
         const ident = sanitizePGIdent(baseTable);
         const statements: string[] = [
-            `-- Drop PostgreSQL RLS enforcement for ${entity.Name} (${schemaName}.${baseTable})`,
+            `-- Drop PostgreSQL RLS enforcement for ${SanitizeSQLLineComment(entity.Name)} (${SanitizeSQLLineComment(`${schemaName}.${baseTable}`)})`,
         ];
         for (const spec of POSTGRESQL_OP_SPECS) {
             const policyName = `pol_rls_${ident}_${spec.PolicySuffix}`;
@@ -339,7 +368,7 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
         for (const spec of POSTGRESQL_OP_SPECS) {
             const fnName = `fn_rls_${ident}_${spec.PolicySuffix}_check`;
             statements.push(
-                `DO $$ DECLARE r record; BEGIN FOR r IN SELECT p.oid::regprocedure AS sig FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = '${escapePGString(schemaName)}' AND p.proname = '${escapePGString(fnName)}' LOOP EXECUTE 'DROP FUNCTION IF EXISTS ' || r.sig; END LOOP; END $$;`
+                `DO $mj_rls_drop$ DECLARE r record; BEGIN FOR r IN SELECT p.oid::regprocedure AS sig FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = '${escapePGString(schemaName)}' AND p.proname = '${escapePGString(fnName)}' LOOP EXECUTE 'DROP FUNCTION IF EXISTS ' || r.sig; END LOOP; END $mj_rls_drop$;`
             );
         }
         if (options?.BaseViewSelectSQL?.trim() && baseView) {
@@ -485,7 +514,7 @@ function buildPGDependentViewSecurityInvokerBlock(schemaName: string, tableName:
     const s = escapePGString(schemaName);
     const t = escapePGString(tableName);
     return [
-        `DO $$`,
+        `DO $mj_rls_depviews$`,
         `DECLARE`,
         `    v_rec RECORD;`,
         `BEGIN`,
@@ -519,7 +548,7 @@ function buildPGDependentViewSecurityInvokerBlock(schemaName: string, tableName:
         `    LOOP`,
         `        EXECUTE format('ALTER VIEW %I.%I SET (security_invoker = true, security_barrier = true)', v_rec.schema_name, v_rec.view_name);`,
         `    END LOOP;`,
-        `END $$;`,
+        `END $mj_rls_depviews$;`,
     ].join('\n');
 }
 
