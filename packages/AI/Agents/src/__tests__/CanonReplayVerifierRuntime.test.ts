@@ -1,0 +1,322 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { IMetadataProvider, RunViewParams, RunViewResult, UserInfo } from '@memberjunction/core';
+import type { MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
+import { AIEngine } from '@memberjunction/aiengine';
+import type { AIPromptRunner } from '@memberjunction/ai-prompts';
+import * as coreEntities from '@memberjunction/core-entities';
+import type { CanonContextResolver } from '../canon/CanonContextResolver';
+import { VerifyProposalByReplay } from '../canon/CanonReplayVerifier';
+import {
+    CANON_REPLAY_SETTING_KEYS,
+    LoadPastDecisionReplayTrials,
+    ManagedPromptCanonReplayJudge,
+    ManagedPromptCanonReplayResponder,
+} from '../canon/CanonReplayVerifierRuntime';
+
+const GRAPH_A = 'AA000000-0000-4000-8000-000000000001';
+const GRAPH_B = 'AA000000-0000-4000-8000-000000000002';
+const USER_A = 'AA000000-0000-4000-8000-0000000000A1';
+const USER_B = 'AA000000-0000-4000-8000-0000000000B2';
+const VENDOR_GOOGLE_ID = 'AA000000-0000-4000-8000-000000000101';
+const VENDOR_OPENAI_ID = 'AA000000-0000-4000-8000-000000000102';
+const VENDOR_ANTHROPIC_ID = 'AA000000-0000-4000-8000-000000000103';
+const MODEL_GEMINI_ID = 'AA000000-0000-4000-8000-000000000201';
+const MODEL_GPT_ID = 'AA000000-0000-4000-8000-000000000202';
+const MODEL_CLAUDE_ID = 'AA000000-0000-4000-8000-000000000203';
+const PROMPT_RESPONDER_ID = 'AA000000-0000-4000-8000-000000000301';
+const PROMPT_JUDGE_ID = 'AA000000-0000-4000-8000-000000000302';
+
+const nonOwnerUser = {
+    ID: USER_A,
+    Name: 'Steward A',
+    Type: 'User',
+    UserRoles: [],
+} as unknown as UserInfo;
+
+function mockAIEngineCatalog(): void {
+    vi.spyOn(AIEngine.Instance, 'Loaded', 'get').mockReturnValue(true);
+    vi.spyOn(AIEngine.Instance, 'Config').mockResolvedValue(undefined);
+    vi.spyOn(AIEngine.Instance, 'Prompts', 'get').mockReturnValue([
+        { ID: PROMPT_RESPONDER_ID, Name: 'Canon Replay Responder', Status: 'Active' } as unknown as MJAIPromptEntityExtended,
+        { ID: PROMPT_JUDGE_ID, Name: 'Canon Replay Pairwise Judge', Status: 'Active' } as unknown as MJAIPromptEntityExtended,
+    ]);
+    vi.spyOn(AIEngine.Instance, 'Vendors', 'get').mockReturnValue([
+        { ID: VENDOR_GOOGLE_ID, Name: 'Google' },
+        { ID: VENDOR_OPENAI_ID, Name: 'OpenAI' },
+        { ID: VENDOR_ANTHROPIC_ID, Name: 'Anthropic' },
+    ] as unknown as typeof AIEngine.Instance.Vendors);
+    vi.spyOn(AIEngine.Instance, 'ModelVendors', 'get').mockReturnValue([
+        { ModelID: MODEL_GEMINI_ID, VendorID: VENDOR_GOOGLE_ID, Vendor: 'Google', Status: 'Active' },
+        { ModelID: MODEL_GPT_ID, VendorID: VENDOR_OPENAI_ID, Vendor: 'OpenAI', Status: 'Active' },
+        { ModelID: MODEL_CLAUDE_ID, VendorID: VENDOR_ANTHROPIC_ID, Vendor: 'Anthropic', Status: 'Active' },
+    ] as unknown as typeof AIEngine.Instance.ModelVendors);
+    vi.spyOn(AIEngine.Instance, 'PromptModels', 'get').mockReturnValue([
+        { PromptID: PROMPT_RESPONDER_ID, ModelID: MODEL_GEMINI_ID, VendorID: VENDOR_GOOGLE_ID, Priority: 10, Status: 'Active' },
+        { PromptID: PROMPT_RESPONDER_ID, ModelID: MODEL_GPT_ID, VendorID: VENDOR_OPENAI_ID, Priority: 5, Status: 'Active' },
+        { PromptID: PROMPT_JUDGE_ID, ModelID: MODEL_CLAUDE_ID, VendorID: VENDOR_ANTHROPIC_ID, Priority: 20, Status: 'Active' },
+        { PromptID: PROMPT_JUDGE_ID, ModelID: MODEL_GPT_ID, VendorID: VENDOR_OPENAI_ID, Priority: 10, Status: 'Active' },
+    ] as unknown as typeof AIEngine.Instance.PromptModels);
+}
+
+afterEach(() => {
+    vi.restoreAllMocks();
+});
+
+describe('ManagedPromptCanonReplayResponder & ManagedPromptCanonReplayJudge (Findings 606, 1179, 1181)', () => {
+    it('Finding 1179: responder always resolves Approved-only (IncludeProposed: false) and injects ONLY the single candidate text', async () => {
+        mockAIEngineCatalog();
+        const resolveCalls: Array<{ IncludeProposed?: boolean }> = [];
+        const fakeResolver = {
+            Resolve: async (req: { IncludeProposed?: boolean }) => {
+                resolveCalls.push({ IncludeProposed: req.IncludeProposed });
+                return { PromptText: 'Approved baseline policy only.' };
+            },
+        } as unknown as CanonContextResolver;
+
+        const capturedData: Array<Record<string, unknown>> = [];
+        const runnerFactory = () =>
+            ({
+                ExecutePrompt: async (p: { data?: Record<string, unknown> }) => {
+                    capturedData.push(p.data ?? {});
+                    return {
+                        success: true,
+                        rawResult: 'Answer text',
+                        promptRun: { ID: 'pr-resp-1', ModelID: MODEL_GEMINI_ID, VendorID: VENDOR_GOOGLE_ID },
+                    };
+                },
+            }) as unknown as AIPromptRunner;
+
+        const responder = new ManagedPromptCanonReplayResponder({
+            GraphName: 'Harbor Ops',
+            Resolver: fakeResolver,
+            RunnerFactory: runnerFactory,
+        });
+        const trial = { TrialID: 't1', Question: 'What is the retention window?' };
+        const withOut = await responder.ProduceAnswer({
+            Trial: trial,
+            CandidateConceptText: 'Candidate Rule: retain 90 days.',
+            IncludeCandidate: true,
+            ContextUser: nonOwnerUser,
+        });
+        const withoutOut = await responder.ProduceAnswer({
+            Trial: trial,
+            CandidateConceptText: null,
+            IncludeCandidate: false,
+            ContextUser: nonOwnerUser,
+        });
+
+        expect(resolveCalls).toEqual([{ IncludeProposed: false }, { IncludeProposed: false }]);
+        expect(String(capturedData[0]?.canonContext)).toContain('Candidate Rule: retain 90 days.');
+        expect(String(capturedData[1]?.canonContext)).not.toContain('Candidate Rule: retain 90 days.');
+        expect(withOut.Vendor).toBe('Google');
+        expect(withoutOut.ModelID).toBe(MODEL_GEMINI_ID);
+    });
+
+    it('Finding 1181: judge refuses empty ExcludedVendors, excludes responder/proposer before model selection, and detects failover vendor violation', async () => {
+        mockAIEngineCatalog();
+        const judgeNoExcl = new ManagedPromptCanonReplayJudge();
+        await expect(
+            judgeNoExcl.JudgePair({
+                Trial: { TrialID: 't1', Question: 'Q?' },
+                AnswerA: 'A',
+                AnswerB: 'B',
+                Order: 'AB',
+                ContextUser: nonOwnerUser,
+            }),
+        ).rejects.toThrow(/at least one excluded vendor/i);
+
+        // Exclude Anthropic (Priority 20) + Google -> MUST select OpenAI (Priority 10) BEFORE calling ExecutePrompt
+        let selectedOverrideModelId: string | undefined;
+        const goodJudge = new ManagedPromptCanonReplayJudge({
+            RunnerFactory: () =>
+                ({
+                    ExecutePrompt: async (p: { override?: { modelId?: string } }) => {
+                        selectedOverrideModelId = p.override?.modelId;
+                        return {
+                            success: true,
+                            result: { winner: 'A', rationale: 'A is specific.' },
+                            promptRun: { ID: 'pr-j-ok', ModelID: MODEL_GPT_ID, VendorID: VENDOR_OPENAI_ID },
+                        };
+                    },
+                }) as unknown as AIPromptRunner,
+        });
+        const res = await goodJudge.JudgePair({
+            Trial: { TrialID: 't1', Question: 'Q?' },
+            AnswerA: 'A',
+            AnswerB: 'B',
+            Order: 'AB',
+            ExcludedVendors: ['Google', 'Anthropic'],
+            ContextUser: nonOwnerUser,
+        });
+        expect(selectedOverrideModelId).toBe(MODEL_GPT_ID);
+        expect(res.JudgeVendor).toBe('OpenAI');
+        expect(res.Winner).toBe('A');
+
+        // Failover case: planned OpenAI, but promptRun actually executed on Google (excluded!) -> MUST fail closed!
+        const failoverJudge = new ManagedPromptCanonReplayJudge({
+            RunnerFactory: () =>
+                ({
+                    ExecutePrompt: async () => ({
+                        success: true,
+                        result: { winner: 'A', rationale: 'Failover.' },
+                        promptRun: { ID: 'pr-j-failover', ModelID: MODEL_GEMINI_ID, VendorID: VENDOR_GOOGLE_ID },
+                    }),
+                }) as unknown as AIPromptRunner,
+        });
+        await expect(
+            failoverJudge.JudgePair({
+                Trial: { TrialID: 't1', Question: 'Q?' },
+                AnswerA: 'A',
+                AnswerB: 'B',
+                Order: 'AB',
+                ExcludedVendors: ['Google', 'Anthropic'],
+                ContextUser: nonOwnerUser,
+            }),
+        ).rejects.toThrow(/violates cross-vendor exclusion/i);
+    });
+
+    it('Finding 1181: VerifyProposalByReplay passes actual responder vendor into Judge.JudgePair ExcludedVendors', async () => {
+        const receivedExcluded: string[][] = [];
+        const proposal = {
+            ID: 'PP000000-0000-4000-8000-000000000001',
+            VerificationMethod: null,
+            ReplayTrialsCount: null,
+            ReplayWinsCount: null,
+            ReplayLossesCount: null,
+            ReplayWinDelta: null,
+            VerificationEvidence: null,
+        } as unknown as coreEntities.MJAIAgentLearningCycleProposalEntity;
+
+        await VerifyProposalByReplay({
+            Proposal: proposal,
+            CandidateConceptText: 'Candidate policy',
+            Trials: [{ TrialID: 't1', Question: 'Q?' }],
+            ProposingModelVendor: 'Anthropic',
+            SaveProposal: false,
+            ContextUser: nonOwnerUser,
+            Responder: {
+                ProduceAnswer: async () => ({ Answer: 'Ans', ModelID: MODEL_GEMINI_ID, Vendor: 'Google' }),
+            },
+            Judge: {
+                JudgePair: async (inp) => {
+                    receivedExcluded.push([...(inp.ExcludedVendors ?? [])]);
+                    return { Winner: inp.Order === 'AB' ? 'A' : 'B', Rationale: 'ok', JudgeModelID: MODEL_GPT_ID, JudgeVendor: 'OpenAI' };
+                },
+            },
+        });
+        expect(receivedExcluded).toEqual([
+            ['Google', 'Anthropic'],
+            ['Google', 'Anthropic'],
+        ]);
+    });
+});
+
+describe('LoadPastDecisionReplayTrials (Findings 1180, 1182, 1184)', () => {
+    it('enforces Knowledge Hub caps with CapHit, GraphID SQL filter + AgentRunIDs graph enforcement, UserID scope, and real ConversationDetails without run.Message fallback', async () => {
+        vi.spyOn(coreEntities, 'ReadKnowledgeHubSettingsWithSystemAuthority').mockResolvedValue(
+            new Map([
+                [CANON_REPLAY_SETTING_KEYS.DefaultTrials, '5'],
+                [CANON_REPLAY_SETTING_KEYS.MaxTrials, '2'],
+                [CANON_REPLAY_SETTING_KEYS.ScanFactor, '4'],
+            ]),
+        );
+
+        const observedFilters: Array<{ entity: string; filter: string }> = [];
+        const runOwnConvId = 'AA000000-0000-4000-8000-000000001001';
+        const runNoQuestionId = 'AA000000-0000-4000-8000-000000001002';
+        const runOtherGraphId = 'AA000000-0000-4000-8000-000000001003';
+        const runOtherUserId = 'AA000000-0000-4000-8000-000000001004';
+        const convId = 'AA000000-0000-4000-8000-000000002001';
+        const aiDetailId = 'AA000000-0000-4000-8000-000000002002';
+
+        const provider = {
+            RunView: async (p: RunViewParams): Promise<RunViewResult> => {
+                observedFilters.push({ entity: p.EntityName ?? '', filter: p.ExtraFilter ?? '' });
+                if (p.EntityName === 'MJ: AI Agent Context Items') {
+                    return {
+                        Success: true,
+                        Results: [
+                            { AgentRunID: runOwnConvId, Details: JSON.stringify({ GraphID: GRAPH_A }) },
+                            { AgentRunID: runNoQuestionId, Details: JSON.stringify({ GraphID: GRAPH_A }) },
+                            { AgentRunID: runOtherGraphId, Details: JSON.stringify({ GraphID: GRAPH_B }) },
+                            { AgentRunID: runOtherUserId, Details: JSON.stringify({ GraphID: GRAPH_A }) },
+                        ],
+                        UserViewRunID: '',
+                        RowCount: 4,
+                        TotalRowCount: 4,
+                        ExecutionTime: 1,
+                        ErrorMessage: '',
+                    };
+                }
+                if (p.EntityName === 'MJ: AI Agent Runs') {
+                    // Simulate DB enforcing UserID = USER_A (runOtherUserId excluded)
+                    expect(p.ExtraFilter).toContain(`[UserID] = '${USER_A}'`);
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: runOwnConvId, UserID: USER_A, ConversationID: convId, ConversationDetailID: aiDetailId, StartingPayload: null, Data: null },
+                            { ID: runNoQuestionId, UserID: USER_A, ConversationID: null, ConversationDetailID: null, StartingPayload: null, Data: null },
+                        ],
+                        UserViewRunID: '',
+                        RowCount: 2,
+                        TotalRowCount: 2,
+                        ExecutionTime: 1,
+                        ErrorMessage: '',
+                    };
+                }
+                if (p.EntityName === 'MJ: Conversation Details') {
+                    if ((p.ExtraFilter ?? '').includes(aiDetailId)) {
+                        return {
+                            Success: true,
+                            Results: [{ ID: aiDetailId, ConversationID: convId, Role: 'AI', Message: 'Agent final reply — never use!', __mj_CreatedAt: '2026-12-03T10:00:05Z' }],
+                            UserViewRunID: '',
+                            RowCount: 1,
+                            TotalRowCount: 1,
+                            ExecutionTime: 1,
+                            ErrorMessage: '',
+                        };
+                    }
+                    return {
+                        Success: true,
+                        Results: [{ ID: 'det-user', ConversationID: convId, Role: 'User', Message: 'Actual user prompt from ConversationDetails?', __mj_CreatedAt: '2026-12-03T10:00:01Z' }],
+                        UserViewRunID: '',
+                        RowCount: 1,
+                        TotalRowCount: 1,
+                        ExecutionTime: 1,
+                        ErrorMessage: '',
+                    };
+                }
+                return { Success: true, Results: [], UserViewRunID: '', RowCount: 0, TotalRowCount: 0, ExecutionTime: 1, ErrorMessage: '' };
+            },
+        } as unknown as IMetadataProvider;
+
+        // Non-Owner passing IncludeOtherUsersRuns: true MUST throw (Finding 1184)
+        await expect(
+            LoadPastDecisionReplayTrials({
+                GraphID: GRAPH_A,
+                IncludeOtherUsersRuns: true,
+                ContextUser: nonOwnerUser,
+                Provider: provider,
+            }),
+        ).rejects.toThrow(/Owner authority/i);
+
+        // Requesting MaxTrials: 5 when setting canon.replay.maxTrials = 2 MUST record CapHit: true!
+        const res = await LoadPastDecisionReplayTrials({
+            GraphID: GRAPH_A,
+            AgentRunIDs: [runOwnConvId, runNoQuestionId, runOtherGraphId, runOtherUserId],
+            MaxTrials: 5,
+            ContextUser: nonOwnerUser,
+            Provider: provider,
+        });
+
+        expect(observedFilters[0]?.filter.toLowerCase()).toContain(GRAPH_A.toLowerCase());
+        expect(res.CapHit).toBe(true);
+        expect(res.CapReason).toBe('MaxTrials');
+        expect(res.MaxTrialsApplied).toBe(2);
+        expect(res.SkippedMissingQuestionCount).toBe(1);
+        expect(res.SkippedUnauthorizedOrOtherGraphCount).toBe(2); // runOtherGraphId + runOtherUserId
+        expect(res.Trials).toHaveLength(1);
+        expect(res.Trials[0]?.Question).toBe('Actual user prompt from ConversationDetails?');
+        expect(res.Trials[0]?.SourceAgentRunID).toBe(runOwnConvId);
+    });
+});

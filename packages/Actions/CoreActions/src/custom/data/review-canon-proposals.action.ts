@@ -9,11 +9,13 @@ import {
 } from '@memberjunction/core-entities';
 import {
     ResetFailedCanonProposalReview,
+    RunCanonProposalReplayVerification,
     RunCanonProposalReviewBatch,
     type CanonProposalReviewBatchCaps,
     type CanonProposalReviewBatchItemOutcome,
     type CanonProposalReviewBatchSkippedItem,
     type CanonProposalReviewExpiryError,
+    type RunCanonProposalReplayVerificationResult,
 } from '@memberjunction/ai-agents';
 import { RegisterClass } from '@memberjunction/global';
 import {
@@ -40,6 +42,7 @@ export interface ReviewCanonProposalsActionResult extends ActionResultSimple {
     ExpiredProvisionalResults?: readonly ExpiredProvisionalProcessingResult[];
     ExpiryErrors?: readonly CanonProposalReviewExpiryError[];
     AutonomySuggestions?: readonly DecisionClassAutonomySuggestion[];
+    ReplayVerificationResult?: RunCanonProposalReplayVerificationResult | null;
 }
 
 interface ParsedReviewActionInputs {
@@ -50,6 +53,8 @@ interface ParsedReviewActionInputs {
     readonly AutoPromote: boolean;
     readonly RunAIReview: boolean;
     readonly RunProvisionalExpiry: boolean;
+    readonly RunCounterfactualReplay: boolean;
+    readonly ReplayMaxTrials: number | undefined;
 }
 
 /**
@@ -82,13 +87,24 @@ export class ReviewCanonProposalsAction extends BaseAction {
                 await ResetFailedCanonProposalReview(inputs.ResetProposalID, User, Provider);
                 resetCommitted = true;
                 committedResetProposalId = inputs.ResetProposalID;
-                if (!inputs.RunAIReview && !inputs.RunProvisionalExpiry) {
+                if (!inputs.RunAIReview && !inputs.RunProvisionalExpiry && !inputs.RunCounterfactualReplay) {
                     return this.buildResetOnlyResult(params, inputs.ResetProposalID);
                 }
             }
 
             const graphResolution = await this.resolveTargetGraphIds(inputs.GraphName, User, Provider, withResetPrefix);
             if ('ErrorResult' in graphResolution) return graphResolution.ErrorResult;
+
+            let replayVerificationResult: RunCanonProposalReplayVerificationResult | null = null;
+            if (inputs.RunCounterfactualReplay && inputs.ProposalID) {
+                replayVerificationResult = await RunCanonProposalReplayVerification({
+                    ProposalID: inputs.ProposalID,
+                    GraphID: graphResolution.GraphIDs[0],
+                    MaxTrials: inputs.ReplayMaxTrials,
+                    ContextUser: User,
+                    Provider: Provider,
+                });
+            }
 
             const batchResult = await RunCanonProposalReviewBatch({
                 GraphIDs: graphResolution.GraphIDs,
@@ -100,7 +116,10 @@ export class ReviewCanonProposalsAction extends BaseAction {
                 ContextUser: User,
                 Provider: Provider,
             });
-            return this.buildBatchActionResult(params, batchResult, withResetPrefix);
+            return {
+                ...this.buildBatchActionResult(params, batchResult, withResetPrefix),
+                ReplayVerificationResult: replayVerificationResult,
+            };
         } catch (error: unknown) {
             const msg = error instanceof Error ? error.message : String(error);
             LogError(`ReviewCanonProposalsAction failed: ${msg}`);
@@ -139,6 +158,7 @@ export class ReviewCanonProposalsAction extends BaseAction {
 
     private parseActionInputs(params: RunActionParams): ParsedReviewActionInputs {
         const hasExplicitMax = params.Params?.some((p) => p.Name === 'MaxProposals' && p.Value != null && String(p.Value).trim() !== '');
+        const hasExplicitReplayMax = params.Params?.some((p) => p.Name === 'ReplayMaxTrials' && p.Value != null && String(p.Value).trim() !== '');
         return {
             ResetProposalID: GetGraphActionString(params, 'ResetProposalID') ?? null,
             GraphName: GetGraphActionString(params, 'GraphName') ?? null,
@@ -147,6 +167,8 @@ export class ReviewCanonProposalsAction extends BaseAction {
             AutoPromote: GetGraphActionBoolean(params, 'AutoPromote', true),
             RunAIReview: GetGraphActionBoolean(params, 'RunAIReview', true),
             RunProvisionalExpiry: GetGraphActionBoolean(params, 'RunProvisionalExpiry', true),
+            RunCounterfactualReplay: GetGraphActionBoolean(params, 'RunCounterfactualReplay', false),
+            ReplayMaxTrials: hasExplicitReplayMax ? GetGraphActionNumber(params, 'ReplayMaxTrials', 10) : undefined,
         };
     }
 

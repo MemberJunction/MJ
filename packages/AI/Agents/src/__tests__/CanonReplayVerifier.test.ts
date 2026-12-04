@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import * as coreEntities from '@memberjunction/core-entities';
 import type { MJAIAgentLearningCycleProposalEntity } from '@memberjunction/core-entities';
 import {
     AssertCrossVendorJudgeSeparation,
     COUNTERFACTUAL_REPLAY_VERIFICATION_METHOD,
-    LoadPastDecisionReplayTrials,
     ReconcilePairedJudgeVerdicts,
     VerifyProposalByReplay,
     type CanonReplayJudgeInput,
@@ -12,6 +12,7 @@ import {
     type ICanonReplayJudge,
     type ICanonReplayResponder,
 } from '../canon/CanonReplayVerifier';
+import { LoadPastDecisionReplayTrials } from '../canon/CanonReplayVerifierRuntime';
 
 const TEST_USER = { ID: '90000000-0000-4000-8000-000000000001', Name: 'Verifier' } as UserInfo;
 const PROPOSAL_ID = '60000000-0000-4000-8000-000000000001';
@@ -183,6 +184,9 @@ describe('CanonReplayVerifier (Slice 5.5 / D34)', () => {
             const run2Id = '33333333-3333-4333-8333-333333333332';
             const runOtherId = '33333333-3333-4333-8333-333333333333';
 
+            const settingsSpy = vi
+                .spyOn(coreEntities, 'ReadKnowledgeHubSettingsWithSystemAuthority')
+                .mockResolvedValue(new Map());
             const spy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
                 RunView: vi.fn().mockImplementation(async (p: { EntityName: string }) => {
                     if (p.EntityName === 'MJ: AI Agent Context Items') {
@@ -199,8 +203,8 @@ describe('CanonReplayVerifier (Slice 5.5 / D34)', () => {
                         return {
                             Success: true,
                             Results: [
-                                { ID: run1Id, Data: JSON.stringify({ Question: 'How is NDR defined?', ReferenceContext: 'Finance Q3' }) },
-                                { ID: run2Id, Data: null, Message: 'Should onboarding fees count toward ARR?' },
+                                { ID: run1Id, UserID: TEST_USER.ID, Data: JSON.stringify({ Question: 'How is NDR defined?', ReferenceContext: 'Finance Q3' }) },
+                                { ID: run2Id, UserID: TEST_USER.ID, Data: null, Message: 'Agent final reply must be skipped (Finding 1182)' },
                             ],
                         };
                     }
@@ -209,25 +213,22 @@ describe('CanonReplayVerifier (Slice 5.5 / D34)', () => {
             } as unknown as RunView);
 
             try {
-                const trials = await LoadPastDecisionReplayTrials({
+                const loaded = await LoadPastDecisionReplayTrials({
                     GraphID: graphId,
                     ContextUser: TEST_USER,
                     Provider: {} as IMetadataProvider,
                 });
-                expect(trials).toHaveLength(2);
-                expect(trials[0]).toEqual({
+                expect(loaded.Trials).toHaveLength(1);
+                expect(loaded.SkippedMissingQuestionCount).toBe(1);
+                expect(loaded.Trials[0]).toEqual({
                     TrialID: `past-run-${run1Id}`,
                     Question: 'How is NDR defined?',
                     ReferenceContext: 'Finance Q3',
                     SourceAgentRunID: run1Id,
                 });
-                expect(trials[1]).toEqual({
-                    TrialID: `past-run-${run2Id}`,
-                    Question: 'Should onboarding fees count toward ARR?',
-                    SourceAgentRunID: run2Id,
-                });
             } finally {
                 spy.mockRestore();
+                settingsSpy.mockRestore();
             }
         });
     });

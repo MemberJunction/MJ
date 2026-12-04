@@ -2179,7 +2179,7 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
             });
             expect(emptyHoldoutIds).toHaveLength(1);
             const markerDetails = JSON.parse(String(savedRows[0]?.['Details'] ?? '{}')) as Record<string, unknown>;
-            expect(savedRows[0]?.['EventType']).toBe('Retrieved');
+            expect(savedRows[0]?.['EventType']).toBe('Other');
             expect(markerDetails['HoldoutArm']).toBe('Holdout');
             expect(markerDetails['HoldoutBucket']).toBe(0.05);
             vi.restoreAllMocks();

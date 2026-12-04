@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT219 - Canon Wave 5 Live-Model Counterfactual Replay",
+    "Description": "Live-model counterfactual replay verification (W5RL1) for Wave 5 Slice 5.5 (D34 / Finding 606): persists a real past agent run with a user question in MJ: Conversation Details, loads it via LoadPastDecisionReplayTrials, runs ManagedPromptCanonReplayResponder (Approved-only CanonContextResolver + Canon Replay Responder) with and without the candidate concept, scores both AB and BA presentation orders with cross-vendor ManagedPromptCanonReplayJudge (actual executed vendors strictly distinct), and verifies persisted VerificationEvidence + PromptRunIDs.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "W5RL1 executes live counterfactual replay across distinct responder and judge vendors and verifies persisted VerificationEvidence + all 4 MJ: AI Prompt Runs IDs, or skips cleanly when fewer than two distinct vendor API keys are configured."
+    },
+    "Configuration": {
+      "tier": "live-model",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "canon-wave5-replay-live"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "E27C49D1-8B5F-42A0-9D31-6F8A1C3E5B29"
+  }
+}

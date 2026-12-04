@@ -361,11 +361,8 @@ export async function VerifyFinding841ProvisionalExtensionCapAndGroupSettle(
 }
 
 /**
- * Finding 597 / D34 real-database integration verification (SQL Server & PostgreSQL):
- * Persists a live D34 random-holdout run to `MJ: AI Agent Context Items` with a real human-approved
- * `Policy` concept (protected, persisted as `EventType = 'Injected'`) and a real `Term` concept
- * (withheld at rate 1.0, persisted as `EventType = 'Withheld'` with `Details.WithholdReason = 'Random Holdout'`,
- * `HoldoutDecisionClass`, `HoldoutRate`, and `HoldoutSeed`), then reloads both rows from the database.
+ * Upserts a single Knowledge Hub `MJ: Application Settings` row and returns its previous state
+ * so the caller can restore or delete it in `finally`.
  */
 async function upsertKnowledgeHubSetting(
     ctx: IntegrationCheckContext,

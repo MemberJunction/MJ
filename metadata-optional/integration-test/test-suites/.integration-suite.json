@@ -2418,6 +2418,17 @@
           "primaryKey": {
             "ID": "F2997625-E4E9-4855-926E-7FC133240867"
           }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT219 - Canon Wave 5 Live-Model Counterfactual Replay",
+            "Sequence": 20,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "9D4C2F81-6E1A-4B73-8C59-1A7E2D4B8F30"
+          }
         }
       ]
     },

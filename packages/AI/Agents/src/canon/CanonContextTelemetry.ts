@@ -366,7 +366,7 @@ function buildHoldoutArmMarkerPayload(
         {
             Kind: 'Structural',
             ...scope,
-            EventType: 'Retrieved',
+            EventType: 'Other',
             ItemEntityID: itemEntityId,
             ItemRecordID: itemRecordId.slice(0, MAX_STRUCTURAL_RECORD_ID_LENGTH),
             Rank: null,
