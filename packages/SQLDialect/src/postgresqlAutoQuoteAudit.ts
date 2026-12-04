@@ -32,6 +32,7 @@ export function DefaultPostgreSQLAutoQuoteAuditEnabled(): boolean {
     return (env ?? '').toLowerCase() !== 'production';
 }
 
+/** Default deduplication ceiling for distinct rewritten statements per process so long-running dev/staging servers bound memory while still capturing every unique query shape (#4435); overridable via `Configure({ MaxDistinct })`. */
 const DEFAULT_MAX_DISTINCT = 1000;
 
 /** Frames that belong to the shim or its two call sites, skipped when naming the caller. */
