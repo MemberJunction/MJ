@@ -663,7 +663,11 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
             targetIndex: 0,
             orderedIds: ['c2', 'c1', 'c3'],
         }]);
+        expect(viewer.ResolvedCardGrid?.Placements.map(p => p.placementId)).toEqual(['c2', 'c1', 'c3']);
         expect(fixture.nativeElement.querySelector('.card-grid-drag-ghost')).toBeNull();
+        // Sync mocked hit-test geometry with the newly committed ['c2', 'c1', 'c3'] DOM layout
+        mockElementRect(card2, { left: 0, top: 0, width: 580, height: 296 });
+        mockElementRect(card1, { left: 600, top: 0, width: 580, height: 140 });
 
         // 6. Window-level resize pointerup + buttons===0 safety net guarantee resize NEVER sticks
         const resizedEvents: CardGridPlacementResizedEvent[] = [];
@@ -1034,8 +1038,10 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
 
             const viewer = fixture.componentInstance;
 
-            // 1. On desktop viewport, touch pointerdown must NOT initiate drag (prevents hijacking touch scrolling)
+            // 1. On desktop viewport, Move Up/Down controls are ALREADY rendered for keyboard users, while touch pointerdown must NOT initiate drag
             expect(viewer.IsMobileCardGrid).toBe(false);
+            expect(fixture.nativeElement.querySelectorAll('[data-move-up]').length).toBe(3);
+            expect(fixture.nativeElement.querySelectorAll('[data-move-down]').length).toBe(3);
             const desktopCard2 = fixture.nativeElement.querySelector('.card-grid-item[data-placement-id="m2"]') as HTMLElement;
             desktopCard2.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 40, clientX: 650, clientY: 80, button: 0, pointerType: 'touch' }));
             window.dispatchEvent(createPointerEvent('pointermove', { pointerId: 40, clientX: 100, clientY: 80, button: 0, pointerType: 'touch' }));
@@ -1052,7 +1058,7 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
             const container = fixture.nativeElement.querySelector('.card-grid-container') as HTMLElement;
             expect(container.classList.contains('card-grid-container--mobile')).toBe(true);
 
-            // Resize handles hidden on mobile; Move Up/Down buttons visible on every mutable card
+            // Resize handles hidden on mobile; Move Up/Down buttons remain visible on every mutable card
             expect(fixture.nativeElement.querySelectorAll('.card-grid-resize-handle, .card-grid-resize-handle-bottom, .card-grid-resize-handle-corner').length).toBe(0);
 
             const moveUpBtns = Array.from(fixture.nativeElement.querySelectorAll('[data-move-up]') as NodeListOf<HTMLButtonElement>);
@@ -1577,5 +1583,502 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
 
         expect(container.classList.contains('card-grid-container--standard')).toBe(true);
         expect(container.getAttribute('data-layout-width')).toBe('standard');
+    });
+
+    it('renders desktop Move Up/Down buttons only when editing mutable placements and enforces lock gating', async () => {
+        vi.spyOn(DashboardEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(DashboardEngine.Instance, 'DashboardPartTypes', 'get').mockReturnValue([]);
+
+        const originalInnerWidth = window.innerWidth;
+        try {
+            Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true });
+            window.dispatchEvent(new Event('resize'));
+
+            const dashboard = createDashboardEntity(
+                'dash-desktop-move-gating',
+                'Desktop Move Gating',
+                JSON.stringify({
+                    layout: null,
+                    layoutMode: 'card-grid',
+                    settings: {
+                        theme: 'light',
+                        showHeaders: true,
+                        enablePopout: false,
+                        enableMaximize: false,
+                        enableDragDrop: true,
+                        enableResize: true,
+                    },
+                    cardGrid: {
+                        columns: 12,
+                        gapPx: 16,
+                        globalLayout: {
+                            placements: [
+                                { placementId: 'p-locked', title: 'Pinned KPI', widgetRef: { compiledWidgetClassName: 'CardGridCompiledWidget' }, colSpan: 4, rowSpan: 1, order: 1, locked: true },
+                                { placementId: 'p-open', title: 'Pipeline', widgetRef: { compiledWidgetClassName: 'CardGridCompiledWidget' }, colSpan: 4, rowSpan: 1, order: 2 },
+                                { placementId: 'p-untitled', widgetRef: { compiledWidgetClassName: 'CardGridCompiledWidget' }, colSpan: 4, rowSpan: 1, order: 3 },
+                            ],
+                        },
+                    },
+                }),
+            );
+
+            const fixture = RenderComponentFixture(DashboardViewerComponent, {
+                imports: [MJEmptyStateComponent, StubLoadingComponent, CardGridCompiledWidget],
+                declarations: [DashboardViewerComponent, DashboardBreadcrumbComponent, ComponentPartComponent],
+                inputs: {
+                    ShowToolbar: false,
+                    ShowBreadcrumb: false,
+                    IsEditing: false,
+                    Dashboard: dashboard,
+                },
+            });
+
+            await settle();
+            fixture.detectChanges();
+
+            const viewer = fixture.componentInstance;
+            expect(viewer.IsMobileCardGrid).toBe(false);
+
+            // View mode: zero move buttons
+            expect(fixture.nativeElement.querySelectorAll('.card-grid-move-pill').length).toBe(0);
+
+            // Customize mode in user scope: unlocked cards show Move buttons, locked card does NOT
+            fixture.componentRef.setInput('IsEditing', true);
+            fixture.detectChanges();
+
+            const lockedCard = fixture.nativeElement.querySelector('.card-grid-item[data-placement-id="p-locked"]') as HTMLElement;
+            const openCard = fixture.nativeElement.querySelector('.card-grid-item[data-placement-id="p-open"]') as HTMLElement;
+            const untitledCard = fixture.nativeElement.querySelector('.card-grid-item[data-placement-id="p-untitled"]') as HTMLElement;
+
+            expect(lockedCard.querySelectorAll('.card-grid-move-pill').length).toBe(0);
+            expect(openCard.querySelectorAll('.card-grid-move-pill').length).toBe(2);
+            expect(untitledCard.querySelectorAll('.card-grid-move-pill').length).toBe(2);
+
+            const openUp = openCard.querySelector('[data-move-up]') as HTMLButtonElement;
+            const openDown = openCard.querySelector('[data-move-down]') as HTMLButtonElement;
+            expect(openUp.getAttribute('aria-label')).toBe('Move Pipeline up');
+            expect(openDown.getAttribute('aria-label')).toBe('Move Pipeline down');
+
+            const untitledUp = untitledCard.querySelector('[data-move-up]') as HTMLButtonElement;
+            expect(untitledUp.getAttribute('aria-label')).toBe('Move CardGridCompiledWidget up');
+
+            // Admin global layer scope: locked card becomes mutable and shows Move buttons
+            fixture.componentRef.setInput('EditingLayerScope', 'global');
+            fixture.detectChanges();
+
+            expect(lockedCard.querySelectorAll('.card-grid-move-pill').length).toBe(2);
+            expect((lockedCard.querySelector('[data-move-up]') as HTMLButtonElement).disabled).toBe(true);
+            expect((lockedCard.querySelector('[data-move-down]') as HTMLButtonElement).disabled).toBe(false);
+        } finally {
+            Object.defineProperty(window, 'innerWidth', { value: originalInnerWidth, configurable: true });
+            window.dispatchEvent(new Event('resize'));
+        }
+    });
+
+    it('reorders desktop cards in DOM order, announces position via live region, disables boundary buttons, and preserves/shifts focus', async () => {
+        vi.spyOn(DashboardEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(DashboardEngine.Instance, 'DashboardPartTypes', 'get').mockReturnValue([]);
+
+        const originalInnerWidth = window.innerWidth;
+        try {
+            Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true });
+            window.dispatchEvent(new Event('resize'));
+
+            const provider = CreateFakeProvider({ currentUser: { ID: 'user-kbd-reorder' } });
+            const userStore = createMemoryUserStore();
+            const dashboard = createDashboardEntity(
+                'dash-kbd-reorder',
+                'Keyboard Reorder Grid',
+                JSON.stringify({
+                    layout: null,
+                    layoutMode: 'card-grid',
+                    settings: {
+                        theme: 'light',
+                        showHeaders: true,
+                        enablePopout: false,
+                        enableMaximize: false,
+                        enableDragDrop: true,
+                        enableResize: true,
+                    },
+                    cardGrid: {
+                        columns: 12,
+                        gapPx: 16,
+                        globalLayout: {
+                            placements: [
+                                { placementId: 'k1', title: 'Alpha', widgetRef: { compiledWidgetClassName: 'CardGridCompiledWidget' }, colSpan: 6, rowSpan: 1, order: 1 },
+                                { placementId: 'k2', title: 'Beta', widgetRef: { compiledWidgetClassName: 'CardGridCompiledWidget' }, colSpan: 6, rowSpan: 1, order: 2 },
+                                { placementId: 'k3', title: 'Gamma', widgetRef: { compiledWidgetClassName: 'CardGridCompiledWidget' }, colSpan: 12, rowSpan: 1, order: 3 },
+                            ],
+                        },
+                    },
+                }),
+            );
+
+            const fixture = RenderComponentFixture(DashboardViewerComponent, {
+                imports: [MJEmptyStateComponent, StubLoadingComponent, CardGridCompiledWidget],
+                declarations: [DashboardViewerComponent, DashboardBreadcrumbComponent, ComponentPartComponent],
+                inputs: {
+                    ShowToolbar: false,
+                    ShowBreadcrumb: false,
+                    IsEditing: true,
+                    Provider: provider,
+                    UserSettingsStore: userStore,
+                    Dashboard: dashboard,
+                },
+            });
+
+            await settle();
+            fixture.detectChanges();
+
+            const viewer = fixture.componentInstance;
+            expect(viewer.IsMobileCardGrid).toBe(false);
+
+            const liveRegions = fixture.nativeElement.querySelectorAll('[data-card-grid-live-region="true"]');
+            expect(liveRegions.length).toBe(1);
+            const liveRegion = liveRegions[0] as HTMLElement;
+            expect(liveRegion.getAttribute('role')).toBe('status');
+            expect(liveRegion.getAttribute('aria-live')).toBe('polite');
+            expect(liveRegion.getAttribute('aria-atomic')).toBe('true');
+            expect(liveRegion.classList.contains('card-grid-sr-only')).toBe(true);
+            expect(liveRegion.textContent).toBe('');
+
+            const domOrder = (): string[] =>
+                Array.from(fixture.nativeElement.querySelectorAll('.card-grid-item') as NodeListOf<HTMLElement>)
+                    .map(el => el.getAttribute('data-placement-id') ?? '');
+            const cssOrder = (): string[] =>
+                Array.from(fixture.nativeElement.querySelectorAll('.card-grid-item') as NodeListOf<HTMLElement>)
+                    .map(el => el.style.order);
+            const cardBtn = (id: string, dir: 'up' | 'down'): HTMLButtonElement =>
+                fixture.nativeElement.querySelector(
+                    `.card-grid-item[data-placement-id="${id}"] [data-move-${dir}]`,
+                ) as HTMLButtonElement;
+
+            // End-position disabled states at initial load
+            expect(cardBtn('k1', 'up').disabled).toBe(true);
+            expect(cardBtn('k1', 'down').disabled).toBe(false);
+            expect(cardBtn('k2', 'up').disabled).toBe(false);
+            expect(cardBtn('k2', 'down').disabled).toBe(false);
+            expect(cardBtn('k3', 'up').disabled).toBe(false);
+            expect(cardBtn('k3', 'down').disabled).toBe(true);
+
+            // 1. Move Alpha down from 1 -> 2: DOM order & CSS order match; focus stays on Alpha's Move Down button
+            cardBtn('k1', 'down').focus();
+            expect(document.activeElement).toBe(cardBtn('k1', 'down'));
+            cardBtn('k1', 'down').click();
+            await settle();
+            fixture.detectChanges();
+
+            expect(viewer.ResolvedCardGrid?.Placements.map(p => p.placementId)).toEqual(['k2', 'k1', 'k3']);
+            expect(domOrder()).toEqual(['k2', 'k1', 'k3']);
+            expect(cssOrder()).toEqual(['0', '1', '2']);
+            expect(liveRegion.textContent?.trim()).toBe('Moved Alpha to position 2 of 3');
+            expect(document.activeElement).toBe(cardBtn('k1', 'down'));
+            expect(cardBtn('k1', 'up').disabled).toBe(false);
+            expect(cardBtn('k1', 'down').disabled).toBe(false);
+
+            // 2. Move Alpha down from 2 -> 3 (last position): Move Down becomes disabled, focus shifts to Move Up
+            cardBtn('k1', 'down').click();
+            await settle();
+            fixture.detectChanges();
+
+            expect(domOrder()).toEqual(['k2', 'k3', 'k1']);
+            expect(cssOrder()).toEqual(['0', '1', '2']);
+            expect(cardBtn('k1', 'down').disabled).toBe(true);
+            expect(cardBtn('k1', 'up').disabled).toBe(false);
+            expect(liveRegion.textContent?.trim()).toBe('Moved Alpha to position 3 of 3');
+            expect(document.activeElement).toBe(cardBtn('k1', 'up'));
+            expect(document.activeElement).not.toBe(document.body);
+
+            // 3. Move Alpha up from 3 -> 2: focus remains on Alpha's Move Up button
+            cardBtn('k1', 'up').click();
+            await settle();
+            fixture.detectChanges();
+
+            expect(domOrder()).toEqual(['k2', 'k1', 'k3']);
+            expect(liveRegion.textContent?.trim()).toBe('Moved Alpha to position 2 of 3');
+            expect(document.activeElement).toBe(cardBtn('k1', 'up'));
+
+            // 4. Move Alpha up from 2 -> 1 (first position): Move Up becomes disabled, focus shifts to Move Down
+            cardBtn('k1', 'up').click();
+            await settle();
+            fixture.detectChanges();
+
+            expect(domOrder()).toEqual(['k1', 'k2', 'k3']);
+            expect(cardBtn('k1', 'up').disabled).toBe(true);
+            expect(cardBtn('k1', 'down').disabled).toBe(false);
+            expect(liveRegion.textContent?.trim()).toBe('Moved Alpha to position 1 of 3');
+            expect(document.activeElement).toBe(cardBtn('k1', 'down'));
+
+            // 5. Identical consecutive announcement mutates raw textContent while preserving trimmed spoken text
+            cardBtn('k1', 'down').click(); // ['k2', 'k1', 'k3']
+            await settle();
+            fixture.detectChanges();
+            expect(liveRegion.textContent).toBe('Moved Alpha to position 2 of 3');
+
+            // Reset Alpha back to 0 without changing liveRegion (simulating same position announcement twice via Reset + Move)
+            await viewer.ResetToDefault();
+            await settle();
+            fixture.detectChanges();
+            cardBtn('k1', 'down').click();
+            await settle();
+            fixture.detectChanges();
+            expect(liveRegion.textContent).toBe('Moved Alpha to position 2 of 3\u00A0');
+            expect(liveRegion.textContent?.trim()).toBe('Moved Alpha to position 2 of 3');
+
+            // A third identical announcement toggles cleanly back to the exact string
+            await viewer.ResetToDefault();
+            await settle();
+            fixture.detectChanges();
+            cardBtn('k1', 'down').click();
+            await settle();
+            fixture.detectChanges();
+            expect(liveRegion.textContent).toBe('Moved Alpha to position 2 of 3');
+        } finally {
+            Object.defineProperty(window, 'innerWidth', { value: originalInnerWidth, configurable: true });
+            window.dispatchEvent(new Event('resize'));
+        }
+    });
+
+    it('updates DOM order without UserSettingsStore and moves unlocked cards before locked top cards', async () => {
+        vi.spyOn(DashboardEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(DashboardEngine.Instance, 'DashboardPartTypes', 'get').mockReturnValue([]);
+
+        const originalInnerWidth = window.innerWidth;
+        try {
+            Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true });
+            window.dispatchEvent(new Event('resize'));
+
+            const standaloneDash = createDashboardEntity(
+                'dash-standalone-locked',
+                'Standalone Reorder',
+                JSON.stringify({
+                    layout: null,
+                    layoutMode: 'card-grid',
+                    settings: {
+                        theme: 'light',
+                        showHeaders: true,
+                        enablePopout: false,
+                        enableMaximize: false,
+                        enableDragDrop: true,
+                        enableResize: true,
+                    },
+                    cardGrid: {
+                        columns: 12,
+                        gapPx: 16,
+                        globalLayout: {
+                            placements: [
+                                { placementId: 'a-locked', title: 'Locked Top', widgetRef: { compiledWidgetClassName: 'CardGridCompiledWidget' }, colSpan: 6, rowSpan: 1, order: 1, locked: true },
+                                { placementId: 'z-unlocked', title: 'Movable Card', widgetRef: { compiledWidgetClassName: 'CardGridCompiledWidget' }, colSpan: 6, rowSpan: 1, order: 2, locked: false },
+                            ],
+                        },
+                    },
+                }),
+            );
+
+            const standaloneFixture = RenderComponentFixture(DashboardViewerComponent, {
+                imports: [MJEmptyStateComponent, StubLoadingComponent, CardGridCompiledWidget],
+                declarations: [DashboardViewerComponent, DashboardBreadcrumbComponent, ComponentPartComponent],
+                inputs: {
+                    ShowToolbar: false,
+                    ShowBreadcrumb: false,
+                    IsEditing: true,
+                    Dashboard: standaloneDash,
+                },
+            });
+
+            await settle();
+            standaloneFixture.detectChanges();
+
+            const zUpBtn = standaloneFixture.nativeElement.querySelector(
+                '.card-grid-item[data-placement-id="z-unlocked"] [data-move-up]',
+            ) as HTMLButtonElement;
+            zUpBtn.focus();
+            zUpBtn.click();
+            standaloneFixture.detectChanges();
+
+            const standaloneDomOrder = Array.from(
+                standaloneFixture.nativeElement.querySelectorAll('.card-grid-item') as NodeListOf<HTMLElement>,
+            ).map(el => el.getAttribute('data-placement-id'));
+            expect(standaloneDomOrder).toEqual(['z-unlocked', 'a-locked']);
+            expect(standaloneFixture.componentInstance.ResolvedCardGrid?.Placements.map(p => p.placementId)).toEqual(['z-unlocked', 'a-locked']);
+            const standaloneLive = standaloneFixture.nativeElement.querySelector('[data-card-grid-live-region="true"]') as HTMLElement;
+            expect(standaloneLive.textContent?.trim()).toBe('Moved Movable Card to position 1 of 2');
+            // Reached first position -> Move Up disabled, focus shifted to Move Down
+            const zDownAfter = standaloneFixture.nativeElement.querySelector(
+                '.card-grid-item[data-placement-id="z-unlocked"] [data-move-down]',
+            ) as HTMLButtonElement;
+            expect(document.activeElement).toBe(zDownAfter);
+        } finally {
+            Object.defineProperty(window, 'innerWidth', { value: originalInnerWidth, configurable: true });
+            window.dispatchEvent(new Event('resize'));
+        }
+    });
+
+    it('restores move-button focus after parent-controlled UserOverrides reorder updates DOM', async () => {
+        vi.spyOn(DashboardEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(DashboardEngine.Instance, 'DashboardPartTypes', 'get').mockReturnValue([]);
+
+        const originalInnerWidth = window.innerWidth;
+        try {
+            Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true });
+            window.dispatchEvent(new Event('resize'));
+
+            const controlledDash = createDashboardEntity(
+                'dash-controlled-reorder',
+                'Controlled Reorder',
+                JSON.stringify({
+                    layout: null,
+                    layoutMode: 'card-grid',
+                    settings: {
+                        theme: 'light',
+                        showHeaders: true,
+                        enablePopout: false,
+                        enableMaximize: false,
+                        enableDragDrop: true,
+                        enableResize: true,
+                    },
+                    cardGrid: {
+                        columns: 12,
+                        gapPx: 16,
+                        globalLayout: {
+                            placements: [
+                                { placementId: 'u1', title: 'First', widgetRef: { compiledWidgetClassName: 'CardGridCompiledWidget' }, colSpan: 6, rowSpan: 1, order: 1 },
+                                { placementId: 'u2', title: 'Second', widgetRef: { compiledWidgetClassName: 'CardGridCompiledWidget' }, colSpan: 6, rowSpan: 1, order: 2 },
+                            ],
+                        },
+                    },
+                }),
+            );
+
+            const controlledFixture = RenderComponentFixture(DashboardViewerComponent, {
+                imports: [MJEmptyStateComponent, StubLoadingComponent, CardGridCompiledWidget],
+                declarations: [DashboardViewerComponent, DashboardBreadcrumbComponent, ComponentPartComponent],
+                inputs: {
+                    ShowToolbar: false,
+                    ShowBreadcrumb: false,
+                    IsEditing: true,
+                    UserOverrides: { placements: {} },
+                    Dashboard: controlledDash,
+                },
+            });
+
+            await settle();
+            controlledFixture.detectChanges();
+
+            controlledFixture.componentInstance.CardGridPlacementReordered.subscribe(evt => {
+                const nextPlacements: Record<string, { placementId: string; order: number }> = {};
+                evt.orderedIds.forEach((id, i) => {
+                    nextPlacements[id] = { placementId: id, order: i + 1 };
+                });
+                controlledFixture.componentRef.setInput('UserOverrides', { placements: nextPlacements });
+            });
+
+            const u1Down = controlledFixture.nativeElement.querySelector(
+                '.card-grid-item[data-placement-id="u1"] [data-move-down]',
+            ) as HTMLButtonElement;
+            u1Down.focus();
+            u1Down.click();
+            await settle();
+            controlledFixture.detectChanges();
+
+            const controlledDomOrder = Array.from(
+                controlledFixture.nativeElement.querySelectorAll('.card-grid-item') as NodeListOf<HTMLElement>,
+            ).map(el => el.getAttribute('data-placement-id'));
+            expect(controlledDomOrder).toEqual(['u2', 'u1']);
+            // Reached last position -> Move Down disabled, focus shifted to Move Up on u1
+            const u1UpAfter = controlledFixture.nativeElement.querySelector(
+                '.card-grid-item[data-placement-id="u1"] [data-move-up]',
+            ) as HTMLButtonElement;
+            expect(document.activeElement).toBe(u1UpAfter);
+        } finally {
+            Object.defineProperty(window, 'innerWidth', { value: originalInnerWidth, configurable: true });
+            window.dispatchEvent(new Event('resize'));
+        }
+    });
+
+    it('keeps move-button focus when the host rebuilds the Dashboard entity on every reorder (Home pattern)', async () => {
+        vi.spyOn(DashboardEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(DashboardEngine.Instance, 'DashboardPartTypes', 'get').mockReturnValue([]);
+
+        const originalInnerWidth = window.innerWidth;
+        try {
+            Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true });
+            window.dispatchEvent(new Event('resize'));
+
+            const uiConfig = JSON.stringify({
+                layout: null,
+                layoutMode: 'card-grid',
+                settings: {
+                    theme: 'light',
+                    showHeaders: true,
+                    enablePopout: false,
+                    enableMaximize: false,
+                    enableDragDrop: true,
+                    enableResize: true,
+                },
+                cardGrid: {
+                    columns: 12,
+                    gapPx: 16,
+                    globalLayout: {
+                        placements: [
+                            { placementId: 'h1', title: 'First', widgetRef: { compiledWidgetClassName: 'CardGridCompiledWidget' }, colSpan: 4, rowSpan: 1, order: 1 },
+                            { placementId: 'h2', title: 'Second', widgetRef: { compiledWidgetClassName: 'CardGridCompiledWidget' }, colSpan: 4, rowSpan: 1, order: 2 },
+                            { placementId: 'h3', title: 'Third', widgetRef: { compiledWidgetClassName: 'CardGridCompiledWidget' }, colSpan: 4, rowSpan: 1, order: 3 },
+                        ],
+                    },
+                },
+            });
+            const buildHomeLikeDashboard = (): MJDashboardEntity =>
+                createDashboardEntity('dash-home-like-reorder', 'Home Like Reorder', uiConfig);
+
+            const homeFixture = RenderComponentFixture(DashboardViewerComponent, {
+                imports: [MJEmptyStateComponent, StubLoadingComponent, CardGridCompiledWidget],
+                declarations: [DashboardViewerComponent, DashboardBreadcrumbComponent, ComponentPartComponent],
+                inputs: {
+                    ShowToolbar: false,
+                    ShowBreadcrumb: false,
+                    IsEditing: true,
+                    UserOverrides: { placements: {} },
+                    Dashboard: buildHomeLikeDashboard(),
+                },
+            });
+
+            await settle();
+            homeFixture.detectChanges();
+
+            // Core Home binds [Dashboard] before [UserOverrides] and hands the viewer a freshly built
+            // virtual dashboard entity (same ID, new object) on every reorder.
+            homeFixture.componentInstance.CardGridPlacementReordered.subscribe(evt => {
+                const nextPlacements: Record<string, { placementId: string; order: number }> = {};
+                evt.orderedIds.forEach((id, i) => {
+                    nextPlacements[id] = { placementId: id, order: i + 1 };
+                });
+                homeFixture.componentRef.setInput('Dashboard', buildHomeLikeDashboard());
+                homeFixture.componentRef.setInput('UserOverrides', { placements: nextPlacements });
+            });
+
+            // Move UP: Angular detaches the lower card of an adjacent swap, so the pressed button leaves
+            // the DOM and focus is only kept if the viewer restores it.
+            const h3Up = homeFixture.nativeElement.querySelector(
+                '.card-grid-item[data-placement-id="h3"] [data-move-up]',
+            ) as HTMLButtonElement;
+            h3Up.focus();
+            h3Up.click();
+            await settle();
+            homeFixture.detectChanges();
+
+            const homeDomOrder = Array.from(
+                homeFixture.nativeElement.querySelectorAll('.card-grid-item') as NodeListOf<HTMLElement>,
+            ).map(el => el.getAttribute('data-placement-id'));
+            expect(homeDomOrder).toEqual(['h1', 'h3', 'h2']);
+            const h3UpAfter = homeFixture.nativeElement.querySelector(
+                '.card-grid-item[data-placement-id="h3"] [data-move-up]',
+            ) as HTMLButtonElement;
+            expect(document.activeElement).toBe(h3UpAfter);
+            expect(document.activeElement).not.toBe(document.body);
+        } finally {
+            Object.defineProperty(window, 'innerWidth', { value: originalInnerWidth, configurable: true });
+            window.dispatchEvent(new Event('resize'));
+        }
     });
 });
