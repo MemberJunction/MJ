@@ -114,8 +114,11 @@ describe('SQLServerRLSEnforcementDriver', () => {
         expect(plan.EnforcementDDL).toContain('BEFORE UPDATE');
         expect(plan.EnforcementDDL).toContain('AFTER UPDATE');
         expect(plan.EnforcementDDL).toContain('BEFORE DELETE');
-        // 3VL-safe CASE WHEN positive-allow predicate for both FILTER and BLOCK (= 1)
-        expect(plan.EnforcementDDL).toContain('THEN 1 ELSE 0 END) = 1');
+        // Direct 3VL-safe boolean predicate (no CASE WHEN wrapper; scalar CHARINDEX role check for sargability)
+        expect(plan.EnforcementDDL).toContain('CHARINDEX(N\',');
+        expect(plan.EnforcementDDL).not.toContain('STRING_SPLIT(');
+        expect(plan.EnforcementDDL).toContain('/* Bypass role: mj_rls_bypass */');
+        expect(plan.EnforcementDDL).toContain('@mj-rls-rule-hash:');
         expect(plan.IndexDDL).toContain('CREATE NONCLUSTERED INDEX [IDX_RLS_Conversation_UserID]');
     });
 
@@ -164,7 +167,10 @@ describe('SQLServerRLSEnforcementDriver', () => {
             catalog,
             { Mode: 'sensitive' }
         );
-        expect(plan.EnforcementDDL).toContain(`NOT (EXISTS (SELECT 1 FROM STRING_SPLIT(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N',') AS [_r] WHERE LOWER(LTRIM(RTRIM([_r].[value]))) IN (N'${ROLE_DENY}')))`);
+        expect(plan.EnforcementDDL).toContain('/* Denied Role(s):');
+        expect(plan.EnforcementDDL).toMatch(
+            new RegExp(`AND NOT \\([\\s\\S]*?CHARINDEX\\(N',${ROLE_DENY},'`)
+        );
     });
 
     it('preserves cross-entity vw* -> BaseTable rewrites inside WITH SCHEMABINDING inline TVF alongside outer column params', () => {

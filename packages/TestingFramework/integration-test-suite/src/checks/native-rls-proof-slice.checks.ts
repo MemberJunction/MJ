@@ -472,8 +472,28 @@ async function nrp6BypassRoleOwnerForceAndDefaultOff(ctx: IntegrationCheckContex
 
     const mainProvider = ctx.Provider as GenericDatabaseProvider;
     Assert(
+        mainProvider.RLSEnforcementRolloutConfig.Mode === 'off',
+        `NRP6 [${h.EngineLabel}] main provider RLSEnforcementRolloutConfig.Mode must default to 'off' on upgrades (W1) ` +
+        `(got '${mainProvider.RLSEnforcementRolloutConfig.Mode}')`
+    );
+    Assert(
         mainProvider.EnableRLSSessionStamping === false,
-        `NRP6 [${h.EngineLabel}] main provider must default EnableRLSSessionStamping to false`
+        `NRP6 [${h.EngineLabel}] main provider must default EnableRLSSessionStamping to false under mode 'off'`
+    );
+    // Raw unconfigured provider instances default EnableRLSSessionStamping to false, and opting into
+    // mode 'sensitive' via ConfigureRLSEnforcementRollout arms stamping automatically.
+    const freshUnconfiguredProvider = mainProvider.PlatformKey === 'postgresql'
+        ? new PostgreSQLDataProvider()
+        : new SQLServerDataProvider();
+    Assert(
+        freshUnconfiguredProvider.EnableRLSSessionStamping === false,
+        `NRP6 [${h.EngineLabel}] unconfigured provider instance must default EnableRLSSessionStamping to false`
+    );
+    freshUnconfiguredProvider.ConfigureRLSEnforcementRollout({ Mode: 'sensitive' });
+    Assert(
+        freshUnconfiguredProvider.EnableRLSSessionStamping === true &&
+        freshUnconfiguredProvider.RLSEnforcementRolloutConfig.Mode === 'sensitive',
+        `NRP6 [${h.EngineLabel}] ConfigureRLSEnforcementRollout({ Mode: 'sensitive' }) must enable session stamping`
     );
 
     const forceOk = await h.VerifyOwnerForceRlsActive();
