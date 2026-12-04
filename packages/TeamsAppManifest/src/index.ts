@@ -14,3 +14,5 @@ export * from './main-bot-agents.js';
 export * from './messaging-bot-package.js';
 export * from './font-awesome-icon.js';
 export * from './agent-logo.js';
+export * from './icon-render.js';
+export * from './agent-icons.js';

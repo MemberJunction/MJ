@@ -1,0 +1,189 @@
+/**
+ * @module @memberjunction/teams-app-manifest
+ * @description Makes the Teams and Slack icons of an agent: its logo, else its Font Awesome icon, else the MJ icons.
+ */
+
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { LogWarning, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { DEFAULT_ICON_ACCENT, IsHexColor, MessagingBotEngine } from '@memberjunction/core-entities';
+import { AIEngineBase } from '@memberjunction/ai-engine-base';
+import { BaseSingleton, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { COLOR_ICON_SIZE, DefaultTeamsIconPaths, OUTLINE_ICON_SIZE } from './app-package.js';
+import { ReadAgentLogo, type LogoImage, type LogoReadOptions } from './agent-logo.js';
+import { ReadFontAwesomeSvg } from './font-awesome-icon.js';
+import { HasTransparentPixel, HasVisiblePixel, RenderPng } from './icon-render.js';
+
+/** Where an agent icon comes from. */
+export type AgentIconSource = 'Logo' | 'FontAwesome' | 'MJ';
+
+/** The agent values an icon is made from. */
+export interface AgentIconRequest {
+    AgentID: string;
+    AgentName: string;
+    LogoURL: string | null;
+    IconClass: string | null;
+    /** `#RRGGBB`, the publisher accent color. Other values use `DEFAULT_ICON_ACCENT`. */
+    AccentColor: string | null;
+}
+
+/** The color icon (192×192), the outline icon (32×32) and their source. */
+export interface AgentIcons {
+    Color: Uint8Array;
+    Outline: Uint8Array;
+    Source: AgentIconSource;
+}
+
+/** The cache key has 16 hex characters (64 bits), enough to tell icon versions apart in a URL. */
+const CACHE_KEY_LENGTH = 16;
+
+/** The Font Awesome glyph is 112 px in the 192 px color icon, inside Teams's 96-120 px symbol area. */
+const COLOR_GLYPH_SIZE = 112;
+
+/** The outline glyph keeps a 2 px margin in the 32 px outline icon, so Teams does not cut its edges. */
+const OUTLINE_MARGIN = 2;
+
+interface Glyph {
+    ViewBox: string;
+    Body: string;
+}
+
+/** A short hash of the values that change the icon. */
+export function AgentIconCacheKey(request: Pick<AgentIconRequest, 'LogoURL' | 'IconClass' | 'AccentColor'>): string {
+    const values = JSON.stringify([request.LogoURL ?? '', request.IconClass ?? '', accentOf(request.AccentColor)]);
+    return createHash('sha256').update(values).digest('hex').slice(0, CACHE_KEY_LENGTH);
+}
+
+/** Makes the icons of an agent. Never throws: a problem logs a warning and uses the next source. */
+export async function MakeAgentIcons(request: AgentIconRequest, options: LogoReadOptions = {}): Promise<AgentIcons> {
+    try {
+        return (await iconsFromLogo(request, options)) ?? (await iconsFromFontAwesome(request)) ?? (await DefaultAgentIcons());
+    } catch (error) {
+        LogWarning(`Agent icon for ${request.AgentName}: ${error instanceof Error ? error.message : String(error)}. Using the MJ icons.`);
+        return DefaultAgentIcons();
+    }
+}
+
+/** The icons of an agent, made again only when {@link AgentIconCacheKey} changes. */
+export function GetAgentIcons(request: AgentIconRequest, options: LogoReadOptions = {}): Promise<AgentIcons> {
+    return AgentIconCache.Instance.Get(request, () => MakeAgentIcons(request, options));
+}
+
+/** The MJ icons. */
+export async function DefaultAgentIcons(): Promise<AgentIcons> {
+    const paths = DefaultTeamsIconPaths();
+    const [color, outline] = await Promise.all([readFile(paths.Color), readFile(paths.Outline)]);
+    return { Color: new Uint8Array(color), Outline: new Uint8Array(outline), Source: 'MJ' };
+}
+
+/** The icons of an agent, read as `contextUser`. Null when the agent is not found. */
+export async function LoadAgentIcons(agentID: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<AgentIcons | null> {
+    await AIEngineBase.Instance.Config(false, contextUser, provider);
+    await MessagingBotEngine.Instance.Config(false, contextUser, provider);
+    const agent = AIEngineBase.Instance.Agents.find((candidate) => UUIDsEqual(candidate.ID, agentID));
+    if (!agent) {
+        return null;
+    }
+    return GetAgentIcons({
+        AgentID: agent.ID,
+        AgentName: agent.Name ?? 'Agent',
+        LogoURL: agent.LogoURL ?? null,
+        IconClass: agent.IconClass ?? null,
+        AccentColor: MessagingBotEngine.Instance.TeamsPublisherDetails?.AccentColor ?? null,
+    });
+}
+
+/** One cache entry for each agent. */
+class AgentIconCache extends BaseSingleton<AgentIconCache> {
+    protected constructor() {
+        super();
+    }
+
+    public static get Instance(): AgentIconCache {
+        return super.getInstance<AgentIconCache>();
+    }
+
+    private readonly entries = new UUIDMap<{ Key: string; Icons: Promise<AgentIcons> }>();
+
+    public Get(request: AgentIconRequest, make: () => Promise<AgentIcons>): Promise<AgentIcons> {
+        const key = AgentIconCacheKey(request);
+        const entry = this.entries.Get(request.AgentID);
+        if (entry?.Key === key) {
+            return entry.Icons;
+        }
+        const icons = make();
+        this.entries.Set(request.AgentID, { Key: key, Icons: icons });
+        return icons;
+    }
+}
+
+async function iconsFromLogo(request: AgentIconRequest, options: LogoReadOptions): Promise<AgentIcons | null> {
+    if (!request.LogoURL?.trim()) {
+        return null;
+    }
+    const result = await ReadAgentLogo(request.LogoURL, options);
+    if (result.Ok === false) {
+        LogWarning(`Agent icon for ${request.AgentName}: ${result.Reason} Using the next icon source.`);
+        return null;
+    }
+    const color = await RenderPng(logoSvg(result.Logo, COLOR_ICON_SIZE, 0, false), COLOR_ICON_SIZE);
+    if (!color) {
+        return null;
+    }
+    if (!HasVisiblePixel(color.Pixels, color.Width, color.Height)) {
+        LogWarning(`Agent icon for ${request.AgentName}: the logo could not be drawn. Using the next icon source.`);
+        return null;
+    }
+    const outline = HasTransparentPixel(color.Pixels, color.Width, color.Height)
+        ? (await RenderPng(logoSvg(result.Logo, OUTLINE_ICON_SIZE, OUTLINE_MARGIN, true), OUTLINE_ICON_SIZE))?.Png
+        : (await DefaultAgentIcons()).Outline;
+    return outline ? { Color: color.Png, Outline: outline, Source: 'Logo' } : null;
+}
+
+async function iconsFromFontAwesome(request: AgentIconRequest): Promise<AgentIcons | null> {
+    const svg = await ReadFontAwesomeSvg(request.IconClass);
+    if (!svg) {
+        return null;
+    }
+    const glyph = parseGlyph(svg);
+    const colorMargin = (COLOR_ICON_SIZE - COLOR_GLYPH_SIZE) / 2;
+    const color = await RenderPng(glyphSvg(glyph, COLOR_ICON_SIZE, colorMargin, accentOf(request.AccentColor)), COLOR_ICON_SIZE);
+    const outline = await RenderPng(glyphSvg(glyph, OUTLINE_ICON_SIZE, OUTLINE_MARGIN, null), OUTLINE_ICON_SIZE);
+    return color && outline ? { Color: color.Png, Outline: outline.Png, Source: 'FontAwesome' } : null;
+}
+
+/** An SVG that shows the logo fitted into the square. `white` draws only its shape, in white. */
+function logoSvg(logo: LogoImage, size: number, margin: number, white: boolean): string {
+    const href = `data:${logo.Type};base64,${Buffer.from(logo.Bytes).toString('base64')}`;
+    const inner = size - margin * 2;
+    const filter = white
+        ? '<defs><filter id="white" color-interpolation-filters="sRGB"><feFlood flood-color="#FFFFFF"/><feComposite in2="SourceAlpha" operator="in"/></filter></defs>'
+        : '';
+    const filterRef = white ? ' filter="url(#white)"' : '';
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">${filter}`
+        + `<image href="${href}" x="${margin}" y="${margin}" width="${inner}" height="${inner}" preserveAspectRatio="xMidYMid meet"${filterRef}/></svg>`;
+}
+
+/** An SVG with the glyph in white, centered, on `background` (or transparent when null). */
+function glyphSvg(glyph: Glyph, size: number, margin: number, background: string | null): string {
+    const inner = size - margin * 2;
+    const backgroundRect = background ? `<rect width="${size}" height="${size}" fill="${background}"/>` : '';
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">${backgroundRect}`
+        + `<svg x="${margin}" y="${margin}" width="${inner}" height="${inner}" viewBox="${glyph.ViewBox}" preserveAspectRatio="xMidYMid meet">`
+        + `<g fill="#FFFFFF">${glyph.Body}</g></svg></svg>`;
+}
+
+/** The viewBox and the inner elements of a Font Awesome SVG file. */
+function parseGlyph(svg: string): Glyph {
+    const clean = svg.replace(/<!--[\s\S]*?-->/g, '');
+    const viewBox = /viewBox="([^"]+)"/.exec(clean)?.[1] ?? '0 0 512 512';
+    const start = clean.indexOf('>', clean.indexOf('<svg')) + 1;
+    const end = clean.lastIndexOf('</svg>');
+    return { ViewBox: viewBox, Body: clean.slice(start, end) };
+}
+
+/** The upper-case `#RRGGBB` accent color, or `DEFAULT_ICON_ACCENT` when the value is not one. */
+function accentOf(color: string | null | undefined): string {
+    const value = color?.trim() ?? '';
+    return IsHexColor(value) ? value.toUpperCase() : DEFAULT_ICON_ACCENT;
+}
