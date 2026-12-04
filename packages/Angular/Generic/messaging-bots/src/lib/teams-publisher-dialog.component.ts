@@ -34,41 +34,41 @@ let nextDialogID = 0;
             <span class="pd-hint" [id]="Id('PublisherName') + '-count'">{{ Values.PublisherName.length }} / {{ NameMaxLength }}</span>
           </span>
           <input class="mj-input pd-input" type="text" name="PublisherName" [id]="Id('PublisherName')"
-            [(ngModel)]="Values.PublisherName" (ngModelChange)="OnInput()"
-            [attr.aria-invalid]="FieldError('PublisherName') ? true : null"
+            [(ngModel)]="Values.PublisherName" (ngModelChange)="OnInput('PublisherName')" (blur)="Touch('PublisherName')"
+            [attr.aria-invalid]="ShowError('PublisherName') ? true : null"
             [attr.aria-describedby]="DescribedBy('PublisherName', Id('PublisherName') + '-count')" />
-          @if (FieldError('PublisherName'); as error) { <span class="pd-error" [id]="ErrorId('PublisherName')">{{ error }}</span> }
+          @if (ShowError('PublisherName'); as error) { <span class="pd-error" [id]="ErrorId('PublisherName')">{{ error }}</span> }
         </div>
 
         <div class="pd-grid">
           <div class="pd-field">
             <label [for]="Id('WebsiteURL')">Website URL</label>
             <input class="mj-input pd-input" type="url" name="WebsiteURL" [id]="Id('WebsiteURL')"
-              [(ngModel)]="Values.WebsiteURL" (ngModelChange)="OnInput()"
-              [attr.aria-invalid]="FieldError('WebsiteURL') ? true : null" [attr.aria-describedby]="DescribedBy('WebsiteURL')" />
-            @if (FieldError('WebsiteURL'); as error) { <span class="pd-error" [id]="ErrorId('WebsiteURL')">{{ error }}</span> }
+              [(ngModel)]="Values.WebsiteURL" (ngModelChange)="OnInput('WebsiteURL')" (blur)="Touch('WebsiteURL')"
+              [attr.aria-invalid]="ShowError('WebsiteURL') ? true : null" [attr.aria-describedby]="DescribedBy('WebsiteURL')" />
+            @if (ShowError('WebsiteURL'); as error) { <span class="pd-error" [id]="ErrorId('WebsiteURL')">{{ error }}</span> }
           </div>
           <div class="pd-field">
             <label [for]="Id('PrivacyURL')">Privacy URL</label>
             <input class="mj-input pd-input" type="url" name="PrivacyURL" [id]="Id('PrivacyURL')"
-              [(ngModel)]="Values.PrivacyURL" (ngModelChange)="OnInput()"
-              [attr.aria-invalid]="FieldError('PrivacyURL') ? true : null" [attr.aria-describedby]="DescribedBy('PrivacyURL')" />
-            @if (FieldError('PrivacyURL'); as error) { <span class="pd-error" [id]="ErrorId('PrivacyURL')">{{ error }}</span> }
+              [(ngModel)]="Values.PrivacyURL" (ngModelChange)="OnInput('PrivacyURL')" (blur)="Touch('PrivacyURL')"
+              [attr.aria-invalid]="ShowError('PrivacyURL') ? true : null" [attr.aria-describedby]="DescribedBy('PrivacyURL')" />
+            @if (ShowError('PrivacyURL'); as error) { <span class="pd-error" [id]="ErrorId('PrivacyURL')">{{ error }}</span> }
           </div>
           <div class="pd-field">
             <label [for]="Id('TermsURL')">Terms of use URL</label>
             <input class="mj-input pd-input" type="url" name="TermsURL" [id]="Id('TermsURL')"
-              [(ngModel)]="Values.TermsURL" (ngModelChange)="OnInput()"
-              [attr.aria-invalid]="FieldError('TermsURL') ? true : null" [attr.aria-describedby]="DescribedBy('TermsURL')" />
-            @if (FieldError('TermsURL'); as error) { <span class="pd-error" [id]="ErrorId('TermsURL')">{{ error }}</span> }
+              [(ngModel)]="Values.TermsURL" (ngModelChange)="OnInput('TermsURL')" (blur)="Touch('TermsURL')"
+              [attr.aria-invalid]="ShowError('TermsURL') ? true : null" [attr.aria-describedby]="DescribedBy('TermsURL')" />
+            @if (ShowError('TermsURL'); as error) { <span class="pd-error" [id]="ErrorId('TermsURL')">{{ error }}</span> }
           </div>
           <div class="pd-field">
             <label [for]="Id('DefaultTenantID')">Default tenant ID</label>
             <input class="mj-input pd-input pd-mono" type="text" name="DefaultTenantID" [id]="Id('DefaultTenantID')"
-              [(ngModel)]="Values.DefaultTenantID" (ngModelChange)="OnInput()"
-              [attr.aria-invalid]="FieldError('DefaultTenantID') ? true : null"
+              [(ngModel)]="Values.DefaultTenantID" (ngModelChange)="OnInput('DefaultTenantID')" (blur)="Touch('DefaultTenantID')"
+              [attr.aria-invalid]="ShowError('DefaultTenantID') ? true : null"
               [attr.aria-describedby]="DescribedBy('DefaultTenantID', Id('DefaultTenantID') + '-hint')" />
-            @if (FieldError('DefaultTenantID'); as error) { <span class="pd-error" [id]="ErrorId('DefaultTenantID')">{{ error }}</span> }
+            @if (ShowError('DefaultTenantID'); as error) { <span class="pd-error" [id]="ErrorId('DefaultTenantID')">{{ error }}</span> }
             <span class="pd-hint" [id]="Id('DefaultTenantID') + '-hint'">New bots start with this tenant.</span>
           </div>
         </div>
@@ -82,14 +82,14 @@ let nextDialogID = 0;
                 (click)="ChooseColor(choice.Value)"></button>
             }
             <input class="mj-input pd-input pd-mono pd-hex" type="text" name="AccentColor" placeholder="#RRGGBB"
-              aria-label="Hex color" [(ngModel)]="Values.AccentColor" (ngModelChange)="OnInput()"
-              [attr.aria-invalid]="FieldError('AccentColor') ? true : null" [attr.aria-describedby]="DescribedBy('AccentColor')" />
+              aria-label="Hex color" [(ngModel)]="Values.AccentColor" (ngModelChange)="OnInput('AccentColor')" (blur)="Touch('AccentColor')"
+              [attr.aria-invalid]="ShowError('AccentColor') ? true : null" [attr.aria-describedby]="DescribedBy('AccentColor')" />
             <span class="pd-preview">
               <mj-messaging-bot-icon [View]="PreviewView" [Size]="40"></mj-messaging-bot-icon>
               Icon preview
             </span>
           </div>
-          @if (FieldError('AccentColor'); as error) { <span class="pd-error" [id]="ErrorId('AccentColor')">{{ error }}</span> }
+          @if (ShowError('AccentColor'); as error) { <span class="pd-error" [id]="ErrorId('AccentColor')">{{ error }}</span> }
         </fieldset>
       </div>
 
@@ -155,6 +155,7 @@ export class TeamsPublisherDialogComponent extends BaseAngularComponent implemen
 
     private readonly cdr = inject(ChangeDetectorRef);
     private readonly idPrefix = `mj-teams-publisher-${nextDialogID++}`;
+    private readonly touched = new Set<keyof PublisherFormValues>();
     private _visible = false;
     private initialized = false;
 
@@ -177,7 +178,7 @@ export class TeamsPublisherDialogComponent extends BaseAngularComponent implemen
             return 'The save failed.';
         }
         const count = this.Errors.length;
-        if (count === 0) {
+        if (count === 0 || this.touched.size === 0) {
             return null;
         }
         return `Fix ${count} ${count === 1 ? 'field' : 'fields'} to save`;
@@ -195,9 +196,20 @@ export class TeamsPublisherDialogComponent extends BaseAngularComponent implemen
         return this.Errors.find((error) => error.Field === field)?.Message ?? null;
     }
 
+    /** The error of a field the user has touched, else null. */
+    public ShowError(field: keyof PublisherFormValues): string | null {
+        return this.touched.has(field) ? this.FieldError(field) : null;
+    }
+
+    /** Marks a field as touched, so its error shows. */
+    public Touch(field: keyof PublisherFormValues): void {
+        this.touched.add(field);
+        this.cdr.markForCheck();
+    }
+
     /** The aria-describedby value of a field: its error, then any other ids. */
     public DescribedBy(field: keyof PublisherFormValues, ...otherIDs: string[]): string | null {
-        const ids = this.FieldError(field) ? [this.ErrorId(field), ...otherIDs] : otherIDs;
+        const ids = this.ShowError(field) ? [this.ErrorId(field), ...otherIDs] : otherIDs;
         return ids.length > 0 ? ids.join(' ') : null;
     }
 
@@ -207,10 +219,14 @@ export class TeamsPublisherDialogComponent extends BaseAngularComponent implemen
 
     public ChooseColor(value: string): void {
         this.Values.AccentColor = value;
-        this.OnInput();
+        this.OnInput('AccentColor');
     }
 
-    public OnInput(): void {
+    /** Checks the form again after an edit. */
+    public OnInput(field?: keyof PublisherFormValues): void {
+        if (field) {
+            this.touched.add(field);
+        }
         this.Errors = CheckPublisherForm(this.Values);
         this.SaveFailed = false;
         this.cdr.markForCheck();
@@ -256,6 +272,7 @@ export class TeamsPublisherDialogComponent extends BaseAngularComponent implemen
         await this.botEngine.Config(false, undefined, provider);
         this.Values = PublisherFormFrom(this.botEngine.TeamsPublisherDetails);
         this.SaveFailed = false;
+        this.touched.clear();
         this.OnInput();
     }
 }
