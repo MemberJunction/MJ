@@ -12,7 +12,7 @@ import {
 } from './base-transcript-source';
 import type { ResolvedMeetingCredential } from './meeting-provider-credentials';
 import {
-    parseGoogleMeetTranscriptEntries,
+    ParseGoogleMeetTranscriptEntries,
     type GoogleMeetTranscriptEntryInput,
 } from './transcript-parsing';
 
@@ -415,7 +415,7 @@ export class GoogleMeetTranscriptSource extends BaseTranscriptSource {
             pageToken = data.nextPageToken;
         }
 
-        const parsed = parseGoogleMeetTranscriptEntries(entries, namesByResource);
+        const parsed = ParseGoogleMeetTranscriptEntries(entries, namesByResource);
 
         return {
             Reference: reference,

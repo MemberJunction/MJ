@@ -9,7 +9,7 @@ import {
     type TranscriptSourceReference,
 } from './base-transcript-source';
 import type { ResolvedMeetingCredential } from './meeting-provider-credentials';
-import { parseWebVttTranscript } from './transcript-parsing';
+import { ParseWebVttTranscript } from './transcript-parsing';
 
 const GRAPH_API_BASE = 'https://graph.microsoft.com/v1.0';
 const GRAPH_REQUEST_TIMEOUT_MS = 15000;
@@ -356,7 +356,7 @@ export class TeamsTranscriptSource extends BaseTranscriptSource {
         }
 
         const rawVtt = await response.text();
-        const parsed = parseWebVttTranscript(rawVtt);
+        const parsed = ParseWebVttTranscript(rawVtt);
 
         return {
             Reference: reference,

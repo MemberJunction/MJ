@@ -36,11 +36,11 @@ import {
     TeamsTranscriptSource,
     TranscriptAuthorizationError,
     ZoomTranscriptSource,
-    extractDecisionsFromText,
-    normalizeTranscriptText,
-    parseGoogleMeetTranscriptEntries,
-    parseSrtTranscript,
-    parseWebVttTranscript,
+    ExtractDecisionsFromText,
+    NormalizeTranscriptText,
+    ParseGoogleMeetTranscriptEntries,
+    ParseSrtTranscript,
+    ParseWebVttTranscript,
     type ExistingTranscriptLookupResult,
     type IMeetingCredentialResolver,
     type ITranscriptPersistenceStore,
@@ -180,7 +180,7 @@ class StubTranscriptSource extends BaseTranscriptSource {
         this.FetchCalls += 1;
         return {
             Reference: reference,
-            Parsed: parseWebVttTranscript(
+            Parsed: ParseWebVttTranscript(
                 'WEBVTT\n\n00:00:01.000 --> 00:00:04.500\n<v Alice>Let us ship the release.\n'
             ),
             ContentType: 'text/vtt',
@@ -208,7 +208,7 @@ describe('Transcript Parsing & Join URL Classification', () => {
             'Bob Jones: Sounds great!',
         ].join('\n');
 
-        const parsed = parseWebVttTranscript(vtt);
+        const parsed = ParseWebVttTranscript(vtt);
         expect(parsed.Format).toBe('vtt');
         expect(parsed.Speakers).toEqual(['Alice Smith', 'Bob Jones']);
         expect(parsed.Segments).toHaveLength(3);
@@ -229,7 +229,7 @@ describe('Transcript Parsing & Join URL Classification', () => {
         });
         expect(parsed.DurationMs).toBe(65900);
         expect(parsed.Turns).toHaveLength(2);
-        expect(extractDecisionsFromText(parsed.PlainText)).toEqual(['Ship v6.3 on Friday.']);
+        expect(ExtractDecisionsFromText(parsed.PlainText)).toEqual(['Ship v6.3 on Friday.']);
     });
 
     it('parses SRT timestamps and Google Meet REST API v2 entries', () => {
@@ -243,7 +243,7 @@ describe('Transcript Parsing & Join URL Classification', () => {
             'Dave: Agreed on Q3 targets.',
         ].join('\n');
 
-        const srtParsed = parseSrtTranscript(srt);
+        const srtParsed = ParseSrtTranscript(srt);
         expect(srtParsed.Format).toBe('srt');
         expect(srtParsed.Segments[0].StartMs).toBe(2000);
         expect(srtParsed.Segments[0].EndMs).toBe(5500);
@@ -253,7 +253,7 @@ describe('Transcript Parsing & Join URL Classification', () => {
             ['conferenceRecords/abc/participants/p1', 'Elena Vance'],
             ['conferenceRecords/abc/participants/p2', 'Marcus Reid'],
         ]);
-        const meetParsed = parseGoogleMeetTranscriptEntries(
+        const meetParsed = ParseGoogleMeetTranscriptEntries(
             [
                 {
                     participant: 'conferenceRecords/abc/participants/p1',
@@ -276,7 +276,7 @@ describe('Transcript Parsing & Join URL Classification', () => {
         expect(meetParsed.Segments[1]).toMatchObject({ StartMs: 5000, EndMs: 8000, Speaker: 'Marcus Reid' });
         expect(meetParsed.DurationMs).toBe(8000);
 
-        const autoJson = normalizeTranscriptText(
+        const autoJson = NormalizeTranscriptText(
             JSON.stringify({ segments: [{ speaker: 'Sam', text: 'Confirmed', startMs: 100, endMs: 900 }] })
         );
         expect(autoJson.Segments[0]).toMatchObject({ Speaker: 'Sam', StartMs: 100, EndMs: 900 });
@@ -1043,7 +1043,7 @@ describe('Platform Drivers: Zoom, Teams, Google Meet, and Attached File', () => 
         } as Pick<IMetadataProvider, 'GetEntityObject'> as IMetadataProvider;
 
         const store = new DefaultTranscriptPersistenceStore(mockProvider);
-        const parsed = parseWebVttTranscript(
+        const parsed = ParseWebVttTranscript(
             'WEBVTT\n\n00:00:01.000 --> 00:00:04.000\n<v Alice>First utterance.\n\n00:00:05.000 --> 00:00:09.000\n<v Bob>Second utterance.\n'
         );
 

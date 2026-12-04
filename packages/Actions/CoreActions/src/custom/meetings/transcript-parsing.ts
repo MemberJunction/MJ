@@ -236,7 +236,7 @@ function extractSpeakerAndText(line: string): { speaker: string | null; text: st
  * Parses a WebVTT transcript (Zoom Cloud Recordings, Microsoft Teams Graph) into
  * timestamped `Segments`, speaker-merged `Turns`, and normalized `PlainText`.
  */
-export function parseWebVttTranscript(vtt: string): ParsedTranscript {
+export function ParseWebVttTranscript(vtt: string): ParsedTranscript {
     const lines = vtt.replace(/^\uFEFF/, '').split(/\r?\n/);
     const turns: ParsedTranscriptTurn[] = [];
     const segments: ParsedTranscriptSegment[] = [];
@@ -327,7 +327,7 @@ export function parseWebVttTranscript(vtt: string): ParsedTranscript {
 /**
  * Parses a SubRip (`.srt`) transcript into timestamped `Segments` and speaker-labeled `PlainText`.
  */
-export function parseSrtTranscript(srt: string): ParsedTranscript {
+export function ParseSrtTranscript(srt: string): ParsedTranscript {
     const lines = srt.replace(/^\uFEFF/, '').split(/\r?\n/);
     const turns: ParsedTranscriptTurn[] = [];
     const segments: ParsedTranscriptSegment[] = [];
@@ -398,7 +398,7 @@ export function parseSrtTranscript(srt: string): ParsedTranscript {
  * Normalizes Google Meet REST API v2 `TranscriptEntry` records into timestamped `Segments`,
  * `Turns`, and speaker-labeled `PlainText`.
  */
-export function parseGoogleMeetTranscriptEntries(
+export function ParseGoogleMeetTranscriptEntries(
     entries: readonly GoogleMeetTranscriptEntryInput[],
     participantNamesByResource?: ReadonlyMap<string, string>
 ): ParsedTranscript {
@@ -528,7 +528,7 @@ function tryParseJsonTranscript(raw: string): ParsedTranscript | null {
     try {
         const parsed = JSON.parse(trimmed) as JsonTranscriptPayload | JsonTranscriptSegment[];
         if (!Array.isArray(parsed) && Array.isArray(parsed.entries)) {
-            return parseGoogleMeetTranscriptEntries(parsed.entries);
+            return ParseGoogleMeetTranscriptEntries(parsed.entries);
         }
         const rawSegments = Array.isArray(parsed)
             ? parsed
@@ -586,7 +586,7 @@ function tryParseJsonTranscript(raw: string): ParsedTranscript | null {
         if (!Array.isArray(parsed)) {
             const inner = (parsed.transcript ?? parsed.text ?? '').trim();
             if (inner) {
-                return normalizeTranscriptText(inner);
+                return NormalizeTranscriptText(inner);
             }
         }
         return null;
@@ -599,7 +599,7 @@ function tryParseJsonTranscript(raw: string): ParsedTranscript | null {
  * Auto-detects WebVTT, SRT, JSON segment arrays, or plain text and normalizes into
  * timestamped `Segments`, speaker-merged `Turns`, and speaker-labeled `PlainText`.
  */
-export function normalizeTranscriptText(
+export function NormalizeTranscriptText(
     raw: string,
     formatHint?: TranscriptFormat
 ): ParsedTranscript {
@@ -617,25 +617,25 @@ export function normalizeTranscriptText(
     }
 
     if (formatHint === 'vtt') {
-        return parseWebVttTranscript(cleaned);
+        return ParseWebVttTranscript(cleaned);
     }
     if (formatHint === 'srt') {
-        return parseSrtTranscript(cleaned);
+        return ParseSrtTranscript(cleaned);
     }
     if (formatHint === 'json') {
         return tryParseJsonTranscript(cleaned) ?? parsePlainTextTranscript(cleaned);
     }
 
     if (/^WEBVTT(?:\s|$)/i.test(cleaned) || VTT_TIMESTAMP_RANGE.test(cleaned.split(/\r?\n/)[0] ?? '')) {
-        return parseWebVttTranscript(cleaned);
+        return ParseWebVttTranscript(cleaned);
     }
 
     const lines = cleaned.split(/\r?\n/);
     if (lines.some((line) => VTT_TIMESTAMP_RANGE.test(line.trim()))) {
-        return parseWebVttTranscript(cleaned);
+        return ParseWebVttTranscript(cleaned);
     }
     if (lines.some((line) => SRT_TIMESTAMP_RANGE.test(line.trim()))) {
-        return parseSrtTranscript(cleaned);
+        return ParseSrtTranscript(cleaned);
     }
 
     const jsonParsed = tryParseJsonTranscript(cleaned);
@@ -649,7 +649,7 @@ export function normalizeTranscriptText(
 /**
  * Extracts explicit decision lines (`DECISION:`, `DECIDED:`, `AGREED:`, `RESOLUTION:`) from a transcript.
  */
-export function extractDecisionsFromText(text: string): string[] {
+export function ExtractDecisionsFromText(text: string): string[] {
     const decisions: string[] = [];
     const seen = new Set<string>();
     const addDecision = (raw: string): void => {

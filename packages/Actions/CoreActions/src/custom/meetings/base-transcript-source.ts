@@ -24,13 +24,21 @@ import { type ParsedTranscript, type TranscriptFormat } from './transcript-parsi
 const TRANSCRIPTION_RUN_ENTITY_NAME = 'MJ: Transcription Runs' as const;
 const TRANSCRIPT_SEGMENT_ENTITY_NAME = 'MJ: Transcript Segments' as const;
 
+/** Default lookup retries when a cloud transcript is still processing right after meeting end. */
 const DEFAULT_MAX_RETRY_ATTEMPTS = 3;
+/** Hard upper bound on polling retries per single invocation so action calls stay bounded. */
 const HARD_MAX_RETRY_ATTEMPTS = 5;
+/** Initial exponential backoff delay (2s) before re-polling provider transcript readiness. */
 const DEFAULT_INITIAL_DELAY_MS = 2000;
+/** Default ceiling (30s) for any single backoff wait between transcript readiness polls. */
 const DEFAULT_MAX_DELAY_MS = 30000;
+/** Hard upper bound (60s) on backoff wait per attempt to prevent runaway action timeouts. */
 const HARD_MAX_DELAY_MS = 60000;
+/** Exponential backoff factor (2x) between consecutive not-ready transcript polls. */
 const DEFAULT_BACKOFF_MULTIPLIER = 2;
+/** Matches SQL column `Transcript.ExternalTranscriptKey nvarchar(500)`. */
 const MAX_EXTERNAL_KEY_LENGTH = 500;
+/** Matches SQL column `Transcript.Title nvarchar(255)`. */
 const MAX_TITLE_LENGTH = 255;
 
 /**
@@ -302,9 +310,9 @@ export function ResolveMeetingProviderIDFromJoinUrl(joinUrl: string | null | und
  * a caller-scoped `RunView` before ever returning another owner's existing transcript row.
  */
 export class DefaultTranscriptPersistenceStore implements ITranscriptPersistenceStore {
-    private readonly metadataProvider: IMetadataProvider;
+    private readonly metadataProvider?: IMetadataProvider;
 
-    constructor(metadataProvider: IMetadataProvider = Metadata.Provider) {
+    constructor(metadataProvider?: IMetadataProvider) {
         this.metadataProvider = metadataProvider;
     }
 
@@ -419,7 +427,8 @@ export class DefaultTranscriptPersistenceStore implements ITranscriptPersistence
             throw new Error('System user is unavailable in UserCache for persisting transcript records.');
         }
 
-        const transcript = await this.metadataProvider.GetEntityObject<MJTranscriptEntity>(
+        const md = this.metadataProvider ?? new Metadata();
+        const transcript = await md.GetEntityObject<MJTranscriptEntity>(
             TRANSCRIPT_ENTITY_NAME,
             systemUser
         );
@@ -449,7 +458,7 @@ export class DefaultTranscriptPersistenceStore implements ITranscriptPersistence
             );
         }
 
-        const run = await this.metadataProvider.GetEntityObject<MJTranscriptionRunEntity>(
+        const run = await md.GetEntityObject<MJTranscriptionRunEntity>(
             TRANSCRIPTION_RUN_ENTITY_NAME,
             systemUser
         );
@@ -478,7 +487,7 @@ export class DefaultTranscriptPersistenceStore implements ITranscriptPersistence
             const segments = input.Parsed.Segments;
             for (let i = 0; i < segments.length; i++) {
                 const seg = segments[i];
-                const segEntity = await this.metadataProvider.GetEntityObject<MJTranscriptSegmentEntity>(
+                const segEntity = await md.GetEntityObject<MJTranscriptSegmentEntity>(
                     TRANSCRIPT_SEGMENT_ENTITY_NAME,
                     systemUser
                 );

@@ -10,7 +10,7 @@ import {
     type TranscriptSourceReference,
 } from './base-transcript-source';
 import type { ResolvedMeetingCredential } from './meeting-provider-credentials';
-import { normalizeTranscriptText } from './transcript-parsing';
+import { NormalizeTranscriptText } from './transcript-parsing';
 
 const FILES_ENTITY_NAME = 'MJ: Files' as const;
 
@@ -24,10 +24,10 @@ const FILES_ENTITY_NAME = 'MJ: Files' as const;
  */
 @RegisterClass(BaseTranscriptSource, 'AttachedFileTranscriptSource')
 export class AttachedFileTranscriptSource extends BaseTranscriptSource {
-    private readonly metadataProvider: IMetadataProvider;
+    private readonly metadataProvider?: IMetadataProvider;
     private readonly inlinePayloadsByRef = new Map<string, string>();
 
-    constructor(metadataProvider: IMetadataProvider = Metadata.Provider) {
+    constructor(metadataProvider?: IMetadataProvider) {
         super();
         this.metadataProvider = metadataProvider;
     }
@@ -112,7 +112,7 @@ export class AttachedFileTranscriptSource extends BaseTranscriptSource {
             );
         }
 
-        const parsed = normalizeTranscriptText(rawText, reference.Format);
+        const parsed = NormalizeTranscriptText(rawText, reference.Format);
         return {
             Reference: {
                 ...reference,
@@ -131,7 +131,8 @@ export class AttachedFileTranscriptSource extends BaseTranscriptSource {
         contextUser: UserInfo
     ): Promise<{ text: string | null; contentType: string | null }> {
         // Load MJ: Files strictly as contextUser so callers cannot read another user's private file.
-        const fileEntity = await this.metadataProvider.GetEntityObject<MJFileEntity>(
+        const md = this.metadataProvider ?? new Metadata();
+        const fileEntity = await md.GetEntityObject<MJFileEntity>(
             FILES_ENTITY_NAME,
             contextUser
         );

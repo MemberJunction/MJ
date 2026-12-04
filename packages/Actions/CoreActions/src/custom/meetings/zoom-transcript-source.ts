@@ -10,7 +10,7 @@ import {
     type TranscriptSourceReference,
 } from './base-transcript-source';
 import type { ResolvedMeetingCredential } from './meeting-provider-credentials';
-import { parseWebVttTranscript } from './transcript-parsing';
+import { ParseWebVttTranscript } from './transcript-parsing';
 
 const ZOOM_API_BASE = 'https://api.zoom.us/v2';
 const ZOOM_OAUTH_TOKEN_URL = 'https://zoom.us/oauth/token';
@@ -380,7 +380,7 @@ export class ZoomTranscriptSource extends BaseTranscriptSource {
         }
 
         const rawVtt = await finalResponse.text();
-        const parsed = parseWebVttTranscript(rawVtt);
+        const parsed = ParseWebVttTranscript(rawVtt);
 
         return {
             Reference: reference,
