@@ -207,6 +207,23 @@ describe('attack 3 (rule 3): the responder is the session person, never a key, t
     db['MJ: Record Changes'][1] = change('Update', OTHER, { ...APPROVED, ResponseByUserID: OTHER, ResponseSource: 'Conversation' }, '2026-11-26T09:05:00Z');
     expect(await resolve()).toEqual({ kind: 'not-human', userId: OTHER });
   });
+  it('when RequestForUserID is null → not-human', async () => {
+    db['MJ: AI Agent Requests'][0].RequestForUserID = null;
+    expect(await resolve()).toEqual({ kind: 'not-human', userId: PERSON });
+  });
+  it('when responder mismatches RequestForUserID alone (answer.UserID and run.UserID match responder) → not-human', async () => {
+    db['MJ: AI Agent Requests'][0].RequestForUserID = OTHER;
+    expect(await resolve()).toEqual({ kind: 'not-human', userId: PERSON });
+  });
+  it('when responder mismatches answer.UserID alone (RequestForUserID and run.UserID match responder) → not-human', async () => {
+    db['MJ: Record Changes'][1] = change('Update', OTHER, { ...APPROVED, ResponseByUserID: PERSON }, '2026-11-26T09:05:00Z');
+    expect(await resolve()).toEqual({ kind: 'not-human', userId: PERSON });
+  });
+  it('when responder mismatches run.UserID alone (RequestForUserID and answer.UserID match responder) → not-human', async () => {
+    db['MJ: AI Agent Requests'][0].RequestForUserID = OTHER;
+    db['MJ: Record Changes'][1] = change('Update', OTHER, { ...APPROVED, ResponseByUserID: OTHER }, '2026-11-26T09:05:00Z');
+    expect(await resolve()).toEqual({ kind: 'not-human', userId: OTHER });
+  });
 });
 
 describe('attack 4 (rule 4): the responder may build', () => {
