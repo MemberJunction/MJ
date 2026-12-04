@@ -1,5 +1,11 @@
 # @memberjunction/livekit-room-core
 
+## 5.51.7
+
+### Patch Changes
+
+- @memberjunction/global@5.51.7
+
 ## 5.51.6
 
 ### Patch Changes

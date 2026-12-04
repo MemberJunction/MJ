@@ -1,5 +1,15 @@
 # @memberjunction/ng-entity-relationship-diagram
 
+## 5.51.7
+
+### Patch Changes
+
+- Updated dependencies [1065e96]
+  - @memberjunction/core@5.51.7
+  - @memberjunction/ng-base-types@5.51.7
+  - @memberjunction/ng-ui-components@5.51.7
+  - @memberjunction/global@5.51.7
+
 ## 5.51.6
 
 ### Patch Changes

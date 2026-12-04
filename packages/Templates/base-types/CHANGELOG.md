@@ -1,5 +1,15 @@
 # Change Log - @memberjunction/templates-base-types
 
+## 5.51.7
+
+### Patch Changes
+
+- 1065e96: Security fix for engine dataset loading and the dataset cache: dataset configs can declare their constituent entities, which then go through the engine's read-permission check; the template and resource-type engines declare theirs; only a successful, dated dataset result is cached or counts as current.
+- Updated dependencies [1065e96]
+  - @memberjunction/core@5.51.7
+  - @memberjunction/core-entities@5.51.7
+  - @memberjunction/global@5.51.7
+
 ## 5.51.6
 
 ### Patch Changes

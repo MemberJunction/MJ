@@ -1,5 +1,15 @@
 # @memberjunction/schema-engine
 
+## 5.51.7
+
+### Patch Changes
+
+- Updated dependencies [1065e96]
+  - @memberjunction/core@5.51.7
+  - @memberjunction/queue@5.51.7
+  - @memberjunction/global@5.51.7
+  - @memberjunction/sql-dialect@5.51.7
+
 ## 5.51.6
 
 ### Patch Changes

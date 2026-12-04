@@ -1,5 +1,20 @@
 # @memberjunction/ng-workspace-initializer
 
+## 5.51.7
+
+### Patch Changes
+
+- Updated dependencies [1065e96]
+  - @memberjunction/core@5.51.7
+  - @memberjunction/core-entities@5.51.7
+  - @memberjunction/graphql-dataprovider@5.51.7
+  - @memberjunction/ng-auth-services@5.51.7
+  - @memberjunction/ng-explorer-core@5.51.7
+  - @memberjunction/ng-shared@5.51.7
+  - @memberjunction/ng-shared-generic@5.51.7
+  - @memberjunction/global@5.51.7
+  - @memberjunction/theme-engine@5.51.7
+
 ## 5.51.6
 
 ### Patch Changes

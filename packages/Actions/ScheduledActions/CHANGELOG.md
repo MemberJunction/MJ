@@ -1,5 +1,21 @@
 # Change Log - @memberjunction/scheduled-actions
 
+## 5.51.7
+
+### Patch Changes
+
+- Updated dependencies [323f5bf]
+- Updated dependencies [1065e96]
+- Updated dependencies [b868da8]
+  - @memberjunction/generic-database-provider@5.51.7
+  - @memberjunction/core@5.51.7
+  - @memberjunction/core-entities@5.51.7
+  - @memberjunction/core-entities-server@5.51.7
+  - @memberjunction/core-actions@5.51.7
+  - @memberjunction/actions-base@5.51.7
+  - @memberjunction/actions@5.51.7
+  - @memberjunction/global@5.51.7
+
 ## 5.51.6
 
 ### Patch Changes

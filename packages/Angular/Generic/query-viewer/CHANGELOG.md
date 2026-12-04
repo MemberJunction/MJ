@@ -1,5 +1,23 @@
 # @memberjunction/ng-query-viewer
 
+## 5.51.7
+
+### Patch Changes
+
+- Updated dependencies [1065e96]
+  - @memberjunction/core@5.51.7
+  - @memberjunction/core-entities@5.51.7
+  - @memberjunction/ng-base-types@5.51.7
+  - @memberjunction/ng-code-editor@5.51.7
+  - @memberjunction/ng-notifications@5.51.7
+  - @memberjunction/ng-shared-generic@5.51.7
+  - @memberjunction/ng-export-service@5.51.7
+  - @memberjunction/ng-markdown@5.51.7
+  - @memberjunction/ng-pagination@5.51.7
+  - @memberjunction/ng-ui-components@5.51.7
+  - @memberjunction/export-engine@5.51.7
+  - @memberjunction/global@5.51.7
+
 ## 5.51.6
 
 ### Patch Changes

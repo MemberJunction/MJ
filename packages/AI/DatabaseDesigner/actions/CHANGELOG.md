@@ -1,5 +1,18 @@
 # @memberjunction/database-designer-actions
 
+## 5.51.7
+
+### Patch Changes
+
+- Updated dependencies [1065e96]
+  - @memberjunction/core@5.51.7
+  - @memberjunction/core-entities@5.51.7
+  - @memberjunction/database-designer-core@5.51.7
+  - @memberjunction/actions-base@5.51.7
+  - @memberjunction/actions@5.51.7
+  - @memberjunction/schema-engine@5.51.7
+  - @memberjunction/global@5.51.7
+
 ## 5.51.6
 
 ### Patch Changes

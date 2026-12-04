@@ -1,5 +1,25 @@
 # @memberjunction/generic-database-provider
 
+## 5.51.7
+
+### Patch Changes
+
+- 323f5bf: Security fix for row-level security: related rows loaded with a record, and saving entity permissions (backport of #6289).
+- Updated dependencies [1065e96]
+  - @memberjunction/core@5.51.7
+  - @memberjunction/core-entities@5.51.7
+  - @memberjunction/aiengine@5.51.7
+  - @memberjunction/ai-vectors-memory@5.51.7
+  - @memberjunction/actions-base@5.51.7
+  - @memberjunction/actions@5.51.7
+  - @memberjunction/encryption@5.51.7
+  - @memberjunction/queue@5.51.7
+  - @memberjunction/query-processor@5.51.7
+  - @memberjunction/geo-core@5.51.7
+  - @memberjunction/global@5.51.7
+  - @memberjunction/sql-dialect@5.51.7
+  - @memberjunction/sql-parser@5.51.7
+
 ## 5.51.6
 
 ### Patch Changes

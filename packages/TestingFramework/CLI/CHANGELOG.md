@@ -1,5 +1,18 @@
 # @memberjunction/testing-cli
 
+## 5.51.7
+
+### Patch Changes
+
+- Updated dependencies [1065e96]
+  - @memberjunction/core@5.51.7
+  - @memberjunction/core-entities@5.51.7
+  - @memberjunction/sqlserver-dataprovider@5.51.7
+  - @memberjunction/testing-engine@5.51.7
+  - @memberjunction/testing-engine-base@5.51.7
+  - @memberjunction/testing-integration@5.51.7
+  - @memberjunction/global@5.51.7
+
 ## 5.51.6
 
 ### Patch Changes

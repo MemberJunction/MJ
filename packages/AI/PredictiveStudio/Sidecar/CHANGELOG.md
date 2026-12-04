@@ -1,5 +1,11 @@
 # @memberjunction/predictive-studio-sidecar
 
+## 5.51.7
+
+### Patch Changes
+
+- @memberjunction/predictive-studio-core@5.51.7
+
 ## 5.51.6
 
 ### Patch Changes

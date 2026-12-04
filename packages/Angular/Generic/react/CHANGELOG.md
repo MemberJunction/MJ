@@ -1,5 +1,20 @@
 # @memberjunction/ng-react
 
+## 5.51.7
+
+### Patch Changes
+
+- Updated dependencies [1065e96]
+  - @memberjunction/core@5.51.7
+  - @memberjunction/core-entities@5.51.7
+  - @memberjunction/graphql-dataprovider@5.51.7
+  - @memberjunction/ai-vectors-memory@5.51.7
+  - @memberjunction/ng-base-types@5.51.7
+  - @memberjunction/ng-notifications@5.51.7
+  - @memberjunction/interactive-component-types@5.51.7
+  - @memberjunction/react-runtime@5.51.7
+  - @memberjunction/global@5.51.7
+
 ## 5.51.6
 
 ### Patch Changes

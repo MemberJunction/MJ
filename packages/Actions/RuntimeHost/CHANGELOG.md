@@ -1,5 +1,22 @@
 # @memberjunction/action-runtime-host
 
+## 5.51.7
+
+### Patch Changes
+
+- Updated dependencies [1065e96]
+  - @memberjunction/core@5.51.7
+  - @memberjunction/core-entities@5.51.7
+  - @memberjunction/ai-agents@5.51.7
+  - @memberjunction/ai-core-plus@5.51.7
+  - @memberjunction/aiengine@5.51.7
+  - @memberjunction/ai-prompts@5.51.7
+  - @memberjunction/actions-base@5.51.7
+  - @memberjunction/code-execution@5.51.7
+  - @memberjunction/actions@5.51.7
+  - @memberjunction/ai@5.51.7
+  - @memberjunction/global@5.51.7
+
 ## 5.51.6
 
 ### Patch Changes
