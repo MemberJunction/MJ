@@ -1,0 +1,601 @@
+import { ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, Input, OnInit, Output, inject } from '@angular/core';
+import { FormsModule } from '@angular/forms';
+import { LogError } from '@memberjunction/core';
+import { AIEngineBase } from '@memberjunction/ai-engine-base';
+import {
+    MessagingBotEngine,
+    MessagingBotsDeleteOperation,
+    MessagingBotsGetIconOperation,
+    MessagingBotsGetSetupInfoOperation,
+    MessagingBotsSaveOperation,
+    type MJMessagingBotEntityExtended,
+    type MessagingBotFieldError,
+    type MessagingBotsGetIconOutput,
+    type MessagingBotsGetSetupInfoOutput,
+} from '@memberjunction/core-entities';
+import { UUIDsEqual } from '@memberjunction/global';
+import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+import {
+    MJAlertComponent,
+    MJButtonDirective,
+    MJConfirmService,
+    MJSwitchComponent,
+    MjSlidePanelComponent,
+} from '@memberjunction/ng-ui-components';
+import { AgentIconViewFor, IconSourceText, type AgentIconView } from './agent-icon-view';
+import { DownloadBotPackage, SetBotStatus } from './bot-actions';
+import { TopErrors, UnsavedChangesText } from './bot-panel-view';
+import { BOT_PANEL_STYLES } from './bot-panel.styles';
+import { MessagingBotConnectionComponent } from './messaging-bot-connection.component';
+import { EndpointFor, LiveState, MAIN_BOT_AGENT_LABEL, type BotRowState } from './bot-row-view';
+import { MessagingBotAppFieldsComponent } from './messaging-bot-app-fields.component';
+import { MessagingBotIconComponent } from './messaging-bot-icon.component';
+import {
+    ChangedFieldCount,
+    CheckBotForm,
+    DeleteResultMessage,
+    EditBotForm,
+    ToSaveInput,
+    type MessagingBotFormValues,
+} from './messaging-bot-form';
+
+let nextPanelID = 0;
+
+/**
+ * A slide-in panel that edits one Teams bot: its connection, its Teams app texts and scopes, and
+ * the export files switch. It also downloads the app package, disables or enables the bot, and deletes it.
+ * With `OpenSecret` it opens with the client secret field open and focused.
+ */
+@Component({
+    selector: 'mj-messaging-bot-edit-panel',
+    standalone: true,
+    imports: [
+        FormsModule,
+        MjSlidePanelComponent,
+        MJButtonDirective,
+        MJAlertComponent,
+        MJSwitchComponent,
+        MessagingBotIconComponent,
+        MessagingBotAppFieldsComponent,
+        MessagingBotConnectionComponent,
+    ],
+    changeDetection: ChangeDetectionStrategy.OnPush,
+    template: `
+    <mj-slide-panel Mode="slide" [Visible]="Visible" [WidthPx]="600" [Title]="Bot?.Name ?? 'Edit bot'"
+      [CanClose]="CanClose" (Closed)="Close()">
+      <div class="bp">
+        @if (Bot; as bot) {
+          <div class="bp-head">
+            <div class="bp-row ep-identity">
+              <mj-messaging-bot-icon [View]="HeaderView" [Size]="44" [MJIconSrc]="MJIconSrc"></mj-messaging-bot-icon>
+              <div class="bp-grow">
+                <span class="bp-chip" [class]="'bp-chip-' + Live.State">{{ Live.State }}</span>
+                <div class="bp-muted bp-small ep-meta">Agent: {{ AgentName }} · app version {{ bot.AppVersion }}</div>
+              </div>
+            </div>
+            <div class="bp-row ep-actions">
+              <button mjButton variant="secondary" size="sm" [disabled]="Busy || PublisherMissing" (click)="Download()">
+                <i class="fa-solid fa-download" aria-hidden="true"></i>{{ Downloading ? 'Building…' : 'Download app package' }}
+              </button>
+              <button mjButton variant="secondary" size="sm" [disabled]="Busy" (click)="ToggleStatus()">{{ ToggleLabel }}</button>
+            </div>
+          </div>
+        }
+
+        <div class="bp-body">
+          @if (Loading) {
+            <p class="bp-muted" role="status">Loading…</p>
+          }
+          @if (LoadError; as error) {
+            <mj-alert Variant="error" [Message]="error"></mj-alert>
+          }
+          @if (Setup && !Setup.TeamsEnabled) {
+            <mj-alert Variant="warning" Message="Teams is not set up in this MJAPI server. Add the TeamsMessagingExtension entry to mj.config.cjs."></mj-alert>
+          }
+          @if (Live.Reason; as reason) {
+            <mj-alert Variant="error" Title="The bot is not running" [Message]="reason"></mj-alert>
+          }
+          @if (PublisherMissing && Bot) {
+            <mj-alert Variant="warning" Message="The publisher details are not set, so the app package cannot be built yet. Set them on the Chat Apps page."></mj-alert>
+          }
+          @if (ActionMessage; as message) {
+            <mj-alert Variant="error" [Message]="message"></mj-alert>
+          }
+          @for (error of TopErrorList; track $index) {
+            <mj-alert Variant="error" [Message]="error.Message"></mj-alert>
+          }
+
+          @if (Bot && Values && Initial) {
+            <mj-messaging-bot-connection [Provider]="Provider" [BotID]="BotID" [Values]="Values" [Errors]="Errors"
+              [EndpointURL]="EndpointURL" [OpenSecret]="OpenSecret" [Disabled]="Saving"
+              (ValuesChange)="OnInput()"></mj-messaging-bot-connection>
+
+            <section class="bp-card ep-section">
+              <h3 class="bp-h2">Teams app</h3>
+              <div class="bp-row ep-icon-row">
+                @if (IconSrc) {
+                  <img class="ep-icon" [src]="IconSrc" alt="Package icon" />
+                } @else {
+                  <mj-messaging-bot-icon [View]="HeaderView" [Size]="40" [MJIconSrc]="MJIconSrc"></mj-messaging-bot-icon>
+                }
+                <div class="bp-grow">
+                  <div class="bp-label">Icon</div>
+                  <div class="bp-muted bp-small">{{ IconText }}</div>
+                </div>
+              </div>
+              <mj-messaging-bot-app-fields [Values]="Values" [Initial]="Initial" [Errors]="Errors" [Disabled]="Saving"
+                (ValuesChange)="OnInput()"></mj-messaging-bot-app-fields>
+              <mj-alert Variant="warning" Size="sm" Role=""
+                Message="Teams shows these texts and the icon from the app package. After you save, download the package again and upload it to Teams."></mj-alert>
+            </section>
+
+            <section class="bp-card bp-switch-row">
+              <div class="bp-grow">
+                <h3 class="bp-h2" [id]="Id('files')">
+                  Send export files
+                  @if (FilesChanged) { <span class="bp-changed-mark">Changed</span> }
+                </h3>
+                <p class="bp-lede bp-small" [id]="Id('files') + '-text'">
+                  Answers that have an artifact get Excel, CSV or JSON buttons, in 1:1 chats and channels. The file goes to the
+                  1:1 chat of the person who selects a button. A change applies with no restart.
+                </p>
+              </div>
+              <mj-switch [AriaLabelledBy]="Id('files')" [AriaDescribedBy]="Id('files') + '-text'" [Disabled]="Saving"
+                [(ngModel)]="Values.SendArtifactFiles" (ngModelChange)="OnInput()"></mj-switch>
+            </section>
+
+            <section class="bp-card bp-card-danger ep-delete">
+              <div class="ep-delete-text">
+                <h3 class="bp-h2">Delete this bot</h3>
+                <p class="bp-lede bp-small">Removes the bot and its login from MJ. The Azure Bot and the Teams app stay. Remove them there.</p>
+              </div>
+              <button mjButton variant="danger" size="sm" [disabled]="Busy" (click)="Delete()">{{ Deleting ? 'Deleting…' : 'Delete…' }}</button>
+            </section>
+          }
+        </div>
+
+        <div class="bp-foot">
+          <button mjButton variant="primary" [disabled]="!CanSave" (click)="Save()">{{ Saving ? 'Saving…' : 'Save changes' }}</button>
+          <button mjButton variant="secondary" [disabled]="Saving" (click)="Close()">Cancel</button>
+          <span class="bp-foot-text" [class.bp-unsaved]="!!UnsavedText" role="status">{{ UnsavedText ?? SavedText }}</span>
+        </div>
+      </div>
+    </mj-slide-panel>
+
+    `,
+    styles: [
+        BOT_PANEL_STYLES,
+        `
+      .ep-meta { margin-top: var(--mj-space-1); }
+      .ep-identity { flex-wrap: nowrap; }
+      .ep-actions { margin-top: var(--mj-space-3-5); gap: var(--mj-space-2); }
+      .ep-actions i { margin-right: var(--mj-space-2); }
+      .ep-section { gap: var(--mj-space-2); }
+      .ep-icon-row { flex-wrap: nowrap; }
+      .ep-icon { width: 40px; height: 40px; border-radius: var(--mj-radius-md); flex-shrink: 0; object-fit: contain; }
+      .ep-delete { flex-direction: row; flex-wrap: wrap; align-items: center; }
+      .ep-delete-text { flex: 1 1 300px; min-width: 0; }
+    `,
+    ],
+})
+export class MessagingBotEditPanelComponent extends BaseAngularComponent implements OnInit {
+    /** Shows the panel. Each open loads the bot again. */
+    @Input()
+    set Visible(value: boolean) {
+        const opening = value && !this._visible;
+        this._visible = value;
+        if (opening) {
+            this.scheduleLoad();
+        }
+    }
+    get Visible(): boolean {
+        return this._visible;
+    }
+    /** The bot to edit. */
+    @Input()
+    set BotID(value: string | null) {
+        const changed = !UUIDsEqual(value ?? '', this._botID ?? '');
+        this._botID = value;
+        if (changed && this._visible) {
+            this.scheduleLoad();
+        }
+    }
+    get BotID(): string | null {
+        return this._botID;
+    }
+    /** The Teams setup. When null, the panel loads it. */
+    @Input()
+    set SetupInfo(value: MessagingBotsGetSetupInfoOutput | null) {
+        this._setupInfo = value;
+        if (value) {
+            this.Setup = value;
+        }
+    }
+    get SetupInfo(): MessagingBotsGetSetupInfoOutput | null {
+        return this._setupInfo;
+    }
+    /** Opens the panel with the client secret field open and focused, to fix the login. */
+    @Input() OpenSecret = false;
+    /** Image of the MJ icon, for the main bot. */
+    @Input() MJIconSrc: string | null = null;
+    /** Emits after the bot is saved, disabled, enabled, downloaded or deleted. */
+    @Output() Changed = new EventEmitter<void>();
+    @Output() Closed = new EventEmitter<void>();
+
+    public Bot: MJMessagingBotEntityExtended | null = null;
+    public Initial: MessagingBotFormValues | null = null;
+    public Values: MessagingBotFormValues | null = null;
+    public Errors: MessagingBotFieldError[] = [];
+    public Setup: MessagingBotsGetSetupInfoOutput | null = null;
+    public Icon: MessagingBotsGetIconOutput | null = null;
+    public IconFailed = false;
+    public Loading = false;
+    public LoadError: string | null = null;
+    public Saving = false;
+    public SavedText = '';
+    public Downloading = false;
+    public Toggling = false;
+    public Deleting = false;
+    public ActionMessage: string | null = null;
+    /** The slide panel asks this before it closes. It refuses while a save runs or the delete question is open. */
+    public readonly CanClose = (): boolean => !this.Saving && !this.confirming;
+
+    private readonly cdr = inject(ChangeDetectorRef);
+    private readonly confirm = inject(MJConfirmService);
+    private readonly idPrefix = `mj-bot-edit-${nextPanelID++}`;
+    private _visible = false;
+    private _botID: string | null = null;
+    private _setupInfo: MessagingBotsGetSetupInfoOutput | null = null;
+    private initialized = false;
+    private loadQueued = false;
+    private loadCounter = 0;
+    private confirming = false;
+
+    public ngOnInit(): void {
+        this.initialized = true;
+        if (this._visible) {
+            this.scheduleLoad();
+        }
+    }
+
+    public Id(name: string): string {
+        return `${this.idPrefix}-${name}`;
+    }
+
+
+    /** True while an action on the bot runs. */
+    public get Busy(): boolean {
+        return this.Saving || this.Downloading || this.Toggling || this.Deleting || this.Loading;
+    }
+
+    public get ChangedCount(): number {
+        return this.Initial && this.Values ? ChangedFieldCount(this.Initial, this.Values) : 0;
+    }
+
+    public get CanSave(): boolean {
+        return !!this.Bot && !this.Busy && this.ChangedCount > 0;
+    }
+
+    public get UnsavedText(): string | null {
+        return UnsavedChangesText(this.ChangedCount);
+    }
+
+    public get TopErrorList(): MessagingBotFieldError[] {
+        return TopErrors(this.Errors);
+    }
+
+    public get PublisherMissing(): boolean {
+        return (this.Setup?.MissingPublisherFields.length ?? 0) > 0;
+    }
+
+    public get Live(): { State: BotRowState; Reason: string | null } {
+        return this.Bot ? LiveState(this.Bot, this.Setup?.BotStates ?? []) : { State: 'Active', Reason: null };
+    }
+
+    public get ToggleLabel(): string {
+        return this.Bot?.Status === 'Disabled' ? 'Enable' : 'Disable';
+    }
+
+    public get AgentName(): string {
+        const agentID = this.Bot?.AgentID;
+        if (!agentID) {
+            return MAIN_BOT_AGENT_LABEL;
+        }
+        return this.agentEngine.Agents.find((agent) => UUIDsEqual(agent.ID, agentID))?.Name ?? agentID;
+    }
+
+    public get HeaderView(): AgentIconView {
+        const agentID = this.Bot?.AgentID;
+        const agent = agentID ? this.agentEngine.Agents.find((item) => UUIDsEqual(item.ID, agentID)) : undefined;
+        return AgentIconViewFor(agent ?? null, this.Setup?.PublisherDetails?.AccentColor);
+    }
+
+    public get EndpointURL(): string | null {
+        return this.Bot ? EndpointFor(this.Setup?.EndpointBaseURL ?? null, this.Bot.Path) : null;
+    }
+
+    public get IconSrc(): string | null {
+        return this.Icon ? `data:image/png;base64,${this.Icon.PngBase64}` : null;
+    }
+
+    public get IconText(): string {
+        if (this.IconFailed) {
+            return 'The package icon could not be loaded.';
+        }
+        return this.Icon ? IconSourceText(this.Icon.Source, !this.Bot?.AgentID) : 'Loading the icon…';
+    }
+
+    public get FilesChanged(): boolean {
+        return !!this.Initial && !!this.Values && this.Initial.SendArtifactFiles !== this.Values.SendArtifactFiles;
+    }
+
+    public OnInput(): void {
+        this.SavedText = '';
+        this.cdr.markForCheck();
+    }
+
+    /** Checks the form, saves it, then loads the bot again. */
+    public async Save(): Promise<void> {
+        const values = this.Values;
+        if (!values || !this.CanSave) {
+            return;
+        }
+        this.ActionMessage = null;
+        this.Errors = CheckBotForm(values, this.botEngine.Bots);
+        if (this.Errors.length > 0) {
+            this.cdr.markForCheck();
+            return;
+        }
+        this.Saving = true;
+        this.cdr.markForCheck();
+        try {
+            const result = await new MessagingBotsSaveOperation().Execute(ToSaveInput(values), { provider: this.ProviderToUse });
+            if (!result.Success || !result.Output) {
+                this.ActionMessage = result.ErrorMessage ?? 'The save failed.';
+            } else if (!result.Output.Success) {
+                this.Errors = result.Output.Errors;
+                this.ActionMessage = this.Errors.length === 0 ? 'The save failed.' : null;
+            } else {
+                await this.afterSave();
+            }
+        } catch (error) {
+            LogError('The Teams bot could not be saved.', null, error);
+            this.ActionMessage = 'The save failed.';
+        } finally {
+            this.Saving = false;
+            this.cdr.markForCheck();
+        }
+    }
+
+    public async Download(): Promise<void> {
+        const botID = this.BotID;
+        if (!botID || this.Busy) {
+            return;
+        }
+        await this.runAction('Downloading', async () => {
+            const message = await DownloadBotPackage(this.ProviderToUse, botID);
+            if (message) {
+                return message;
+            }
+            await this.reloadBot();
+            this.Changed.emit();
+            return null;
+        });
+    }
+
+    /** Disables or enables the bot, then loads the bot states again. */
+    public async ToggleStatus(): Promise<void> {
+        const bot = this.Bot;
+        if (!bot || this.Busy) {
+            return;
+        }
+        const status = bot.Status === 'Disabled' ? 'Active' : 'Disabled';
+        await this.runAction('Toggling', async () => {
+            const message = await SetBotStatus(this.ProviderToUse, bot.ID, status);
+            if (message) {
+                return message;
+            }
+            await this.reloadBot();
+            await this.refreshSetupInfo();
+            this.Changed.emit();
+            return null;
+        });
+    }
+
+    /** Asks, then deletes the bot and closes the panel. */
+    public async Delete(): Promise<void> {
+        const bot = this.Bot;
+        if (!bot || this.Busy) {
+            return;
+        }
+        this.confirming = true;
+        const confirmed = await this.confirm
+            .ConfirmDelete({
+                title: `Delete ${bot.Name}?`,
+                message: `Delete the bot ${bot.Name} and its login?`,
+                detail: 'The Azure Bot and the Teams app stay. You cannot undo this.',
+            })
+            .finally(() => {
+                this.confirming = false;
+            });
+        if (!confirmed) {
+            return;
+        }
+        let deleted = false;
+        await this.runAction('Deleting', async () => {
+            const result = await new MessagingBotsDeleteOperation().Execute({ BotID: bot.ID }, { provider: this.ProviderToUse });
+            const message = DeleteResultMessage(result);
+            deleted = message === null;
+            return message;
+        });
+        if (deleted) {
+            this.Changed.emit();
+            this.Close();
+        }
+    }
+
+    public Close(): void {
+        if (this.Values) {
+            this.Values.ClientSecret = '';
+        }
+        this._visible = false;
+        this.Closed.emit();
+        this.cdr.markForCheck();
+    }
+
+    /** The bot cache of this component's provider. */
+    private get botEngine(): MessagingBotEngine {
+        return MessagingBotEngine.GetProviderInstance(this.ProviderToUse, MessagingBotEngine) as MessagingBotEngine;
+    }
+
+    /** The agent cache of this component's provider. */
+    private get agentEngine(): AIEngineBase {
+        return AIEngineBase.GetProviderInstance(this.ProviderToUse, AIEngineBase) as AIEngineBase;
+    }
+
+    /** Loads once after the current input changes, so all inputs are set first. */
+    private scheduleLoad(): void {
+        if (!this.initialized || this.loadQueued) {
+            return;
+        }
+        this.loadQueued = true;
+        queueMicrotask(() => {
+            this.loadQueued = false;
+            void this.load();
+        });
+    }
+
+    private resetState(): void {
+        this.Bot = null;
+        this.Initial = null;
+        this.Values = null;
+        this.Errors = [];
+        this.Icon = null;
+        this.IconFailed = false;
+        this.SavedText = '';
+        this.ActionMessage = null;
+        this.LoadError = null;
+    }
+
+    /** Loads the bot, the agents and the setup. A newer load wins. */
+    private async load(): Promise<void> {
+        const load = ++this.loadCounter;
+        this.resetState();
+        this.Loading = true;
+        this.cdr.markForCheck();
+        try {
+            const provider = this.ProviderToUse;
+            await this.botEngine.Config(false, undefined, provider);
+            await this.agentEngine.Config(false, undefined, provider);
+            const setup = this._setupInfo ?? (await this.fetchSetupInfo());
+            if (load !== this.loadCounter) {
+                return;
+            }
+            this.Setup = setup;
+            this.applyBot(this.findBot());
+            if (!this.Bot) {
+                this.LoadError = 'The bot was not found. Another user may have deleted it.';
+            }
+        } catch (error) {
+            LogError('The bot could not be loaded.', null, error);
+            if (load === this.loadCounter) {
+                this.LoadError = error instanceof Error ? error.message : 'The bot could not be loaded.';
+            }
+        } finally {
+            if (load === this.loadCounter) {
+                this.Loading = false;
+                this.afterLoad(load);
+            }
+            this.cdr.markForCheck();
+        }
+    }
+
+    /** Loads the package icon of the bot. */
+    private afterLoad(load: number): void {
+        if (this.Bot) {
+            void this.loadIcon(load, this.Bot.AgentID);
+        }
+    }
+
+    private findBot(): MJMessagingBotEntityExtended | null {
+        const botID = this.BotID;
+        return botID ? (this.botEngine.Bots.find((bot) => UUIDsEqual(bot.ID, botID)) ?? null) : null;
+    }
+
+    /** Shows the bot and makes the form values from it. */
+    private applyBot(bot: MJMessagingBotEntityExtended | null): void {
+        this.Bot = bot;
+        this.Initial = bot ? EditBotForm(bot) : null;
+        this.Values = this.Initial ? structuredClone(this.Initial) : null;
+    }
+
+    private async fetchSetupInfo(): Promise<MessagingBotsGetSetupInfoOutput> {
+        const result = await new MessagingBotsGetSetupInfoOperation().Execute({}, { provider: this.ProviderToUse });
+        if (!result.Success || !result.Output) {
+            throw new Error(result.ErrorMessage ?? 'Could not read the Teams setup.');
+        }
+        return result.Output;
+    }
+
+    /** Loads the setup again, for new bot states. A failure keeps the old setup. */
+    private async refreshSetupInfo(): Promise<void> {
+        try {
+            this.Setup = await this.fetchSetupInfo();
+        } catch (error) {
+            LogError('The Teams setup could not be loaded again.', null, error);
+        }
+    }
+
+    /** Loads the bots again and shows the new copy of this bot. The form values stay. */
+    private async reloadBot(): Promise<void> {
+        await this.botEngine.Config(true, undefined, this.ProviderToUse);
+        const bot = this.findBot();
+        if (bot) {
+            this.Bot = bot;
+        }
+    }
+
+    private async loadIcon(load: number, agentID: string | null): Promise<void> {
+        try {
+            const result = await new MessagingBotsGetIconOperation().Execute({ AgentID: agentID }, { provider: this.ProviderToUse });
+            if (load !== this.loadCounter) {
+                return;
+            }
+            this.Icon = result.Success && result.Output ? result.Output : null;
+            this.IconFailed = !this.Icon;
+        } catch (error) {
+            LogError('The package icon could not be loaded.', null, error);
+            if (load === this.loadCounter) {
+                this.IconFailed = true;
+            }
+        }
+        this.cdr.markForCheck();
+    }
+
+    /** After a save: emits `Changed`, loads the bot again and makes the saved values the start values. */
+    private async afterSave(): Promise<void> {
+        this.Changed.emit();
+        this.Errors = [];
+        await this.botEngine.Config(true, undefined, this.ProviderToUse);
+        this.applyBot(this.findBot());
+        await this.refreshSetupInfo();
+        this.SavedText = 'Saved.';
+    }
+
+    /** Runs one bot action with its busy flag on. The action returns an error message or null. */
+    private async runAction(flag: 'Downloading' | 'Toggling' | 'Deleting', action: () => Promise<string | null>): Promise<void> {
+        this[flag] = true;
+        this.ActionMessage = null;
+        this.cdr.markForCheck();
+        try {
+            this.ActionMessage = await action();
+        } catch (error) {
+            LogError('The bot action failed.', null, error);
+            this.ActionMessage = 'The action failed.';
+        } finally {
+            this[flag] = false;
+            this.cdr.markForCheck();
+        }
+    }
+
+}

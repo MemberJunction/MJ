@@ -1,0 +1,141 @@
+import { ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, Input, Output, inject } from '@angular/core';
+import { LogError } from '@memberjunction/core';
+import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+import { MJAlertComponent, MJButtonDirective } from '@memberjunction/ng-ui-components';
+import { DownloadBotPackage } from './bot-actions';
+import { EndpointPath, PublishedHeading } from './bot-panel-view';
+import { BOT_PANEL_STYLES } from './bot-panel.styles';
+import type { BotRowState } from './bot-row-view';
+
+/** Step 4 of the publish panel: the state of the new bot, the app package download and how to add the app to Teams. */
+@Component({
+    selector: 'mj-messaging-bot-install-step',
+    standalone: true,
+    imports: [MJButtonDirective, MJAlertComponent],
+    changeDetection: ChangeDetectionStrategy.OnPush,
+    template: `
+    <div class="is-head">
+      <span class="is-icon" [class.is-icon-bad]="State === 'Failed'" aria-hidden="true">
+        <i class="fa-solid" [class.fa-check]="State !== 'Failed'" [class.fa-triangle-exclamation]="State === 'Failed'"></i>
+      </span>
+      <h3 class="is-title">{{ Heading }}</h3>
+      <p class="bp-muted is-text">
+        {{ State === 'Running' ? 'MJAPI started the bot with no restart. Now add its app to Teams.' : 'Now add its app to Teams.' }}
+      </p>
+      <div class="bp-row is-center">
+        <span class="bp-chip" [class]="'bp-chip-' + State">{{ State }}</span>
+        @if (Path; as path) { <code class="bp-code is-path">{{ path }}</code> }
+      </div>
+    </div>
+    @if (Reason; as reason) {
+      <mj-alert Variant="error" [Message]="reason"></mj-alert>
+    }
+
+    <section class="bp-card bp-card-sunken is-package">
+      <span class="is-package-icon" aria-hidden="true"><i class="fa-solid fa-download"></i></span>
+      <div class="bp-grow">
+        <div class="is-strong">App package</div>
+        <div class="bp-muted bp-small">A zip file to upload to Teams</div>
+      </div>
+      <button mjButton variant="primary" [disabled]="Downloading || PublisherMissing || !BotID" (click)="Download()">
+        {{ Downloading ? 'Building…' : 'Download' }}
+      </button>
+    </section>
+    @if (DownloadMessage; as message) {
+      <mj-alert Variant="error" [Message]="message"></mj-alert>
+    }
+    @if (PublisherMissing) {
+      <mj-alert Variant="warning" Message="Set the publisher details to build the app package.">
+        <button mjButton variant="secondary" size="sm" actions (click)="OpenPublisher.emit()">Set publisher details</button>
+      </mj-alert>
+    }
+
+    <section>
+      <h3 class="bp-h2">Add it to Teams</h3>
+      <ol class="is-steps">
+        <li><span class="is-num" aria-hidden="true">1</span><span>In Teams, open <strong>Apps › Manage your apps › Upload an app</strong>.</span></li>
+        <li><span class="is-num" aria-hidden="true">2</span><span>Select <strong>Upload a custom app</strong> and choose the zip file. To give it to everyone, select <strong>Submit an app to your org</strong>. A Teams admin then approves it.</span></li>
+        <li><span class="is-num" aria-hidden="true">3</span><span>Open the app and say hi.</span></li>
+      </ol>
+    </section>
+
+    <mj-alert Variant="info" Size="sm" Role=""
+      Message="If you change the name, the descriptions or the icon later, download the package again and upload the new version to Teams."></mj-alert>
+    `,
+    styles: [
+        BOT_PANEL_STYLES,
+        `
+      :host { display: flex; flex-direction: column; gap: var(--mj-space-5); }
+      .is-head { display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--mj-space-2); }
+      .is-icon {
+        width: 56px; height: 56px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+        font-size: var(--mj-text-2xl); background: var(--mj-status-success-bg); color: var(--mj-status-success-text);
+      }
+      .is-icon-bad { background: var(--mj-status-error-bg); color: var(--mj-status-error-text); }
+      .is-title { margin: var(--mj-space-1) 0 0; font-size: var(--mj-text-xl); font-weight: var(--mj-font-bold); }
+      .is-text { margin: 0; max-width: 440px; }
+      .is-center { justify-content: center; }
+      .is-path { flex: 0 1 auto; color: var(--mj-text-secondary); }
+      .is-strong { font-weight: var(--mj-font-semibold); }
+      .is-package { flex-direction: row; align-items: center; gap: var(--mj-space-3-5); }
+      .is-package-icon {
+        width: 44px; height: 44px; flex-shrink: 0; border-radius: var(--mj-radius-md); display: flex; align-items: center; justify-content: center;
+        background: color-mix(in srgb, var(--mj-brand-primary) 15%, var(--mj-bg-surface)); color: var(--mj-brand-primary);
+      }
+      .is-steps { margin: var(--mj-space-2-5) 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--mj-space-3); color: var(--mj-text-secondary); }
+      .is-steps li { display: flex; gap: var(--mj-space-3); }
+      .is-steps strong { color: var(--mj-text-primary); }
+      .is-num {
+        width: 24px; height: 24px; flex-shrink: 0; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+        background: var(--mj-bg-surface-sunken); color: var(--mj-text-primary); font-size: var(--mj-text-xs); font-weight: var(--mj-font-bold);
+      }
+    `,
+    ],
+})
+export class MessagingBotInstallStepComponent extends BaseAngularComponent {
+    /** The name of the published agent or main bot. */
+    @Input() Name = '';
+    /** The saved bot. */
+    @Input() BotID: string | null = null;
+    @Input() EndpointURL: string | null = null;
+    @Input() State: BotRowState = 'Active';
+    /** Why the bot is not running. */
+    @Input() Reason: string | null = null;
+    /** True when the publisher details are not set, so the package cannot be built. */
+    @Input() PublisherMissing = false;
+    /** Asks the parent to open the publisher details. */
+    @Output() OpenPublisher = new EventEmitter<void>();
+
+    public Downloading = false;
+    public DownloadMessage: string | null = null;
+
+    private readonly cdr = inject(ChangeDetectorRef);
+
+    public get Heading(): string {
+        return PublishedHeading(this.Name, this.State);
+    }
+
+    public get Path(): string | null {
+        return EndpointPath(this.EndpointURL);
+    }
+
+    /** Builds the app package and downloads it. */
+    public async Download(): Promise<void> {
+        const botID = this.BotID;
+        if (!botID || this.Downloading) {
+            return;
+        }
+        this.Downloading = true;
+        this.DownloadMessage = null;
+        this.cdr.markForCheck();
+        try {
+            this.DownloadMessage = await DownloadBotPackage(this.ProviderToUse, botID);
+        } catch (error) {
+            LogError('The Teams app package could not be built.', null, error);
+            this.DownloadMessage = 'The app package could not be built.';
+        } finally {
+            this.Downloading = false;
+            this.cdr.markForCheck();
+        }
+    }
+}
