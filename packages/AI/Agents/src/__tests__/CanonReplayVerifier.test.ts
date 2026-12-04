@@ -235,6 +235,38 @@ describe('CanonReplayVerifier (Slice 5.5 / D34)', () => {
             ).rejects.toThrow(/cross-vendor judge separation violated/);
             expect(proposal.Save).not.toHaveBeenCalled();
         });
+
+        it('Finding 1202: reloads proposal before saving, copies replay fields onto reloaded row, and preserves concurrent AI review stamps', async () => {
+            const staleProposal = makeMockProposal();
+            (staleProposal as unknown as Record<string, unknown>)['AIReviewerDecision'] = null;
+            (staleProposal as unknown as Record<string, unknown>)['AIReviewerRationale'] = null;
+
+            const reloadedProposal = makeMockProposal();
+            (reloadedProposal as unknown as Record<string, unknown>)['AIReviewerDecision'] = 'Approve';
+            (reloadedProposal as unknown as Record<string, unknown>)['AIReviewerRationale'] = 'Concurrent AI review completed during replay.';
+
+            const res = await VerifyProposalByReplay({
+                Proposal: staleProposal,
+                CandidateConceptText: 'Candidate policy text',
+                Trials: [{ TrialID: 't1', Question: 'Q1' }],
+                Responder: {
+                    ProduceAnswer: async () => ({ Answer: 'Ans', ModelID: 'm-1', Vendor: 'Google' }),
+                },
+                Judge: {
+                    JudgePair: async ({ Order }) => ({ Winner: Order === 'AB' ? 'A' : 'B', Rationale: 'ok', JudgeModelID: 'm-j', JudgeVendor: 'Anthropic' }),
+                },
+                ReloadAndVerifyBeforeSave: async () => reloadedProposal,
+                ContextUser: TEST_USER,
+            });
+
+            expect(staleProposal.Save).not.toHaveBeenCalled();
+            expect(reloadedProposal.Save).toHaveBeenCalledTimes(1);
+            expect(res.Proposal).toBe(reloadedProposal);
+            expect((reloadedProposal as unknown as Record<string, unknown>)['AIReviewerDecision']).toBe('Approve');
+            expect((reloadedProposal as unknown as Record<string, unknown>)['AIReviewerRationale']).toBe('Concurrent AI review completed during replay.');
+            expect(reloadedProposal.VerificationMethod).toBe(COUNTERFACTUAL_REPLAY_VERIFICATION_METHOD);
+            expect(reloadedProposal.ReplayWinsCount).toBe(1);
+        });
     });
 
     describe('LoadPastDecisionReplayTrials (Finding 606)', () => {

@@ -42,5 +42,16 @@
     "primaryKey": {
       "ID": "4BCE1F7A-BEC5-4214-B9A3-24ED8C8CB2A8"
     }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.contradictionSweep.maxTotalCostUSD",
+      "Value": "10.00",
+      "Comments": "D37 / D63 contradiction sweep (Finding 1212): run-level maximum USD spend ceiling across all graphs swept in a single Sweep Canon Contradictions action run."
+    },
+    "primaryKey": {
+      "ID": "9E4A6B12-7C3F-48D1-A5E2-3F8C1D9A4B76"
+    }
   }
 ]

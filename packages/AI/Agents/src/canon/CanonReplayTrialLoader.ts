@@ -23,19 +23,21 @@ import {
     type CanonReplayTrialQuestion,
 } from './CanonReplayVerifier';
 
-/** Knowledge Hub `MJ: Application Settings` keys governing counterfactual replay trial loading (Finding 1180). */
+/** Knowledge Hub `MJ: Application Settings` keys governing counterfactual replay trial loading (Findings 1180, 1201). */
 export const CANON_REPLAY_SETTING_KEYS = {
     DefaultTrials: 'canon.replay.defaultTrials',
     MaxTrials: 'canon.replay.maxTrials',
     ScanFactor: 'canon.replay.scanFactor',
+    MaxTurnsPerConversation: 'canon.replay.maxTurnsPerConversation',
 } as const;
 
 const DEFAULT_REPLAY_TRIALS_REQUESTED = 10; // Default trials per proposal when caller omits MaxTrials
 const DEFAULT_REPLAY_SCAN_FACTOR = 10; // Default context-item scan multiplier per trial
+const DEFAULT_MAX_TURNS_PER_CONVERSATION = 20; // Default per-conversation user-turn read limit (Finding 1201)
 const MAX_CONFIGURABLE_REPLAY_TRIALS = 500; // Hard safety ceiling for misconfigured Knowledge Hub setting
 const MAX_CONFIGURABLE_SCAN_FACTOR = 50; // Hard safety ceiling for scan multiplier
+const MAX_CONFIGURABLE_TURNS_PER_CONVERSATION = 200; // Hard safety ceiling for per-conversation turn read (Finding 1201)
 const RUN_ID_BATCH_SIZE = 50; // SQL IN clause batch size for explicit AgentRunIDs and conversation reads
-const MAX_USER_TURNS_PER_CONVERSATION = 10; // Bounds preceding-turn conversation detail reads (Finding 1200)
 
 /** Parameters for {@link LoadPastDecisionReplayTrials} (D34 / D38 / Findings 606, 1180, 1182, 1184, 1190). */
 export interface LoadPastDecisionReplayTrialsParams {
@@ -55,16 +57,18 @@ export interface LoadPastDecisionReplayTrialsParams {
     readonly Provider?: IMetadataProvider;
 }
 
-/** Structured result of {@link LoadPastDecisionReplayTrials} exposing cap hits and skip counts (Finding 1180). */
+/** Structured result of {@link LoadPastDecisionReplayTrials} exposing cap hits and skip counts (Findings 1180, 1201). */
 export interface LoadPastDecisionReplayTrialsResult {
     readonly Trials: readonly CanonReplayTrialQuestion[];
     readonly CapHit: boolean;
-    readonly CapReason: 'MaxTrials' | 'ScanLimit' | null;
+    readonly CapReason: 'MaxTrials' | 'ScanLimit' | 'ConversationTurnLimit' | null;
     readonly SettingsClamped: boolean;
     readonly MaxTrialsApplied: number;
     readonly ScanLimitApplied: number;
+    readonly MaxTurnsPerConversationApplied: number;
     readonly ScannedContextItemsCount: number;
     readonly SkippedMissingQuestionCount: number;
+    readonly SkippedConversationTurnCapCount: number;
     readonly SkippedUnauthorizedOrOtherGraphCount: number;
 }
 
@@ -72,6 +76,7 @@ interface ReplayLoaderSettings {
     readonly DefaultTrials: number;
     readonly MaxTrials: number;
     readonly ScanFactor: number;
+    readonly MaxTurnsPerConversation: number;
     readonly SettingsClamped: boolean;
 }
 
@@ -138,6 +143,7 @@ async function readReplayLoaderSettings(
         CANON_REPLAY_SETTING_KEYS.DefaultTrials,
         CANON_REPLAY_SETTING_KEYS.MaxTrials,
         CANON_REPLAY_SETTING_KEYS.ScanFactor,
+        CANON_REPLAY_SETTING_KEYS.MaxTurnsPerConversation,
     ];
     const map = await ReadKnowledgeHubSettingsWithSystemAuthority(
         keys,
@@ -163,11 +169,18 @@ async function readReplayLoaderSettings(
         DEFAULT_REPLAY_SCAN_FACTOR,
         MAX_CONFIGURABLE_SCAN_FACTOR,
     );
+    const turnsParsed = parseBoundedPositiveInt(
+        CANON_REPLAY_SETTING_KEYS.MaxTurnsPerConversation,
+        map.get(CANON_REPLAY_SETTING_KEYS.MaxTurnsPerConversation),
+        DEFAULT_MAX_TURNS_PER_CONVERSATION,
+        MAX_CONFIGURABLE_TURNS_PER_CONVERSATION,
+    );
     return {
         DefaultTrials: Math.min(maxParsed.Value, defaultParsed.Value),
         MaxTrials: maxParsed.Value,
         ScanFactor: scanParsed.Value,
-        SettingsClamped: maxParsed.Clamped || defaultParsed.Clamped || scanParsed.Clamped,
+        MaxTurnsPerConversation: turnsParsed.Value,
+        SettingsClamped: maxParsed.Clamped || defaultParsed.Clamped || scanParsed.Clamped || turnsParsed.Clamped,
     };
 }
 
@@ -212,21 +225,31 @@ function chunkIds(ids: readonly string[], size: number): string[][] {
     return chunks;
 }
 
+interface BatchConversationQuestionResult {
+    readonly QuestionsByRunId: UUIDMap<string>;
+    readonly TurnCapHitRunIds: UUIDSet;
+}
+
 /**
- * Batched lookup of real user questions from `MJ: Conversation Details` (Finding 1182):
- * - Avoids N+1 per-run queries by batching detail, conversation-owner, and preceding-turn reads.
+ * Batched lookup of real user questions from `MJ: Conversation Details` (Findings 1182 & 1201):
+ * - Batches direct detail and conversation-owner reads.
  * - Verifies conversation ownership (`MJ: Conversations.UserID === run.UserID`) before reading
  *   the immediately preceding `Role='User'` turn for an AI-detail run (never leaks another user's
  *   turn in a shared conversation and never grabs an arbitrary latest turn when `ConversationDetailID`
  *   is absent).
+ * - Queries preceding user turns per conversation bounded by `[__mj_CreatedAt] <= <maxDetailIso>`
+ *   with `MaxRows = maxTurnsPerConversation`, and records runs where the turn cap truncated history
+ *   before the run's timestamp (`TurnCapHitRunIds`) so they are never miscounted as missing questions.
  * - Fails closed with `LogError` on any failed `RunView` instead of masking permission denials.
  */
 async function batchResolveConversationUserQuestions(
     runs: readonly PastAgentRunRow[],
     rv: RunView,
+    maxTurnsPerConversation: number,
     contextUser: UserInfo,
-): Promise<UUIDMap<string>> {
+): Promise<BatchConversationQuestionResult> {
     const resolvedByRunId = new UUIDMap<string>();
+    const turnCapHitRunIds = new UUIDSet();
     const detailIdSet = new UUIDSet();
     const detailIds: string[] = [];
     for (const run of runs) {
@@ -236,7 +259,7 @@ async function batchResolveConversationUserQuestions(
         }
     }
     if (detailIds.length === 0) {
-        return resolvedByRunId;
+        return { QuestionsByRunId: resolvedByRunId, TurnCapHitRunIds: turnCapHitRunIds };
     }
 
     const detailById = new UUIDMap<ConversationDetailRow>();
@@ -290,7 +313,7 @@ async function batchResolveConversationUserQuestions(
         }
     }
     if (convIdsToCheck.length === 0) {
-        return resolvedByRunId;
+        return { QuestionsByRunId: resolvedByRunId, TurnCapHitRunIds: turnCapHitRunIds };
     }
 
     const convOwnerById = new UUIDMap<string>();
@@ -325,35 +348,37 @@ async function batchResolveConversationUserQuestions(
         }
     }
     if (ownedConvIds.length === 0) {
-        return resolvedByRunId;
+        return { QuestionsByRunId: resolvedByRunId, TurnCapHitRunIds: turnCapHitRunIds };
     }
 
-    const ownerIdsInBatch = new UUIDSet();
+    const runsByOwnedConvId = new UUIDMap<Array<{ readonly Run: PastAgentRunRow; readonly ConvID: string; readonly DetailTs: number }>>();
     for (const item of needsPrecedingTurnRuns) {
-        if (ownedConvIdSet.Has(item.ConvID) && item.Run.UserID) {
-            ownerIdsInBatch.Add(item.Run.UserID);
-        }
+        if (!ownedConvIdSet.Has(item.ConvID)) continue;
+        const list = runsByOwnedConvId.Get(item.ConvID) ?? [];
+        list.push(item);
+        runsByOwnedConvId.Set(item.ConvID, list);
     }
-    const ownerInClause = [...ownerIdsInBatch].map((id) => `'${EscapeSQLString(id)}'`).join(',');
-    const senderFilter = ownerInClause.length > 0
-        ? ` AND ([UserID] IS NULL OR [UserID] IN (${ownerInClause}))`
-        : ' AND [UserID] IS NULL';
 
-    const userTurnsByConvAndSender = new Map<string, ConversationDetailRow[]>();
-    const pushTurn = (key: string, row: ConversationDetailRow): void => {
-        const list = userTurnsByConvAndSender.get(key) ?? [];
-        list.push(row);
-        userTurnsByConvAndSender.set(key, list);
-    };
-    for (const batch of chunkIds(ownedConvIds, RUN_ID_BATCH_SIZE)) {
-        const inClause = batch.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+    // Finding 1201 (D38): read per conversation bounded by time ([__mj_CreatedAt] <= maxDetailTs)
+    // and MaxRows = maxTurnsPerConversation, recording TurnCapHitRunIds whenever the per-conversation
+    // cap saturates before reaching an earlier run's timestamp.
+    for (const convId of ownedConvIds) {
+        const convRuns = runsByOwnedConvId.Get(convId) ?? [];
+        if (convRuns.length === 0) continue;
+        const convOwner = convOwnerById.Get(convId);
+        const maxDetailTs = convRuns.reduce((max, item) => Math.max(max, item.DetailTs), Number.NEGATIVE_INFINITY);
+        const maxDetailIso = new Date(maxDetailTs).toISOString();
+        const senderFilter = convOwner
+            ? ` AND ([UserID] IS NULL OR [UserID] = '${EscapeSQLString(convOwner)}')`
+            : ' AND [UserID] IS NULL';
+
         const priorRes = await rv.RunView<ConversationDetailRow>(
             {
                 EntityName: 'MJ: Conversation Details',
                 Fields: ['ID', 'ConversationID', 'UserID', 'Role', 'Message', '__mj_CreatedAt'],
-                ExtraFilter: `[ConversationID] IN (${inClause}) AND [Role] = 'User'${senderFilter}`,
+                ExtraFilter: `[ConversationID] = '${EscapeSQLString(convId)}' AND [Role] = 'User'${senderFilter} AND [__mj_CreatedAt] <= '${EscapeSQLString(maxDetailIso)}'`,
                 OrderBy: '__mj_CreatedAt DESC',
-                MaxRows: batch.length * MAX_USER_TURNS_PER_CONVERSATION,
+                MaxRows: maxTurnsPerConversation,
                 ResultType: 'simple',
             },
             contextUser,
@@ -363,35 +388,42 @@ async function batchResolveConversationUserQuestions(
             LogError(errMsg);
             throw new Error(errMsg);
         }
-        for (const row of priorRes.Results ?? []) {
-            if (!row.ConversationID || !(row.Message ?? '').trim()) continue;
-            const convKey = NormalizeUUID(row.ConversationID);
-            const senderKey = row.UserID ? NormalizeUUID(row.UserID) : 'owner';
-            pushTurn(`${convKey}|${senderKey}`, row);
-        }
-    }
 
-    for (const item of needsPrecedingTurnRuns) {
-        if (!ownedConvIdSet.Has(item.ConvID)) continue;
-        const convKey = NormalizeUUID(item.ConvID);
-        const ownerDefaultTurns = userTurnsByConvAndSender.get(`${convKey}|owner`) ?? [];
-        const explicitUserTurns = item.Run.UserID
-            ? (userTurnsByConvAndSender.get(`${convKey}|${NormalizeUUID(item.Run.UserID)}`) ?? [])
-            : [];
-        const candidates = [...explicitUserTurns, ...ownerDefaultTurns].sort((a, b) => {
-            const aTs = a.__mj_CreatedAt ? Date.parse(String(a.__mj_CreatedAt)) : 0;
-            const bTs = b.__mj_CreatedAt ? Date.parse(String(b.__mj_CreatedAt)) : 0;
-            return bTs - aTs;
-        });
-        const preceding = candidates.find((row) => {
-            const rowTs = row.__mj_CreatedAt ? Date.parse(String(row.__mj_CreatedAt)) : Number.NaN;
-            return Number.isFinite(rowTs) && rowTs <= item.DetailTs;
-        });
-        if (preceding?.Message?.trim()) {
-            resolvedByRunId.Set(item.Run.ID, preceding.Message.trim());
+        const returnedRows = priorRes.Results ?? [];
+        const limitReached = returnedRows.length >= maxTurnsPerConversation;
+        const convOwnerNorm = convOwner ? NormalizeUUID(convOwner) : null;
+        const ownerEligibleTurns = returnedRows
+            .filter((row) => {
+                if (!(row.Message ?? '').trim()) return false;
+                return !row.UserID || (convOwnerNorm != null && NormalizeUUID(row.UserID) === convOwnerNorm);
+            })
+            .sort((a, b) => {
+                const aTs = a.__mj_CreatedAt ? Date.parse(String(a.__mj_CreatedAt)) : 0;
+                const bTs = b.__mj_CreatedAt ? Date.parse(String(b.__mj_CreatedAt)) : 0;
+                return bTs - aTs;
+            });
+
+        let oldestReturnedTs = Number.POSITIVE_INFINITY;
+        for (const row of returnedRows) {
+            const ts = row.__mj_CreatedAt ? Date.parse(String(row.__mj_CreatedAt)) : Number.NaN;
+            if (Number.isFinite(ts) && ts < oldestReturnedTs) {
+                oldestReturnedTs = ts;
+            }
+        }
+
+        for (const item of convRuns) {
+            const preceding = ownerEligibleTurns.find((row) => {
+                const rowTs = row.__mj_CreatedAt ? Date.parse(String(row.__mj_CreatedAt)) : Number.NaN;
+                return Number.isFinite(rowTs) && rowTs <= item.DetailTs;
+            });
+            if (preceding?.Message?.trim()) {
+                resolvedByRunId.Set(item.Run.ID, preceding.Message.trim());
+            } else if (limitReached && (!Number.isFinite(oldestReturnedTs) || item.DetailTs < oldestReturnedTs)) {
+                turnCapHitRunIds.Add(item.Run.ID);
+            }
         }
     }
-    return resolvedByRunId;
+    return { QuestionsByRunId: resolvedByRunId, TurnCapHitRunIds: turnCapHitRunIds };
 }
 
 async function queryContextItemsForGraph(
@@ -472,7 +504,7 @@ export async function LoadPastDecisionReplayTrials(
         params.MaxTrials !== undefined ? Math.max(MIN_REPLAY_TRIALS, Math.floor(params.MaxTrials)) : settings.DefaultTrials;
     const maxTrialsApplied = Math.min(settings.MaxTrials, requestedMax);
     let capHit = params.MaxTrials !== undefined && requestedMax > settings.MaxTrials;
-    let capReason: 'MaxTrials' | 'ScanLimit' | null = capHit ? 'MaxTrials' : null;
+    let capReason: 'MaxTrials' | 'ScanLimit' | 'ConversationTurnLimit' | null = capHit ? 'MaxTrials' : null;
     const scanLimit = maxTrialsApplied * settings.ScanFactor;
 
     const rv = RunView.FromMetadataProvider(provider);
@@ -516,8 +548,10 @@ export async function LoadPastDecisionReplayTrials(
             SettingsClamped: settings.SettingsClamped,
             MaxTrialsApplied: maxTrialsApplied,
             ScanLimitApplied: scanLimit,
+            MaxTurnsPerConversationApplied: settings.MaxTurnsPerConversation,
             ScannedContextItemsCount: scannedContextItemsCount,
             SkippedMissingQuestionCount: 0,
+            SkippedConversationTurnCapCount: 0,
             SkippedUnauthorizedOrOtherGraphCount: skippedUnauthorizedOrOtherGraphCount,
         };
     }
@@ -549,20 +583,30 @@ export async function LoadPastDecisionReplayTrials(
         skippedUnauthorizedOrOtherGraphCount += graphVerifiedRunIds.length - returnedRuns.length;
     }
 
-    const convQuestionsByRunId = await batchResolveConversationUserQuestions(returnedRuns, rv, params.ContextUser);
+    const convLookup = await batchResolveConversationUserQuestions(
+        returnedRuns,
+        rv,
+        settings.MaxTurnsPerConversation,
+        params.ContextUser,
+    );
     const trials: CanonReplayTrialQuestion[] = [];
     let skippedMissingQuestionCount = 0;
+    let skippedConversationTurnCapCount = 0;
     for (const run of returnedRuns) {
         if (trials.length >= maxTrialsApplied) {
             capHit = true;
             capReason = 'MaxTrials';
             break;
         }
-        const convQuestion = convQuestionsByRunId.Get(run.ID) ?? null;
+        const convQuestion = convLookup.QuestionsByRunId.Get(run.ID) ?? null;
         const structured = extractStructuredUserInput(run.StartingPayload) ?? extractStructuredUserInput(run.Data);
         const question = convQuestion ?? structured?.Question ?? null;
         if (!question) {
-            skippedMissingQuestionCount++;
+            if (convLookup.TurnCapHitRunIds.Has(run.ID)) {
+                skippedConversationTurnCapCount++;
+            } else {
+                skippedMissingQuestionCount++;
+            }
             continue;
         }
         trials.push({
@@ -573,8 +617,12 @@ export async function LoadPastDecisionReplayTrials(
         });
     }
 
-    // Finding 1180: evaluate scan saturation AFTER user filtering & question extraction so other
-    // users' runs filling the scan window accurately set CapHit=true, CapReason='ScanLimit'.
+    // Finding 1180 & 1201: evaluate scan saturation and conversation-turn cap AFTER user filtering &
+    // question extraction so truncated runs surface accurately via CapHit/CapReason.
+    if (skippedConversationTurnCapCount > 0) {
+        capHit = true;
+        capReason = capReason ?? 'ConversationTurnLimit';
+    }
     if (scanSaturated && trials.length < maxTrialsApplied) {
         capHit = true;
         capReason = capReason ?? 'ScanLimit';
@@ -587,8 +635,10 @@ export async function LoadPastDecisionReplayTrials(
         SettingsClamped: settings.SettingsClamped,
         MaxTrialsApplied: maxTrialsApplied,
         ScanLimitApplied: scanLimit,
+        MaxTurnsPerConversationApplied: settings.MaxTurnsPerConversation,
         ScannedContextItemsCount: scannedContextItemsCount,
         SkippedMissingQuestionCount: skippedMissingQuestionCount,
+        SkippedConversationTurnCapCount: skippedConversationTurnCapCount,
         SkippedUnauthorizedOrOtherGraphCount: skippedUnauthorizedOrOtherGraphCount,
     };
 }

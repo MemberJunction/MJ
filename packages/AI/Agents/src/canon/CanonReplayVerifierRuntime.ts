@@ -535,9 +535,9 @@ export async function RunCanonProposalReplayVerification(
         Judge: judge,
         ProposingModelVendor: proposingModelVendor,
         MaxTrials: loaderSummary.MaxTrialsApplied,
-        VerifyBeforeSave: async (targetProposal) => {
-            // Finding 1199: re-check live DB proposal Status right before stamping (proposal may have
-            // settled during the 4*N model calls).
+        ReloadAndVerifyBeforeSave: async (targetProposal) => {
+            // Findings 1199 & 1202: reload fresh DB row right before stamping so concurrent status
+            // changes are caught and concurrent AI reviewer fields are preserved (never clobbered).
             const latest = await params.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(
                 PROPOSAL_LEDGER_ENTITY,
                 params.ContextUser,
@@ -552,6 +552,7 @@ export async function RunCanonProposalReplayVerification(
                     `RunCanonProposalReplayVerification: proposal '${targetProposal.ID}' transitioned to status '${latest.Status}' during replay and cannot be stamped (Finding 1199).`,
                 );
             }
+            return latest;
         },
         ContextUser: params.ContextUser,
     });

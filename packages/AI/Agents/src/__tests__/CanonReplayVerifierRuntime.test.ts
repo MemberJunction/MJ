@@ -555,4 +555,80 @@ describe('RunCanonProposalReplayVerification (Findings 1186, 1187/A64, 1189, A65
         expect(okRes.GraphID).toBe(GRAPH_A);
         expect(okRes.GraphName).toBe('Finance Graph');
     });
+
+    it('Finding 1201 (D38): bounds preceding-turn reads per conversation by time & canon.replay.maxTurnsPerConversation and records ConversationTurnLimit cap hit', async () => {
+        vi.spyOn(coreEntities, 'ReadKnowledgeHubSettingsWithSystemAuthority').mockResolvedValue(
+            new Map([[CANON_REPLAY_SETTING_KEYS.MaxTurnsPerConversation, '2']]),
+        );
+
+        const convId = 'AA000000-0000-4000-8000-000000007001';
+        const runLateId = 'AA000000-0000-4000-8000-000000007010';
+        const runEarlyId = 'AA000000-0000-4000-8000-000000007011';
+        const detLateId = 'AA000000-0000-4000-8000-000000007020';
+        const detEarlyId = 'AA000000-0000-4000-8000-000000007021';
+        const priorTurnQueries: Array<{ filter: string; maxRows?: number }> = [];
+
+        const provider = {
+            RunView: async (p: RunViewParams): Promise<RunViewResult> => {
+                if (p.EntityName === 'MJ: AI Agent Context Items') {
+                    return {
+                        Success: true,
+                        Results: [
+                            { AgentRunID: runLateId, Details: JSON.stringify({ GraphID: GRAPH_A }) },
+                            { AgentRunID: runEarlyId, Details: JSON.stringify({ GraphID: GRAPH_A }) },
+                        ],
+                        UserViewRunID: '', RowCount: 2, TotalRowCount: 2, ExecutionTime: 1, ErrorMessage: '',
+                    };
+                }
+                if (p.EntityName === 'MJ: AI Agent Runs') {
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: runLateId, UserID: USER_A, ConversationID: convId, ConversationDetailID: detLateId, StartingPayload: null, Data: null },
+                            { ID: runEarlyId, UserID: USER_A, ConversationID: convId, ConversationDetailID: detEarlyId, StartingPayload: null, Data: null },
+                        ],
+                        UserViewRunID: '', RowCount: 2, TotalRowCount: 2, ExecutionTime: 1, ErrorMessage: '',
+                    };
+                }
+                if (p.EntityName === 'MJ: Conversations') {
+                    return { Success: true, Results: [{ ID: convId, UserID: USER_A }], UserViewRunID: '', RowCount: 1, TotalRowCount: 1, ExecutionTime: 1, ErrorMessage: '' };
+                }
+                if (p.EntityName === 'MJ: Conversation Details') {
+                    if ((p.ExtraFilter ?? '').includes('[ID] IN')) {
+                        return {
+                            Success: true,
+                            Results: [
+                                { ID: detLateId, ConversationID: convId, Role: 'AI', Message: 'Late reply', __mj_CreatedAt: '2026-12-03T10:05:00.000Z' },
+                                { ID: detEarlyId, ConversationID: convId, Role: 'AI', Message: 'Early reply', __mj_CreatedAt: '2026-12-03T10:00:30.000Z' },
+                            ],
+                            UserViewRunID: '', RowCount: 2, TotalRowCount: 2, ExecutionTime: 1, ErrorMessage: '',
+                        };
+                    }
+                    priorTurnQueries.push({ filter: p.ExtraFilter ?? '', maxRows: p.MaxRows });
+                    // MaxRows = 2 returns only the 2 newest user turns (10:04 and 10:03), cutting off 10:00:10 before detEarly!
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: 'u-3', ConversationID: convId, UserID: USER_A, Role: 'User', Message: 'Late question?', __mj_CreatedAt: '2026-12-03T10:04:00.000Z' },
+                            { ID: 'u-2', ConversationID: convId, UserID: USER_A, Role: 'User', Message: 'Middle question?', __mj_CreatedAt: '2026-12-03T10:03:00.000Z' },
+                        ],
+                        UserViewRunID: '', RowCount: 2, TotalRowCount: 2, ExecutionTime: 1, ErrorMessage: '',
+                    };
+                }
+                return { Success: true, Results: [], UserViewRunID: '', RowCount: 0, TotalRowCount: 0, ExecutionTime: 1, ErrorMessage: '' };
+            },
+        } as unknown as IMetadataProvider;
+
+        const res = await LoadPastDecisionReplayTrials({ GraphID: GRAPH_A, ContextUser: nonOwnerUser, Provider: provider });
+        expect(priorTurnQueries).toHaveLength(1);
+        expect(priorTurnQueries[0]?.maxRows).toBe(2);
+        expect(priorTurnQueries[0]?.filter).toContain("[__mj_CreatedAt] <= '2026-12-03T10:05:00.000Z'");
+        expect(res.MaxTurnsPerConversationApplied).toBe(2);
+        expect(res.Trials).toHaveLength(1);
+        expect(res.Trials[0]?.Question).toBe('Late question?');
+        expect(res.SkippedConversationTurnCapCount).toBe(1);
+        expect(res.SkippedMissingQuestionCount).toBe(0);
+        expect(res.CapHit).toBe(true);
+        expect(res.CapReason).toBe('ConversationTurnLimit');
+    });
 });

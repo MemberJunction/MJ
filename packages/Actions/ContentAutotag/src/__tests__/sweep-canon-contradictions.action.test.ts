@@ -26,7 +26,13 @@ function makeGraph(id: string, name: string, graphType: string, status: string =
 function makeSweepResult(graphID: string, judged: number, found: number, costUSD: number): contentPipeline.CanonContradictionSweepResult {
     return {
         GraphID: graphID,
-        SettingsUsed: { TopK: 8, MinSimilarity: 0.4, OverfetchFactor: 2, MaxCostUSD: 2 },
+        SettingsUsed: {
+            TopK: 8,
+            MinSimilarity: 0.4,
+            OverfetchFactor: 2,
+            MaxCostUSD: 2,
+            SettingSources: { TopK: 'default', MinSimilarity: 'default', OverfetchFactor: 'default', MaxCostUSD: 'default' },
+        },
         ApprovedConceptCount: 4,
         CandidatePairsConsidered: judged,
         CandidatePairsEvaluated: judged,
@@ -35,10 +41,13 @@ function makeSweepResult(graphID: string, judged: number, found: number, costUSD
         SkippedExistingPairs: 0,
         SkippedRejectedUnchangedPairs: 0,
         SkippedNonOverlappingEffectiveDatePairs: 0,
+        SkippedConceptStatusChangedCount: 0,
         ContradictionsFound: found,
         Matches: [],
         MalformedReplyCount: 0,
         MalformedPairs: [],
+        FailedPairCount: 0,
+        FailedPairs: [],
         TotalCostUSD: costUSD,
         StopReason: 'Completed',
         StoppedByCostCap: false,
@@ -156,5 +165,73 @@ describe('SweepCanonContradictionsAction (Finding 586)', () => {
         });
         expect(partial.Success).toBe(false);
         expect(partial.ResultCode).toBe('PARTIAL_FAILURE');
+    });
+
+    it('Findings 1211, 1212, 1213, 1217: refuses non-Canon named graph, isolates failing graphs, enforces run-level MaxTotalCostUSD, and returns PARTIAL_FAILURE on CostCap', async () => {
+        const customNamed = makeGraph(GRAPH_A_ID, 'Custom Graph', 'Custom', 'Active');
+        vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue(undefined);
+        vi.spyOn(GraphEngine.Instance, 'GetGraphForUser').mockResolvedValueOnce(customNamed);
+        const action = new SweepCanonContradictionsAction();
+        const nonCanonRes = await action.Run({
+            Action: {} as RunActionParams['Action'],
+            ContextUser: mockUser,
+            Provider: mockProvider,
+            Filters: [],
+            Params: [{ Name: 'GraphName', Type: 'Input', Value: 'Custom Graph' }],
+        });
+        expect(nonCanonRes.Success).toBe(false);
+        expect(nonCanonRes.ResultCode).toBe('GRAPH_NOT_FOUND');
+
+        // 1211: Graph A throws, Graph B still runs!
+        const canonA = makeGraph(GRAPH_A_ID, 'Canon A', 'Canon', 'Active');
+        const canonB = makeGraph(GRAPH_B_ID, 'Canon B', 'Canon', 'Active');
+        vi.spyOn(GraphEngine.Instance, 'Graphs', 'get').mockReturnValue([canonA, canonB]);
+        vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValue(true);
+        vi.spyOn(AIEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(AIEngine.Instance, 'Configurations', 'get').mockReturnValue([]);
+        vi.spyOn(contentPipeline, 'ResolveCanonContradictionSweepSettings').mockResolvedValue({
+            TopK: 8, MinSimilarity: 0.4, OverfetchFactor: 2, MaxCostUSD: 2,
+            SettingSources: { TopK: 'default', MinSimilarity: 'default', OverfetchFactor: 'default', MaxCostUSD: 'default' },
+        });
+        vi.spyOn(contentPipeline, 'ResolveCanonContradictionSweepRunMaxTotalCostUSD').mockResolvedValue({
+            MaxTotalCostUSD: 5, Source: 'default',
+        });
+        vi.spyOn(contentPipeline, 'RunCanonContradictionSweep')
+            .mockRejectedValueOnce(new Error('Graph A vector outage'))
+            .mockResolvedValueOnce(makeSweepResult(GRAPH_B_ID, 4, 1, 0.05));
+
+        const multiRes = await action.Run({
+            Action: {} as RunActionParams['Action'],
+            ContextUser: mockUser,
+            Provider: mockProvider,
+            Filters: [],
+            Params: [],
+        }) as contentPipeline.CanonContradictionSweepResult & { FailedGraphCount?: number; GraphsSweptCount?: number; Success: boolean; ResultCode: string };
+        expect(multiRes.Success).toBe(false);
+        expect(multiRes.ResultCode).toBe('PARTIAL_FAILURE');
+        expect(multiRes.GraphsSweptCount).toBe(1);
+        expect(multiRes.FailedGraphCount).toBe(1);
+
+        // 1212 & 1213: CostCap on Graph A + run-level cap stops Graph B and returns PARTIAL_FAILURE
+        vi.spyOn(contentPipeline, 'ResolveCanonContradictionSweepRunMaxTotalCostUSD').mockResolvedValue({
+            MaxTotalCostUSD: 1.0, Source: 'override',
+        });
+        const sweepCapSpy = vi.spyOn(contentPipeline, 'RunCanonContradictionSweep').mockClear().mockResolvedValue({
+            ...makeSweepResult(GRAPH_A_ID, 2, 0, 1.0),
+            StopReason: 'CostCap',
+            StoppedByCostCap: true,
+        });
+        const capRes = await action.Run({
+            Action: {} as RunActionParams['Action'],
+            ContextUser: mockUser,
+            Provider: mockProvider,
+            Filters: [],
+            Params: [{ Name: 'MaxTotalCostUSD', Type: 'Input', Value: 1.0 }],
+        }) as { Success: boolean; ResultCode: string; StoppedByRunCostCap?: boolean; StoppedByCostCapCount?: number };
+        expect(sweepCapSpy).toHaveBeenCalledTimes(1);
+        expect(capRes.Success).toBe(false);
+        expect(capRes.ResultCode).toBe('PARTIAL_FAILURE');
+        expect(capRes.StoppedByRunCostCap).toBe(true);
+        expect(capRes.StoppedByCostCapCount).toBe(1);
     });
 });

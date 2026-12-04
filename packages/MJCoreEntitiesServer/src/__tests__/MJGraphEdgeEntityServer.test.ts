@@ -22,6 +22,7 @@ import {
 } from '@memberjunction/core';
 import {
     CanonicalizeUndirectedEdgeEndpoints,
+    GRAPH_CONTRADICTION_SWEEP_REOPEN_OPERATION,
     GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION,
     GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION,
     type MJGraphEdgeTypeEntity,
@@ -836,6 +837,64 @@ describe('MJGraphEdgeEntityServer.ValidateAsync', () => {
         const wrongSourceRes = await wrongSource.ValidateAsync();
         expect(wrongSourceRes.Success).toBe(false);
         expect(wrongSourceRes.Errors.some((e) => e.Source === 'SourceEntityID')).toBe(true);
+    });
+
+    it('Decision A67 (Finding 1214): allows Rejected -> Proposed on Contradicts edge ONLY inside GRAPH_CONTRADICTION_SWEEP_REOPEN_OPERATION for matching edge ID while preserving review stamp', async () => {
+        const contradictsTypeId = 'C0000000-0000-4000-8000-000000000099';
+        const edgeId = 'E0000000-0000-4000-8000-000000000777';
+        engine.EdgeTypes = [
+            storedEdgeType,
+            { ID: contradictsTypeId, Name: 'Contradicts', GraphID: null, IsDirected: false, AllowStored: true },
+        ];
+        const auths = makeApproveAuthorizations();
+        const priorStamp = JSON.stringify({ ReviewedByUserID: curator.ID, ReviewedAt: '2026-12-01T00:00:00Z' });
+        const reopenedAttrs = JSON.stringify({
+            ReviewedByUserID: curator.ID,
+            ReviewedAt: '2026-12-01T00:00:00Z',
+            priorRejections: [{ reviewedByUserId: curator.ID, reviewedAt: '2026-12-01T00:00:00Z' }],
+        });
+
+        // 1. Outside scope: non-approver staff cannot re-open Rejected -> Proposed
+        const outsideEdge = makeEdge({ EdgeTypeID: contradictsTypeId, Status: 'Proposed', IsSaved: true }, staff, makeProvider({ Authorizations: auths }));
+        outsideEdge.ID = edgeId;
+        outsideEdge.Attributes = reopenedAttrs;
+        markSaved(outsideEdge, 'Rejected', [], priorStamp);
+        const outsideRes = await outsideEdge.ValidateAsync();
+        expect(outsideRes.Success).toBe(false);
+
+        // 2. Inside GRAPH_CONTRADICTION_SWEEP_REOPEN_OPERATION for matching edgeId: succeeds while keeping review stamp intact!
+        const insideEdge = makeEdge({ EdgeTypeID: contradictsTypeId, Status: 'Proposed', IsSaved: true }, staff, makeProvider({ Authorizations: auths }));
+        insideEdge.ID = edgeId;
+        insideEdge.Attributes = reopenedAttrs;
+        markSaved(insideEdge, 'Rejected', [], priorStamp);
+        const insideRes = await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_CONTRADICTION_SWEEP_REOPEN_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: ['MJ: Graph Edges'],
+                userId: staff.ID,
+                targetRecordId: edgeId,
+            },
+            () => insideEdge.ValidateAsync(),
+        );
+        expect(insideRes.Success).toBe(true);
+
+        // 3. Non-Contradicts edge inside scope is STILL refused
+        const wrongTypeEdge = makeEdge({ EdgeTypeID: storedEdgeType.ID, Status: 'Proposed', IsSaved: true }, staff, makeProvider({ Authorizations: auths }));
+        wrongTypeEdge.ID = edgeId;
+        wrongTypeEdge.Attributes = reopenedAttrs;
+        markSaved(wrongTypeEdge, 'Rejected', [], priorStamp);
+        const wrongTypeRes = await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_CONTRADICTION_SWEEP_REOPEN_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: ['MJ: Graph Edges'],
+                userId: staff.ID,
+                targetRecordId: edgeId,
+            },
+            () => wrongTypeEdge.ValidateAsync(),
+        );
+        expect(wrongTypeRes.Success).toBe(false);
     });
 });
 

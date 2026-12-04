@@ -253,6 +253,9 @@ async function verifyActionAndSeededMetadata(
         Filters: [],
         Params: [{ Name: 'GraphName', Type: 'Input', Value: fixture.Graph.Name }],
     });
+    if (unauthRes.LogEntryPersisted) {
+        await unauthRes.LogEntryPersisted;
+    }
     AssertEqual(unauthRes.Success, false, 'Finding 586: unauthorized caller must be refused by SweepCanonContradictionsAction');
     AssertEqual(unauthRes.ResultCode, 'GRAPH_NOT_FOUND', 'Finding 586: unauthorized caller must receive GRAPH_NOT_FOUND');
 
@@ -267,6 +270,9 @@ async function verifyActionAndSeededMetadata(
             { Name: 'AIConfigurationName', Type: 'Input', Value: 'Nonexistent Sweep AI Config' },
         ],
     });
+    if (badConfigRes.LogEntryPersisted) {
+        await badConfigRes.LogEntryPersisted;
+    }
     AssertEqual(badConfigRes.Success, false, 'Finding 586: unknown explicit AIConfigurationName must fail');
     AssertEqual(badConfigRes.ResultCode, 'INVALID_CONFIGURATION', 'Finding 586: unknown explicit AIConfigurationName must return INVALID_CONFIGURATION');
 }
@@ -345,14 +351,18 @@ export async function VerifyW5P3Slice56ContradictionSweep(
     AssertEqual(reviewReq.Status, 'Requested', 'D37: human review request must start in Requested status');
     AssertEqual(reviewReq.RequestForUserID, null, 'D37: contradiction review request must be unassigned');
 
-    // Finding 602: human steward rejects the contradiction -> Run 2 skips unchanged pair -> concept edit -> Run 3 replaces Rejected edge!
+    // Finding 602 / Decision A67 / Finding 1214:
+    //  1) Human steward rejects the contradiction -> Run 2 skips unchanged pair.
+    //  2) Touching a non-judge-visible field (__mj_UpdatedAt / Confidence) MUST STILL skip!
+    //  3) Editing Description (judge-visible) re-opens the EXACT SAME EdgeID to Proposed,
+    //     preserving prior rejection history on the edge (never deleting the Rejected edge).
     const rejectResult = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
         SettleCanonProposal(
             prop1,
             'Rejected',
             fixture.Steward,
             ctx.Provider,
-            { HumanOverruleReason: 'Steward marked non-contradicting for F602 test.' },
+            { HumanOverruleReason: 'Steward marked non-contradicting for F602/A67 test.' },
         ),
     );
     Assert(rejectResult.Settled, `Finding 602: steward rejection must settle cleanly (${rejectResult.ErrorMessage ?? ''})`);
@@ -361,6 +371,13 @@ export async function VerifyW5P3Slice56ContradictionSweep(
     AssertEqual(rejectedEdge.Status, 'Rejected', 'Finding 602: settling contradiction proposal Rejected must mark edge Rejected');
 
     const judgedBeforeRun2 = JudgedPairKeys.length;
+    // Touch a non-judge-visible field (ParentID) to bump __mj_UpdatedAt strictly after rejection
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    const untouchedJudgeFields = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
+    Assert(await untouchedJudgeFields.InnerLoad(CompositeKey.FromID(fixture.ConflictA.ID)), 'A67: conflictA must load for non-judge touch'); // first-pk-ok: MJ: Graph Concepts single PK ID
+    untouchedJudgeFields.ParentID = fixture.Unrelated[0].ID;
+    Assert(await untouchedJudgeFields.Save(), `A67: failed touching ParentID on conflictA: ${untouchedJudgeFields.LatestResult?.CompleteMessage ?? ''}`);
+
     const run2 = await RunCanonContradictionSweep({
         GraphID: fixture.Graph.ID,
         ContextUser: ctx.User,
@@ -375,11 +392,11 @@ export async function VerifyW5P3Slice56ContradictionSweep(
             if (await al.InnerLoad(CompositeKey.FromID(run2.RunAuditLogID!))) await al.Delete(); // first-pk-ok: MJ: Audit Logs single PK ID
         });
     }
-    AssertEqual(run2.SkippedRejectedUnchangedPairs, 1, 'Finding 602: unchanged rejected contradiction pair must be skipped');
-    AssertEqual(run2.ContradictionsFound, 0, 'Finding 602: unchanged rejected contradiction must not be re-proposed');
+    AssertEqual(run2.SkippedRejectedUnchangedPairs, 1, 'A67 (F1214): touching non-judge field (__mj_UpdatedAt) must NOT re-open Rejected edge');
+    AssertEqual(run2.ContradictionsFound, 0, 'A67 (F1214): unchanged judge-visible fields must not re-propose contradiction');
     Assert(JudgedPairKeys.length >= judgedBeforeRun2, 'Finding 602: sweep completed');
 
-    // Edit conflictA strictly after rejectedEdge.__mj_UpdatedAt so Run 3 re-judges and atomically replaces the stale Rejected edge
+    // Edit conflictA.Description (judge-visible!) -> Run 3 re-opens the EXACT SAME EdgeID in place!
     await new Promise((resolve) => setTimeout(resolve, 40));
     const editableA = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
     Assert(await editableA.InnerLoad(CompositeKey.FromID(fixture.ConflictA.ID)), 'Finding 602: conflictA must load for edit'); // first-pk-ok: MJ: Graph Concepts single PK ID
@@ -400,14 +417,31 @@ export async function VerifyW5P3Slice56ContradictionSweep(
             if (await al.InnerLoad(CompositeKey.FromID(run3.RunAuditLogID!))) await al.Delete(); // first-pk-ok: MJ: Audit Logs single PK ID
         });
     }
-    AssertEqual(run3.SkippedRejectedUnchangedPairs, 0, 'Finding 602: post-edit concept must NOT be skipped as unchanged rejected');
-    AssertEqual(run3.ContradictionsFound, 1, 'Finding 602: post-edit sweep must re-propose contradiction and replace stale Rejected edge');
+    AssertEqual(run3.SkippedRejectedUnchangedPairs, 0, 'A67: post-edit concept must NOT be skipped as unchanged rejected');
+    AssertEqual(run3.ContradictionsFound, 1, 'A67: post-edit sweep must re-open Rejected contradiction edge');
     const match3 = run3.Matches[0];
-    tracker.EdgeIDs.push(match3.EdgeID);
-    Assert(!UUIDsEqual(match3.EdgeID, match1.EdgeID), 'Finding 602: replacement Proposed edge must have a fresh EdgeID');
-    const replacedEdge = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', ctx.User);
-    Assert(await replacedEdge.InnerLoad(CompositeKey.FromID(match3.EdgeID)), 'Finding 602: replacement Proposed edge must load'); // first-pk-ok: MJ: Graph Edges single PK ID
-    AssertEqual(replacedEdge.Status, 'Proposed', 'Finding 602: replacement edge must be Proposed');
+    Assert(UUIDsEqual(match3.EdgeID, match1.EdgeID), 'A67 (F1214): re-opened Proposed edge MUST keep the exact same EdgeID (never delete Rejected edge)');
+    const reopenedEdge = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', ctx.User);
+    Assert(await reopenedEdge.InnerLoad(CompositeKey.FromID(match3.EdgeID)), 'A67: re-opened Proposed edge must load'); // first-pk-ok: MJ: Graph Edges single PK ID
+    AssertEqual(reopenedEdge.Status, 'Proposed', 'A67: re-opened edge must be Proposed');
+    const reopenedAttrs = JSON.parse(reopenedEdge.Attributes ?? '{}') as Record<string, unknown>;
+    Assert(Array.isArray(reopenedAttrs['priorRejections']) && (reopenedAttrs['priorRejections'] as unknown[]).length >= 1, 'A67 (F1214): re-opened edge must preserve priorRejections history in Attributes');
+
+    // Finding 1217: direct RunCanonContradictionSweep call by unauthorized user MUST fail closed
+    let unauthDirectThrew = false;
+    try {
+        await RunCanonContradictionSweep({
+            GraphID: fixture.Graph.ID,
+            ContextUser: fixture.UnauthorizedUser,
+            Provider: ctx.Provider,
+            TopK: SWEEP_TOP_K,
+            NeighborFinder,
+            Judge,
+        });
+    } catch (err: unknown) {
+        unauthDirectThrew = /lacks Use permission/i.test(err instanceof Error ? err.message : String(err));
+    }
+    Assert(unauthDirectThrew, 'Finding 1217: direct RunCanonContradictionSweep must refuse callers lacking Use permission');
 
     await verifyActionAndSeededMetadata(ctx, fixture);
 }

@@ -159,7 +159,7 @@ import { CanonWave4ScopeGraphsChecks } from '../checks/canon-wave4-scope-graphs.
 import { CanonWave4ProposalLedgerChecks } from '../checks/canon-wave4-proposal-ledger.checks';
 import { CanonWave4ContextResolverChecks } from '../checks/canon-wave4-context-resolver.checks';
 import { CanonWave4InstancePrecedenceChecks } from '../checks/canon-wave4-instance-precedence.checks';
-import { CanonWave5PromotionChecks } from '../checks/canon-wave5-promotion.checks';
+import { CanonWave5BatchReplaySweepChecks, CanonWave5PromotionChecks } from '../checks/canon-wave5-promotion.checks';
 import { ConversationReadHardeningChecks } from '../checks/conversation-read-hardening.checks';
 import { NativeRLSProofSliceChecks } from '../checks/native-rls-proof-slice.checks';
 import { Phase1bSensitiveRLSChecks } from '../checks/phase1b-sensitive-rls.checks';
@@ -393,7 +393,8 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['phase1b-sensitive-rls', Phase1bSensitiveRLSChecks, 6], // PS1-PS6 Wave 3 Phase 1b sensitive RLS enforcement, §9 frozen tests & dual-DB parity (IT218)
         ['rls-performance', RLSPerformanceChecks, 4], // RP1-RP4 Permanent RLS performance regression gate (I/O, plan, latency) on SQL Server & PostgreSQL (IT219)
         ['rls-security-pentest', RLSSecurityPenTestChecks, 6], // PT1-PT6 Adversarial live dual-DB RLS & entity security pen-test suite (IT220)
-        ['canon-wave5-promotion', CanonWave5PromotionChecks, 3], // W5P1-W5P3 Wave 5 Slices 5.1-5.6 & Frozen Tests #9-#12: D28/D29/D30/D31/D32/D33/D34/D37/D41/D42/D43/D54/D61/D63/D67 (IT221)
+        ['canon-wave5-promotion', CanonWave5PromotionChecks, 2], // W5P1-W5P2 Wave 5 Slices 5.1-5.3 & Frozen Tests #9-#12 (IT221)
+        ['canon-wave5-batch-replay-sweep', CanonWave5BatchReplaySweepChecks, 1], // W5P3 Wave 5 Slices 5.4-5.6: batch settlement, replay verification, contradiction sweep (IT224)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -485,7 +486,9 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'cache-immutability': 15,
         'calendar-event-links': 2,
         'canon-answer-eval-live': 1,
-        'canon-wave5-replay-live': 1,
+        'canon-wave5-batch-replay-sweep': 1,
+        'canon-wave5-contradiction-live': 1,
+        'canon-wave5-promotion': 2,
         'canon-wave0': 8,
         'canon-wave1-u1': 5,
         'canon-wave1-push': 4,
@@ -506,7 +509,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'canon-wave4-instance-precedence': 3,
         'canon-wave4-proposal-ledger': 3,
         'canon-wave4-scope-graphs': 1,
-        'canon-wave5-promotion': 3,
+        'canon-wave5-replay-live': 1,
         'chief-of-staff': 14,
         'chief-of-staff-live': 4,
         'chief-of-staff-world': 3,
@@ -798,7 +801,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(334);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(336);
     });
 });
 
@@ -1478,6 +1481,7 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'canon-wave1b-extraction-live.DRAFT_REPORTING_LIVE',
         'canon-wave1b-extraction-live.JUDGE_LIVE',
         'canon-wave1b-extraction-live.STRONG_GOLD_SET_LIVE',
+        'canon-wave5-contradiction-live.W5CL1',
         'canon-wave5-replay-live.W5RL1',
         'chief-of-staff-live.COSL1',
         'chief-of-staff-live.COSL2',

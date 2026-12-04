@@ -27,18 +27,14 @@
  * @module @memberjunction/content-pipeline
  */
 
-import { type IMetadataProvider, LogError, LogWarning, RunInEntityTransaction, RunView, type UserInfo } from '@memberjunction/core';
+import { type IMetadataProvider, LogError, LogWarning, RunView, type UserInfo } from '@memberjunction/core';
 import {
-    CanonicalizeUndirectedEdgeEndpoints,
-    FormatNeutralProposalReviewRequestText,
-    HasProposalLedgerEntity,
-    LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
+    GraphEngine,
     type MJGraphConceptEntity,
     type MJGraphEdgeEntity,
     type MJGraphEdgeTypeEntity,
+    type MJGraphEntity,
     NormalizeGraphEdgeTypeName,
-    PROPOSAL_LEDGER_ENTITY,
-    RecordCanonProposal,
 } from '@memberjunction/core-entities';
 import { NormalizeUUID, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
@@ -50,7 +46,6 @@ import {
     TransientGraphModelExtractionError,
 } from '@memberjunction/content-pipeline-base';
 import { WhereEqual } from '../Filters.js';
-import { AssertPipelineProposerStatus } from '../stages/EntityGraphProposalBridge.js';
 import { CreateGraphExtractionCostTracker, type GraphExtractionCostTracker } from '../stages/GraphExtractionCostTracker.js';
 import type { IGraphOverlayStore } from '../stages/GraphStage.js';
 import type { ExtractionRunState } from '../stages/GraphStageRunState.js';
@@ -63,12 +58,18 @@ import {
     PersistCanonContradictionSweepRunRecord,
     ResolveCanonContradictionSweepSettings,
     ValidateCanonContradictionPayload,
+    type CanonContradictionFailedPair,
     type CanonContradictionMalformedPair,
     type CanonContradictionSweepStopReason,
     type ExistingContradictionEdgeInfo,
     type ResolvedCanonContradictionSweepSettings,
     type ValidatedCanonContradictionVerdict,
 } from './CanonContradictionSweepHelpers.js';
+import {
+    PersistProposedContradiction,
+    type CandidateContradictionPair,
+    type CanonContradictionMatch,
+} from './CanonContradictionSweepPersister.js';
 import {
     CanonVectorContradictionNeighborFinder,
     ManagedPromptCanonContradictionJudge,
@@ -85,21 +86,29 @@ export {
     BuildCanonicalConceptPairKey,
     CANON_CONTRADICTION_SWEEP_SETTING_KEYS,
     CONTRADICTION_SWEEP_AUDIT_LOG_TYPE,
+    ComputeContradictionConceptFingerprint,
+    ComputeContradictionPairFingerprintHash,
     DEFAULT_CONTRADICTION_JUDGE_AI_CONFIG_NAME,
     DEFAULT_CONTRADICTION_SWEEP_MAX_COST_USD,
+    DEFAULT_CONTRADICTION_SWEEP_MAX_TOTAL_COST_USD,
     DEFAULT_CONTRADICTION_SWEEP_MIN_SIMILARITY,
     DEFAULT_CONTRADICTION_SWEEP_OVERFETCH_FACTOR,
     DEFAULT_CONTRADICTION_SWEEP_TOP_K,
     DoEffectiveDateRangesOverlap,
     EvaluateExistingContradictionEdge,
     PersistCanonContradictionSweepRunRecord,
+    ResolveCanonContradictionSweepRunMaxTotalCostUSD,
     ResolveCanonContradictionSweepSettings,
     ValidateCanonContradictionPayload,
+    type CanonContradictionFailedPair,
     type CanonContradictionMalformedPair,
     type CanonContradictionSweepSettingOverrides,
+    type CanonContradictionSweepSettingSource,
+    type CanonContradictionSweepSettingSources,
     type CanonContradictionSweepStopReason,
     type CanonContradictionValidationResult,
     type CanonContradictionVerdict,
+    type ConceptJudgeVisibleFields,
     type ConceptTemporalFields,
     type ContradictionSweepRunRecordInput,
     type ExistingContradictionEdgeInfo,
@@ -120,7 +129,8 @@ export {
     type ICanonContradictionNeighborFinder,
 } from './CanonContradictionSweepProviders.js';
 
-const DEFAULT_CONTRADICTION_EDGE_WEIGHT = 0.9; // High-priority review signal weight for proposed Contradicts edges
+export type { CanonContradictionMatch } from './CanonContradictionSweepPersister.js';
+
 const MAX_TRANSIENT_JUDGE_RETRIES = 2; // Bounded transient retry attempts per candidate pair
 const CONCEPT_PAGE_SIZE = 500; // Bounded RunView page size when loading Approved concepts in a graph
 const EDGE_PAGE_SIZE = 1000; // Bounded RunView page size when loading existing Contradicts edges
@@ -158,20 +168,7 @@ export interface CanonContradictionSweepParams {
     readonly Signal?: AbortSignal;
 }
 
-/** One confirmed contradiction written by {@link RunCanonContradictionSweep}. */
-export interface CanonContradictionMatch {
-    readonly ConceptAID: string;
-    readonly ConceptBID: string;
-    readonly Similarity: number;
-    readonly Confidence: number;
-    readonly Reason: string;
-    readonly HigherAuthorityNote?: string;
-    readonly EdgeID: string;
-    readonly ProposalID: string;
-    readonly ApprovalRequestID: string;
-}
-
-/** Structured summary returned by {@link RunCanonContradictionSweep} and persisted to `MJ: Audit Logs` (Finding 603). */
+/** Structured summary returned by {@link RunCanonContradictionSweep} and persisted to `MJ: Audit Logs` (Findings 603, 1210, 1211, 1218). */
 export interface CanonContradictionSweepResult {
     readonly GraphID: string;
     readonly SettingsUsed: ResolvedCanonContradictionSweepSettings;
@@ -183,23 +180,19 @@ export interface CanonContradictionSweepResult {
     readonly SkippedExistingPairs: number;
     readonly SkippedRejectedUnchangedPairs: number;
     readonly SkippedNonOverlappingEffectiveDatePairs: number;
+    readonly SkippedConceptStatusChangedCount: number;
     readonly ContradictionsFound: number;
     readonly Matches: readonly CanonContradictionMatch[];
     readonly MalformedReplyCount: number;
     readonly MalformedPairs: readonly CanonContradictionMalformedPair[];
+    readonly FailedPairCount: number;
+    readonly FailedPairs: readonly CanonContradictionFailedPair[];
     readonly TotalCostUSD: number;
     readonly StopReason: CanonContradictionSweepStopReason;
     readonly StoppedByCostCap: boolean;
     readonly StoppedByUnknownCost: boolean;
+    readonly ErrorMessage?: string | null;
     readonly RunAuditLogID: string | null;
-}
-
-interface CandidateContradictionPair {
-    readonly Key: string;
-    readonly ConceptA: CanonContradictionConceptSummary;
-    readonly ConceptB: CanonContradictionConceptSummary;
-    readonly Similarity: number;
-    readonly ReplaceRejectedEdgeID: string | null;
 }
 
 interface CandidateCollectionSummary {
@@ -212,9 +205,16 @@ interface CandidateCollectionSummary {
 
 /**
  * Runs a vector-neighbor contradiction sweep across all `Approved` concepts in `params.GraphID`
- * (D37, D63, Frozen Test #8, Findings 602–605, 612–613).
+ * (D37, D63, Frozen Test #8, Findings 602–605, 612–613, 1210, 1211, 1214/A67, 1217, 1218).
+ *
+ * Enforces active Canon graph + caller `Use` permission directly inside the sweep (1217),
+ * isolates per-pair judge/persistence errors (1211), re-opens changed `Rejected` edges in place
+ * without deleting them (A67), re-verifies concept `Approved` status before writing (1218), and
+ * always persists an `MJ: Audit Logs` run record in `finally` (1211).
  */
 export async function RunCanonContradictionSweep(params: CanonContradictionSweepParams): Promise<CanonContradictionSweepResult> {
+    await authorizeActiveCanonGraphForSweep(params.GraphID, params.ContextUser, params.Provider);
+
     const startedAtMs = Date.now();
     const settings = await ResolveCanonContradictionSweepSettings(
         {
@@ -231,89 +231,171 @@ export async function RunCanonContradictionSweep(params: CanonContradictionSweep
     const neighborFinder = params.NeighborFinder ?? new CanonVectorContradictionNeighborFinder();
     const judge = params.Judge ?? new ManagedPromptCanonContradictionJudge();
 
-    let approvedConcepts = await loadApprovedGraphConcepts(params.GraphID, params.ContextUser, params.Provider);
-    if (params.ReadabilityContext && approvedConcepts.length > 0) {
-        approvedConcepts = await filterApprovedConceptsForCallerVisibility(approvedConcepts, params.ReadabilityContext);
+    let approvedCount = 0;
+    let allPairsCount = 0;
+    let candidatePairsConsidered = 0;
+    let candidatePairsEvaluated = 0;
+    let hitsDroppedBySimilarityFloor = 0;
+    let skippedExistingPairs = 0;
+    let skippedRejectedUnchangedPairs = 0;
+    let skippedNonOverlappingEffectiveDatePairs = 0;
+    let skippedConceptStatusChangedCount = 0;
+    let matches: CanonContradictionMatch[] = [];
+    let malformedPairs: CanonContradictionMalformedPair[] = [];
+    let failedPairs: CanonContradictionFailedPair[] = [];
+    let totalCostUSD = 0;
+    let stopReason: CanonContradictionSweepStopReason = 'Completed';
+    let fatalErrorMessage: string | null = null;
+    let runAuditLogID: string | null = null;
+    let vectorPhaseActive = false;
+
+    try {
+        let approvedConcepts = await loadApprovedGraphConcepts(params.GraphID, params.ContextUser, params.Provider);
+        if (params.ReadabilityContext && approvedConcepts.length > 0) {
+            approvedConcepts = await filterApprovedConceptsForCallerVisibility(approvedConcepts, params.ReadabilityContext);
+        }
+
+        approvedCount = approvedConcepts.length;
+        allPairsCount = (approvedCount * (approvedCount - 1)) / 2;
+        if (approvedCount >= 2) {
+            const conceptEntityID = params.Provider.EntityByName(GRAPH_CONCEPTS_ENTITY)?.ID;
+            if (!conceptEntityID) throw new Error(`RunCanonContradictionSweep requires '${GRAPH_CONCEPTS_ENTITY}' entity metadata.`);
+
+            const contradictsEdgeTypeID = await resolveContradictsEdgeTypeID(params.GraphID, params.ContextUser, params.Provider);
+            const existingEdges = await loadExistingContradictionEdges(params.GraphID, contradictsEdgeTypeID, conceptEntityID, params.ContextUser, params.Provider);
+
+            vectorPhaseActive = true;
+            if (typeof neighborFinder.PrepareForConcepts === 'function') {
+                await neighborFinder.PrepareForConcepts(params.GraphID, approvedConcepts, params.ContextUser, params.Provider, params.Signal);
+            }
+            const collected = await collectUniqueCandidatePairs({
+                GraphID: params.GraphID,
+                ApprovedConcepts: approvedConcepts,
+                ExistingEdges: existingEdges,
+                NeighborFinder: neighborFinder,
+                Settings: settings,
+                ContextUser: params.ContextUser,
+                Provider: params.Provider,
+                Signal: params.Signal,
+            });
+            vectorPhaseActive = false;
+
+            candidatePairsConsidered = collected.CandidatePairs.length;
+            hitsDroppedBySimilarityFloor = collected.HitsDroppedBySimilarityFloor;
+            skippedExistingPairs = collected.SkippedExistingPairs;
+            skippedRejectedUnchangedPairs = collected.SkippedRejectedUnchangedPairs;
+            skippedNonOverlappingEffectiveDatePairs = collected.SkippedNonOverlappingEffectiveDatePairs;
+
+            const loopResult = await evaluateCandidatePairsLoop({
+                Params: params,
+                Settings: settings,
+                ConceptEntityID: conceptEntityID,
+                ContradictsEdgeTypeID: contradictsEdgeTypeID,
+                CandidatePairs: collected.CandidatePairs,
+                Judge: judge,
+                CostTracker: costTracker,
+                SpendKey: spendKey,
+            });
+            candidatePairsEvaluated = loopResult.EvaluatedCount;
+            skippedConceptStatusChangedCount = loopResult.SkippedConceptStatusChangedCount;
+            matches = loopResult.Matches;
+            malformedPairs = loopResult.MalformedPairs;
+            failedPairs = loopResult.FailedPairs;
+            totalCostUSD = loopResult.TotalCostUSD;
+            stopReason = loopResult.StopReason;
+        }
+    } catch (err: unknown) {
+        fatalErrorMessage = err instanceof Error ? err.message : String(err);
+        stopReason = vectorPhaseActive ? 'VectorQueryError' : 'Error';
+        LogError(`RunCanonContradictionSweep aborted (${stopReason}) for graph '${params.GraphID}': ${fatalErrorMessage}`);
+        throw err;
+    } finally {
+        runAuditLogID = await PersistCanonContradictionSweepRunRecord(
+            {
+                GraphID: params.GraphID,
+                SettingsUsed: settings,
+                ApprovedConceptCount: approvedCount,
+                AllPairsCount: allPairsCount,
+                CandidatePairsConsidered: candidatePairsConsidered,
+                CandidatePairsJudged: candidatePairsEvaluated,
+                HitsDroppedBySimilarityFloor: hitsDroppedBySimilarityFloor,
+                SkippedExistingPairs: skippedExistingPairs,
+                SkippedRejectedUnchangedPairs: skippedRejectedUnchangedPairs,
+                SkippedNonOverlappingEffectiveDatePairs: skippedNonOverlappingEffectiveDatePairs,
+                SkippedConceptStatusChangedCount: skippedConceptStatusChangedCount,
+                ContradictionsFound: matches.length,
+                MalformedPairs: malformedPairs,
+                FailedPairs: failedPairs,
+                TotalCostUSD: totalCostUSD,
+                StopReason: stopReason,
+                StoppedByCostCap: stopReason === 'CostCap',
+                StoppedByUnknownCost: stopReason === 'UnknownCost',
+                ErrorMessage: fatalErrorMessage,
+                DurationMs: Math.max(0, Date.now() - startedAtMs),
+            },
+            params.ContextUser,
+            params.Provider,
+        );
     }
 
-    const approvedCount = approvedConcepts.length;
-    const allPairsCount = (approvedCount * (approvedCount - 1)) / 2;
-    if (approvedCount < 2) {
-        return finalizeAndPersistSweepResult({
-            GraphID: params.GraphID,
-            SettingsUsed: settings,
-            ApprovedConceptCount: approvedCount,
-            AllPairsCount: allPairsCount,
-            CandidatePairsConsidered: 0,
-            CandidatePairsEvaluated: 0,
-            HitsDroppedBySimilarityFloor: 0,
-            SkippedExistingPairs: 0,
-            SkippedRejectedUnchangedPairs: 0,
-            SkippedNonOverlappingEffectiveDatePairs: 0,
-            Matches: [],
-            MalformedPairs: [],
-            TotalCostUSD: 0,
-            StopReason: 'Completed',
-            StartedAtMs: startedAtMs,
-            ContextUser: params.ContextUser,
-            Provider: params.Provider,
-        });
-    }
-
-    const conceptEntityID = params.Provider.EntityByName(GRAPH_CONCEPTS_ENTITY)?.ID;
-    if (!conceptEntityID) throw new Error(`RunCanonContradictionSweep requires '${GRAPH_CONCEPTS_ENTITY}' entity metadata.`);
-
-    const contradictsEdgeTypeID = await resolveContradictsEdgeTypeID(params.GraphID, params.ContextUser, params.Provider);
-    const existingEdges = await loadExistingContradictionEdges(params.GraphID, contradictsEdgeTypeID, conceptEntityID, params.ContextUser, params.Provider);
-
-    if (typeof neighborFinder.PrepareForConcepts === 'function') {
-        await neighborFinder.PrepareForConcepts(params.GraphID, approvedConcepts, params.ContextUser, params.Provider, params.Signal);
-    }
-
-    const collected = await collectUniqueCandidatePairs({
-        GraphID: params.GraphID,
-        ApprovedConcepts: approvedConcepts,
-        ExistingEdges: existingEdges,
-        NeighborFinder: neighborFinder,
-        Settings: settings,
-        ContextUser: params.ContextUser,
-        Provider: params.Provider,
-        Signal: params.Signal,
-    });
-
-    const loopResult = await evaluateCandidatePairsLoop({
-        Params: params,
-        Settings: settings,
-        ConceptEntityID: conceptEntityID,
-        ContradictsEdgeTypeID: contradictsEdgeTypeID,
-        CandidatePairs: collected.CandidatePairs,
-        Judge: judge,
-        CostTracker: costTracker,
-        SpendKey: spendKey,
-    });
-
-    return finalizeAndPersistSweepResult({
+    return {
         GraphID: params.GraphID,
         SettingsUsed: settings,
         ApprovedConceptCount: approvedCount,
+        CandidatePairsConsidered: candidatePairsConsidered,
+        CandidatePairsEvaluated: candidatePairsEvaluated,
         AllPairsCount: allPairsCount,
-        CandidatePairsConsidered: collected.CandidatePairs.length,
-        CandidatePairsEvaluated: loopResult.EvaluatedCount,
-        HitsDroppedBySimilarityFloor: collected.HitsDroppedBySimilarityFloor,
-        SkippedExistingPairs: collected.SkippedExistingPairs,
-        SkippedRejectedUnchangedPairs: collected.SkippedRejectedUnchangedPairs,
-        SkippedNonOverlappingEffectiveDatePairs: collected.SkippedNonOverlappingEffectiveDatePairs,
-        Matches: loopResult.Matches,
-        MalformedPairs: loopResult.MalformedPairs,
-        TotalCostUSD: loopResult.TotalCostUSD,
-        StopReason: loopResult.StopReason,
-        StartedAtMs: startedAtMs,
-        ContextUser: params.ContextUser,
-        Provider: params.Provider,
-    });
+        HitsDroppedBySimilarityFloor: hitsDroppedBySimilarityFloor,
+        SkippedExistingPairs: skippedExistingPairs,
+        SkippedRejectedUnchangedPairs: skippedRejectedUnchangedPairs,
+        SkippedNonOverlappingEffectiveDatePairs: skippedNonOverlappingEffectiveDatePairs,
+        SkippedConceptStatusChangedCount: skippedConceptStatusChangedCount,
+        ContradictionsFound: matches.length,
+        Matches: matches,
+        MalformedReplyCount: malformedPairs.length,
+        MalformedPairs: malformedPairs,
+        FailedPairCount: failedPairs.length,
+        FailedPairs: failedPairs,
+        TotalCostUSD: totalCostUSD,
+        StopReason: stopReason,
+        StoppedByCostCap: stopReason === 'CostCap',
+        StoppedByUnknownCost: stopReason === 'UnknownCost',
+        ...(fatalErrorMessage ? { ErrorMessage: fatalErrorMessage } : {}),
+        RunAuditLogID: runAuditLogID,
+    };
 }
 
 // ─── Private Helpers ──────────────────────────────────────────────────────────
+
+/**
+ * Enforces active Canon graph + caller `Use` permission directly inside `RunCanonContradictionSweep`
+ * (Finding 1217): refuses missing, inactive, or non-Canon graphs and any caller lacking `Use` access.
+ */
+async function authorizeActiveCanonGraphForSweep(
+    graphID: string,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<void> {
+    if (!graphID || graphID.trim().length === 0) {
+        throw new Error('RunCanonContradictionSweep: GraphID is required.');
+    }
+    if (!contextUser?.ID) {
+        throw new Error('RunCanonContradictionSweep: an authenticated ContextUser is required.');
+    }
+    await GraphEngine.Instance.Config(false, contextUser, provider);
+    const graph: MJGraphEntity | undefined = GraphEngine.Instance.Graphs.find((g) => UUIDsEqual(g.ID, graphID));
+    if (!graph || graph.Status !== 'Active' || graph.GraphType !== 'Canon') {
+        throw new Error(
+            `RunCanonContradictionSweep: graph '${graphID}' was not found, is not Active, or is not a Canon graph (Finding 1217).`,
+        );
+    }
+    const canUse = await GraphEngine.Instance.CanUserUseGraph(contextUser, graph.ID, provider);
+    if (!canUse) {
+        throw new Error(
+            `RunCanonContradictionSweep: caller '${contextUser.ID}' lacks Use permission on Canon graph '${graphID}' (Finding 1217).`,
+        );
+    }
+}
 
 async function evaluateCandidatePairsLoop(input: {
     readonly Params: CanonContradictionSweepParams;
@@ -327,13 +409,17 @@ async function evaluateCandidatePairsLoop(input: {
 }): Promise<{
     readonly Matches: CanonContradictionMatch[];
     readonly MalformedPairs: CanonContradictionMalformedPair[];
+    readonly FailedPairs: CanonContradictionFailedPair[];
     readonly EvaluatedCount: number;
+    readonly SkippedConceptStatusChangedCount: number;
     readonly TotalCostUSD: number;
     readonly StopReason: CanonContradictionSweepStopReason;
 }> {
     const matches: CanonContradictionMatch[] = [];
     const malformedPairs: CanonContradictionMalformedPair[] = [];
+    const failedPairs: CanonContradictionFailedPair[] = [];
     let evaluatedCount = 0;
+    let skippedConceptStatusChangedCount = 0;
     let totalCostUSD = 0;
     let stopReason: CanonContradictionSweepStopReason = 'Completed';
 
@@ -372,20 +458,48 @@ async function evaluateCandidatePairsLoop(input: {
             LogWarning(`CanonContradictionSweep: continuing after malformed judge reply for pair (${pair.ConceptA.ID}, ${pair.ConceptB.ID}): ${outcome.MalformedError}`);
         }
 
+        if (outcome.FailedError) {
+            failedPairs.push({
+                ConceptAID: pair.ConceptA.ID,
+                ConceptBID: pair.ConceptB.ID,
+                Stage: 'judge',
+                PromptRunID: outcome.PromptRunID,
+                Error: outcome.FailedError,
+            });
+            LogError(`CanonContradictionSweep: continuing after judge failure for pair (${pair.ConceptA.ID}, ${pair.ConceptB.ID}): ${outcome.FailedError}`);
+        }
+
         if (outcome.Verdict) {
             evaluatedCount++;
             if (outcome.Verdict.Verdict === 'contradicts') {
-                matches.push(await persistProposedContradiction({
-                    GraphID: input.Params.GraphID,
-                    ConceptEntityID: input.ConceptEntityID,
-                    ContradictsEdgeTypeID: input.ContradictsEdgeTypeID,
-                    Pair: pair,
-                    Verdict: outcome.Verdict,
-                    ProposingModelID: outcome.ModelID ?? null,
-                    RequestForUserID: input.Params.RequestForUserID ?? null,
-                    ContextUser: input.Params.ContextUser,
-                    Provider: input.Params.Provider,
-                }));
+                try {
+                    const match = await PersistProposedContradiction({
+                        GraphID: input.Params.GraphID,
+                        ConceptEntityID: input.ConceptEntityID,
+                        ContradictsEdgeTypeID: input.ContradictsEdgeTypeID,
+                        Pair: pair,
+                        Verdict: outcome.Verdict,
+                        ProposingModelID: outcome.ModelID ?? null,
+                        RequestForUserID: input.Params.RequestForUserID ?? null,
+                        ContextUser: input.Params.ContextUser,
+                        Provider: input.Params.Provider,
+                    });
+                    if (match) {
+                        matches.push(match);
+                    } else {
+                        skippedConceptStatusChangedCount++;
+                    }
+                } catch (err: unknown) {
+                    const msg = err instanceof Error ? err.message : String(err);
+                    failedPairs.push({
+                        ConceptAID: pair.ConceptA.ID,
+                        ConceptBID: pair.ConceptB.ID,
+                        Stage: 'persist',
+                        PromptRunID: outcome.PromptRunID,
+                        Error: msg,
+                    });
+                    LogError(`CanonContradictionSweep: continuing after persist failure for pair (${pair.ConceptA.ID}, ${pair.ConceptB.ID}): ${msg}`);
+                }
             }
         }
 
@@ -396,7 +510,15 @@ async function evaluateCandidatePairsLoop(input: {
         }
     }
 
-    return { Matches: matches, MalformedPairs: malformedPairs, EvaluatedCount: evaluatedCount, TotalCostUSD: totalCostUSD, StopReason: stopReason };
+    return {
+        Matches: matches,
+        MalformedPairs: malformedPairs,
+        FailedPairs: failedPairs,
+        EvaluatedCount: evaluatedCount,
+        SkippedConceptStatusChangedCount: skippedConceptStatusChangedCount,
+        TotalCostUSD: totalCostUSD,
+        StopReason: stopReason,
+    };
 }
 
 function checkBudgetStopReason(
@@ -407,73 +529,6 @@ function checkBudgetStopReason(
     if (costTracker.IsCostUnknown?.(spendKey)) return 'UnknownCost';
     if (costTracker.GetSpend(spendKey) >= maxCostUSD) return 'CostCap';
     return null;
-}
-
-async function finalizeAndPersistSweepResult(input: {
-    readonly GraphID: string;
-    readonly SettingsUsed: ResolvedCanonContradictionSweepSettings;
-    readonly ApprovedConceptCount: number;
-    readonly AllPairsCount: number;
-    readonly CandidatePairsConsidered: number;
-    readonly CandidatePairsEvaluated: number;
-    readonly HitsDroppedBySimilarityFloor: number;
-    readonly SkippedExistingPairs: number;
-    readonly SkippedRejectedUnchangedPairs: number;
-    readonly SkippedNonOverlappingEffectiveDatePairs: number;
-    readonly Matches: readonly CanonContradictionMatch[];
-    readonly MalformedPairs: readonly CanonContradictionMalformedPair[];
-    readonly TotalCostUSD: number;
-    readonly StopReason: CanonContradictionSweepStopReason;
-    readonly StartedAtMs: number;
-    readonly ContextUser: UserInfo;
-    readonly Provider: IMetadataProvider;
-}): Promise<CanonContradictionSweepResult> {
-    const stoppedByCostCap = input.StopReason === 'CostCap';
-    const stoppedByUnknownCost = input.StopReason === 'UnknownCost';
-    const runAuditLogID = await PersistCanonContradictionSweepRunRecord(
-        {
-            GraphID: input.GraphID,
-            SettingsUsed: input.SettingsUsed,
-            ApprovedConceptCount: input.ApprovedConceptCount,
-            AllPairsCount: input.AllPairsCount,
-            CandidatePairsConsidered: input.CandidatePairsConsidered,
-            CandidatePairsJudged: input.CandidatePairsEvaluated,
-            HitsDroppedBySimilarityFloor: input.HitsDroppedBySimilarityFloor,
-            SkippedExistingPairs: input.SkippedExistingPairs,
-            SkippedRejectedUnchangedPairs: input.SkippedRejectedUnchangedPairs,
-            SkippedNonOverlappingEffectiveDatePairs: input.SkippedNonOverlappingEffectiveDatePairs,
-            ContradictionsFound: input.Matches.length,
-            MalformedPairs: input.MalformedPairs,
-            TotalCostUSD: input.TotalCostUSD,
-            StopReason: input.StopReason,
-            StoppedByCostCap: stoppedByCostCap,
-            StoppedByUnknownCost: stoppedByUnknownCost,
-            DurationMs: Math.max(0, Date.now() - input.StartedAtMs),
-        },
-        input.ContextUser,
-        input.Provider,
-    );
-    return {
-        GraphID: input.GraphID,
-        SettingsUsed: input.SettingsUsed,
-        ApprovedConceptCount: input.ApprovedConceptCount,
-        CandidatePairsConsidered: input.CandidatePairsConsidered,
-        CandidatePairsEvaluated: input.CandidatePairsEvaluated,
-        AllPairsCount: input.AllPairsCount,
-        HitsDroppedBySimilarityFloor: input.HitsDroppedBySimilarityFloor,
-        SkippedExistingPairs: input.SkippedExistingPairs,
-        SkippedRejectedUnchangedPairs: input.SkippedRejectedUnchangedPairs,
-        SkippedNonOverlappingEffectiveDatePairs: input.SkippedNonOverlappingEffectiveDatePairs,
-        ContradictionsFound: input.Matches.length,
-        Matches: input.Matches,
-        MalformedReplyCount: input.MalformedPairs.length,
-        MalformedPairs: input.MalformedPairs,
-        TotalCostUSD: input.TotalCostUSD,
-        StopReason: input.StopReason,
-        StoppedByCostCap: stoppedByCostCap,
-        StoppedByUnknownCost: stoppedByUnknownCost,
-        RunAuditLogID: runAuditLogID,
-    };
 }
 
 type ApprovedConceptRow = Pick<
@@ -566,7 +621,7 @@ async function resolveContradictsEdgeTypeID(graphID: string, contextUser: UserIn
     return resolved.ID;
 }
 
-type ContradictionEdgeRow = Pick<MJGraphEdgeEntity, 'ID' | 'SourceEntityID' | 'SourceRecordID' | 'TargetEntityID' | 'TargetRecordID' | 'Status' | '__mj_UpdatedAt'>;
+type ContradictionEdgeRow = Pick<MJGraphEdgeEntity, 'ID' | 'SourceEntityID' | 'SourceRecordID' | 'TargetEntityID' | 'TargetRecordID' | 'Status' | 'Attributes' | '__mj_UpdatedAt'>;
 
 async function loadExistingContradictionEdges(
     graphID: string,
@@ -580,7 +635,7 @@ async function loadExistingContradictionEdges(
     const filter = WhereEqual({ GraphID: graphID, EdgeTypeID: contradictsEdgeTypeID, SourceEntityID: conceptEntityID, TargetEntityID: conceptEntityID });
     for (let startRow = 0; ; startRow += EDGE_PAGE_SIZE) {
         const res = await rv.RunView<ContradictionEdgeRow>(
-            { EntityName: GRAPH_EDGES_ENTITY, Fields: ['ID', 'SourceEntityID', 'SourceRecordID', 'TargetEntityID', 'TargetRecordID', 'Status', '__mj_UpdatedAt'], ExtraFilter: filter, OrderBy: 'ID ASC', StartRow: startRow, MaxRows: EDGE_PAGE_SIZE, ResultType: 'simple', BypassCache: true },
+            { EntityName: GRAPH_EDGES_ENTITY, Fields: ['ID', 'SourceEntityID', 'SourceRecordID', 'TargetEntityID', 'TargetRecordID', 'Status', 'Attributes', '__mj_UpdatedAt'], ExtraFilter: filter, OrderBy: 'ID ASC', StartRow: startRow, MaxRows: EDGE_PAGE_SIZE, ResultType: 'simple', BypassCache: true },
             contextUser,
         );
         if (!res.Success) {
@@ -597,6 +652,7 @@ async function loadExistingContradictionEdges(
                 EdgeID: row.ID,
                 Status: row.Status,
                 UpdatedAtMs: ParseOptionalTimestampMs(row.__mj_UpdatedAt) ?? 0,
+                Attributes: row.Attributes ?? null,
             });
         }
         if (page.length < EDGE_PAGE_SIZE) return byPairKey;
@@ -665,7 +721,7 @@ async function collectUniqueCandidatePairs(params: {
                     ConceptA: first,
                     ConceptB: second,
                     Similarity: hit.Similarity,
-                    ReplaceRejectedEdgeID: edgeDecision.ReplaceRejectedEdgeID,
+                    ReopenRejectedEdgeID: edgeDecision.ReopenRejectedEdgeID,
                 });
             }
         }
@@ -688,6 +744,7 @@ interface JudgePairOutcome {
     readonly ModelID?: string | null;
     readonly PromptRunID: string | null;
     readonly MalformedError?: string;
+    readonly FailedError?: string;
 }
 
 async function judgeCandidatePairWithRetry(params: {
@@ -732,7 +789,11 @@ async function judgeCandidatePairWithRetry(params: {
             if (err instanceof GraphModelExtractionError) {
                 return { Verdict: null, SpendUSD: spendUSD, StopReason: null, PromptRunID: err.PromptRunID, MalformedError: err.message };
             }
-            throw err;
+            // Finding 1211: exhausted transient errors or unexpected judge errors are isolated per pair
+            // so the sweep continues judging remaining pairs and always persists the run audit record.
+            const errPromptRunID = err instanceof TransientGraphModelExtractionError ? err.PromptRunID : null;
+            const errMsg = err instanceof Error ? err.message : String(err);
+            return { Verdict: null, SpendUSD: spendUSD, StopReason: null, PromptRunID: errPromptRunID, FailedError: errMsg };
         }
 
         const recorded = recordJudgeSpend(response.CostUSD, params.CostTracker, params.SpendKey);
@@ -772,168 +833,6 @@ function recordJudgeSpend(
     }
     costTracker.AddSpend(spendKey, costUSD);
     return { DeltaUSD: costUSD, CostUnknown: false };
-}
-
-async function persistProposedContradiction(params: {
-    readonly GraphID: string;
-    readonly ConceptEntityID: string;
-    readonly ContradictsEdgeTypeID: string;
-    readonly Pair: CandidateContradictionPair;
-    readonly Verdict: ValidatedCanonContradictionVerdict;
-    readonly ProposingModelID?: string | null;
-    readonly RequestForUserID: string | null;
-    readonly ContextUser: UserInfo;
-    readonly Provider: IMetadataProvider;
-}): Promise<CanonContradictionMatch> {
-    if (!HasProposalLedgerEntity(params.Provider)) {
-        throw new Error(`RunCanonContradictionSweep requires '${PROPOSAL_LEDGER_ENTITY}' metadata to be loaded; refusing to write an unlinked Contradicts edge.`);
-    }
-
-    const endpoints = CanonicalizeUndirectedEdgeEndpoints(params.ConceptEntityID, params.Pair.ConceptA.ID, params.ConceptEntityID, params.Pair.ConceptB.ID);
-    const sourceConcept = UUIDsEqual(endpoints.SourceRecordID, params.Pair.ConceptA.ID) ? params.Pair.ConceptA : params.Pair.ConceptB;
-    const targetConcept = UUIDsEqual(endpoints.TargetRecordID, params.Pair.ConceptA.ID) ? params.Pair.ConceptA : params.Pair.ConceptB;
-
-    const proposingModelId = params.ProposingModelID?.trim() ?? '';
-    if (proposingModelId.length === 0) {
-        throw new Error(
-            `RunCanonContradictionSweep: contradiction judge did not report ModelID for pair ('${sourceConcept.ID}', '${targetConcept.ID}'); refusing to record proposal without ProposingModelID (Finding 756).`,
-        );
-    }
-
-    const similarityRounded = Number(params.Pair.Similarity.toFixed(4));
-    const edgeStatus: MJGraphEdgeEntity['Status'] = 'Proposed';
-    AssertPipelineProposerStatus(edgeStatus, 'RunCanonContradictionSweep');
-
-    return RunInEntityTransaction(toTransactableProvider(params.Provider), async () => {
-        if (params.Pair.ReplaceRejectedEdgeID) {
-            await deleteSupersededRejectedEdge(params.Pair.ReplaceRejectedEdgeID, params.ContextUser, params.Provider);
-        }
-
-        const edge = await params.Provider.GetEntityObject<MJGraphEdgeEntity>(GRAPH_EDGES_ENTITY, params.ContextUser);
-        edge.NewRecord();
-        edge.GraphID = params.GraphID;
-        edge.EdgeTypeID = params.ContradictsEdgeTypeID;
-        edge.SourceEntityID = endpoints.SourceEntityID;
-        edge.SourceRecordID = endpoints.SourceRecordID;
-        edge.TargetEntityID = endpoints.TargetEntityID;
-        edge.TargetRecordID = endpoints.TargetRecordID;
-        edge.Weight = DEFAULT_CONTRADICTION_EDGE_WEIGHT;
-        edge.Confidence = params.Verdict.Confidence;
-        edge.Origin = 'Inferred';
-        edge.Status = edgeStatus;
-        edge.Description = params.Verdict.Reason;
-        edge.Attributes = JSON.stringify({
-            similarity: similarityRounded,
-            ...(params.Verdict.HigherAuthorityNote ? { higherAuthorityNote: params.Verdict.HigherAuthorityNote } : {}),
-        });
-
-        if (!(await edge.Save())) {
-            const msg = `RunCanonContradictionSweep failed saving Proposed Contradicts edge between '${sourceConcept.ID}' and '${targetConcept.ID}': ${edge.LatestResult?.CompleteMessage ?? 'unknown error'}`;
-            LogError(msg);
-            throw new Error(msg);
-        }
-
-        const rationale = [
-            `Vector-neighbor contradiction sweep detected a conflict between Approved concepts (similarity ${similarityRounded}, confidence ${params.Verdict.Confidence.toFixed(2)}).`,
-            ...(params.Verdict.HigherAuthorityNote ? [`Authority note: ${params.Verdict.HigherAuthorityNote}`] : []),
-        ].join(' ');
-
-        const maxConceptUpdatedMs = Math.max(
-            ParseOptionalTimestampMs(sourceConcept.UpdatedAt) ?? 0,
-            ParseOptionalTimestampMs(targetConcept.UpdatedAt) ?? 0,
-        );
-        const revisionSuffix =
-            params.Pair.ReplaceRejectedEdgeID && maxConceptUpdatedMs > 0 ? `:rev:${maxConceptUpdatedMs}` : '';
-
-        const recorded = await RecordCanonProposal(
-            {
-                ProposalType: 'Resolve Graph Contradiction',
-                SamplerStrategy: 'Contradiction Sweep',
-                GraphID: params.GraphID,
-                Title: `Contradicts: ${sourceConcept.Name} <-> ${targetConcept.Name}`,
-                Claim: params.Verdict.Reason,
-                Rationale: rationale,
-                ProblemKey: `canon:contradiction-sweep:${NormalizeUUID(params.GraphID)}:${NormalizeUUID(endpoints.SourceRecordID)}:${NormalizeUUID(endpoints.TargetRecordID)}${revisionSuffix}`,
-                SourceTrustCeiling: 'Approved Canon',
-                ProposingModelID: proposingModelId,
-                AppliedGraphEdgeID: edge.ID,
-                ProposedPayload: {
-                    proposalKind: 'ResolveGraphContradiction',
-                    graphId: params.GraphID,
-                    edgeId: edge.ID,
-                    edgeTypeId: params.ContradictsEdgeTypeID,
-                    edgeTypeName: CONTRADICTS_EDGE_TYPE_NAME,
-                    sourceEntityId: endpoints.SourceEntityID,
-                    sourceRecordId: endpoints.SourceRecordID,
-                    targetEntityId: endpoints.TargetEntityID,
-                    targetRecordId: endpoints.TargetRecordID,
-                    weight: edge.Weight,
-                    confidence: params.Verdict.Confidence,
-                    similarity: similarityRounded,
-                    description: params.Verdict.Reason,
-                    ...(params.Verdict.HigherAuthorityNote ? { higherAuthorityNote: params.Verdict.HigherAuthorityNote } : {}),
-                },
-                Sources: [
-                    { Kind: 'GraphConcept', GraphConceptID: sourceConcept.ID, Role: 'Bridge Node', TrustTier: 'Approved Canon' },
-                    { Kind: 'GraphConcept', GraphConceptID: targetConcept.ID, Role: 'Bridge Node', TrustTier: 'Approved Canon' },
-                ],
-                ReviewRequest: {
-                    RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
-                    RequestText: FormatNeutralProposalReviewRequestText({ ProposalType: 'Resolve Graph Contradiction', GraphID: params.GraphID, EdgeID: edge.ID }),
-                    RequestForUserID: params.RequestForUserID,
-                },
-            },
-            params.ContextUser,
-            params.Provider,
-        );
-
-        if (!recorded.ApprovalRequestID) {
-            throw new Error(`RunCanonContradictionSweep expected a human review request (ApprovalRequestID) for contradiction proposal '${recorded.ProposalID}'.`);
-        }
-
-        return {
-            ConceptAID: sourceConcept.ID,
-            ConceptBID: targetConcept.ID,
-            Similarity: params.Pair.Similarity,
-            Confidence: params.Verdict.Confidence,
-            Reason: params.Verdict.Reason,
-            ...(params.Verdict.HigherAuthorityNote ? { HigherAuthorityNote: params.Verdict.HigherAuthorityNote } : {}),
-            EdgeID: edge.ID,
-            ProposalID: recorded.ProposalID,
-            ApprovalRequestID: recorded.ApprovalRequestID,
-        };
-    });
-}
-
-/**
- * Deletes a stale `'Rejected'` `Contradicts` edge inside the active transaction before inserting a
- * newly re-proposed edge after one of its concepts changed (Finding 602). `MJGraphEdgeEntityServer.Delete`
- * allows deleting `Rejected` edges without `Graph: Approve Edges` and detaches historical proposal FKs.
- */
-async function deleteSupersededRejectedEdge(
-    rejectedEdgeID: string,
-    contextUser: UserInfo,
-    provider: IMetadataProvider,
-): Promise<void> {
-    const staleEdge = await provider.GetEntityObject<MJGraphEdgeEntity>(GRAPH_EDGES_ENTITY, contextUser);
-    const loaded = await staleEdge.Load(rejectedEdgeID);
-    if (!loaded) return;
-    if (staleEdge.Status !== 'Rejected') {
-        throw new Error(`RunCanonContradictionSweep refused replacing non-Rejected edge '${rejectedEdgeID}' (status='${staleEdge.Status}').`);
-    }
-    if (!(await staleEdge.Delete())) {
-        throw new Error(`RunCanonContradictionSweep failed deleting superseded Rejected edge '${rejectedEdgeID}': ${staleEdge.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-    }
-}
-
-type TransactableProvider = Parameters<typeof RunInEntityTransaction>[0];
-
-function toTransactableProvider(provider: IMetadataProvider): TransactableProvider {
-    return 'SupportsEntityTransactions' in provider &&
-        (provider as { SupportsEntityTransactions?: boolean }).SupportsEntityTransactions === true &&
-        'BeginEntityTransaction' in provider
-        ? (provider as TransactableProvider)
-        : undefined;
 }
 
 function parseSynonymsJson(raw: string | null | undefined): string[] {

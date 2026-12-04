@@ -2,7 +2,7 @@
   {
     "fields": {
       "Name": "Sweep Canon Contradictions",
-      "Description": "Runs the vector-neighbor Canon contradiction sweep (Wave 5 Slice 5.6 / D37 / D63 / Findings 586, 602-605, 612-613) across one named active graph or all active Canon graphs the caller has Use permission on. Respects host settings, effective date overlap, rejected-edge freshness, cost caps, and persists an MJ: Audit Logs run record per graph.",
+      "Description": "Runs the vector-neighbor Canon contradiction sweep (Wave 5 Slice 5.6 / D37 / D63 / Findings 586, 602-605, 612-613, 1212, 1217) across one named active Canon graph or all active Canon graphs the caller has Use permission on. Enforces per-graph (canon.contradictionSweep.maxCostUSD) and run-level (canon.contradictionSweep.maxTotalCostUSD / MaxTotalCostUSD) spend caps, effective date overlap, content-fingerprint rejected-edge freshness, and persists an MJ: Audit Logs run record per graph.",
       "DriverClass": "Sweep Canon Contradictions",
       "Type": "Custom",
       "Status": "Active",
@@ -38,6 +38,20 @@
           },
           "primaryKey": {
             "ID": "B9B1311E-A681-4A7F-B54C-AFB33286AA41"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxTotalCostUSD",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional run-level maximum USD spend ceiling across all graphs swept in this invocation (defaults to Knowledge Hub setting canon.contradictionSweep.maxTotalCostUSD, 10.00).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "5F8C2A19-3D4E-4B71-9E62-8A1C4D7F2B05"
           }
         },
         {

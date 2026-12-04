@@ -128,6 +128,7 @@ import { VerifyW5P3Slice56ContradictionSweep } from './canon-wave5-promotion-w5p
 import { FixtureQuerySaveOptions } from './query-fixture-save-options';
 
 export const CANON_WAVE5_PROMOTION_BUNDLE = 'canon-wave5-promotion';
+export const CANON_WAVE5_BATCH_REPLAY_SWEEP_BUNDLE = 'canon-wave5-batch-replay-sweep';
 
 // =============================================================================
 // W5P1: Slices 5.1 & 5.2 (D29, D33, D41)
@@ -1256,6 +1257,9 @@ async function verifyW5P1ProductionReviewActionAndExpiry(
                 { Name: 'RunProvisionalExpiry', Type: 'Input', Value: true },
             ],
         });
+        if (actionRes.LogEntryPersisted) {
+            await actionRes.LogEntryPersisted;
+        }
         Assert(actionRes.Success, `Finding 744: Review Canon Proposals action scan run must succeed: ${actionRes.Message}`);
 
         const reloadedScanned = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, ctx.User);
@@ -1701,7 +1705,7 @@ async function runW5P3Check(ctx: IntegrationCheckContext): Promise<void> {
         failed = true;
         throw err;
     } finally {
-        await CleanupWave5Fixtures(CANON_WAVE5_PROMOTION_BUNDLE, ctx, tracker, failed);
+        await CleanupWave5Fixtures(CANON_WAVE5_BATCH_REPLAY_SWEEP_BUNDLE, ctx, tracker, failed);
     }
 }
 
@@ -1718,13 +1722,16 @@ export const CanonWave5PromotionChecks: NamedCheck[] = [
             'Review default, Approve gate, D32 hard floors, D31 source-bound promotion, D61 source kinds, and D28/D54',
         Fn: runW5P2Check,
     },
+];
+
+export const CanonWave5BatchReplaySweepChecks: NamedCheck[] = [
     {
-        Id: `${CANON_WAVE5_PROMOTION_BUNDLE}.W5P3`,
+        Id: `${CANON_WAVE5_BATCH_REPLAY_SWEEP_BUNDLE}.W5P3`,
         Name: 'W5P3: Slices 5.4, 5.5, 5.6 (D67, D41, D43, D34, D37, D63) — individual-row batch settlement, D41 Fleet View visibility, AB/BA cross-vendor replay verification, D34 Policy-protected random holdout, and top-K vector contradiction sweep',
         Fn: runW5P3Check,
     },
 ];
 
-for (const check of CanonWave5PromotionChecks) {
+for (const check of [...CanonWave5PromotionChecks, ...CanonWave5BatchReplaySweepChecks]) {
     IntegrationCheckRegistry.Instance.Register(check);
 }

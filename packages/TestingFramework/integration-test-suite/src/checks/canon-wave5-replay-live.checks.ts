@@ -205,15 +205,21 @@ async function runW5ReplayLiveCheck(ctx: IntegrationCheckContext): Promise<void>
         Assert(Boolean(t0?.WithConceptPromptRunID && t0?.WithoutConceptPromptRunID && t0?.ABJudgePromptRunID && t0?.BAJudgePromptRunID), 'W5RL1: all 4 real MJ: AI Prompt Runs IDs must be persisted');
         Assert(t0!.ResponderVendor.toLowerCase() !== t0!.JudgeVendor.toLowerCase(), 'W5RL1: cross-vendor separation must hold on actual executed vendors');
 
-        // Finding 1197: inspect the persisted responder MJ: AI Prompt Runs input messages to prove the
-        // decoy Proposed concept (DECOY_LEAK_TOKEN_H999) was NOT sent to the responder in either arm.
-        for (const armRunId of [t0!.WithConceptPromptRunID!, t0!.WithoutConceptPromptRunID!]) {
-            const promptRun = await ctx.Provider.GetEntityObject<MJAIPromptRunEntity>('MJ: AI Prompt Runs', ctx.User);
-            Assert(await promptRun.InnerLoad(CompositeKey.FromID(armRunId)), `W5RL1 (F1197): responder prompt run '${armRunId}' must load`); // first-pk-ok: MJ: AI Prompt Runs single PK ID
-            Assert(Boolean((promptRun.Messages ?? '').trim()), `W5RL1 (F1197): responder prompt run '${armRunId}' must record non-empty Messages`);
-            Assert(!(promptRun.Messages ?? '').includes('DECOY_LEAK_TOKEN_H999'), `W5RL1 (F1197): decoy Proposed concept leaked into responder Messages on run '${armRunId}'`);
-            Assert(!(promptRun.Result ?? '').includes('DECOY_LEAK_TOKEN_H999'), `W5RL1 (F1197): decoy Proposed concept leaked into responder Result on run '${armRunId}'`);
+        // Findings 1197 & 1203: inspect persisted responder MJ: AI Prompt Runs input messages to prove:
+        //  (a) the decoy Proposed concept (DECOY_LEAK_TOKEN_H999) was NOT sent in either arm,
+        //  (b) the candidate concept text ('45 days' / 'quarantined and excluded from compliance audits')
+        //      IS present in the with-concept arm and ABSENT from the without-concept arm.
+        const withArmRun = await ctx.Provider.GetEntityObject<MJAIPromptRunEntity>('MJ: AI Prompt Runs', ctx.User);
+        Assert(await withArmRun.InnerLoad(CompositeKey.FromID(t0!.WithConceptPromptRunID!)), `W5RL1 (F1197): with-concept prompt run must load`); // first-pk-ok: MJ: AI Prompt Runs single PK ID
+        const withoutArmRun = await ctx.Provider.GetEntityObject<MJAIPromptRunEntity>('MJ: AI Prompt Runs', ctx.User);
+        Assert(await withoutArmRun.InnerLoad(CompositeKey.FromID(t0!.WithoutConceptPromptRunID!)), `W5RL1 (F1197): without-concept prompt run must load`); // first-pk-ok: MJ: AI Prompt Runs single PK ID
+        for (const [label, armRun] of [['with-concept', withArmRun], ['without-concept', withoutArmRun]] as const) {
+            Assert(Boolean((armRun.Messages ?? '').trim()), `W5RL1 (F1197): ${label} prompt run must record non-empty Messages`);
+            Assert(!(armRun.Messages ?? '').includes('DECOY_LEAK_TOKEN_H999'), `W5RL1 (F1197): decoy Proposed concept leaked into ${label} Messages`);
+            Assert(!(armRun.Result ?? '').includes('DECOY_LEAK_TOKEN_H999'), `W5RL1 (F1197): decoy Proposed concept leaked into ${label} Result`);
         }
+        Assert((withArmRun.Messages ?? '').includes('45 days') && (withArmRun.Messages ?? '').includes('quarantined and excluded from compliance audits'), 'W5RL1 (F1203): candidate concept text must be present in with-concept arm Messages');
+        Assert(!(withoutArmRun.Messages ?? '').includes('45 days') && !(withoutArmRun.Messages ?? '').includes('quarantined and excluded from compliance audits'), 'W5RL1 (F1203): candidate concept text must be absent from without-concept arm Messages');
         console.log(
             `[W5RL1] Responder=${t0!.ResponderVendor} (${t0!.WithConceptModelID}) Judge=${t0!.JudgeVendor} (${t0!.JudgeModelID}) ` +
             `Outcome=${t0!.Outcome} Bias=${t0!.PositionBiasDetected} Delta=${replayRes.ReplayWinDelta} ` +

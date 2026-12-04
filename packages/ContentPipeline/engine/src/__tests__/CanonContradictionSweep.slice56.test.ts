@@ -5,16 +5,20 @@ import type { MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import type { AIPromptRunner } from '@memberjunction/ai-prompts';
 import {
     ApplicationSettingEngine,
+    GraphEngine,
     PROPOSAL_LEDGER_ENTITY,
     PROPOSAL_SOURCE_ENTITY,
     type MJGraphConceptEntity,
     type MJGraphEdgeEntity,
+    type MJGraphEntity,
 } from '@memberjunction/core-entities';
+import { TransientGraphModelExtractionError } from '@memberjunction/content-pipeline-base';
 import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import {
     CANON_CONTRADICTION_SWEEP_SETTING_KEYS,
     CONTRADICTION_SWEEP_AUDIT_LOG_TYPE,
     CanonVectorContradictionNeighborFinder,
+    ComputeContradictionConceptFingerprint,
     DEFAULT_CONTRADICTION_JUDGE_AI_CONFIG_NAME,
     DoEffectiveDateRangesOverlap,
     EvaluateExistingContradictionEdge,
@@ -70,6 +74,9 @@ interface MockEdge {
     TargetEntityID: string;
     TargetRecordID: string;
     Status: MJGraphEdgeEntity['Status'];
+    Description?: string | null;
+    Confidence?: number | null;
+    Attributes?: string | null;
     __mj_UpdatedAt?: string | null;
 }
 
@@ -186,6 +193,11 @@ beforeEach(() => {
     } as unknown as UserInfo);
     vi.spyOn(ApplicationSettingEngine.Instance, 'Config').mockResolvedValue(undefined);
     vi.spyOn(ApplicationSettingEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+    vi.spyOn(GraphEngine.Instance, 'Config').mockResolvedValue(undefined);
+    vi.spyOn(GraphEngine.Instance, 'Graphs', 'get').mockReturnValue([
+        { ID: GRAPH_ID, Name: 'Test Canon Graph', GraphType: 'Canon', Status: 'Active' } as unknown as MJGraphEntity,
+    ]);
+    vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValue(true);
 });
 
 afterEach(() => {
@@ -225,17 +237,32 @@ describe('CanonContradictionSweep Slice 5.6 (Findings 602, 603, 605, 612, 613)',
         expect(judgeSpy).not.toHaveBeenCalled();
     });
 
-    it('Finding 602: skips Rejected edge when concepts are unchanged and deletes stale Rejected edge when re-proposed after edit', async () => {
-        const unchangedDecision = EvaluateExistingContradictionEdge(
-            { EdgeID: 'E1', Status: 'Rejected', UpdatedAtMs: Date.parse('2026-12-02T00:00:00Z') },
-            { UpdatedAt: '2026-12-01T00:00:00Z' },
-            { UpdatedAt: '2026-12-02T00:00:00Z' },
-        );
-        expect(unchangedDecision).toEqual({ Skip: true, Reason: 'RejectedUnchanged', ReplaceRejectedEdgeID: null });
+    it('Finding 602 / Decision A67 (1214): ignores __mj_UpdatedAt-only touch and re-opens Rejected edge in place without deleting when judge-visible fields change', async () => {
+        const cA = makeConcept(10, { __mj_UpdatedAt: '2026-12-03T12:00:00Z' }); // bumped timestamp, UNCHANGED judge-visible fields
+        const cB = makeConcept(11, { __mj_UpdatedAt: '2026-12-03T12:00:00Z' });
+        const cC = makeConcept(12, { Description: 'UPDATED policy description 12', __mj_UpdatedAt: '2026-12-03T12:00:00Z' });
+        const fpA = ComputeContradictionConceptFingerprint({ ...cA, Synonyms: [] });
+        const fpB = ComputeContradictionConceptFingerprint({ ...cB, Synonyms: [] });
+        const oldFpC = ComputeContradictionConceptFingerprint({ ...makeConcept(12), Synonyms: [] });
 
-        const cA = makeConcept(10, { __mj_UpdatedAt: '2026-12-01T00:00:00Z' });
-        const cB = makeConcept(11, { __mj_UpdatedAt: '2026-12-01T00:00:00Z' });
-        const cC = makeConcept(12, { __mj_UpdatedAt: '2026-12-03T12:00:00Z' }); // edited AFTER rejection
+        const unchangedAttrs = JSON.stringify({
+            ReviewedByUserID: RUN_USER_ID,
+            ReviewedAt: '2026-12-02T00:00:00Z',
+            conceptContentFingerprints: { [NormalizeUUID(cA.ID)]: fpA, [NormalizeUUID(cB.ID)]: fpB },
+        });
+        const staleAttrs = JSON.stringify({
+            ReviewedByUserID: RUN_USER_ID,
+            ReviewedAt: '2026-12-02T00:00:00Z',
+            conceptContentFingerprints: { [NormalizeUUID(cA.ID)]: fpA, [NormalizeUUID(cC.ID)]: oldFpC },
+        });
+
+        const unchangedDecision = EvaluateExistingContradictionEdge(
+            { EdgeID: 'E1', Status: 'Rejected', UpdatedAtMs: Date.parse('2026-12-02T00:00:00Z'), Attributes: unchangedAttrs },
+            { ...cA, Synonyms: [] },
+            { ...cB, Synonyms: [] },
+        );
+        expect(unchangedDecision).toEqual({ Skip: true, Reason: 'RejectedUnchanged', ReopenRejectedEdgeID: null });
+
         const rejectedUnchangedEdge: MockEdge = {
             ID: 'EE000000-0000-4000-8000-000000000001',
             GraphID: GRAPH_ID,
@@ -245,6 +272,7 @@ describe('CanonContradictionSweep Slice 5.6 (Findings 602, 603, 605, 612, 613)',
             TargetEntityID: CONCEPTS_ENTITY_ID,
             TargetRecordID: cB.ID,
             Status: 'Rejected',
+            Attributes: unchangedAttrs,
             __mj_UpdatedAt: '2026-12-02T00:00:00Z',
         };
         const rejectedStaleEdge: MockEdge = {
@@ -256,6 +284,9 @@ describe('CanonContradictionSweep Slice 5.6 (Findings 602, 603, 605, 612, 613)',
             TargetEntityID: CONCEPTS_ENTITY_ID,
             TargetRecordID: cC.ID,
             Status: 'Rejected',
+            Description: 'Prior rejected rationale',
+            Confidence: 0.72,
+            Attributes: staleAttrs,
             __mj_UpdatedAt: '2026-12-02T00:00:00Z',
         };
 
@@ -293,8 +324,15 @@ describe('CanonContradictionSweep Slice 5.6 (Findings 602, 603, 605, 612, 613)',
         expect(res.SkippedRejectedUnchangedPairs).toBe(1);
         expect(res.CandidatePairsEvaluated).toBe(1);
         expect(res.ContradictionsFound).toBe(1);
-        expect(deletedEdgeIDs).toEqual([rejectedStaleEdge.ID]);
+        // Decision A67: NEVER delete a Rejected edge — re-open the same EdgeID in place!
+        expect(deletedEdgeIDs).toEqual([]);
         expect(savedEdges).toHaveLength(1);
+        expect(savedEdges[0]?.ID).toBe(rejectedStaleEdge.ID);
+        expect(savedEdges[0]?.Status).toBe('Proposed');
+        const savedAttrs = JSON.parse(String(savedEdges[0]?.Attributes ?? '{}')) as Record<string, unknown>;
+        expect(savedAttrs['ReviewedByUserID']).toBe(RUN_USER_ID);
+        expect(Array.isArray(savedAttrs['priorRejections'])).toBe(true);
+        expect((savedAttrs['priorRejections'] as unknown[]).length).toBe(1);
     });
 
     it('Finding 603: resolves Knowledge Hub settings, counts dropped hits, isolates malformed replies, distinguishes UnknownCost vs CostCap, and writes MJ: Audit Logs run record', async () => {
@@ -310,7 +348,18 @@ describe('CanonContradictionSweep Slice 5.6 (Findings 602, 603, 605, 612, 613)',
             concepts: [makeConcept(20), makeConcept(21), makeConcept(22)],
         });
         const resolved = await ResolveCanonContradictionSweepSettings({}, testUser, provider);
-        expect(resolved).toEqual({ TopK: 6, MinSimilarity: 0.55, OverfetchFactor: 3, MaxCostUSD: 1.5 });
+        expect(resolved).toEqual({
+            TopK: 6,
+            MinSimilarity: 0.55,
+            OverfetchFactor: 3,
+            MaxCostUSD: 1.5,
+            SettingSources: {
+                TopK: 'configured',
+                MinSimilarity: 'configured',
+                OverfetchFactor: 'configured',
+                MaxCostUSD: 'configured',
+            },
+        });
 
         let call = 0;
         const res = await RunCanonContradictionSweep({
@@ -439,5 +488,128 @@ describe('CanonContradictionSweep Slice 5.6 (Findings 602, 603, 605, 612, 613)',
             Provider: {} as IMetadataProvider,
         });
         expect(capturedConfigId).toBe(strongID);
+    });
+
+    it('Finding 1210: records setting provenance (settings_load_failed, invalid_replaced, override, default) instead of silent fallback', async () => {
+        const { provider } = createSlice56MockProvider({ concepts: [] });
+        vi.spyOn(ApplicationSettingEngine.Instance, 'Config').mockRejectedValueOnce(new Error('DB offline'));
+        const failedSettings = await ResolveCanonContradictionSweepSettings({ TopK: 4 }, testUser, provider);
+        expect(failedSettings.TopK).toBe(4);
+        expect(failedSettings.SettingSources.TopK).toBe('override');
+        expect(failedSettings.SettingSources.MinSimilarity).toBe('settings_load_failed');
+        expect(failedSettings.SettingsLoadError).toContain('DB offline');
+
+        vi.spyOn(ApplicationSettingEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(ApplicationSettingEngine.Instance, 'GetSetting').mockImplementation((key: string) => {
+            if (key === CANON_CONTRADICTION_SWEEP_SETTING_KEYS.TopK) return 'not-a-number';
+            if (key === CANON_CONTRADICTION_SWEEP_SETTING_KEYS.MinSimilarity) return '0.5';
+            return undefined;
+        });
+        const mixed = await ResolveCanonContradictionSweepSettings({}, testUser, provider);
+        expect(mixed.SettingSources).toEqual({
+            TopK: 'invalid_replaced',
+            MinSimilarity: 'configured',
+            OverfetchFactor: 'default',
+            MaxCostUSD: 'default',
+        });
+    });
+
+    it('Findings 1211, 1213, 1217, 1218: isolates judge/vector errors with finally audit write, enforces CostCap, Use/Canon-type checks, and pre-write Approved re-check', async () => {
+        // 1217: unauthorized caller and non-Canon graph refused directly inside RunCanonContradictionSweep
+        const { provider } = createSlice56MockProvider({ concepts: [makeConcept(50), makeConcept(51)] });
+        vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValueOnce(false);
+        await expect(
+            RunCanonContradictionSweep({ GraphID: GRAPH_ID, ContextUser: testUser, Provider: provider }),
+        ).rejects.toThrow(/lacks Use permission/i);
+
+        vi.spyOn(GraphEngine.Instance, 'Graphs', 'get').mockReturnValueOnce([
+            { ID: GRAPH_ID, Name: 'Custom Graph', GraphType: 'Custom', Status: 'Active' } as unknown as MJGraphEntity,
+        ]);
+        await expect(
+            RunCanonContradictionSweep({ GraphID: GRAPH_ID, ContextUser: testUser, Provider: provider }),
+        ).rejects.toThrow(/not a Canon graph/i);
+
+        // 1211: vector query error STILL writes audit record in finally with StopReason = 'VectorQueryError'
+        const vecFail = createSlice56MockProvider({ concepts: [makeConcept(50), makeConcept(51)] });
+        await expect(
+            RunCanonContradictionSweep({
+                GraphID: GRAPH_ID,
+                ContextUser: testUser,
+                Provider: vecFail.provider,
+                NeighborFinder: { FindNearestNeighbors: async () => { throw new Error('pgvector timeout'); } },
+                Judge: { JudgePair: vi.fn() },
+            }),
+        ).rejects.toThrow(/pgvector timeout/);
+        expect(vecFail.savedAuditLogs).toHaveLength(1);
+        expect(vecFail.savedAuditLogs[0]?.Status).toBe('Failed');
+        expect(JSON.parse(String(vecFail.savedAuditLogs[0]?.Details)).stopReason).toBe('VectorQueryError');
+
+        // 1211 + 1213: exhausted TransientGraphModelExtractionError on pair 1 continues to pair 2 and hits CostCap
+        const c1 = makeConcept(60);
+        const c2 = makeConcept(61);
+        const c3 = makeConcept(62);
+        const pairIso = createSlice56MockProvider({ concepts: [c1, c2, c3] });
+        let pairIdx = 0;
+        const isoRes = await RunCanonContradictionSweep({
+            GraphID: GRAPH_ID,
+            ContextUser: testUser,
+            Provider: pairIso.provider,
+            MaxCostUSD: 0.01,
+            NeighborFinder: {
+                FindNearestNeighbors: async (q) =>
+                    UUIDsEqual(q.Concept.ID, c1.ID)
+                        ? [
+                              { ConceptID: c2.ID, Similarity: 0.9 },
+                              { ConceptID: c3.ID, Similarity: 0.85 },
+                          ]
+                        : [],
+            },
+            Judge: {
+                JudgePair: async (req) => {
+                    if (UUIDsEqual(req.ConceptB.ID, c2.ID)) {
+                        throw new TransientGraphModelExtractionError('Rate limit 429', { CostUSD: 0.001, PromptRunID: 'pr-429' });
+                    }
+                    pairIdx++;
+                    return {
+                        RawPayload: { verdict: 'consistent', confidence: 0.9, reason: 'Aligned.' },
+                        CostUSD: 0.01,
+                        PromptRunID: `pr-ok-${pairIdx}`,
+                        ModelID: MODEL_ID,
+                    };
+                },
+            },
+        });
+        expect(isoRes.FailedPairCount).toBe(1);
+        expect(isoRes.FailedPairs[0]?.Stage).toBe('judge');
+        expect(isoRes.CandidatePairsEvaluated).toBe(1);
+        expect(isoRes.StopReason).toBe('CostCap');
+        expect(isoRes.StoppedByCostCap).toBe(true);
+        expect(pairIso.savedAuditLogs).toHaveLength(1);
+        expect(pairIso.savedAuditLogs[0]?.Status).toBe('Failed');
+
+        // 1218: concept transitioning away from Approved during sweep skips writing edge/proposal
+        const cDep1 = makeConcept(70);
+        const cDep2 = makeConcept(71);
+        const statusChanged = createSlice56MockProvider({ concepts: [cDep1, cDep2] });
+        const statusRes = await RunCanonContradictionSweep({
+            GraphID: GRAPH_ID,
+            ContextUser: testUser,
+            Provider: statusChanged.provider,
+            NeighborFinder: { FindNearestNeighbors: async (q) => (UUIDsEqual(q.Concept.ID, cDep1.ID) ? [{ ConceptID: cDep2.ID, Similarity: 0.9 }] : []) },
+            Judge: {
+                JudgePair: async () => {
+                    cDep2.Status = 'Deprecated';
+                    return {
+                        RawPayload: { verdict: 'contradicts', confidence: 0.95, reason: 'Conflicts.' },
+                        CostUSD: 0.001,
+                        PromptRunID: 'pr-dep',
+                        ModelID: MODEL_ID,
+                    };
+                },
+            },
+        });
+        expect(statusRes.SkippedConceptStatusChangedCount).toBe(1);
+        expect(statusRes.ContradictionsFound).toBe(0);
+        expect(statusChanged.savedEdges).toHaveLength(0);
     });
 });

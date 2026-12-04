@@ -77,8 +77,6 @@ export interface CanonReplayResponderInput {
      * so a single counterfactual trial NEVER compares two different models (Finding 1188).
      */
     readonly PinnedModelID?: string;
-    /** Optional pre-save check invoked after model calls and immediately before saving (Finding 1199). */
-    readonly VerifyBeforeSave?: (proposal: MJAIAgentLearningCycleProposalEntity) => Promise<void>;
     readonly ContextUser: UserInfo;
 }
 
@@ -103,8 +101,6 @@ export interface CanonReplayJudgeInput {
     readonly Order: CanonReplayPresentationOrder;
     /** Vendors that MUST be excluded when choosing the judge model (responder + proposer, Finding 1181). */
     readonly ExcludedVendors?: readonly string[];
-    /** Optional pre-save check invoked after model calls and immediately before saving (Finding 1199). */
-    readonly VerifyBeforeSave?: (proposal: MJAIAgentLearningCycleProposalEntity) => Promise<void>;
     readonly ContextUser: UserInfo;
 }
 
@@ -179,8 +175,14 @@ export interface VerifyProposalByReplayParams {
     readonly ExecutedAt?: Date;
     /** When `false`, updates proposal properties without calling `Proposal.Save()` (default `true`). */
     readonly SaveProposal?: boolean;
-    /** Optional pre-save check invoked after model calls and immediately before saving (Finding 1199). */
-    readonly VerifyBeforeSave?: (proposal: MJAIAgentLearningCycleProposalEntity) => Promise<void>;
+    /**
+     * Optional pre-save reload and validation hook invoked after model calls and immediately before
+     * stamping replay fields (Findings 1199 & 1202): MUST return a freshly loaded proposal entity so
+     * concurrent status or AI reviewer updates written during the 4*N model calls are never clobbered.
+     */
+    readonly ReloadAndVerifyBeforeSave?: (
+        proposal: MJAIAgentLearningCycleProposalEntity,
+    ) => Promise<MJAIAgentLearningCycleProposalEntity>;
     readonly ContextUser: UserInfo;
 }
 
@@ -399,37 +401,42 @@ export async function VerifyProposalByReplay(
         Trials: trialEvidences,
     };
 
-    const proposal = params.Proposal;
-    proposal.VerificationMethod = COUNTERFACTUAL_REPLAY_VERIFICATION_METHOD;
-    proposal.ReplayTrialsCount = trialsCount;
-    proposal.ReplayWinsCount = winsCount;
-    proposal.ReplayLossesCount = lossesCount;
-    proposal.ReplayWinDelta = winDelta;
-    proposal.VerificationEvidence = JSON.stringify(evidence);
+    const applyReplayFields = (target: MJAIAgentLearningCycleProposalEntity): void => {
+        target.VerificationMethod = COUNTERFACTUAL_REPLAY_VERIFICATION_METHOD;
+        target.ReplayTrialsCount = trialsCount;
+        target.ReplayWinsCount = winsCount;
+        target.ReplayLossesCount = lossesCount;
+        target.ReplayWinDelta = winDelta;
+        target.VerificationEvidence = JSON.stringify(evidence);
+    };
 
+    let targetProposal = params.Proposal;
     if (params.SaveProposal !== false) {
-        if (params.VerifyBeforeSave) {
-            await params.VerifyBeforeSave(proposal);
+        if (params.ReloadAndVerifyBeforeSave) {
+            targetProposal = await params.ReloadAndVerifyBeforeSave(params.Proposal);
         }
+        applyReplayFields(targetProposal);
         const saved = await ServerOperationScopeManager.Instance.RunWithAuthority(
             {
                 operationKey: GRAPH_PROPOSAL_VERIFICATION_STAMP_OPERATION,
                 source: 'ServerEngine',
                 allowedEntities: [PROPOSAL_LEDGER_ENTITY],
-                userId: proposal.ContextCurrentUser?.ID ?? params.ContextUser.ID,
-                targetRecordId: proposal.ID,
+                userId: targetProposal.ContextCurrentUser?.ID ?? params.ContextUser.ID,
+                targetRecordId: targetProposal.ID,
             },
-            () => proposal.Save(),
+            () => targetProposal.Save(),
         );
         if (!saved) {
             throw new Error(
-                `CanonReplayVerifier: failed saving replay verification results for proposal '${proposal.ID}': ${proposal.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                `CanonReplayVerifier: failed saving replay verification results for proposal '${targetProposal.ID}': ${targetProposal.LatestResult?.CompleteMessage ?? 'unknown error'}`,
             );
         }
+    } else {
+        applyReplayFields(targetProposal);
     }
 
     return {
-        Proposal: proposal,
+        Proposal: targetProposal,
         ReplayTrialsCount: trialsCount,
         ReplayWinsCount: winsCount,
         ReplayLossesCount: lossesCount,

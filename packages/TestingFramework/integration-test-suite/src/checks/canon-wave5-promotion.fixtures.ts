@@ -918,4 +918,14 @@ async function cleanupProposalsRequestsAndSweepEdges(
             await edge.Delete();
         }
     }
+
+    // 5. Delete any ActionExecutionLog rows persisted outside the caller's tx (MJ#6378) for tracked test users
+    //    so deleting test users never hits FK_ActionExecutionLog_User.
+    if (tracker.UserIDs.length > 0) {
+        const userList = tracker.UserIDs.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+        await ExecDialectSQL(
+            ctx,
+            `DELETE FROM ${QuoteTable(ctx, 'ActionExecutionLog')} WHERE ${QuoteIdent(ctx, 'UserID')} IN (${userList})`,
+        );
+    }
 }

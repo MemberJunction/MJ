@@ -159,6 +159,16 @@ export const GRAPH_PIPELINE_INITIAL_PROVENANCE_OPERATION = 'ContentPipeline.Grap
  */
 export const GRAPH_PROPOSAL_SETTLEMENT_OPERATION = 'Canon.LearningCycleProposal.Settle';
 /**
+ * Server operation key under which the post-approval Canon contradiction sweep re-opens a
+ * previously `Rejected` `Contradicts` edge back to `Proposed` after a judge-visible field on
+ * either endpoint concept changed (Decision A67 / Finding 1214).
+ *
+ * Scoped via `ServerOperationScopeFrame.targetRecordId` to the exact `MJ: Graph Edges` row being
+ * re-opened, preserving the original row and its prior rejection history in `Attributes` rather
+ * than deleting the rejected edge. Client CRUD boundaries mask every outer scope.
+ */
+export const GRAPH_CONTRADICTION_SWEEP_REOPEN_OPERATION = 'Canon.ContradictionSweep.ReopenRejectedEdge';
+/**
  * How deeply access policies may nest (a concept's visibility following its chunks', a chunk's
  * following its document's). Past this depth every node is hidden, so a cycle cannot recurse forever.
  */

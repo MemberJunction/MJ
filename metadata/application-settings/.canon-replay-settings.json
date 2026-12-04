@@ -31,5 +31,16 @@
     "primaryKey": {
       "ID": "3C4E91F2-6B1A-4D7C-9E88-7F1A2B3C4D55"
     }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.replay.maxTurnsPerConversation",
+      "Value": "20",
+      "Comments": "D34 / D38 counterfactual replay verification (Finding 1201): per-conversation maximum user turns read when resolving the immediately preceding user question before an agent run."
+    },
+    "primaryKey": {
+      "ID": "7A3D1C9E-4B82-4F61-9A5E-6D2C8E4B1091"
+    }
   }
 ]

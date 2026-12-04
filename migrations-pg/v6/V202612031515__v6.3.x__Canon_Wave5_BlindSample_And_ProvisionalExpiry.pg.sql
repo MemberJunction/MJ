@@ -1,5 +1,5 @@
 -- ============================================================================
--- MemberJunction PostgreSQL Migration — V202612030945__v6.3.x__Canon_Wave5_BlindSample_And_ProvisionalExpiry.sql
+-- MemberJunction PostgreSQL Migration — V202612031515__v6.3.x__Canon_Wave5_BlindSample_And_ProvisionalExpiry.sql
 -- Split-and-regenerate with INLINE NATIVE CodeGen baking: hand-written DDL transpiled
 -- (AST dialect), metadata DML inline, and CodeGen objects (views/sprocs/triggers/grants)
 -- baked natively from `mj codegen`. Applies standalone via `mj migrate` — no deploy codegen.
@@ -11,7 +11,7 @@ SET search_path TO __mj, public;
 SET standard_conforming_strings = on;
 
 /* ============================================================================= */
-/* Migration: V202612030945__v6.3.x__Canon_Wave5_BlindSample_And_ProvisionalExpiry.sql */
+/* Migration: V202612031515__v6.3.x__Canon_Wave5_BlindSample_And_ProvisionalExpiry.sql */
 /* Version:   v6.3.x */
 /* Target:    MemberJunction Core (__mj) */
 /* Purpose: */

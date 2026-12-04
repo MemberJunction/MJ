@@ -4,11 +4,13 @@ import type { MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import {
     CANON_REVIEWER_AGENT_ID,
     CanonicalizeUndirectedEdgeEndpoints,
+    GraphEngine,
     LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID,
     PROPOSAL_LEDGER_ENTITY,
     PROPOSAL_SOURCE_ENTITY,
     type MJGraphConceptEntity,
     type MJGraphEdgeEntity,
+    type MJGraphEntity,
 } from '@memberjunction/core-entities';
 import { NormalizeUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
@@ -56,6 +58,11 @@ beforeEach(() => {
         IsActive: true,
         UserRoles: [],
     } as unknown as UserInfo);
+    vi.spyOn(GraphEngine.Instance, 'Config').mockResolvedValue(undefined);
+    vi.spyOn(GraphEngine.Instance, 'Graphs', 'get').mockReturnValue([
+        { ID: GRAPH_ID, Name: 'Test Canon Graph', GraphType: 'Canon', Status: 'Active' } as unknown as MJGraphEntity,
+    ]);
+    vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValue(true);
 });
 
 afterEach(() => {
@@ -907,15 +914,19 @@ describe('CanonContradictionSweep (Slice 5.6 / D37 / D63)', () => {
             }),
         };
 
-        await expect(
-            RunCanonContradictionSweep({
-                GraphID: GRAPH_ID,
-                ContextUser: testUser,
-                Provider: provider,
-                NeighborFinder: finder,
-                Judge: noModelJudge,
-            }),
-        ).rejects.toThrow(/without ProposingModelID/i);
+        const res = await RunCanonContradictionSweep({
+            GraphID: GRAPH_ID,
+            ContextUser: testUser,
+            Provider: provider,
+            NeighborFinder: finder,
+            Judge: noModelJudge,
+        });
+        expect(res.ContradictionsFound).toBe(0);
+        expect(captures.savedEdges).toHaveLength(0);
+        expect(captures.savedProposals).toHaveLength(0);
+        expect(res.FailedPairCount).toBe(1);
+        expect(res.FailedPairs[0]?.Stage).toBe('persist');
+        expect(res.FailedPairs[0]?.Error).toMatch(/without ProposingModelID/i);
     });
 
     it('filters Approved concepts through FilterReadableConcepts when ReadabilityContext is configured', async () => {

@@ -2,13 +2,22 @@ import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-bas
 import { BaseAction } from '@memberjunction/actions';
 import { AIEngine } from '@memberjunction/aiengine';
 import {
-    RunCanonContradictionSweep,
     DEFAULT_CONTRADICTION_JUDGE_AI_CONFIG_NAME,
+    ResolveCanonContradictionSweepRunMaxTotalCostUSD,
+    ResolveCanonContradictionSweepSettings,
+    RunCanonContradictionSweep,
     type CanonContradictionSweepResult,
 } from '@memberjunction/content-pipeline';
 import { IMetadataProvider, LogError, UserInfo } from '@memberjunction/core';
 import { CanonGraphEngine, GraphEngine, type MJGraphEntity } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
+
+/** Failure recorded for one graph in a multi-graph {@link SweepCanonContradictionsAction} run (Finding 1211). */
+export interface SweepCanonContradictionsFailedGraph {
+    readonly GraphID: string;
+    readonly GraphName: string;
+    readonly Error: string;
+}
 
 /** Result returned by {@link SweepCanonContradictionsAction}. */
 export interface SweepCanonContradictionsActionResult extends ActionResultSimple {
@@ -16,9 +25,14 @@ export interface SweepCanonContradictionsActionResult extends ActionResultSimple
     CandidatePairsJudged?: number;
     ContradictionsFound?: number;
     TotalCostUSD?: number;
+    RunMaxTotalCostUSD?: number;
+    StoppedByRunCostCap?: boolean;
     StoppedByCostCapCount?: number;
     StoppedByUnknownCostCount?: number;
     MalformedReplyCount?: number;
+    FailedPairCount?: number;
+    FailedGraphCount?: number;
+    FailedGraphs?: readonly SweepCanonContradictionsFailedGraph[];
     GraphResults?: readonly CanonContradictionSweepResult[];
 }
 
@@ -43,6 +57,7 @@ export class SweepCanonContradictionsAction extends BaseAction {
             const graphName = getStringParam(params, 'GraphName');
             const explicitConfigName = getStringParam(params, 'AIConfigurationName');
             const aiConfigName = explicitConfigName ?? DEFAULT_CONTRADICTION_JUDGE_AI_CONFIG_NAME;
+            const maxTotalCostOverride = getNumberParam(params, 'MaxTotalCostUSD');
 
             await CanonGraphEngine.Instance.EnsureConfigured(params.ContextUser, provider);
             const targetGraphs = await resolveUsableTargetGraphs(graphName, params.ContextUser, provider);
@@ -57,28 +72,54 @@ export class SweepCanonContradictionsAction extends BaseAction {
                 };
             }
 
+            const [perGraphSettings, runCap] = await Promise.all([
+                ResolveCanonContradictionSweepSettings({}, params.ContextUser, provider),
+                ResolveCanonContradictionSweepRunMaxTotalCostUSD(maxTotalCostOverride, params.ContextUser, provider),
+            ]);
+
             const graphResults: CanonContradictionSweepResult[] = [];
+            const failedGraphs: SweepCanonContradictionsFailedGraph[] = [];
             let totalJudged = 0;
             let totalFound = 0;
             let totalCostUSD = 0;
             let stoppedByCostCapCount = 0;
             let stoppedByUnknownCostCount = 0;
             let malformedReplyCount = 0;
+            let failedPairCount = 0;
+            let stoppedByRunCostCap = false;
 
             for (const graph of targetGraphs.Graphs) {
-                const res = await RunCanonContradictionSweep({
-                    GraphID: graph.ID,
-                    AIConfigurationID: aiConfigID,
-                    ContextUser: params.ContextUser,
-                    Provider: provider,
-                });
-                graphResults.push(res);
-                totalJudged += res.CandidatePairsEvaluated;
-                totalFound += res.ContradictionsFound;
-                totalCostUSD = Number((totalCostUSD + res.TotalCostUSD).toFixed(6));
-                if (res.StoppedByCostCap) stoppedByCostCapCount++;
-                if (res.StoppedByUnknownCost) stoppedByUnknownCostCount++;
-                malformedReplyCount += res.MalformedReplyCount;
+                const remainingRunBudget = Number(Math.max(0, runCap.MaxTotalCostUSD - totalCostUSD).toFixed(6));
+                if (remainingRunBudget <= 0) {
+                    stoppedByRunCostCap = true;
+                    break;
+                }
+                const effectivePerGraphCap = Math.min(perGraphSettings.MaxCostUSD, remainingRunBudget);
+                try {
+                    const res = await RunCanonContradictionSweep({
+                        GraphID: graph.ID,
+                        AIConfigurationID: aiConfigID,
+                        MaxCostUSD: effectivePerGraphCap,
+                        ContextUser: params.ContextUser,
+                        Provider: provider,
+                    });
+                    graphResults.push(res);
+                    totalJudged += res.CandidatePairsEvaluated;
+                    totalFound += res.ContradictionsFound;
+                    totalCostUSD = Number((totalCostUSD + res.TotalCostUSD).toFixed(6));
+                    if (res.StoppedByCostCap) stoppedByCostCapCount++;
+                    if (res.StoppedByUnknownCost) stoppedByUnknownCostCount++;
+                    malformedReplyCount += res.MalformedReplyCount;
+                    failedPairCount += res.FailedPairCount ?? 0;
+                    if (totalCostUSD >= runCap.MaxTotalCostUSD) {
+                        stoppedByRunCostCap = true;
+                        break;
+                    }
+                } catch (graphErr: unknown) {
+                    const msg = graphErr instanceof Error ? graphErr.message : String(graphErr);
+                    LogError(`SweepCanonContradictionsAction: graph '${graph.Name}' (${graph.ID}) failed; continuing remaining graphs: ${msg}`);
+                    failedGraphs.push({ GraphID: graph.ID, GraphName: graph.Name, Error: msg });
+                }
             }
 
             setOutputParam(params, 'GraphsSweptCount', graphResults.length);
@@ -86,23 +127,38 @@ export class SweepCanonContradictionsAction extends BaseAction {
             setOutputParam(params, 'ContradictionsFound', totalFound);
             setOutputParam(params, 'TotalCostUSD', totalCostUSD);
 
-            const hasPartialFailure = stoppedByUnknownCostCount > 0 || malformedReplyCount > 0;
+            // Findings 1211, 1212, 1213: report PARTIAL_FAILURE on cost-cap stops, unknown-cost stops,
+            // malformed replies, isolated pair failures, or failed graphs so action status matches audit rows.
+            const hasPartialFailure =
+                stoppedByRunCostCap ||
+                stoppedByCostCapCount > 0 ||
+                stoppedByUnknownCostCount > 0 ||
+                malformedReplyCount > 0 ||
+                failedPairCount > 0 ||
+                failedGraphs.length > 0;
             return {
                 Success: !hasPartialFailure,
                 ResultCode: hasPartialFailure ? 'PARTIAL_FAILURE' : 'SUCCESS',
                 Message:
                     `Swept ${graphResults.length} graph(s): judged ${totalJudged} pair(s), proposed ${totalFound} contradiction(s), ` +
-                    `total spend $${totalCostUSD.toFixed(6)}` +
+                    `total spend $${totalCostUSD.toFixed(6)} (run cap $${runCap.MaxTotalCostUSD.toFixed(2)})` +
                     (hasPartialFailure
-                        ? ` (${stoppedByUnknownCostCount} unknown-cost stop(s), ${malformedReplyCount} malformed reply(ies)).`
+                        ? ` (${stoppedByCostCapCount} graph cost-cap stop(s), runCostCap=${stoppedByRunCostCap}, ` +
+                          `${stoppedByUnknownCostCount} unknown-cost stop(s), ${malformedReplyCount} malformed reply(ies), ` +
+                          `${failedPairCount} failed pair(s), ${failedGraphs.length} failed graph(s)).`
                         : '.'),
                 GraphsSweptCount: graphResults.length,
                 CandidatePairsJudged: totalJudged,
                 ContradictionsFound: totalFound,
                 TotalCostUSD: totalCostUSD,
+                RunMaxTotalCostUSD: runCap.MaxTotalCostUSD,
+                StoppedByRunCostCap: stoppedByRunCostCap,
                 StoppedByCostCapCount: stoppedByCostCapCount,
                 StoppedByUnknownCostCount: stoppedByUnknownCostCount,
                 MalformedReplyCount: malformedReplyCount,
+                FailedPairCount: failedPairCount,
+                FailedGraphCount: failedGraphs.length,
+                FailedGraphs: failedGraphs,
                 GraphResults: graphResults,
             };
         } catch (error: unknown) {
@@ -119,15 +175,15 @@ async function resolveUsableTargetGraphs(
     provider: IMetadataProvider,
 ): Promise<{ readonly Graphs: readonly MJGraphEntity[] } | { readonly ErrorResult: SweepCanonContradictionsActionResult }> {
     if (graphName) {
-        // Use GetGraphForUser('Execute') so unauthorized callers cannot distinguish non-existent
-        // from permission-denied private graphs (matching ReviewCanonProposalsAction / A36).
+        // Use GetGraphForUser('Execute') and enforce GraphType === 'Canon' so unauthorized callers
+        // cannot distinguish non-existent, non-Canon, or permission-denied graphs (A36 / Finding 1217).
         const graph = await GraphEngine.Instance.GetGraphForUser(graphName, user, undefined, provider, 'Execute');
-        if (!graph) {
+        if (!graph || graph.Status !== 'Active' || graph.GraphType !== 'Canon') {
             return {
                 ErrorResult: {
                     Success: false,
                     ResultCode: 'GRAPH_NOT_FOUND',
-                    Message: `Graph '${graphName}' was not found, is not active, or caller lacks Use permission.`,
+                    Message: `Graph '${graphName}' was not found, is not an active Canon graph, or caller lacks Use permission.`,
                 },
             };
         }
@@ -166,6 +222,13 @@ function getStringParam(params: RunActionParams, name: string): string | null {
     if (match?.Value == null) return null;
     const s = String(match.Value).trim();
     return s.length > 0 ? s : null;
+}
+
+function getNumberParam(params: RunActionParams, name: string): number | undefined {
+    const match = params.Params?.find((p) => p.Name.trim().toLowerCase() === name.toLowerCase());
+    if (match?.Value == null || String(match.Value).trim().length === 0) return undefined;
+    const n = Number(match.Value);
+    return Number.isFinite(n) ? n : undefined;
 }
 
 function setOutputParam(params: RunActionParams, name: string, value: number): void {
