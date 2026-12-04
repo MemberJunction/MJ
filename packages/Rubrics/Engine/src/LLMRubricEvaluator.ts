@@ -338,7 +338,7 @@ export function PromptServiceRunner(
                 ModelID: settings.ModelID, ModelSelection: settings.ModelSelection,
             });
             if (output.PromptRunID) promptRunIds.push(output.PromptRunID);
-            if (costAccumulator && typeof output.Cost === 'number' && Number.isFinite(output.Cost)) {
+            if (costAccumulator && typeof output.Cost === 'number' && Number.isFinite(output.Cost) && output.Cost > 0) {
                 costAccumulator.total += output.Cost;
                 costAccumulator.hasCost = true;
             }
