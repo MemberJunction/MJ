@@ -343,7 +343,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['query-refresh', QueryRefreshChecks, 16], // QR1-QR16 refresh and re-bind against a fixture schema the checks alter, dry run, order, drift, nullability, field deletes, authorization (IT139)
         ['metadata-sync-queries', MetadataSyncQueriesChecks, 11], // MSQ1-MSQ11 declared query children through PushService, re-push, pull, shipped-tree no-ops and the fingerprint after related dialect rows (IT140)
         ['query-api-lifecycle', QueryApiLifecycleChecks, 12], // QAL1-QAL12 create / edit / refresh through GraphQL, every column of every child row (IT141)
-        ['query-security', QuerySecurityChecks, 10], // QS1-QS10 write gate, forbidden functions, injection into shipped queries, EDS screen, FLS on queries (IT142)
+        ['query-security', QuerySecurityChecks, 11], // QS1-QS11 write gate, forbidden functions, injection into shipped queries, EDS screen, FLS on queries, read syntax the strict screen must accept (IT142)
         ['sqlpipe-matrix', SqlPipeMatrixChecks, 2], // SPM1 all pairs over every scenario dimension, SPM5 extraction properties (IT143)
         ['sqlpipe-extraction-fixtures', SqlPipeExtractionFixtureChecks, 40], // EF01-EF40 hand-written expected metadata per fixture query, both platforms (IT144)
         ['sqlpipe-matrix-client', SqlPipeMatrixClientChecks, 2], // SPC1-SPC2 the scenario matrix over GraphQL (IT145)
@@ -692,7 +692,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'query-extraction': 17,
         'query-metadata-client': 3,
         'query-refresh': 16,
-        'query-security': 10,
+        'query-security': 11,
         'queue': 7,
         'realtime-deterministic': 20,
         'realtime-session-guard': 2,
