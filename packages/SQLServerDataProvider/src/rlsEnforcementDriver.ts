@@ -188,6 +188,10 @@ export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforceme
             ].join('\n')
         );
 
+        blocks.push(
+            buildSQLServerIntegrityDigestBlock(rules.SchemaName, rules.BaseTable, policyName)
+        );
+
         return blocks.join('\nGO\n');
     }
 
@@ -257,6 +261,18 @@ export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforceme
             const fnQ = `${schemaQ}.${quoteTSQLIdent(`fn_rls_${ident}_${spec.FnSuffix}`)}`;
             blocks.push(`DROP FUNCTION IF EXISTS ${fnQ};`);
         }
+        blocks.push(
+            [
+                `IF EXISTS (`,
+                `    SELECT 1 FROM sys.extended_properties ep`,
+                `    INNER JOIN sys.tables t ON t.object_id = ep.major_id`,
+                `    INNER JOIN sys.schemas s ON s.schema_id = t.schema_id`,
+                `    WHERE ep.class = 1 AND ep.minor_id = 0 AND ep.name = N'MJ_RLS_IntegrityDigest'`,
+                `      AND s.name = N'${escapeTSQLString(schemaName)}' AND t.name = N'${escapeTSQLString(baseTable)}'`,
+                `)`,
+                `    EXEC sys.sp_dropextendedproperty @name = N'MJ_RLS_IntegrityDigest', @level0type = N'SCHEMA', @level0name = N'${escapeTSQLString(schemaName)}', @level1type = N'TABLE', @level1name = N'${escapeTSQLString(baseTable)}';`,
+            ].join('\n')
+        );
         if (options?.BaseViewSelectSQL?.trim() && baseView) {
             const publicViewQ = `${schemaQ}.${quoteTSQLIdent(baseView)}`;
             const unfilteredViewQ = `${schemaQ}.${quoteTSQLIdent(`${baseView}_Unfiltered`)}`;
@@ -357,4 +373,56 @@ function sanitizeParam(name: string): string {
 function buildIndexName(tableName: string, columns: readonly string[]): string {
     const raw = `IDX_RLS_${sanitizeIdent(tableName)}_${columns.map(sanitizeIdent).join('_')}`;
     return raw.length <= 120 ? raw : raw.slice(0, 120); // SQL Server max identifier length is 128 chars
+}
+
+/**
+ * Stamps a live SHA-256 digest (`MJ_RLS_IntegrityDigest`) onto the target table's extended
+ * properties covering `sp.is_enabled`, `sp.is_schema_bound`, every predicate bound to
+ * `sp_rls_<table>` (`predicate_type_desc`, `operation_desc`, `predicate_definition`), and
+ * every `fn_rls_<table>_*` inline TVF definition in `sys.sql_modules`. Live catalog
+ * introspection recomputes the exact same digest so altered predicate functions (even with
+ * their rule-hash comment preserved) or dropped FILTER/BLOCK predicates are caught immediately.
+ */
+function buildSQLServerIntegrityDigestBlock(
+    schemaName: string,
+    tableName: string,
+    policyName: string
+): string {
+    const s = escapeTSQLString(schemaName);
+    const t = escapeTSQLString(tableName);
+    const p = escapeTSQLString(policyName);
+    const fnPrefix = escapeTSQLString(`fn_rls_${sanitizeIdent(tableName)}_`);
+    return [
+        `DECLARE @mj_rls_payload NVARCHAR(MAX) = (`,
+        `    SELECT`,
+        `        CAST(sp.is_enabled AS NVARCHAR(10)) + N'|' + CAST(sp.is_schema_bound AS NVARCHAR(10)) + N'|' +`,
+        `        ISNULL((`,
+        `            SELECT STRING_AGG(CAST(pred.predicate_type_desc COLLATE DATABASE_DEFAULT + N':' + ISNULL(pred.operation_desc COLLATE DATABASE_DEFAULT, N'') + N':' + pred.predicate_definition COLLATE DATABASE_DEFAULT AS NVARCHAR(MAX)), N'|')`,
+        `                   WITHIN GROUP (ORDER BY pred.predicate_type_desc COLLATE DATABASE_DEFAULT, pred.operation_desc COLLATE DATABASE_DEFAULT, pred.predicate_definition COLLATE DATABASE_DEFAULT)`,
+        `            FROM sys.security_predicates pred`,
+        `            WHERE pred.object_id = sp.object_id`,
+        `        ), N'') + N'|' +`,
+        `        ISNULL((`,
+        `            SELECT STRING_AGG(CAST(o.name COLLATE DATABASE_DEFAULT + N'=' + ISNULL(m.definition COLLATE DATABASE_DEFAULT, N'') AS NVARCHAR(MAX)), N'|')`,
+        `                   WITHIN GROUP (ORDER BY o.name COLLATE DATABASE_DEFAULT)`,
+        `            FROM sys.objects o`,
+        `            INNER JOIN sys.sql_modules m ON m.object_id = o.object_id`,
+        `            WHERE o.schema_id = sp.schema_id AND o.name LIKE N'${fnPrefix}%'`,
+        `        ), N'')`,
+        `    FROM sys.security_policies sp`,
+        `    INNER JOIN sys.schemas sch ON sch.schema_id = sp.schema_id`,
+        `    WHERE sch.name = N'${s}' AND sp.name = N'${p}'`,
+        `);`,
+        `DECLARE @mj_rls_digest NVARCHAR(64) = LOWER(CONVERT(VARCHAR(64), HASHBYTES('SHA2_256', ISNULL(@mj_rls_payload, N'')), 2));`,
+        `IF EXISTS (`,
+        `    SELECT 1 FROM sys.extended_properties ep`,
+        `    INNER JOIN sys.tables tbl ON tbl.object_id = ep.major_id`,
+        `    INNER JOIN sys.schemas sch ON sch.schema_id = tbl.schema_id`,
+        `    WHERE ep.class = 1 AND ep.minor_id = 0 AND ep.name = N'MJ_RLS_IntegrityDigest'`,
+        `      AND sch.name = N'${s}' AND tbl.name = N'${t}'`,
+        `)`,
+        `    EXEC sys.sp_updateextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${s}', @level1type = N'TABLE', @level1name = N'${t}';`,
+        `ELSE`,
+        `    EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${s}', @level1type = N'TABLE', @level1name = N'${t}';`,
+    ].join('\n');
 }

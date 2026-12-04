@@ -216,6 +216,7 @@ export class PostgreSQLCodeGenProvider extends CodeGenDatabaseProvider {
         const quotedView = pgDialect.QuoteSchema(entity.SchemaName, viewName);
         const schemaLit = entity.SchemaName.replace(/'/g, "''");
         const viewNameLit = viewName.replace(/'/g, "''");
+        const isUnfilteredWrapper = viewName.toLowerCase().endsWith('_unfiltered');
 
         // Inner CREATE OR REPLACE statement (no trailing semicolon — embedded inside
         // the DO block via dollar-quoted literal).
@@ -227,6 +228,57 @@ FROM
     ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)} AS ${alias}${fromParts}
 ${whereClause}`;
 
+        // Helper SQL fragment to restore captured reloptions and enforce
+        // (security_invoker = true, security_barrier = true) whenever the view
+        // transitively reads any table with ROW LEVEL SECURITY enabled (or
+        // previously carried security_invoker/security_barrier options).
+        const reassertTargetOptionsSQL = isUnfilteredWrapper
+            ? ''
+            : `
+  IF v_target_reloptions IS NOT NULL AND array_length(v_target_reloptions, 1) > 0 THEN
+    EXECUTE format('ALTER VIEW %I.%I SET (%s)', '${schemaLit}', '${viewNameLit}', array_to_string(v_target_reloptions, ', '));
+  END IF;
+  SELECT EXISTS (
+    WITH RECURSIVE ref_objs(obj_oid) AS (
+      SELECT DISTINCT d.refobjid
+      FROM pg_catalog.pg_class vc
+      JOIN pg_catalog.pg_namespace vn ON vn.oid = vc.relnamespace
+      JOIN pg_catalog.pg_rewrite rw ON rw.ev_class = vc.oid
+      JOIN pg_catalog.pg_depend d ON d.objid = rw.oid
+      WHERE vn.nspname = '${schemaLit}'
+        AND vc.relname = '${viewNameLit}'
+        AND vc.relkind = 'v'
+        AND d.classid = 'pg_catalog.pg_rewrite'::regclass
+        AND d.refclassid = 'pg_catalog.pg_class'::regclass
+        AND d.deptype = 'n'
+        AND d.refobjid <> vc.oid
+      UNION
+      SELECT DISTINCT d.refobjid
+      FROM ref_objs ro
+      JOIN pg_catalog.pg_rewrite rw ON rw.ev_class = ro.obj_oid
+      JOIN pg_catalog.pg_depend d ON d.objid = rw.oid
+      WHERE d.classid = 'pg_catalog.pg_rewrite'::regclass
+        AND d.refclassid = 'pg_catalog.pg_class'::regclass
+        AND d.deptype = 'n'
+        AND d.refobjid <> ro.obj_oid
+    )
+    SELECT 1
+    FROM ref_objs ro
+    JOIN pg_catalog.pg_class tc ON tc.oid = ro.obj_oid
+    WHERE tc.relkind IN ('r', 'p')
+      AND tc.relrowsecurity = TRUE
+      AND EXISTS (
+        SELECT 1 FROM pg_catalog.pg_policy p
+        WHERE p.polrelid = tc.oid
+          AND p.polname LIKE 'pol_rls_%'
+          AND p.polcmd = 'r'
+          AND COALESCE(pg_catalog.obj_description(p.oid, 'pg_policy'), '') NOT LIKE '%PassThrough%'
+      )
+  ) INTO v_needs_rls_opts;
+  IF v_needs_rls_opts THEN
+    EXECUTE format('ALTER VIEW %I.%I SET (security_invoker = true, security_barrier = true)', '${schemaLit}', '${viewNameLit}');
+  END IF;`;
+
         return `
 ------------------------------------------------------------
 ----- BASE VIEW FOR ENTITY:      ${entity.Name}
@@ -237,14 +289,23 @@ ${whereClause}`;
 DO $vw_regen$
 DECLARE
   vsql CONSTANT TEXT := $vsql$${createOrReplaceSQL}$vsql$;
+  v_target_reloptions TEXT[];
+  v_needs_rls_opts BOOLEAN := FALSE;
   rec RECORD;
 BEGIN
-  EXECUTE vsql;
+  SELECT c.reloptions INTO v_target_reloptions
+  FROM pg_catalog.pg_class c
+  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname = '${schemaLit}'
+    AND c.relname = '${viewNameLit}'
+    AND c.relkind = 'v';
+
+  EXECUTE vsql;${reassertTargetOptionsSQL}
 EXCEPTION WHEN invalid_table_definition THEN
   -- 42P16: column rename/reorder/type change. CREATE OR REPLACE can't handle
   -- non-additive shape changes — must DROP CASCADE + recreate. CASCADE drops
   -- every dependent view (anything that JOINs this view in its body), so we
-  -- capture each dependent's definition + grants BEFORE the drop and replay
+  -- capture each dependent's definition + grants + reloptions BEFORE the drop and replay
   -- them afterward (best-effort). Without this, on a fresh-DB replay where
   -- one entity's wrapper triggers (e.g. vwAIModelTypes shape changed since
   -- baseline V202605021056), CASCADE wipes downstream views (vwAIModels)
@@ -256,6 +317,7 @@ EXCEPTION WHEN invalid_table_definition THEN
     relkind     CHAR(1),
     definition  TEXT,
     grants_sql  TEXT,
+    reloptions  TEXT[],
     depth       INT
   ) ON COMMIT DROP;
   DELETE FROM _vw_regen_deps;
@@ -331,7 +393,7 @@ EXCEPTION WHEN invalid_table_definition THEN
   --   - PUBLIC is grantee oid 0; pg_get_userbyid(0) returns 'unknown
   --     (OID=0)' so handle the PUBLIC case explicitly and use it as the
   --     literal 'PUBLIC' rather than quote_ident on the synthetic name.
-  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, definition, grants_sql, depth)
+  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, definition, grants_sql, reloptions, depth)
   SELECT
       dn.nspname,
       dc.relname,
@@ -346,6 +408,7 @@ EXCEPTION WHEN invalid_table_definition THEN
                   (aclexplode(dc.relacl)).privilege_type AS privilege
        ) g
        WHERE g.privilege IN ('SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER')),
+      dc.reloptions,
       o.depth
   FROM _vw_regen_dep_oids o
   JOIN pg_class dc ON dc.oid = o.view_oid
@@ -389,7 +452,7 @@ EXCEPTION WHEN invalid_table_definition THEN
   );
 
   DROP VIEW IF EXISTS ${quotedView} CASCADE;
-  EXECUTE vsql;
+  EXECUTE vsql;${reassertTargetOptionsSQL}
 
   -- Replay captured dependents. Best-effort: log + continue on failure.
   -- IMPORTANT: the CREATE VIEW and the GRANTs run in SEPARATE inner BEGIN
@@ -399,12 +462,18 @@ EXCEPTION WHEN invalid_table_definition THEN
   -- present in target environment), the just-recreated VIEW would also
   -- get rolled back and stay missing — the exact failure mode this
   -- wrapper exists to prevent.
-  FOR rec IN SELECT schema_name, view_name, relkind, definition, grants_sql FROM _vw_regen_deps ORDER BY depth, view_name LOOP
+  FOR rec IN SELECT schema_name, view_name, relkind, definition, grants_sql, reloptions FROM _vw_regen_deps ORDER BY depth, view_name LOOP
     BEGIN
       IF rec.relkind = 'm' THEN
         EXECUTE 'CREATE MATERIALIZED VIEW ' || quote_ident(rec.schema_name) || '.' || quote_ident(rec.view_name) || ' AS ' || rec.definition;
       ELSE
         EXECUTE 'CREATE VIEW ' || quote_ident(rec.schema_name) || '.' || quote_ident(rec.view_name) || ' AS ' || rec.definition;
+        IF rec.reloptions IS NOT NULL AND array_length(rec.reloptions, 1) > 0 THEN
+          EXECUTE format('ALTER VIEW %I.%I SET (%s)', rec.schema_name, rec.view_name, array_to_string(rec.reloptions, ', '));
+        END IF;
+        IF v_needs_rls_opts AND rec.view_name NOT ILIKE '%_Unfiltered' THEN
+          EXECUTE format('ALTER VIEW %I.%I SET (security_invoker = true, security_barrier = true)', rec.schema_name, rec.view_name);
+        END IF;
       END IF;
     EXCEPTION WHEN OTHERS THEN
       RAISE NOTICE 'Best-effort restore skipped dependent %.%: %', rec.schema_name, rec.view_name, SQLERRM;

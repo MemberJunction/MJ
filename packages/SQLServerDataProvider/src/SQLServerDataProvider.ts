@@ -932,6 +932,18 @@ export class SQLServerDataProvider
     const policyHashes = new Map<string, string | null>();
     const viewHashes = new Map<string, string | null>();
     const indexSigs = new Set<string>();
+    const integrityViolations = new Map<string, string[]>();
+
+    const addIntegrityViolation = (tableKey: string, message: string): void => {
+      let list = integrityViolations.get(tableKey);
+      if (!list) {
+        list = [];
+        integrityViolations.set(tableKey, list);
+      }
+      if (!list.includes(message)) {
+        list.push(message);
+      }
+    };
 
     const loginRows = await queryRunner<{
       current_user_name?: string;
@@ -953,25 +965,107 @@ export class SQLServerDataProvider
     const polRows = await queryRunner<{
       schema_name: string;
       table_name: string;
+      policy_name?: string;
+      is_enabled?: number | boolean;
+      is_schema_bound?: number | boolean;
       fn_definition: string | null;
+      stored_digest?: string | null;
+      live_digest?: string | null;
     }>(
       `SELECT DISTINCT
           s.name AS schema_name,
           t.name AS table_name,
-          m.definition AS fn_definition
+          sp.name AS policy_name,
+          sp.is_enabled AS is_enabled,
+          sp.is_schema_bound AS is_schema_bound,
+          COALESCE(m_read.definition, m_any.definition) AS fn_definition,
+          CAST(ep.value AS NVARCHAR(64)) AS stored_digest,
+          LOWER(CONVERT(VARCHAR(64), HASHBYTES('SHA2_256', ISNULL(
+              CAST(sp.is_enabled AS NVARCHAR(10)) + N'|' + CAST(sp.is_schema_bound AS NVARCHAR(10)) + N'|' +
+              ISNULL((
+                  SELECT STRING_AGG(CAST(p2.predicate_type_desc COLLATE DATABASE_DEFAULT + N':' + ISNULL(p2.operation_desc COLLATE DATABASE_DEFAULT, N'') + N':' + p2.predicate_definition COLLATE DATABASE_DEFAULT AS NVARCHAR(MAX)), N'|')
+                         WITHIN GROUP (ORDER BY p2.predicate_type_desc COLLATE DATABASE_DEFAULT, p2.operation_desc COLLATE DATABASE_DEFAULT, p2.predicate_definition COLLATE DATABASE_DEFAULT)
+                  FROM sys.security_predicates p2
+                  WHERE p2.object_id = sp.object_id
+              ), N'') + N'|' +
+              ISNULL((
+                  SELECT STRING_AGG(CAST(o2.name COLLATE DATABASE_DEFAULT + N'=' + ISNULL(m2.definition COLLATE DATABASE_DEFAULT, N'') AS NVARCHAR(MAX)), N'|')
+                         WITHIN GROUP (ORDER BY o2.name COLLATE DATABASE_DEFAULT)
+                  FROM sys.objects o2
+                  INNER JOIN sys.sql_modules m2 ON m2.object_id = o2.object_id
+                  WHERE o2.schema_id = sp.schema_id AND o2.name LIKE N'fn_rls_' + t.name + N'_%'
+              ), N''),
+              N''
+          )), 2)) AS live_digest
        FROM sys.security_policies sp
        INNER JOIN sys.security_predicates pred ON pred.object_id = sp.object_id
        INNER JOIN sys.tables t ON t.object_id = pred.target_object_id
        INNER JOIN sys.schemas s ON s.schema_id = t.schema_id
-       LEFT JOIN sys.objects fn ON fn.schema_id = s.schema_id AND fn.name = N'fn_rls_' + t.name + N'_read'
-       LEFT JOIN sys.sql_modules m ON m.object_id = fn.object_id
-       WHERE sp.name LIKE N'sp_rls_%' AND sp.is_enabled = 1`
+       LEFT JOIN sys.objects fn_read ON fn_read.schema_id = s.schema_id AND fn_read.name = N'fn_rls_' + t.name + N'_read'
+       LEFT JOIN sys.sql_modules m_read ON m_read.object_id = fn_read.object_id
+       OUTER APPLY (
+           SELECT TOP 1 m3.definition
+           FROM sys.objects o3
+           INNER JOIN sys.sql_modules m3 ON m3.object_id = o3.object_id
+           WHERE o3.schema_id = s.schema_id AND o3.name LIKE N'fn_rls_' + t.name + N'_%'
+           ORDER BY o3.name
+       ) m_any
+       LEFT JOIN sys.extended_properties ep
+           ON ep.class = 1 AND ep.major_id = t.object_id AND ep.minor_id = 0 AND ep.name = N'MJ_RLS_IntegrityDigest'
+       WHERE sp.name LIKE N'sp_rls_%'`
     );
     for (const row of polRows ?? []) {
       const key = `${row.schema_name.toLowerCase()}.${row.table_name.toLowerCase()}`;
       const hash = ExtractRLSRuleHashFromSQL(row.fn_definition);
       if (!policyHashes.has(key) || (policyHashes.get(key) === null && hash !== null)) {
         policyHashes.set(key, hash);
+      }
+      if (row.is_enabled === 0 || row.is_enabled === false) {
+        addIntegrityViolation(key, `Security policy '${row.policy_name ?? 'sp_rls_*'}' on ${key} is disabled (is_enabled = 0)`);
+      }
+      if (row.is_schema_bound === 0 || row.is_schema_bound === false) {
+        addIntegrityViolation(key, `Security policy '${row.policy_name ?? 'sp_rls_*'}' on ${key} does not have SCHEMABINDING enabled`);
+      }
+      if (row.live_digest !== undefined) {
+        const stored = (row.stored_digest ?? '').trim().toLowerCase();
+        const live = (row.live_digest ?? '').trim().toLowerCase();
+        if (!stored) {
+          addIntegrityViolation(key, `Security policy '${row.policy_name ?? 'sp_rls_*'}' on ${key} is missing MJ_RLS_IntegrityDigest`);
+        } else if (live && stored !== live) {
+          addIntegrityViolation(
+            key,
+            `Security policy '${row.policy_name ?? 'sp_rls_*'}' on ${key} predicates or TVF definitions drifted from compiled digest`
+          );
+        }
+      }
+    }
+
+    // Flag any unexpected non-MJ security policy attached to an MJ-protected table.
+    if (policyHashes.size > 0) {
+      const foreignRows = await queryRunner<{
+        schema_name: string;
+        table_name: string;
+        policy_name: string;
+      }>(
+        `SELECT DISTINCT
+            s.name AS schema_name,
+            t.name AS table_name,
+            sp.name AS policy_name
+         FROM sys.security_policies sp
+         INNER JOIN sys.security_predicates pred ON pred.object_id = sp.object_id
+         INNER JOIN sys.tables t ON t.object_id = pred.target_object_id
+         INNER JOIN sys.schemas s ON s.schema_id = t.schema_id
+         WHERE sp.name NOT LIKE N'sp_rls_%'
+           AND EXISTS (
+               SELECT 1
+               FROM sys.security_policies mj_sp
+               INNER JOIN sys.security_predicates mj_pred ON mj_pred.object_id = mj_sp.object_id
+               WHERE mj_sp.name LIKE N'sp_rls_%' AND mj_pred.target_object_id = t.object_id
+           )`
+      );
+      for (const row of foreignRows ?? []) {
+        const key = `${row.schema_name.toLowerCase()}.${row.table_name.toLowerCase()}`;
+        addIntegrityViolation(key, `Unexpected non-MJ security policy '${row.policy_name}' attached to ${key}`);
       }
     }
 
@@ -1040,6 +1134,7 @@ export class SQLServerDataProvider
       PolicyHashes: policyHashes,
       ViewHashes: viewHashes,
       ExistingIndexSignatures: indexSigs,
+      IntegrityViolationsByTable: integrityViolations,
       GrantBypassHint: grantBypassHint,
       ...(catalogWarning ? { CatalogWarning: catalogWarning } : {}),
     };
