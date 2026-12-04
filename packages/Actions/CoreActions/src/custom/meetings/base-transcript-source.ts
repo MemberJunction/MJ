@@ -18,6 +18,7 @@ import {
 import { type ParsedTranscript, type TranscriptFormat } from './transcript-parsing';
 import {
     DefaultTranscriptPersistenceStore,
+    type ExistingTranscriptLookupResult,
     type ITranscriptPersistenceStore,
 } from './transcript-persistence-store';
 
@@ -50,6 +51,19 @@ export class TranscriptAuthorizationError extends Error {
         super(message);
         this.name = 'TranscriptAuthorizationError';
     }
+}
+
+/**
+ * Authoritative platform meeting instance pinned once per retrieval so organization-wide
+ * host/attendee authorization (`FetchMeetingParticipants`) and transcript discovery/download
+ * (`FindTranscript` / `FetchTranscript`) are strictly bound to the exact same meeting occurrence
+ * (preventing recurring-meeting or PMI occurrence mismatch).
+ */
+export interface PinnedMeetingInstance {
+    /** Exact occurrence/instance identifier (Zoom recording UUID, Teams onlineMeeting ID, Google Meet conferenceRecord name). */
+    InstanceID: string;
+    /** Optional meeting title returned by the provider when resolving the instance. */
+    Title?: string | null;
 }
 
 /**
@@ -287,26 +301,49 @@ export abstract class BaseTranscriptSource {
     }
 
     /**
+     * Resolves and pins the exact meeting occurrence/instance ONCE before org-credential
+     * authorization and transcript retrieval so recurring meetings or PMIs can never authorize
+     * against one occurrence while downloading another.
+     *
+     * Return `null` when the target meeting instance/recording does not exist yet (triggers
+     * bounded retry). Concrete platform drivers (`ZoomTranscriptSource`, `TeamsTranscriptSource`,
+     * `GoogleMeetTranscriptSource`) override this method to pin their occurrence identifier.
+     */
+    protected async ResolveMeetingInstance(
+        request: TranscriptMeetingRequest,
+        _credential: ResolvedMeetingCredential | null,
+        _contextUser: UserInfo
+    ): Promise<PinnedMeetingInstance | null> {
+        return {
+            InstanceID: request.ExternalMeetingID?.trim() || request.JoinUrl?.trim() || 'default',
+            Title: request.Title ?? null,
+        };
+    }
+
+    /**
      * Authoritative host/attendee participant lookup called ONLY by {@link BaseTranscriptSource}
      * when retrieving under an organization-wide credential (`Mode === 'OrgCredential'`).
      *
-     * Implementations MUST return participants from the platform API itself (never blindly echoing
-     * unverified caller-supplied attendee arrays). Returning an empty array fails closed.
+     * Implementations MUST query the platform API for the exact `pinnedInstance` (never blindly
+     * echoing unverified caller-supplied attendee arrays or querying an ambiguous recurring ID).
+     * Returning an empty array fails closed.
      */
     protected abstract FetchMeetingParticipants(
         request: TranscriptMeetingRequest,
         credential: ResolvedMeetingCredential,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        pinnedInstance: PinnedMeetingInstance | null
     ): Promise<readonly MeetingParticipantInfo[]>;
 
     /**
-     * Checks whether a completed transcript is ready for the meeting.
+     * Checks whether a completed transcript is ready for the pinned meeting instance.
      * Return `null` when the transcript is not yet generated so base-class retry applies.
      */
     protected abstract FindTranscript(
         request: TranscriptMeetingRequest,
         credential: ResolvedMeetingCredential | null,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        pinnedInstance: PinnedMeetingInstance | null
     ): Promise<TranscriptSourceReference | null>;
 
     /**
@@ -339,6 +376,10 @@ export abstract class BaseTranscriptSource {
 
         let credential: ResolvedMeetingCredential | null = null;
         let credentialMode: ResolvedCredentialMode | 'LocalFile' | null = null;
+
+        const retryConfig = this.normalizeRetryOptions(options.Retry);
+        let pinnedInstance: PinnedMeetingInstance | null = null;
+        let attempts = 0;
 
         if (this.RequiresProviderCredentials) {
             if (!provider) {
@@ -381,28 +422,69 @@ export abstract class BaseTranscriptSource {
             }
             credentialMode = credential.Mode;
 
-            // MANDATORY BASE-CLASS AUTHORIZATION GATE under organization-wide credentials.
-            // Runs BEFORE FindTranscript, BEFORE FetchTranscript, and BEFORE any DB write.
+            // Pin the exact meeting occurrence ONCE (with bounded retry if recording/instance is not ready yet)
+            for (let attempt = 1; attempt <= retryConfig.MaxAttempts; attempt++) {
+                attempts = attempt;
+                pinnedInstance = await this.ResolveMeetingInstance(request, credential, contextUser);
+                if (pinnedInstance) {
+                    break;
+                }
+                if (attempt < retryConfig.MaxAttempts) {
+                    const rawDelay =
+                        retryConfig.InitialDelayMs * Math.pow(retryConfig.BackoffMultiplier, attempt - 1);
+                    const delayMs = Math.min(retryConfig.MaxDelayMs, Math.max(0, Math.round(rawDelay)));
+                    if (delayMs > 0) {
+                        await retryConfig.Sleep(delayMs);
+                    }
+                }
+            }
+
+            if (!pinnedInstance) {
+                return {
+                    Status: 'NotReady',
+                    TranscriptID: null,
+                    TranscriptionRunID: null,
+                    MeetingProviderID: provider.ID,
+                    ExternalTranscriptKey: null,
+                    CredentialMode: credentialMode,
+                    Deduplicated: false,
+                    SegmentCount: 0,
+                    WordCount: 0,
+                    DurationMs: null,
+                    Speakers: [],
+                    PlainText: null,
+                    Attempts: attempts,
+                    Message: `Meeting instance or transcript is not ready yet on '${this.ProviderDisplayName}' after ${attempts} attempt(s).`,
+                };
+            }
+
+            // MANDATORY BASE-CLASS AUTHORIZATION GATE under organization-wide credentials,
+            // strictly bound to `pinnedInstance`. Runs BEFORE FindTranscript, BEFORE DB dedup,
+            // BEFORE FetchTranscript, and BEFORE any DB write.
             if (credential.Mode === 'OrgCredential') {
-                await this.enforceOrgCredentialParticipantAuthorization(request, credential, contextUser);
+                await this.enforceOrgCredentialParticipantAuthorization(
+                    request,
+                    credential,
+                    contextUser,
+                    pinnedInstance
+                );
             }
         } else {
             credentialMode = 'LocalFile';
         }
 
-        // Capped exponential-backoff polling loop for transcript readiness
-        const retryConfig = this.normalizeRetryOptions(options.Retry);
+        // Capped exponential-backoff polling loop for transcript readiness on the pinned instance
         let reference: TranscriptSourceReference | null = null;
-        let attempts = 0;
-
-        for (let attempt = 1; attempt <= retryConfig.MaxAttempts; attempt++) {
-            attempts = attempt;
-            reference = await this.FindTranscript(request, credential, contextUser);
+        const remainingAttempts = Math.max(1, retryConfig.MaxAttempts - Math.max(0, attempts - 1));
+        for (let pollAttempt = 1; pollAttempt <= remainingAttempts; pollAttempt++) {
+            attempts = this.RequiresProviderCredentials ? Math.max(attempts, pollAttempt) : pollAttempt;
+            reference = await this.FindTranscript(request, credential, contextUser, pinnedInstance);
             if (reference) {
                 break;
             }
-            if (attempt < retryConfig.MaxAttempts) {
-                const rawDelay = retryConfig.InitialDelayMs * Math.pow(retryConfig.BackoffMultiplier, attempt - 1);
+            if (pollAttempt < remainingAttempts) {
+                const rawDelay =
+                    retryConfig.InitialDelayMs * Math.pow(retryConfig.BackoffMultiplier, pollAttempt - 1);
                 const delayMs = Math.min(retryConfig.MaxDelayMs, Math.max(0, Math.round(rawDelay)));
                 if (delayMs > 0) {
                     await retryConfig.Sleep(delayMs);
@@ -435,8 +517,11 @@ export abstract class BaseTranscriptSource {
                 ? clampExternalKey(reference.ExternalTranscriptKey)
                 : null;
 
-        // Idempotent deduplication check BEFORE downloading full transcript payload
+        // Idempotent deduplication check BEFORE downloading full transcript payload.
+        // Strictly honors Transcript.Status so Failed / in-flight Processing rows are NEVER returned as 'Ready'.
         let persistExternalKey = canonicalExternalKey;
+        let existingFailedTranscriptId: string | null = null;
+
         if (effectiveProviderId && canonicalExternalKey) {
             const existingCanonical = await persistenceStore.FindExistingByExternalKey(
                 effectiveProviderId,
@@ -446,52 +531,42 @@ export abstract class BaseTranscriptSource {
 
             if (existingCanonical) {
                 if (existingCanonical.CanCallerRead) {
-                    return {
-                        Status: 'Ready',
-                        TranscriptID: existingCanonical.TranscriptID,
-                        TranscriptionRunID: existingCanonical.TranscriptionRunID,
-                        MeetingProviderID: effectiveProviderId,
-                        ExternalTranscriptKey: canonicalExternalKey,
-                        CredentialMode: credentialMode,
-                        Deduplicated: true,
-                        SegmentCount: existingCanonical.SegmentCount,
-                        WordCount: existingCanonical.WordCount,
-                        DurationMs: existingCanonical.DurationMs,
-                        Speakers: existingCanonical.Speakers,
-                        PlainText: existingCanonical.PlainText,
-                        Attempts: attempts,
-                        Message: `Returned existing transcript '${existingCanonical.TranscriptID}' (idempotent match).`,
-                    };
+                    const handled = this.handleExistingReadableTranscript(
+                        existingCanonical,
+                        effectiveProviderId,
+                        canonicalExternalKey,
+                        credentialMode,
+                        attempts
+                    );
+                    if (handled.ImmediateResult) {
+                        return handled.ImmediateResult;
+                    }
+                    existingFailedTranscriptId = handled.ResumeFailedTranscriptID;
+                } else {
+                    // Another user holds a Private copy under the canonical key.
+                    // Never leak that row or its existence; check/persist caller's own Private copy
+                    // under a deterministic owner-scoped idempotency key.
+                    const ownerScopedKey = buildOwnerScopedExternalKey(canonicalExternalKey, contextUser.ID);
+                    const existingOwnerCopy = await persistenceStore.FindExistingByExternalKey(
+                        effectiveProviderId,
+                        ownerScopedKey,
+                        contextUser
+                    );
+                    if (existingOwnerCopy && existingOwnerCopy.CanCallerRead) {
+                        const handledOwner = this.handleExistingReadableTranscript(
+                            existingOwnerCopy,
+                            effectiveProviderId,
+                            ownerScopedKey,
+                            credentialMode,
+                            attempts
+                        );
+                        if (handledOwner.ImmediateResult) {
+                            return handledOwner.ImmediateResult;
+                        }
+                        existingFailedTranscriptId = handledOwner.ResumeFailedTranscriptID;
+                    }
+                    persistExternalKey = ownerScopedKey;
                 }
-
-                // Another user holds a Private copy under the canonical key.
-                // Never leak that row or its existence; check/persist caller's own Private copy
-                // under a deterministic owner-scoped idempotency key.
-                const ownerScopedKey = buildOwnerScopedExternalKey(canonicalExternalKey, contextUser.ID);
-                const existingOwnerCopy = await persistenceStore.FindExistingByExternalKey(
-                    effectiveProviderId,
-                    ownerScopedKey,
-                    contextUser
-                );
-                if (existingOwnerCopy && existingOwnerCopy.CanCallerRead) {
-                    return {
-                        Status: 'Ready',
-                        TranscriptID: existingOwnerCopy.TranscriptID,
-                        TranscriptionRunID: existingOwnerCopy.TranscriptionRunID,
-                        MeetingProviderID: effectiveProviderId,
-                        ExternalTranscriptKey: ownerScopedKey,
-                        CredentialMode: credentialMode,
-                        Deduplicated: true,
-                        SegmentCount: existingOwnerCopy.SegmentCount,
-                        WordCount: existingOwnerCopy.WordCount,
-                        DurationMs: existingOwnerCopy.DurationMs,
-                        Speakers: existingOwnerCopy.Speakers,
-                        PlainText: existingOwnerCopy.PlainText,
-                        Attempts: attempts,
-                        Message: `Returned existing user-scoped transcript '${existingOwnerCopy.TranscriptID}' (idempotent match).`,
-                    };
-                }
-                persistExternalKey = ownerScopedKey;
             }
         }
 
@@ -510,6 +585,7 @@ export abstract class BaseTranscriptSource {
         };
 
         const persisted = await persistenceStore.PersistTranscript({
+            ExistingFailedTranscriptID: existingFailedTranscriptId,
             Title: truncateTitle(reference.Title ?? request.Title, `${this.ProviderDisplayName} Transcript`),
             SourceKind: this.TranscriptSourceKind,
             OwnerUserID: contextUser.ID,
@@ -543,13 +619,79 @@ export abstract class BaseTranscriptSource {
     }
 
     /**
+     * Evaluates a caller-readable existing transcript row strictly by `Status` and
+     * `TranscriptionRunID`:
+     * - `'Ready'` + active run -> idempotent hit
+     * - `'Processing' | 'Pending' | 'Streaming'` -> return `'NotReady'` (never false `'Ready'`)
+     * - `'Failed'` -> resume non-destructively into the same Transcript with `RunNumber + 1`
+     */
+    private handleExistingReadableTranscript(
+        existing: ExistingTranscriptLookupResult,
+        meetingProviderId: string,
+        externalKey: string,
+        credentialMode: ResolvedCredentialMode | 'LocalFile' | null,
+        attempts: number
+    ): { ImmediateResult: PersistedTranscriptResult | null; ResumeFailedTranscriptID: string | null } {
+        if (existing.Status === 'Ready' && existing.TranscriptionRunID) {
+            return {
+                ImmediateResult: {
+                    Status: 'Ready',
+                    TranscriptID: existing.TranscriptID,
+                    TranscriptionRunID: existing.TranscriptionRunID,
+                    MeetingProviderID: meetingProviderId,
+                    ExternalTranscriptKey: externalKey,
+                    CredentialMode: credentialMode,
+                    Deduplicated: true,
+                    SegmentCount: existing.SegmentCount,
+                    WordCount: existing.WordCount,
+                    DurationMs: existing.DurationMs,
+                    Speakers: existing.Speakers,
+                    PlainText: existing.PlainText,
+                    Attempts: attempts,
+                    Message: `Returned existing transcript '${existing.TranscriptID}' (idempotent match).`,
+                },
+                ResumeFailedTranscriptID: null,
+            };
+        }
+
+        if (existing.Status === 'Failed') {
+            return {
+                ImmediateResult: null,
+                ResumeFailedTranscriptID: existing.TranscriptID,
+            };
+        }
+
+        // Pending / Processing / Streaming (or Ready missing ActiveTranscriptionRunID) -> still in progress
+        return {
+            ImmediateResult: {
+                Status: 'NotReady',
+                TranscriptID: existing.TranscriptID,
+                TranscriptionRunID: existing.TranscriptionRunID,
+                MeetingProviderID: meetingProviderId,
+                ExternalTranscriptKey: externalKey,
+                CredentialMode: credentialMode,
+                Deduplicated: false,
+                SegmentCount: 0,
+                WordCount: 0,
+                DurationMs: null,
+                Speakers: [],
+                PlainText: null,
+                Attempts: attempts,
+                Message: `Transcript '${existing.TranscriptID}' is currently in status '${existing.Status}' and not yet ready.`,
+            },
+            ResumeFailedTranscriptID: null,
+        };
+    }
+
+    /**
      * Non-overridable fail-closed host/attendee check enforced by {@link BaseTranscriptSource}
      * whenever an organization-wide credential is used.
      */
     private async enforceOrgCredentialParticipantAuthorization(
         request: TranscriptMeetingRequest,
         credential: ResolvedMeetingCredential,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        pinnedInstance: PinnedMeetingInstance | null
     ): Promise<void> {
         const callerEmail = normalizeEmail(contextUser.Email);
         if (!callerEmail) {
@@ -558,7 +700,12 @@ export abstract class BaseTranscriptSource {
             );
         }
 
-        const participants = await this.FetchMeetingParticipants(request, credential, contextUser);
+        const participants = await this.FetchMeetingParticipants(
+            request,
+            credential,
+            contextUser,
+            pinnedInstance
+        );
         if (!participants || participants.length === 0) {
             throw new TranscriptAuthorizationError(
                 `Access denied: unable to verify host or attendee membership on '${this.ProviderDisplayName}' using organization-wide credentials.`
@@ -744,7 +891,28 @@ export async function RetrieveMeetingTranscript(
         };
     }
 
-    const driverKey = request.DriverClassOverride?.trim() || provider.TranscriptDriverClass?.trim();
+    const configuredDriverKey = provider.TranscriptDriverClass?.trim() || null;
+    const requestedOverride = request.DriverClassOverride?.trim() || null;
+    if (requestedOverride && configuredDriverKey && requestedOverride !== configuredDriverKey) {
+        return {
+            Status: 'UnsupportedProvider',
+            TranscriptID: null,
+            TranscriptionRunID: null,
+            MeetingProviderID: provider.ID,
+            ExternalTranscriptKey: null,
+            CredentialMode: null,
+            Deduplicated: false,
+            SegmentCount: 0,
+            WordCount: 0,
+            DurationMs: null,
+            Speakers: [],
+            PlainText: null,
+            Attempts: 0,
+            Message: `DriverClassOverride '${requestedOverride}' does not match configured driver '${configuredDriverKey}' for provider '${provider.Name}'.`,
+        };
+    }
+
+    const driverKey = configuredDriverKey;
     if (!driverKey) {
         return {
             Status: 'UnsupportedProvider',

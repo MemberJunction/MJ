@@ -5,6 +5,7 @@ import { FileStorageEngine } from '@memberjunction/storage';
 import {
     BaseTranscriptSource,
     type MeetingParticipantInfo,
+    type PinnedMeetingInstance,
     type TranscriptFetchPayload,
     type TranscriptMeetingRequest,
     type TranscriptSourceReference,
@@ -13,6 +14,8 @@ import type { ResolvedMeetingCredential } from './meeting-provider-credentials';
 import { NormalizeTranscriptText } from './transcript-parsing';
 
 const FILES_ENTITY_NAME = 'MJ: Files' as const;
+/** Upper bound (10 MiB) on attached transcript file downloads to prevent unbounded memory growth. */
+const MAX_ATTACHED_TRANSCRIPT_BYTES = 10 * 1024 * 1024;
 
 /**
  * Attached-file transcript source (`BaseTranscriptSource`) moved into MJ Core.
@@ -51,7 +54,8 @@ export class AttachedFileTranscriptSource extends BaseTranscriptSource {
     protected override async FetchMeetingParticipants(
         _request: TranscriptMeetingRequest,
         _credential: ResolvedMeetingCredential,
-        _contextUser: UserInfo
+        _contextUser: UserInfo,
+        _pinnedInstance: PinnedMeetingInstance | null
     ): Promise<readonly MeetingParticipantInfo[]> {
         // Attached files never use organization-wide meeting provider credentials;
         // access control is enforced directly by loading MJ: Files as contextUser.
@@ -61,7 +65,8 @@ export class AttachedFileTranscriptSource extends BaseTranscriptSource {
     protected override async FindTranscript(
         request: TranscriptMeetingRequest,
         _credential: ResolvedMeetingCredential | null,
-        _contextUser: UserInfo
+        _contextUser: UserInfo,
+        _pinnedInstance: PinnedMeetingInstance | null
     ): Promise<TranscriptSourceReference | null> {
         const fileId = request.TranscriptFileID?.trim() || null;
         const inlineContent = request.InlineContent?.trim() || null;
@@ -154,26 +159,21 @@ export class AttachedFileTranscriptSource extends BaseTranscriptSource {
             this.metadataProvider
         );
 
-        if (resolved) {
-            const bytes = await resolved.Driver.GetObject({ fullPath: resolved.ObjectKey });
-            if (bytes && bytes.byteLength > 0) {
-                return { text: new TextDecoder('utf-8').decode(bytes), contentType };
-            }
+        // Fail closed when ResolveFileObject cannot authorize a storage account for this file's provider:
+        // NEVER fall back to an unrelated default storage account or bypass ResolveFileObject's ACL gates.
+        if (!resolved) {
+            return { text: null, contentType };
         }
 
-        if (fileEntity.ProviderKey) {
-            const accounts = FileStorageEngine.Instance.GetAccountsByProviderID(fileEntity.ProviderID);
-            const accountId =
-                accounts[0]?.ID ?? FileStorageEngine.Instance.ResolveStorageAccount()?.account.ID;
-            if (accountId) {
-                const driver = await FileStorageEngine.Instance.GetDriver(accountId, contextUser);
-                const bytes = await driver.GetObject({ fullPath: fileEntity.ProviderKey });
-                if (bytes && bytes.byteLength > 0) {
-                    return { text: new TextDecoder('utf-8').decode(bytes), contentType };
-                }
-            }
+        const bytes = await resolved.Driver.GetObject({ fullPath: resolved.ObjectKey });
+        if (!bytes || bytes.byteLength === 0) {
+            return { text: null, contentType };
         }
-
-        return { text: null, contentType };
+        if (bytes.byteLength > MAX_ATTACHED_TRANSCRIPT_BYTES) {
+            throw new Error(
+                `Attached transcript file '${fileId}' exceeds maximum supported size (${MAX_ATTACHED_TRANSCRIPT_BYTES} bytes).`
+            );
+        }
+        return { text: new TextDecoder('utf-8').decode(bytes), contentType };
     }
 }

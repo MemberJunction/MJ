@@ -4,6 +4,7 @@ import { RegisterClass } from '@memberjunction/global';
 import {
     BaseTranscriptSource,
     type MeetingParticipantInfo,
+    type PinnedMeetingInstance,
     type TranscriptFetchPayload,
     type TranscriptMeetingRequest,
     type TranscriptSourceReference,
@@ -130,6 +131,7 @@ function assertTrustedGraphUrl(rawUrl: string): URL {
 @RegisterClass(BaseTranscriptSource, 'TeamsTranscriptSource')
 export class TeamsTranscriptSource extends BaseTranscriptSource {
     private readonly contentTargetsByRef = new Map<string, CachedTeamsTranscriptTarget>();
+    private readonly pinnedMeetingsById = new Map<string, { meeting: GraphOnlineMeeting; userScopePath: string }>();
 
     public override get SourceKey(): string {
         return 'TeamsTranscriptSource';
@@ -139,21 +141,45 @@ export class TeamsTranscriptSource extends BaseTranscriptSource {
         return 'Microsoft Teams';
     }
 
-    protected override async FetchMeetingParticipants(
+    protected override async ResolveMeetingInstance(
         request: TranscriptMeetingRequest,
-        credential: ResolvedMeetingCredential,
+        credential: ResolvedMeetingCredential | null,
         contextUser: UserInfo
-    ): Promise<readonly MeetingParticipantInfo[]> {
+    ): Promise<PinnedMeetingInstance | null> {
+        if (!credential) {
+            return null;
+        }
         const accessToken = await this.getAccessToken(credential);
         const userScopePath = this.resolveGraphUserPath(request, credential, contextUser);
         if (!userScopePath) {
-            return [];
+            return null;
         }
-
         const meeting = await this.resolveOnlineMeeting(request, userScopePath, accessToken);
-        if (!meeting) {
+        if (!meeting?.id) {
+            return null;
+        }
+        this.pinnedMeetingsById.set(meeting.id, { meeting, userScopePath });
+        return {
+            InstanceID: meeting.id,
+            Title: meeting.subject ?? request.Title ?? null,
+        };
+    }
+
+    protected override async FetchMeetingParticipants(
+        _request: TranscriptMeetingRequest,
+        credential: ResolvedMeetingCredential,
+        _contextUser: UserInfo,
+        pinnedInstance: PinnedMeetingInstance | null
+    ): Promise<readonly MeetingParticipantInfo[]> {
+        if (!pinnedInstance?.InstanceID) {
             return [];
         }
+        const pinned = this.pinnedMeetingsById.get(pinnedInstance.InstanceID);
+        if (!pinned) {
+            return [];
+        }
+        const { meeting, userScopePath } = pinned;
+        const accessToken = await this.getAccessToken(credential);
 
         const participants: MeetingParticipantInfo[] = [];
         const seenEmails = new Set<string>();
@@ -228,22 +254,20 @@ export class TeamsTranscriptSource extends BaseTranscriptSource {
     protected override async FindTranscript(
         request: TranscriptMeetingRequest,
         credential: ResolvedMeetingCredential | null,
-        contextUser: UserInfo
+        _contextUser: UserInfo,
+        pinnedInstance: PinnedMeetingInstance | null
     ): Promise<TranscriptSourceReference | null> {
-        if (!credential) {
+        if (!credential || !pinnedInstance?.InstanceID) {
             return null;
         }
 
+        const pinned = this.pinnedMeetingsById.get(pinnedInstance.InstanceID);
+        if (!pinned?.meeting.id) {
+            return null;
+        }
+
+        const { meeting, userScopePath } = pinned;
         const accessToken = await this.getAccessToken(credential);
-        const userScopePath = this.resolveGraphUserPath(request, credential, contextUser);
-        if (!userScopePath) {
-            return null;
-        }
-
-        const meeting = await this.resolveOnlineMeeting(request, userScopePath, accessToken);
-        if (!meeting?.id) {
-            return null;
-        }
 
         const transcriptsUrl = `${GRAPH_API_BASE}/${userScopePath}/onlineMeetings/${encodeURIComponent(meeting.id)}/transcripts`;
         const response = await fetch(transcriptsUrl, {

@@ -5,6 +5,7 @@ import { RegisterClass } from '@memberjunction/global';
 import {
     BaseTranscriptSource,
     type MeetingParticipantInfo,
+    type PinnedMeetingInstance,
     type TranscriptFetchPayload,
     type TranscriptMeetingRequest,
     type TranscriptSourceReference,
@@ -44,13 +45,6 @@ interface ZoomRecordingsResponse {
     recording_files?: ZoomRecordingFile[];
 }
 
-interface ZoomMeetingDetailsResponse {
-    id?: number | string;
-    topic?: string;
-    host_id?: string;
-    host_email?: string;
-}
-
 interface ZoomUserDetailsResponse {
     id?: string;
     email?: string;
@@ -73,6 +67,37 @@ interface ZoomPastParticipantsResponse {
 interface ZoomCachedToken {
     accessToken: string;
     expiresAtMs: number;
+}
+
+interface ZoomPastMeetingDetailsResponse {
+    uuid?: string;
+    id?: number | string;
+    topic?: string;
+    host_id?: string;
+    user_email?: string;
+    host_email?: string;
+}
+
+interface ZoomCachedRecordingInstance {
+    meetingId: string;
+    instanceUuid: string;
+    topic: string | null;
+    hostEmail: string | null;
+    durationMinutes: number | null;
+    transcriptFile: ZoomRecordingFile;
+    trustedDownloadUrl: string;
+}
+
+/**
+ * Encodes a Zoom meeting instance UUID for path parameters: Zoom requires double URL-encoding
+ * whenever a UUID begins with `/` or contains `//`.
+ */
+export function EncodeZoomMeetingUuid(uuid: string): string {
+    const trimmed = uuid.trim();
+    if (trimmed.startsWith('/') || trimmed.includes('//')) {
+        return encodeURIComponent(encodeURIComponent(trimmed));
+    }
+    return encodeURIComponent(trimmed);
 }
 
 const zoomS2STokenCache = new Map<string, ZoomCachedToken>();
@@ -129,6 +154,7 @@ function assertTrustedZoomDownloadUrl(rawUrl: string): URL {
 @RegisterClass(BaseTranscriptSource, 'ZoomTranscriptSource')
 export class ZoomTranscriptSource extends BaseTranscriptSource {
     private readonly downloadUrlsByRef = new Map<string, string>();
+    private readonly pinnedRecordingsByUuid = new Map<string, ZoomCachedRecordingInstance>();
 
     public override get SourceKey(): string {
         return 'ZoomTranscriptSource';
@@ -138,120 +164,16 @@ export class ZoomTranscriptSource extends BaseTranscriptSource {
         return 'Zoom';
     }
 
-    protected override async FetchMeetingParticipants(
-        request: TranscriptMeetingRequest,
-        credential: ResolvedMeetingCredential,
-        _contextUser: UserInfo
-    ): Promise<readonly MeetingParticipantInfo[]> {
-        const zoomMeetingId = this.resolveZoomMeetingId(request);
-        if (!zoomMeetingId) {
-            return [];
-        }
-
-        const accessToken = await this.getAccessToken(credential);
-        const participants: MeetingParticipantInfo[] = [];
-        const seenEmails = new Set<string>();
-
-        const addParticipant = (info: MeetingParticipantInfo): void => {
-            const emailLower = info.Email?.trim().toLowerCase() ?? '';
-            if (emailLower && seenEmails.has(emailLower)) {
-                return;
-            }
-            if (emailLower) {
-                seenEmails.add(emailLower);
-            }
-            participants.push(info);
-        };
-
-        // 1. Query meeting metadata to retrieve the authoritative host_email / host_id
-        const meetingResp = await fetch(`${ZOOM_API_BASE}/meetings/${encodeURIComponent(zoomMeetingId)}`, {
-            method: 'GET',
-            headers: {
-                Authorization: `Bearer ${accessToken}`,
-                Accept: 'application/json',
-            },
-            signal: AbortSignal.timeout(ZOOM_REQUEST_TIMEOUT_MS),
-        });
-
-        if (meetingResp.ok) {
-            const meetingData = (await meetingResp.json()) as ZoomMeetingDetailsResponse;
-            let hostEmail = meetingData.host_email?.trim() || null;
-            if (!hostEmail && meetingData.host_id) {
-                const userResp = await fetch(
-                    `${ZOOM_API_BASE}/users/${encodeURIComponent(meetingData.host_id)}`,
-                    {
-                        method: 'GET',
-                        headers: {
-                            Authorization: `Bearer ${accessToken}`,
-                            Accept: 'application/json',
-                        },
-                        signal: AbortSignal.timeout(ZOOM_REQUEST_TIMEOUT_MS),
-                    }
-                );
-                if (userResp.ok) {
-                    const hostUser = (await userResp.json()) as ZoomUserDetailsResponse;
-                    hostEmail = hostUser.email?.trim() || null;
-                }
-            }
-            if (hostEmail) {
-                addParticipant({
-                    Email: hostEmail,
-                    ExternalUserID: meetingData.host_id ?? null,
-                    Role: 'Host',
-                });
-            }
-        }
-
-        // 2. Paginate past_meetings participants to capture all attendees with emails
-        let nextPageToken: string | undefined;
-        for (let page = 0; page < ZOOM_MAX_PARTICIPANT_PAGES; page++) {
-            const query = new URLSearchParams({ page_size: '300' });
-            if (nextPageToken) {
-                query.set('next_page_token', nextPageToken);
-            }
-            const partResp = await fetch(
-                `${ZOOM_API_BASE}/past_meetings/${encodeURIComponent(zoomMeetingId)}/participants?${query.toString()}`,
-                {
-                    method: 'GET',
-                    headers: {
-                        Authorization: `Bearer ${accessToken}`,
-                        Accept: 'application/json',
-                    },
-                    signal: AbortSignal.timeout(ZOOM_REQUEST_TIMEOUT_MS),
-                }
-            );
-
-            if (!partResp.ok) {
-                break;
-            }
-
-            const data = (await partResp.json()) as ZoomPastParticipantsResponse;
-            for (const p of data.participants ?? []) {
-                const email = p.user_email?.trim() || null;
-                if (email) {
-                    addParticipant({
-                        Email: email,
-                        DisplayName: p.name?.trim() || null,
-                        ExternalUserID: p.id ?? p.user_id ?? null,
-                        Role: 'Attendee',
-                    });
-                }
-            }
-
-            if (!data.next_page_token) {
-                break;
-            }
-            nextPageToken = data.next_page_token;
-        }
-
-        return participants;
-    }
-
-    protected override async FindTranscript(
+    /**
+     * Resolves the exact recorded Zoom occurrence UUID ONCE before authorization so recurring
+     * meetings and Personal Meeting IDs always check participants against the exact recorded
+     * occurrence (never the ambiguous latest numeric meeting occurrence).
+     */
+    protected override async ResolveMeetingInstance(
         request: TranscriptMeetingRequest,
         credential: ResolvedMeetingCredential | null,
         _contextUser: UserInfo
-    ): Promise<TranscriptSourceReference | null> {
+    ): Promise<PinnedMeetingInstance | null> {
         if (!credential) {
             return null;
         }
@@ -262,7 +184,10 @@ export class ZoomTranscriptSource extends BaseTranscriptSource {
         }
 
         const accessToken = await this.getAccessToken(credential);
-        const url = `${ZOOM_API_BASE}/meetings/${encodeURIComponent(zoomMeetingId)}/recordings`;
+        const pathParam = /^\d{9,12}$/.test(zoomMeetingId)
+            ? encodeURIComponent(zoomMeetingId)
+            : EncodeZoomMeetingUuid(zoomMeetingId);
+        const url = `${ZOOM_API_BASE}/meetings/${pathParam}/recordings`;
         const response = await fetch(url, {
             method: 'GET',
             headers: {
@@ -303,25 +228,183 @@ export class ZoomTranscriptSource extends BaseTranscriptSource {
             return null;
         }
 
-        // Validate download URL host immediately before caching
+        // Require an exact occurrence UUID under OrgCredential; fail closed if Zoom omitted `uuid`.
+        const instanceUuid = data.uuid?.trim() || (!/^\d{9,12}$/.test(zoomMeetingId) ? zoomMeetingId : '');
+        if (!instanceUuid) {
+            return null;
+        }
+
         const trustedDownloadUrl = assertTrustedZoomDownloadUrl(transcriptFile.download_url).toString();
-        const refKey = transcriptFile.id
-            ? `zoom:${zoomMeetingId}:${transcriptFile.id}`
-            : `zoom:${zoomMeetingId}:${data.uuid ?? 'transcript'}`;
-        this.downloadUrlsByRef.set(refKey, trustedDownloadUrl);
+        this.pinnedRecordingsByUuid.set(instanceUuid, {
+            meetingId: String(data.id ?? zoomMeetingId),
+            instanceUuid,
+            topic: data.topic ?? request.Title ?? null,
+            hostEmail: data.host_email?.trim() || null,
+            durationMinutes: typeof data.duration === 'number' && data.duration > 0 ? data.duration : null,
+            transcriptFile,
+            trustedDownloadUrl,
+        });
+
+        return {
+            InstanceID: instanceUuid,
+            Title: data.topic ?? request.Title ?? null,
+        };
+    }
+
+    protected override async FetchMeetingParticipants(
+        _request: TranscriptMeetingRequest,
+        credential: ResolvedMeetingCredential,
+        _contextUser: UserInfo,
+        pinnedInstance: PinnedMeetingInstance | null
+    ): Promise<readonly MeetingParticipantInfo[]> {
+        // Strictly bind org-credential authorization to the exact recorded occurrence UUID.
+        const instanceUuid = pinnedInstance?.InstanceID?.trim();
+        if (!instanceUuid) {
+            return [];
+        }
+
+        const encodedUuid = EncodeZoomMeetingUuid(instanceUuid);
+        const accessToken = await this.getAccessToken(credential);
+        const participants: MeetingParticipantInfo[] = [];
+        const seenEmails = new Set<string>();
+
+        const addParticipant = (info: MeetingParticipantInfo): void => {
+            const emailLower = info.Email?.trim().toLowerCase() ?? '';
+            if (emailLower && seenEmails.has(emailLower)) {
+                return;
+            }
+            if (emailLower) {
+                seenEmails.add(emailLower);
+            }
+            participants.push(info);
+        };
+
+        const cachedRecording = this.pinnedRecordingsByUuid.get(instanceUuid);
+        if (cachedRecording?.hostEmail) {
+            addParticipant({
+                Email: cachedRecording.hostEmail,
+                Role: 'Host',
+            });
+        }
+
+        // 1. Query the exact past meeting occurrence metadata for authoritative host email
+        const pastMeetingResp = await fetch(`${ZOOM_API_BASE}/past_meetings/${encodedUuid}`, {
+            method: 'GET',
+            headers: {
+                Authorization: `Bearer ${accessToken}`,
+                Accept: 'application/json',
+            },
+            signal: AbortSignal.timeout(ZOOM_REQUEST_TIMEOUT_MS),
+        });
+
+        if (pastMeetingResp.ok) {
+            const pastData = (await pastMeetingResp.json()) as ZoomPastMeetingDetailsResponse;
+            let hostEmail = pastData.user_email?.trim() || pastData.host_email?.trim() || null;
+            if (!hostEmail && pastData.host_id) {
+                const userResp = await fetch(
+                    `${ZOOM_API_BASE}/users/${encodeURIComponent(pastData.host_id)}`,
+                    {
+                        method: 'GET',
+                        headers: {
+                            Authorization: `Bearer ${accessToken}`,
+                            Accept: 'application/json',
+                        },
+                        signal: AbortSignal.timeout(ZOOM_REQUEST_TIMEOUT_MS),
+                    }
+                );
+                if (userResp.ok) {
+                    const hostUser = (await userResp.json()) as ZoomUserDetailsResponse;
+                    hostEmail = hostUser.email?.trim() || null;
+                }
+            }
+            if (hostEmail) {
+                addParticipant({
+                    Email: hostEmail,
+                    ExternalUserID: pastData.host_id ?? null,
+                    Role: 'Host',
+                });
+            }
+        }
+
+        // 2. Paginate past_meetings/{encodedUuid}/participants strictly for THAT exact occurrence UUID
+        let nextPageToken: string | undefined;
+        for (let page = 0; page < ZOOM_MAX_PARTICIPANT_PAGES; page++) {
+            const query = new URLSearchParams({ page_size: '300' });
+            if (nextPageToken) {
+                query.set('next_page_token', nextPageToken);
+            }
+            const partResp = await fetch(
+                `${ZOOM_API_BASE}/past_meetings/${encodedUuid}/participants?${query.toString()}`,
+                {
+                    method: 'GET',
+                    headers: {
+                        Authorization: `Bearer ${accessToken}`,
+                        Accept: 'application/json',
+                    },
+                    signal: AbortSignal.timeout(ZOOM_REQUEST_TIMEOUT_MS),
+                }
+            );
+
+            if (!partResp.ok) {
+                break;
+            }
+
+            const data = (await partResp.json()) as ZoomPastParticipantsResponse;
+            for (const p of data.participants ?? []) {
+                const email = p.user_email?.trim() || null;
+                if (email) {
+                    addParticipant({
+                        Email: email,
+                        DisplayName: p.name?.trim() || null,
+                        ExternalUserID: p.id ?? p.user_id ?? null,
+                        Role: 'Attendee',
+                    });
+                }
+            }
+
+            if (!data.next_page_token) {
+                break;
+            }
+            nextPageToken = data.next_page_token;
+        }
+
+        return participants;
+    }
+
+    protected override async FindTranscript(
+        request: TranscriptMeetingRequest,
+        credential: ResolvedMeetingCredential | null,
+        _contextUser: UserInfo,
+        pinnedInstance: PinnedMeetingInstance | null
+    ): Promise<TranscriptSourceReference | null> {
+        if (!credential || !pinnedInstance?.InstanceID) {
+            return null;
+        }
+
+        const cached = this.pinnedRecordingsByUuid.get(pinnedInstance.InstanceID);
+        if (!cached) {
+            return null;
+        }
+
+        const refKey = cached.transcriptFile.id
+            ? `zoom:${cached.meetingId}:${cached.instanceUuid}:${cached.transcriptFile.id}`
+            : `zoom:${cached.meetingId}:${cached.instanceUuid}:transcript`;
+        this.downloadUrlsByRef.set(refKey, cached.trustedDownloadUrl);
 
         return {
             SourceKey: this.SourceKey,
             MeetingProviderID: credential.Provider.ID || MEETING_PROVIDER_IDS.ZOOM,
             ExternalTranscriptKey: refKey,
-            ExternalMeetingID: zoomMeetingId,
-            Title: data.topic ?? request.Title ?? null,
+            ExternalMeetingID: cached.instanceUuid,
+            Title: cached.topic ?? request.Title ?? null,
             Format: 'vtt',
-            DurationMs: typeof data.duration === 'number' && data.duration > 0 ? data.duration * 60 * 1000 : null,
-            RecordedAtISO: transcriptFile.recording_end ?? transcriptFile.recording_start ?? null,
+            DurationMs: cached.durationMinutes ? cached.durationMinutes * 60 * 1000 : null,
+            RecordedAtISO:
+                cached.transcriptFile.recording_end ?? cached.transcriptFile.recording_start ?? null,
             ProviderMetadata: {
-                zoomMeetingId,
-                ...(transcriptFile.id ? { recordingFileId: transcriptFile.id } : {}),
+                zoomMeetingId: cached.meetingId,
+                zoomInstanceUuid: cached.instanceUuid,
+                ...(cached.transcriptFile.id ? { recordingFileId: cached.transcriptFile.id } : {}),
             },
         };
     }
@@ -393,7 +476,7 @@ export class ZoomTranscriptSource extends BaseTranscriptSource {
 
     private resolveZoomMeetingId(request: TranscriptMeetingRequest): string | null {
         const direct = request.ExternalMeetingID?.trim();
-        if (direct && /^\d{9,12}$/.test(direct)) {
+        if (direct && (/^\d{9,12}$/.test(direct) || direct.length >= 8)) {
             return direct;
         }
         return ExtractZoomMeetingIdFromUrl(request.JoinUrl);

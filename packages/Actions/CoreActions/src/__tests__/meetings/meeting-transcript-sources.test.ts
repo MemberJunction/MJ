@@ -18,6 +18,7 @@ import {
 import { CredentialEngine } from '@memberjunction/credentials';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { MJGlobal } from '@memberjunction/global';
+import { FileStorageEngine } from '@memberjunction/storage';
 import {
     AttachedFileTranscriptSource,
     BaseTranscriptSource,
@@ -27,6 +28,7 @@ import {
     CreateGoogleServiceAccountJwt,
     DefaultMeetingCredentialResolver,
     DefaultTranscriptPersistenceStore,
+    EncodeZoomMeetingUuid,
     ExtractGoogleMeetCodeFromUrl,
     ExtractZoomMeetingIdFromUrl,
     GetMeetingTranscriptAction,
@@ -76,8 +78,10 @@ function makeProvider(overrides: Partial<MJMeetingProviderEntity>): MJMeetingPro
 class InMemoryTranscriptStore implements ITranscriptPersistenceStore {
     public readonly RecordsByKey = new Map<string, {
         TranscriptID: string;
-        TranscriptionRunID: string;
+        TranscriptionRunID: string | null;
         OwnerUserID: string;
+        Status: MJTranscriptEntity['Status'];
+        RunNumber: number;
         SharedWithUserIDs: Set<string>;
         Input: PersistTranscriptInput;
     }>();
@@ -95,12 +99,13 @@ class InMemoryTranscriptStore implements ITranscriptPersistenceStore {
         const canRead =
             entry.OwnerUserID.toLowerCase() === contextUser.ID.toLowerCase() ||
             entry.SharedWithUserIDs.has(contextUser.ID.toLowerCase());
-        if (!canRead) {
+        if (!canRead || entry.Status !== 'Ready' || !entry.TranscriptionRunID) {
             return {
                 TranscriptID: entry.TranscriptID,
                 TranscriptionRunID: entry.TranscriptionRunID,
                 OwnerUserID: entry.OwnerUserID,
-                CanCallerRead: false,
+                Status: entry.Status,
+                CanCallerRead: canRead,
                 SegmentCount: 0,
                 WordCount: 0,
                 DurationMs: null,
@@ -112,6 +117,7 @@ class InMemoryTranscriptStore implements ITranscriptPersistenceStore {
             TranscriptID: entry.TranscriptID,
             TranscriptionRunID: entry.TranscriptionRunID,
             OwnerUserID: entry.OwnerUserID,
+            Status: entry.Status,
             CanCallerRead: true,
             SegmentCount: entry.Input.Parsed.Segments.length,
             WordCount: entry.Input.Parsed.WordCount,
@@ -123,6 +129,28 @@ class InMemoryTranscriptStore implements ITranscriptPersistenceStore {
 
     public async PersistTranscript(input: PersistTranscriptInput): Promise<PersistedTranscriptRecord> {
         this.PersistCalls += 1;
+        if (input.ExistingFailedTranscriptID) {
+            for (const [key, entry] of this.RecordsByKey.entries()) {
+                if (entry.TranscriptID === input.ExistingFailedTranscriptID) {
+                    const nextRun = entry.RunNumber + 1;
+                    const newRunId = `RUN-${entry.TranscriptID}-${nextRun}`;
+                    this.RecordsByKey.set(key, {
+                        ...entry,
+                        Status: 'Ready',
+                        RunNumber: nextRun,
+                        TranscriptionRunID: newRunId,
+                        Input: input,
+                    });
+                    return {
+                        TranscriptID: entry.TranscriptID,
+                        TranscriptionRunID: newRunId,
+                        SegmentCount: input.Parsed.Segments.length,
+                        WordCount: input.Parsed.WordCount,
+                        DurationMs: input.DurationMs ?? input.Parsed.DurationMs,
+                    };
+                }
+            }
+        }
         const transcriptId = `TR-${this.PersistCalls}`;
         const runId = `RUN-${this.PersistCalls}`;
         if (input.MeetingProviderID && input.ExternalTranscriptKey) {
@@ -134,6 +162,8 @@ class InMemoryTranscriptStore implements ITranscriptPersistenceStore {
                 TranscriptID: transcriptId,
                 TranscriptionRunID: runId,
                 OwnerUserID: input.OwnerUserID,
+                Status: 'Ready',
+                RunNumber: 1,
                 SharedWithUserIDs: new Set<string>(),
                 Input: input,
             });
@@ -498,6 +528,89 @@ describe('BaseTranscriptSource Security, Retry, and Idempotency', () => {
         expect(notReady.Attempts).toBe(5);
         expect(capSleeps).toEqual([100, 200, 300, 300]);
     });
+
+    it('ADV-1: does NOT return Processing/Failed rows as Ready, and resumes Failed rows cleanly with RunNumber + 1', async () => {
+        const source = new StubTranscriptSource();
+        source.FindResponses = [
+            {
+                SourceKey: 'StubTranscriptSource',
+                MeetingProviderID: provider.ID,
+                ExternalTranscriptKey: 'stub:adv1-key',
+                Title: 'Retry Recovery Meeting',
+            },
+        ];
+        const userResolver: IMeetingCredentialResolver = {
+            ResolveForProvider: async () => ({
+                Mode: 'UserOAuth',
+                Provider: provider,
+                UserAccessToken: 'user-token-xyz',
+            }),
+        };
+
+        // 1. Live Processing row must return NotReady (NEVER Ready with 0/partial segments)
+        const processingStore = new InMemoryTranscriptStore();
+        processingStore.RecordsByKey.set(`${provider.ID}|stub:adv1-key`, {
+            TranscriptID: 'TR-IN-FLIGHT',
+            TranscriptionRunID: null,
+            OwnerUserID: alice.ID,
+            Status: 'Processing',
+            RunNumber: 1,
+            SharedWithUserIDs: new Set<string>(),
+            Input: {
+                Title: 'Retry Recovery Meeting',
+                SourceKind: 'ExternalImport',
+                OwnerUserID: alice.ID,
+                MeetingProviderID: provider.ID,
+                ExternalTranscriptKey: 'stub:adv1-key',
+                HostEntityID: null,
+                HostRecordID: null,
+                LanguageCode: null,
+                ProviderName: 'Stub Platform',
+                Parsed: ParseWebVttTranscript(''),
+                DurationMs: null,
+                Metadata: {},
+            },
+        });
+
+        const inFlightRes = await source.RetrieveAndPersist({ ExternalMeetingID: 'adv1' }, provider, alice, {
+            CredentialResolver: userResolver,
+            PersistenceStore: processingStore,
+            Retry: { MaxAttempts: 1 },
+        });
+        expect(inFlightRes.Status).toBe('NotReady');
+        expect(inFlightRes.TranscriptID).toBe('TR-IN-FLIGHT');
+        expect(inFlightRes.Deduplicated).toBe(false);
+        expect(source.FetchCalls).toBe(0);
+
+        // 2. Failed row must NOT be returned as Ready and MUST resume non-destructively with RunNumber + 1
+        processingStore.RecordsByKey.set(`${provider.ID}|stub:adv1-key`, {
+            ...processingStore.RecordsByKey.get(`${provider.ID}|stub:adv1-key`)!,
+            Status: 'Failed',
+            TranscriptID: 'TR-FAILED-1',
+        });
+
+        const recovered = await source.RetrieveAndPersist({ ExternalMeetingID: 'adv1' }, provider, alice, {
+            CredentialResolver: userResolver,
+            PersistenceStore: processingStore,
+            Retry: { MaxAttempts: 1 },
+        });
+        expect(recovered.Status).toBe('Ready');
+        expect(recovered.Deduplicated).toBe(false);
+        expect(recovered.TranscriptID).toBe('TR-FAILED-1');
+        expect(recovered.TranscriptionRunID).toBe('RUN-TR-FAILED-1-2');
+        expect(recovered.SegmentCount).toBe(1);
+        expect(source.FetchCalls).toBe(1);
+
+        // 3. Subsequent call after recovery hits idempotent Ready dedup
+        const afterRecovery = await source.RetrieveAndPersist({ ExternalMeetingID: 'adv1' }, provider, alice, {
+            CredentialResolver: userResolver,
+            PersistenceStore: processingStore,
+            Retry: { MaxAttempts: 1 },
+        });
+        expect(afterRecovery.Status).toBe('Ready');
+        expect(afterRecovery.Deduplicated).toBe(true);
+        expect(source.FetchCalls).toBe(1);
+    });
 });
 
 describe('Platform Drivers: Zoom, Teams, Google Meet, and Attached File', () => {
@@ -516,15 +629,20 @@ describe('Platform Drivers: Zoom, Teams, Google Meet, and Attached File', () => 
         vi.restoreAllMocks();
     });
 
-    it('ZoomTranscriptSource retrieves VTT under OrgCredential for verified host and blocks SSRF download hosts', async () => {
+    it('ZoomTranscriptSource pins recording UUID for OrgCredential auth (ADV-2 recurring/PMI) and blocks SSRF download hosts', async () => {
         const provider = makeProvider({
             ID: MEETING_PROVIDER_IDS.ZOOM,
             Code: 'Zoom',
             Name: 'Zoom',
         });
+        const occurrenceAUuid = '/occ/A//2026';
+        const doubleEncodedA = EncodeZoomMeetingUuid(occurrenceAUuid);
+        expect(doubleEncodedA).toBe(encodeURIComponent(encodeURIComponent(occurrenceAUuid)));
 
+        const requestedUrls: string[] = [];
         const fetchMock = vi.fn(async (input: string | URL) => {
             const url = String(input);
+            requestedUrls.push(url);
             if (url.startsWith('https://zoom.us/oauth/token')) {
                 return new Response(JSON.stringify({ access_token: 'zoom-s2s-token', expires_in: 3600 }), {
                     status: 200,
@@ -535,8 +653,10 @@ describe('Platform Drivers: Zoom, Teams, Google Meet, and Attached File', () => 
                 return new Response(
                     JSON.stringify({
                         id: 88811122233,
+                        uuid: occurrenceAUuid,
                         topic: 'Architecture Review',
                         duration: 30,
+                        host_email: 'alice@corp.example',
                         recording_files: [
                             {
                                 id: 'rec-vtt-1',
@@ -550,15 +670,23 @@ describe('Platform Drivers: Zoom, Teams, Google Meet, and Attached File', () => 
                     { status: 200, headers: { 'Content-Type': 'application/json' } }
                 );
             }
-            if (url.includes('/v2/meetings/88811122233')) {
+            // Exact recorded occurrence A only had Alice + Bob (Eve attended unrecorded occurrence B, not A!)
+            if (url === `https://api.zoom.us/v2/past_meetings/${doubleEncodedA}`) {
                 return new Response(
-                    JSON.stringify({ id: 88811122233, host_email: 'alice@corp.example' }),
+                    JSON.stringify({ uuid: occurrenceAUuid, user_email: 'alice@corp.example' }),
                     { status: 200, headers: { 'Content-Type': 'application/json' } }
                 );
             }
-            if (url.includes('/v2/past_meetings/88811122233/participants')) {
+            if (url.startsWith(`https://api.zoom.us/v2/past_meetings/${doubleEncodedA}/participants`)) {
                 return new Response(
                     JSON.stringify({ participants: [{ user_email: 'bob@corp.example', name: 'Bob' }] }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } }
+                );
+            }
+            // If code mistakenly queried ambiguous numeric meeting ID (latest occurrence B), Eve would appear!
+            if (url.includes('/v2/past_meetings/88811122233/participants')) {
+                return new Response(
+                    JSON.stringify({ participants: [{ user_email: 'eve@corp.example', name: 'Eve' }] }),
                     { status: 200, headers: { 'Content-Type': 'application/json' } }
                 );
             }
@@ -590,11 +718,13 @@ describe('Platform Drivers: Zoom, Teams, Google Meet, and Attached File', () => 
         );
 
         expect(result.Status).toBe('Ready');
-        expect(result.ExternalTranscriptKey).toBe('zoom:88811122233:rec-vtt-1');
+        expect(result.ExternalTranscriptKey).toBe(`zoom:88811122233:${occurrenceAUuid}:rec-vtt-1`);
         expect(result.SegmentCount).toBe(1);
         expect(result.PlainText).toBe('Alice: Approved.');
+        // Must NEVER query ambiguous numeric meeting ID for participants
+        expect(requestedUrls.some((u) => u.includes('/v2/past_meetings/88811122233'))).toBe(false);
 
-        // Non-attendee Eve must be rejected by base-class gate before touching /recordings
+        // ADV-2 NEGATIVE TEST: Eve attended occurrence B, NOT recorded occurrence A -> MUST be rejected!
         await expect(
             zoom.RetrieveAndPersist(
                 { JoinUrl: 'https://us02web.zoom.us/j/88811122233' },
@@ -611,6 +741,7 @@ describe('Platform Drivers: Zoom, Teams, Google Meet, and Attached File', () => 
                 return new Response(
                     JSON.stringify({
                         id: 88811122233,
+                        uuid: 'uuid-ssrf-1',
                         recording_files: [
                             {
                                 id: 'rec-evil',
@@ -913,9 +1044,27 @@ describe('Platform Drivers: Zoom, Teams, Google Meet, and Attached File', () => 
                 { CredentialResolver: resolver, PersistenceStore: store, Retry: { MaxAttempts: 1 } }
             )
         ).rejects.toThrow(TranscriptAuthorizationError);
+
+        // ADV-4: If nextPageToken remains after MaxEntryPages, throw instead of persisting truncated transcript
+        class SmallCapGoogleMeetSource extends GoogleMeetTranscriptSource {
+            protected override get MaxEntryPages(): number {
+                return 1;
+            }
+        }
+        const cappedStore = new InMemoryTranscriptStore();
+        const cappedMeet = new SmallCapGoogleMeetSource();
+        await expect(
+            cappedMeet.RetrieveAndPersist(
+                { JoinUrl: 'https://meet.google.com/abc-defg-hij', Title: 'Long Meet' },
+                provider,
+                alice,
+                { CredentialResolver: resolver, PersistenceStore: cappedStore, Retry: { MaxAttempts: 1 } }
+            )
+        ).rejects.toThrow(/exceeded maximum pagination limit/i);
+        expect(cappedStore.PersistCalls).toBe(0);
     });
 
-    it('AttachedFileTranscriptSource persists inline VTT and respects contextUser MJ: Files ACLs', async () => {
+    it('AttachedFileTranscriptSource persists inline VTT, respects MJ: Files ACLs, and NEVER bypasses ResolveFileObject (ADV-3)', async () => {
         const denyFileProvider = {
             GetEntityObject: vi.fn(async () => ({
                 Load: vi.fn(async () => false),
@@ -947,6 +1096,33 @@ describe('Platform Drivers: Zoom, Teams, Google Meet, and Attached File', () => 
                 { PersistenceStore: store, Retry: { MaxAttempts: 1 } }
             )
         ).rejects.toThrow(/could not be read/i);
+
+        // ADV-3: When ResolveFileObject returns null, NEVER fall back to default storage account / GetDriver
+        const readableFileProvider = {
+            GetEntityObject: vi.fn(async () => ({
+                Load: vi.fn(async () => true),
+                ProviderID: 'UNBOUND-PROVIDER-ID',
+                ProviderKey: 'secret/other-account/file.vtt',
+                Name: 'file.vtt',
+                ContentType: 'text/vtt',
+            })),
+        } as Pick<IMetadataProvider, 'GetEntityObject'> as IMetadataProvider;
+        vi.spyOn(FileStorageEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(FileStorageEngine.Instance, 'ResolveFileObject').mockResolvedValue(null);
+        const getDriverSpy = vi.spyOn(FileStorageEngine.Instance, 'GetDriver');
+        const resolveAccountSpy = vi.spyOn(FileStorageEngine.Instance, 'ResolveStorageAccount');
+
+        const attachedStrict = new AttachedFileTranscriptSource(readableFileProvider);
+        await expect(
+            attachedStrict.RetrieveAndPersist(
+                { TranscriptFileID: 'FILE-UNBOUND' },
+                null,
+                alice,
+                { PersistenceStore: store, Retry: { MaxAttempts: 1 } }
+            )
+        ).rejects.toThrow(/could not be read/i);
+        expect(getDriverSpy).not.toHaveBeenCalled();
+        expect(resolveAccountSpy).not.toHaveBeenCalled();
     });
 
     it('DefaultMeetingCredentialResolver prefers per-user OAuth over org credentials and skips expired tokens', async () => {

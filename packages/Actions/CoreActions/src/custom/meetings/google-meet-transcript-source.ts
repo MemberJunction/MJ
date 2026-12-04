@@ -6,6 +6,7 @@ import { RegisterClass } from '@memberjunction/global';
 import {
     BaseTranscriptSource,
     type MeetingParticipantInfo,
+    type PinnedMeetingInstance,
     type TranscriptFetchPayload,
     type TranscriptMeetingRequest,
     type TranscriptSourceReference,
@@ -24,7 +25,10 @@ const GOOGLE_USERINFO_EMAIL_SCOPE = 'https://www.googleapis.com/auth/userinfo.em
 const GOOGLE_REQUEST_TIMEOUT_MS = 15000;
 const GOOGLE_TOKEN_SAFETY_MARGIN_MS = 60000;
 const GOOGLE_ERROR_DETAIL_MAX_CHARS = 500;
-const GOOGLE_MAX_PAGES = 25;
+/** Upper bound on Google Meet participant pagination calls (25 * 100 = 2,500 participants). */
+const GOOGLE_MAX_PARTICIPANT_PAGES = 25;
+/** Upper bound on Google Meet transcript entry pagination calls (100 * 100 = 10,000 utterances); refuses truncation if exceeded. */
+const GOOGLE_MAX_ENTRY_PAGES = 100;
 
 interface GoogleOAuthTokenResponse {
     access_token?: string;
@@ -184,6 +188,7 @@ function normalizeResourcePath(resourceName: string, expectedPrefix: string): st
 @RegisterClass(BaseTranscriptSource, 'GoogleMeetTranscriptSource')
 export class GoogleMeetTranscriptSource extends BaseTranscriptSource {
     private readonly targetsByRef = new Map<string, CachedGoogleMeetTarget>();
+    private readonly pinnedConferenceRecords = new Map<string, GoogleConferenceRecord>();
 
     public override get SourceKey(): string {
         return 'GoogleMeetTranscriptSource';
@@ -193,18 +198,43 @@ export class GoogleMeetTranscriptSource extends BaseTranscriptSource {
         return 'Google Meet';
     }
 
-    protected override async FetchMeetingParticipants(
+    /** Maximum `/entries` pages fetched before failing closed to avoid persisting a truncated transcript. */
+    protected get MaxEntryPages(): number {
+        return GOOGLE_MAX_ENTRY_PAGES;
+    }
+
+    protected override async ResolveMeetingInstance(
         request: TranscriptMeetingRequest,
-        credential: ResolvedMeetingCredential,
+        credential: ResolvedMeetingCredential | null,
         contextUser: UserInfo
-    ): Promise<readonly MeetingParticipantInfo[]> {
+    ): Promise<PinnedMeetingInstance | null> {
+        if (!credential) {
+            return null;
+        }
         const accessToken = await this.getAccessToken(credential, request, contextUser);
         const conferenceRecord = await this.resolveConferenceRecord(request, accessToken);
         if (!conferenceRecord?.name) {
+            return null;
+        }
+        const recordPath = normalizeResourcePath(conferenceRecord.name, 'conferenceRecords/');
+        this.pinnedConferenceRecords.set(recordPath, conferenceRecord);
+        return {
+            InstanceID: recordPath,
+            Title: request.Title ?? null,
+        };
+    }
+
+    protected override async FetchMeetingParticipants(
+        request: TranscriptMeetingRequest,
+        credential: ResolvedMeetingCredential,
+        contextUser: UserInfo,
+        pinnedInstance: PinnedMeetingInstance | null
+    ): Promise<readonly MeetingParticipantInfo[]> {
+        if (!pinnedInstance?.InstanceID) {
             return [];
         }
-
-        const recordPath = normalizeResourcePath(conferenceRecord.name, 'conferenceRecords/');
+        const recordPath = normalizeResourcePath(pinnedInstance.InstanceID, 'conferenceRecords/');
+        const accessToken = await this.getAccessToken(credential, request, contextUser);
         const rawParticipants = await this.listParticipants(recordPath, accessToken);
         if (rawParticipants.length === 0) {
             return [];
@@ -260,19 +290,16 @@ export class GoogleMeetTranscriptSource extends BaseTranscriptSource {
     protected override async FindTranscript(
         request: TranscriptMeetingRequest,
         credential: ResolvedMeetingCredential | null,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        pinnedInstance: PinnedMeetingInstance | null
     ): Promise<TranscriptSourceReference | null> {
-        if (!credential) {
+        if (!credential || !pinnedInstance?.InstanceID) {
             return null;
         }
 
+        const recordPath = normalizeResourcePath(pinnedInstance.InstanceID, 'conferenceRecords/');
+        const conferenceRecord = this.pinnedConferenceRecords.get(recordPath);
         const accessToken = await this.getAccessToken(credential, request, contextUser);
-        const conferenceRecord = await this.resolveConferenceRecord(request, accessToken);
-        if (!conferenceRecord?.name) {
-            return null;
-        }
-
-        const recordPath = normalizeResourcePath(conferenceRecord.name, 'conferenceRecords/');
         const url = `${GOOGLE_MEET_API_BASE}/${recordPath}/transcripts`;
         const response = await fetch(url, {
             method: 'GET',
@@ -310,8 +337,8 @@ export class GoogleMeetTranscriptSource extends BaseTranscriptSource {
         });
 
         let durationMs: number | null = null;
-        const startIso = readyTranscript.startTime ?? conferenceRecord.startTime;
-        const endIso = readyTranscript.endTime ?? conferenceRecord.endTime;
+        const startIso = readyTranscript.startTime ?? conferenceRecord?.startTime;
+        const endIso = readyTranscript.endTime ?? conferenceRecord?.endTime;
         if (startIso && endIso) {
             const delta = Date.parse(endIso) - Date.parse(startIso);
             if (Number.isFinite(delta) && delta > 0) {
@@ -374,12 +401,14 @@ export class GoogleMeetTranscriptSource extends BaseTranscriptSource {
             }
         }
 
-        // Paginate /v2/{transcriptName}/entries
+        // Paginate /v2/{transcriptName}/entries and FAIL CLOSED if nextPageToken remains after MaxEntryPages
+        // so we never silently persist a truncated transcript as 'Ready'.
         const entries: GoogleMeetTranscriptEntryInput[] = [];
         let pageToken: string | undefined;
         let detectedLanguage: string | null = null;
+        const maxPages = this.MaxEntryPages;
 
-        for (let page = 0; page < GOOGLE_MAX_PAGES; page++) {
+        for (let page = 0; page < maxPages; page++) {
             const query = new URLSearchParams({ pageSize: '100' });
             if (pageToken) {
                 query.set('pageToken', pageToken);
@@ -410,9 +439,16 @@ export class GoogleMeetTranscriptSource extends BaseTranscriptSource {
             }
 
             if (!data.nextPageToken) {
+                pageToken = undefined;
                 break;
             }
             pageToken = data.nextPageToken;
+        }
+
+        if (pageToken) {
+            throw new Error(
+                `Google Meet transcript '${target.transcriptName}' exceeded maximum pagination limit (${maxPages} pages); refusing to persist truncated transcript.`
+            );
         }
 
         const parsed = ParseGoogleMeetTranscriptEntries(entries, namesByResource);
@@ -506,7 +542,7 @@ export class GoogleMeetTranscriptSource extends BaseTranscriptSource {
         const participants: GoogleMeetParticipant[] = [];
         let pageToken: string | undefined;
 
-        for (let page = 0; page < GOOGLE_MAX_PAGES; page++) {
+        for (let page = 0; page < GOOGLE_MAX_PARTICIPANT_PAGES; page++) {
             const query = new URLSearchParams({ pageSize: '100' });
             if (pageToken) {
                 query.set('pageToken', pageToken);

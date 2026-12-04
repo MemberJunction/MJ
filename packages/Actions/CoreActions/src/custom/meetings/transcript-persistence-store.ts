@@ -33,6 +33,7 @@ export interface ExistingTranscriptLookupResult {
     TranscriptID: string;
     TranscriptionRunID: string | null;
     OwnerUserID: string;
+    Status: MJTranscriptEntity['Status'];
     CanCallerRead: boolean;
     SegmentCount: number;
     WordCount: number;
@@ -42,6 +43,8 @@ export interface ExistingTranscriptLookupResult {
 }
 
 export interface PersistTranscriptInput {
+    /** Optional existing owner-owned `Failed` transcript ID to resume non-destructively with `RunNumber + 1`. */
+    ExistingFailedTranscriptID?: string | null;
     Title: string;
     SourceKind: MJTranscriptEntity['SourceKind'];
     OwnerUserID: string;
@@ -138,6 +141,7 @@ export class DefaultTranscriptPersistenceStore implements ITranscriptPersistence
                 TranscriptID: existing.ID,
                 TranscriptionRunID: existing.ActiveTranscriptionRunID ?? null,
                 OwnerUserID: existing.OwnerUserID,
+                Status: existing.Status,
                 CanCallerRead: false,
                 SegmentCount: 0,
                 WordCount: 0,
@@ -147,10 +151,26 @@ export class DefaultTranscriptPersistenceStore implements ITranscriptPersistence
             };
         }
 
+        // Only completed `Ready` transcripts with an active run have finalized segments to return.
+        if (existing.Status !== 'Ready' || !existing.ActiveTranscriptionRunID) {
+            return {
+                TranscriptID: existing.ID,
+                TranscriptionRunID: existing.ActiveTranscriptionRunID ?? null,
+                OwnerUserID: existing.OwnerUserID,
+                Status: existing.Status,
+                CanCallerRead: true,
+                SegmentCount: 0,
+                WordCount: 0,
+                DurationMs: null,
+                Speakers: [],
+                PlainText: '',
+            };
+        }
+
         // Load active run segments strictly for the authorized reader.
-        const segFilter = existing.ActiveTranscriptionRunID
-            ? `TranscriptID = '${escapeSqlStringLiteral(existing.ID)}' AND TranscriptionRunID = '${escapeSqlStringLiteral(existing.ActiveTranscriptionRunID)}'`
-            : `TranscriptID = '${escapeSqlStringLiteral(existing.ID)}'`;
+        const segFilter =
+            `TranscriptID = '${escapeSqlStringLiteral(existing.ID)}' ` +
+            `AND TranscriptionRunID = '${escapeSqlStringLiteral(existing.ActiveTranscriptionRunID)}'`;
         const segResult = await rv.RunView<MJTranscriptSegmentEntity>(
             {
                 EntityName: TRANSCRIPT_SEGMENT_ENTITY_NAME,
@@ -181,8 +201,9 @@ export class DefaultTranscriptPersistenceStore implements ITranscriptPersistence
 
         return {
             TranscriptID: existing.ID,
-            TranscriptionRunID: existing.ActiveTranscriptionRunID ?? null,
+            TranscriptionRunID: existing.ActiveTranscriptionRunID,
             OwnerUserID: existing.OwnerUserID,
+            Status: existing.Status,
             CanCallerRead: true,
             SegmentCount: existing.SegmentCount,
             WordCount: existing.WordCount,
@@ -203,29 +224,65 @@ export class DefaultTranscriptPersistenceStore implements ITranscriptPersistence
             TRANSCRIPT_ENTITY_NAME,
             systemUser
         );
-        transcript.NewRecord();
-        transcript.Title = truncateTitle(input.Title, 'Meeting Transcript');
-        transcript.SourceKind = input.SourceKind;
-        transcript.OwnerUserID = input.OwnerUserID;
-        // Always Private by default — sharing is always an explicit act by the owner.
-        transcript.VisibilityScope = 'Private';
-        transcript.MeetingProviderID = input.MeetingProviderID;
-        transcript.ExternalTranscriptKey = input.ExternalTranscriptKey;
-        if (input.HostEntityID && input.HostRecordID) {
-            transcript.HostEntityID = input.HostEntityID;
-            transcript.HostRecordID = input.HostRecordID;
+
+        let nextRunNumber = 1;
+        if (input.ExistingFailedTranscriptID?.trim()) {
+            const loaded = await transcript.Load(input.ExistingFailedTranscriptID.trim());
+            if (!loaded) {
+                throw new Error(
+                    `Failed to load existing MJ: Transcripts '${input.ExistingFailedTranscriptID}' for retry.`
+                );
+            }
+            if (!UUIDsEqual(transcript.OwnerUserID, input.OwnerUserID) || transcript.Status !== 'Failed') {
+                throw new Error(
+                    `Refusing to resume MJ: Transcripts '${transcript.ID}': record is not a Failed transcript owned by the caller.`
+                );
+            }
+            // Compute MAX(RunNumber) + 1 so failed prior runs remain intact non-destructively.
+            const rv = new RunView();
+            const priorRuns = await rv.RunView<MJTranscriptionRunEntity>(
+                {
+                    EntityName: TRANSCRIPTION_RUN_ENTITY_NAME,
+                    ExtraFilter: `TranscriptID = '${escapeSqlStringLiteral(transcript.ID)}'`,
+                    OrderBy: 'RunNumber DESC',
+                    MaxRows: 1,
+                    ResultType: 'entity_object',
+                },
+                systemUser
+            );
+            const highestRun = priorRuns.Success && priorRuns.Results.length > 0 ? priorRuns.Results[0].RunNumber : 0;
+            nextRunNumber = Math.max(1, highestRun + 1);
+
+            transcript.Title = truncateTitle(input.Title, transcript.Title || 'Meeting Transcript');
+            transcript.LanguageCode = input.LanguageCode ?? transcript.LanguageCode;
+            transcript.Status = 'Processing';
+            transcript.DurationMs = input.DurationMs;
+            transcript.MetadataJSON = JSON.stringify(input.Metadata);
+        } else {
+            transcript.NewRecord();
+            transcript.Title = truncateTitle(input.Title, 'Meeting Transcript');
+            transcript.SourceKind = input.SourceKind;
+            transcript.OwnerUserID = input.OwnerUserID;
+            // Always Private by default — sharing is always an explicit act by the owner.
+            transcript.VisibilityScope = 'Private';
+            transcript.MeetingProviderID = input.MeetingProviderID;
+            transcript.ExternalTranscriptKey = input.ExternalTranscriptKey;
+            if (input.HostEntityID && input.HostRecordID) {
+                transcript.HostEntityID = input.HostEntityID;
+                transcript.HostRecordID = input.HostRecordID;
+            }
+            transcript.LanguageCode = input.LanguageCode;
+            transcript.Status = 'Processing';
+            transcript.DurationMs = input.DurationMs;
+            transcript.SegmentCount = 0;
+            transcript.WordCount = 0;
+            transcript.MetadataJSON = JSON.stringify(input.Metadata);
         }
-        transcript.LanguageCode = input.LanguageCode;
-        transcript.Status = 'Processing';
-        transcript.DurationMs = input.DurationMs;
-        transcript.SegmentCount = 0;
-        transcript.WordCount = 0;
-        transcript.MetadataJSON = JSON.stringify(input.Metadata);
 
         const savedTranscript = await transcript.Save();
         if (!savedTranscript) {
             throw new Error(
-                `Failed to create MJ: Transcripts record: ${transcript.LatestResult?.Message ?? 'Unknown error'}`
+                `Failed to save MJ: Transcripts record: ${transcript.LatestResult?.Message ?? 'Unknown error'}`
             );
         }
 
@@ -235,7 +292,7 @@ export class DefaultTranscriptPersistenceStore implements ITranscriptPersistence
         );
         run.NewRecord();
         run.TranscriptID = transcript.ID;
-        run.RunNumber = 1;
+        run.RunNumber = nextRunNumber;
         run.RunKind = 'Import';
         run.ExecutionLocation = 'ExternalProvider';
         run.ProviderName = input.ProviderName;
