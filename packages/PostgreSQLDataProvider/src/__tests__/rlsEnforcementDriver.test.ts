@@ -127,10 +127,12 @@ describe('PostgreSQLRLSEnforcementDriver', () => {
         expect(plan.EffectiveLayer).toBe('Native');
         expect(plan.EnforcementDDL).toContain('ALTER TABLE "__mj"."Conversation" ENABLE ROW LEVEL SECURITY;');
         expect(plan.EnforcementDDL).toContain('ALTER TABLE "__mj"."Conversation" FORCE ROW LEVEL SECURITY;');
-        expect(plan.EnforcementDDL).toContain('FOR SELECT USING');
-        expect(plan.EnforcementDDL).toContain('FOR INSERT WITH CHECK');
-        expect(plan.EnforcementDDL).toContain('FOR UPDATE USING');
-        expect(plan.EnforcementDDL).toContain('FOR DELETE USING');
+        expect(plan.EnforcementDDL).toMatch(/FOR SELECT\s+USING/);
+        expect(plan.EnforcementDDL).toMatch(/FOR INSERT\s+WITH CHECK/);
+        expect(plan.EnforcementDDL).toMatch(/FOR UPDATE\s+USING/);
+        expect(plan.EnforcementDDL).toMatch(/FOR DELETE\s+USING/);
+        expect(plan.EnforcementDDL).toContain('COMMENT ON POLICY');
+        expect(plan.EnforcementDDL).toContain('@mj-rls-rule-hash:');
         expect(plan.EnforcementDDL).toContain('ALTER VIEW IF EXISTS "__mj"."vwConversations" SET (security_invoker = true, security_barrier = true);');
         expect(plan.EnforcementDDL).toContain('pg_catalog.pg_depend');
         expect(plan.IndexDDL).toContain('CREATE INDEX IF NOT EXISTS "idx_rls_conversation_userid"');
@@ -216,7 +218,10 @@ describe('PostgreSQLRLSEnforcementDriver', () => {
             undefined,
             [convEntity, childEntity]
         );
-        expect(plan.EnforcementDDL).toContain(`NOT (string_to_array(LOWER(COALESCE(current_setting('mj.role_ids', true), '')), ',') && ARRAY['${ROLE_DENY}']::text[])`);
+        expect(plan.EnforcementDDL).toContain('/* Denied Role(s):');
+        expect(plan.EnforcementDDL).toMatch(
+            new RegExp(`AND NOT \\([\\s\\S]*?ARRAY\\['${ROLE_DENY}'\\]::text\\[\\]`)
+        );
         expect(plan.EnforcementDDL).toContain('ALTER VIEW IF EXISTS "__mj"."vwConversationDetails" SET (security_invoker = true, security_barrier = true);');
     });
 

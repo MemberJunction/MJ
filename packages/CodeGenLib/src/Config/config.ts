@@ -178,9 +178,10 @@ export type SchemaOutputOverrideConfig = z.infer<typeof schemaOutputOverrideSche
 
 const rlsEnforcementConfigSchema = z.object({
   /**
-   * Rollout mode for database-level RLS enforcement DDL generation.
-   * Ships `'off'` by default; `'sensitive'` enables Master Plan §5.2 sensitive entities;
-   * `'all'` enables every entity with attached RLS filters once parity checks pass.
+   * Rollout mode for database-level RLS enforcement DDL generation (W1).
+   * Upgrades / unspecified configs default to `'off'` so existing installs do not unexpectedly
+   * gain policies until opted in (`mj rls reconcile --mode sensitive`); new installs scaffolded
+   * by MJInstaller set `'sensitive'` explicitly.
    */
   mode: z.enum(['off', 'sensitive', 'all']).default('off'),
   /** Optional per-entity override (`'on'` or `'off'`) keyed by entity name. */

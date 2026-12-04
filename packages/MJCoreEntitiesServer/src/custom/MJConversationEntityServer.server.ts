@@ -119,7 +119,8 @@ export class MJConversationEntityServer extends MJConversationEntity {
             TypeID: this.TypeID,
             ExternalID: this.ExternalID,
         };
-        const allowed = await UserCanReadConversation(provider, actor, candidate);
+        const isDirectConversation = this.EntityInfo?.Name?.trim().toLowerCase() === 'mj: conversations';
+        const allowed = await UserCanReadConversation(provider, actor, candidate, undefined, isDirectConversation);
         if (!allowed) {
             this.NewRecord();
             return false;

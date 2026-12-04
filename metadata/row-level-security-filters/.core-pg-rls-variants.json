@@ -1,0 +1,197 @@
+[
+  {
+    "fields": {
+      "Name": "UI: Own Identity Claims",
+      "Description": "Restricts MJ: Identity Claims to claims owned by or matching the current user's normalized email address.",
+      "FilterText": "[ClaimedByUserID] = '{{UserID}}' OR [NormalizedEmail] = LOWER(LTRIM(RTRIM('{{UserEmail}}')))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"ClaimedByUserID\\\" = '{{UserID}}' OR \\\"NormalizedEmail\\\" = LOWER(BTRIM('{{UserEmail}}'))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "F1CA0001-0000-4000-B000-000000000001"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T23:21:57.089Z",
+      "checksum": "7dad4b37e21e1cc30f4df071ac2881c2fc694a1bd35d86523e67fb8808054434"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Own or Shared Projects",
+      "Description": "Restricts MJ: Projects to legacy unowned projects, projects owned by the current user, or projects shared via an approved MJ: Resource Permissions grant.",
+      "FilterText": "([OwnerUserID] IS NULL OR [OwnerUserID] = '{{UserID}}' OR LOWER(CAST([ID] AS VARCHAR(36))) IN (SELECT LOWER([rp].[ResourceRecordID]) FROM [__mj].[ResourcePermission] [rp] WHERE [rp].[ResourceTypeID] = '88D0DF27-AF8F-43AC-9EC4-2AC314F49355' AND [rp].[Status] = N'Approved' AND ([rp].[StartSharingAt] IS NULL OR [rp].[StartSharingAt] <= GETUTCDATE()) AND ([rp].[EndSharingAt] IS NULL OR [rp].[EndSharingAt] > GETUTCDATE()) AND (([rp].[Type] = N'User' AND [rp].[UserID] = '{{UserID}}') OR ([rp].[Type] = N'Role' AND [rp].[RoleID] IN (SELECT [ur].[RoleID] FROM [__mj].[UserRole] [ur] WHERE [ur].[UserID] = '{{UserID}}')))))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"OwnerUserID\\\" IS NULL OR \\\"OwnerUserID\\\" = '{{UserID}}' OR LOWER(CAST(\\\"ID\\\" AS VARCHAR(36))) IN (SELECT LOWER(rp.\\\"ResourceRecordID\\\") FROM \\\"__mj\\\".\\\"ResourcePermission\\\" rp WHERE rp.\\\"ResourceTypeID\\\" = '88D0DF27-AF8F-43AC-9EC4-2AC314F49355' AND rp.\\\"Status\\\" = 'Approved' AND (rp.\\\"StartSharingAt\\\" IS NULL OR rp.\\\"StartSharingAt\\\" <= NOW()) AND (rp.\\\"EndSharingAt\\\" IS NULL OR rp.\\\"EndSharingAt\\\" > NOW()) AND ((rp.\\\"Type\\\" = 'User' AND rp.\\\"UserID\\\" = '{{UserID}}') OR (rp.\\\"Type\\\" = 'Role' AND rp.\\\"RoleID\\\" IN (SELECT ur.\\\"RoleID\\\" FROM \\\"__mj\\\".\\\"UserRole\\\" ur WHERE ur.\\\"UserID\\\" = '{{UserID}}')))))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "7596823D-CA3B-4CE5-A66E-FC929E0FEB02"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T23:21:57.164Z",
+      "checksum": "d876bd435d555f96b74c0148ab3313b6ef25003af9a1dafd151016bc864d40bd"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Own Rubric Evaluations",
+      "Description": "Restricts MJ: Rubric Evaluations to the evaluator or holders of the active Administer Rubric Evaluations authorization.",
+      "FilterText": "([EvaluatorUserID] = '{{UserID}}' OR EXISTS (SELECT 1 FROM [__mj].[AuthorizationRole] AS [ar] INNER JOIN [__mj].[UserRole] AS [ur] ON [ur].[RoleID] = [ar].[RoleID] INNER JOIN [__mj].[Authorization] AS [auth] ON [auth].[ID] = [ar].[AuthorizationID] WHERE [ur].[UserID] = '{{UserID}}' AND [auth].[Name] = N'Administer Rubric Evaluations' AND [auth].[IsActive] = 1 AND [ar].[Type] = N'Allow' AND NOT EXISTS (SELECT 1 FROM [__mj].[AuthorizationRole] AS [denied] INNER JOIN [__mj].[UserRole] AS [deniedUserRole] ON [deniedUserRole].[RoleID] = [denied].[RoleID] WHERE [deniedUserRole].[UserID] = '{{UserID}}' AND [denied].[AuthorizationID] = [auth].[ID] AND [denied].[Type] = N'Deny')))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"EvaluatorUserID\\\" = '{{UserID}}' OR EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"AuthorizationRole\\\" ar INNER JOIN \\\"__mj\\\".\\\"UserRole\\\" ur ON ur.\\\"RoleID\\\" = ar.\\\"RoleID\\\" INNER JOIN \\\"__mj\\\".\\\"Authorization\\\" auth ON auth.\\\"ID\\\" = ar.\\\"AuthorizationID\\\" WHERE ur.\\\"UserID\\\" = '{{UserID}}' AND auth.\\\"Name\\\" = 'Administer Rubric Evaluations' AND auth.\\\"IsActive\\\" = TRUE AND ar.\\\"Type\\\" = 'Allow' AND NOT EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"AuthorizationRole\\\" denied INNER JOIN \\\"__mj\\\".\\\"UserRole\\\" deniedUserRole ON deniedUserRole.\\\"RoleID\\\" = denied.\\\"RoleID\\\" WHERE deniedUserRole.\\\"UserID\\\" = '{{UserID}}' AND denied.\\\"AuthorizationID\\\" = auth.\\\"ID\\\" AND denied.\\\"Type\\\" = 'Deny')))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "4D421671-D531-4208-8068-2FC92685305A"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T23:21:57.266Z",
+      "checksum": "3ad53233a21850714d5ab23dd457854aaa9dd1c4bcc6141d4ebcb2248abb5bac"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Own Rubric Evaluation Scores",
+      "Description": "Restricts MJ: Rubric Evaluation Scores to the parent evaluation's evaluator or holders of the active Administer Rubric Evaluations authorization.",
+      "FilterText": "([EvaluationID] IN (SELECT [ev].[ID] FROM [__mj].[RubricEvaluation] AS [ev] WHERE [ev].[EvaluatorUserID] = '{{UserID}}') OR EXISTS (SELECT 1 FROM [__mj].[AuthorizationRole] AS [ar] INNER JOIN [__mj].[UserRole] AS [ur] ON [ur].[RoleID] = [ar].[RoleID] INNER JOIN [__mj].[Authorization] AS [auth] ON [auth].[ID] = [ar].[AuthorizationID] WHERE [ur].[UserID] = '{{UserID}}' AND [auth].[Name] = N'Administer Rubric Evaluations' AND [auth].[IsActive] = 1 AND [ar].[Type] = N'Allow' AND NOT EXISTS (SELECT 1 FROM [__mj].[AuthorizationRole] AS [denied] INNER JOIN [__mj].[UserRole] AS [deniedUserRole] ON [deniedUserRole].[RoleID] = [denied].[RoleID] WHERE [deniedUserRole].[UserID] = '{{UserID}}' AND [denied].[AuthorizationID] = [auth].[ID] AND [denied].[Type] = N'Deny')))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"EvaluationID\\\" IN (SELECT ev.\\\"ID\\\" FROM \\\"__mj\\\".\\\"RubricEvaluation\\\" ev WHERE ev.\\\"EvaluatorUserID\\\" = '{{UserID}}') OR EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"AuthorizationRole\\\" ar INNER JOIN \\\"__mj\\\".\\\"UserRole\\\" ur ON ur.\\\"RoleID\\\" = ar.\\\"RoleID\\\" INNER JOIN \\\"__mj\\\".\\\"Authorization\\\" auth ON auth.\\\"ID\\\" = ar.\\\"AuthorizationID\\\" WHERE ur.\\\"UserID\\\" = '{{UserID}}' AND auth.\\\"Name\\\" = 'Administer Rubric Evaluations' AND auth.\\\"IsActive\\\" = TRUE AND ar.\\\"Type\\\" = 'Allow' AND NOT EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"AuthorizationRole\\\" denied INNER JOIN \\\"__mj\\\".\\\"UserRole\\\" deniedUserRole ON deniedUserRole.\\\"RoleID\\\" = denied.\\\"RoleID\\\" WHERE deniedUserRole.\\\"UserID\\\" = '{{UserID}}' AND denied.\\\"AuthorizationID\\\" = auth.\\\"ID\\\" AND denied.\\\"Type\\\" = 'Deny')))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "60178540-5C41-4FBA-AE05-3B454FBB9FB2"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T23:21:57.350Z",
+      "checksum": "0cbeb20f09b94a0efac3e8c6d72bed6453c03f8bfce77c9096692283d827db06"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Own AI Agent Run Steps",
+      "Description": "Restricts MJ: AI Agent Run Steps to steps belonging to the current user's own AI Agent Runs.",
+      "FilterText": "[AgentRunID] IN (SELECT [ar].[ID] FROM [__mj].[AIAgentRun] [ar] WHERE [ar].[UserID] = '{{UserID}}')",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"AgentRunID\\\" IN (SELECT ar.\\\"ID\\\" FROM \\\"__mj\\\".\\\"AIAgentRun\\\" ar WHERE ar.\\\"UserID\\\" = '{{UserID}}')\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "E1AF0002-0000-4000-B000-000000000002"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T23:21:57.429Z",
+      "checksum": "7f4c3667cb820b5a4a47a5b27689aeda7a31c525e995e8fc9beced956835e63c"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Own AI Prompt Runs",
+      "Description": "Restricts MJ: AI Prompt Runs to prompt runs executed inside a step of the current user's own AI Agent Runs (standalone prompt runs remain hidden from UI users per D50).",
+      "FilterText": "[ID] IN (SELECT [ars].[TargetLogID] FROM [__mj].[AIAgentRunStep] [ars] INNER JOIN [__mj].[AIAgentRun] [ar] ON [ar].[ID] = [ars].[AgentRunID] WHERE [ars].[StepType] = N'Prompt' AND [ars].[TargetLogID] IS NOT NULL AND [ar].[UserID] = '{{UserID}}')",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"ID\\\" IN (SELECT ars.\\\"TargetLogID\\\" FROM \\\"__mj\\\".\\\"AIAgentRunStep\\\" ars INNER JOIN \\\"__mj\\\".\\\"AIAgentRun\\\" ar ON ar.\\\"ID\\\" = ars.\\\"AgentRunID\\\" WHERE ars.\\\"StepType\\\" = 'Prompt' AND ars.\\\"TargetLogID\\\" IS NOT NULL AND ar.\\\"UserID\\\" = '{{UserID}}')\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "E1AF0003-0000-4000-B000-000000000003"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T23:21:57.545Z",
+      "checksum": "a2d2f1096a95a3224c55dcc2b2508ce6b0a099919932aad67de07128bc98a476"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Own AI Agent Runs",
+      "Description": "Restricts MJ: AI Agent Runs to runs owned by the current user.",
+      "FilterText": "[UserID] = '{{UserID}}'",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"UserID\\\" = '{{UserID}}'\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "E1AF0001-0000-4000-B000-000000000001"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T23:21:57.692Z",
+      "checksum": "bae620e9da3e93beeaca3d17aa571e98d52704859e783471a6fac7466c5041e5"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Widget Guest: Own Conversations",
+      "Description": "Isolates a public web-widget guest to its own conversations via ExternalID = {{ScopeResourceID}}.",
+      "FilterText": "([ParentID] IS NULL AND [ExternalID] = '{{ScopeResourceID}}')",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"ParentID\\\" IS NULL AND \\\"ExternalID\\\" = '{{ScopeResourceID}}')\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "A1E6D2C4-4F1B-4C7E-9E3A-1D2B3C4D5E6F"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T23:21:57.775Z",
+      "checksum": "a834a0fc98c6349ecbd3f2adff7a738cd2354d0e2d4ffa7a2489aec79fa36a93"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Widget Guest: Own Conversation Details",
+      "Description": "Isolates a public web-widget guest to messages belonging to its own conversations.",
+      "FilterText": "[ConversationID] IN (SELECT [c].[ID] FROM [__mj].[Conversation] [c] WHERE [c].[ExternalID] = '{{ScopeResourceID}}')",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"ConversationID\\\" IN (SELECT c.\\\"ID\\\" FROM \\\"__mj\\\".\\\"Conversation\\\" c WHERE c.\\\"ExternalID\\\" = '{{ScopeResourceID}}')\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "B2F7E3D5-5A2C-4D8F-AF4B-2E3C4D5E6F70"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T23:21:57.865Z",
+      "checksum": "b2b0d4809375d7b47c62db86074a525c835e9d44fdfb1bdee23cb9e9aca9c7a7"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Widget Guest: Own Conversation Detail Artifacts",
+      "Description": "Isolates a public web-widget guest to detail artifacts belonging to its own conversations.",
+      "FilterText": "[ConversationDetailID] IN (SELECT [cd].[ID] FROM [__mj].[ConversationDetail] [cd] INNER JOIN [__mj].[Conversation] [c] ON [c].[ID] = [cd].[ConversationID] WHERE [c].[ExternalID] = '{{ScopeResourceID}}')",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"ConversationDetailID\\\" IN (SELECT cd.\\\"ID\\\" FROM \\\"__mj\\\".\\\"ConversationDetail\\\" cd INNER JOIN \\\"__mj\\\".\\\"Conversation\\\" c ON c.\\\"ID\\\" = cd.\\\"ConversationID\\\" WHERE c.\\\"ExternalID\\\" = '{{ScopeResourceID}}')\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "D401A7C8-1A5B-4A9D-B931-AFBEEE5F2F6E"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T23:21:57.936Z",
+      "checksum": "c6bec88657d0689a713681a8347002e7474b3e8d08f6ffa953d338f3e8c50ae0"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Widget Guest: Own Agent Runs",
+      "Description": "Isolates a public web-widget guest to AI Agent Runs belonging to its own conversations.",
+      "FilterText": "[ConversationID] IN (SELECT [c].[ID] FROM [__mj].[Conversation] [c] WHERE [c].[ExternalID] = '{{ScopeResourceID}}')",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"ConversationID\\\" IN (SELECT c.\\\"ID\\\" FROM \\\"__mj\\\".\\\"Conversation\\\" c WHERE c.\\\"ExternalID\\\" = '{{ScopeResourceID}}')\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "48078109-E006-456D-A877-F254EA447B34"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T23:21:58.028Z",
+      "checksum": "dbdaa52c6749bd9d867c09c353908ef2309c76fc65a26f49354c5349b0299b3a"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Widget Guest: Own Agent Run Steps",
+      "Description": "Isolates a public web-widget guest to AI Agent Run Steps belonging to its own conversations.",
+      "FilterText": "[AgentRunID] IN (SELECT [ar].[ID] FROM [__mj].[AIAgentRun] [ar] INNER JOIN [__mj].[Conversation] [c] ON [c].[ID] = [ar].[ConversationID] WHERE [c].[ExternalID] = '{{ScopeResourceID}}')",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"AgentRunID\\\" IN (SELECT ar.\\\"ID\\\" FROM \\\"__mj\\\".\\\"AIAgentRun\\\" ar INNER JOIN \\\"__mj\\\".\\\"Conversation\\\" c ON c.\\\"ID\\\" = ar.\\\"ConversationID\\\" WHERE c.\\\"ExternalID\\\" = '{{ScopeResourceID}}')\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "1E0E85CD-6DAE-4BEC-A543-6EB68DD51BEF"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T23:21:58.090Z",
+      "checksum": "c8e0ab72f9f0c9a99f802f35fe1d5a1068c46cf8473b5ceb2f3452fe72f775b4"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Widget Guest: Own Prompt Runs",
+      "Description": "Isolates a public web-widget guest to AI Prompt Runs belonging to its own conversations.",
+      "FilterText": "([UserID] = '{{UserID}}' OR [ID] IN (SELECT [ars].[TargetLogID] FROM [__mj].[AIAgentRunStep] [ars] INNER JOIN [__mj].[AIAgentRun] [ar] ON [ar].[ID] = [ars].[AgentRunID] INNER JOIN [__mj].[Conversation] [c] ON [c].[ID] = [ar].[ConversationID] WHERE [ars].[StepType] = N'Prompt' AND [ars].[TargetLogID] IS NOT NULL AND [c].[ParentID] IS NULL AND [c].[ExternalID] = '{{ScopeResourceID}}'))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"UserID\\\" = '{{UserID}}' OR \\\"ID\\\" IN (SELECT ars.\\\"TargetLogID\\\" FROM \\\"__mj\\\".\\\"AIAgentRunStep\\\" ars INNER JOIN \\\"__mj\\\".\\\"AIAgentRun\\\" ar ON ar.\\\"ID\\\" = ars.\\\"AgentRunID\\\" INNER JOIN \\\"__mj\\\".\\\"Conversation\\\" c ON c.\\\"ID\\\" = ar.\\\"ConversationID\\\" WHERE ars.\\\"StepType\\\" = 'Prompt' AND ars.\\\"TargetLogID\\\" IS NOT NULL AND c.\\\"ParentID\\\" IS NULL AND c.\\\"ExternalID\\\" = '{{ScopeResourceID}}'))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "269C124C-6FB8-474B-A34E-174D0D341815"
+    },
+    "sync": {
+      "lastModified": "2026-12-03T23:21:58.152Z",
+      "checksum": "b78b2da60ea72ce84e6100e5057886a035ea839de675067166040780382aa009"
+    }
+  }
+]

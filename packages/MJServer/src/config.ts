@@ -1387,7 +1387,17 @@ const configInfoSchema = z.object({
     allowBootstrapEntities: z.boolean().default(false),
     bypassRoleName: z.string().optional(),
     classifyFilters: z.boolean().default(true),
-  }).optional(),
+    /**
+     * When omitted, defaults to `true` whenever `mode !== 'off'` (making an exempt MJAPI login,
+     * failed unstamped probe, or missing policies fatal at startup) and `false` when `mode === 'off'`.
+     * Set explicitly to `false` to downgrade startup failures to warnings/healthcheck status.
+     */
+    strictStartupCheck: z.boolean().optional(),
+  }).default({
+    mode: 'off',
+    allowBootstrapEntities: false,
+    classifyFilters: true,
+  }),
 
   apiKey: z.string().optional(),
   baseUrl: z.string().default('http://localhost'),
