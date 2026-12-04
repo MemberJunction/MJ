@@ -214,7 +214,7 @@
                     [class.card-grid-lock-pill--locked]="placement.locked"
                     data-lock-toggle="true"
                     [attr.aria-pressed]="placement.locked"
-                    [attr.aria-label]="(placement.locked ? 'Unlock ' : 'Lock ') + (placement.title || placement.placementId)"
+                    [attr.aria-label]="(placement.locked ? 'Unlock ' : 'Lock ') + GetCardGridPlacementTitle(placement)"
                     [title]="placement.locked ? 'Unlock placement (allow users to customize)' : 'Lock placement (prevent user overrides)'"
                     (click)="OnToggleCardGridPlacementLock(placement); $event.stopPropagation()">
                     <i [class]="placement.locked ? 'fa-solid fa-lock' : 'fa-solid fa-lock-open'" aria-hidden="true"></i>
@@ -225,7 +225,7 @@
                     type="button"
                     class="card-grid-configure-pill"
                     data-configure-part="true"
-                    [attr.aria-label]="'Configure ' + (placement.title || placement.placementId)"
+                    [attr.aria-label]="'Configure ' + GetCardGridPlacementTitle(placement)"
                     title="Configure part"
                     (click)="OnConfigureCardGridPlacement(placement.placementId); $event.stopPropagation()">
                     <i class="fa-solid fa-sliders" aria-hidden="true"></i>
@@ -233,7 +233,7 @@
                   <button
                     type="button"
                     class="card-grid-remove-pill"
-                    [attr.aria-label]="'Remove ' + (placement.title || placement.placementId)"
+                    [attr.aria-label]="'Remove ' + GetCardGridPlacementTitle(placement)"
                     title="Hide or remove card"
                     (click)="OnRemoveCardGridPlacement(placement.placementId); $event.stopPropagation()">
                     <i class="fa-solid fa-xmark" aria-hidden="true"></i>
@@ -290,7 +290,7 @@
                  role="slider"
                  tabindex="0"
                  data-resize-handle="right"
-                 [attr.aria-label]="'Resize ' + (placement.title || placement.placementId) + ' width'"
+                 [attr.aria-label]="'Resize ' + GetCardGridPlacementTitle(placement) + ' width'"
                  [attr.aria-valuemin]="CardGridMinColSpan"
                  [attr.aria-valuemax]="ResolvedCardGrid.Columns"
                  [attr.aria-valuenow]="EffectiveCardColSpan(placement)"
@@ -307,7 +307,7 @@
                  role="slider"
                  tabindex="0"
                  data-resize-handle="bottom"
-                 [attr.aria-label]="'Resize ' + (placement.title || placement.placementId) + ' height'"
+                 [attr.aria-label]="'Resize ' + GetCardGridPlacementTitle(placement) + ' height'"
                  [attr.aria-valuemin]="CardGridMinHeightPx"
                  [attr.aria-valuemax]="CardGridMaxHeightPx"
                  [attr.aria-valuenow]="EffectiveCardHeightPx(placement) ?? 0"
@@ -325,7 +325,7 @@
                  role="slider"
                  tabindex="0"
                  data-resize-handle="corner"
-                 [attr.aria-label]="'Resize ' + (placement.title || placement.placementId) + ' width and height'"
+                 [attr.aria-label]="'Resize ' + GetCardGridPlacementTitle(placement) + ' width and height'"
                  [attr.aria-valuemin]="CardGridMinHeightPx"
                  [attr.aria-valuemax]="CardGridMaxHeightPx"
                  [attr.aria-valuenow]="EffectiveCardHeightPx(placement) ?? 0"
