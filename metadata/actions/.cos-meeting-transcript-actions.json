@@ -1,0 +1,422 @@
+[
+  {
+    "fields": {
+      "Name": "Get Meeting Transcript",
+      "Description": "Retrieves and normalizes a meeting transcript from a registered MJ: Meeting Providers platform (Zoom, Microsoft Teams, Google Meet) or an attached MJ: Files record into MJ: Transcripts, MJ: Transcription Runs, and MJ: Transcript Segments. Prefers per-user OAuth credentials, enforces base-class host/attendee authorization under organization-wide credentials, retries with capped backoff when transcripts are still processing, and deduplicates idempotently.",
+      "DriverClass": "Get Meeting Transcript",
+      "Type": "Custom",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Communication",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-closed-captioning"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "JoinUrl",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Meeting join URL (for example Zoom, Microsoft Teams, or Google Meet) used to classify the provider and extract the external meeting identifier.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0101"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MeetingProviderCode",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: Meeting Providers code (Zoom, Teams, or GoogleMeet) when JoinUrl is not supplied.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0102"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MeetingProviderID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional explicit MJ: Meeting Providers ID.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0103"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ExternalMeetingID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional platform-specific meeting identifier (Zoom numeric ID, Teams onlineMeeting ID, or Google Meet conferenceRecord name/code).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0104"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TranscriptFileID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: Files ID for an uploaded or attached transcript file (WebVTT, SRT, JSON, or plain text).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0105"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Title",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional human-readable meeting title to assign to the persisted MJ: Transcripts row.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0106"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "OrganizerEmail",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional meeting organizer email address (used for Microsoft Graph / Google Workspace org-credential meeting resolution).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0107"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "HostEntityID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional polymorphic host Entity ID paired with HostRecordID to link the persisted transcript to a domain record.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0108"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "HostRecordID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional polymorphic host record primary key string paired with HostEntityID.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0109"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "LanguageCode",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional BCP-47 language code hint (for example en-US).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0110"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxRetryAttempts",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional maximum lookup attempts for not-ready transcripts (default 3, capped at 5).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0111"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Status",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Retrieval status (Ready, NotReady, NotConfigured, or UnsupportedProvider).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0112"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TranscriptID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the created or deduplicated MJ: Transcripts record.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0113"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TranscriptionRunID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the active MJ: Transcription Runs record.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0114"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MeetingProviderID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the resolved MJ: Meeting Providers record (null for attached files).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0115"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ExternalTranscriptKey",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Provider-scoped idempotency key persisted on MJ: Transcripts.ExternalTranscriptKey.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0116"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CredentialMode",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Credential mode used (UserOAuth, OrgCredential, or LocalFile).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0117"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Deduplicated",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when an existing idempotent MJ: Transcripts record was returned without re-importing.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0118"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SegmentCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of normalized MJ: Transcript Segments persisted.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0119"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "WordCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Total word count across persisted segments.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0120"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DurationMs",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Total transcript duration in milliseconds when known.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0121"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Speakers",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "Description": "Distinct speaker labels detected in the transcript.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0122"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PlainText",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Normalized speaker-labeled plain-text transcript.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0123"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Transcript retrieved and persisted (or matched idempotently)."
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0201"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NOT_READY",
+            "IsSuccess": false,
+            "Description": "Transcript is still processing on the meeting platform after capped retry attempts."
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0202"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NOT_CONFIGURED",
+            "IsSuccess": false,
+            "Description": "Neither a per-user connected account nor an organization-wide credential is configured for the provider."
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0203"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "UNSUPPORTED_PROVIDER",
+            "IsSuccess": false,
+            "Description": "JoinUrl or provider identifier did not map to an active MJ: Meeting Providers driver."
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0204"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NOT_AUTHORIZED",
+            "IsSuccess": false,
+            "Description": "Caller is not authenticated or failed host/attendee verification under organization-wide credentials."
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0205"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_PARAMS",
+            "IsSuccess": false,
+            "Description": "Required lookup parameters were missing or HostEntityID/HostRecordID were mismatched."
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0206"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "OPERATION_FAILED",
+            "IsSuccess": false,
+            "Description": "Provider API or persistence failure while retrieving the transcript."
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0207"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0001"
+    }
+  }
+]
