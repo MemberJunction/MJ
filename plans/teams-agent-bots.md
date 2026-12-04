@@ -347,14 +347,14 @@ The main bot uses the MJ icons, unless the CLI flags are given.
 - It is in `@memberjunction/teams-app-manifest`. It takes the agent ID, `LogoURL`, `IconClass` and the accent color. It returns the color PNG, the outline PNG and the source (`Logo`, `FontAwesome` or `MJ`).
 - It draws with `@resvg/resvg-js` and reads the icon SVGs from `@fortawesome/fontawesome-free` 6.7.2. Both are dependencies of the package.
 - `@resvg/resvg-js` is a native binary that can be missing on a platform. It loads once, at the first icon, behind a memoized promise in a try/catch, with a comment that gives this reason. If it cannot load, MJ logs one warning and uses the MJ icons.
-- The function never throws. On a problem it logs a warning with the agent name and the reason, and uses the MJ icons.
+- The function never throws. On a problem it logs a warning with the agent name and the reason, and uses the next source in the icon rule (logo, then Font Awesome, then the MJ icons).
 - **Logo download:** `https://` only, also after redirects. At most 5 seconds and 2 MB. The content type must be one of the image types above.
-- **Cache:** one entry in memory for each agent, keyed by a hash of `LogoURL`, `IconClass` and the accent color. A changed key makes the icons again, so an `https://` logo is downloaded once for each change.
+- **Cache:** one entry in memory for each agent, keyed by a hash of `LogoURL`, `IconClass` and the accent color. A changed key makes the icons again, so an `https://` logo is downloaded once for each change. An icon from a lower source than the agent asks for is made again after 5 minutes.
 
 ### Slack
 
 - The Slack extension adds `GET {RootPath}/agent-icons/:agentID.png`, for example `/webhook/slack/agent-icons/<id>.png?v=<key>`. It needs no MJ login and is outside the Slack signature check.
-  - An active agent gets its 192×192 color icon, with `Content-Type: image/png` and `Cache-Control: public, max-age=86400`. If the icon cannot be made, the route returns the MJ color icon.
+  - An active agent gets its 192×192 color icon, with `Content-Type: image/png` and `Cache-Control: public, max-age=86400`. If the icon cannot be made from the agent's source, the route returns the icon of the next source in the icon rule.
   - An unknown or inactive agent gets 404.
   - `v` is the cache key, so a changed icon gets a new URL. Slack keeps images by URL. The key needs no drawing.
   - An icon from a lower source than the agent asks for (for example, the logo could not be read) gets `Cache-Control: public, max-age=300`, the time the server keeps a degraded icon. A logo outage during Slack's first fetch can still stay in Slack's own image cache.
