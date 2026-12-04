@@ -344,7 +344,7 @@ in `metadata/queries/` (PS's pattern: `predictive-studio-lock-agent-session.sql`
 
 ### Task 16: Program records and gate waivers (plans repo + MJ plan)
 
-- [ ] `program/decisions.md`: D-095… for the 2026-12-02–12-04 rulings (no framework fixes; PG migration-only; no bizapps; MoreCheese out; CI out; PR 6 re-scope; no GitHub posting). `STATUS.md`: PR 5 merged (`87555e632b`), PR 6 implementing. Final §11 lines for PR 2, 3, 5. Findings register: correct F-LOOM-1/2/3/4/6, F-ENV-11, F-ENV-6 (half) and the #354-dependent PR 1 findings to "open, deferred" with reason. Gate waivers with reasons: the seven bizapps-common-dependent Feature Pipeline gates, G0.6, and G7.8 unless its test row is a metadata-only add. Commit in each repo.
+- [x] `program/decisions.md`: D-095… for the 2026-12-02–12-04 rulings (no framework fixes; PG migration-only; no bizapps; MoreCheese out; CI out; PR 6 re-scope; no GitHub posting). `STATUS.md`: PR 5 merged (`87555e632b`), PR 6 implementing. Final §11 lines for PR 2, 3, 5. Findings register: correct F-LOOM-1/2/3/4/6, F-ENV-11, F-ENV-6 (half) and the #354-dependent PR 1 findings to "open, deferred" with reason. Gate waivers with reasons: the seven bizapps-common-dependent Feature Pipeline gates, G0.6, and G7.8 unless its test row is a metadata-only add. Commit in each repo.
 
 ### Task 17: Playwright journey specs (PS and Chat)
 
@@ -433,3 +433,8 @@ certification run (command, SHA, counts, waivers); the A7b result as recorded; w
 MoreCheese, CI, PostgreSQL) with the decisions that ruled them out.
 
 ## §11 Progress and handoff log (append-only; newest at the bottom)
+
+- **2026-12-04 — Tasks 12, 15, 16 (`ps/pr-6-ship-ready--docs`):**
+  - **Task 12:** Recorded chat-approval rulings (`D6-01`–`D6-03`), Task 7 & Task 8 (`#6407`) stop-and-tell conclusions, and itemized §9 answers for all 32 unfixed PR 1–5 review-comment rows (`classes b/c/d` from `review-comments.md`, 39 open minus 7 fixed in Tasks 9–11 & 13) plus the 4 open issues (`#7135`, `#6407`, `#5365`, `#4991`).
+  - **Task 15:** Updated `guides/PREDICTIVE_STUDIO_GUIDE.md` (§12.4, §12.6, §12.7, §12.8 `510` → `900` s, §15.5 path, §16.1, §16.8, §20 — leaving lines 1118–1120 to Task 13's `--eval` branch), `guides/README.md`, and `packages/AI/PredictiveStudio/Engine/README.md` (9 Actions, 12 Remote Operations, shipped Model Development Agent, no agent scoring/scheduling claims, non-existent `ps-production-resource.component.ts` and broken `option-b-refined.html` path fixed).
+  - **Task 16:** Added `packages/Angular/Explorer/dashboards/src/__tests__/predictive-studio-engine.test.ts` to the plan allowlist; updated `/Users/arieglazier/repos/ps-rebuild-plans` (`program/decisions.md` D-095–D-102, `program/STATUS.md`, final §11 lines for PR 2/3/5, `reference/findings.md` status corrections, `reference/gates.md` formal waivers for `G7.1`–`G7.8` and `G0.6`).
