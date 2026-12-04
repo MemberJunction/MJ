@@ -144,6 +144,19 @@ describe('TeamsBotHost', () => {
         expect(host.Find('sage')?.Name).toBe('Sage 2');
     });
 
+    it('rebuilds a bot when its artifact file switch changes', async () => {
+        const sources = new FakeTeamsBotSources().WithMainAndSage();
+        const host = newHost(sources);
+        await host.Start();
+        const sageBefore = host.Find('sage');
+
+        sources.Records[1] = SageBotRecord({ AppSettingsObject: { SendArtifactFiles: true } });
+        sources.Changes.next({ Kind: 'bots' });
+        await host.WhenIdle();
+
+        expect(host.Find('sage')).not.toBe(sageBefore);
+    });
+
     it('removes a bot that is disabled while running', async () => {
         const sources = new FakeTeamsBotSources().WithMainAndSage();
         const host = newHost(sources);

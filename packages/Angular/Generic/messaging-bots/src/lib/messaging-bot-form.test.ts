@@ -55,6 +55,13 @@ describe('EditBotForm and ToSaveInput', () => {
         const input = ToSaveInput({ ...form, ShortName: 'Sage 2' });
         expect(input.AppSettings).toMatchObject({ ShortName: 'Sage 2', FullName: 'Sage, the data agent', RequestFileUploadPermission: true, Scopes: ['personal'] });
     });
+    it('reads and saves the switch that sends artifact files, which is off for a new bot', () => {
+        expect(NewBotForm(sage, null).SendArtifactFiles).toBe(false);
+        const form = EditBotForm({ ID: 'B1', AgentID: SAGE_ID, Name: 'Sage', AppID: APP_ID, AppSettingsObject: { SendArtifactFiles: true } });
+        expect(form.SendArtifactFiles).toBe(true);
+        expect(ToSaveInput({ ...form, SendArtifactFiles: false }).AppSettings?.SendArtifactFiles).toBe(false);
+        expect(ToSaveInput({ ...NewBotForm(sage, null), SendArtifactFiles: true }).AppSettings?.SendArtifactFiles).toBe(true);
+    });
     it('sends empty texts as null', () => {
         const input = ToSaveInput({ ...NewBotForm(null, null), AppID: ` ${APP_ID} `, TenantID: TENANT_ID, ClientSecret: 's' });
         expect(input.AppID).toBe(APP_ID);

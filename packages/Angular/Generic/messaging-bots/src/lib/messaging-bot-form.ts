@@ -32,6 +32,8 @@ export interface MessagingBotFormValues {
     FullDescription: string;
     ColorIconPngBase64: string | null;
     Scopes: TeamsAppScope[];
+    /** Puts file buttons on answers that have an artifact. */
+    SendArtifactFiles: boolean;
     /** The saved `AppSettings`. The save keeps the fields that the dialog does not show. */
     SavedAppSettings: MessagingBotAppSettings;
 }
@@ -78,6 +80,7 @@ export function NewBotForm(agent: FormAgent | null, defaultTenantID: string | nu
         FullDescription: agent ? description.slice(0, TEAMS_APP_TEXT_LIMITS.FullDescription) : '',
         ColorIconPngBase64: agent ? IconFromLogoURL(agent.LogoURL) : null,
         Scopes: [...DEFAULT_FORM_SCOPES],
+        SendArtifactFiles: false,
         SavedAppSettings: {},
     };
 }
@@ -97,6 +100,7 @@ export function EditBotForm(bot: FormBot): MessagingBotFormValues {
         FullDescription: settings.FullDescription ?? '',
         ColorIconPngBase64: settings.ColorIconPngBase64 ?? null,
         Scopes: settings.Scopes?.length ? [...settings.Scopes] : [...DEFAULT_FORM_SCOPES],
+        SendArtifactFiles: settings.SendArtifactFiles === true,
         SavedAppSettings: { ...settings },
     };
 }
@@ -128,6 +132,7 @@ export function ToSaveInput(values: MessagingBotFormValues): MessagingBotsSaveIn
             FullDescription: values.FullDescription.trim() || null,
             ColorIconPngBase64: values.ColorIconPngBase64,
             Scopes: [...values.Scopes],
+            SendArtifactFiles: values.SendArtifactFiles,
         },
     };
 }

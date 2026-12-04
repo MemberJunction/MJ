@@ -642,11 +642,11 @@ export class TeamsAdapter extends BaseMessagingAdapter {
     private readonly fileNames = new TeamsFileNames();
 
     /**
-     * In a 1:1 chat, the file types of the artifact, when `SendArtifactFiles` is set. The reply card
+     * The file types of the artifact, when `SendArtifactFiles` is set. The reply card
      * has a button for each. {@link HandleFileOfferClick} handles a click.
      */
     protected override async LoadArtifactFileTypes(message: IncomingMessage, artifactId: string, contextUser: UserInfo): Promise<ArtifactFileType[]> {
-        if (!this.settings.SendArtifactFiles || !message.IsDirectMessage) {
+        if (!this.settings.SendArtifactFiles) {
             return [];
         }
         return this.ListArtifactFileTypes(artifactId, contextUser);
@@ -658,34 +658,75 @@ export class TeamsAdapter extends BaseMessagingAdapter {
     }
 
     /**
-     * Handles a click on a file button of a reply card in a 1:1 chat. Shows the typing indicator, then
-     * makes the file as the user who clicked, in a new turn so the webhook can answer Teams at once,
-     * and sends Teams's card that asks to upload it. {@link HandleFileConsent} handles that click.
-     * Errors are logged and never thrown.
+     * Handles a click on a file button of a reply card. The file is made as the user who clicked, in
+     * a new turn so the webhook can answer Teams at once, and Teams's card that asks to upload it goes
+     * to the user's 1:1 chat with this bot: the same chat for a click in a 1:1 chat, else the saved
+     * 1:1 chat of the user. {@link HandleFileConsent} handles the click on that card. Errors are
+     * logged and never thrown.
      */
     public async HandleFileOfferClick(turnContext: TurnContext): Promise<void> {
         try {
             const click = ReadFileOfferClick(turnContext.activity.value);
             // Read now: Bot Framework revokes this turn's context before the new turn runs.
             const message = this.MapTeamsActivity(turnContext);
-            if (!click || !this.settings.SendArtifactFiles || !message.IsDirectMessage) {
+            if (!click || !this.settings.SendArtifactFiles) {
                 return;
             }
-            const contextUser = await this.resolveContextUser(message);
-            if (!contextUser) {
-                return;
+            if (message.IsDirectMessage) {
+                await this.offerFileInThisChat(turnContext, click, message);
+            } else {
+                await this.offerFileInDirectMessage(turnContext, click, message);
             }
-            const request: FileRequest = {
-                Click: click,
-                ContextUser: contextUser,
-                SenderID: message.SenderID,
-                LocalDate: LocalDate(turnContext.activity.localTimezone, new Date()),
-            };
-            await turnContext.sendActivity({ type: ActivityTypes.Typing });
-            await this.runInNewTurn(turnContext, (context) => this.offerFileUpload(context, request), 'making a file');
         } catch (error) {
             LogError('Teams: could not handle the click on a file button', undefined, error);
         }
+    }
+
+    /** For a click in a 1:1 chat: shows the typing indicator, then makes the file in a new turn of the same chat. */
+    private async offerFileInThisChat(turnContext: TurnContext, click: FileOfferClick, message: IncomingMessage): Promise<void> {
+        const contextUser = await this.resolveContextUser(message);
+        if (!contextUser) {
+            return;
+        }
+        const request = this.fileRequest(turnContext, click, contextUser, message.SenderID);
+        await turnContext.sendActivity({ type: ActivityTypes.Typing });
+        await this.runInNewTurn(turnContext, (context) => this.offerFileUpload(context, request), 'making a file');
+    }
+
+    /**
+     * For a click in a channel or group chat: makes the file in a new turn of the user's saved 1:1
+     * chat with this bot. The user must match an MJ user by email; the service account is never used.
+     * Replies in the thread when the user is not an MJ user, or when the bot has no 1:1 chat with them.
+     */
+    private async offerFileInDirectMessage(turnContext: TurnContext, click: FileOfferClick, message: IncomingMessage): Promise<void> {
+        const botAdapter = this.botAdapter;
+        if (!botAdapter) {
+            return;
+        }
+        const name = turnContext.activity.from?.name?.trim() || 'Hi';
+        const user = await this.findMappedUser(turnContext);
+        if (!user) {
+            await turnContext.sendActivity(`${name}, your Teams account does not match an active MemberJunction user, so I cannot make files for you.`);
+            return;
+        }
+        const reference = await this.referenceStore?.Load(user) ?? null;
+        if (!reference) {
+            const botName = turnContext.activity.recipient?.name?.trim() || 'this bot';
+            await turnContext.sendActivity(`${name}, to get files, open a 1:1 chat with ${botName} in Teams, then select the button again.`);
+            return;
+        }
+        const request = this.fileRequest(turnContext, click, user, message.SenderID);
+        botAdapter.continueConversationAsync(this.botID, reference, async (context: TurnContext) => {
+            await context.sendActivity({ type: ActivityTypes.Typing });
+            await this.offerFileUpload(context, request);
+        }).catch((error: unknown) => {
+            LogError(`Teams: could not make a file in the 1:1 chat of user ${user.ID}`, undefined, error);
+        });
+    }
+
+    /** The file request of a click, with the user's date at the click. */
+    private fileRequest(turnContext: TurnContext, click: FileOfferClick, contextUser: UserInfo, senderID: string): FileRequest {
+        return { Click: click, ContextUser: contextUser, SenderID: senderID, LocalDate: LocalDate(turnContext.activity.localTimezone, new Date()) };
     }
 
     /**

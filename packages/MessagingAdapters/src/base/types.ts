@@ -252,13 +252,16 @@ export interface MessagingAdapterSettings {
     ReportPreviewImages?: 'Off' | 'DirectMessages' | 'AllChats';
 
     /**
-     * In a 1:1 chat, the reply to a result with an artifact has a button for each file type of MJ
-     * Explorer's Export menu: for example Excel, CSV or JSON for data, Word or Markdown for a
-     * document, and the original file for a Word file or PDF. On a click, the file is made as the user
-     * who clicks. For data, the query runs again with the checks of an ad hoc query in MJ Explorer,
-     * for up to 100,000 rows. Then Teams asks the user to allow the upload and saves the file to the
-     * user's OneDrive. The Teams app manifest must set `supportsFiles: true` on the bot. Only needed
-     * for Teams adapters.
+     * The reply to a result with an artifact has a button for each file type of MJ Explorer's Export
+     * menu: for example Excel, CSV or JSON for data, Word or Markdown for a document, and the
+     * original file for a Word file or PDF. On a click, the file is made as the user who clicks. For
+     * data, the query runs again with the checks of an ad hoc query in MJ Explorer, for up to 100,000
+     * rows. Then Teams asks the user, in their 1:1 chat with the bot, to allow the upload and saves
+     * the file to the user's OneDrive. A click in a channel or group chat sends that request to the
+     * user's 1:1 chat. The Teams app manifest must set `supportsFiles: true` on the bot.
+     *
+     * Teams only. The Teams runtime sets it from the bot record (`AppSettings.SendArtifactFiles`,
+     * set in MJ Explorer) and ignores a value in the extension settings.
      *
      * @default false
      */

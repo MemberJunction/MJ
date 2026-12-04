@@ -24,6 +24,8 @@ export interface MessagingBotsAppSettings {
   ColorIconPngBase64?: string | null;
   Scopes?: Array<'personal' | 'team' | 'groupChat'> | null;
   RequestFileUploadPermission?: boolean | null;
+  /** Puts file buttons on answers that have an artifact. The file goes to the 1:1 chat of the person who selects a button. */
+  SendArtifactFiles?: boolean | null;
 }
 
 /** Input of `MessagingBots.GetSetupInfo`. The operation takes no values. */

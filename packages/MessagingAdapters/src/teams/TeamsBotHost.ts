@@ -228,7 +228,8 @@ export class TeamsBotHost {
 
 /** The record fields that make a bot rebuild when they change. */
 export function BotSnapshot(record: TeamsBotRecord): string {
-    return JSON.stringify([record.Name, record.AgentID, record.AppID, record.CredentialID, record.Path, record.Status]);
+    const sendsFiles = record.AppSettingsObject?.SendArtifactFiles === true;
+    return JSON.stringify([record.Name, record.AgentID, record.AppID, record.CredentialID, record.Path, record.Status, sendsFiles]);
 }
 
 /** Makes and starts the Bot Framework adapter and the Teams adapter of one bot. */

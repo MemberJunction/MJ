@@ -23,7 +23,7 @@ export interface BotAuthConfig {
 }
 
 /** The bot record fields that the Teams runtime uses. */
-export type TeamsBotRecord = Pick<MJMessagingBotEntity, 'ID' | 'Name' | 'AgentID' | 'AppID' | 'CredentialID' | 'Path' | 'Status'>;
+export type TeamsBotRecord = Pick<MJMessagingBotEntity, 'ID' | 'Name' | 'AgentID' | 'AppID' | 'CredentialID' | 'Path' | 'Status' | 'AppSettingsObject'>;
 
 /** Environment variables that can hold the main bot's login. */
 export interface EnvBotValues {
@@ -77,6 +77,8 @@ export function ReadEnvBotLogin(settings: MessagingAdapterSettings, env: EnvBotV
 
 /**
  * The `TeamsAdapter` settings of one bot. They never hold the secret.
+ * - All bots: `SendArtifactFiles` comes from the bot record only. A value in the extension settings
+ *   is ignored, and the main bot without a record sends no files.
  * - Main bot (no agent): the extension settings with the bot's app ID and tenant.
  * - Agent bot: also pinned to its agent (`LockToDefaultAgent`), with no `AllowedAgentIDs`, with
  *   delegation on, and with no job alert channel.
@@ -95,6 +97,7 @@ export function BuildBotAdapterSettings(
         MicrosoftAppTenantId: auth.MicrosoftAppTenantId,
         MicrosoftAppType: auth.MicrosoftAppType,
         MicrosoftAppPassword: undefined,
+        SendArtifactFiles: bot?.AppSettingsObject?.SendArtifactFiles === true,
     };
     if (!bot?.AgentID) {
         return common;

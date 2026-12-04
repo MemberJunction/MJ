@@ -12,11 +12,11 @@ export const SAGE_APP_ID = '11111111-0000-0000-0000-000000000002';
 export const TENANT_ID = '22222222-3333-4444-5555-666666666666';
 
 export function MainBotRecord(overrides: Partial<TeamsBotRecord> = {}): TeamsBotRecord {
-    return { ID: MAIN_BOT_ID, Name: 'MJ Bot', AgentID: null, AppID: MAIN_APP_ID, CredentialID: 'C0000000-0000-0000-0000-000000000001', Path: null, Status: 'Active', ...overrides };
+    return { ID: MAIN_BOT_ID, Name: 'MJ Bot', AgentID: null, AppID: MAIN_APP_ID, CredentialID: 'C0000000-0000-0000-0000-000000000001', Path: null, Status: 'Active', AppSettingsObject: null, ...overrides };
 }
 
 export function SageBotRecord(overrides: Partial<TeamsBotRecord> = {}): TeamsBotRecord {
-    return { ID: SAGE_BOT_ID, Name: 'Sage', AgentID: SAGE_AGENT_ID, AppID: SAGE_APP_ID, CredentialID: 'C0000000-0000-0000-0000-000000000002', Path: 'sage', Status: 'Active', ...overrides };
+    return { ID: SAGE_BOT_ID, Name: 'Sage', AgentID: SAGE_AGENT_ID, AppID: SAGE_APP_ID, CredentialID: 'C0000000-0000-0000-0000-000000000002', Path: 'sage', Status: 'Active', AppSettingsObject: null, ...overrides };
 }
 
 /** In-memory bot records and logins for the Teams runtime tests. */

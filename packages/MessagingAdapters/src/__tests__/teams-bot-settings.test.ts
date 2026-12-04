@@ -89,4 +89,12 @@ describe('BuildBotAdapterSettings', () => {
     it('refuses an agent bot whose agent was not found', () => {
         expect(() => BuildBotAdapterSettings(base, bot(), null, login)).toThrow(/agent/i);
     });
+    it('sends artifact files only when the bot record turns them on, whatever the config says', () => {
+        const configOn = { ...base, SendArtifactFiles: true };
+        const on = bot({ AppSettingsObject: { SendArtifactFiles: true } });
+        expect(BuildBotAdapterSettings({ ...base, SendArtifactFiles: false }, on, 'Sage', login).SendArtifactFiles).toBe(true);
+        expect(BuildBotAdapterSettings(configOn, bot({ AppSettingsObject: { SendArtifactFiles: false } }), 'Sage', login).SendArtifactFiles).toBe(false);
+        expect(BuildBotAdapterSettings(configOn, bot({ AppSettingsObject: null }), 'Sage', login).SendArtifactFiles).toBe(false);
+        expect(BuildBotAdapterSettings(configOn, null, null, login).SendArtifactFiles).toBe(false);
+    });
 });

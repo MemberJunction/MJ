@@ -129,6 +129,20 @@ interface ScopeOption {
         @if (FieldError('AppSettings.Scopes'); as error) { <span class="mb-field-error">{{ error }}</span> }
       </div>
 
+      <h4>Files</h4>
+      <div class="mb-field">
+        <label class="mb-check">
+          <input type="checkbox" name="SendArtifactFiles" [(ngModel)]="Values.SendArtifactFiles" />
+          Send export files
+        </label>
+        <span class="mb-muted">
+          Answers that have an artifact get a button for each export file type, for example Excel, CSV or JSON for data,
+          in 1:1 chats and channels. The file is made with
+          the MemberJunction permissions of the person who selects a button. It goes to that person's 1:1 chat with the
+          bot and is saved to their OneDrive. A change applies with no restart.
+        </span>
+      </div>
+
       <mj-dialog-actions>
         @if (SaveResult) {
           <button mjButton variant="primary" (click)="DownloadPackage()" [disabled]="Busy || !CanBuildPackage">Download app package</button>

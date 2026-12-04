@@ -915,10 +915,10 @@ describe('TeamsAdapter', () => {
             expect(mocks.sendActivity).not.toHaveBeenCalled();
         });
 
-        it('offers no file types in a channel', async () => {
+        it('in a channel, also puts a button for each file type on the reply card', async () => {
             const { files } = await fileAdapter();
 
-            expect(await files.LoadArtifactFileTypes(chatMessage(false), 'art-1', sender)).toEqual([]);
+            expect(await files.LoadArtifactFileTypes(chatMessage(false), 'art-1', sender)).toEqual(dataFileTypes);
         });
 
         it('on a file button, makes the file as the user who clicks and asks to upload it, with no other message', async () => {
@@ -971,12 +971,76 @@ describe('TeamsAdapter', () => {
             expect(sentAttachments().some((a) => a.contentType === 'application/vnd.microsoft.teams.card.file.consent')).toBe(true);
         });
 
-        it('makes no file for a click in a channel', async () => {
-            const { adapter, build } = await fileAdapter();
+        describe('a click in a channel', () => {
+            /** Alice's click on a file button of a reply in a channel thread. */
+            function aliceChannelClick(): TurnContext {
+                return createMockTurnContext({
+                    type: 'message',
+                    text: undefined,
+                    value: { action: 'mj:file_offer', mj_artifact: 'art-1', mj_file: 'csv' },
+                    localTimezone: 'America/Chicago',
+                    replyToId: 'reply-card-1',
+                    from: { id: '29:alice', name: 'Alice', email: 'alice@example.com' },
+                    recipient: { id: '28:ms-app-id-123', name: 'Query Builder' },
+                    conversation: { id: '19:general@thread.tacv2;messageid=root-1', conversationType: 'channel', tenantId: 'tenant-1' },
+                }) as unknown as TurnContext;
+            }
 
-            await adapter.HandleFileOfferClick(fileButtonClick('csv', 'channel'));
+            /** A bot adapter whose new turns run on a 1:1 chat context with its own send. */
+            function directMessageBotAdapter() {
+                const dmSend = vi.fn(async (activity: { attachments?: Array<{ contentType: string }> }) =>
+                    ({ id: activity.attachments?.length ? 'upload-card-1' : 'typing-1' }));
+                let newTurn: Promise<void> = Promise.resolve();
+                const continueConversationAsync = vi.fn((_botId: string, _reference: unknown, logic: (context: TurnContext) => Promise<void>) => {
+                    newTurn = logic({ ...createMockTurnContext(), sendActivity: dmSend } as unknown as TurnContext);
+                    return newTurn;
+                });
+                const botAdapter = { continueConversationAsync, createConversationAsync: vi.fn() } as unknown as TeamsAdapterOptions['BotAdapter'];
+                return { botAdapter, continueConversationAsync, dmSend, settled: () => newTurn };
+            }
 
-            expect(build).not.toHaveBeenCalled();
+            it('makes the file as the user who clicks and sends the upload card to their 1:1 chat with the bot', async () => {
+                const store = new InMemoryReferenceStore();
+                await store.Save(aliceUser, aliceIncomingReference);
+                const dm = directMessageBotAdapter();
+                const { adapter, build } = await fileAdapter({ ReferenceStore: store, BotAdapter: dm.botAdapter }, null);
+
+                await adapter.HandleFileOfferClick(aliceChannelClick());
+                await dm.settled();
+
+                expect(dm.continueConversationAsync).toHaveBeenCalledWith('ms-app-id-123', aliceIncomingReference, expect.any(Function));
+                expect(build).toHaveBeenCalledWith('art-1', 'csv', expect.objectContaining({ ID: 'user-alice' }));
+                const dmAttachments = dm.dmSend.mock.calls.flatMap(([activity]) => activity.attachments ?? []);
+                expect(dmAttachments).toEqual([expect.objectContaining({ contentType: 'application/vnd.microsoft.teams.card.file.consent' })]);
+                expect(mocks.sendActivity).not.toHaveBeenCalled();
+            });
+
+            it('tells the user in the thread to open a 1:1 chat with the bot when it has no 1:1 chat with them', async () => {
+                const dm = directMessageBotAdapter();
+                const { adapter, build } = await fileAdapter({ ReferenceStore: new InMemoryReferenceStore(), BotAdapter: dm.botAdapter }, null);
+
+                await adapter.HandleFileOfferClick(aliceChannelClick());
+
+                expect(build).not.toHaveBeenCalled();
+                expect(dm.continueConversationAsync).not.toHaveBeenCalled();
+                expect(mocks.sendActivity).toHaveBeenCalledTimes(1);
+                const reply = String(mocks.sendActivity.mock.calls[0][0]);
+                expect(reply).toContain('Alice');
+                expect(reply).toContain('1:1 chat with Query Builder');
+            });
+
+            it('tells the user in the thread when their Teams account is not an MJ user', async () => {
+                const dm = directMessageBotAdapter();
+                const { adapter, build } = await fileAdapter({ ReferenceStore: new InMemoryReferenceStore(), BotAdapter: dm.botAdapter }, null);
+                const click = aliceChannelClick();
+                click.activity.from = { id: '29:mallory', name: 'Mallory', email: 'mallory@example.com' } as TurnContext['activity']['from'];
+
+                await adapter.HandleFileOfferClick(click);
+
+                expect(build).not.toHaveBeenCalled();
+                expect(String(mocks.sendActivity.mock.calls[0][0])).toContain('Mallory');
+                expect(String(mocks.sendActivity.mock.calls[0][0])).toContain('MemberJunction user');
+            });
         });
 
         it('makes no file when the user who clicks is not an MJ user', async () => {

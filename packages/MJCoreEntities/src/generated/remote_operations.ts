@@ -608,6 +608,8 @@ export interface MessagingBotsAppSettings {
   ColorIconPngBase64?: string | null;
   Scopes?: Array<'personal' | 'team' | 'groupChat'> | null;
   RequestFileUploadPermission?: boolean | null;
+  /** Puts file buttons on answers that have an artifact. The file goes to the 1:1 chat of the person who selects a button. */
+  SendArtifactFiles?: boolean | null;
 }
 
 /** Input of `MessagingBots.GetSetupInfo`. The operation takes no values. */
@@ -2941,7 +2943,7 @@ export class MessagingBotsBuildAppPackageOperation extends BaseRemotableOperatio
     public readonly OperationKey = "MessagingBots.BuildAppPackage";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_30d4a7a6b6a6dbfa";
+    public readonly ContractFingerprint = "ro_fp_2294c080300bb6ad";
 }
 
 // ============================================================
@@ -2957,7 +2959,7 @@ export class MessagingBotsCheckLoginOperation extends BaseRemotableOperation<Mes
     public readonly OperationKey = "MessagingBots.CheckLogin";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_25d5de7ae5455b97";
+    public readonly ContractFingerprint = "ro_fp_2f3200ba6c70377a";
 }
 
 // ============================================================
@@ -2973,7 +2975,7 @@ export class MessagingBotsDeleteOperation extends BaseRemotableOperation<Messagi
     public readonly OperationKey = "MessagingBots.Delete";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_6bc28598c5dc856f";
+    public readonly ContractFingerprint = "ro_fp_2913d9282b02955a";
 }
 
 // ============================================================
@@ -2989,7 +2991,7 @@ export class MessagingBotsGetSetupInfoOperation extends BaseRemotableOperation<M
     public readonly OperationKey = "MessagingBots.GetSetupInfo";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_2b45c70612221b2c";
+    public readonly ContractFingerprint = "ro_fp_5954b482ddb3b4f1";
 }
 
 // ============================================================
@@ -3005,7 +3007,7 @@ export class MessagingBotsSaveOperation extends BaseRemotableOperation<Messaging
     public readonly OperationKey = "MessagingBots.Save";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_48b8b58afc9a92ae";
+    public readonly ContractFingerprint = "ro_fp_0d9ae826ea2fd1cb";
 }
 
 // ============================================================

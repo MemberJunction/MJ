@@ -14,4 +14,10 @@ export interface IMessagingBotAppSettings {
     Scopes?: Array<'personal' | 'team' | 'groupChat'> | null;
     /** Asks Teams for permission to read files that people attach. Default: false. */
     RequestFileUploadPermission?: boolean | null;
+    /**
+     * Puts Excel, CSV or JSON buttons on answers that have an artifact, in 1:1 chats and channels.
+     * The file is made with the MJ permissions of the person who selects a button, and goes to their
+     * 1:1 chat with the bot. Default: false.
+     */
+    SendArtifactFiles?: boolean | null;
 }
