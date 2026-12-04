@@ -9,8 +9,11 @@ import { VerifyProposalByReplay } from '../canon/CanonReplayVerifier';
 import {
     CANON_REPLAY_SETTING_KEYS,
     LoadPastDecisionReplayTrials,
+} from '../canon/CanonReplayTrialLoader';
+import {
     ManagedPromptCanonReplayJudge,
     ManagedPromptCanonReplayResponder,
+    RunCanonProposalReplayVerification,
 } from '../canon/CanonReplayVerifierRuntime';
 
 const GRAPH_A = 'AA000000-0000-4000-8000-000000000001';
@@ -264,8 +267,19 @@ describe('LoadPastDecisionReplayTrials (Findings 1180, 1182, 1184)', () => {
                         ErrorMessage: '',
                     };
                 }
+                if (p.EntityName === 'MJ: Conversations') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: convId, UserID: USER_A }],
+                        UserViewRunID: '',
+                        RowCount: 1,
+                        TotalRowCount: 1,
+                        ExecutionTime: 1,
+                        ErrorMessage: '',
+                    };
+                }
                 if (p.EntityName === 'MJ: Conversation Details') {
-                    if ((p.ExtraFilter ?? '').includes(aiDetailId)) {
+                    if ((p.ExtraFilter ?? '').includes('[ID] IN')) {
                         return {
                             Success: true,
                             Results: [{ ID: aiDetailId, ConversationID: convId, Role: 'AI', Message: 'Agent final reply — never use!', __mj_CreatedAt: '2026-12-03T10:00:05Z' }],
@@ -318,5 +332,178 @@ describe('LoadPastDecisionReplayTrials (Findings 1180, 1182, 1184)', () => {
         expect(res.Trials).toHaveLength(1);
         expect(res.Trials[0]?.Question).toBe('Actual user prompt from ConversationDetails?');
         expect(res.Trials[0]?.SourceAgentRunID).toBe(runOwnConvId);
+    });
+
+    it('Finding 1180 & 1182 & 1193: sets ScanLimit when other users fill scan, throws on ConversationDetails RunView error, and fails closed when VendorID is absent', async () => {
+        mockAIEngineCatalog();
+        vi.spyOn(coreEntities, 'ReadKnowledgeHubSettingsWithSystemAuthority').mockResolvedValue(
+            new Map([
+                [CANON_REPLAY_SETTING_KEYS.DefaultTrials, '2'],
+                [CANON_REPLAY_SETTING_KEYS.MaxTrials, '9999'], // clamped to 500
+                [CANON_REPLAY_SETTING_KEYS.ScanFactor, '1'],
+            ]),
+        );
+
+        const scanProvider = {
+            RunView: async (p: RunViewParams): Promise<RunViewResult> => {
+                if (p.EntityName === 'MJ: AI Agent Context Items') {
+                    // 2 rows fill scanLimit = 2*1 = 2, both belong to USER_B so USER_A gets 0 runs!
+                    return {
+                        Success: true,
+                        Results: [
+                            { AgentRunID: 'AA000000-0000-4000-8000-000000009001', Details: JSON.stringify({ GraphID: GRAPH_A }) },
+                            { AgentRunID: 'AA000000-0000-4000-8000-000000009002', Details: JSON.stringify({ GraphID: GRAPH_A }) },
+                        ],
+                        UserViewRunID: '', RowCount: 2, TotalRowCount: 2, ExecutionTime: 1, ErrorMessage: '',
+                    };
+                }
+                return { Success: true, Results: [], UserViewRunID: '', RowCount: 0, TotalRowCount: 0, ExecutionTime: 1, ErrorMessage: '' };
+            },
+        } as unknown as IMetadataProvider;
+
+        const saturatedRes = await LoadPastDecisionReplayTrials({
+            GraphID: GRAPH_A,
+            ContextUser: nonOwnerUser,
+            Provider: scanProvider,
+        });
+        expect(saturatedRes.SettingsClamped).toBe(true);
+        expect(saturatedRes.CapHit).toBe(true);
+        expect(saturatedRes.CapReason).toBe('ScanLimit');
+        expect(saturatedRes.Trials).toHaveLength(0);
+
+        // Failed Conversation Details read must throw instead of silently returning missing question
+        const failingConvProvider = {
+            RunView: async (p: RunViewParams): Promise<RunViewResult> => {
+                if (p.EntityName === 'MJ: AI Agent Context Items') {
+                    return { Success: true, Results: [{ AgentRunID: 'AA000000-0000-4000-8000-000000009010', Details: JSON.stringify({ GraphID: GRAPH_A }) }], UserViewRunID: '', RowCount: 1, TotalRowCount: 1, ExecutionTime: 1, ErrorMessage: '' };
+                }
+                if (p.EntityName === 'MJ: AI Agent Runs') {
+                    return { Success: true, Results: [{ ID: 'AA000000-0000-4000-8000-000000009010', UserID: USER_A, ConversationDetailID: 'AA000000-0000-4000-8000-000000009099' }], UserViewRunID: '', RowCount: 1, TotalRowCount: 1, ExecutionTime: 1, ErrorMessage: '' };
+                }
+                return { Success: false, Results: [], UserViewRunID: '', RowCount: 0, TotalRowCount: 0, ExecutionTime: 1, ErrorMessage: 'Permission denied' };
+            },
+        } as unknown as IMetadataProvider;
+        await expect(
+            LoadPastDecisionReplayTrials({ GraphID: GRAPH_A, ContextUser: nonOwnerUser, Provider: failingConvProvider }),
+        ).rejects.toThrow(/Permission denied/);
+
+        // Finding 1193: missing promptRun.VendorID must fail closed instead of guessing vendor
+        const missingVendorJudge = new ManagedPromptCanonReplayJudge({
+            RunnerFactory: () =>
+                ({
+                    ExecutePrompt: async () => ({
+                        success: true,
+                        result: { winner: 'A', rationale: 'ok' },
+                        promptRun: { ID: 'pr-no-vendor', ModelID: MODEL_GPT_ID, VendorID: null },
+                    }),
+                }) as unknown as AIPromptRunner,
+        });
+        await expect(
+            missingVendorJudge.JudgePair({
+                Trial: { TrialID: 't1', Question: 'Q?' },
+                AnswerA: 'A',
+                AnswerB: 'B',
+                Order: 'AB',
+                ExcludedVendors: ['Google', 'Anthropic'],
+                ContextUser: nonOwnerUser,
+            }),
+        ).rejects.toThrow(/VendorID/i);
+    });
+});
+
+describe('RunCanonProposalReplayVerification (Findings 1186, 1187/A64, 1189, A65)', () => {
+    it('enforces proposal status, graph match, target concept status, Approve permission, and proposer separation of duties', async () => {
+        const approverUser = { ID: USER_B, Name: 'Approver B', Type: 'User', UserRoles: [] } as unknown as UserInfo;
+        const conceptId = 'AA000000-0000-4000-8000-000000005001';
+        const proposalId = 'AA000000-0000-4000-8000-000000005002';
+
+        let mockProposalStatus: coreEntities.MJAIAgentLearningCycleProposalEntity['Status'] = 'Awaiting Approval';
+        let mockConceptStatus: coreEntities.MJGraphConceptEntity['Status'] = 'Proposed';
+        let mockCanApprove = true;
+
+        vi.spyOn(coreEntities, 'ResolveAuthoritativeProposalTargetGraphIDs').mockResolvedValue({
+            GraphIDs: [GRAPH_A],
+            RequiresGlobalApproverIfNoGraph: false,
+            ScopeKind: 'concept',
+        });
+        vi.spyOn(coreEntities.GraphEngine.Instance, 'CanUserApproveGraph').mockImplementation(async () => mockCanApprove);
+        vi.spyOn(coreEntities, 'ReadKnowledgeHubSettingsWithSystemAuthority').mockResolvedValue(new Map());
+
+        const makeProvider = (): IMetadataProvider =>
+            ({
+                GetEntityObject: async (entityName: string) => {
+                    if (entityName === coreEntities.PROPOSAL_LEDGER_ENTITY) {
+                        return {
+                            ID: proposalId,
+                            Status: mockProposalStatus,
+                            UserID: USER_A,
+                            Title: 'NDR Metric',
+                            Claim: 'Excludes setup fees.',
+                            AppliedGraphConceptID: conceptId,
+                            ProposedPayload: '{}',
+                            ProposingModelID: null,
+                            InnerLoad: async () => true,
+                            Save: async () => true,
+                        };
+                    }
+                    if (entityName === 'MJ: Graph Concepts') {
+                        return { ID: conceptId, Status: mockConceptStatus, InnerLoad: async () => true };
+                    }
+                    if (entityName === 'MJ: Graphs') {
+                        return { ID: GRAPH_A, Name: 'Finance Graph', Status: 'Active', InnerLoad: async () => true };
+                    }
+                    return { InnerLoad: async () => false };
+                },
+                RunView: async () => ({
+                    Success: true,
+                    Results: [],
+                    UserViewRunID: '',
+                    RowCount: 0,
+                    TotalRowCount: 0,
+                    ExecutionTime: 1,
+                    ErrorMessage: '',
+                }),
+            }) as unknown as IMetadataProvider;
+
+        // 1. A64: proposer cannot stamp their own proposal
+        await expect(
+            RunCanonProposalReplayVerification({ ProposalID: proposalId, ContextUser: nonOwnerUser, Provider: makeProvider() }),
+        ).rejects.toThrow(/proposer/i);
+
+        // 2. 1186: mismatched GraphID refused
+        await expect(
+            RunCanonProposalReplayVerification({ ProposalID: proposalId, GraphID: GRAPH_B, ContextUser: approverUser, Provider: makeProvider() }),
+        ).rejects.toThrow(/does not match/i);
+
+        // 3. A64: caller without Approve permission refused
+        mockCanApprove = false;
+        await expect(
+            RunCanonProposalReplayVerification({ ProposalID: proposalId, ContextUser: approverUser, Provider: makeProvider() }),
+        ).rejects.toThrow(/Approve permission/i);
+        mockCanApprove = true;
+
+        // 4. 1186: settled proposal refused
+        mockProposalStatus = 'Approved';
+        await expect(
+            RunCanonProposalReplayVerification({ ProposalID: proposalId, ContextUser: approverUser, Provider: makeProvider() }),
+        ).rejects.toThrow(/cannot be replayed/i);
+        mockProposalStatus = 'Awaiting Approval';
+
+        // 5. 1186: Deprecated target concept refused
+        mockConceptStatus = 'Deprecated';
+        await expect(
+            RunCanonProposalReplayVerification({ ProposalID: proposalId, ContextUser: approverUser, Provider: makeProvider() }),
+        ).rejects.toThrow(/Deprecated/i);
+        mockConceptStatus = 'Proposed';
+
+        // 6. Authorized approver succeeds cleanly (Skipped when 0 trials exist)
+        const okRes = await RunCanonProposalReplayVerification({
+            ProposalID: proposalId,
+            ContextUser: approverUser,
+            Provider: makeProvider(),
+        });
+        expect(okRes.Skipped).toBe(true);
+        expect(okRes.GraphID).toBe(GRAPH_A);
+        expect(okRes.GraphName).toBe('Finance Graph');
     });
 });

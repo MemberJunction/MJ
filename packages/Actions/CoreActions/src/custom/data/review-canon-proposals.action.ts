@@ -51,8 +51,11 @@ interface ParsedReviewActionInputs {
     readonly ProposalID: string | null;
     readonly MaxProposals: number | undefined;
     readonly AutoPromote: boolean;
+    readonly HasExplicitAutoPromote: boolean;
     readonly RunAIReview: boolean;
+    readonly HasExplicitRunAIReview: boolean;
     readonly RunProvisionalExpiry: boolean;
+    readonly HasExplicitRunProvisionalExpiry: boolean;
     readonly RunCounterfactualReplay: boolean;
     readonly ReplayMaxTrials: number | undefined;
 }
@@ -92,19 +95,43 @@ export class ReviewCanonProposalsAction extends BaseAction {
                 }
             }
 
-            const graphResolution = await this.resolveTargetGraphIds(inputs.GraphName, User, Provider, withResetPrefix);
-            if ('ErrorResult' in graphResolution) return graphResolution.ErrorResult;
-
             let replayVerificationResult: RunCanonProposalReplayVerificationResult | null = null;
-            if (inputs.RunCounterfactualReplay && inputs.ProposalID) {
+            if (inputs.RunCounterfactualReplay) {
+                if (!inputs.ProposalID) {
+                    return {
+                        Success: false,
+                        ResultCode: 'MISSING_PROPOSAL_ID',
+                        Message: withResetPrefix(
+                            'RunCounterfactualReplay=true requires a non-empty ProposalID (Finding 1193).',
+                        ),
+                    };
+                }
+                let expectedGraphId: string | undefined;
+                if (inputs.GraphName) {
+                    const explicitGraph = await this.resolveTargetGraphIds(inputs.GraphName, User, Provider, withResetPrefix);
+                    if ('ErrorResult' in explicitGraph) return explicitGraph.ErrorResult;
+                    expectedGraphId = explicitGraph.GraphIDs[0];
+                }
                 replayVerificationResult = await RunCanonProposalReplayVerification({
                     ProposalID: inputs.ProposalID,
-                    GraphID: graphResolution.GraphIDs[0],
+                    GraphID: expectedGraphId,
                     MaxTrials: inputs.ReplayMaxTrials,
                     ContextUser: User,
                     Provider: Provider,
                 });
+                // Decision A64: a replay request does NOT run batch review / auto-promotion unless
+                // the caller explicitly requested review/expiry/auto-promotion on this invocation.
+                if (!inputs.HasExplicitRunAIReview && !inputs.HasExplicitRunProvisionalExpiry && !inputs.HasExplicitAutoPromote) {
+                    return this.buildReplayOnlyResult(params, inputs.ProposalID, replayVerificationResult, withResetPrefix);
+                }
             }
+
+            const graphResolution = await this.resolveTargetGraphIds(inputs.GraphName, User, Provider, withResetPrefix);
+            if ('ErrorResult' in graphResolution) return graphResolution.ErrorResult;
+
+            const effectiveAutoPromote = inputs.RunCounterfactualReplay
+                ? inputs.HasExplicitAutoPromote && inputs.AutoPromote
+                : inputs.AutoPromote;
 
             const batchResult = await RunCanonProposalReviewBatch({
                 GraphIDs: graphResolution.GraphIDs,
@@ -112,7 +139,7 @@ export class ReviewCanonProposalsAction extends BaseAction {
                 MaxProposals: inputs.MaxProposals,
                 RunAIReview: inputs.RunAIReview,
                 RunProvisionalExpiry: inputs.RunProvisionalExpiry,
-                AutoPromote: inputs.AutoPromote,
+                AutoPromote: effectiveAutoPromote,
                 ContextUser: User,
                 Provider: Provider,
             });
@@ -157,18 +184,50 @@ export class ReviewCanonProposalsAction extends BaseAction {
     }
 
     private parseActionInputs(params: RunActionParams): ParsedReviewActionInputs {
-        const hasExplicitMax = params.Params?.some((p) => p.Name === 'MaxProposals' && p.Value != null && String(p.Value).trim() !== '');
-        const hasExplicitReplayMax = params.Params?.some((p) => p.Name === 'ReplayMaxTrials' && p.Value != null && String(p.Value).trim() !== '');
+        const hasParam = (name: string): boolean =>
+            Boolean(params.Params?.some((p) => p.Name === name && p.Value != null && String(p.Value).trim() !== ''));
         return {
             ResetProposalID: GetGraphActionString(params, 'ResetProposalID') ?? null,
             GraphName: GetGraphActionString(params, 'GraphName') ?? null,
             ProposalID: GetGraphActionString(params, 'ProposalID') ?? null,
-            MaxProposals: hasExplicitMax ? GetGraphActionNumber(params, 'MaxProposals', 20) : undefined,
+            MaxProposals: hasParam('MaxProposals') ? GetGraphActionNumber(params, 'MaxProposals', 20) : undefined,
             AutoPromote: GetGraphActionBoolean(params, 'AutoPromote', true),
+            HasExplicitAutoPromote: hasParam('AutoPromote'),
             RunAIReview: GetGraphActionBoolean(params, 'RunAIReview', true),
+            HasExplicitRunAIReview: hasParam('RunAIReview'),
             RunProvisionalExpiry: GetGraphActionBoolean(params, 'RunProvisionalExpiry', true),
+            HasExplicitRunProvisionalExpiry: hasParam('RunProvisionalExpiry'),
             RunCounterfactualReplay: GetGraphActionBoolean(params, 'RunCounterfactualReplay', false),
-            ReplayMaxTrials: hasExplicitReplayMax ? GetGraphActionNumber(params, 'ReplayMaxTrials', 10) : undefined,
+            ReplayMaxTrials: hasParam('ReplayMaxTrials') ? GetGraphActionNumber(params, 'ReplayMaxTrials', 10) : undefined,
+        };
+    }
+
+    private buildReplayOnlyResult(
+        params: RunActionParams,
+        proposalId: string,
+        replayResult: RunCanonProposalReplayVerificationResult,
+        withResetPrefix: (msg: string) => string,
+    ): ReviewCanonProposalsActionResult {
+        SetGraphActionOutput(params, 'ReviewedCount', 0);
+        SetGraphActionOutput(params, 'AutoPromotedCount', 0);
+        SetGraphActionOutput(params, 'ExpiredProvisionalRaisedCount', 0);
+        const msg = replayResult.Skipped
+            ? `Counterfactual replay skipped for proposal '${proposalId}': ${replayResult.SkipReason ?? 'no eligible trials'}.`
+            : `Counterfactual replay completed for proposal '${proposalId}' (${replayResult.VerificationResult?.ReplayTrialsCount ?? 0} trial(s), WinDelta=${replayResult.VerificationResult?.ReplayWinDelta ?? 0}).`;
+        return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Message: withResetPrefix(msg),
+            ReviewedCount: 0,
+            AutoPromotedCount: 0,
+            FailedCount: 0,
+            SkippedCount: 0,
+            AttemptCapReachedCount: 0,
+            PendingRemainingCount: 0,
+            NonGraphScopeCount: 0,
+            FailedReviewCount: 0,
+            ExpiredProvisionalRaisedCount: 0,
+            ReplayVerificationResult: replayResult,
         };
     }
 

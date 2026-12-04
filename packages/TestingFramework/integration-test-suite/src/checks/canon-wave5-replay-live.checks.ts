@@ -1,10 +1,10 @@
 /**
  * @fileoverview Integration check bundle `'canon-wave5-replay-live'` (`W5RL1`):
- * Live-model Counterfactual Replay Verification (Wave 5 Slice 5.5 / D34 / Finding 606) running the
- * REAL production classes {@link LoadPastDecisionReplayTrials}, {@link ManagedPromptCanonReplayResponder}
- * (backed by real `CanonContextResolver.Resolve` with `IncludeProposed: false` + managed prompt
- * `'Canon Replay Responder'`), {@link ManagedPromptCanonReplayJudge} (strict cross-vendor separation
- * via managed prompt `'Canon Replay Pairwise Judge'`), and {@link VerifyProposalByReplay}.
+ * Live-model Counterfactual Replay Verification (Wave 5 Slice 5.5 / D34 / Findings 606, 1179,
+ * 1186, 1188, 1189, Decisions A64 & A65) running the REAL production entry point
+ * {@link RunCanonProposalReplayVerification} (backed by `LoadPastDecisionReplayTrials`,
+ * `ManagedPromptCanonReplayResponder` with real `CanonContextResolver.Resolve` + `IncludeProposed: false`
+ * against an unrelated decoy `Proposed` concept, and cross-vendor `ManagedPromptCanonReplayJudge`).
  *
  * Belongs to the `Integration Tests — Live Model` suite (`RequiresLiveModel: true`).
  * Skips cleanly via `SkipCheck` when fewer than two distinct LLM vendor API keys are configured.
@@ -25,18 +25,16 @@ import {
     type MJGraphEntity,
 } from '@memberjunction/core-entities';
 import {
-    LoadPastDecisionReplayTrials,
-    ManagedPromptCanonReplayJudge,
-    ManagedPromptCanonReplayResponder,
-    VerifyProposalByReplay,
+    RunCanonProposalReplayVerification,
     type CanonReplayVerificationEvidence,
 } from '@memberjunction/ai-agents';
+import { UUIDsEqual } from '@memberjunction/global';
 import { Assert, AssertEqual, IntegrationCheckRegistry, SkipCheck } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext, NamedCheck } from '@memberjunction/testing-integration';
 import '@memberjunction/ai-gemini';
 import '@memberjunction/ai-anthropic';
 import '@memberjunction/ai-openai';
-import { CleanupWave5Fixtures, CreateWave5Concept, CreateWave5Graph, CreateWave5TeardownTracker, ResolveWave5Lookups } from './canon-wave5-promotion.fixtures';
+import { CleanupWave5Fixtures, CreateWave5Concept, CreateWave5Graph, CreateWave5TeardownTracker, CreateWave5User, GrantWave5GraphPermission, ResolveWave5Lookups } from './canon-wave5-promotion.fixtures';
 
 const BUNDLE = 'canon-wave5-replay-live';
 
@@ -100,6 +98,20 @@ async function runW5ReplayLiveCheck(ctx: IntegrationCheckContext): Promise<void>
             },
             tracker,
         );
+        // Finding 1189/1179: decoy Proposed concept that MUST NOT leak into counterfactual replay
+        await CreateWave5Concept(
+            ctx,
+            lookups,
+            {
+                GraphID: graph.ID,
+                ConceptTypeID: lookups.PolicyConceptTypeID,
+                Name: `Harbor Decoy Standard H-999 ${suffix}`,
+                Description: 'DECOY_LEAK_TOKEN_H999: Unrelated pending draft contradicting standard H-402 retention with 2-day purge.',
+                Status: 'Proposed',
+                Origin: 'Declared',
+            },
+            tracker,
+        );
         await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
 
         const conv = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', ctx.User);
@@ -109,11 +121,12 @@ async function runW5ReplayLiveCheck(ctx: IntegrationCheckContext): Promise<void>
         Assert(await conv.Save(), `W5RL1: failed saving conversation: ${conv.LatestResult?.CompleteMessage ?? ''}`);
         cleanupRecords.push({ deleteFn: () => conv.Delete(), label: 'conversation' });
 
+        const userQuestionText = 'Under Harbor Ops standard H-402, how long must pelagic vessel telemetry packets be retained in raw binary form vs hourly summaries, and how are uncalibrated buoy pings handled in compliance audits?';
         const detail = await ctx.Provider.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', ctx.User);
         detail.NewRecord();
         detail.ConversationID = conv.ID;
         detail.Role = 'User';
-        detail.Message = 'Under Harbor Ops standard H-402, how long must pelagic vessel telemetry packets be retained in raw binary form vs hourly summaries, and how are uncalibrated buoy pings handled in compliance audits?';
+        detail.Message = userQuestionText;
         Assert(await detail.Save(), `W5RL1: failed saving user conversation detail: ${detail.LatestResult?.CompleteMessage ?? ''}`);
         cleanupRecords.push({ deleteFn: () => detail.Delete(), label: 'conversation detail' });
 
@@ -139,7 +152,11 @@ async function runW5ReplayLiveCheck(ctx: IntegrationCheckContext): Promise<void>
         Assert(await ctxItem.Save(), `W5RL1: failed saving context item: ${ctxItem.LatestResult?.CompleteMessage ?? ''}`);
         cleanupRecords.push({ deleteFn: () => ctxItem.Delete(), label: 'context item' });
 
-        const proposal = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, ctx.User);
+        // Decision A64: separate proposer from the approving verifier (ctx.User) so replay never self-stamps
+        const proposer = await CreateWave5User(ctx, lookups.DeveloperRoleID, 'Developer', 'W5RL1 Proposer', suffix, tracker);
+        await GrantWave5GraphPermission(ctx, graph.ID, proposer.ID, 'Use', tracker);
+        const graphsEntityId = ctx.Provider.EntityByName('MJ: Graphs')?.ID ?? null;
+        const proposal = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, proposer);
         proposal.NewRecord();
         proposal.ProposalType = 'Create Canon Concept';
         proposal.SamplerStrategy = 'Document Extraction';
@@ -150,42 +167,44 @@ async function runW5ReplayLiveCheck(ctx: IntegrationCheckContext): Promise<void>
         proposal.Rationale = 'Live counterfactual replay verification candidate (D34 / Finding 606).';
         proposal.ProposedPayload = JSON.stringify({ Name: candidate.Name, Description: candidate.Description });
         proposal.ProblemKey = `w5rl1:${suffix}`;
+        proposal.PrimaryScopeEntityID = graphsEntityId;
+        proposal.PrimaryScopeRecordID = graph.ID;
         proposal.AppliedGraphConceptID = candidate.ID;
         proposal.ProposingModelID = lookups.ModelAID;
         Assert(await proposal.Save(), `W5RL1: failed saving proposal: ${proposal.LatestResult?.CompleteMessage ?? ''}`);
-        cleanupRecords.push({ deleteFn: () => proposal.Delete(), label: 'proposal' });
+        const adminProposalForCleanup = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, ctx.User);
+        Assert(await adminProposalForCleanup.InnerLoad(CompositeKey.FromID(proposal.ID)), 'W5RL1: cleanup proposal must load'); // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
+        cleanupRecords.push({ deleteFn: () => adminProposalForCleanup.Delete(), label: 'proposal' });
 
-        const loaded = await LoadPastDecisionReplayTrials({
-            GraphID: graph.ID,
+        // Finding 1189: run through the REAL production entry point (RunCanonProposalReplayVerification)
+        const prodRes = await RunCanonProposalReplayVerification({
+            ProposalID: proposal.ID,
             AgentRunIDs: [pastRun.ID],
             MaxTrials: 2,
             ContextUser: ctx.User,
             Provider: ctx.Provider,
         });
-        AssertEqual(loaded.Trials.length, 1, 'W5RL1: LoadPastDecisionReplayTrials must load 1 real user question from ConversationDetails');
-
-        const responder = new ManagedPromptCanonReplayResponder({ GraphName: graph.Name, Provider: ctx.Provider });
-        const judge = new ManagedPromptCanonReplayJudge();
-        const replayRes = await VerifyProposalByReplay({
-            Proposal: proposal,
-            CandidateConceptText: `${candidate.Name}: ${candidate.Description ?? ''}`,
-            Trials: loaded.Trials,
-            Responder: responder,
-            Judge: judge,
-            ContextUser: ctx.User,
-        });
+        Assert(!prodRes.Skipped && prodRes.VerificationResult !== null, 'W5RL1: RunCanonProposalReplayVerification must execute live replay');
+        Assert(UUIDsEqual(prodRes.GraphID, graph.ID), 'W5RL1: RunCanonProposalReplayVerification must derive proposal authoritative GraphID');
+        const replayRes = prodRes.VerificationResult!;
         AssertEqual(replayRes.ReplayTrialsCount, 1, 'W5RL1: must execute 1 live counterfactual replay trial');
+        AssertEqual(replayRes.ReplayWinsCount, 1, 'W5RL1 (F1189): candidate with H-402 facts must achieve an order-consistent win');
+        AssertEqual(replayRes.ReplayWinDelta, 1, 'W5RL1 (F1189): ReplayWinDelta must be 1');
 
         const reloaded = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, ctx.User);
         Assert(await reloaded.InnerLoad(CompositeKey.FromID(proposal.ID)), 'W5RL1: proposal must reload'); // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
         AssertEqual(reloaded.VerificationMethod, 'Counterfactual Replay', 'W5RL1: VerificationMethod must persist');
+        Assert(!(reloaded.VerificationEvidence ?? '').includes(userQuestionText), 'W5RL1 (A65): VerificationEvidence must NOT store conversation question text');
         const evidence = JSON.parse(reloaded.VerificationEvidence ?? '{}') as CanonReplayVerificationEvidence;
         const t0 = evidence.Trials[0];
+        AssertEqual(t0?.Outcome, 'win', 'W5RL1 (F1189): persisted trial outcome must be win');
+        AssertEqual(t0?.PositionBiasDetected, false, 'W5RL1 (F1189): persisted trial must show no position bias');
+        Assert(Boolean(t0?.WithConceptModelID && t0?.WithoutConceptModelID && UUIDsEqual(t0.WithConceptModelID, t0.WithoutConceptModelID)), 'W5RL1 (F1188): both arms must record identical executed ModelID');
         Assert(Boolean(t0?.WithConceptPromptRunID && t0?.WithoutConceptPromptRunID && t0?.ABJudgePromptRunID && t0?.BAJudgePromptRunID), 'W5RL1: all 4 real MJ: AI Prompt Runs IDs must be persisted');
         Assert(t0!.ResponderVendor.toLowerCase() !== t0!.JudgeVendor.toLowerCase(), 'W5RL1: cross-vendor separation must hold on actual executed vendors');
         console.log(
-            `[W5RL1] Responder=${t0!.ResponderVendor} (${t0!.ResponderModelID}) Judge=${t0!.JudgeVendor} (${t0!.JudgeModelID}) ` +
-            `Outcome=${t0!.Outcome} Delta=${replayRes.ReplayWinDelta} ` +
+            `[W5RL1] Responder=${t0!.ResponderVendor} (${t0!.WithConceptModelID}) Judge=${t0!.JudgeVendor} (${t0!.JudgeModelID}) ` +
+            `Outcome=${t0!.Outcome} Bias=${t0!.PositionBiasDetected} Delta=${replayRes.ReplayWinDelta} ` +
             `PromptRuns=[${t0!.WithConceptPromptRunID}, ${t0!.WithoutConceptPromptRunID}, ${t0!.ABJudgePromptRunID}, ${t0!.BAJudgePromptRunID}]`,
         );
     } catch (err) {
@@ -202,7 +221,7 @@ async function runW5ReplayLiveCheck(ctx: IntegrationCheckContext): Promise<void>
 export const CanonWave5ReplayLiveChecks: readonly NamedCheck[] = [
     {
         Id: `${BUNDLE}.W5RL1`,
-        Name: 'W5RL1: Live-model Counterfactual Replay via ManagedPromptCanonReplayResponder + cross-vendor ManagedPromptCanonReplayJudge (D34/606)',
+        Name: 'W5RL1: Live-model Counterfactual Replay via RunCanonProposalReplayVerification + ManagedPromptCanonReplayResponder + cross-vendor ManagedPromptCanonReplayJudge (D34/606/1189)',
         RequiresLiveModel: true,
         Fn: runW5ReplayLiveCheck,
     },

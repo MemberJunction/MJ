@@ -133,6 +133,7 @@ export * from './canon/CanonProposalAIReviewer';
 export * from './canon/CanonProposalReviewBatchHelpers';
 export * from './canon/CanonProposalReviewBatchRunner';
 export * from './canon/CanonReplayVerifier';
+export * from './canon/CanonReplayTrialLoader';
 export * from './canon/CanonReplayVerifierRuntime';
 export * from './canon/CanonRandomHoldout';
 export * from './agent-audience';

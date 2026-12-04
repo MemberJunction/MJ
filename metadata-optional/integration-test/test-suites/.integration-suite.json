@@ -2423,7 +2423,7 @@
           "fields": {
             "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT219 - Canon Wave 5 Live-Model Counterfactual Replay",
-            "Sequence": 20,
+            "Sequence": 19,
             "Status": "Active"
           },
           "primaryKey": {

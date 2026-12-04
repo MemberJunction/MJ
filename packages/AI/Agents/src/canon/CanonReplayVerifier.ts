@@ -28,6 +28,7 @@ import {
     PROPOSAL_LEDGER_ENTITY,
     type MJAIAgentLearningCycleProposalEntity,
 } from '@memberjunction/core-entities';
+import { UUIDsEqual } from '@memberjunction/global';
 
 /** Managed prompt name used by {@link ManagedPromptCanonReplayResponder} (D34 / Finding 606). */
 export const CANON_REPLAY_RESPONDER_PROMPT_NAME = 'Canon Replay Responder';
@@ -71,6 +72,11 @@ export interface CanonReplayResponderInput {
     /** Candidate concept text when `IncludeCandidate === true`; `null` for the control answer. */
     readonly CandidateConceptText: string | null;
     readonly IncludeCandidate: boolean;
+    /**
+     * When provided, pins this arm strictly to the exact executed model ID of the paired arm
+     * so a single counterfactual trial NEVER compares two different models (Finding 1188).
+     */
+    readonly PinnedModelID?: string;
     readonly ContextUser: UserInfo;
 }
 
@@ -112,12 +118,16 @@ export interface ICanonReplayJudge {
     JudgePair(input: CanonReplayJudgeInput): Promise<CanonReplayJudgeOutput>;
 }
 
-/** Structured per-trial audit record persisted inside `VerificationEvidence` JSON. */
+/**
+ * Structured per-trial audit record persisted inside `VerificationEvidence` JSON.
+ * Per Decision A65, stores `TrialID` and `SourceAgentRunID` only — NEVER conversation question text.
+ */
 export interface CanonReplayTrialEvidence {
     readonly TrialID: string;
-    readonly Question: string;
     readonly SourceAgentRunID: string | null;
     readonly ResponderModelID: string;
+    readonly WithConceptModelID: string;
+    readonly WithoutConceptModelID: string;
     readonly ResponderVendor: string;
     readonly JudgeModelID: string;
     readonly JudgeVendor: string;
@@ -139,6 +149,8 @@ export interface CanonReplayVerificationEvidence {
     readonly Method: typeof COUNTERFACTUAL_REPLAY_VERIFICATION_METHOD;
     readonly ProposalID: string;
     readonly ProposingModelVendor: string | null;
+    readonly RequestedTrialsCount: number;
+    readonly TrialsTruncated: boolean;
     readonly TrialsCount: number;
     readonly WinsCount: number;
     readonly LossesCount: number;
@@ -267,7 +279,9 @@ export async function VerifyProposalByReplay(
         MIN_REPLAY_TRIALS,
         Math.floor(params.MaxTrials ?? DEFAULT_MAX_REPLAY_TRIALS),
     );
+    const requestedTrialsCount = params.Trials.length;
     const trialsToRun = params.Trials.slice(0, maxTrials);
+    const trialsTruncated = requestedTrialsCount > trialsToRun.length;
 
     const trialEvidences: CanonReplayTrialEvidence[] = [];
     let winsCount = 0;
@@ -276,20 +290,26 @@ export async function VerifyProposalByReplay(
     let positionBiasCount = 0;
 
     for (const trial of trialsToRun) {
-        const [withAns, withoutAns] = await Promise.all([
-            params.Responder.ProduceAnswer({
-                Trial: trial,
-                CandidateConceptText: candidateText,
-                IncludeCandidate: true,
-                ContextUser: params.ContextUser,
-            }),
-            params.Responder.ProduceAnswer({
-                Trial: trial,
-                CandidateConceptText: null,
-                IncludeCandidate: false,
-                ContextUser: params.ContextUser,
-            }),
-        ]);
+        // Finding 1188 (D34): run the first arm to establish the executed model, then pin the
+        // control arm to that exact same ModelID so a transient failover never compares two models.
+        const withAns = await params.Responder.ProduceAnswer({
+            Trial: trial,
+            CandidateConceptText: candidateText,
+            IncludeCandidate: true,
+            ContextUser: params.ContextUser,
+        });
+        const withoutAns = await params.Responder.ProduceAnswer({
+            Trial: trial,
+            CandidateConceptText: null,
+            IncludeCandidate: false,
+            PinnedModelID: withAns.ModelID,
+            ContextUser: params.ContextUser,
+        });
+        if (!UUIDsEqual(withAns.ModelID, withoutAns.ModelID)) {
+            throw new Error(
+                `CanonReplayVerifier: paired counterfactual arms executed on different models ('${withAns.ModelID}' vs '${withoutAns.ModelID}') for trial '${trial.TrialID}'; refusing invalid comparison (Finding 1188).`,
+            );
+        }
 
         const excludedJudgeVendors = Array.from(
             new Set(
@@ -335,9 +355,10 @@ export async function VerifyProposalByReplay(
 
         trialEvidences.push({
             TrialID: trial.TrialID,
-            Question: trial.Question,
             SourceAgentRunID: trial.SourceAgentRunID ?? null,
             ResponderModelID: withAns.ModelID,
+            WithConceptModelID: withAns.ModelID,
+            WithoutConceptModelID: withoutAns.ModelID,
             ResponderVendor: withAns.Vendor,
             JudgeModelID: abJudge.JudgeModelID,
             JudgeVendor: abJudge.JudgeVendor,
@@ -363,6 +384,8 @@ export async function VerifyProposalByReplay(
         Method: COUNTERFACTUAL_REPLAY_VERIFICATION_METHOD,
         ProposalID: params.Proposal.ID,
         ProposingModelVendor: params.ProposingModelVendor?.trim() || null,
+        RequestedTrialsCount: requestedTrialsCount,
+        TrialsTruncated: trialsTruncated,
         TrialsCount: trialsCount,
         WinsCount: winsCount,
         LossesCount: lossesCount,

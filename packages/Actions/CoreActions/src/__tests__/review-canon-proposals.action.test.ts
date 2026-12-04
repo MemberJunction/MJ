@@ -5,10 +5,12 @@ import { CanonGraphEngine, GraphEngine, type MJGraphEntity } from '@memberjuncti
 
 const runBatchMock = vi.hoisted(() => vi.fn());
 const resetReviewMock = vi.hoisted(() => vi.fn());
+const runReplayMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@memberjunction/ai-agents', () => ({
     RunCanonProposalReviewBatch: runBatchMock,
     ResetFailedCanonProposalReview: resetReviewMock,
+    RunCanonProposalReplayVerification: runReplayMock,
 }));
 
 import {
@@ -214,5 +216,74 @@ describe('ReviewCanonProposalsAction (Findings 633, 594–596, 609, 732, 734, 74
         expect(errRes.ResultCode).toBe('UNEXPECTED_ERROR');
         expect(errRes.Message).toContain("Reset proposal 'p-reset-906' to Pending;");
         expect(errRes.Message).toContain('downstream batch crash');
+    });
+
+    it('Findings 1186, 1189, 1193 & Decision A64: RunCounterfactualReplay requires ProposalID, derives graph from proposal, and never implicitly runs AutoPromote', async () => {
+        const provider = {} as unknown as IMetadataProvider;
+        const missingIdRes = await new TestableReviewCanonProposalsAction().RunForTest({
+            ContextUser: caller,
+            Provider: provider,
+            Params: [{ Name: 'RunCounterfactualReplay', Type: 'Input' as const, Value: true }],
+        } as unknown as RunActionParams);
+        expect(missingIdRes.Success).toBe(false);
+        expect(missingIdRes.ResultCode).toBe('MISSING_PROPOSAL_ID');
+        expect(runReplayMock).not.toHaveBeenCalled();
+
+        runReplayMock.mockResolvedValueOnce({
+            Skipped: false,
+            SkipReason: null,
+            GraphID: canon.ID,
+            GraphName: canon.Name,
+            LoaderSummary: { Trials: [{ TrialID: 't1', Question: 'Q?' }], CapHit: false, CapReason: null, SettingsClamped: false, MaxTrialsApplied: 5, ScanLimitApplied: 50, ScannedContextItemsCount: 1, SkippedMissingQuestionCount: 0, SkippedUnauthorizedOrOtherGraphCount: 0 },
+            VerificationResult: { ReplayTrialsCount: 1, ReplayWinsCount: 1, ReplayLossesCount: 0, ReplayTiesCount: 0, ReplayWinDelta: 1 },
+        });
+        const replayOnlyRes = await new TestableReviewCanonProposalsAction().RunForTest({
+            ContextUser: caller,
+            Provider: provider,
+            Params: [
+                { Name: 'RunCounterfactualReplay', Type: 'Input' as const, Value: true },
+                { Name: 'ProposalID', Type: 'Input' as const, Value: 'prop-replay-1' },
+                { Name: 'ReplayMaxTrials', Type: 'Input' as const, Value: 5 },
+            ],
+        } as unknown as RunActionParams);
+        expect(replayOnlyRes.Success).toBe(true);
+        expect(runReplayMock).toHaveBeenCalledWith({
+            ProposalID: 'prop-replay-1',
+            GraphID: undefined,
+            MaxTrials: 5,
+            ContextUser: caller,
+            Provider: provider,
+        });
+        // Decision A64: replay-only invocation must NOT run batch review or AutoPromote!
+        expect(runBatchMock).not.toHaveBeenCalled();
+
+        // When caller ALSO asks for RunAIReview=true without explicit AutoPromote, AutoPromote must stay false
+        vi.spyOn(GraphEngine.Instance, 'GetGraphForUser').mockResolvedValueOnce(canon);
+        vi.spyOn(GraphEngine.Instance, 'GetGraphForUser').mockResolvedValueOnce(canon);
+        runReplayMock.mockResolvedValueOnce({
+            Skipped: true,
+            SkipReason: 'No trials',
+            GraphID: canon.ID,
+            GraphName: canon.Name,
+            LoaderSummary: { Trials: [], CapHit: false, CapReason: null, SettingsClamped: false, MaxTrialsApplied: 10, ScanLimitApplied: 100, ScannedContextItemsCount: 0, SkippedMissingQuestionCount: 0, SkippedUnauthorizedOrOtherGraphCount: 0 },
+            VerificationResult: null,
+        });
+        runBatchMock.mockResolvedValueOnce({
+            ReviewedCount: 1, AutoPromotedCount: 0, FailedCount: 0, SkippedCount: 0, AttemptCapReachedCount: 0,
+            PendingRemainingCount: 0, NonGraphScopeCount: 0, FailedReviewCount: 0,
+            CapsApplied: { DefaultBatchSize: 20, MaxBatchSize: 100, EffectiveBatchSize: 20, MaxEvidenceLinks: 50, MaxDependents: 25, MaxReviewAttempts: 3, MaxAutonomyHistoryRows: 500 },
+            AutonomyHistoryTruncated: false, Items: [], SkippedItems: [], ExpiredProvisionalResults: [], ExpiryErrors: [], AutonomySuggestions: [],
+        });
+        await new TestableReviewCanonProposalsAction().RunForTest({
+            ContextUser: caller,
+            Provider: provider,
+            Params: [
+                { Name: 'GraphName', Type: 'Input' as const, Value: 'MJ Canon' },
+                { Name: 'RunCounterfactualReplay', Type: 'Input' as const, Value: true },
+                { Name: 'ProposalID', Type: 'Input' as const, Value: 'prop-replay-2' },
+                { Name: 'RunAIReview', Type: 'Input' as const, Value: true },
+            ],
+        } as unknown as RunActionParams);
+        expect(runBatchMock).toHaveBeenCalledWith(expect.objectContaining({ AutoPromote: false }));
     });
 });

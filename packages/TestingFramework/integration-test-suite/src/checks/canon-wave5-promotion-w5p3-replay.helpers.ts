@@ -1,10 +1,12 @@
 /**
  * @fileoverview Slice 5.5 counterfactual replay integration verification helpers
- * (Findings 606, 1178, 1179, 1180, 1181, 1182 & 1184) extracted from
+ * (Findings 606, 1178–1182, 1184, 1186–1189, Decisions A64 & A65) extracted from
  * `canon-wave5-promotion.checks.ts` to keep every function well under 180 lines.
  */
 
 import { CompositeKey, type UserInfo } from '@memberjunction/core';
+import { AIEngine } from '@memberjunction/aiengine';
+import type { AIPromptRunner } from '@memberjunction/ai-prompts';
 import {
     CANON_REVIEWER_AGENT_ID,
     GraphEngine,
@@ -18,12 +20,11 @@ import {
     type MJGraphEntity,
 } from '@memberjunction/core-entities';
 import {
-    CanonContextResolver,
     LoadPastDecisionReplayTrials,
-    VerifyProposalByReplay,
+    ManagedPromptCanonReplayResponder,
+    RunCanonProposalReplayVerification,
     type CanonReplayVerificationEvidence,
     type ICanonReplayJudge,
-    type ICanonReplayResponder,
 } from '@memberjunction/ai-agents';
 import { UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { Assert, AssertEqual, type IntegrationCheckContext } from '@memberjunction/testing-integration';
@@ -133,11 +134,13 @@ async function seedSlice55ReplayRuns(
 }
 
 /**
- * Deterministic dual-DB verification for Slice 5.5 counterfactual replay (Findings 606, 1178–1182, 1184):
- * proves real `ConversationDetails` question loading, skips agent-reply-only runs, blocks cross-graph
- * and cross-user runs, isolates strictly the ONE candidate concept (excluding unrelated pending decoy
- * proposals under `IncludeProposed: false`), passes responder actual vendor into judge `ExcludedVendors`,
- * reconciles AB/BA order-swapped verdicts, and persists/reloads all columns on the ledger.
+ * Deterministic dual-DB verification for Slice 5.5 counterfactual replay (Findings 606, 1178–1182,
+ * 1184, 1186–1189, Decisions A64 & A65): exercises the REAL production entry point
+ * {@link RunCanonProposalReplayVerification} + REAL {@link ManagedPromptCanonReplayResponder}
+ * (calling real `CanonContextResolver.Resolve` with `IncludeProposed: false` against an unrelated
+ * decoy `Proposed` concept), proves Decision A64 proposer self-stamp refusal, Decision A65 zero
+ * question text in `VerificationEvidence`, Finding 1188 identical paired-arm model IDs, and full
+ * persistence/reload across SQL Server and PostgreSQL.
  */
 export async function VerifySlice55PastDecisionReplay(
     ctx: IntegrationCheckContext,
@@ -148,6 +151,7 @@ export async function VerifySlice55PastDecisionReplay(
     suffix: string,
     tracker: Wave5TeardownTracker,
 ): Promise<void> {
+    await AIEngine.Instance.Config(false, ctx.User);
     const baseline = await CreateWave5Concept(ctx, lookups, {
         GraphID: graphA.ID,
         ConceptTypeID: lookups.TermConceptTypeID,
@@ -168,7 +172,7 @@ export async function VerifySlice55PastDecisionReplay(
         GraphID: graphA.ID,
         ConceptTypeID: lookups.TermConceptTypeID,
         Name: `W5P3 Unrelated Decoy Proposal ${suffix}`,
-        Description: 'Unrelated pending proposal that must NOT leak into counterfactual replay.',
+        Description: 'Net Dollar Retention unrelated decoy that must NEVER leak into counterfactual replay.',
         Status: 'Proposed',
         Origin: 'Declared',
     }, tracker);
@@ -185,11 +189,24 @@ export async function VerifySlice55PastDecisionReplay(
         Sources: [trustedSource.SourceInput],
         ProposerUser: proposer,
     });
-    const replayProp = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, ctx.User);
-    Assert(await replayProp.InnerLoad(CompositeKey.FromID(replayRecorded.ProposalID)), 'Slice 5.5: replay proposal must load'); // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
 
     const seeded = await seedSlice55ReplayRuns(ctx, lookups, graphA, baseline, suffix, tracker);
     try {
+        // Decision A64: proposer MUST be refused when attempting to stamp replay evidence on own proposal
+        let selfReplayRefused = false;
+        try {
+            await RunCanonProposalReplayVerification({
+                ProposalID: replayRecorded.ProposalID,
+                AgentRunIDs: [...seeded.EligibleRunIDs],
+                ContextUser: proposer,
+                Provider: ctx.Provider,
+            });
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            selfReplayRefused = /proposer/i.test(msg);
+        }
+        Assert(selfReplayRefused, 'Decision A64: RunCanonProposalReplayVerification must refuse proposer self-stamping');
+
         const loaded = await LoadPastDecisionReplayTrials({
             GraphID: graphA.ID,
             AgentRunIDs: [...seeded.EligibleRunIDs, seeded.MissingQuestionRunID, seeded.OtherGraphRunID, seeded.OtherUserRunID],
@@ -205,37 +222,36 @@ export async function VerifySlice55PastDecisionReplay(
             Assert(Boolean(trial.SourceAgentRunID && eligibleSet.Has(trial.SourceAgentRunID)), 'F606: loaded trial SourceAgentRunID must match seeded eligible run');
         }
 
-        const conceptsEntityId = ctx.Provider.EntityByName('MJ: Graph Concepts')?.ID;
-        Assert(Boolean(conceptsEntityId), 'F606: MJ: Graph Concepts entity ID required');
-        const resolver = new CanonContextResolver();
-        const responder: ICanonReplayResponder = {
-            ProduceAnswer: async (input) => {
-                // Finding 1179: ALWAYS resolve strictly Approved concepts (IncludeProposed: false)
-                const resolved = await resolver.Resolve({
-                    Seeds: [
-                        { EntityName: 'MJ: Graph Concepts', EntityID: conceptsEntityId!, RecordID: baseline.ID },
-                        { EntityName: 'MJ: Graph Concepts', EntityID: conceptsEntityId!, RecordID: replayConcept.ID },
-                        { EntityName: 'MJ: Graph Concepts', EntityID: conceptsEntityId!, RecordID: decoyProposed.ID },
-                    ],
-                    GraphNames: [graphA.Name],
-                    IncludeProposed: false,
-                    EmitGapAlerts: false,
-                    ContextUser: ctx.User,
-                    Provider: ctx.Provider,
-                });
-                Assert(!resolved.Concepts.some((c) => UUIDsEqual(c.ConceptID, decoyProposed.ID)), 'F1179: unrelated decoy Proposed concept must NEVER be resolved');
-                Assert(!resolved.Concepts.some((c) => UUIDsEqual(c.ConceptID, replayConcept.ID)), 'F1179: baseline resolve must exclude Proposed candidate');
-                const contextText = input.IncludeCandidate && input.CandidateConceptText
-                    ? `${resolved.PromptText}\n\nCandidate: ${replayConcept.Name} - ${input.CandidateConceptText}`
-                    : resolved.PromptText;
-                return { Answer: contextText, ModelID: lookups.ModelAID, Vendor: 'OpenAI' };
-            },
-        };
+        // Exercise REAL ManagedPromptCanonReplayResponder (real CanonContextResolver.Resolve with IncludeProposed: false)
+        const mvA = (AIEngine.Instance.ModelVendors ?? []).find((m) => UUIDsEqual(m.ModelID, lookups.ModelAID) && m.Status === 'Active');
+        const mvB = (AIEngine.Instance.ModelVendors ?? []).find((m) => UUIDsEqual(m.ModelID, lookups.ModelBID) && m.Status === 'Active');
+        Assert(Boolean(mvA?.VendorID && mvB?.VendorID), 'F606: ModelA and ModelB active vendors required');
+
+        const realResponder = new ManagedPromptCanonReplayResponder({
+            GraphName: graphA.Name,
+            ModelID: lookups.ModelAID,
+            Provider: ctx.Provider,
+            RunnerFactory: () =>
+                ({
+                    ExecutePrompt: async (p: { data?: Record<string, unknown> }) => {
+                        const ctxText = String(p.data?.['canonContext'] ?? '');
+                        Assert(!ctxText.includes(decoyProposed.Name), 'F1179: real ManagedPromptCanonReplayResponder must NEVER resolve unrelated decoy Proposed concept');
+                        return {
+                            success: true,
+                            rawResult: ctxText || 'No canon context.',
+                            promptRun: { ID: null, ModelID: lookups.ModelAID, VendorID: mvA!.VendorID },
+                        };
+                    },
+                }) as unknown as AIPromptRunner,
+        });
+        const judgeVendorName = mvB!.Vendor || (AIEngine.Instance.Vendors ?? []).find((v) => UUIDsEqual(v.ID, mvB!.VendorID))?.Name || 'Anthropic';
+        const respVendorName = mvA!.Vendor || (AIEngine.Instance.Vendors ?? []).find((v) => UUIDsEqual(v.ID, mvA!.VendorID))?.Name || 'OpenAI';
+        const distinctJudgeVendor = judgeVendorName.toLowerCase() === respVendorName.toLowerCase() ? 'SyntheticDistinctJudgeVendor' : judgeVendorName;
         const crossVendorJudge: ICanonReplayJudge = {
             JudgePair: async (input) => {
-                Assert(Boolean(input.ExcludedVendors?.some((v) => v.toLowerCase() === 'openai')), 'F1181: responder actual vendor must be passed in ExcludedVendors');
+                Assert(Boolean(input.ExcludedVendors?.some((v) => v.toLowerCase() === respVendorName.toLowerCase())), 'F1181: responder actual vendor must be passed in ExcludedVendors');
                 if (input.Trial.SourceAgentRunID && UUIDsEqual(input.Trial.SourceAgentRunID, seeded.BiasRunID)) {
-                    return { Winner: 'A', Rationale: 'Position-biased judge picks A', JudgeModelID: lookups.ModelBID, JudgeVendor: 'Anthropic' };
+                    return { Winner: 'A', Rationale: 'Position-biased judge picks A', JudgeModelID: lookups.ModelBID, JudgeVendor: distinctJudgeVendor };
                 }
                 const aHas = input.AnswerA.includes(replayConcept.Name);
                 const bHas = input.AnswerB.includes(replayConcept.Name);
@@ -243,20 +259,23 @@ export async function VerifySlice55PastDecisionReplay(
                     Winner: aHas && !bHas ? 'A' : bHas && !aHas ? 'B' : 'Tie',
                     Rationale: `Grounded candidate verdict in ${input.Order} order`,
                     JudgeModelID: lookups.ModelBID,
-                    JudgeVendor: 'Anthropic',
+                    JudgeVendor: distinctJudgeVendor,
                 };
             },
         };
 
-        const replayResult = await VerifyProposalByReplay({
-            Proposal: replayProp,
-            CandidateConceptText: 'Net Dollar Retention excludes one-time services fees.',
-            Trials: loaded.Trials,
-            Responder: responder,
+        const prodRes = await RunCanonProposalReplayVerification({
+            ProposalID: replayRecorded.ProposalID,
+            AgentRunIDs: [...seeded.EligibleRunIDs, seeded.MissingQuestionRunID, seeded.OtherGraphRunID, seeded.OtherUserRunID],
+            MaxTrials: 10,
+            Responder: realResponder,
             Judge: crossVendorJudge,
-            ProposingModelVendor: 'OpenAI',
             ContextUser: ctx.User,
+            Provider: ctx.Provider,
         });
+        Assert(!prodRes.Skipped && prodRes.VerificationResult !== null, 'F1189: RunCanonProposalReplayVerification must execute replay');
+        Assert(UUIDsEqual(prodRes.GraphID, graphA.ID), 'F1186: RunCanonProposalReplayVerification must derive authoritative GraphID from proposal');
+        const replayResult = prodRes.VerificationResult!;
         AssertEqual(replayResult.ReplayTrialsCount, 3, 'Slice 5.5: must run 3 DB-loaded trials');
         AssertEqual(replayResult.ReplayWinsCount, 2, 'Slice 5.5: 2 order-consistent wins');
         AssertEqual(replayResult.ReplayLossesCount, 0, 'Slice 5.5: 0 losses');
@@ -267,10 +286,12 @@ export async function VerifySlice55PastDecisionReplay(
         Assert(await reloaded.InnerLoad(CompositeKey.FromID(replayRecorded.ProposalID)), 'Slice 5.5: verified proposal must reload'); // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
         AssertEqual(reloaded.VerificationMethod, 'Counterfactual Replay', 'D34: VerificationMethod must persist');
         AssertEqual(Number(reloaded.ReplayWinDelta), 0.6667, 'D34: persisted ReplayWinDelta must be 0.6667');
+        Assert(!(reloaded.VerificationEvidence ?? '').includes('one-time onboarding fees'), 'Decision A65: VerificationEvidence must NEVER persist conversation question text');
         const evidence = JSON.parse(reloaded.VerificationEvidence ?? '{}') as CanonReplayVerificationEvidence;
         AssertEqual(evidence.PositionBiasCount, 1, 'D34: VerificationEvidence must record 1 position-bias tie');
         const biasEv = evidence.Trials.find((t) => Boolean(t.SourceAgentRunID && UUIDsEqual(t.SourceAgentRunID, seeded.BiasRunID)));
         Assert(Boolean(biasEv) && biasEv!.Outcome === 'tie' && biasEv!.PositionBiasDetected, 'F606: position-biased trial must persist as tie with PositionBiasDetected=true');
+        Assert(UUIDsEqual(biasEv!.WithConceptModelID, biasEv!.WithoutConceptModelID), 'F1188: paired arms must record identical executed ModelID');
     } finally {
         await seeded.Cleanup();
     }

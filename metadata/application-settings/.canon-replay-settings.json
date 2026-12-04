@@ -7,7 +7,7 @@
       "Comments": "D34 / D38 counterfactual replay verification (Finding 1180): default number of past-decision trials loaded when caller omits MaxTrials."
     },
     "primaryKey": {
-      "ID": "5d2914c4-5d09-4e64-9a42-9c7b9f8c6c11"
+      "ID": "5D2914C4-5D09-4E64-9A42-9C7B9F8C6C11"
     }
   },
   {
@@ -18,7 +18,7 @@
       "Comments": "D34 / D38 counterfactual replay verification (Finding 1180): upper bound on past-decision trials replayed per proposal verification run."
     },
     "primaryKey": {
-      "ID": "8b76a51a-12f3-4e09-8d19-2e4d8c9a12e2"
+      "ID": "8B76A51A-12F3-4E09-8D19-2E4D8C9A12E2"
     }
   },
   {
@@ -29,7 +29,7 @@
       "Comments": "D34 / D38 counterfactual replay verification (Finding 1180): context-item scan multiplier (ScanLimit = MaxTrials * ScanFactor) when locating past graph runs."
     },
     "primaryKey": {
-      "ID": "3c4e91f2-6b1a-4d7c-9e88-7f1a2b3c4d55"
+      "ID": "3C4E91F2-6B1A-4D7C-9E88-7F1A2B3C4D55"
     }
   }
 ]

@@ -12,7 +12,7 @@ import {
     type ICanonReplayJudge,
     type ICanonReplayResponder,
 } from '../canon/CanonReplayVerifier';
-import { LoadPastDecisionReplayTrials } from '../canon/CanonReplayVerifierRuntime';
+import { LoadPastDecisionReplayTrials } from '../canon/CanonReplayTrialLoader';
 
 const TEST_USER = { ID: '90000000-0000-4000-8000-000000000001', Name: 'Verifier' } as UserInfo;
 const PROPOSAL_ID = '60000000-0000-4000-8000-000000000001';
@@ -142,10 +142,68 @@ describe('CanonReplayVerifier (Slice 5.5 / D34)', () => {
 
             const parsedEvidence = JSON.parse(proposal.VerificationEvidence ?? '{}') as CanonReplayVerificationEvidence;
             expect(parsedEvidence.PositionBiasCount).toBe(1);
+            expect(parsedEvidence.RequestedTrialsCount).toBe(4);
+            expect(parsedEvidence.TrialsTruncated).toBe(false);
             expect(parsedEvidence.Trials).toHaveLength(4);
+            // Decision A65: VerificationEvidence must NOT contain conversation question text
+            expect('Question' in (parsedEvidence.Trials[0] as unknown as Record<string, unknown>)).toBe(false);
+            expect(proposal.VerificationEvidence).not.toContain('How is Net Revenue calculated?');
+            // Finding 1188: both arms record identical ModelID
+            expect(parsedEvidence.Trials[0].WithConceptModelID).toBe('gemini-model-id');
+            expect(parsedEvidence.Trials[0].WithoutConceptModelID).toBe('gemini-model-id');
             expect(parsedEvidence.Trials[2].Outcome).toBe('tie');
             expect(parsedEvidence.Trials[2].PositionBiasDetected).toBe(true);
             expect(parsedEvidence.Trials[0].JudgeVendor).toBe('Anthropic');
+        });
+
+        it('Finding 1188 & 1193: pins paired arms to same model, refuses mismatched arm models, and records trial truncation', async () => {
+            const proposal = makeMockProposal();
+            const observedPinnedIds: Array<string | undefined> = [];
+            const mismatchedResponder: ICanonReplayResponder = {
+                ProduceAnswer: async ({ IncludeCandidate, PinnedModelID }) => {
+                    observedPinnedIds.push(PinnedModelID);
+                    return {
+                        Answer: IncludeCandidate ? 'with' : 'without',
+                        ModelID: IncludeCandidate ? '11111111-1111-4111-8111-111111111111' : '22222222-2222-4222-8222-222222222222',
+                        Vendor: 'Google',
+                    };
+                },
+            };
+            const stubJudge: ICanonReplayJudge = {
+                JudgePair: async () => ({ Winner: 'A', Rationale: 'ok', JudgeModelID: 'm-j', JudgeVendor: 'Anthropic' }),
+            };
+            await expect(
+                VerifyProposalByReplay({
+                    Proposal: proposal,
+                    CandidateConceptText: 'Concept text',
+                    Trials: [{ TrialID: 't1', Question: 'Q1' }],
+                    Responder: mismatchedResponder,
+                    Judge: stubJudge,
+                    ContextUser: TEST_USER,
+                }),
+            ).rejects.toThrow(/different models/i);
+            expect(observedPinnedIds).toEqual([undefined, '11111111-1111-4111-8111-111111111111']);
+
+            const truncRes = await VerifyProposalByReplay({
+                Proposal: proposal,
+                CandidateConceptText: 'Concept text',
+                Trials: [
+                    { TrialID: 't1', Question: 'Q1' },
+                    { TrialID: 't2', Question: 'Q2' },
+                ],
+                MaxTrials: 1,
+                SaveProposal: false,
+                Responder: {
+                    ProduceAnswer: async () => ({ Answer: 'ans', ModelID: '11111111-1111-4111-8111-111111111111', Vendor: 'Google' }),
+                },
+                Judge: {
+                    JudgePair: async ({ Order }) => ({ Winner: Order === 'AB' ? 'A' : 'B', Rationale: 'ok', JudgeModelID: 'm-j', JudgeVendor: 'Anthropic' }),
+                },
+                ContextUser: TEST_USER,
+            });
+            expect(truncRes.Evidence.RequestedTrialsCount).toBe(2);
+            expect(truncRes.Evidence.TrialsTruncated).toBe(true);
+            expect(truncRes.ReplayTrialsCount).toBe(1);
         });
 
         it('fails closed without saving when JudgeVendor matches ResponderVendor or ProposingModelVendor', async () => {
