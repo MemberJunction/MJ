@@ -263,7 +263,8 @@ export async function FilterReadableConversationChildren<TRow>(
     kind: 'direct-child' | 'detail-child',
     originalFields: string[] | undefined,
     resolveReadableConversationIds: (conversationIds: readonly string[]) => Promise<Set<string>>,
-    isSqlScopedExact = false
+    isSqlScopedExact = false,
+    extraAllowedRowIds?: ReadonlySet<string>
 ): Promise<RunViewResult> {
     const rawRows: TRow[] = Array.isArray(results.Results) ? (results.Results as TRow[]) : [];
     const rowConvIds: Array<string | null> = new Array<string | null>(rawRows.length).fill(null);
@@ -338,7 +339,11 @@ export async function FilterReadableConversationChildren<TRow>(
     const keptRows: TRow[] = [];
     for (let i = 0; i < rawRows.length; i++) {
         const cid = rowConvIds[i];
-        if (cid && readableConvNormIds.has(NormalizeUUID(cid))) {
+        const rowId = extraAllowedRowIds && extraAllowedRowIds.size > 0 ? ReadGenericRowField(rawRows[i], 'ID') : null;
+        if (
+            (cid && readableConvNormIds.has(NormalizeUUID(cid))) ||
+            (rowId && extraAllowedRowIds?.has(NormalizeUUID(rowId)))
+        ) {
             keptRows.push(StripSyntheticGenericFields(rawRows[i], originalFields));
         }
     }

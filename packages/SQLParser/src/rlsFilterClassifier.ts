@@ -45,6 +45,8 @@ export const RLS_STAMPED_TOKEN_MAP: Readonly<
     ActingOrganizationID: { SessionKey: 'mj.acting_organization_id', ValueKind: 'uuid' },
     ActingPersonID: { SessionKey: 'mj.acting_person_id', ValueKind: 'uuid' },
     ActingScopeID: { SessionKey: 'mj.acting_scope_id', ValueKind: 'text' },
+    SupportScopeUserID: { SessionKey: 'mj.support_scope_user_id', ValueKind: 'uuid' },
+    SupportScopeConversationID: { SessionKey: 'mj.support_scope_conversation_id', ValueKind: 'uuid' },
 });
 
 /**

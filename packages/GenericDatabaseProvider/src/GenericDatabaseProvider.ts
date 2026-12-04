@@ -42,6 +42,8 @@ import {
     RunView,
     RunViewParams,
     GetServerSecurityPredicates,
+    GetServerSecurityPredicateEntries,
+    GetServerSecuritySessionScope,
     RunViewParameters,
     RunViewParameterScalar,
     RunViewParameterValue,
@@ -92,6 +94,8 @@ import {
     StripStopWords,
     DatabasePlatform,
     QueryExecutionSpec,
+    RLSEnforcementMode,
+    RowLevelSecurityFilterInfo,
     SaveContext,
     SaveContextField,
     SaveSQLResult,
@@ -157,10 +161,12 @@ import type { RecordChangePayload } from '@memberjunction/core';
 import {
     GetQueryApprovalStateAsync,
     MJEntityAIActionEntity,
+    MJEntityPermissionEntity,
     MJQueryCategoryEntity,
     MJQueryEntityExtended,
     RenderedSQLCheckResult,
     MJQueryParameterEntity,
+    MJRowLevelSecurityFilterEntity,
     MJUserViewEntityExtended,
     QueryEngine,
     UserCanApproveQueries,
@@ -197,6 +203,13 @@ import {
 } from './rlsStampingTemplate.js';
 import {
     BuildProtectedRLSBaseTableSet,
+    BuildRLSFilterCatalogFromMetadata,
+    CompileRLSEntityEnforcementRules,
+    ComputeRLSEntityRuleHash,
+    DEFAULT_RLS_BYPASS_ROLE,
+    EvaluateRLSEntityRollout,
+    ExtractRLSRuleHashFromSQL,
+    SENSITIVE_RLS_ENTITY_NAMES,
     ValidateRLSRolloutAtStartup,
 } from './rlsEnforcementDriver.js';
 
@@ -207,6 +220,86 @@ ServerOperationScopeManager.Instance.SetTracker(new NodeAsyncServerOperationScop
 RLSSessionContext.Instance.SetTracker(new NodeAsyncRLSIdentityTracker());
 import { EncryptionEngine, IsEncryptionKeyUnavailable, ReportEncryptionKeyUnavailable } from '@memberjunction/encryption';
 import { GeoCodeSyncService, GeocodeResult } from '@memberjunction/geo-core';
+
+/** Options for {@link GenericDatabaseProvider.IntrospectLiveRLSEnforcementState}. */
+export interface RLSLiveIntrospectionOptions {
+    /** When true, also loads existing index key-column signatures (`schema.table:col1,col2`). */
+    readonly IncludeIndexSignatures?: boolean;
+}
+
+/** Minimal SQL query runner callback used by static provider RLS catalog introspection helpers. */
+export type RLSIntrospectionQueryRunner = <T extends Record<string, unknown> = Record<string, unknown>>(
+    sql: string
+) => Promise<T[]>;
+
+/**
+ * Live database RLS catalog & login-exemption state returned by platform-specific providers
+ * to {@link GenericDatabaseProvider.VerifyRLSEnforcementRuntimeHealth}, CodeGen reconciliation,
+ * and CLI preflight guards (single canonical introspection contract per dialect).
+ */
+export interface RLSLiveEnforcementState {
+    readonly LoginName: string;
+    readonly LoginExempt: boolean;
+    readonly ActivePolicyCount: number;
+    readonly PolicyHashes: Map<string, string | null>;
+    readonly ViewHashes: Map<string, string | null>;
+    readonly ExistingIndexSignatures: Set<string>;
+    /**
+     * Map of lowercased `schema.basetable` -> live database integrity violations detected beyond
+     * comment/hash presence (e.g. PostgreSQL `relrowsecurity = false`, `relforcerowsecurity = false`,
+     * modified `pg_policy` expression digest, missing command policy, or dependent views missing
+     * `security_invoker = true` / `security_barrier = true`).
+     */
+    readonly IntegrityViolationsByTable?: Map<string, string[]>;
+    /** Dialect-specific remediation instruction for granting RLS bypass to `LoginName`. */
+    readonly GrantBypassHint?: string;
+    /** Set when the database login lacks metadata visibility (e.g. SQL Server VIEW DEFINITION) to inspect policy catalogs. */
+    readonly CatalogWarning?: string;
+}
+
+/**
+ * Formats an actionable operator error when a CLI/CodeGen database login is not exempt from
+ * database-level Row-Level Security using the dialect-specific {@link RLSLiveEnforcementState.GrantBypassHint}.
+ */
+export function FormatRLSLoginExemptionError(
+    state: Pick<RLSLiveEnforcementState, 'LoginName' | 'ActivePolicyCount' | 'GrantBypassHint'>,
+    _platform: 'sqlserver' | 'postgresql',
+    bypassRoleName: string = DEFAULT_RLS_BYPASS_ROLE,
+    reason: 'active-policies' | 'enabling-policies' = 'active-policies'
+): string {
+    const scopePhrase =
+        reason === 'enabling-policies'
+            ? 'before enabling Row-Level Security policies (creating policies with a non-exempt login would immediately block future migrate, sync push, and codegen runs)'
+            : `while ${state.ActivePolicyCount} MJ RLS polic(ies) are active`;
+    const hint = state.GrantBypassHint ?? `Grant role '${bypassRoleName}' to '${state.LoginName}'.`;
+    const recovery =
+        reason === 'active-policies'
+            ? ` Alternatively, drop RLS policies first with \`mj rls reconcile --mode off\`.`
+            : '';
+    return `Database login '${state.LoginName}' is NOT exempt from Row-Level Security ${scopePhrase}. ${hint}${recovery}`;
+}
+
+/**
+ * Structured live-database RLS enforcement health report produced at MJAPI startup and on demand
+ * by {@link GenericDatabaseProvider.VerifyRLSEnforcementRuntimeHealth} (W1, W2, W5).
+ */
+export interface RLSEnforcementHealthReport {
+    readonly Status: 'healthy' | 'degraded' | 'misconfigured';
+    readonly Mode: RLSEnforcementMode;
+    readonly ActivePolicyCount: number;
+    readonly MissingEntities: readonly string[];
+    readonly UnexpectedPolicyTables: readonly string[];
+    readonly DriftedEntities: readonly string[];
+    readonly LoginName: string;
+    readonly LoginExempt: boolean;
+    readonly UnstampedProbeRan: boolean;
+    readonly UnstampedProbePassed: boolean;
+    /** Explicit probe outcome: `'inconclusive'` when all checked enforced tables are empty (0 rows). */
+    readonly UnstampedProbeStatus: 'passed' | 'failed' | 'inconclusive' | 'skipped';
+    readonly Errors: readonly string[];
+    readonly Warnings: readonly string[];
+    readonly FixHint?: string;
+}
 
 /**
  * Configuration options for batch SQL execution.
@@ -664,6 +757,21 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     /**
+     * Configures database-level RLS rollout mode and arms per-statement session stamping
+     * whenever rollout is active (`Mode !== 'off'` or any `EntityOverrides` entry is `'on'`).
+     * Centralizes rollout + stamping activation in the base provider (Master Plan §4.3).
+     */
+    public ConfigureRLSEnforcementRollout(
+        config?: RLSEnforcementRolloutConfig | null,
+        defaultMode: RLSEnforcementRolloutConfig['Mode'] = 'off'
+    ): void {
+        const effective: RLSEnforcementRolloutConfig = config ?? { Mode: defaultMode };
+        this.RLSEnforcementRolloutConfig = effective;
+        const hasEnabledOverride = Object.values(effective.EntityOverrides ?? {}).some(v => v === 'on');
+        this.EnableRLSSessionStamping = effective.Mode !== 'off' || hasEnabledOverride;
+    }
+
+    /**
      * Validates configured RLS rollout rules against loaded entity metadata and logs a startup
      * warning for any enabled entity (including `EntityOverrides = 'on'`) whose effective layer
      * is `'Application'` (S5).
@@ -779,6 +887,466 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
         }
         return affected;
+    }
+
+    /** Entities whose `MJ: Entity Permissions` or `MJ: Row Level Security Filters` changed at runtime since last RLS reconciliation (W5). */
+    private _rlsDriftEntities: Map<string, string> = new Map<string, string>();
+    protected _lastRLSEnforcementHealthReport: RLSEnforcementHealthReport | null = null;
+
+    /** Returns the most recent runtime RLS health check report, if one has run. */
+    public get LastRLSEnforcementHealthReport(): RLSEnforcementHealthReport | null {
+        return this._lastRLSEnforcementHealthReport;
+    }
+
+    /**
+     * Returns `true` ONLY when positive proof holds that skipping the redundant app-layer
+     * role-RLS WHERE clause is safe for this `RunView` call (never skips API-key row filters):
+     * 1. At least one attached server security predicate explicitly opted in (`SubsumesRoleFilter: true`)
+     *    with a non-empty `SubsumedRoleFilterIDs` allow-list. Plain `AttachServerSecurityPredicate`
+     *    calls never opt in and always keep the role filter.
+     * 2. Session stamping and DB RLS rollout are enabled for `entityInfo`.
+     * 3. A live health report exists with `Status === 'healthy'`, `LoginExempt === false`,
+     *    `UnstampedProbeStatus === 'passed'`, and `entityInfo.Name` is in NEITHER `MissingEntities`,
+     *    NOR `DriftedEntities`, NOR runtime `GetRLSEntitiesNeedingReconciliation()`.
+     * 4. Every active `ReadRLSFilter` on `user`'s granting roles for `entityInfo` is listed in
+     *    `SubsumedRoleFilterIDs` — so any custom role with a narrower filter ALWAYS keeps the
+     *    app-layer role filter even if a DB policy were turned off underneath a stale healthy report.
+     *
+     * In every other case, returns `false` so the app-layer role filter stays active (slower and correct).
+     */
+    protected shouldSkipAppLayerRoleRLS(
+        params: RunViewParams,
+        entityInfo: EntityInfo,
+        user: UserInfo | undefined
+    ): boolean {
+        if (!user) {
+            return false;
+        }
+        const entries = GetServerSecurityPredicateEntries(params);
+        const subsumingEntries = entries.filter((e) => e.SubsumesRoleFilter);
+        if (subsumingEntries.length === 0) {
+            return false;
+        }
+        if (!this.EnableRLSSessionStamping) {
+            return false;
+        }
+        if (!EvaluateRLSEntityRollout(entityInfo, this.RLSEnforcementRolloutConfig, SENSITIVE_RLS_ENTITY_NAMES).Enabled) {
+            return false;
+        }
+        const report = this._lastRLSEnforcementHealthReport;
+        if (
+            !report ||
+            report.Status !== 'healthy' ||
+            report.LoginExempt ||
+            report.UnstampedProbeStatus !== 'passed'
+        ) {
+            return false;
+        }
+        if (
+            report.MissingEntities.includes(entityInfo.Name) ||
+            report.DriftedEntities.includes(entityInfo.Name) ||
+            this.GetRLSEntitiesNeedingReconciliation().includes(entityInfo.Name)
+        ) {
+            return false;
+        }
+        const activeUserFilters = entityInfo.GetUserRowLevelSecurityInfo(user, EntityPermissionType.Read);
+        if (activeUserFilters.length === 0) {
+            return false;
+        }
+        const allowedIds = new Set<string>();
+        for (const entry of subsumingEntries) {
+            if (Array.isArray(entry.SubsumedRoleFilterIDs)) {
+                for (const id of entry.SubsumedRoleFilterIDs) {
+                    allowedIds.add(NormalizeUUID(id));
+                }
+            }
+        }
+        if (allowedIds.size === 0) {
+            return false;
+        }
+        for (const filter of activeUserFilters) {
+            if (!allowedIds.has(NormalizeUUID(filter.ID))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Records an enforced entity as needing RLS reconciliation after a permission/filter mutation (W5). */
+    public MarkRLSEntityNeedsReconciliation(entityName: string, reason: string): void {
+        if (!this._rlsDriftEntities) {
+            this._rlsDriftEntities = new Map<string, string>();
+        }
+        this._rlsDriftEntities.set(entityName, reason);
+        LogError(
+            `[RLS Drift Warning] Entity '${entityName}' requires database RLS policy reconciliation (${reason}). ` +
+            `Run \`mj rls reconcile --mode ${this.RLSEnforcementRolloutConfig.Mode}\` or \`mj codegen\` so database policies match metadata.`
+        );
+    }
+
+    /** Returns the sorted list of entities marked as needing RLS policy reconciliation since startup (W5). */
+    public GetRLSEntitiesNeedingReconciliation(): string[] {
+        if (!this._rlsDriftEntities) {
+            return [];
+        }
+        return [...this._rlsDriftEntities.keys()].sort((a, b) => a.localeCompare(b));
+    }
+
+    /** Clears runtime RLS drift markers (e.g. after reconciliation completes). */
+    public ClearRLSEntitiesNeedingReconciliation(): void {
+        this._rlsDriftEntities?.clear();
+    }
+
+    /**
+     * Checks whether saving or deleting `entity` mutated an `MJ: Entity Permissions` or
+     * `MJ: Row Level Security Filters` record bound to an RLS-enforced entity, and marks those
+     * entities as needing reconciliation (W5).
+     */
+    protected recordRLSMetadataMutationIfApplicable(entity: BaseEntity, action: 'save' | 'delete'): void {
+        const mode = this.RLSEnforcementRolloutConfig.Mode;
+        const hasOverrides = Object.values(this.RLSEnforcementRolloutConfig.EntityOverrides ?? {}).some(v => v === 'on');
+        if (mode === 'off' && !hasOverrides) {
+            return;
+        }
+        const entityName = entity.EntityInfo?.Name;
+        if (entityName === 'MJ: Entity Permissions') {
+            const targetEntityId = (entity as MJEntityPermissionEntity).EntityID;
+            if (typeof targetEntityId === 'string' && targetEntityId.trim().length > 0) {
+                const target = (this.Entities ?? []).find(e => UUIDsEqual(e.ID, targetEntityId));
+                if (target) {
+                    const decision = EvaluateRLSEntityRollout(target, this.RLSEnforcementRolloutConfig, SENSITIVE_RLS_ENTITY_NAMES);
+                    if (decision.Enabled) {
+                        this.MarkRLSEntityNeedsReconciliation(
+                            target.Name,
+                            `MJ: Entity Permissions ${action}d for '${target.Name}'`
+                        );
+                    }
+                }
+            }
+        } else if (entityName === 'MJ: Row Level Security Filters') {
+            const filterId = (entity as MJRowLevelSecurityFilterEntity).ID;
+            if (typeof filterId === 'string' && filterId.trim().length > 0) {
+                const filterIds = new UUIDSet([filterId]);
+                for (const candidate of this.Entities ?? []) {
+                    const referencesFilter = (candidate.Permissions ?? []).some(
+                        p =>
+                            (p.ReadRLSFilterID && filterIds.Has(p.ReadRLSFilterID)) ||
+                            (p.CreateRLSFilterID && filterIds.Has(p.CreateRLSFilterID)) ||
+                            (p.UpdateRLSFilterID && filterIds.Has(p.UpdateRLSFilterID)) ||
+                            (p.DeleteRLSFilterID && filterIds.Has(p.DeleteRLSFilterID))
+                    );
+                    if (!referencesFilter) {
+                        continue;
+                    }
+                    const decision = EvaluateRLSEntityRollout(candidate, this.RLSEnforcementRolloutConfig, SENSITIVE_RLS_ENTITY_NAMES);
+                    if (decision.Enabled) {
+                        this.MarkRLSEntityNeedsReconciliation(
+                            candidate.Name,
+                            `MJ: Row Level Security Filters ${action}d (${filterId})`
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Platform-specific live RLS catalog & login-exemption introspection method overridden by
+     * SQL Server and PostgreSQL data providers. Called by startup health checks, CodeGen
+     * reconciliation, and CLI preflight guards (single source per dialect).
+     */
+    public async IntrospectLiveRLSEnforcementState(
+        _bypassRoleName: string = DEFAULT_RLS_BYPASS_ROLE,
+        _options?: RLSLiveIntrospectionOptions
+    ): Promise<RLSLiveEnforcementState> {
+        return {
+            LoginName: 'unknown',
+            LoginExempt: false,
+            ActivePolicyCount: 0,
+            PolicyHashes: new Map<string, string | null>(),
+            ViewHashes: new Map<string, string | null>(),
+            ExistingIndexSignatures: new Set<string>(),
+        };
+    }
+
+    /**
+     * Verifies live database RLS enforcement state against this server's configured `rlsEnforcement`
+     * settings at startup (W1, W2, W5):
+     * 1. Compares configured `mode` / `entityOverrides` against live DB policies (`sp_rls_*` / `pol_rls_*`):
+     *    flags policies present when `mode === 'off'` (stamping off), or missing policies when `mode !== 'off'`.
+     * 2. Compares each enforced entity's live `@mj-rls-rule-hash:` marker against the freshly compiled
+     *    rule hash (W5 custom-role / permission drift detection).
+     * 3. Verifies MJAPI's database login is NOT exempt (`mj_rls_bypass` / `BYPASSRLS` / `SUPERUSER`)
+     *    and runs an unstamped read probe against an enforced table to prove unstamped queries see 0 rows (W2).
+     */
+    public async VerifyRLSEnforcementRuntimeHealth(
+        bypassRoleName: string = DEFAULT_RLS_BYPASS_ROLE
+    ): Promise<RLSEnforcementHealthReport> {
+        const cfg = this.RLSEnforcementRolloutConfig;
+        const errors: string[] = [];
+        const warnings: string[] = [];
+        const missingEntities: string[] = [];
+        const unexpectedPolicyTables: string[] = [];
+        const driftedEntities = new Set<string>(this.GetRLSEntitiesNeedingReconciliation());
+
+        let policyHashes = new Map<string, string | null>();
+        let viewHashes = new Map<string, string | null>();
+        let integrityViolations = new Map<string, string[]>();
+        let loginName = 'unknown';
+        let loginExempt = false;
+        let catalogInspectionLimited = false;
+
+        // 1. Inspect live policies, embedded rule hashes, integrity flags, and login bypass status via provider hook.
+        try {
+            const liveState = await this.IntrospectLiveRLSEnforcementState(bypassRoleName);
+            loginName = liveState.LoginName;
+            loginExempt = liveState.LoginExempt;
+            policyHashes = liveState.PolicyHashes;
+            viewHashes = liveState.ViewHashes;
+            integrityViolations = liveState.IntegrityViolationsByTable ?? new Map<string, string[]>();
+            if (liveState.CatalogWarning) {
+                catalogInspectionLimited = true;
+                warnings.push(liveState.CatalogWarning);
+            }
+        } catch (err) {
+            catalogInspectionLimited = true;
+            warnings.push(
+                `RLS startup catalog inspection could not complete: ${err instanceof Error ? err.message : String(err)}`
+            );
+        }
+
+        // 2. Compare configured entities against live DB policies + rule hashes (W1 & W5).
+        const entities = this.Entities ?? [];
+        const filters = this.RowLevelSecurityFilters ?? [];
+        const filtersById = new Map<string, RowLevelSecurityFilterInfo>();
+        for (const f of filters) {
+            filtersById.set(NormalizeUUID(f.ID), f);
+        }
+        const catalog = BuildRLSFilterCatalogFromMetadata(entities);
+        const expectedTableKeys = new Set<string>();
+        const expectedEnforcedEntities: EntityInfo[] = [];
+
+        for (const entity of entities) {
+            const decision = EvaluateRLSEntityRollout(entity, cfg, SENSITIVE_RLS_ENTITY_NAMES);
+            if (!decision.Enabled) {
+                continue;
+            }
+            const rules = CompileRLSEntityEnforcementRules(
+                entity,
+                entity.Permissions ?? [],
+                filtersById,
+                catalog,
+                this.PlatformKey,
+                entities
+            );
+            const isSensitiveStrictDenyOnly =
+                SENSITIVE_RLS_ENTITY_NAMES.has(entity.Name) &&
+                (rules.Operations.Read.HasAnyGrant ||
+                    rules.Operations.Create.HasAnyGrant ||
+                    rules.Operations.Update.HasAnyGrant ||
+                    rules.Operations.Delete.HasAnyGrant);
+            if (!rules.HasAnyRLSFilter && !isSensitiveStrictDenyOnly) {
+                continue;
+            }
+            const needsNative =
+                rules.NativeOperations.length > 0 &&
+                (rules.EffectiveLayer === 'Native' ||
+                    rules.NativeOperations.some(op => rules.Operations[op].HasAnyFilter || op !== 'Read'));
+            const needsView = rules.Operations.Read.EffectiveLayer === 'View';
+            if (!needsNative && !needsView) {
+                continue;
+            }
+
+            expectedEnforcedEntities.push(entity);
+            const tableKey = `${entity.SchemaName.toLowerCase()}.${entity.BaseTable.toLowerCase()}`;
+            const viewKey = `${entity.SchemaName.toLowerCase()}.${entity.BaseView.toLowerCase()}`;
+            expectedTableKeys.add(tableKey);
+
+            if (!catalogInspectionLimited) {
+                const expectedHash = ComputeRLSEntityRuleHash(rules, bypassRoleName);
+                const hasNative = policyHashes.has(tableKey);
+                const hasView = viewHashes.has(viewKey);
+
+                if ((needsNative && !hasNative) || (needsView && !hasView)) {
+                    missingEntities.push(entity.Name);
+                } else {
+                    const liveNativeHash = policyHashes.get(tableKey) ?? null;
+                    const liveViewHash = viewHashes.get(viewKey) ?? null;
+                    if ((needsNative && liveNativeHash !== expectedHash) || (needsView && liveViewHash !== expectedHash)) {
+                        driftedEntities.add(entity.Name);
+                    }
+                    const tableViolations = integrityViolations.get(tableKey) ?? [];
+                    const viewViolations = integrityViolations.get(viewKey) ?? [];
+                    const combinedViolations = [
+                        ...(needsNative ? tableViolations : []),
+                        ...(needsView ? viewViolations : []),
+                    ];
+                    if (combinedViolations.length > 0) {
+                        driftedEntities.add(entity.Name);
+                        errors.push(
+                            `Live database RLS integrity check FAILED for '${entity.Name}' (${tableKey}): ${combinedViolations.join('; ')}.`
+                        );
+                    }
+                }
+            }
+        }
+
+        for (const liveTableKey of policyHashes.keys()) {
+            if (!expectedTableKeys.has(liveTableKey)) {
+                unexpectedPolicyTables.push(liveTableKey);
+            }
+        }
+
+        const fixHints: string[] = [];
+        if (unexpectedPolicyTables.length > 0 && !this.EnableRLSSessionStamping) {
+            errors.push(
+                `Database has ${unexpectedPolicyTables.length} active MJ RLS polic(ies) (${unexpectedPolicyTables.join(', ')}) ` +
+                `while rlsEnforcement.mode='${cfg.Mode}' has session stamping disabled — ordinary MJAPI reads will return 0 rows.`
+            );
+            fixHints.push(`Set rlsEnforcement.mode='sensitive' in mj.config.cjs OR drop policies with \`mj rls reconcile --mode off\`.`);
+        } else if (unexpectedPolicyTables.length > 0) {
+            warnings.push(
+                `Database has ${unexpectedPolicyTables.length} active MJ RLS polic(ies) outside current config (${unexpectedPolicyTables.join(', ')}).`
+            );
+            fixHints.push(`Run \`mj rls reconcile --mode ${cfg.Mode}\` to reconcile DB policies with config.`);
+        }
+
+        if (missingEntities.length > 0) {
+            errors.push(
+                `rlsEnforcement.mode='${cfg.Mode}' expects database RLS policies on ${missingEntities.length} entity(ies) ` +
+                `that are missing in the database: ${missingEntities.join(', ')}.`
+            );
+            fixHints.push(`Run \`mj rls reconcile --mode ${cfg.Mode}\` (or \`mj codegen\`) using a '${bypassRoleName}' login to apply policies.`);
+        }
+
+        if (driftedEntities.size > 0) {
+            warnings.push(
+                `Live database RLS policies drifted from current metadata permissions/filters for ${driftedEntities.size} entity(ies): ` +
+                `${[...driftedEntities].sort().join(', ')}.`
+            );
+            fixHints.push(`Run \`mj rls reconcile --mode ${cfg.Mode}\` to recompile policies to the latest metadata.`);
+        }
+
+        // 3. W2: When enforcement is active, verify MJAPI's login is NOT exempt and passes an unstamped probe.
+        let unstampedProbeRan = false;
+        let unstampedProbePassed = false;
+        let unstampedProbeStatus: RLSEnforcementHealthReport['UnstampedProbeStatus'] = 'skipped';
+        if (expectedEnforcedEntities.length > 0 && missingEntities.length < expectedEnforcedEntities.length) {
+            if (loginExempt) {
+                errors.push(
+                    `MJAPI database login '${loginName}' is EXEMPT from Row-Level Security (member of '${bypassRoleName}' or has BYPASSRLS/SUPERUSER). ` +
+                    `MJAPI MUST connect with a non-exempt service login so database RLS policies actually enforce per-request isolation.`
+                );
+                fixHints.push(`Configure MJAPI to connect with a dedicated non-exempt database login (not in '${bypassRoleName}' and without BYPASSRLS).`);
+            }
+
+            // Probe enforced tables unstamped (starting with tables known to have live policies).
+            // To distinguish real zero-row RLS blocking from an empty table, verify whether the table
+            // contains at least one row when read under the provider's System context. If every
+            // checked enforced table is empty (0 rows), report 'inconclusive' instead of 'passed'.
+            const candidateProbeEntities = expectedEnforcedEntities.filter(
+                e =>
+                    catalogInspectionLimited ||
+                    policyHashes.has(`${e.SchemaName.toLowerCase()}.${e.BaseTable.toLowerCase()}`)
+            );
+            if (candidateProbeEntities.length > 0) {
+                unstampedProbeRan = true;
+                let probeConfirmedBlocked = false;
+                let probeFailedLeak = false;
+                let probeEncounteredError = false;
+                for (const probeEntity of candidateProbeEntities) {
+                    try {
+                        const targetObj = this.QuoteSchemaAndView(probeEntity.SchemaName, probeEntity.BaseTable);
+                        const idCol = this.QuoteIdentifier(probeEntity.FirstPrimaryKey?.Name ?? 'ID'); // first-pk-ok: startup unstamped RLS probe
+                        const lim = this.Dialect.LimitClause(1);
+                        const probeSQL = `SELECT ${lim.prefix ? `${lim.prefix} ` : ''}${idCol} FROM ${targetObj}${lim.suffix ? ` ${lim.suffix}` : ''}`;
+                        const probeRows = await RLSSessionContext.Instance.RunWithoutUser(() =>
+                            this.ExecuteSQL<Record<string, unknown>>(
+                                probeSQL,
+                                undefined,
+                                { description: `RLS startup unstamped probe (${probeEntity.Name})`, ignoreLogging: true },
+                                undefined
+                            )
+                        );
+                        if (probeRows && probeRows.length > 0) {
+                            probeFailedLeak = true;
+                            errors.push(
+                                `RLS startup unstamped probe FAILED: an unstamped query against '${probeEntity.SchemaName}.${probeEntity.BaseTable}' ` +
+                                `as MJAPI login '${loginName}' returned ${probeRows.length} row(s) instead of 0. Database RLS is NOT enforcing on this login.`
+                            );
+                            fixHints.push(`Ensure MJAPI connects with a non-exempt login and policies are enabled with FORCE ROW LEVEL SECURITY (PG) / STATE = ON (SQL Server).`);
+                            break;
+                        }
+                        // Confirm whether this table actually holds any rows under System context so
+                        // an empty table is reported as 'inconclusive' rather than 'passed'.
+                        const probeSystemUser = UserCache.Instance.GetSystemUser() ?? this.CurrentUser;
+                        if (probeSystemUser) {
+                            const systemRows = await RLSSessionContext.Instance.RunWithUser(probeSystemUser, () =>
+                                this.ExecuteSQL<Record<string, unknown>>(
+                                    probeSQL,
+                                    undefined,
+                                    { description: `RLS startup probe row-presence check (${probeEntity.Name})`, ignoreLogging: true },
+                                    probeSystemUser
+                                )
+                            );
+                            if (systemRows && systemRows.length > 0) {
+                                probeConfirmedBlocked = true;
+                                break;
+                            }
+                        }
+                    } catch (probeErr) {
+                        probeEncounteredError = true;
+                        warnings.push(
+                            `RLS startup unstamped probe on '${probeEntity.Name}' raised an error: ${probeErr instanceof Error ? probeErr.message : String(probeErr)}`
+                        );
+                    }
+                }
+                if (probeFailedLeak) {
+                    unstampedProbeStatus = 'failed';
+                    unstampedProbePassed = false;
+                } else if (probeConfirmedBlocked) {
+                    unstampedProbeStatus = 'passed';
+                    unstampedProbePassed = true;
+                } else {
+                    unstampedProbeStatus = 'inconclusive';
+                    unstampedProbePassed = false;
+                    if (!probeEncounteredError) {
+                        warnings.push(
+                            `RLS startup unstamped probe was inconclusive: all ${candidateProbeEntities.length} checked enforced table(s) currently contain 0 rows, ` +
+                            `so zero-row filtering could not be empirically confirmed against populated rows.`
+                        );
+                    }
+                }
+            }
+        }
+
+        const status: RLSEnforcementHealthReport['Status'] =
+            errors.length > 0 ? 'misconfigured' : warnings.length > 0 ? 'degraded' : 'healthy';
+        const report: RLSEnforcementHealthReport = {
+            Status: status,
+            Mode: cfg.Mode,
+            ActivePolicyCount: policyHashes.size,
+            MissingEntities: missingEntities,
+            UnexpectedPolicyTables: unexpectedPolicyTables,
+            DriftedEntities: [...driftedEntities].sort(),
+            LoginName: loginName,
+            LoginExempt: loginExempt,
+            UnstampedProbeRan: unstampedProbeRan,
+            UnstampedProbePassed: unstampedProbePassed,
+            UnstampedProbeStatus: unstampedProbeStatus,
+            Errors: errors,
+            Warnings: warnings,
+            ...(fixHints.length > 0 ? { FixHint: fixHints.join(' ') } : {}),
+        };
+        this._lastRLSEnforcementHealthReport = report;
+
+        for (const err of errors) {
+            LogError(`[RLS Startup Check ERROR] ${err}${report.FixHint ? ` Fix: ${report.FixHint}` : ''}`);
+        }
+        for (const warn of warnings) {
+            LogStatus(`[RLS Startup Check WARNING] ${warn}${report.FixHint ? ` Fix: ${report.FixHint}` : ''}`);
+        }
+        return report;
     }
 
     /**
@@ -1715,6 +2283,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     protected override OnAfterSaveExecute(entity: BaseEntity, user: UserInfo, options: EntitySaveOptions, context: SaveContext): void {
+        this.recordRLSMetadataMutationIfApplicable(entity, 'save');
         if (options.SkipEntityAIActions !== true)
             this.HandleEntityAIActions(entity, 'save', false, user); // NO AWAIT INTENTIONALLY
         if (options.SkipEntityActions !== true) {
@@ -2923,7 +3492,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     public override async Delete(entity: BaseEntity, options: EntityDeleteOptions, user: UserInfo): Promise<boolean> {
         const captured = await this.captureDeleteSnapshot(entity, options, user);
         try {
-            return await super.Delete(entity, options, user);
+            const deleted = await super.Delete(entity, options, user);
+            if (deleted) {
+                this.recordRLSMetadataMutationIfApplicable(entity, 'delete');
+            }
+            return deleted;
         } finally {
             if (captured) this._deleteSnapshots.delete(entity);
         }
@@ -4030,7 +4603,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         params: RunViewParams | null | undefined,
         countExecutor?: (countSQL: string) => Promise<CountOnlyRow[]>,
     ): boolean {
-        if (!params || countExecutor) {
+        if (!params || countExecutor || GetServerSecuritySessionScope(params)) {
             return false;
         }
         if (params.ResultType && params.ResultType !== 'simple' && params.ResultType !== 'count_only') {
@@ -4153,8 +4726,25 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         contextUser?: UserInfo,
         countExecutor?: (countSQL: string) => Promise<CountOnlyRow[]>,
     ): Promise<RunViewResult<T>> {
+        const sessionScope = GetServerSecuritySessionScope(params);
+        const effectiveContextUser =
+            sessionScope && contextUser
+                ? (Object.assign(
+                      Object.create(Object.getPrototypeOf(contextUser) as object),
+                      contextUser,
+                      {
+                          SupportAccessScope: {
+                              ...(sessionScope.SupportScopeUserID ? { UserID: sessionScope.SupportScopeUserID } : {}),
+                              ...(sessionScope.SupportScopeConversationID
+                                  ? { ConversationID: sessionScope.SupportScopeConversationID }
+                                  : {}),
+                          },
+                      }
+                  ) as UserInfo)
+                : contextUser;
+
         const singleFlightKey = this.canCoalesceRunViewInFlight(params, countExecutor)
-            ? this.buildSingleFlightRunViewKey(params, contextUser)
+            ? this.buildSingleFlightRunViewKey(params, effectiveContextUser)
             : null;
 
         if (singleFlightKey) {
@@ -4173,7 +4763,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 hasJoiners: false,
             };
 
-            const executionPromise = this.executeRunViewCore<unknown>(params, contextUser, countExecutor)
+            const executionPromise = this.executeRunViewCore<unknown>(params, effectiveContextUser, countExecutor)
                 .finally(() => {
                     if (GenericDatabaseProvider._inFlightRunViews.get(singleFlightKey) === entry) {
                         GenericDatabaseProvider._inFlightRunViews.delete(singleFlightKey);
@@ -4188,7 +4778,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 : (result as RunViewResult<T>);
         }
 
-        return this.executeRunViewCore<T>(params, contextUser, countExecutor);
+        return this.executeRunViewCore<T>(params, effectiveContextUser, countExecutor);
     }
 
     private async executeRunViewCore<T = unknown>(
@@ -4479,17 +5069,27 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
 
             // 5. Row-Level Security — role RLS AND API-key row filters (GetEffectiveRowFilterWhereClause; the role-RLS exemption applies only to the role layer)
-            //    The user's values bind as parameters (#5713), so every user runs the same SQL text and
-            //    the database reuses one plan per query shape. Two paths keep literals because their
-            //    statement cannot carry parameters: the coalesced count batch (one UNION ALL across
-            //    views) and view-run logging (which rebuilds the statement around this WHERE). A
-            //    parameterized ExtraFilter also keeps them literal: its placeholders are numbered from
-            //    the same dialect sequence, and one statement binds a single parameter list.
+            //    When a PreRunView security hook explicitly opted in (`SubsumesRoleFilter: true` with an
+            //    explicit `SubsumedRoleFilterIDs` allow-list) AND positive DB RLS health proof holds for
+            //    this entity AND every active role filter for the caller is in that allow-list, skip
+            //    duplicating the role-RLS SQL clause in the outer WHERE (API-key row filters still apply).
+            //    In EVERY other case (null report, non-healthy status, exempt login, non-passed probe,
+            //    missing/drifted/needs-reconciliation entity, non-opting-in predicate, or any custom
+            //    role filter), keep the app-layer role filter (slower and correct).
+            const serverSecurityPredicates = GetServerSecurityPredicates(params);
+            const skipAppLayerRoleRLS = this.shouldSkipAppLayerRoleRLS(params, entityInfo, user);
             const logsViewRun = !!(viewEntity?.ID && String(viewEntity.ID).length > 0 && saveViewResults && user);
             const rlsBinder = countExecutor || logsViewRun || queryParameters.length > 0
                 ? null
                 : this.CreateRowFilterParameterBinder();
-            const rlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '', rlsBinder ?? undefined);
+            const rlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(
+                user,
+                EntityPermissionType.Read,
+                '',
+                rlsBinder ?? undefined,
+                undefined,
+                skipAppLayerRoleRLS ? { SkipRoleClause: true } : undefined
+            );
             const rlsParameters: RowFilterBoundParameter[] = rlsBinder?.Parameters ?? [];
             const boundParameters: RowFilterBoundParameter[] | undefined = rlsParameters.length > 0 ? rlsParameters : undefined;
             if (rlsWhereClause && rlsWhereClause.length > 0) {
@@ -4501,7 +5101,6 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             //     AttachServerSecurityPredicate Symbol channel so server security hooks (such as
             //     PostgreSQL's bounded WITH RECURSIVE artifact delegation walk) are ANDed beside
             //     Row-Level Security without weakening ValidateUserProvidedSQLClause for caller ExtraFilter.
-            const serverSecurityPredicates = GetServerSecurityPredicates(params);
             for (const pred of serverSecurityPredicates) {
                 whereSQL = bHasWhere ? `${whereSQL} AND (${pred})` : `(${pred})`;
                 bHasWhere = true;
@@ -8995,6 +9594,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             RequireReadStatement: true,
             ProtectedBaseTables: this.GetProtectedRLSBaseTables(),
             Entities: this.Entities,
+            SkipRelationAllowList: contextUser ? IsSystemUser(contextUser) : false,
             ...(usePaging ? { Paging: { StartRow: startRow, MaxRows: params.MaxRows! } } : {}),
         });
         this.AssertAdhocReadAllowed(rendered.Trace.AfterTemplates, contextUser);
@@ -9128,6 +9728,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 },
                 ProtectedBaseTables: query.ExternalDataSourceID ? undefined : this.GetProtectedRLSBaseTables(),
                 Entities: this.Entities,
+                SkipRelationAllowList: query.Status === 'Approved',
             }
         );
 
@@ -9859,7 +10460,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const syntheticRow = this.BuildRLSSyntheticRowProjectionsParameterized(
             entity,
             entityInfo,
-            false,
+            true,
             rlsBinder?.Parameters?.length ?? 0
         );
         const allParams: RowFilterBoundParameter[] = [
@@ -9898,9 +10499,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
         const referencedColumns = this.TryExtractSimpleFilterColumns(rlsWhereClause);
         if (referencedColumns) {
-            const dirtyNames = new Set(
-                entity.Fields.filter(f => f.Dirty).map(f => f.Name.trim().toLowerCase())
-            );
+            const dirtyNames = this.collectDirtyFieldNamesWithISAParents(entity);
             const touchesFilterColumn = referencedColumns.some(c => dirtyNames.has(c));
             if (!touchesFilterColumn) {
                 return true; // pre-image check already passed and no filter-referenced column changed
@@ -9910,7 +10509,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const syntheticRow = this.BuildRLSSyntheticRowProjectionsParameterized(
             entity,
             entityInfo,
-            false,
+            true,
             rlsBinder?.Parameters?.length ?? 0
         );
         const allParams: RowFilterBoundParameter[] = [
@@ -9961,9 +10560,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         if (dirtyOnlyOptimization) {
             const referencedColumns = this.TryExtractSimpleFilterColumns(trimmed);
             if (referencedColumns) {
-                const dirtyNames = new Set(
-                    entity.Fields.filter(f => f.Dirty).map(f => f.Name.trim().toLowerCase())
-                );
+                const dirtyNames = this.collectDirtyFieldNamesWithISAParents(entity);
                 const touchesFilterColumn = referencedColumns.some(c => dirtyNames.has(c));
                 if (!touchesFilterColumn) {
                     return true;
@@ -9984,6 +10581,24 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             LogError(`EvaluateSyntheticRowWhereClause failed for entity '${entity.EntityInfo?.Name}': ${err instanceof Error ? err.message : String(err)}`);
             return false;
         }
+    }
+
+    /**
+     * Collects all lower-cased dirty field names on `entity` and every ancestor in its IS-A
+     * parent chain (`entity.ISAParent`) so parent-side mutations never bypass post-image RLS checks.
+     */
+    private collectDirtyFieldNamesWithISAParents(entity: BaseEntity): Set<string> {
+        const dirtyNames = new Set<string>();
+        const visited = new Set<BaseEntity>();
+        for (let cur: BaseEntity | null = entity; cur && !visited.has(cur); cur = cur.ISAParent) {
+            visited.add(cur);
+            for (const f of cur.Fields ?? []) {
+                if (f.Dirty) {
+                    dirtyNames.add(f.Name.trim().toLowerCase());
+                }
+            }
+        }
+        return dirtyNames;
     }
 
     /**

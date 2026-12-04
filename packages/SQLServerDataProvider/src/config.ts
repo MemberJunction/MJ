@@ -27,6 +27,9 @@ export async function SetupSQLServerClient(config: SQLServerProviderConfigData, 
                 await LocalCacheManager.Instance.Initialize(provider.LocalStorageProvider, startupOptions.cacheManagerConfig);
             }
             await provider.Config(config);
+            if (config.RLSEnforcementRolloutConfig) {
+                provider.ConfigureRLSEnforcementRollout(config.RLSEnforcementRolloutConfig);
+            }
 
             // BaseEntity + Metadata share the same provider instance
             SetProvider(provider);

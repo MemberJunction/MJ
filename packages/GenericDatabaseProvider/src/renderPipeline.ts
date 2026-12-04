@@ -124,6 +124,8 @@ export interface RenderContext {
     Entities?: readonly EntityInfo[];
     /** Optional explicit allow-list of non-entity relations (e.g. verified schema-bound helper views) permitted under RLS enforcement. */
     AllowedRLSRelations?: ReadonlySet<string>;
+    /** Passed to {@link SafetyGate.AssertSafeToExecute} for approved saved queries / system-user internal SQL. */
+    SkipRelationAllowList?: boolean;
     /** Paging parameters (omit to skip paging). Mutually exclusive with {@link MaxRows}. */
     Paging?: { StartRow: number; MaxRows: number };
     /** MaxRows safety limit. Mutually exclusive with {@link Paging}. */
@@ -209,6 +211,7 @@ export class RenderPipeline {
             ProtectedBaseTables: ctx.ProtectedBaseTables,
             Entities: ctx.Entities,
             AllowedRelations: ctx.AllowedRLSRelations,
+            SkipRelationAllowList: ctx.SkipRelationAllowList,
         });
 
         let currentSQL = assembled.SQL;
