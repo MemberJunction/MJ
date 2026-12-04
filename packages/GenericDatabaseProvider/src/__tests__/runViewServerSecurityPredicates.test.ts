@@ -7,17 +7,21 @@
  * `runViewCacheEligible`), preserve caller `ExtraFilter` unchanged, reject external data sources,
  * and NEVER weaken `ValidateUserProvidedSQLClause` for caller-supplied `ExtraFilter`.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
 import {
     AttachServerSecurityPredicate,
     CompositeKey,
     EntityInfo,
+    EntityPermissionType,
     GetServerSecurityPredicates,
     LocalCacheManager,
+    Metadata,
+    ProviderBase,
+    RowLevelSecurityFilterInfo,
     RunViewParams,
     UserInfo,
 } from '@memberjunction/core';
-import { GenericDatabaseProvider } from '../GenericDatabaseProvider';
+import { GenericDatabaseProvider, RLSEnforcementHealthReport } from '../GenericDatabaseProvider';
 import { GetDialect } from '@memberjunction/sql-dialect';
 
 const PG_RECURSIVE_PREDICATE =
@@ -29,7 +33,9 @@ const PG_RECURSIVE_PREDICATE =
 
 class TestPgProvider extends GenericDatabaseProvider {
     public ExecutedSQL: string[] = [];
+    public MockRowFilter?: (sql: string) => Record<string, unknown>[];
     private _seededEntities: EntityInfo[] = [];
+    private _seededRLSFilters: RowLevelSecurityFilterInfo[] = [];
     public override get PlatformKey(): 'postgresql' {
         return 'postgresql';
     }
@@ -48,6 +54,9 @@ class TestPgProvider extends GenericDatabaseProvider {
     public override get Entities(): EntityInfo[] {
         return this._seededEntities;
     }
+    public override get RowLevelSecurityFilters(): RowLevelSecurityFilterInfo[] {
+        return this._seededRLSFilters;
+    }
     public override EntityByName(name: string): EntityInfo | undefined {
         const lower = name.trim().toLowerCase();
         return this._seededEntities.find((e) => e.Name.toLowerCase() === lower);
@@ -58,6 +67,9 @@ class TestPgProvider extends GenericDatabaseProvider {
     }
     public async ExecuteSQL<T = Record<string, unknown>>(sql: string): Promise<Array<T>> {
         this.ExecutedSQL.push(sql);
+        if (this.MockRowFilter) {
+            return this.MockRowFilter(sql) as T[];
+        }
         if (sql.includes('BatchIndex')) {
             return [
                 { BatchIndex: 0, TotalRowCount: 0 } as unknown as T,
@@ -69,8 +81,12 @@ class TestPgProvider extends GenericDatabaseProvider {
         }
         return [];
     }
-    public SeedEntities(entities: EntityInfo[]): void {
+    public SeedEntities(entities: EntityInfo[], rlsFilters: RowLevelSecurityFilterInfo[] = []): void {
         this._seededEntities = entities;
+        this._seededRLSFilters = rlsFilters;
+    }
+    public SetLastHealthReportForTest(report: RLSEnforcementHealthReport | null): void {
+        this._lastRLSEnforcementHealthReport = report;
     }
     public CheckRunViewCacheEligible(params: RunViewParams): boolean {
         return this.runViewCacheEligible(params);
@@ -264,5 +280,244 @@ describe('RunView server security predicate channel (Findings 427, 439 & 441)', 
         // Finding 439: predicate-scoped reads are never cache-eligible or auto-cached
         expect(provider.CheckRunViewCacheEligible(p1)).toBe(false);
         expect(provider.CheckShouldAutoCache(p1)).toBe(false);
+    });
+});
+
+describe('App-layer role-RLS skip fail-closed gates (positive proof & opt-in subsumption)', () => {
+    const CONV_ENTITY_ID = '44444444-4444-4444-8444-444444444444';
+    const ROLE_CUSTOM_NARROW = '55555555-5555-4555-8555-555555555555';
+    const BUILTIN_CONV_FILTER_ID = '3B30EC22-0E54-45F1-9F3A-A6B7100662A4';
+    const CUSTOM_NARROW_FILTER_ID = '66666666-6666-4666-8666-666666666666';
+    const API_KEY_FILTER_ID = '77777777-7777-4777-8777-777777777777';
+    const USER_ID = '11111111-1111-4111-8111-111111111111';
+    const CONV_HOOK_PREDICATE = `"UserID" = '${USER_ID}'`;
+
+    const savedMetadataProvider = Metadata.Provider;
+    afterEach(() => {
+        Metadata.Provider = savedMetadataProvider;
+    });
+
+    function makeHealthyReport(overrides: Partial<RLSEnforcementHealthReport> = {}): RLSEnforcementHealthReport {
+        return {
+            Status: 'healthy',
+            Mode: 'sensitive',
+            ActivePolicyCount: 14,
+            MissingEntities: [],
+            UnexpectedPolicyTables: [],
+            DriftedEntities: [],
+            LoginName: 'mj_service_user',
+            LoginExempt: false,
+            UnstampedProbeRan: true,
+            UnstampedProbePassed: true,
+            UnstampedProbeStatus: 'passed',
+            Errors: [],
+            Warnings: [],
+            ...overrides,
+        };
+    }
+
+    function makeConversationRLSFixture() {
+        const provider = new TestPgProvider();
+        provider.RLSEnforcementRolloutConfig = { Mode: 'sensitive' };
+        provider.EnableRLSSessionStamping = true;
+
+        const builtinFilter = new RowLevelSecurityFilterInfo({
+            ID: BUILTIN_CONV_FILTER_ID,
+            Name: 'UI: Accessible Conversations',
+            FilterText: `"UserID" = '{{UserID}}' OR "Type" = 'Shared'`,
+            PostgreSQLFilterText: `"UserID" = '{{UserID}}' OR "Type" = 'Shared'`,
+        });
+        const customNarrowFilter = new RowLevelSecurityFilterInfo({
+            ID: CUSTOM_NARROW_FILTER_ID,
+            Name: 'Custom: Active Conversations Only',
+            FilterText: `"Status" = 'Active' AND "UserID" = '{{UserID}}'`,
+            PostgreSQLFilterText: `"Status" = 'Active' AND "UserID" = '{{UserID}}'`,
+        });
+        const apiKeyFilter = new RowLevelSecurityFilterInfo({
+            ID: API_KEY_FILTER_ID,
+            Name: 'API Key: Pinned Environment',
+            FilterText: `"Type" = 'AllowedByKey'`,
+            PostgreSQLFilterText: `"Type" = 'AllowedByKey'`,
+        });
+
+        const convEntity = new EntityInfo({
+            ID: CONV_ENTITY_ID,
+            Name: 'MJ: Conversations',
+            SchemaName: '__mj',
+            BaseTable: 'Conversation',
+            BaseView: 'vwConversations',
+            Fields: [
+                { ID: 'c1', EntityID: CONV_ENTITY_ID, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 },
+                { ID: 'c2', EntityID: CONV_ENTITY_ID, Name: 'UserID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 2 },
+                { ID: 'c3', EntityID: CONV_ENTITY_ID, Name: 'Status', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 3 },
+                { ID: 'c4', EntityID: CONV_ENTITY_ID, Name: 'Type', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 4 },
+            ],
+            Permissions: [
+                {
+                    EntityID: CONV_ENTITY_ID,
+                    RoleID: ROLE_UI,
+                    Type: 'Allow',
+                    CanRead: true,
+                    CanCreate: false,
+                    CanUpdate: false,
+                    CanDelete: false,
+                    ReadRLSFilterID: BUILTIN_CONV_FILTER_ID,
+                },
+                {
+                    EntityID: CONV_ENTITY_ID,
+                    RoleID: ROLE_CUSTOM_NARROW,
+                    Type: 'Allow',
+                    CanRead: true,
+                    CanCreate: false,
+                    CanUpdate: false,
+                    CanDelete: false,
+                    ReadRLSFilterID: CUSTOM_NARROW_FILTER_ID,
+                },
+            ],
+        });
+
+        provider.SeedEntities([convEntity], [builtinFilter, customNarrowFilter, apiKeyFilter]);
+        Metadata.Provider = provider as unknown as ProviderBase;
+
+        const uiUser = new UserInfo(undefined, {
+            ID: USER_ID,
+            Name: 'UI Reader',
+            Email: 'ui@example.com',
+            Type: 'User',
+            UserRoles: [{ UserID: USER_ID, RoleID: ROLE_UI, Role: 'UI' }],
+        });
+        const customNarrowUser = new UserInfo(undefined, {
+            ID: USER_ID,
+            Name: 'Custom Narrow Reader',
+            Email: 'narrow@example.com',
+            Type: 'User',
+            UserRoles: [{ UserID: USER_ID, RoleID: ROLE_CUSTOM_NARROW, Role: 'CustomNarrowConvReader' }],
+        });
+
+        return { provider, uiUser, customNarrowUser };
+    }
+
+    function attachExactConversationPredicate(params: RunViewParams): RunViewParams {
+        return AttachServerSecurityPredicate(params, CONV_HOOK_PREDICATE, {
+            SubsumesRoleFilter: true,
+            SubsumedRoleFilterIDs: [BUILTIN_CONV_FILTER_ID],
+        });
+    }
+
+    it('keeps the app-layer role filter when the health report is null', async () => {
+        const { provider, uiUser } = makeConversationRLSFixture();
+        provider.SetLastHealthReportForTest(null);
+
+        const params = attachExactConversationPredicate({ EntityName: 'MJ: Conversations', ResultType: 'simple' });
+        const res = await provider.InternalRunView(params, uiUser);
+        expect(res.Success).toBe(true);
+        expect(provider.ExecutedSQL[0]).toContain(`"Type" = 'Shared'`);
+    });
+
+    it('keeps the app-layer role filter when the DB login is exempt (even under strictStartupCheck: false)', async () => {
+        const { provider, uiUser } = makeConversationRLSFixture();
+        provider.SetLastHealthReportForTest(
+            makeHealthyReport({ Status: 'misconfigured', LoginExempt: true })
+        );
+
+        const params = attachExactConversationPredicate({ EntityName: 'MJ: Conversations', ResultType: 'simple' });
+        const res = await provider.InternalRunView(params, uiUser);
+        expect(res.Success).toBe(true);
+        expect(provider.ExecutedSQL[0]).toContain(`"Type" = 'Shared'`);
+
+        // Even if a caller forged Status: 'healthy' alongside LoginExempt: true, still fail-closed
+        provider.ExecutedSQL = [];
+        provider.SetLastHealthReportForTest(makeHealthyReport({ Status: 'healthy', LoginExempt: true }));
+        const res2 = await provider.InternalRunView(params, uiUser);
+        expect(res2.Success).toBe(true);
+        expect(provider.ExecutedSQL[0]).toContain(`"Type" = 'Shared'`);
+    });
+
+    it('keeps the app-layer role filter when the entity is drifted, missing, or needs runtime reconciliation, or probe is inconclusive', async () => {
+        const { provider, uiUser } = makeConversationRLSFixture();
+        const params = attachExactConversationPredicate({ EntityName: 'MJ: Conversations', ResultType: 'simple' });
+
+        // 1. Report lists entity in DriftedEntities
+        provider.SetLastHealthReportForTest(makeHealthyReport({ DriftedEntities: ['MJ: Conversations'] }));
+        await provider.InternalRunView(params, uiUser);
+        expect(provider.ExecutedSQL[0]).toContain(`"Type" = 'Shared'`);
+
+        // 2. Report lists entity in MissingEntities
+        provider.ExecutedSQL = [];
+        provider.SetLastHealthReportForTest(makeHealthyReport({ MissingEntities: ['MJ: Conversations'] }));
+        await provider.InternalRunView(params, uiUser);
+        expect(provider.ExecutedSQL[0]).toContain(`"Type" = 'Shared'`);
+
+        // 3. Probe was inconclusive (e.g. empty table at startup)
+        provider.ExecutedSQL = [];
+        provider.SetLastHealthReportForTest(makeHealthyReport({ UnstampedProbeStatus: 'inconclusive', UnstampedProbePassed: false }));
+        await provider.InternalRunView(params, uiUser);
+        expect(provider.ExecutedSQL[0]).toContain(`"Type" = 'Shared'`);
+
+        // 4. Runtime permission/filter mutation marked entity as needing reconciliation under a stale healthy report
+        provider.ExecutedSQL = [];
+        provider.SetLastHealthReportForTest(makeHealthyReport());
+        provider.MarkRLSEntityNeedsReconciliation('MJ: Conversations', 'permission edited at runtime');
+        await provider.InternalRunView(params, uiUser);
+        expect(provider.ExecutedSQL[0]).toContain(`"Type" = 'Shared'`);
+    });
+
+    it('keeps the app-layer role filter for plain non-conversation hook predicates even when DB RLS is verified healthy', async () => {
+        const { provider, uiUser } = makeConversationRLSFixture();
+        provider.SetLastHealthReportForTest(makeHealthyReport());
+
+        // Plain AttachServerSecurityPredicate (used by Artifact, Canon, ProtectedEntity hooks) never opts in
+        const params = AttachServerSecurityPredicate(
+            { EntityName: 'MJ: Conversations', ResultType: 'simple' },
+            `"ID" IS NOT NULL`
+        );
+        const res = await provider.InternalRunView(params, uiUser);
+        expect(res.Success).toBe(true);
+        expect(provider.ExecutedSQL[0]).toContain(`"Type" = 'Shared'`);
+        expect(provider.ExecutedSQL[0]).toContain(`"ID" IS NOT NULL`);
+    });
+
+    it('keeps the custom role narrower filter and returns ONLY its rows even when the DB policy is switched off underneath a stale healthy report', async () => {
+        const { provider, customNarrowUser } = makeConversationRLSFixture();
+        // Stale healthy report from startup — simulate DB policy subsequently switched off underneath it
+        // (MockRowFilter applies ONLY the SQL WHERE clause sent by RunView, with zero DB RLS filtering).
+        provider.SetLastHealthReportForTest(makeHealthyReport());
+
+        const allDbRows = [
+            { ID: 'row-active', UserID: USER_ID, Status: 'Active', Type: 'Direct' },
+            { ID: 'row-archived', UserID: USER_ID, Status: 'Archived', Type: 'Direct' },
+        ];
+        provider.MockRowFilter = (sql: string) => {
+            if (sql.includes('COUNT(*)')) {
+                return [{ TotalRowCount: 1 }];
+            }
+            // Simulate DB evaluating the WHERE clause with DB RLS turned OFF:
+            const enforcesActive = sql.includes(`"Status" = 'Active'`);
+            return enforcesActive ? allDbRows.filter((r) => r.Status === 'Active') : allDbRows;
+        };
+
+        const params = attachExactConversationPredicate({ EntityName: 'MJ: Conversations', ResultType: 'simple' });
+        const res = await provider.InternalRunView<{ ID: string; Status: string }>(params, customNarrowUser);
+        expect(res.Success).toBe(true);
+        // Custom role's narrower ReadRLSFilterID is NOT in SubsumedRoleFilterIDs -> app-layer role filter KEPT
+        expect(provider.ExecutedSQL[0]).toContain(`"Status" = 'Active'`);
+        expect(res.Results.map((r) => r.ID)).toEqual(['row-active']);
+    });
+
+    it('skips only the redundant built-in role filter when DB RLS is positively verified healthy, while still keeping API-key row filters', async () => {
+        const { provider, uiUser } = makeConversationRLSFixture();
+        provider.SetLastHealthReportForTest(makeHealthyReport());
+        uiUser.APIKeyRowFilters = [
+            { EntityID: CONV_ENTITY_ID, PermissionType: EntityPermissionType.Read, FilterID: API_KEY_FILTER_ID },
+        ];
+
+        const params = attachExactConversationPredicate({ EntityName: 'MJ: Conversations', ResultType: 'simple' });
+        const res = await provider.InternalRunView(params, uiUser);
+        expect(res.Success).toBe(true);
+        // Redundant built-in role filter omitted:
+        expect(provider.ExecutedSQL[0]).not.toContain(`"Type" = 'Shared'`);
+        // Exact conversation hook predicate + API-key row filter BOTH enforced:
+        expect(provider.ExecutedSQL[0]).toContain(CONV_HOOK_PREDICATE);
+        expect(provider.ExecutedSQL[0]).toContain(`"Type" = 'AllowedByKey'`);
     });
 });

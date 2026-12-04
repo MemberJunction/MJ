@@ -47,6 +47,7 @@ import type {
   MJAIAgentSuggestionEntityType,
   MJAIAgentTypeEntityType,
   MJAIAgentUserPolicyEntityType,
+  MJAIAgentUserPolicyCommunicationChannelEntityType,
   MJAIAgentEntityType,
   MJAIArchitectureEntityType,
   MJAIBridgeAgentIdentityEntityType,
@@ -106,6 +107,7 @@ import type {
   MJActionEntityType,
   MJAgentChannelParticipantEntityType,
   MJAgentChannelEntityType,
+  MJAgentDecisionLogEntityType,
   MJApplicationEntityEntityType,
   MJApplicationRoleEntityType,
   MJApplicationSettingEntityType,
@@ -160,6 +162,7 @@ import type {
   MJCommunicationSenderTypeEntityType,
   MJCommunicationSenderEntityType,
   MJCommunicationSendingDomainEntityType,
+  MJCommunicationSubscriptionEntityType,
   MJCommunicationSuppressionPolicyEntityType,
   MJCommunicationSuppressionEntityType,
   MJCompanyEntityType,
@@ -201,6 +204,7 @@ import type {
   MJConversationDetailArtifactEntityType,
   MJConversationDetailAttachmentEntityType,
   MJConversationDetailRatingEntityType,
+  MJConversationDetailSourceTypeEntityType,
   MJConversationDetailEntityType,
   MJConversationSkillEntityType,
   MJConversationTypeEntityType,
@@ -274,6 +278,7 @@ import type {
   MJExplorerNavigationItemEntityType,
   MJExternalDataSourceTypeEntityType,
   MJExternalDataSourceEntityType,
+  MJFeaturePipelineRederivationLeaseEntityType,
   MJFeaturePipelineTypeEntityType,
   MJFeaturePipelineVersionEntityType,
   MJFeatureValueCacheEntityType,
@@ -333,6 +338,7 @@ import type {
   MJMLAlgorithmUseCaseRankingEntityType,
   MJMLAlgorithmUseCaseEntityType,
   MJMLAlgorithmEntityType,
+  MJMLBuildApprovalClaimEntityType,
   MJMLEvaluationProtocolEntityType,
   MJMLModelPublishRecordEntityType,
   MJMLModelScoringBindingEntityType,
@@ -341,6 +347,7 @@ import type {
   MJMLOutputBindingEntityType,
   MJMLPredictionUnitEntityType,
   MJMLScoringRunEntityType,
+  MJMLSearchStrategyComparisonEntityType,
   MJMLTrainingPipelineEntityType,
   MJMLTrainingRunEntityType,
   MJMLTrainingSnapshotEntityType,
@@ -16420,6 +16427,30 @@ export interface MJAIAgentUserPolicyEntity_IAgentUserActionPolicyRule {
 }
 
 /**
+ * Structured configuration for a field-suggestion auto-apply rule entry stored in
+ * `MJ: AI Agent User Policies.AutoApplyAllowedChangeTypes` (JSON array).
+ */
+export interface MJAIAgentUserPolicyEntity_IAgentUserAutoApplyChangeType {
+    /**
+     * Logical change category eligible for automatic application on the user's own tasks
+     * (e.g. `'Status'`, `'DueDate'`, `'Complete'`, `'Assignee'`, `'Priority'`, `'Description'`).
+     */
+    changeType: 'Status' | 'DueDate' | 'Complete' | 'Assignee' | 'Priority' | 'Description' | string;
+
+    /**
+     * Optional per-change-type confidence override (0.0000 to 1.0000).
+     * When omitted, falls back to `AIAgentUserPolicy.AutoApplyConfidenceThreshold`.
+     */
+    minConfidence?: number;
+
+    /**
+     * Optional allow-list of target entity names (e.g. `['Tasks: Tasks']`).
+     * When omitted, applies to all entities eligible under the auto-apply policy.
+     */
+    entityNames?: string[];
+}
+
+/**
  * MJ: AI Agent User Policies - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: AIAgentUserPolicy
@@ -16609,7 +16640,8 @@ export class MJAIAgentUserPolicyEntity extends BaseEntity<MJAIAgentUserPolicyEnt
     /**
     * * Field Name: EmailChannelMode
     * * Display Name: Email Channel Mode
-    * * SQL Data Type: nvarchar(20)
+    * * 
+    * * @deprecated This field is deprecated and will be removed in a future version. Using it will result in console warnings.SQL Data Type: nvarchar(20)
     * * Default Value: DraftOnly
     * * Value List Type: List
     * * Possible Values 
@@ -16618,7 +16650,7 @@ export class MJAIAgentUserPolicyEntity extends BaseEntity<MJAIAgentUserPolicyEnt
     *   * ReadOnly
     *   * SendAsAgent
     *   * SendAsUser
-    * * Description: Email channel permission level: Disabled, ReadOnly, DraftOnly, SendAsAgent, or SendAsUser.
+    * * Description: DEPRECATED (slated for removal in v7.0) — superseded by MJ: AI Agent User Policy Communication Channels bound to CommunicationBaseMessageType (Email). Retained as a read-fallback during v6.x.
     */
     get EmailChannelMode(): 'Disabled' | 'DraftOnly' | 'ReadOnly' | 'SendAsAgent' | 'SendAsUser' {
         return this.Get('EmailChannelMode');
@@ -16630,7 +16662,8 @@ export class MJAIAgentUserPolicyEntity extends BaseEntity<MJAIAgentUserPolicyEnt
     /**
     * * Field Name: PhoneChannelMode
     * * Display Name: Phone Channel Mode
-    * * SQL Data Type: nvarchar(20)
+    * * 
+    * * @deprecated This field is deprecated and will be removed in a future version. Using it will result in console warnings.SQL Data Type: nvarchar(20)
     * * Default Value: Disabled
     * * Value List Type: List
     * * Possible Values 
@@ -16638,7 +16671,7 @@ export class MJAIAgentUserPolicyEntity extends BaseEntity<MJAIAgentUserPolicyEnt
     *   * InboundOnly
     *   * OutboundAutonomous
     *   * OutboundWithApproval
-    * * Description: Telephony channel permission level: Disabled, InboundOnly, OutboundWithApproval, or OutboundAutonomous.
+    * * Description: DEPRECATED (slated for removal in v7.0) — superseded by MJ: AI Agent User Policy Communication Channels bound to CommunicationBaseMessageType (Phone). Retained as a read-fallback during v6.x.
     */
     get PhoneChannelMode(): 'Disabled' | 'InboundOnly' | 'OutboundAutonomous' | 'OutboundWithApproval' {
         return this.Get('PhoneChannelMode');
@@ -16650,13 +16683,14 @@ export class MJAIAgentUserPolicyEntity extends BaseEntity<MJAIAgentUserPolicyEnt
     /**
     * * Field Name: MessagingChannelMode
     * * Display Name: Messaging Channel Mode
-    * * SQL Data Type: nvarchar(20)
+    * * 
+    * * @deprecated This field is deprecated and will be removed in a future version. Using it will result in console warnings.SQL Data Type: nvarchar(20)
     * * Default Value: Enabled
     * * Value List Type: List
     * * Possible Values 
     *   * Disabled
     *   * Enabled
-    * * Description: Messaging channel permission level (Slack/Teams/In-App): Disabled or Enabled.
+    * * Description: DEPRECATED (slated for removal in v7.0) — superseded by MJ: AI Agent User Policy Communication Channels bound to CommunicationBaseMessageType (Messaging). Retained as a read-fallback during v6.x.
     */
     get MessagingChannelMode(): 'Disabled' | 'Enabled' {
         return this.Get('MessagingChannelMode');
@@ -16668,7 +16702,8 @@ export class MJAIAgentUserPolicyEntity extends BaseEntity<MJAIAgentUserPolicyEnt
     /**
     * * Field Name: CalendarChannelMode
     * * Display Name: Calendar Channel Mode
-    * * SQL Data Type: nvarchar(30)
+    * * 
+    * * @deprecated This field is deprecated and will be removed in a future version. Using it will result in console warnings.SQL Data Type: nvarchar(30)
     * * Default Value: ProposeWithApproval
     * * Value List Type: List
     * * Possible Values 
@@ -16676,7 +16711,7 @@ export class MJAIAgentUserPolicyEntity extends BaseEntity<MJAIAgentUserPolicyEnt
     *   * Disabled
     *   * ProposeWithApproval
     *   * ReadOnly
-    * * Description: Calendar channel permission level: Disabled, ReadOnly (check events & free/busy only), ProposeWithApproval (create/modify events or send invites only with explicit user approval), or Autonomous.
+    * * Description: DEPRECATED (slated for removal in v7.0) — superseded by MJ: AI Agent User Policy Communication Channels bound to CommunicationBaseMessageType (Calendar). Retained as a read-fallback during v6.x.
     */
     get CalendarChannelMode(): 'Autonomous' | 'Disabled' | 'ProposeWithApproval' | 'ReadOnly' {
         return this.Get('CalendarChannelMode');
@@ -16846,6 +16881,104 @@ export class MJAIAgentUserPolicyEntity extends BaseEntity<MJAIAgentUserPolicyEnt
     }
 
     /**
+    * * Field Name: HomeConversationID
+    * * Display Name: Home Conversation ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Conversations (vwConversations.ID)
+    * * Description: Pointer to the user's designated home conversation with this agent where chats, routines, wakes, and inbound messages land.
+    */
+    get HomeConversationID(): string | null {
+        return this.Get('HomeConversationID');
+    }
+    set HomeConversationID(value: string | null) {
+        this.Set('HomeConversationID', value);
+    }
+
+    /**
+    * * Field Name: AutoApplyOwnTaskSuggestions
+    * * Display Name: Auto Apply Own Task Suggestions
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: When enabled (1), allows the agent to automatically apply high-confidence field suggestions to the user's own tasks; defaults to 0 (ask first).
+    */
+    get AutoApplyOwnTaskSuggestions(): boolean {
+        return this.Get('AutoApplyOwnTaskSuggestions');
+    }
+    set AutoApplyOwnTaskSuggestions(value: boolean) {
+        this.Set('AutoApplyOwnTaskSuggestions', value);
+    }
+
+    /**
+    * * Field Name: AutoApplyConfidenceThreshold
+    * * Display Name: Auto Apply Confidence Threshold
+    * * SQL Data Type: decimal(5, 4)
+    * * Description: Minimum confidence score (0.0000 to 1.0000) required before a field suggestion may be auto-applied under AutoApplyOwnTaskSuggestions.
+    */
+    get AutoApplyConfidenceThreshold(): number | null {
+        return this.Get('AutoApplyConfidenceThreshold');
+    }
+    set AutoApplyConfidenceThreshold(value: number | null) {
+        this.Set('AutoApplyConfidenceThreshold', value);
+    }
+
+    /**
+    * * Field Name: AutoApplyAllowedChangeTypes
+    * * Display Name: Auto Apply Allowed Change Types
+    * * SQL Data Type: nvarchar(MAX)
+    * * JSON Type: Array<MJAIAgentUserPolicyEntity_IAgentUserAutoApplyChangeType>
+    * * Description: JSON array of IAgentUserAutoApplyChangeType entries eligible for automatic application on the user's own tasks.
+    */
+    get AutoApplyAllowedChangeTypes(): string | null {
+        return this.Get('AutoApplyAllowedChangeTypes');
+    }
+    set AutoApplyAllowedChangeTypes(value: string | null) {
+        this.Set('AutoApplyAllowedChangeTypes', value);
+    }
+
+    /**
+    * Typed accessor for AutoApplyAllowedChangeTypes — a live view of the parsed JSON as Array<MJAIAgentUserPolicyEntity_IAgentUserAutoApplyChangeType>.
+    * Edits made through it, at any depth (`obj.a.b = 1`, `arr.push(x)`, `delete obj.k`), update the
+    * underlying AutoApplyAllowedChangeTypes field, so it becomes dirty and Save() persists them. If the raw value changes by
+    * any other route (Load, Set, revert) the next read re-parses, and objects obtained earlier are
+    * detached: writing through one throws. To clone, structuredClone or postMessage the value use
+    * ToPlainJSON() from @memberjunction/core.
+    */
+    get AutoApplyAllowedChangeTypesObject(): Array<MJAIAgentUserPolicyEntity_IAgentUserAutoApplyChangeType> | null {
+        return this.GetJSONFieldObject<Array<MJAIAgentUserPolicyEntity_IAgentUserAutoApplyChangeType>>('AutoApplyAllowedChangeTypes');
+    }
+    set AutoApplyAllowedChangeTypesObject(value: Array<MJAIAgentUserPolicyEntity_IAgentUserAutoApplyChangeType> | null) {
+        this.SetJSONFieldObject<Array<MJAIAgentUserPolicyEntity_IAgentUserAutoApplyChangeType>>('AutoApplyAllowedChangeTypes', value);
+    }
+
+    /**
+    * * Field Name: MonitorOwnMailbox
+    * * Display Name: Monitor Own Mailbox
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: When enabled (1), permits the agent to monitor the user's own connected mailbox for task suggestions and wakes; defaults to 0 (off).
+    */
+    get MonitorOwnMailbox(): boolean {
+        return this.Get('MonitorOwnMailbox');
+    }
+    set MonitorOwnMailbox(value: boolean) {
+        this.Set('MonitorOwnMailbox', value);
+    }
+
+    /**
+    * * Field Name: MonitorAgentMailbox
+    * * Display Name: Monitor Agent Mailbox
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: When enabled (1), permits the agent to monitor its dedicated Chief of Staff mailbox for inbound wakes and task suggestions; defaults to 0 (off).
+    */
+    get MonitorAgentMailbox(): boolean {
+        return this.Get('MonitorAgentMailbox');
+    }
+    set MonitorAgentMailbox(value: boolean) {
+        this.Set('MonitorAgentMailbox', value);
+    }
+
+    /**
     * * Field Name: Agent
     * * Display Name: Agent Name
     * * SQL Data Type: nvarchar(255)
@@ -16870,6 +17003,218 @@ export class MJAIAgentUserPolicyEntity extends BaseEntity<MJAIAgentUserPolicyEnt
     */
     get PreferredPersona(): string | null {
         return this.Get('PreferredPersona');
+    }
+
+    /**
+    * * Field Name: HomeConversation
+    * * Display Name: Home Conversation
+    * * SQL Data Type: nvarchar(255)
+    */
+    get HomeConversation(): string | null {
+        return this.Get('HomeConversation');
+    }
+}
+
+
+/**
+ * Channel-specific runtime settings stored in
+ * `MJ: AI Agent User Policy Communication Channels.SettingsJSON`.
+ */
+export interface MJAIAgentUserPolicyCommunicationChannelEntity_IAgentUserPolicyCommunicationChannelSettings {
+    /** Optional allow-list of trusted external sender addresses or E.164 phone numbers for this channel. */
+    allowedSenders?: string[];
+
+    /** Optional quiet-hours window during which autonomous replies defer or require approval. */
+    quietHours?: {
+        startTime?: string;
+        endTime?: string;
+        timezone?: string;
+    };
+
+    /** Optional maximum outbound messages per rolling 24-hour period before requiring approval. */
+    maxDailyOutboundCount?: number;
+
+    /**
+     * Outbound reply identity for channels that distinguish between sending on behalf of the agent
+     * versus sending as the owning user (e.g. legacy EmailChannelMode SendAsAgent vs SendAsUser).
+     */
+    replyIdentity?: 'Agent' | 'User';
+
+    /** Optional provider-specific non-secret channel toggles. */
+    channelOptions?: Record<string, string | number | boolean | null>;
+}
+
+/**
+ * MJ: AI Agent User Policy Communication Channels - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: AIAgentUserPolicyCommunicationChannel
+ * * Base View: vwAIAgentUserPolicyCommunicationChannels
+ * * @description Per-channel (and optional per-provider) inbound/outbound communication mode configuration for an AI Agent User Policy, bound directly to MJ Comms CommunicationBaseMessageType.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: AI Agent User Policy Communication Channels')
+export class MJAIAgentUserPolicyCommunicationChannelEntity extends BaseEntity<MJAIAgentUserPolicyCommunicationChannelEntityType> {
+    /**
+    * Loads the MJ: AI Agent User Policy Communication Channels record from the database
+    * @param ID: string - primary key value to load the MJ: AI Agent User Policy Communication Channels record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJAIAgentUserPolicyCommunicationChannelEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: AgentUserPolicyID
+    * * Display Name: Agent User Policy ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Agent User Policies (vwAIAgentUserPolicies.ID)
+    * * Description: Parent AI Agent User Policy that owns this channel configuration.
+    */
+    get AgentUserPolicyID(): string {
+        return this.Get('AgentUserPolicyID');
+    }
+    set AgentUserPolicyID(value: string) {
+        this.Set('AgentUserPolicyID', value);
+    }
+
+    /**
+    * * Field Name: CommunicationBaseMessageTypeID
+    * * Display Name: Communication Base Message Type ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Communication Base Message Types (vwCommunicationBaseMessageTypes.ID)
+    * * Description: MJ Comms base message type (e.g. Email, SMS, Phone, Messaging, Calendar) governed by this row.
+    */
+    get CommunicationBaseMessageTypeID(): string {
+        return this.Get('CommunicationBaseMessageTypeID');
+    }
+    set CommunicationBaseMessageTypeID(value: string) {
+        this.Set('CommunicationBaseMessageTypeID', value);
+    }
+
+    /**
+    * * Field Name: CommunicationProviderID
+    * * Display Name: Communication Provider ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Communication Providers (vwCommunicationProviders.ID)
+    * * Description: Optional specific CommunicationProvider override; NULL applies as the default mode for the base message type.
+    */
+    get CommunicationProviderID(): string | null {
+        return this.Get('CommunicationProviderID');
+    }
+    set CommunicationProviderID(value: string | null) {
+        this.Set('CommunicationProviderID', value);
+    }
+
+    /**
+    * * Field Name: Mode
+    * * Display Name: Mode
+    * * SQL Data Type: nvarchar(30)
+    * * Default Value: Disabled
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Disabled
+    *   * Draft Only
+    *   * Receive Only
+    *   * Reply Autonomous
+    *   * Reply With Approval
+    * * Description: Execution mode for this channel: Disabled (default), Receive Only, Draft Only, Reply With Approval, or Reply Autonomous.
+    */
+    get Mode(): 'Disabled' | 'Draft Only' | 'Receive Only' | 'Reply Autonomous' | 'Reply With Approval' {
+        return this.Get('Mode');
+    }
+    set Mode(value: 'Disabled' | 'Draft Only' | 'Receive Only' | 'Reply Autonomous' | 'Reply With Approval') {
+        this.Set('Mode', value);
+    }
+
+    /**
+    * * Field Name: SettingsJSON
+    * * Display Name: Settings JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * JSON Type: MJAIAgentUserPolicyCommunicationChannelEntity_IAgentUserPolicyCommunicationChannelSettings
+    * * Description: Optional channel-specific JSON settings conforming to IAgentUserPolicyCommunicationChannelSettings.
+    */
+    get SettingsJSON(): string | null {
+        return this.Get('SettingsJSON');
+    }
+    set SettingsJSON(value: string | null) {
+        this.Set('SettingsJSON', value);
+    }
+
+    /**
+    * Typed accessor for SettingsJSON — a live view of the parsed JSON as MJAIAgentUserPolicyCommunicationChannelEntity_IAgentUserPolicyCommunicationChannelSettings.
+    * Edits made through it, at any depth (`obj.a.b = 1`, `arr.push(x)`, `delete obj.k`), update the
+    * underlying SettingsJSON field, so it becomes dirty and Save() persists them. If the raw value changes by
+    * any other route (Load, Set, revert) the next read re-parses, and objects obtained earlier are
+    * detached: writing through one throws. To clone, structuredClone or postMessage the value use
+    * ToPlainJSON() from @memberjunction/core.
+    */
+    get SettingsJSONObject(): MJAIAgentUserPolicyCommunicationChannelEntity_IAgentUserPolicyCommunicationChannelSettings | null {
+        return this.GetJSONFieldObject<MJAIAgentUserPolicyCommunicationChannelEntity_IAgentUserPolicyCommunicationChannelSettings>('SettingsJSON');
+    }
+    set SettingsJSONObject(value: MJAIAgentUserPolicyCommunicationChannelEntity_IAgentUserPolicyCommunicationChannelSettings | null) {
+        this.SetJSONFieldObject<MJAIAgentUserPolicyCommunicationChannelEntity_IAgentUserPolicyCommunicationChannelSettings>('SettingsJSON', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: CommunicationBaseMessageType
+    * * Display Name: Communication Base Message Type
+    * * SQL Data Type: nvarchar(100)
+    */
+    get CommunicationBaseMessageType(): string | null {
+        return this.Get('CommunicationBaseMessageType');
+    }
+
+    /**
+    * * Field Name: CommunicationProvider
+    * * Display Name: Communication Provider
+    * * SQL Data Type: nvarchar(255)
+    */
+    get CommunicationProvider(): string | null {
+        return this.Get('CommunicationProvider');
     }
 }
 
@@ -38232,6 +38577,279 @@ export class MJAgentChannelEntity extends BaseEntity<MJAgentChannelEntityType> {
 
 
 /**
+ * MJ: Agent Decision Logs - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: AgentDecisionLog
+ * * Base View: vwAgentDecisionLogs
+ * * @description One append-only row per control-path transition of a Model Development Agent session, appended before the transition's effect by AgentDecisionLog.Append and never changed afterwards; AgentSessionReplay.Replay re-executes a session from these rows and its recorded prompt results.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Agent Decision Logs')
+export class MJAgentDecisionLogEntity extends BaseEntity<MJAgentDecisionLogEntityType> {
+    /**
+    * Loads the MJ: Agent Decision Logs record from the database
+    * @param ID: string - primary key value to load the MJ: Agent Decision Logs record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJAgentDecisionLogEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: SessionRunID
+    * * Display Name: Session Run
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Agent Runs (vwAIAgentRuns.ID)
+    * * Description: The session: the run that wrote its first decision row. A run continues its LastRunID run's session while that session's newest row is not terminal (report, decline-*).
+    */
+    get SessionRunID(): string {
+        return this.Get('SessionRunID');
+    }
+    set SessionRunID(value: string) {
+        this.Set('SessionRunID', value);
+    }
+
+    /**
+    * * Field Name: AgentRunID
+    * * Display Name: Agent Run
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Agent Runs (vwAIAgentRuns.ID)
+    * * Description: The run that took the decision.
+    */
+    get AgentRunID(): string {
+        return this.Get('AgentRunID');
+    }
+    set AgentRunID(value: string) {
+        this.Set('AgentRunID', value);
+    }
+
+    /**
+    * * Field Name: AgentRunStepID
+    * * Display Name: Agent Run Step
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Agent Run Steps (vwAIAgentRunSteps.ID)
+    * * Description: The run step the decision was taken in, when the run had stored one.
+    */
+    get AgentRunStepID(): string | null {
+        return this.Get('AgentRunStepID');
+    }
+    set AgentRunStepID(value: string | null) {
+        this.Set('AgentRunStepID', value);
+    }
+
+    /**
+    * * Field Name: Step
+    * * Display Name: Step
+    * * SQL Data Type: int
+    * * Description: 1-based order of the decision in its session, across every run of the session; unique with SessionRunID.
+    */
+    get Step(): number {
+        return this.Get('Step');
+    }
+    set Step(value: number) {
+        this.Set('Step', value);
+    }
+
+    /**
+    * * Field Name: Decision
+    * * Display Name: Decision
+    * * SQL Data Type: nvarchar(40)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * decline-no-signal
+    *   * decline-small-data
+    *   * decline-unresolved-reference
+    *   * draft-protocol
+    *   * draft-unit
+    *   * present-plan
+    *   * profile
+    *   * report
+    *   * request-build
+    * * Description: The transition: profile, draft-unit, draft-protocol, present-plan, request-build, report, decline-no-signal, decline-small-data or decline-unresolved-reference.
+    */
+    get Decision(): 'decline-no-signal' | 'decline-small-data' | 'decline-unresolved-reference' | 'draft-protocol' | 'draft-unit' | 'present-plan' | 'profile' | 'report' | 'request-build' {
+        return this.Get('Decision');
+    }
+    set Decision(value: 'decline-no-signal' | 'decline-small-data' | 'decline-unresolved-reference' | 'draft-protocol' | 'draft-unit' | 'present-plan' | 'profile' | 'report' | 'request-build') {
+        this.Set('Decision', value);
+    }
+
+    /**
+    * * Field Name: PromptRunID
+    * * Display Name: Prompt Run
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Prompt Runs (vwAIPromptRuns.ID)
+    * * Description: The prompt run whose recorded output changed the plan since the previous row; NULL when no prompt changed it (a code-decided step on the previous row's plan).
+    */
+    get PromptRunID(): string | null {
+        return this.Get('PromptRunID');
+    }
+    set PromptRunID(value: string | null) {
+        this.Set('PromptRunID', value);
+    }
+
+    /**
+    * * Field Name: ToolCalls
+    * * Display Name: Tool Calls
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON array of the decision's tool calls: {action, paramsHash, result}, with the recorded results replay re-applies.
+    */
+    get ToolCalls(): string {
+        return this.Get('ToolCalls');
+    }
+    set ToolCalls(value: string) {
+        this.Set('ToolCalls', value);
+    }
+
+    /**
+    * * Field Name: PayloadHash
+    * * Display Name: Payload Hash
+    * * SQL Data Type: char(64)
+    * * Description: SHA-256 (hex) of the canonical plan before the decision: the previous row's ResultingPayloadHash (compare-and-append).
+    */
+    get PayloadHash(): string {
+        return this.Get('PayloadHash');
+    }
+    set PayloadHash(value: string) {
+        this.Set('PayloadHash', value);
+    }
+
+    /**
+    * * Field Name: ResultingPayloadHash
+    * * Display Name: Resulting Payload Hash
+    * * SQL Data Type: char(64)
+    * * Description: SHA-256 (hex) of the canonical plan after the decision (AgentControlPath.PlanHash); on present-plan, the presented plan's hash.
+    */
+    get ResultingPayloadHash(): string {
+        return this.Get('ResultingPayloadHash');
+    }
+    set ResultingPayloadHash(value: string) {
+        this.Set('ResultingPayloadHash', value);
+    }
+
+    /**
+    * * Field Name: Rationale
+    * * Display Name: Rationale
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: The code rule's message or the LLM's reasoning for the decision.
+    */
+    get Rationale(): string {
+        return this.Get('Rationale');
+    }
+    set Rationale(value: string) {
+        this.Set('Rationale', value);
+    }
+
+    /**
+    * * Field Name: Replay
+    * * Display Name: Replay
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON {promptId, promptVersionHash, parameters}: the prompt and the vendor call parameters of the decision's prompt run (empty for a code step).
+    */
+    get Replay(): string {
+        return this.Get('Replay');
+    }
+    set Replay(value: string) {
+        this.Set('Replay', value);
+    }
+
+    /**
+    * * Field Name: BuildApprovalRequestID
+    * * Display Name: Build Approval Request
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Agent Requests (vwAIAgentRequests.ID)
+    * * Description: The approved request a request-build decision claimed.
+    */
+    get BuildApprovalRequestID(): string | null {
+        return this.Get('BuildApprovalRequestID');
+    }
+    set BuildApprovalRequestID(value: string | null) {
+        this.Set('BuildApprovalRequestID', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: SessionRun
+    * * Display Name: Session Run Text
+    * * SQL Data Type: nvarchar(255)
+    */
+    get SessionRun(): string | null {
+        return this.Get('SessionRun');
+    }
+
+    /**
+    * * Field Name: AgentRun
+    * * Display Name: Agent Run Text
+    * * SQL Data Type: nvarchar(255)
+    */
+    get AgentRun(): string | null {
+        return this.Get('AgentRun');
+    }
+
+    /**
+    * * Field Name: AgentRunStep
+    * * Display Name: Agent Run Step Text
+    * * SQL Data Type: nvarchar(255)
+    */
+    get AgentRunStep(): string | null {
+        return this.Get('AgentRunStep');
+    }
+
+    /**
+    * * Field Name: PromptRun
+    * * Display Name: Prompt Run Text
+    * * SQL Data Type: nvarchar(255)
+    */
+    get PromptRun(): string | null {
+        return this.Get('PromptRun');
+    }
+}
+
+
+/**
  * MJ: Application Entities - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: ApplicationEntity
@@ -47029,6 +47647,78 @@ export class MJCommunicationEndpointPrincipalEntity extends BaseEntity<MJCommuni
     }
 
     /**
+    * * Field Name: IsVerified
+    * * Display Name: Is Verified
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: When 1, confirms that the principal has verified ownership of this communication endpoint (e.g. via SMS or email verification code) so inbound messages may be trusted.
+    */
+    get IsVerified(): boolean {
+        return this.Get('IsVerified');
+    }
+    set IsVerified(value: boolean) {
+        this.Set('IsVerified', value);
+    }
+
+    /**
+    * * Field Name: VerifiedAt
+    * * Display Name: Verified At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when ownership of this endpoint was verified.
+    */
+    get VerifiedAt(): Date | null {
+        return this.Get('VerifiedAt');
+    }
+    set VerifiedAt(value: Date | null) {
+        this.Set('VerifiedAt', value);
+    }
+
+    /**
+    * * Field Name: VerificationCodeHash
+    * * Display Name: Verification Code Hash
+    * * SQL Data Type: nvarchar(128)
+    * * Description: Encrypted server-only SHA-256 hash of an active one-time verification code; excluded from API responses and generated forms.
+    */
+    get VerificationCodeHash(): string | null {
+        return this.Get('VerificationCodeHash');
+    }
+    set VerificationCodeHash(value: string | null) {
+        this.Set('VerificationCodeHash', value);
+    }
+
+    /**
+    * * Field Name: VerificationCodeExpiresAt
+    * * Display Name: Verification Code Expires At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC expiration timestamp for the active VerificationCodeHash.
+    */
+    get VerificationCodeExpiresAt(): Date | null {
+        return this.Get('VerificationCodeExpiresAt');
+    }
+    set VerificationCodeExpiresAt(value: Date | null) {
+        this.Set('VerificationCodeExpiresAt', value);
+    }
+
+    /**
+    * * Field Name: VerificationMethod
+    * * Display Name: Verification Method
+    * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Admin
+    *   * Email Code
+    *   * SMS Code
+    *   * SSO
+    * * Description: Method used to verify ownership of this endpoint (SMS Code, Email Code, SSO, or Admin).
+    */
+    get VerificationMethod(): 'Admin' | 'Email Code' | 'SMS Code' | 'SSO' | null {
+        return this.Get('VerificationMethod');
+    }
+    set VerificationMethod(value: 'Admin' | 'Email Code' | 'SMS Code' | 'SSO' | null) {
+        this.Set('VerificationMethod', value);
+    }
+
+    /**
     * * Field Name: Entity
     * * Display Name: Entity
     * * SQL Data Type: nvarchar(255)
@@ -47635,6 +48325,32 @@ export class MJCommunicationLogEntity extends BaseEntity<MJCommunicationLogEntit
     }
     set DeferredPayload(value: string | null) {
         this.Set('DeferredPayload', value);
+    }
+
+    /**
+    * * Field Name: SenderAddress
+    * * Display Name: Sender Address
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Normalized sender address or phone number for inbound (Direction = Receiving) communication log entries.
+    */
+    get SenderAddress(): string | null {
+        return this.Get('SenderAddress');
+    }
+    set SenderAddress(value: string | null) {
+        this.Set('SenderAddress', value);
+    }
+
+    /**
+    * * Field Name: ExternalThreadKey
+    * * Display Name: External Thread Key
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Provider-level thread or conversation correlation key (e.g. email References/In-Reply-To thread ID or messaging thread key) for reply continuity.
+    */
+    get ExternalThreadKey(): string | null {
+        return this.Get('ExternalThreadKey');
+    }
+    set ExternalThreadKey(value: string | null) {
+        this.Set('ExternalThreadKey', value);
     }
 
     /**
@@ -50349,6 +51065,320 @@ export class MJCommunicationSendingDomainEntity extends BaseEntity<MJCommunicati
     */
     get Credential(): string | null {
         return this.Get('Credential');
+    }
+}
+
+
+/**
+ * Provider-specific configuration stored in `MJ: Communication Subscriptions.Configuration`.
+ * Never stores secrets or raw webhook tokens (verification hashes live in `ClientStateHash`,
+ * and provider credentials are referenced via `CredentialID`).
+ */
+export interface MJCommunicationSubscriptionEntity_ICommunicationSubscriptionConfiguration {
+    /** Provider resource path or folder watched (e.g. Graph `me/mailFolders('Inbox')/messages` or Gmail label IDs). */
+    resourcePath?: string;
+
+    /** Event / change types subscribed to (e.g. `['created']`, `['sms.inbound']`). */
+    changeTypes?: string[];
+
+    /** Optional Pub/Sub topic or queue ARN for push-based providers (e.g. Gmail Watch topicName). */
+    pushTopic?: string;
+
+    /** Provider cursor / history ID for incremental delta catch-up after reconnects. */
+    historyCursor?: string;
+
+    /** Renewal lead time in minutes prior to `ExpiresAt` (default 60). */
+    renewBeforeMinutes?: number;
+
+    /** Optional provider-specific non-secret key/value options. */
+    providerOptions?: Record<string, string | number | boolean | null>;
+}
+
+/**
+ * MJ: Communication Subscriptions - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: CommunicationSubscription
+ * * Base View: vwCommunicationSubscriptions
+ * * @description Tracks MJ Comms inbound provider webhook/watch subscriptions (e.g. Twilio SMS, Microsoft Graph mail, Gmail watch, SendGrid Inbound Parse) and their renewal lifecycle.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Communication Subscriptions')
+export class MJCommunicationSubscriptionEntity extends BaseEntity<MJCommunicationSubscriptionEntityType> {
+    /**
+    * Loads the MJ: Communication Subscriptions record from the database
+    * @param ID: string - primary key value to load the MJ: Communication Subscriptions record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJCommunicationSubscriptionEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: CommunicationProviderID
+    * * Display Name: Communication Provider ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Communication Providers (vwCommunicationProviders.ID)
+    * * Description: CommunicationProvider handling inbound delivery and subscription renewal.
+    */
+    get CommunicationProviderID(): string {
+        return this.Get('CommunicationProviderID');
+    }
+    set CommunicationProviderID(value: string) {
+        this.Set('CommunicationProviderID', value);
+    }
+
+    /**
+    * * Field Name: CredentialID
+    * * Display Name: Credential ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Credentials (vwCredentials.ID)
+    * * Description: Optional Credential used to authenticate subscription creation, renewal, and webhook verification.
+    */
+    get CredentialID(): string | null {
+        return this.Get('CredentialID');
+    }
+    set CredentialID(value: string | null) {
+        this.Set('CredentialID', value);
+    }
+
+    /**
+    * * Field Name: BaseMessageTypeID
+    * * Display Name: Base Message Type ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Communication Base Message Types (vwCommunicationBaseMessageTypes.ID)
+    * * Description: Base message type (e.g. Email, SMS) covered by this inbound subscription.
+    */
+    get BaseMessageTypeID(): string {
+        return this.Get('BaseMessageTypeID');
+    }
+    set BaseMessageTypeID(value: string) {
+        this.Set('BaseMessageTypeID', value);
+    }
+
+    /**
+    * * Field Name: AddressOrMailbox
+    * * Display Name: Address Or Mailbox
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Inbound email address, mailbox identifier, or E.164 phone number monitored by this subscription.
+    */
+    get AddressOrMailbox(): string {
+        return this.Get('AddressOrMailbox');
+    }
+    set AddressOrMailbox(value: string) {
+        this.Set('AddressOrMailbox', value);
+    }
+
+    /**
+    * * Field Name: ProviderSubscriptionID
+    * * Display Name: Provider Subscription ID
+    * * SQL Data Type: nvarchar(500)
+    * * Description: External subscription or watch identifier returned by the communication provider.
+    */
+    get ProviderSubscriptionID(): string | null {
+        return this.Get('ProviderSubscriptionID');
+    }
+    set ProviderSubscriptionID(value: string | null) {
+        this.Set('ProviderSubscriptionID', value);
+    }
+
+    /**
+    * * Field Name: WebhookCallbackURL
+    * * Display Name: Webhook Callback URL
+    * * SQL Data Type: nvarchar(1000)
+    * * Description: Public ingress route URL registered with the provider (/comms/inbound/:providerKey/:credentialId); carries no embedded secrets or tokens (authentication uses provider signatures or ClientStateHash).
+    */
+    get WebhookCallbackURL(): string | null {
+        return this.Get('WebhookCallbackURL');
+    }
+    set WebhookCallbackURL(value: string | null) {
+        this.Set('WebhookCallbackURL', value);
+    }
+
+    /**
+    * * Field Name: ClientStateHash
+    * * Display Name: Client State Hash
+    * * SQL Data Type: nvarchar(128)
+    * * Description: Encrypted server-only SHA-256 hash of the webhook clientState / shared verification secret; excluded from API responses and generated forms.
+    */
+    get ClientStateHash(): string | null {
+        return this.Get('ClientStateHash');
+    }
+    set ClientStateHash(value: string | null) {
+        this.Set('ClientStateHash', value);
+    }
+
+    /**
+    * * Field Name: ExpiresAt
+    * * Display Name: Expires At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when the external provider subscription expires and must be renewed.
+    */
+    get ExpiresAt(): Date | null {
+        return this.Get('ExpiresAt');
+    }
+    set ExpiresAt(value: Date | null) {
+        this.Set('ExpiresAt', value);
+    }
+
+    /**
+    * * Field Name: LastRenewedAt
+    * * Display Name: Last Renewed At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp of the most recent successful subscription renewal.
+    */
+    get LastRenewedAt(): Date | null {
+        return this.Get('LastRenewedAt');
+    }
+    set LastRenewedAt(value: Date | null) {
+        this.Set('LastRenewedAt', value);
+    }
+
+    /**
+    * * Field Name: LastNotificationAt
+    * * Display Name: Last Notification At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp of the most recent authenticated inbound notification received for this subscription.
+    */
+    get LastNotificationAt(): Date | null {
+        return this.Get('LastNotificationAt');
+    }
+    set LastNotificationAt(value: Date | null) {
+        this.Set('LastNotificationAt', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(30)
+    * * Default Value: Pending
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Disabled
+    *   * Error
+    *   * Expired
+    *   * Expiring
+    *   * Pending
+    * * Description: Lifecycle status of the inbound subscription: Pending, Active, Expiring, Expired, Error, or Disabled.
+    */
+    get Status(): 'Active' | 'Disabled' | 'Error' | 'Expired' | 'Expiring' | 'Pending' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Active' | 'Disabled' | 'Error' | 'Expired' | 'Expiring' | 'Pending') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: LastError
+    * * Display Name: Last Error
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Most recent error encountered when creating, renewing, or processing notifications for this subscription.
+    */
+    get LastError(): string | null {
+        return this.Get('LastError');
+    }
+    set LastError(value: string | null) {
+        this.Set('LastError', value);
+    }
+
+    /**
+    * * Field Name: Configuration
+    * * Display Name: Configuration
+    * * SQL Data Type: nvarchar(MAX)
+    * * JSON Type: MJCommunicationSubscriptionEntity_ICommunicationSubscriptionConfiguration
+    * * Description: Provider-specific non-secret subscription configuration JSON conforming to ICommunicationSubscriptionConfiguration.
+    */
+    get Configuration(): string | null {
+        return this.Get('Configuration');
+    }
+    set Configuration(value: string | null) {
+        this.Set('Configuration', value);
+    }
+
+    /**
+    * Typed accessor for Configuration — a live view of the parsed JSON as MJCommunicationSubscriptionEntity_ICommunicationSubscriptionConfiguration.
+    * Edits made through it, at any depth (`obj.a.b = 1`, `arr.push(x)`, `delete obj.k`), update the
+    * underlying Configuration field, so it becomes dirty and Save() persists them. If the raw value changes by
+    * any other route (Load, Set, revert) the next read re-parses, and objects obtained earlier are
+    * detached: writing through one throws. To clone, structuredClone or postMessage the value use
+    * ToPlainJSON() from @memberjunction/core.
+    */
+    get ConfigurationObject(): MJCommunicationSubscriptionEntity_ICommunicationSubscriptionConfiguration | null {
+        return this.GetJSONFieldObject<MJCommunicationSubscriptionEntity_ICommunicationSubscriptionConfiguration>('Configuration');
+    }
+    set ConfigurationObject(value: MJCommunicationSubscriptionEntity_ICommunicationSubscriptionConfiguration | null) {
+        this.SetJSONFieldObject<MJCommunicationSubscriptionEntity_ICommunicationSubscriptionConfiguration>('Configuration', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: CommunicationProvider
+    * * Display Name: Communication Provider
+    * * SQL Data Type: nvarchar(255)
+    */
+    get CommunicationProvider(): string | null {
+        return this.Get('CommunicationProvider');
+    }
+
+    /**
+    * * Field Name: Credential
+    * * Display Name: Credential
+    * * SQL Data Type: nvarchar(200)
+    */
+    get Credential(): string | null {
+        return this.Get('Credential');
+    }
+
+    /**
+    * * Field Name: BaseMessageType
+    * * Display Name: Base Message Type
+    * * SQL Data Type: nvarchar(100)
+    */
+    get BaseMessageType(): string | null {
+        return this.Get('BaseMessageType');
     }
 }
 
@@ -61519,6 +62549,133 @@ export class MJConversationDetailRatingEntity extends BaseEntity<MJConversationD
 
 
 /**
+ * MJ: Conversation Detail Source Types - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: ConversationDetailSourceType
+ * * Base View: vwConversationDetailSourceTypes
+ * * @description Metadata-seeded lookup table identifying the originating channel or trigger type of a ConversationDetail turn.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Conversation Detail Source Types')
+export class MJConversationDetailSourceTypeEntity extends BaseEntity<MJConversationDetailSourceTypeEntityType> {
+    /**
+    * Loads the MJ: Conversation Detail Source Types record from the database
+    * @param ID: string - primary key value to load the MJ: Conversation Detail Source Types record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJConversationDetailSourceTypeEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: Name
+    * * Display Name: Name
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Unique human-readable name for the non-chat conversation detail source type (e.g. Routine, Wake, Email, SMS; NULL SourceTypeID represents an ordinary interactive chat turn).
+    */
+    get Name(): string {
+        return this.Get('Name');
+    }
+    set Name(value: string) {
+        this.Set('Name', value);
+    }
+
+    /**
+    * * Field Name: Description
+    * * Display Name: Description
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Description of when this source type is stamped on a conversation turn.
+    */
+    get Description(): string | null {
+        return this.Get('Description');
+    }
+    set Description(value: string | null) {
+        this.Set('Description', value);
+    }
+
+    /**
+    * * Field Name: IconClass
+    * * Display Name: Icon Class
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Optional Font Awesome icon class rendered beside turns of this source type in the conversation UI.
+    */
+    get IconClass(): string | null {
+        return this.Get('IconClass');
+    }
+    set IconClass(value: string | null) {
+        this.Set('IconClass', value);
+    }
+
+    /**
+    * * Field Name: CommunicationBaseMessageTypeID
+    * * Display Name: Communication Base Message Type ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Communication Base Message Types (vwCommunicationBaseMessageTypes.ID)
+    * * Description: Optional link to MJ Comms CommunicationBaseMessageType when this source originates from a communications channel.
+    */
+    get CommunicationBaseMessageTypeID(): string | null {
+        return this.Get('CommunicationBaseMessageTypeID');
+    }
+    set CommunicationBaseMessageTypeID(value: string | null) {
+        this.Set('CommunicationBaseMessageTypeID', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: CommunicationBaseMessageType
+    * * Display Name: Communication Base Message Type
+    * * SQL Data Type: nvarchar(100)
+    */
+    get CommunicationBaseMessageType(): string | null {
+        return this.Get('CommunicationBaseMessageType');
+    }
+}
+
+
+/**
  * MJ: Conversation Details - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: ConversationDetail
@@ -62089,6 +63246,47 @@ export class MJConversationDetailEntity extends BaseEntity<MJConversationDetailE
     }
 
     /**
+    * * Field Name: SourceTypeID
+    * * Display Name: Source Type ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Conversation Detail Source Types (vwConversationDetailSourceTypes.ID)
+    * * Description: Server-set foreign key to ConversationDetailSourceType identifying the originating channel or trigger for this turn; NULL represents an ordinary interactive chat turn. Non-system client writes are rejected.
+    */
+    get SourceTypeID(): string | null {
+        return this.Get('SourceTypeID');
+    }
+    set SourceTypeID(value: string | null) {
+        this.Set('SourceTypeID', value);
+    }
+
+    /**
+    * * Field Name: SourceEntityID
+    * * Display Name: Source Entity ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+    * * Description: Server-set optional foreign key to Entity identifying the record type referenced by SourceRecordID.
+    */
+    get SourceEntityID(): string | null {
+        return this.Get('SourceEntityID');
+    }
+    set SourceEntityID(value: string | null) {
+        this.Set('SourceEntityID', value);
+    }
+
+    /**
+    * * Field Name: SourceRecordID
+    * * Display Name: Source Record ID
+    * * SQL Data Type: nvarchar(450)
+    * * Description: Server-set identifier of the originating record (e.g. CommunicationLog ID, ScheduledJobRun ID, or AIAgentRun ID) that produced this turn.
+    */
+    get SourceRecordID(): string | null {
+        return this.Get('SourceRecordID');
+    }
+    set SourceRecordID(value: string | null) {
+        this.Set('SourceRecordID', value);
+    }
+
+    /**
     * * Field Name: Conversation
     * * Display Name: Conversation
     * * SQL Data Type: nvarchar(255)
@@ -62158,6 +63356,24 @@ export class MJConversationDetailEntity extends BaseEntity<MJConversationDetailE
     */
     get Branch(): string | null {
         return this.Get('Branch');
+    }
+
+    /**
+    * * Field Name: SourceType
+    * * Display Name: Source Type
+    * * SQL Data Type: nvarchar(100)
+    */
+    get SourceType(): string | null {
+        return this.Get('SourceType');
+    }
+
+    /**
+    * * Field Name: SourceEntity
+    * * Display Name: Source Entity
+    * * SQL Data Type: nvarchar(255)
+    */
+    get SourceEntity(): string | null {
+        return this.Get('SourceEntity');
     }
 
     /**
@@ -81305,6 +82521,137 @@ export class MJExternalDataSourceEntity extends BaseEntity<MJExternalDataSourceE
 
 
 /**
+ * MJ: Feature Pipeline Rederivation Leases - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: FeaturePipelineRederivationLease
+ * * Base View: vwFeaturePipelineRederivationLeases
+ * * @description The single-flight lease of a Feature Pipeline's budgeted re-derivation slice: one row per Record Process, held by the Process Run that re-derives stale Feature Values after a version change. Taken under the Predictive Studio: Lock Rederivation Lease Query, renewed every 60 s and before each batch, released at the end of the run; a lease not renewed for 15 minutes (database clock) may be taken by the next run. A run without the lease re-derives no stale value (Yielded).
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Feature Pipeline Rederivation Leases')
+export class MJFeaturePipelineRederivationLeaseEntity extends BaseEntity<MJFeaturePipelineRederivationLeaseEntityType> {
+    /**
+    * Loads the MJ: Feature Pipeline Rederivation Leases record from the database
+    * @param ID: string - primary key value to load the MJ: Feature Pipeline Rederivation Leases record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJFeaturePipelineRederivationLeaseEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: RecordProcessID
+    * * Display Name: Record Process
+    * * SQL Data Type: uniqueidentifier
+    * * Description: The Feature Pipeline (MJ: Record Processes) whose re-derivation slice this lease holds; unique.
+    */
+    get RecordProcessID(): string {
+        return this.Get('RecordProcessID');
+    }
+    set RecordProcessID(value: string) {
+        this.Set('RecordProcessID', value);
+    }
+
+    /**
+    * * Field Name: ProcessRunID
+    * * Display Name: Process Run
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Process Runs (vwProcessRuns.ID)
+    * * Description: The Process Run that holds (or last held) the lease.
+    */
+    get ProcessRunID(): string {
+        return this.Get('ProcessRunID');
+    }
+    set ProcessRunID(value: string) {
+        this.Set('ProcessRunID', value);
+    }
+
+    /**
+    * * Field Name: AcquiredAt
+    * * Display Name: Acquired At
+    * * SQL Data Type: datetimeoffset
+    * * Description: When the holding run took the lease (database clock, DbNow of the lock Query).
+    */
+    get AcquiredAt(): Date {
+        return this.Get('AcquiredAt');
+    }
+    set AcquiredAt(value: Date) {
+        this.Set('AcquiredAt', value);
+    }
+
+    /**
+    * * Field Name: RenewedAt
+    * * Display Name: Renewed At
+    * * SQL Data Type: datetimeoffset
+    * * Description: When the holding run last renewed the lease (database clock); 15 minutes after it the lease has expired.
+    */
+    get RenewedAt(): Date {
+        return this.Get('RenewedAt');
+    }
+    set RenewedAt(value: Date) {
+        this.Set('RenewedAt', value);
+    }
+
+    /**
+    * * Field Name: ReleasedAt
+    * * Display Name: Released At
+    * * SQL Data Type: datetimeoffset
+    * * Description: When the holding run released the lease at its end (database clock); null while it is held.
+    */
+    get ReleasedAt(): Date | null {
+        return this.Get('ReleasedAt');
+    }
+    set ReleasedAt(value: Date | null) {
+        this.Set('ReleasedAt', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+}
+
+
+/**
  * MJ: Feature Pipeline Types - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: FeaturePipelineType
@@ -82673,6 +84020,33 @@ export class MJFeatureValueEntity extends BaseEntity<MJFeatureValueEntityType> {
     }
 
     /**
+    * * Field Name: EffectiveTo
+    * * Display Name: Effective To
+    * * SQL Data Type: datetimeoffset
+    * * Description: End of the instant range in which this value is the record's value of the feature (exclusive); NULL while it is the open (current) value. Set by the Feature Pipelines write path when a later value of the same identity is recorded, or when a Human value is retired. Maintained for Pipeline and Human rows only; Model rows are keyed by their scoring as-of instant and never closed.
+    */
+    get EffectiveTo(): Date | null {
+        return this.Get('EffectiveTo');
+    }
+    set EffectiveTo(value: Date | null) {
+        this.Set('EffectiveTo', value);
+    }
+
+    /**
+    * * Field Name: SourceUserID
+    * * Display Name: Source User
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    * * Description: Human rows: the user who entered the value (the user of the record's newest Record Change when the entity tracks record changes); NULL when unknown and on every other row.
+    */
+    get SourceUserID(): string | null {
+        return this.Get('SourceUserID');
+    }
+    set SourceUserID(value: string | null) {
+        this.Set('SourceUserID', value);
+    }
+
+    /**
     * * Field Name: RecordProcess
     * * Display Name: Record Process
     * * SQL Data Type: nvarchar(255)
@@ -82733,6 +84107,15 @@ export class MJFeatureValueEntity extends BaseEntity<MJFeatureValueEntityType> {
     */
     get MLModelScoringBinding(): string | null {
         return this.Get('MLModelScoringBinding');
+    }
+
+    /**
+    * * Field Name: SourceUser
+    * * Display Name: Source User Name
+    * * SQL Data Type: nvarchar(100)
+    */
+    get SourceUser(): string | null {
+        return this.Get('SourceUser');
     }
 }
 
@@ -82817,12 +84200,13 @@ export class MJFieldSuggestionEntity extends BaseEntity<MJFieldSuggestionEntityT
     *   * Integration
     *   * LLM
     *   * Person
+    *   * System
     * * Description: Origin category of the suggestion: LLM (prompt inference), Integration (external system sync), Agent (autonomous AI agent), or Person (human collaborator).
     */
-    get Source(): 'Agent' | 'Integration' | 'LLM' | 'Person' {
+    get Source(): 'Agent' | 'Integration' | 'LLM' | 'Person' | 'System' {
         return this.Get('Source');
     }
-    set Source(value: 'Agent' | 'Integration' | 'LLM' | 'Person') {
+    set Source(value: 'Agent' | 'Integration' | 'LLM' | 'Person' | 'System') {
         this.Set('Source', value);
     }
 
@@ -82833,14 +84217,16 @@ export class MJFieldSuggestionEntity extends BaseEntity<MJFieldSuggestionEntityT
     * * Value List Type: List
     * * Possible Values 
     *   * Accepted
+    *   * Auto Applied
     *   * Rejected
     *   * Superseded
+    *   * Undone
     * * Description: Terminal disposition of the suggestion: NULL while pending review, Accepted when applied to the record, Rejected when declined by a user, or Superseded when replaced by a newer suggestion or direct field edit. Who closed it and when live on Conversation.ResolvedByUserID and Conversation.ResolvedAt.
     */
-    get Outcome(): 'Accepted' | 'Rejected' | 'Superseded' | null {
+    get Outcome(): 'Accepted' | 'Auto Applied' | 'Rejected' | 'Superseded' | 'Undone' | null {
         return this.Get('Outcome');
     }
-    set Outcome(value: 'Accepted' | 'Rejected' | 'Superseded' | null) {
+    set Outcome(value: 'Accepted' | 'Auto Applied' | 'Rejected' | 'Superseded' | 'Undone' | null) {
         this.Set('Outcome', value);
     }
 
@@ -82876,6 +84262,126 @@ export class MJFieldSuggestionEntity extends BaseEntity<MJFieldSuggestionEntityT
     */
     get __mj_UpdatedAt(): Date {
         return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: SuggestionGroupID
+    * * Display Name: Suggestion Group ID
+    * * SQL Data Type: uniqueidentifier
+    * * Description: Server-stamped immutable UUID grouping multiple field suggestions targeting the same record so they can be accepted or rejected atomically.
+    */
+    get SuggestionGroupID(): string | null {
+        return this.Get('SuggestionGroupID');
+    }
+    set SuggestionGroupID(value: string | null) {
+        this.Set('SuggestionGroupID', value);
+    }
+
+    /**
+    * * Field Name: EvidenceEntityID
+    * * Display Name: Evidence Entity ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+    * * Description: Polymorphic foreign key to Entity identifying the source record (e.g. TranscriptSegment, CommunicationLog, ConversationDetail) referenced as supporting evidence.
+    */
+    get EvidenceEntityID(): string | null {
+        return this.Get('EvidenceEntityID');
+    }
+    set EvidenceEntityID(value: string | null) {
+        this.Set('EvidenceEntityID', value);
+    }
+
+    /**
+    * * Field Name: EvidenceRecordID
+    * * Display Name: Evidence Record ID
+    * * SQL Data Type: nvarchar(450)
+    * * Description: Primary key of the evidence record in EvidenceEntityID; checked server-side against the viewer's read permissions before rendering any supporting passage.
+    */
+    get EvidenceRecordID(): string | null {
+        return this.Get('EvidenceRecordID');
+    }
+    set EvidenceRecordID(value: string | null) {
+        this.Set('EvidenceRecordID', value);
+    }
+
+    /**
+    * * Field Name: EvidencePassageRef
+    * * Display Name: Evidence Passage Ref
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Opaque positional locator only (e.g. segment ID, character offsets, or millisecond range) pointing into the evidence record; MUST NEVER store copied source text.
+    */
+    get EvidencePassageRef(): string | null {
+        return this.Get('EvidencePassageRef');
+    }
+    set EvidencePassageRef(value: string | null) {
+        this.Set('EvidencePassageRef', value);
+    }
+
+    /**
+    * * Field Name: PreviousValue
+    * * Display Name: Previous Value
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Serialized value of the target field captured immediately prior to applying this suggestion so applied changes can be undone cleanly; gated by the target field's Field-Level Security on read.
+    */
+    get PreviousValue(): string | null {
+        return this.Get('PreviousValue');
+    }
+    set PreviousValue(value: string | null) {
+        this.Set('PreviousValue', value);
+    }
+
+    /**
+    * * Field Name: AppliedAt
+    * * Display Name: Applied At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when this suggestion was applied (either accepted manually or auto-applied).
+    */
+    get AppliedAt(): Date | null {
+        return this.Get('AppliedAt');
+    }
+    set AppliedAt(value: Date | null) {
+        this.Set('AppliedAt', value);
+    }
+
+    /**
+    * * Field Name: AppliedByUserID
+    * * Display Name: Applied By User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    * * Description: User who accepted or whose auto-apply policy authorized applying this suggestion.
+    */
+    get AppliedByUserID(): string | null {
+        return this.Get('AppliedByUserID');
+    }
+    set AppliedByUserID(value: string | null) {
+        this.Set('AppliedByUserID', value);
+    }
+
+    /**
+    * * Field Name: UndoneAt
+    * * Display Name: Undone At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when a previously applied suggestion was undone and the previous field value restored.
+    */
+    get UndoneAt(): Date | null {
+        return this.Get('UndoneAt');
+    }
+    set UndoneAt(value: Date | null) {
+        this.Set('UndoneAt', value);
+    }
+
+    /**
+    * * Field Name: UndoneByUserID
+    * * Display Name: Undone By User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    * * Description: User who initiated undoing this previously applied suggestion.
+    */
+    get UndoneByUserID(): string | null {
+        return this.Get('UndoneByUserID');
+    }
+    set UndoneByUserID(value: string | null) {
+        this.Set('UndoneByUserID', value);
     }
 
     /**
@@ -83289,6 +84795,33 @@ export class MJFieldSuggestionEntity extends BaseEntity<MJFieldSuggestionEntityT
     */
     get AIPromptRun(): string | null {
         return this.Get('AIPromptRun');
+    }
+
+    /**
+    * * Field Name: EvidenceEntity
+    * * Display Name: Evidence Entity
+    * * SQL Data Type: nvarchar(255)
+    */
+    get EvidenceEntity(): string | null {
+        return this.Get('EvidenceEntity');
+    }
+
+    /**
+    * * Field Name: AppliedByUser
+    * * Display Name: Applied By User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get AppliedByUser(): string | null {
+        return this.Get('AppliedByUser');
+    }
+
+    /**
+    * * Field Name: UndoneByUser
+    * * Display Name: Undone By User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get UndoneByUser(): string | null {
+        return this.Get('UndoneByUser');
     }
 }
 
@@ -94606,6 +96139,167 @@ export class MJMLAlgorithmEntity extends BaseEntity<MJMLAlgorithmEntityType> {
 
 
 /**
+ * MJ: ML Build Approval Claims - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: MLBuildApprovalClaim
+ * * Base View: vwMLBuildApprovalClaims
+ * * @description The atomic claim a Model Development Agent run takes on an approved build request (MJ: AI Agent Requests) before it dispatches the Pipeline Builder: one row per request (unique), created only by BuildApprovalClaims.Claim and changed only by BuildApprovalClaims.Settle. The row is kept whatever the build does, a failure or a crash included, so one approval starts at most one build and another build needs a new approval.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: ML Build Approval Claims')
+export class MJMLBuildApprovalClaimEntity extends BaseEntity<MJMLBuildApprovalClaimEntityType> {
+    /**
+    * Loads the MJ: ML Build Approval Claims record from the database
+    * @param ID: string - primary key value to load the MJ: ML Build Approval Claims record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJMLBuildApprovalClaimEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: AgentRequestID
+    * * Display Name: Agent Request ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Agent Requests (vwAIAgentRequests.ID)
+    * * Description: The approved build request this claim consumes; unique, so a request is claimed once.
+    */
+    get AgentRequestID(): string {
+        return this.Get('AgentRequestID');
+    }
+    set AgentRequestID(value: string) {
+        this.Set('AgentRequestID', value);
+    }
+
+    /**
+    * * Field Name: ClaimingAgentRunID
+    * * Display Name: Claiming Agent Run ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Agent Runs (vwAIAgentRuns.ID)
+    * * Description: The Model Development Agent run that took the claim and alone dispatches the build.
+    */
+    get ClaimingAgentRunID(): string {
+        return this.Get('ClaimingAgentRunID');
+    }
+    set ClaimingAgentRunID(value: string) {
+        this.Set('ClaimingAgentRunID', value);
+    }
+
+    /**
+    * * Field Name: PlanHash
+    * * Display Name: Plan Hash
+    * * SQL Data Type: char(64)
+    * * Description: SHA-256 (hex) of the canonical plan payload the approval was for (AgentControlPath.PlanHash).
+    */
+    get PlanHash(): string {
+        return this.Get('PlanHash');
+    }
+    set PlanHash(value: string) {
+        this.Set('PlanHash', value);
+    }
+
+    /**
+    * * Field Name: ClaimedAt
+    * * Display Name: Claimed At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: sysdatetimeoffset()
+    * * Description: When the claim was taken (database clock).
+    */
+    get ClaimedAt(): Date {
+        return this.Get('ClaimedAt');
+    }
+    set ClaimedAt(value: Date) {
+        this.Set('ClaimedAt', value);
+    }
+
+    /**
+    * * Field Name: Outcome
+    * * Display Name: Outcome
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: claimed
+    * * Value List Type: List
+    * * Possible Values 
+    *   * built
+    *   * claimed
+    *   * failed
+    * * Description: claimed (the build was dispatched or is about to be; still claimed after a crash), built (the build ran) or failed (the build failed).
+    */
+    get Outcome(): 'built' | 'claimed' | 'failed' {
+        return this.Get('Outcome');
+    }
+    set Outcome(value: 'built' | 'claimed' | 'failed') {
+        this.Set('Outcome', value);
+    }
+
+    /**
+    * * Field Name: MLTrainingPipelineID
+    * * Display Name: ML Training Pipeline ID
+    * * SQL Data Type: uniqueidentifier
+    * * Description: The ID of the training pipeline the build created, when it created one: a provenance record with no foreign key, kept when that pipeline is later deleted (the claim and its consumed approval outlive the build).
+    */
+    get MLTrainingPipelineID(): string | null {
+        return this.Get('MLTrainingPipelineID');
+    }
+    set MLTrainingPipelineID(value: string | null) {
+        this.Set('MLTrainingPipelineID', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: ClaimingAgentRun
+    * * Display Name: Claiming Agent Run
+    * * SQL Data Type: nvarchar(255)
+    */
+    get ClaimingAgentRun(): string | null {
+        return this.Get('ClaimingAgentRun');
+    }
+}
+
+
+/**
  * MJ: ML Evaluation Protocols - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: MLEvaluationProtocol
@@ -95189,7 +96883,10 @@ export type MJMLModelPublishRecordEntity_TransitionRefusal =
   | { readonly kind: 'reason-required' }
   /** The run's stored comparison is against a model other than the one Published now (another publish replaced it, §5.7 R2); final. */
   // case-violation-ok-legacy-back-compat: stored publish-record Refusal JSON keys
-  | { readonly kind: 'incumbent-not-current'; readonly comparedWith: string; readonly current: string };
+  | { readonly kind: 'incumbent-not-current'; readonly comparedWith: string; readonly current: string }
+  /** The model's lineage pins a gated Feature Pipeline version with no passing golden-set result (PR 5 G7.6, D5-9, D5-31). */
+  // case-violation-ok-legacy-back-compat: stored publish-record Refusal JSON keys
+  | { readonly kind: 'feature-version-not-activated'; readonly featureName: string; readonly pipelineVersion: number };
 
 /** A lifecycle state of the contract. */
 export type MJMLModelPublishRecordEntity_LifecycleState = 'draft' | 'validated' | 'published' | 'archived';
@@ -97709,6 +99406,8 @@ export type MJMLScoringRunEntity_AssemblyRefusal =
   | { readonly kind: 'non-numeric-in-numeric-column'; readonly column: string; readonly sampleValue: string }  // case-violation-ok-legacy-back-compat: stored assembly JSON field name
   | { readonly kind: 'future-period-lag'; readonly column: string; readonly lag: number; readonly horizonPeriods: number }  // case-violation-ok-legacy-back-compat: stored assembly JSON field name
   | { readonly kind: 'unpinned-feature-version'; readonly featureName: string }  // case-violation-ok-legacy-back-compat: stored assembly JSON field name
+  /** A Feature Value (pipeline, Human or prediction) has no value in effect at some rows' decision dates (D5-9): the value before it is not known. */
+  | { readonly kind: 'decision-date-before-feature-history'; readonly featureName: string; readonly rowsAffected: number }  // case-violation-ok-legacy-back-compat: stored assembly JSON field name
   | { readonly kind: 'scope-entity-mismatch'; readonly modelEntity: string; readonly scopeEntity: string }  // case-violation-ok-legacy-back-compat: stored assembly JSON field name
   | { readonly kind: 'unresolved-column'; readonly entity: string; readonly field: string }  // case-violation-ok-legacy-back-compat: stored assembly JSON field name
   | { readonly kind: 'incumbent-score-missing'; readonly entity: string; readonly rows: number; readonly firstRowIds: readonly string[] }  // case-violation-ok-legacy-back-compat: stored assembly JSON field name
@@ -97762,6 +99461,35 @@ export type MJMLScoringRunEntity_ScoringRefusal =
   | { readonly kind: 'leakage-unknown'; readonly modelId: string }
   // case-violation-ok-legacy-back-compat: stored scoring-run Refusal JSON keys
   | { readonly kind: 'artifact-unverified'; readonly modelId: string }
+  /** The model's pinned Feature Pipeline version, or the model its prediction pin names, is not the one in use (PR 5 G7.6, D5-9). */
+  | {
+      readonly kind: 'feature-version-mismatch';  // case-violation-ok-legacy-back-compat: stored scoring-run Refusal JSON key
+      readonly featureName: string;  // case-violation-ok-legacy-back-compat: stored scoring-run Refusal JSON key
+      readonly pinned:  // case-violation-ok-legacy-back-compat: stored scoring-run Refusal JSON key
+      | {
+          readonly featurePipelineRecordProcessId: string;  // case-violation-ok-legacy-back-compat: stored assembly JSON field name
+          readonly pipelineVersion: number | null;  // case-violation-ok-legacy-back-compat: stored assembly JSON field name
+          readonly promptVersionHash: string | null;  // case-violation-ok-legacy-back-compat: stored assembly JSON field name
+          readonly aiModelId: string | null;  // case-violation-ok-legacy-back-compat: stored assembly JSON field name
+          readonly parametersHash: string | null;  // case-violation-ok-legacy-back-compat: stored assembly JSON field name
+        }
+      | {
+          readonly mlModelScoringBindingId: string;  // case-violation-ok-legacy-back-compat: stored assembly JSON field name (D5-15)
+          readonly mlModelId: string;  // case-violation-ok-legacy-back-compat: stored assembly JSON field name (D5-15)
+        };
+      readonly active:  // case-violation-ok-legacy-back-compat: stored scoring-run Refusal JSON key
+      | {
+          readonly featurePipelineRecordProcessId: string;  // case-violation-ok-legacy-back-compat: stored assembly JSON field name
+          readonly pipelineVersion: number | null;  // case-violation-ok-legacy-back-compat: stored assembly JSON field name
+          readonly promptVersionHash: string | null;  // case-violation-ok-legacy-back-compat: stored assembly JSON field name
+          readonly aiModelId: string | null;  // case-violation-ok-legacy-back-compat: stored assembly JSON field name
+          readonly parametersHash: string | null;  // case-violation-ok-legacy-back-compat: stored assembly JSON field name
+        }
+      | {
+          readonly mlModelScoringBindingId: string;  // case-violation-ok-legacy-back-compat: stored assembly JSON field name (D5-15)
+          readonly mlModelId: string;  // case-violation-ok-legacy-back-compat: stored assembly JSON field name (D5-15)
+        };
+    }
   // case-violation-ok-legacy-back-compat: stored scoring-run Refusal JSON keys
   | { readonly kind: 'feature-values-not-writable'; readonly userId: string };
 
@@ -98333,6 +100061,192 @@ export class MJMLScoringRunEntity extends BaseEntity<MJMLScoringRunEntityType> {
     */
     get ScheduledJobRun(): string | null {
         return this.Get('ScheduledJobRun');
+    }
+}
+
+
+/**
+ * MJ: ML Search Strategy Comparisons - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: MLSearchStrategyComparison
+ * * Base View: vwMLSearchStrategyComparisons
+ * * @description Equal-cost paired comparison ledger between a guided search strategy (bayesian or successive-halving) and seeded random search across W1-signal and scenario C1. A guided protocol is accepted only when referencing a row with Passed = 1.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: ML Search Strategy Comparisons')
+export class MJMLSearchStrategyComparisonEntity extends BaseEntity<MJMLSearchStrategyComparisonEntityType> {
+    /**
+    * Loads the MJ: ML Search Strategy Comparisons record from the database
+    * @param ID: string - primary key value to load the MJ: ML Search Strategy Comparisons record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJMLSearchStrategyComparisonEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    * * Description: Primary key of the search-strategy comparison record.
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: Method
+    * * Display Name: Method
+    * * SQL Data Type: nvarchar(40)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * bayesian
+    *   * successive-halving
+    * * Description: Guided search method compared against seeded random search: bayesian or successive-halving.
+    */
+    get Method(): 'bayesian' | 'successive-halving' {
+        return this.Get('Method');
+    }
+    set Method(value: 'bayesian' | 'successive-halving') {
+        this.Set('Method', value);
+    }
+
+    /**
+    * * Field Name: ComputeBudgetSecondsPerArm
+    * * Display Name: Compute Budget (Seconds/Arm)
+    * * SQL Data Type: decimal(18, 4)
+    * * Description: Equal-cost compute budget (seconds per arm) allocated to both the guided method and the seeded random baseline.
+    */
+    get ComputeBudgetSecondsPerArm(): number {
+        return this.Get('ComputeBudgetSecondsPerArm');
+    }
+    set ComputeBudgetSecondsPerArm(value: number) {
+        this.Set('ComputeBudgetSecondsPerArm', value);
+    }
+
+    /**
+    * * Field Name: Datasets
+    * * Display Name: Datasets
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON array of {Dataset, Seeds} entries documenting the datasets and random seeds evaluated (must include W1-signal and C1).
+    */
+    get Datasets(): string {
+        return this.Get('Datasets');
+    }
+    set Datasets(value: string) {
+        this.Set('Datasets', value);
+    }
+
+    /**
+    * * Field Name: PairedDifference
+    * * Display Name: Paired Difference
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON map from dataset name to PairedComparison ({value, ci, beats}) comparing the guided method against seeded random search.
+    */
+    get PairedDifference(): string {
+        return this.Get('PairedDifference');
+    }
+    set PairedDifference(value: string) {
+        this.Set('PairedDifference', value);
+    }
+
+    /**
+    * * Field Name: LowerBoundMin
+    * * Display Name: Lower Bound Min
+    * * SQL Data Type: decimal(18, 6)
+    * * Description: Minimum of the paired lower bounds (ci[0]) across W1-signal and C1; never an average.
+    */
+    get LowerBoundMin(): number {
+        return this.Get('LowerBoundMin');
+    }
+    set LowerBoundMin(value: number) {
+        this.Set('LowerBoundMin', value);
+    }
+
+    /**
+    * * Field Name: Passed
+    * * Display Name: Passed
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Computed server-side as LowerBoundMin > 0; client writes supplying a different value are refused.
+    */
+    get Passed(): boolean {
+        return this.Get('Passed');
+    }
+    set Passed(value: boolean) {
+        this.Set('Passed', value);
+    }
+
+    /**
+    * * Field Name: ComparedAt
+    * * Display Name: Compared At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: sysdatetimeoffset()
+    * * Description: Timestamp when the paired comparison was recorded.
+    */
+    get ComparedAt(): Date {
+        return this.Get('ComparedAt');
+    }
+    set ComparedAt(value: Date) {
+        this.Set('ComparedAt', value);
+    }
+
+    /**
+    * * Field Name: ComparedByUserID
+    * * Display Name: Compared By User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    * * Description: User who recorded or initiated the search-strategy comparison.
+    */
+    get ComparedByUserID(): string {
+        return this.Get('ComparedByUserID');
+    }
+    set ComparedByUserID(value: string) {
+        this.Set('ComparedByUserID', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: ComparedByUser
+    * * Display Name: Compared By User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get ComparedByUser(): string | null {
+        return this.Get('ComparedByUser');
     }
 }
 
