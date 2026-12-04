@@ -8458,6 +8458,214 @@ BEGIN
   END IF;
 END $$;
 
+
+-- ===================== HAND-FINISHED (IsNameField + RelatedEntityNameFieldMap + 6 virtual EntityFields) =====================
+-- Keeps PostgreSQL 100% aligned with SQL Server V202612040600 CodeGen Pass-2 stabilization:
+--   1. Sets IsNameField = TRUE on the 5 name columns.
+--   2. Calls spUpdateEntityFieldRelatedEntityNameFieldMap on the 6 child FK fields.
+--   3. Inserts the 6 corresponding virtual EntityField rows before native PG view baking.
+
+DO $$
+DECLARE
+  v_ef_id uuid;
+BEGIN
+  -- 1. IsNameField = TRUE on the 5 name fields
+  UPDATE __mj."EntityField" ef
+  SET "IsNameField" = TRUE
+  FROM __mj."Entity" e
+  WHERE ef."EntityID" = e."ID"
+    AND ef."AutoUpdateIsNameField" = TRUE
+    AND (
+      (e."Name" = 'MJ: Notetaker Notes' AND ef."Name" = 'Title') OR
+      (e."Name" = 'MJ: Notetaker Session Participants' AND ef."Name" = 'DisplayName') OR
+      (e."Name" = 'MJ: Notetaker Sessions' AND ef."Name" = 'Title') OR
+      (e."Name" = 'MJ: Transcripts' AND ef."Name" = 'Title') OR
+      (e."Name" = 'MJ: Transcript Segments' AND ef."Name" = 'SpeakerLabel')
+    );
+
+  -- 2. RelatedEntityNameFieldMap on the 6 child FK fields
+  FOR v_ef_id IN
+    SELECT ef."ID"
+    FROM __mj."EntityField" ef
+    JOIN __mj."Entity" e ON e."ID" = ef."EntityID"
+    WHERE (e."Name" IN ('MJ: Notetaker Notes', 'MJ: Notetaker Recording Shards', 'MJ: Notetaker Session Participants') AND ef."Name" = 'NotetakerSessionID')
+  LOOP
+    PERFORM __mj."spUpdateEntityFieldRelatedEntityNameFieldMap"(
+      p_entityfieldid             := v_ef_id,
+      p_relatedentitynamefieldmap := 'NotetakerSession'
+    );
+  END LOOP;
+
+  FOR v_ef_id IN
+    SELECT ef."ID"
+    FROM __mj."EntityField" ef
+    JOIN __mj."Entity" e ON e."ID" = ef."EntityID"
+    WHERE (e."Name" IN ('MJ: Notetaker Sessions', 'MJ: Transcript Segments', 'MJ: Transcription Runs') AND ef."Name" = 'TranscriptID')
+  LOOP
+    PERFORM __mj."spUpdateEntityFieldRelatedEntityNameFieldMap"(
+      p_entityfieldid             := v_ef_id,
+      p_relatedentitynamefieldmap := 'Transcript'
+    );
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  v_entity_id uuid;
+BEGIN
+  SELECT "ID" INTO v_entity_id FROM __mj."Entity" WHERE "Name" = 'MJ: Notetaker Notes';
+  IF v_entity_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM __mj."EntityField" WHERE "ID" = '9ec9f3bc-5201-4f69-90b1-be561e24e3eb' OR ("EntityID" = v_entity_id AND "Name" = 'NotetakerSession')
+  ) THEN
+    INSERT INTO __mj."EntityField" (
+      "ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length",
+      "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI",
+      "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField",
+      "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView",
+      "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt"
+    ) VALUES (
+      '9ec9f3bc-5201-4f69-90b1-be561e24e3eb', v_entity_id,
+      (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = v_entity_id),
+      'NotetakerSession', 'Notetaker Session', NULL, 'nvarchar', 510,
+      0, 0, TRUE, NULL, FALSE, FALSE,
+      TRUE, FALSE, NULL, NULL, FALSE,
+      FALSE, FALSE, FALSE,
+      FALSE, FALSE, 'Search', NOW(), NOW()
+    );
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  v_entity_id uuid;
+BEGIN
+  SELECT "ID" INTO v_entity_id FROM __mj."Entity" WHERE "Name" = 'MJ: Transcription Runs';
+  IF v_entity_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM __mj."EntityField" WHERE "ID" = '22a42b88-5c3d-40dc-a274-38184a5e8030' OR ("EntityID" = v_entity_id AND "Name" = 'Transcript')
+  ) THEN
+    INSERT INTO __mj."EntityField" (
+      "ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length",
+      "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI",
+      "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField",
+      "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView",
+      "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt"
+    ) VALUES (
+      '22a42b88-5c3d-40dc-a274-38184a5e8030', v_entity_id,
+      (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = v_entity_id),
+      'Transcript', 'Transcript', NULL, 'nvarchar', 510,
+      0, 0, TRUE, NULL, FALSE, FALSE,
+      TRUE, FALSE, NULL, NULL, FALSE,
+      FALSE, FALSE, FALSE,
+      FALSE, FALSE, 'Search', NOW(), NOW()
+    );
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  v_entity_id uuid;
+BEGIN
+  SELECT "ID" INTO v_entity_id FROM __mj."Entity" WHERE "Name" = 'MJ: Transcript Segments';
+  IF v_entity_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM __mj."EntityField" WHERE "ID" = '1572b0dd-606d-4e42-80c8-5fc73351b78d' OR ("EntityID" = v_entity_id AND "Name" = 'Transcript')
+  ) THEN
+    INSERT INTO __mj."EntityField" (
+      "ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length",
+      "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI",
+      "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField",
+      "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView",
+      "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt"
+    ) VALUES (
+      '1572b0dd-606d-4e42-80c8-5fc73351b78d', v_entity_id,
+      (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = v_entity_id),
+      'Transcript', 'Transcript', NULL, 'nvarchar', 510,
+      0, 0, TRUE, NULL, FALSE, FALSE,
+      TRUE, FALSE, NULL, NULL, FALSE,
+      FALSE, FALSE, FALSE,
+      FALSE, FALSE, 'Search', NOW(), NOW()
+    );
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  v_entity_id uuid;
+BEGIN
+  SELECT "ID" INTO v_entity_id FROM __mj."Entity" WHERE "Name" = 'MJ: Notetaker Recording Shards';
+  IF v_entity_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM __mj."EntityField" WHERE "ID" = '726e1e7e-ff9b-4f14-b073-331c25083dda' OR ("EntityID" = v_entity_id AND "Name" = 'NotetakerSession')
+  ) THEN
+    INSERT INTO __mj."EntityField" (
+      "ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length",
+      "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI",
+      "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField",
+      "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView",
+      "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt"
+    ) VALUES (
+      '726e1e7e-ff9b-4f14-b073-331c25083dda', v_entity_id,
+      (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = v_entity_id),
+      'NotetakerSession', 'Notetaker Session', NULL, 'nvarchar', 510,
+      0, 0, TRUE, NULL, FALSE, FALSE,
+      TRUE, FALSE, NULL, NULL, FALSE,
+      FALSE, FALSE, FALSE,
+      FALSE, FALSE, 'Search', NOW(), NOW()
+    );
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  v_entity_id uuid;
+BEGIN
+  SELECT "ID" INTO v_entity_id FROM __mj."Entity" WHERE "Name" = 'MJ: Notetaker Session Participants';
+  IF v_entity_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'd08014dc-5de1-4809-9bcf-2c1ecb396c7e' OR ("EntityID" = v_entity_id AND "Name" = 'NotetakerSession')
+  ) THEN
+    INSERT INTO __mj."EntityField" (
+      "ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length",
+      "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI",
+      "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField",
+      "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView",
+      "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt"
+    ) VALUES (
+      'd08014dc-5de1-4809-9bcf-2c1ecb396c7e', v_entity_id,
+      (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = v_entity_id),
+      'NotetakerSession', 'Notetaker Session', NULL, 'nvarchar', 510,
+      0, 0, TRUE, NULL, FALSE, FALSE,
+      TRUE, FALSE, NULL, NULL, FALSE,
+      FALSE, FALSE, FALSE,
+      FALSE, FALSE, 'Search', NOW(), NOW()
+    );
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  v_entity_id uuid;
+BEGIN
+  SELECT "ID" INTO v_entity_id FROM __mj."Entity" WHERE "Name" = 'MJ: Notetaker Sessions';
+  IF v_entity_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM __mj."EntityField" WHERE "ID" = '1bd9af42-15c4-4782-8757-df0922b8898e' OR ("EntityID" = v_entity_id AND "Name" = 'Transcript')
+  ) THEN
+    INSERT INTO __mj."EntityField" (
+      "ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length",
+      "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI",
+      "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField",
+      "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView",
+      "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt"
+    ) VALUES (
+      '1bd9af42-15c4-4782-8757-df0922b8898e', v_entity_id,
+      (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = v_entity_id),
+      'Transcript', 'Transcript', NULL, 'nvarchar', 510,
+      0, 0, TRUE, NULL, FALSE, FALSE,
+      TRUE, FALSE, NULL, NULL, FALSE,
+      FALSE, FALSE, FALSE,
+      FALSE, FALSE, 'Search', NOW(), NOW()
+    );
+  END IF;
+END $$;
+-- ===================== END HAND-FINISHED =====================
+
 -- ===================== CodeGen (native PG, baked) =====================
 
 -- ============================================================
@@ -8561,11 +8769,16 @@ DECLARE
 AS
 SELECT
     n.*,
+    MJNotetakerSession_NotetakerSessionID."Title" AS "NotetakerSession",
     MJNotetakerTemplate_TemplateID."Name" AS "Template",
     MJAIPromptRun_AIPromptRunID."RunName" AS "AIPromptRun",
     MJArtifact_ArtifactID."Name" AS "Artifact"
 FROM
     "__mj"."NotetakerNote" AS n
+LEFT OUTER JOIN
+    "__mj"."NotetakerSession" AS MJNotetakerSession_NotetakerSessionID
+  ON
+    "n"."NotetakerSessionID" = MJNotetakerSession_NotetakerSessionID."ID"
 LEFT OUTER JOIN
     "__mj"."NotetakerTemplate" AS MJNotetakerTemplate_TemplateID
   ON
@@ -9147,9 +9360,14 @@ DECLARE
   vsql CONSTANT TEXT := $vsql$CREATE OR REPLACE VIEW "__mj"."vwNotetakerRecordingShards"
 AS
 SELECT
-    n.*
+    n.*,
+    MJNotetakerSession_NotetakerSessionID."Title" AS "NotetakerSession"
 FROM
     "__mj"."NotetakerRecordingShard" AS n
+LEFT OUTER JOIN
+    "__mj"."NotetakerSession" AS MJNotetakerSession_NotetakerSessionID
+  ON
+    "n"."NotetakerSessionID" = MJNotetakerSession_NotetakerSessionID."ID"
 $vsql$;
   v_target_reloptions TEXT[];
   v_needs_rls_opts BOOLEAN := FALSE;
@@ -9750,10 +9968,15 @@ DECLARE
 AS
 SELECT
     n.*,
+    MJNotetakerSession_NotetakerSessionID."Title" AS "NotetakerSession",
     MJUser_UserID."Name" AS "User",
     MJEntity_ParticipantEntityID."Name" AS "ParticipantEntity"
 FROM
     "__mj"."NotetakerSessionParticipant" AS n
+LEFT OUTER JOIN
+    "__mj"."NotetakerSession" AS MJNotetakerSession_NotetakerSessionID
+  ON
+    "n"."NotetakerSessionID" = MJNotetakerSession_NotetakerSessionID."ID"
 LEFT OUTER JOIN
     "__mj"."User" AS MJUser_UserID
   ON
@@ -10451,6 +10674,7 @@ SELECT
     MJNotetakerType_NotetakerTypeID."Name" AS "NotetakerType",
     MJNotetakerTemplate_TemplateID."Name" AS "Template",
     MJEntity_HostEntityID."Name" AS "HostEntity",
+    MJTranscript_TranscriptID."Title" AS "Transcript",
     MJFile_AudioFileID."Name" AS "AudioFile"
 FROM
     "__mj"."NotetakerSession" AS n
@@ -10470,6 +10694,10 @@ LEFT OUTER JOIN
     "__mj"."Entity" AS MJEntity_HostEntityID
   ON
     "n"."HostEntityID" = MJEntity_HostEntityID."ID"
+LEFT OUTER JOIN
+    "__mj"."Transcript" AS MJTranscript_TranscriptID
+  ON
+    "n"."TranscriptID" = MJTranscript_TranscriptID."ID"
 LEFT OUTER JOIN
     "__mj"."File" AS MJFile_AudioFileID
   ON
@@ -12447,10 +12675,15 @@ DECLARE
 AS
 SELECT
     t.*,
+    MJTranscript_TranscriptID."Title" AS "Transcript",
     MJUser_SpeakerUserID."Name" AS "SpeakerUser",
     MJEntity_SpeakerEntityID."Name" AS "SpeakerEntity"
 FROM
     "__mj"."TranscriptSegment" AS t
+LEFT OUTER JOIN
+    "__mj"."Transcript" AS MJTranscript_TranscriptID
+  ON
+    "t"."TranscriptID" = MJTranscript_TranscriptID."ID"
 LEFT OUTER JOIN
     "__mj"."User" AS MJUser_SpeakerUserID
   ON
@@ -13098,10 +13331,15 @@ DECLARE
 AS
 SELECT
     t.*,
+    MJTranscript_TranscriptID."Title" AS "Transcript",
     MJAIModel_AIModelID."Name" AS "AIModel",
     MJAIPromptRun_AIPromptRunID."RunName" AS "AIPromptRun"
 FROM
     "__mj"."TranscriptionRun" AS t
+LEFT OUTER JOIN
+    "__mj"."Transcript" AS MJTranscript_TranscriptID
+  ON
+    "t"."TranscriptID" = MJTranscript_TranscriptID."ID"
 LEFT OUTER JOIN
     "__mj"."AIModel" AS MJAIModel_AIModelID
   ON
@@ -16982,12 +17220,7 @@ END;
 $$ LANGUAGE plpgsql;
 GRANT EXECUTE ON FUNCTION "__mj"."spDeleteAIPrompt" TO "cdp_Developer";
 
--- Polymorphic FK auto-indexes matching EntityField.EntityIDFieldName metadata (parity with SQL Server)
-CREATE INDEX IF NOT EXISTS "IDX_AUTO_MJ_FKEY_Transcript_HostRecordID" ON __mj."Transcript" ("HostRecordID");
-CREATE INDEX IF NOT EXISTS "IDX_AUTO_MJ_FKEY_TranscriptSegment_SpeakerRecordID" ON __mj."TranscriptSegment" ("SpeakerRecordID");
-CREATE INDEX IF NOT EXISTS "IDX_AUTO_MJ_FKEY_NotetakerSession_HostRecordID" ON __mj."NotetakerSession" ("HostRecordID");
-CREATE INDEX IF NOT EXISTS "IDX_AUTO_MJ_FKEY_NotetakerSessionParticipant_ParticipantRecordID" ON __mj."NotetakerSessionParticipant" ("ParticipantRecordID");
-
+-- Polymorphic FK EntityIndex metadata (matching SQL Server V202612040600)
 INSERT INTO __mj."EntityIndex" ("ID", "EntityID", "Name", "IndexType", "NativeType", "IsUnique", "IsPrimaryKey", "IsClustered", "FilterDefinition", "HasExpressions", "Source", "Status", "Description")
 SELECT '2b9bfe6d-5956-420f-b3c4-066e137f7770', e."ID", 'IDX_AUTO_MJ_FKEY_Transcript_HostRecordID', 'BTree', 'btree', FALSE, FALSE, FALSE, NULL, FALSE, 'CodeGen', 'Active', NULL
 FROM __mj."Entity" e

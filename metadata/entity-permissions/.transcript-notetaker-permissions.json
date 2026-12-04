@@ -56,7 +56,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "81111e61-d3b2-48ef-a393-2a41babd52e5"
+      "ID": "81111E61-D3B2-48EF-A393-2A41BABD52E5"
     }
   },
   {
@@ -115,7 +115,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "d929c746-3c69-495b-a25e-4b0bfd913239"
+      "ID": "D929C746-3C69-495B-A25E-4B0BFD913239"
     }
   },
   {
@@ -173,7 +173,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "b6035e27-3a83-4605-9772-6b86ed60307b"
+      "ID": "B6035E27-3A83-4605-9772-6B86ED60307B"
     }
   },
   {
@@ -229,7 +229,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "c73a51b0-14e2-488e-964b-4f81b2c3e912"
+      "ID": "C73A51B0-14E2-488E-964B-4F81B2C3E912"
     }
   },
   {
@@ -289,7 +289,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "f2b9a4d1-7c38-4e15-a6d9-3e84c217f504"
+      "ID": "F2B9A4D1-7C38-4E15-A6D9-3E84C217F504"
     }
   },
   {
@@ -349,7 +349,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "4dd2ea12-9790-452f-8b3f-5f1ea4ad1d05"
+      "ID": "4DD2EA12-9790-452F-8B3F-5F1EA4AD1D05"
     }
   },
   {
@@ -409,7 +409,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "64fa30a3-228b-4bf9-abd2-ebc7abff1788"
+      "ID": "64FA30A3-228B-4BF9-ABD2-EBC7ABFF1788"
     }
   },
   {
@@ -469,7 +469,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "3993eeb6-4c2b-45ba-90f7-26b6496be5e8"
+      "ID": "3993EEB6-4C2B-45BA-90F7-26B6496BE5E8"
     }
   },
   {
@@ -529,7 +529,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "0a4e4a68-5846-4130-b17f-1357cd8e031f"
+      "ID": "0A4E4A68-5846-4130-B17F-1357CD8E031F"
     }
   }
 ]
