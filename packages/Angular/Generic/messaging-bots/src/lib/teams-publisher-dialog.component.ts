@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, Input, OnInit, Output, inject } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { LogError } from '@memberjunction/core';
 import { DEFAULT_ICON_ACCENT, IsHexColor, MessagingBotEngine } from '@memberjunction/core-entities';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MJButtonDirective, MJDialogActionsComponent, MJDialogComponent } from '@memberjunction/ng-ui-components';
@@ -34,7 +35,7 @@ let nextDialogID = 0;
             <span class="pd-hint" [id]="Id('PublisherName') + '-count'">{{ Values.PublisherName.length }} / {{ NameMaxLength }}</span>
           </span>
           <input class="mj-input pd-input" type="text" name="PublisherName" [id]="Id('PublisherName')"
-            [(ngModel)]="Values.PublisherName" (ngModelChange)="OnInput('PublisherName')" (blur)="Touch('PublisherName')"
+            [(ngModel)]="Values.PublisherName" (ngModelChange)="OnInput('PublisherName')" [disabled]="FieldsDisabled" (blur)="Touch('PublisherName')"
             [attr.aria-invalid]="ShowError('PublisherName') ? true : null"
             [attr.aria-describedby]="DescribedBy('PublisherName', Id('PublisherName') + '-count')" />
           @if (ShowError('PublisherName'); as error) { <span class="pd-error" [id]="ErrorId('PublisherName')">{{ error }}</span> }
@@ -44,28 +45,28 @@ let nextDialogID = 0;
           <div class="pd-field">
             <label [for]="Id('WebsiteURL')">Website URL</label>
             <input class="mj-input pd-input" type="url" name="WebsiteURL" [id]="Id('WebsiteURL')"
-              [(ngModel)]="Values.WebsiteURL" (ngModelChange)="OnInput('WebsiteURL')" (blur)="Touch('WebsiteURL')"
+              [(ngModel)]="Values.WebsiteURL" (ngModelChange)="OnInput('WebsiteURL')" [disabled]="FieldsDisabled" (blur)="Touch('WebsiteURL')"
               [attr.aria-invalid]="ShowError('WebsiteURL') ? true : null" [attr.aria-describedby]="DescribedBy('WebsiteURL')" />
             @if (ShowError('WebsiteURL'); as error) { <span class="pd-error" [id]="ErrorId('WebsiteURL')">{{ error }}</span> }
           </div>
           <div class="pd-field">
             <label [for]="Id('PrivacyURL')">Privacy URL</label>
             <input class="mj-input pd-input" type="url" name="PrivacyURL" [id]="Id('PrivacyURL')"
-              [(ngModel)]="Values.PrivacyURL" (ngModelChange)="OnInput('PrivacyURL')" (blur)="Touch('PrivacyURL')"
+              [(ngModel)]="Values.PrivacyURL" (ngModelChange)="OnInput('PrivacyURL')" [disabled]="FieldsDisabled" (blur)="Touch('PrivacyURL')"
               [attr.aria-invalid]="ShowError('PrivacyURL') ? true : null" [attr.aria-describedby]="DescribedBy('PrivacyURL')" />
             @if (ShowError('PrivacyURL'); as error) { <span class="pd-error" [id]="ErrorId('PrivacyURL')">{{ error }}</span> }
           </div>
           <div class="pd-field">
             <label [for]="Id('TermsURL')">Terms of use URL</label>
             <input class="mj-input pd-input" type="url" name="TermsURL" [id]="Id('TermsURL')"
-              [(ngModel)]="Values.TermsURL" (ngModelChange)="OnInput('TermsURL')" (blur)="Touch('TermsURL')"
+              [(ngModel)]="Values.TermsURL" (ngModelChange)="OnInput('TermsURL')" [disabled]="FieldsDisabled" (blur)="Touch('TermsURL')"
               [attr.aria-invalid]="ShowError('TermsURL') ? true : null" [attr.aria-describedby]="DescribedBy('TermsURL')" />
             @if (ShowError('TermsURL'); as error) { <span class="pd-error" [id]="ErrorId('TermsURL')">{{ error }}</span> }
           </div>
           <div class="pd-field">
             <label [for]="Id('DefaultTenantID')">Default tenant ID</label>
             <input class="mj-input pd-input pd-mono" type="text" name="DefaultTenantID" [id]="Id('DefaultTenantID')"
-              [(ngModel)]="Values.DefaultTenantID" (ngModelChange)="OnInput('DefaultTenantID')" (blur)="Touch('DefaultTenantID')"
+              [(ngModel)]="Values.DefaultTenantID" (ngModelChange)="OnInput('DefaultTenantID')" [disabled]="FieldsDisabled" (blur)="Touch('DefaultTenantID')"
               [attr.aria-invalid]="ShowError('DefaultTenantID') ? true : null"
               [attr.aria-describedby]="DescribedBy('DefaultTenantID', Id('DefaultTenantID') + '-hint')" />
             @if (ShowError('DefaultTenantID'); as error) { <span class="pd-error" [id]="ErrorId('DefaultTenantID')">{{ error }}</span> }
@@ -79,10 +80,10 @@ let nextDialogID = 0;
             @for (choice of ColorChoices; track choice.Value) {
               <button type="button" class="pd-swatch" [style.background]="choice.Value"
                 [attr.aria-label]="choice.Label + ' ' + choice.Value" [attr.aria-pressed]="IsChosenColor(choice.Value)"
-                (click)="ChooseColor(choice.Value)"></button>
+                [disabled]="FieldsDisabled" (click)="ChooseColor(choice.Value)"></button>
             }
             <input class="mj-input pd-input pd-mono pd-hex" type="text" name="AccentColor" placeholder="#RRGGBB"
-              aria-label="Hex color" [(ngModel)]="Values.AccentColor" (ngModelChange)="OnInput('AccentColor')" (blur)="Touch('AccentColor')"
+              aria-label="Hex color" [(ngModel)]="Values.AccentColor" (ngModelChange)="OnInput('AccentColor')" [disabled]="FieldsDisabled" (blur)="Touch('AccentColor')"
               [attr.aria-invalid]="ShowError('AccentColor') ? true : null" [attr.aria-describedby]="DescribedBy('AccentColor')" />
             <span class="pd-preview">
               <mj-messaging-bot-icon [View]="PreviewView" [Size]="40"></mj-messaging-bot-icon>
@@ -94,7 +95,7 @@ let nextDialogID = 0;
       </div>
 
       <mj-dialog-actions>
-        <button mjButton variant="primary" (click)="Save()" [disabled]="Saving || Errors.length > 0">Save</button>
+        <button mjButton variant="primary" (click)="Save()" [disabled]="Saving || FieldsDisabled || Errors.length > 0">Save</button>
         <button mjButton variant="secondary" (click)="Close()">Cancel</button>
         @if (FooterText; as text) { <span class="pd-footer-text" role="status">{{ text }}</span> }
       </mj-dialog-actions>
@@ -120,6 +121,7 @@ let nextDialogID = 0;
         width: 32px; height: 32px; padding: 0; cursor: pointer;
         border: 2px solid transparent; border-radius: var(--mj-radius-md); outline-offset: 2px;
       }
+      .pd-swatch:disabled { cursor: not-allowed; opacity: 0.5; }
       .pd-swatch[aria-pressed="true"] { border-color: var(--mj-text-primary); }
       .pd-swatch:focus-visible { outline: 2px solid var(--mj-border-focus); }
       .pd-hex { width: 110px; }
@@ -150,6 +152,8 @@ export class TeamsPublisherDialogComponent extends BaseAngularComponent implemen
     public Errors: PublisherFieldError[] = [];
     public Saving = false;
     public SaveFailed = false;
+    public Loading = false;
+    public LoadFailed = false;
     public readonly ColorChoices = ICON_COLOR_CHOICES;
     public readonly NameMaxLength = PUBLISHER_NAME_MAX_LENGTH;
 
@@ -172,8 +176,16 @@ export class TeamsPublisherDialogComponent extends BaseAngularComponent implemen
         return { Kind: 'FontAwesome', IconClass: 'fa-solid fa-robot', Background: IsHexColor(color) ? color : DEFAULT_ICON_ACCENT };
     }
 
-    /** The footer text: the save failure, or how many fields need a fix. */
+    /** True while the details load, or after the load failed. */
+    public get FieldsDisabled(): boolean {
+        return this.Loading || this.LoadFailed;
+    }
+
+    /** The footer text: the load or save failure, or how many fields need a fix. */
     public get FooterText(): string | null {
+        if (this.LoadFailed) {
+            return 'The publisher details could not be loaded.';
+        }
         if (this.SaveFailed) {
             return 'The save failed.';
         }
@@ -233,6 +245,9 @@ export class TeamsPublisherDialogComponent extends BaseAngularComponent implemen
     }
 
     public async Save(): Promise<void> {
+        if (this.FieldsDisabled) {
+            return;
+        }
         this.OnInput();
         if (this.Errors.length > 0) {
             return;
@@ -267,12 +282,26 @@ export class TeamsPublisherDialogComponent extends BaseAngularComponent implemen
         return MessagingBotEngine.GetProviderInstance(this.ProviderToUse, MessagingBotEngine) as MessagingBotEngine;
     }
 
+    /** Loads the saved details. On a failure the form stays empty and disabled. */
     private async load(): Promise<void> {
-        const provider = this.ProviderToUse;
-        await this.botEngine.Config(false, undefined, provider);
-        this.Values = PublisherFormFrom(this.botEngine.TeamsPublisherDetails);
-        this.SaveFailed = false;
         this.touched.clear();
-        this.OnInput();
+        this.SaveFailed = false;
+        this.LoadFailed = false;
+        this.Loading = true;
+        this.Values = PublisherFormFrom(null);
+        this.Errors = [];
+        this.cdr.markForCheck();
+        try {
+            const provider = this.ProviderToUse;
+            await this.botEngine.Config(false, undefined, provider);
+            this.Values = PublisherFormFrom(this.botEngine.TeamsPublisherDetails);
+            this.Errors = CheckPublisherForm(this.Values);
+        } catch (error) {
+            LogError('The Teams publisher details could not be loaded.', null, error);
+            this.LoadFailed = true;
+        } finally {
+            this.Loading = false;
+            this.cdr.markForCheck();
+        }
     }
 }
