@@ -53,6 +53,8 @@ export interface RubricEvaluatorSettings {
     Mode?: RubricPromptMode;
     /** LLM only. Runs the rubric this many times and keeps each criterion's median level. */
     Samples?: number;
+    /** LLM only. Maximum character budget for the rendered subject message. Defaults to `RUBRIC_SUBJECT_BUDGET`. */
+    SubjectBudget?: number;
     /** Settings for a custom evaluator, keyed by its evaluator name. */
     Extensions?: Record<string, RubricJsonValue>;
 }
