@@ -1,0 +1,78 @@
+import { describe, expect, it } from 'vitest';
+import { BuildBotRows, EndpointFor, LiveState, MAIN_BOT_AGENT_LABEL, SetupCounts, type BotRowContext, type BotRowInput } from './bot-row-view';
+
+const SAGE_AGENT = 'AAAAAAAA-0000-0000-0000-000000000001';
+
+function bot(overrides: Partial<BotRowInput> = {}): BotRowInput {
+    return { ID: 'B1', Name: 'Sage', AgentID: SAGE_AGENT, Path: 'sage', Status: 'Active', AppVersion: '1.0.3', SendsFiles: false, ...overrides };
+}
+
+function context(overrides: Partial<BotRowContext> = {}): BotRowContext {
+    return { EndpointBaseURL: 'https://api.example.org/webhook/teams', States: [], AgentName: () => 'Sage', CanUpdate: true, CanDelete: true, ...overrides };
+}
+
+describe('LiveState', () => {
+    it('uses the server state of the bot path', () => {
+        expect(LiveState(bot(), [{ Path: 'sage', State: 'Running' }])).toEqual({ State: 'Running', Reason: null });
+        expect(LiveState(bot(), [{ Path: 'sage', State: 'Failed', Reason: 'The login failed.' }])).toEqual({ State: 'Failed', Reason: 'The login failed.' });
+    });
+
+    it('matches the main bot by a null path', () => {
+        expect(LiveState(bot({ AgentID: null, Path: null }), [{ Path: 'sage', State: 'Failed' }, { Path: null, State: 'Running' }]).State).toBe('Running');
+    });
+
+    it('shows a disabled record as disabled, whatever the server says', () => {
+        expect(LiveState(bot({ Status: 'Disabled' }), [{ Path: 'sage', State: 'Running' }]).State).toBe('Disabled');
+    });
+
+    it('shows Active when the server gave no state', () => {
+        expect(LiveState(bot(), [])).toEqual({ State: 'Active', Reason: null });
+    });
+});
+
+describe('BuildBotRows', () => {
+    it('puts the main bot first, then sorts by name', () => {
+        const rows = BuildBotRows([bot({ ID: 'B2', Name: 'Zed' }), bot({ ID: 'M', Name: 'MJ Bot', AgentID: null, Path: null }), bot({ ID: 'B1', Name: 'Ada' })], context());
+        expect(rows.map((row) => row.ID)).toEqual(['M', 'B1', 'B2']);
+        expect(rows[0].AgentLabel).toBe(MAIN_BOT_AGENT_LABEL);
+        expect(rows[0].IsMain).toBe(true);
+    });
+
+    it('shows Fix login and all actions for a failed bot of a user who can change bots', () => {
+        const [row] = BuildBotRows([bot()], context({ States: [{ Path: 'sage', State: 'Failed', Reason: 'Bad secret' }] }));
+        expect(row.ShowFixLogin).toBe(true);
+        expect(row.Reason).toBe('Bad secret');
+        expect(row.MenuActions).toEqual(['Edit', 'CopyEndpoint', 'Download', 'ToggleStatus', 'Delete']);
+        expect(row.ToggleLabel).toBe('Disable');
+        expect(row.EndpointURL).toBe('https://api.example.org/webhook/teams/sage');
+    });
+
+    it('gives a read-only user only Copy endpoint URL and no Fix login', () => {
+        const [row] = BuildBotRows([bot()], context({ CanUpdate: false, CanDelete: false, States: [{ Path: 'sage', State: 'Failed' }] }));
+        expect(row.MenuActions).toEqual(['CopyEndpoint']);
+        expect(row.ShowFixLogin).toBe(false);
+    });
+
+    it('offers Enable for a disabled bot, and no Copy when Teams is off', () => {
+        const [row] = BuildBotRows([bot({ Status: 'Disabled' })], context({ EndpointBaseURL: null }));
+        expect(row.ToggleLabel).toBe('Enable');
+        expect(row.EndpointURL).toBeNull();
+        expect(row.MenuActions).not.toContain('CopyEndpoint');
+    });
+});
+
+describe('EndpointFor', () => {
+    it('adds the path to the base URL', () => {
+        expect(EndpointFor('https://a.org/webhook/teams/', 'sage')).toBe('https://a.org/webhook/teams/sage');
+        expect(EndpointFor('https://a.org/webhook/teams', null)).toBe('https://a.org/webhook/teams');
+        expect(EndpointFor(null, 'sage')).toBeNull();
+    });
+});
+
+describe('SetupCounts', () => {
+    it('counts running bots and failed bots', () => {
+        const rows = BuildBotRows([bot({ ID: 'A', Path: 'a' }), bot({ ID: 'B', Path: 'b' }), bot({ ID: 'C', Path: 'c', Status: 'Disabled' })],
+            context({ States: [{ Path: 'a', State: 'Running' }, { Path: 'b', State: 'Failed' }] }));
+        expect(SetupCounts(rows)).toEqual({ Running: 1, NeedAttention: 1 });
+    });
+});

@@ -166,3 +166,34 @@ export function DeleteResultMessage(result: Pick<RemoteOpResult<MessagingBotsDel
     }
     return result.Output?.Deleted === false ? 'The bot was not found. Another user may have deleted it.' : null;
 }
+
+const COMPARED_TEXT_FIELDS: readonly ('AppID' | 'ShortName' | 'ShortDescription' | 'FullDescription')[] = [
+    'AppID',
+    'ShortName',
+    'ShortDescription',
+    'FullDescription',
+];
+
+function sameScopes(a: readonly TeamsAppScope[], b: readonly TeamsAppScope[]): boolean {
+    const setA = new Set(a);
+    const setB = new Set(b);
+    return setA.size === setB.size && [...setA].every((scope) => setB.has(scope));
+}
+
+/** The number of changed fields. A typed tenant or secret counts as a change, because the saved values are not shown. */
+export function ChangedFieldCount(initial: MessagingBotFormValues, current: MessagingBotFormValues): number {
+    let count = COMPARED_TEXT_FIELDS.filter((field) => initial[field].trim() !== current[field].trim()).length;
+    if (!sameScopes(initial.Scopes, current.Scopes)) {
+        count++;
+    }
+    if (initial.SendArtifactFiles !== current.SendArtifactFiles) {
+        count++;
+    }
+    if (current.TenantID.trim()) {
+        count++;
+    }
+    if (current.ClientSecret.trim()) {
+        count++;
+    }
+    return count;
+}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { MessagingBotRow } from '@memberjunction/core-entities';
-import { CheckBotForm, DeleteResultMessage, EditBotForm, EndpointPreview, NewBotForm, ToSaveInput, UnplacedErrors } from './messaging-bot-form';
+import { ChangedFieldCount, CheckBotForm, DeleteResultMessage, EditBotForm, EndpointPreview, NewBotForm, ToSaveInput, UnplacedErrors } from './messaging-bot-form';
 
 const APP_ID = '11111111-2222-3333-4444-555555555555';
 const TENANT_ID = '22222222-3333-4444-5555-666666666666';
@@ -90,5 +90,15 @@ describe('UnplacedErrors', () => {
 describe('DeleteResultMessage', () => {
     it('says that the bot was not found when the delete removed nothing', () => {
         expect(DeleteResultMessage({ Success: true, Output: { Deleted: false } })).toBe('The bot was not found. Another user may have deleted it.');
+    });
+});
+
+describe('ChangedFieldCount', () => {
+    it('counts the changed fields, and a typed secret or tenant as a change', () => {
+        const initial = EditBotForm({ ID: 'B1', AgentID: null, Name: 'MJ Bot', AppID: 'A', AppSettingsObject: { ShortName: 'MJ' } });
+        expect(ChangedFieldCount(initial, initial)).toBe(0);
+        expect(ChangedFieldCount(initial, { ...initial, ShortName: 'MJ 2', ClientSecret: 's' })).toBe(2);
+        expect(ChangedFieldCount(initial, { ...initial, Scopes: ['personal'] })).toBe(1);
+        expect(ChangedFieldCount(initial, { ...initial, SendArtifactFiles: true })).toBe(1);
     });
 });
