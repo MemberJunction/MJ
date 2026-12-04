@@ -248,7 +248,7 @@ import {
     WorkOSProvider,
 } from '@memberjunction/auth-providers';
 
-// @memberjunction/core-entities (577 classes)
+// @memberjunction/core-entities (575 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -396,6 +396,7 @@ import {
     MJActionResultCodeEntity,
     MJAgentChannelEntity,
     MJAgentChannelParticipantEntity,
+    MJAgentDecisionLogEntity,
     MJApplicationEntity,
     MJApplicationEntityEntity,
     MJApplicationRoleEntity,
@@ -574,6 +575,7 @@ import {
     MJExplorerNavigationItemEntity,
     MJExternalDataSourceEntity,
     MJExternalDataSourceTypeEntity,
+    MJFeaturePipelineRederivationLeaseEntity,
     MJFeaturePipelineTypeEntity,
     MJFeaturePipelineVersionEntity,
     MJFeatureValueCacheEntity,
@@ -597,14 +599,8 @@ import {
     MJGraphEdgeTypeEndpointEntity,
     MJGraphEdgeTypeEntity,
     MJGraphEntity,
-    MJGraphExtractionEvaluationItemEntity,
-    MJGraphExtractionEvaluationRunEntity,
     MJGraphLinkEntity,
-    MJGraphMetricTriggerEntity,
-    MJGraphMetricTriggerEventEntity,
     MJGraphPermissionEntity,
-    MJGraphScorecardMeasureEntity,
-    MJGraphScorecardRunEntity,
     MJGraphTypeEntity,
     MJIdentityClaimEntity,
     MJIdentityClaimTypeEntity,
@@ -640,6 +636,7 @@ import {
     MJMLAlgorithmEntity,
     MJMLAlgorithmUseCaseEntity,
     MJMLAlgorithmUseCaseRankingEntity,
+    MJMLBuildApprovalClaimEntity,
     MJMLEvaluationProtocolEntity,
     MJMLModelEntity,
     MJMLModelPublishRecordEntity,
@@ -648,6 +645,7 @@ import {
     MJMLOutputBindingEntity,
     MJMLPredictionUnitEntity,
     MJMLScoringRunEntity,
+    MJMLSearchStrategyComparisonEntity,
     MJMLTrainingPipelineEntity,
     MJMLTrainingRunEntity,
     MJMLTrainingSnapshotEntity,
@@ -1615,7 +1613,7 @@ import {
     UserRoutineDispatcherDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (123 classes)
+// @memberjunction/core-entities-server (124 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1703,6 +1701,7 @@ import {
     MJMLModelScoringBindingEntityServer,
     MJMLOutputBindingEntityServer,
     MJMLPredictionUnitEntityServer,
+    MJMLSearchStrategyComparisonEntityServer,
     MJMLTrainingPipelineEntityServer,
     MJMLTrainingSnapshotEntityServer,
     MJMaterializedResultEntityServer,
@@ -1751,35 +1750,6 @@ import {
     TimelineRelatedEntityGenerator,
 } from '@memberjunction/codegen-lib';
 
-// @memberjunction/predictive-studio (25 classes)
-import {
-    MLModelInferenceProcessor,
-    MLModelScoreEnricher,
-    PredictiveStudioControlExperimentSessionServerOperation,
-    PredictiveStudioCreateScoringProcessServerOperation,
-    PredictiveStudioGetModelEvidenceServerOperation,
-    PredictiveStudioMigratePipelinesAction,
-    PredictiveStudioMigratePreGateModelsServerOperation,
-    PredictiveStudioModelDevAgent,
-    PredictiveStudioModelMonitoringJobDriver,
-    PredictiveStudioPipelineBuilderAgent,
-    PredictiveStudioPredictionRetentionJobDriver,
-    PredictiveStudioPromoteModelAction,
-    PredictiveStudioPromoteModelServerOperation,
-    PredictiveStudioRegistryCheckJobDriver,
-    PredictiveStudioRunExperimentAction,
-    PredictiveStudioRunFeaturePipelineServerOperation,
-    PredictiveStudioRunModelMonitoringServerOperation,
-    PredictiveStudioScheduleModelScoringAction,
-    PredictiveStudioScoreRecordSetAction,
-    PredictiveStudioScoreRecordSetServerOperation,
-    PredictiveStudioSignOffModelServerOperation,
-    PredictiveStudioStartExperimentSessionServerOperation,
-    PredictiveStudioTrainModelAction,
-    PredictiveStudioTrainModelServerOperation,
-    PredictiveStudioWithdrawScoringBindingServerOperation,
-} from '@memberjunction/predictive-studio';
-
 // @memberjunction/scheduling-actions (6 classes)
 import {
     CreateScheduledJobAction,
@@ -1811,6 +1781,40 @@ import {
     LLMFeaturePipelineDriver,
     StewardFeaturePipelineVersionAction,
 } from '@memberjunction/feature-pipelines-engine';
+
+// @memberjunction/predictive-studio (30 classes)
+import {
+    DraftEvaluationProtocolAction,
+    DraftPredictionUnitAction,
+    MLModelInferenceProcessor,
+    MLModelScoreEnricher,
+    PredictiveStudioAgentEvalDriver,
+    PredictiveStudioAgentNoteSweepJobDriver,
+    PredictiveStudioControlExperimentSessionServerOperation,
+    PredictiveStudioCreateScoringProcessServerOperation,
+    PredictiveStudioGetModelEvidenceServerOperation,
+    PredictiveStudioMigratePipelinesAction,
+    PredictiveStudioMigratePreGateModelsServerOperation,
+    PredictiveStudioModelDevAgent,
+    PredictiveStudioModelMonitoringJobDriver,
+    PredictiveStudioPipelineBuilderAgent,
+    PredictiveStudioPredictionRetentionJobDriver,
+    PredictiveStudioPromoteModelAction,
+    PredictiveStudioPromoteModelServerOperation,
+    PredictiveStudioRegistryCheckJobDriver,
+    PredictiveStudioRunExperimentAction,
+    PredictiveStudioRunFeaturePipelineServerOperation,
+    PredictiveStudioRunModelMonitoringServerOperation,
+    PredictiveStudioScheduleModelScoringAction,
+    PredictiveStudioScoreRecordSetAction,
+    PredictiveStudioScoreRecordSetServerOperation,
+    PredictiveStudioSignOffModelServerOperation,
+    PredictiveStudioStartExperimentSessionServerOperation,
+    PredictiveStudioTrainModelAction,
+    PredictiveStudioTrainModelServerOperation,
+    PredictiveStudioWithdrawScoringBindingServerOperation,
+    ProfilePredictionTargetAction,
+} from '@memberjunction/predictive-studio';
 
 // @memberjunction/testing-integration (1 classes)
 import {
@@ -2365,6 +2369,7 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJActionResultCodeEntity,
     MJAgentChannelEntity,
     MJAgentChannelParticipantEntity,
+    MJAgentDecisionLogEntity,
     MJApplicationEntity,
     MJApplicationEntityEntity,
     MJApplicationRoleEntity,
@@ -2541,12 +2546,13 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJExperimentSessionEntity,
     MJExperimentSessionIterationEntity,
     MJExplorerNavigationItemEntity,
-    MJExternalDataSourceEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJExternalDataSourceEntity,
     MJExternalDataSourceTypeEntity,
+    MJFeaturePipelineRederivationLeaseEntity,
     MJFeaturePipelineTypeEntity,
     MJFeaturePipelineVersionEntity,
     MJFeatureValueCacheEntity,
@@ -2570,14 +2576,8 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJGraphEdgeTypeEndpointEntity,
     MJGraphEdgeTypeEntity,
     MJGraphEntity,
-    MJGraphExtractionEvaluationItemEntity,
-    MJGraphExtractionEvaluationRunEntity,
     MJGraphLinkEntity,
-    MJGraphMetricTriggerEntity,
-    MJGraphMetricTriggerEventEntity,
     MJGraphPermissionEntity,
-    MJGraphScorecardMeasureEntity,
-    MJGraphScorecardRunEntity,
     MJGraphTypeEntity,
     MJIdentityClaimEntity,
     MJIdentityClaimTypeEntity,
@@ -2613,6 +2613,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJMLAlgorithmEntity,
     MJMLAlgorithmUseCaseEntity,
     MJMLAlgorithmUseCaseRankingEntity,
+    MJMLBuildApprovalClaimEntity,
     MJMLEvaluationProtocolEntity,
     MJMLModelEntity,
     MJMLModelPublishRecordEntity,
@@ -2621,6 +2622,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJMLOutputBindingEntity,
     MJMLPredictionUnitEntity,
     MJMLScoringRunEntity,
+    MJMLSearchStrategyComparisonEntity,
     MJMLTrainingPipelineEntity,
     MJMLTrainingRunEntity,
     MJMLTrainingSnapshotEntity,
@@ -2746,12 +2748,12 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJTestRunFeedbackEntity,
     MJTestRunOutputEntity,
     MJTestRunOutputTypeEntity,
+    MJTestSuiteEntity,
+    MJTestSuiteRunEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
-    MJTestSuiteEntity,
-    MJTestSuiteRunEntity,
     MJTestSuiteTestEntity,
     MJTestTypeEntity,
     MJThemeEntity,
@@ -2950,12 +2952,12 @@ const CLASS_REGISTRATIONS_3: any[] = [
     LinkedInSearchPostsAction,
     SearchVideosAction,
     TwitterCreateThreadAction,
+    TwitterCreateTweetAction,
+    TwitterDeleteTweetAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
-    TwitterCreateTweetAction,
-    TwitterDeleteTweetAction,
     TwitterGetAnalyticsAction,
     TwitterGetMentionsAction,
     TwitterGetTimelineAction,
@@ -3154,12 +3156,12 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AgentSubAgentHelper,
     ArtifactWorkspaceChannelServer,
     CSVToolLibrary,
+    ChatStepHandler,
+    ClientContextChannelServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
-    ChatStepHandler,
-    ClientContextChannelServer,
     ClientOnlyChannelServer,
     ClientToolsStepHandler,
     DataSnapshotToolLibrary,
@@ -3358,12 +3360,12 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJEntityEntityServer,
     MJEntityFieldPermissionEntityServer,
     MJEntityFormContributionEntityServer,
+    MJEntityFormOverrideEntityServer,
+    MJFieldSuggestionEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
-    MJEntityFormOverrideEntityServer,
-    MJFieldSuggestionEntityServer,
     MJFileEntityServer,
     MJGraphConceptEntityServer,
     MJGraphEdgeEntityServer,
@@ -3380,6 +3382,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJMLModelScoringBindingEntityServer,
     MJMLOutputBindingEntityServer,
     MJMLPredictionUnitEntityServer,
+    MJMLSearchStrategyComparisonEntityServer,
     MJMLTrainingPipelineEntityServer,
     MJMLTrainingSnapshotEntityServer,
     MJMaterializedResultEntityServer,
@@ -3422,8 +3425,28 @@ const CLASS_REGISTRATIONS_6: any[] = [
     PostgreSQLCodeGenProvider,
     SQLServerCodeGenProvider,
     TimelineRelatedEntityGenerator,
+    CreateScheduledJobAction,
+    DeleteScheduledJobAction,
+    ExecuteScheduledJobNowAction,
+    GetScheduledJobStatisticsAction,
+    QueryScheduledJobsAction,
+    UpdateScheduledJobAction,
+    AgentEvalDriver,
+    DecisionEvalDriver,
+    PromptEvalDriver,
+    RubricCalibrationTestDriver,
+    ComputerUseAction,
+    ComputerUseTestDriver,
+    DecisionFeaturePipelineDriver,
+    FeaturePipelineGoldenSetDriver,
+    LLMFeaturePipelineDriver,
+    StewardFeaturePipelineVersionAction,
+    DraftEvaluationProtocolAction,
+    DraftPredictionUnitAction,
     MLModelInferenceProcessor,
     MLModelScoreEnricher,
+    PredictiveStudioAgentEvalDriver,
+    PredictiveStudioAgentNoteSweepJobDriver,
     PredictiveStudioControlExperimentSessionServerOperation,
     PredictiveStudioCreateScoringProcessServerOperation,
     PredictiveStudioGetModelEvidenceServerOperation,
@@ -3447,22 +3470,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     PredictiveStudioTrainModelAction,
     PredictiveStudioTrainModelServerOperation,
     PredictiveStudioWithdrawScoringBindingServerOperation,
-    CreateScheduledJobAction,
-    DeleteScheduledJobAction,
-    ExecuteScheduledJobNowAction,
-    GetScheduledJobStatisticsAction,
-    QueryScheduledJobsAction,
-    UpdateScheduledJobAction,
-    AgentEvalDriver,
-    DecisionEvalDriver,
-    PromptEvalDriver,
-    RubricCalibrationTestDriver,
-    ComputerUseAction,
-    ComputerUseTestDriver,
-    DecisionFeaturePipelineDriver,
-    FeaturePipelineGoldenSetDriver,
-    LLMFeaturePipelineDriver,
-    StewardFeaturePipelineVersionAction,
+    ProfilePredictionTargetAction,
     IntegrationTestDriver,
     DockerRenderDriver,
     LocalWorkerRenderDriver,
@@ -3558,14 +3566,14 @@ const CLASS_REGISTRATIONS_6: any[] = [
     GetActiveFormForEntityAction,
     GetAgentChannelAction,
     GetArchitectureDiagramReferenceAction,
-    GetDefaultFormScaffoldForEntityAction,
-    GetDownloadUrlAction,
-    GetEntityDetailsAction,
-    GetEntityListAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    GetDefaultFormScaffoldForEntityAction,
+    GetDownloadUrlAction,
+    GetEntityDetailsAction,
+    GetEntityListAction,
     GetEntitySchemaForFormAction,
     GetFileContentAction,
     GetFormCompositionForEntityAction,
@@ -3762,7 +3770,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1578;
+export const CLASS_REGISTRATIONS_COUNT = 1582;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
@@ -3886,11 +3894,11 @@ export const CLASS_REGISTRATIONS_PACKAGES = [
     '@memberjunction/scheduling-engine',
     '@memberjunction/core-entities-server',
     '@memberjunction/codegen-lib',
-    '@memberjunction/predictive-studio',
     '@memberjunction/scheduling-actions',
     '@memberjunction/testing-engine',
     '@memberjunction/computer-use-engine',
     '@memberjunction/feature-pipelines-engine',
+    '@memberjunction/predictive-studio',
     '@memberjunction/testing-integration',
     '@memberjunction/video-studio',
     '@memberjunction/web-search-engine',

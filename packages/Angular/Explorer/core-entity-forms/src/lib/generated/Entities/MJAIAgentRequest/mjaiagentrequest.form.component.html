@@ -283,25 +283,50 @@
         }
     </mj-collapsible-panel>
 
-    <!-- Graph Extraction Evaluation Runs Section -->
+    <!-- Agent Decision Logs Section -->
     <mj-collapsible-panel
-        SectionKey="mJGraphExtractionEvaluationRuns"
-        SectionName="Graph Extraction Evaluation Runs"
-        Icon="fa-solid fa-chart-line"
+        SectionKey="mJAgentDecisionLogs"
+        SectionName="Agent Decision Logs"
+        Icon="fa-solid fa-history"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
-        [BadgeCount]="GetSectionRowCount('mJGraphExtractionEvaluationRuns')"
+        [BadgeCount]="GetSectionRowCount('mJAgentDecisionLogs')"
         [DefaultExpanded]="false">
         @if (record.IsSaved) {
         <div>
             <mj-explorer-entity-data-grid
-                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Graph Extraction Evaluation Runs','AuditRequestID')"
-                [NewRecordValues]="NewRecordValues('MJ: Graph Extraction Evaluation Runs','AuditRequestID')"
-                [AllowLoad]="IsSectionExpanded('mJGraphExtractionEvaluationRuns')"
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Agent Decision Logs','BuildApprovalRequestID')"
+                [NewRecordValues]="NewRecordValues('MJ: Agent Decision Logs','BuildApprovalRequestID')"
+                [AllowLoad]="IsSectionExpanded('mJAgentDecisionLogs')"
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
-                (AfterDataLoad)="SetSectionRowCount('mJGraphExtractionEvaluationRuns', $event.totalRowCount)"
+                (AfterDataLoad)="SetSectionRowCount('mJAgentDecisionLogs', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- ML Build Approval Claims Section -->
+    <mj-collapsible-panel
+        SectionKey="mJMLBuildApprovalClaims"
+        SectionName="ML Build Approval Claims"
+        Icon="fa-solid fa-shield-alt"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJMLBuildApprovalClaims')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: ML Build Approval Claims','AgentRequestID')"
+                [NewRecordValues]="NewRecordValues('MJ: ML Build Approval Claims','AgentRequestID')"
+                [AllowLoad]="IsSectionExpanded('mJMLBuildApprovalClaims')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJMLBuildApprovalClaims', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

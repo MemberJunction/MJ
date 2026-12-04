@@ -20,6 +20,7 @@ interface Declaration {
 describe('dashboard viewer stylesheet: Golden Layout part tabs', () => {
     let styleElement: HTMLStyleElement;
     let rules: CSSStyleRule[];
+    let mediaRules: CSSMediaRule[];
 
     beforeAll(() => {
         styleElement = document.createElement('style');
@@ -30,6 +31,7 @@ describe('dashboard viewer stylesheet: Golden Layout part tabs', () => {
             throw new Error('jsdom did not parse the viewer stylesheet');
         }
         rules = Array.from(sheet.cssRules).filter((rule): rule is CSSStyleRule => 'selectorText' in rule);
+        mediaRules = Array.from(sheet.cssRules).filter((rule): rule is CSSMediaRule => 'media' in rule && 'cssRules' in rule);
     });
 
     afterAll(() => {
@@ -221,6 +223,7 @@ describe('dashboard viewer stylesheet: Golden Layout part tabs', () => {
         const rawColorPattern = /#[0-9a-f]{3,8}\b|\b(?:rgb|rgba|hsl|hsla)\s*\(/i;
         const newSelectors = [
             '.card-grid-move-pill',
+            '.card-grid-sr-only',
             '.card-grid-drop-blueprint',
             '.card-grid-drop-blueprint__pill',
             '.card-grid-drop-blueprint__size',
@@ -251,5 +254,42 @@ describe('dashboard viewer stylesheet: Golden Layout part tabs', () => {
                 expect(rawColorPattern.test(rule.style.cssText), `raw color in ${sel}: ${rule.style.cssText}`).toBe(false);
             }
         }
+    });
+
+    it('sizes .card-grid-move-pill >= 24px on desktop and >= 44px on mobile/coarse pointers, and visually hides .card-grid-sr-only', () => {
+        const desktopWidth = Number.parseFloat(declared('.card-grid-move-pill', 'width')?.Value ?? '0');
+        const desktopHeight = Number.parseFloat(declared('.card-grid-move-pill', 'height')?.Value ?? '0');
+        expect(desktopWidth).toBeGreaterThanOrEqual(24);
+        expect(desktopHeight).toBeGreaterThanOrEqual(24);
+
+        const mobileClassWidth = Number.parseFloat(declared('.card-grid-container--mobile .card-grid-move-pill', 'width')?.Value ?? '0');
+        const mobileClassHeight = Number.parseFloat(declared('.card-grid-container--mobile .card-grid-move-pill', 'height')?.Value ?? '0');
+        expect(mobileClassWidth).toBeGreaterThanOrEqual(44);
+        expect(mobileClassHeight).toBeGreaterThanOrEqual(44);
+
+        const declaredInMedia = (conditionPart: string, selector: string, property: string): number => {
+            const matchingMedia = mediaRules.filter(m => m.conditionText?.includes(conditionPart) || m.media.mediaText.includes(conditionPart));
+            let val = 0;
+            for (const media of matchingMedia) {
+                const nested = Array.from(media.cssRules).filter((r): r is CSSStyleRule => 'selectorText' in r);
+                for (const r of nested) {
+                    if (selectorsOf(r).includes(selector)) {
+                        const raw = r.style.getPropertyValue(property);
+                        if (raw) val = Number.parseFloat(raw);
+                    }
+                }
+            }
+            return val;
+        };
+
+        expect(declaredInMedia('pointer: coarse', '.card-grid-move-pill', 'width')).toBeGreaterThanOrEqual(44);
+        expect(declaredInMedia('pointer: coarse', '.card-grid-move-pill', 'height')).toBeGreaterThanOrEqual(44);
+        expect(declaredInMedia('max-width: 768px', '.card-grid-move-pill', 'width')).toBeGreaterThanOrEqual(44);
+        expect(declaredInMedia('max-width: 768px', '.card-grid-move-pill', 'height')).toBeGreaterThanOrEqual(44);
+
+        expect(declared('.card-grid-sr-only', 'position')?.Value).toBe('absolute');
+        expect(declared('.card-grid-sr-only', 'width')?.Value).toBe('1px');
+        expect(declared('.card-grid-sr-only', 'height')?.Value).toBe('1px');
+        expect(declared('.card-grid-sr-only', 'overflow')?.Value).toBe('hidden');
     });
 });

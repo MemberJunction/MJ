@@ -1150,25 +1150,25 @@
         }
     </mj-collapsible-panel>
 
-    <!-- Graph Extraction Evaluation Items Section -->
+    <!-- Agent Decision Logs Section -->
     <mj-collapsible-panel
-        SectionKey="mJGraphExtractionEvaluationItems"
-        SectionName="Graph Extraction Evaluation Items"
-        Icon="fa-solid fa-chart-bar"
+        SectionKey="mJAgentDecisionLogs"
+        SectionName="Agent Decision Logs"
+        Icon="fa-solid fa-history"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
-        [BadgeCount]="GetSectionRowCount('mJGraphExtractionEvaluationItems')"
+        [BadgeCount]="GetSectionRowCount('mJAgentDecisionLogs')"
         [DefaultExpanded]="false">
         @if (record.IsSaved) {
         <div>
             <mj-explorer-entity-data-grid
-                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Graph Extraction Evaluation Items','PromptRunID')"
-                [NewRecordValues]="NewRecordValues('MJ: Graph Extraction Evaluation Items','PromptRunID')"
-                [AllowLoad]="IsSectionExpanded('mJGraphExtractionEvaluationItems')"
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Agent Decision Logs','PromptRunID')"
+                [NewRecordValues]="NewRecordValues('MJ: Agent Decision Logs','PromptRunID')"
+                [AllowLoad]="IsSectionExpanded('mJAgentDecisionLogs')"
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
-                (AfterDataLoad)="SetSectionRowCount('mJGraphExtractionEvaluationItems', $event.totalRowCount)"
+                (AfterDataLoad)="SetSectionRowCount('mJAgentDecisionLogs', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>
