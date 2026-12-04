@@ -773,12 +773,14 @@ async function settleCanonProposalInternal(
         );
     }
 
-    // Finding 1248: reload the stored proposal as the system user (when available) before parsing
+    // Findings 1248 & ADV-3: reload the stored proposal as the system user before parsing
     // `ProposedPayload` or checking proposer identity so a caller who loaded a redacted contradiction
     // proposal (Decision A69) never feeds a stripped payload into settlement/materialization.
     let unredactedProposal: MJAIAgentLearningCycleProposalEntity | null = null;
+    const hasProposalEntityMetadata =
+        typeof provider.GetEntityObject === 'function' && Boolean(provider.EntityByName?.(PROPOSAL_LEDGER_ENTITY));
     const systemReadUser = await resolveSystemUser(provider);
-    if (systemReadUser && typeof provider.GetEntityObject === 'function' && provider.EntityByName?.(PROPOSAL_LEDGER_ENTITY)) {
+    if (systemReadUser && hasProposalEntityMetadata) {
         const candidate = await provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(
             PROPOSAL_LEDGER_ENTITY,
             systemReadUser,
@@ -786,6 +788,14 @@ async function settleCanonProposalInternal(
         if (await candidate.InnerLoad(CompositeKey.FromID(proposal.ID))) { // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
             unredactedProposal = candidate;
         }
+    }
+    const isContradictionProposal = proposal.ProposalType === 'Resolve Graph Contradiction';
+    const isVisiblyRedacted =
+        proposal.Title == null && proposal.Claim == null && proposal.Rationale == null;
+    if (unredactedProposal === null && isContradictionProposal && (isVisiblyRedacted || hasProposalEntityMetadata)) {
+        throw new Error(
+            `Refusing to settle contradiction proposal '${proposal.ID}': unable to reload authoritative unredacted proposal as the system user.`,
+        );
     }
 
     const authoritativePayloadText = unredactedProposal?.ProposedPayload ?? proposal.ProposedPayload;

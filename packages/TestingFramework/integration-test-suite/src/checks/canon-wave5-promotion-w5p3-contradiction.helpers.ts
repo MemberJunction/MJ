@@ -744,5 +744,47 @@ async function verifyA69RestrictedContradictionBlanking(
     AssertEqual(storedAttrs['higherAuthorityNote'], secretAuthorityNote, 'A69 (F1248): stored DB higherAuthorityNote must NOT be wiped by redacted Steward Save');
     Assert(typeof storedAttrs['ReviewedByUserID'] === 'string', 'A69 (F1248): ReviewedByUserID must be stamped on stored DB row');
     Assert(storedAttrs['conceptContentFingerprints'] != null, 'A69 (F1248): conceptContentFingerprints must be stamped on stored DB row');
+
+    // Reset edge back to Proposed as Owner so step 2c can exercise proposal-level SettleCanonProposal('Rejected')
+    verifyStored.Status = 'Proposed';
+    Assert(await verifyStored.Save(), `A69 (ADV-2): Owner resetting edge to Proposed failed: ${verifyStored.LatestResult?.CompleteMessage ?? ''}`);
+
+    // 2c. Findings 1248(c) & ADV-2: proposal-side live proof — redacted Steward loads the contradiction proposal via
+    // InnerLoad (receiving redacted Title/Claim/Rationale=null & stripped ProposedPayload), settles it Rejected via
+    // SettleCanonProposal (driving MJAIAgentLearningCycleProposalEntityServer.Save()), and verifies stored DB row
+    // retained FULL unredacted Title, Claim, Rationale, and ProposedPayload (including secretAuthorityNote)!
+    const redactedProposal = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(
+        PROPOSAL_LEDGER_ENTITY,
+        fixture.Steward,
+    );
+    Assert(await redactedProposal.InnerLoad(CompositeKey.FromID(a69Match.ProposalID)), 'A69 (ADV-2): redacted Steward must load contradiction proposal'); // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
+    AssertEqual(redactedProposal.Title, null, 'A69 (ADV-2): Steward proposal InnerLoad must redact Title');
+    AssertEqual(redactedProposal.Claim, null, 'A69 (ADV-2): Steward proposal InnerLoad must redact Claim');
+    AssertEqual(redactedProposal.Rationale, null, 'A69 (ADV-2): Steward proposal InnerLoad must redact Rationale');
+    Assert(!String(redactedProposal.ProposedPayload ?? '').includes(secretAuthorityNote), 'A69 (ADV-2): Steward proposal InnerLoad must strip higherAuthorityNote from ProposedPayload');
+    const propSettleRes = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+        SettleCanonProposal(
+            redactedProposal,
+            'Rejected',
+            fixture.Steward,
+            ctx.Provider,
+            { HumanOverruleReason: 'Redacted steward rejecting contradiction proposal for ADV-2 proof.' },
+        ),
+    );
+    Assert(propSettleRes.Settled, `A69 (ADV-2): redacted Steward settling contradiction proposal failed: ${propSettleRes.ErrorMessage ?? ''}`);
+    AssertEqual(redactedProposal.Title, null, 'A69 (ADV-2): Steward in-memory proposal Title must remain redacted after settlement');
+    Assert(!String(redactedProposal.ProposedPayload ?? '').includes(secretAuthorityNote), 'A69 (ADV-2): Steward in-memory proposal ProposedPayload must remain redacted after settlement');
+
+    const verifyStoredProp = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(
+        PROPOSAL_LEDGER_ENTITY,
+        ctx.User,
+    );
+    Assert(await verifyStoredProp.InnerLoad(CompositeKey.FromID(a69Match.ProposalID)), 'A69 (ADV-2): Owner must reload settled proposal'); // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
+    AssertEqual(verifyStoredProp.Status, 'Rejected', 'A69 (ADV-2): stored proposal Status must be Rejected');
+    Assert(typeof verifyStoredProp.Title === 'string' && verifyStoredProp.Title.includes(restrictedConcept.Name), 'A69 (ADV-2): stored proposal Title must NOT be overwritten by redacted Steward settlement');
+    AssertEqual(verifyStoredProp.Claim, secretReason, 'A69 (ADV-2): stored proposal Claim must NOT be overwritten by redacted Steward settlement');
+    Assert(typeof verifyStoredProp.Rationale === 'string' && verifyStoredProp.Rationale.includes(secretAuthorityNote), 'A69 (ADV-2): stored proposal Rationale must NOT be overwritten by redacted Steward settlement');
+    Assert(typeof verifyStoredProp.ProposedPayload === 'string' && verifyStoredProp.ProposedPayload.includes(secretAuthorityNote), 'A69 (ADV-2): stored proposal ProposedPayload must retain higherAuthorityNote after redacted Steward settlement');
+
     await assertFullRowLeakFree('Rejected');
 }

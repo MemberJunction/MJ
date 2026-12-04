@@ -1,5 +1,5 @@
 -- =============================================================================
--- Migration: V202612040615__v6.3.x__Canon_Wave5_BlindSample_And_ProvisionalExpiry.sql
+-- Migration: V202612040915__v6.3.x__Canon_Wave5_BlindSample_And_ProvisionalExpiry.sql
 -- Version:   v6.3.x
 -- Target:    MemberJunction Core (${flyway:defaultSchema})
 -- Purpose:
