@@ -13,6 +13,7 @@ import {
 } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import { MJAlertComponent, MJButtonDirective, MJSwitchComponent, MjSlidePanelComponent } from '@memberjunction/ng-ui-components';
 import { AgentIconViewFor, type AgentIconView } from './agent-icon-view';
 import { FirstSentence, StepState, TopErrors, type StepStateName } from './bot-panel-view';
@@ -48,6 +49,7 @@ let nextPanelID = 0;
     standalone: true,
     imports: [
         FormsModule,
+        SharedGenericModule,
         MjSlidePanelComponent,
         MJButtonDirective,
         MJAlertComponent,
@@ -78,7 +80,7 @@ let nextPanelID = 0;
 
         <div class="bp-body">
           @if (Loading) {
-            <p class="bp-muted" role="status">Loading…</p>
+            <mj-loading Text="Loading the agents…" Size="medium" role="status"></mj-loading>
           }
           @if (LoadError; as error) {
             <mj-alert Variant="error" [Message]="error"></mj-alert>

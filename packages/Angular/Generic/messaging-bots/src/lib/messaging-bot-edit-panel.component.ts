@@ -15,6 +15,7 @@ import {
 } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import {
     MJAlertComponent,
     MJButtonDirective,
@@ -51,6 +52,7 @@ let nextPanelID = 0;
     standalone: true,
     imports: [
         FormsModule,
+        SharedGenericModule,
         MjSlidePanelComponent,
         MJButtonDirective,
         MJAlertComponent,
@@ -84,7 +86,7 @@ let nextPanelID = 0;
 
         <div class="bp-body">
           @if (Loading) {
-            <p class="bp-muted" role="status">Loading…</p>
+            <mj-loading Text="Loading the bot…" Size="medium" role="status"></mj-loading>
           }
           @if (LoadError; as error) {
             <mj-alert Variant="error" [Message]="error"></mj-alert>
