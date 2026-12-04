@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { EntityInfo, EntityPermissionInfo, RowLevelSecurityFilterInfo } from '@memberjunction/core';
 import {
     BuildRLSFilterCatalogFromMetadata,
+    CompileRLSEntityEnforcementRules,
     GenerateEntityRLSEnforcementPlan,
     RLS_EXPR_MD5_MARKER_PREFIX,
     RLS_RULE_HASH_MARKER_PREFIX,
@@ -371,5 +372,54 @@ describe('PostgreSQLDataProvider.IntrospectLiveRLSEnforcementStateWithRunner int
         expect(violations.some(v => v.includes('expression drifted from compiled digest'))).toBe(true);
         expect(violations.some(v => v.includes('3/4 command policies'))).toBe(true);
         expect(violations.some(v => v.includes('vwConversations') && v.includes('security_invoker=true'))).toBe(true);
+    });
+
+    it('sanitizes dollar-quotes and newlines in PG helper DDL and revokes EXECUTE on fn_rls_*_check from PUBLIC', () => {
+        const driver = new PostgreSQLRLSEnforcementDriver();
+        const entity = makeEntity({
+            ID: CONV_ID,
+            Name: "Evil $$ $mj_rls_fn$\nDROP TABLE x; -- */",
+            SchemaName: '__mj',
+            BaseTable: 'Conversation',
+            BaseView: 'vwConversations',
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true },
+                { Name: 'UserID' },
+            ],
+        });
+        const perm = new EntityPermissionInfo({
+            EntityID: entity.ID,
+            RoleID: ROLE_UI,
+            Role: "UI $$ $mj_rls_fn$ */ \r\nSELECT 1",
+            CanRead: true,
+            ReadRLSFilterID: FILTER_SELF_ID,
+        });
+        // Self-referencing filter forces generation of SECURITY DEFINER helper fn_rls_conversation_select_check
+        const filter = new RowLevelSecurityFilterInfo({
+            ID: FILTER_SELF_ID,
+            Name: "SelfRef $$ $mj_rls_fn$ */ \nDROP SCHEMA x",
+            FilterText: `"UserID" = '{{UserID}}' OR "ID" IN (SELECT c."ID" FROM "__mj"."Conversation" c WHERE c."UserID" = '{{UserID}}')`,
+        });
+        const rules = CompileRLSEntityEnforcementRules(
+            entity,
+            [perm],
+            new Map([[FILTER_SELF_ID, filter]]),
+            BuildRLSFilterCatalogFromMetadata([entity]),
+            'postgresql'
+        );
+        const ddl = driver.GenerateNativeEnforcement(entity, rules, { NativeOperations: ['Read'] });
+        // Helper function must use tagged $mj_rls_fn$ delimiter and NEVER allow unescaped $$ or $mj_rls_fn$ inside comments
+        expect(ddl).toContain('AS $mj_rls_fn$');
+        expect(ddl).toContain('$mj_rls_fn$;');
+        const fnBodyMatch = /AS \$mj_rls_fn\$([\s\S]*?)\$mj_rls_fn\$;/.exec(ddl);
+        expect(fnBodyMatch).not.toBeNull();
+        expect(fnBodyMatch![1]).not.toContain('$$');
+        expect(fnBodyMatch![1]).not.toContain('$mj_rls_fn$');
+        expect(ddl).not.toMatch(/^\s*DROP TABLE/m);
+        expect(ddl).not.toMatch(/^\s*DROP SCHEMA/m);
+        // Item 9: EXECUTE on fn_rls_*_check MUST be revoked from PUBLIC and granted only to table-privileged roles
+        expect(ddl).toContain('REVOKE ALL ON FUNCTION "__mj"."fn_rls_conversation_select_check"');
+        expect(ddl).toContain('FROM PUBLIC;');
+        expect(ddl).toContain('has_table_privilege(r.oid,');
     });
 });

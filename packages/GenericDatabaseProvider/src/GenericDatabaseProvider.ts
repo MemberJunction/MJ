@@ -1247,7 +1247,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             const candidateProbeEntities = expectedEnforcedEntities.filter(
                 e =>
                     catalogInspectionLimited ||
-                    policyHashes.has(`${e.SchemaName.toLowerCase()}.${e.BaseTable.toLowerCase()}`)
+                    policyHashes.has(`${e.SchemaName.toLowerCase()}.${e.BaseTable.toLowerCase()}`) ||
+                    viewHashes.has(`${e.SchemaName.toLowerCase()}.${e.BaseView.toLowerCase()}`)
             );
             if (candidateProbeEntities.length > 0) {
                 unstampedProbeRan = true;
@@ -1256,7 +1257,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 let probeEncounteredError = false;
                 for (const probeEntity of candidateProbeEntities) {
                     try {
-                        const targetObj = this.QuoteSchemaAndView(probeEntity.SchemaName, probeEntity.BaseTable);
+                        // When an entity's Read operation is enforced via a filtered View wrapper
+                        // (e.g. SQL Server self-referencing AgentChannelParticipant where BaseTable
+                        // carries only Native write BLOCK predicates and BaseView carries Read RLS),
+                        // probe BaseView; otherwise probe BaseTable directly.
+                        const probeViewKey = `${probeEntity.SchemaName.toLowerCase()}.${probeEntity.BaseView.toLowerCase()}`;
+                        const probeTargetName = viewHashes.has(probeViewKey) ? probeEntity.BaseView : probeEntity.BaseTable;
+                        const targetObj = this.QuoteSchemaAndView(probeEntity.SchemaName, probeTargetName);
                         const idCol = this.QuoteIdentifier(probeEntity.FirstPrimaryKey?.Name ?? 'ID'); // first-pk-ok: startup unstamped RLS probe
                         const lim = this.Dialect.LimitClause(1);
                         const probeSQL = `SELECT ${lim.prefix ? `${lim.prefix} ` : ''}${idCol} FROM ${targetObj}${lim.suffix ? ` ${lim.suffix}` : ''}`;
@@ -1271,7 +1278,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                         if (probeRows && probeRows.length > 0) {
                             probeFailedLeak = true;
                             errors.push(
-                                `RLS startup unstamped probe FAILED: an unstamped query against '${probeEntity.SchemaName}.${probeEntity.BaseTable}' ` +
+                                `RLS startup unstamped probe FAILED: an unstamped query against '${probeEntity.SchemaName}.${probeTargetName}' ` +
                                 `as MJAPI login '${loginName}' returned ${probeRows.length} row(s) instead of 0. Database RLS is NOT enforcing on this login.`
                             );
                             fixHints.push(`Ensure MJAPI connects with a non-exempt login and policies are enabled with FORCE ROW LEVEL SECURITY (PG) / STATE = ON (SQL Server).`);
@@ -1279,7 +1286,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                         }
                         // Confirm whether this table actually holds any rows under System context so
                         // an empty table is reported as 'inconclusive' rather than 'passed'.
-                        const probeSystemUser = UserCache.Instance.GetSystemUser() ?? this.CurrentUser;
+                        const probeSystemUser =
+                            UserCache.Instance.GetSystemUser() ??
+                            this.CurrentUser ??
+                            (await WellKnownUserSource.Instance.GetSystemUser(this));
                         if (probeSystemUser) {
                             const systemRows = await RLSSessionContext.Instance.RunWithUser(probeSystemUser, () =>
                                 this.ExecuteSQL<Record<string, unknown>>(
