@@ -29666,7 +29666,7 @@ export const MJGraphExtractionEvaluationItemSchema = z.object({
         * * Description: Optional D69 human reviewer verdict (Supported, Unsupported, or Uncertain) for sampled predicted items.`),
     PromptRunID: z.string().nullable().describe(`
         * * Field Name: PromptRunID
-        * * Display Name: Prompt Run ID
+        * * Display Name: Prompt Run
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Prompt Runs (vwAIPromptRuns.ID)
         * * Description: Optional link to the MJ: AI Prompt Runs record that extracted this document section.`),
@@ -29691,7 +29691,7 @@ export const MJGraphExtractionEvaluationItemSchema = z.object({
         * * SQL Data Type: nvarchar(255)`),
     PromptRun: z.string().nullable().describe(`
         * * Field Name: PromptRun
-        * * Display Name: Prompt Run
+        * * Display Name: Prompt Run Text
         * * SQL Data Type: nvarchar(255)`),
 });
 
@@ -29746,25 +29746,25 @@ export const MJGraphExtractionEvaluationRunSchema = z.object({
         * * Description: Whether this run counts toward Canon quality scorecards; always 0 for Replay tier runs (D59).`),
     GraphID: z.string().nullable().describe(`
         * * Field Name: GraphID
-        * * Display Name: Graph ID
+        * * Display Name: Graph
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Graphs (vwGraphs.ID)
-        * * Description: Optional semantic graph targeted by this evaluation run; NULL only for corpus-level runs tied to no graph (restricted to graph administrators under A56). Set to NULL if the linked graph is deleted.`),
+        * * Description: Optional semantic graph targeted by this evaluation run; NULL only for corpus-level runs tied to no graph (restricted to graph administrators under A56). Cascades on graph delete (A59) so graph-scoped runs never turn into corpus runs.`),
     AIModelID: z.string().nullable().describe(`
         * * Field Name: AIModelID
-        * * Display Name: AI Model ID
+        * * Display Name: AI Model
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Models (vwAIModels.ID)
         * * Description: Primary AI model executed by the extractor during this run.`),
     AIConfigurationID: z.string().nullable().describe(`
         * * Field Name: AIConfigurationID
-        * * Display Name: AI Configuration ID
+        * * Display Name: AI Configuration
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Configurations (vwAIConfigurations.ID)
         * * Description: AI Configuration (strong/draft tier) resolved for this extraction run.`),
     PromptID: z.string().nullable().describe(`
         * * Field Name: PromptID
-        * * Display Name: Prompt ID
+        * * Display Name: Prompt
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Prompts (vwAIPrompts.ID)
         * * Description: AI Prompt executed for concept and edge extraction.`),
@@ -29780,13 +29780,13 @@ export const MJGraphExtractionEvaluationRunSchema = z.object({
         * * Description: Optional model reasoning effort level configured for this run.`),
     ScheduledJobRunID: z.string().nullable().describe(`
         * * Field Name: ScheduledJobRunID
-        * * Display Name: Scheduled Job Run ID
+        * * Display Name: Scheduled Job Run
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Scheduled Job Runs (vwScheduledJobRuns.ID)
         * * Description: Optional scheduled job run that triggered this evaluation.`),
     AuditRequestID: z.string().nullable().describe(`
         * * Field Name: AuditRequestID
-        * * Display Name: Audit Request ID
+        * * Display Name: Audit Request
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Agent Requests (vwAIAgentRequests.ID)
         * * Description: Optional D69 MJ: AI Agent Requests record raised for human verification of the judged precision sample.`),
@@ -29967,19 +29967,19 @@ export const MJGraphExtractionEvaluationRunSchema = z.object({
         * * SQL Data Type: nvarchar(255)`),
     AIModel: z.string().nullable().describe(`
         * * Field Name: AIModel
-        * * Display Name: AI Model
+        * * Display Name: AI Model Name
         * * SQL Data Type: nvarchar(50)`),
     AIConfiguration: z.string().nullable().describe(`
         * * Field Name: AIConfiguration
-        * * Display Name: AI Configuration
+        * * Display Name: AI Configuration Name
         * * SQL Data Type: nvarchar(100)`),
     Prompt: z.string().nullable().describe(`
         * * Field Name: Prompt
-        * * Display Name: Prompt
+        * * Display Name: Prompt Text
         * * SQL Data Type: nvarchar(255)`),
     ScheduledJobRun: z.string().nullable().describe(`
         * * Field Name: ScheduledJobRun
-        * * Display Name: Scheduled Job Run
+        * * Display Name: Scheduled Job Run Name
         * * SQL Data Type: nvarchar(200)`),
 });
 
@@ -30082,7 +30082,7 @@ export const MJGraphMetricTriggerEventSchema = z.object({
         * * Display Name: Graph
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Graphs (vwGraphs.ID)
-        * * Description: Semantic graph owning this trigger event for graph-scoped visibility filtering (A56).`),
+        * * Description: Semantic graph owning this trigger event for graph-scoped visibility filtering (A56). Slice 8.2 ships a server Save guard that derives GraphID from MetricTriggerID and never accepts it from the client (A61).`),
     QueryID: z.string().nullable().describe(`
         * * Field Name: QueryID
         * * Display Name: Query
@@ -30155,10 +30155,10 @@ export const MJGraphMetricTriggerEventSchema = z.object({
     *   * Acknowledged
     *   * Open
     *   * Resolved
-        * * Description: Triage lifecycle status of this event: Open, Acknowledged, or Resolved.`),
+        * * Description: Triage lifecycle status of this event: Open, Acknowledged, or Resolved; non-Breached events (Recovered, Error) must be Resolved (S13).`),
     AcknowledgedByUserID: z.string().nullable().describe(`
         * * Field Name: AcknowledgedByUserID
-        * * Display Name: Acknowledged By User
+        * * Display Name: Acknowledged By User ID
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
         * * Description: User who acknowledged or resolved this event.`),
@@ -30202,11 +30202,11 @@ export const MJGraphMetricTriggerEventSchema = z.object({
         * * SQL Data Type: nvarchar(255)`),
     ScheduledJobRun: z.string().nullable().describe(`
         * * Field Name: ScheduledJobRun
-        * * Display Name: Scheduled Job Run Name
+        * * Display Name: Scheduled Job Run Details
         * * SQL Data Type: nvarchar(200)`),
     AcknowledgedByUser: z.string().nullable().describe(`
         * * Field Name: AcknowledgedByUser
-        * * Display Name: Acknowledged By User Name
+        * * Display Name: Acknowledged By User
         * * SQL Data Type: nvarchar(100)`),
 });
 
@@ -30227,7 +30227,7 @@ export const MJGraphMetricTriggerSchema = z.object({
         * * Display Name: Graph
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Graphs (vwGraphs.ID)
-        * * Description: Semantic graph owning this trigger (A56); deleting the graph cascades its triggers.`),
+        * * Description: Semantic graph owning this trigger (A56); deleting the graph cascades its triggers. Slice 8.2 ships a server Save guard that derives GraphID from GraphConceptID, never accepts it from the client, and refuses cross-graph concept references (A61).`),
     GraphConceptID: z.string().describe(`
         * * Field Name: GraphConceptID
         * * Display Name: Graph Concept
@@ -30520,10 +30520,6 @@ export const MJGraphScorecardMeasureSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
-    ScorecardRun: z.string().nullable().describe(`
-        * * Field Name: ScorecardRun
-        * * Display Name: Scorecard Run
-        * * SQL Data Type: nvarchar(20)`),
 });
 
 export type MJGraphScorecardMeasureEntityType = z.infer<typeof MJGraphScorecardMeasureSchema>;
@@ -30555,7 +30551,7 @@ export const MJGraphScorecardRunSchema = z.object({
         * * Display Name: Extraction Evaluation Run
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Graph Extraction Evaluation Runs (vwGraphExtractionEvaluationRuns.ID)
-        * * Description: Latest extraction evaluation run linked into this scorecard report for run-over-run comparison; set to NULL if that run is deleted.`),
+        * * Description: Latest extraction evaluation run linked into this scorecard report for run-over-run comparison (no-action FK under A59 so Graph deletion keeps a single cascade path).`),
     Status: z.union([z.literal('Cancelled'), z.literal('Completed'), z.literal('Failed'), z.literal('Running'), z.literal('Timeout')]).describe(`
         * * Field Name: Status
         * * Display Name: Status

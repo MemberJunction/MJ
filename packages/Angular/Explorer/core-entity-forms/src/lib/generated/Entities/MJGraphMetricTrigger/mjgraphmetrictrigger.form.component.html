@@ -10,11 +10,11 @@
     <!-- ========================================
          FIELD PANELS
          ======================================== -->
-    <!-- Graph Relationships Section -->
+    <!-- Relationships Section -->
     <mj-collapsible-panel
-        SectionKey="graphRelationships"
-        SectionName="Graph Relationships"
-        Icon="fa-solid fa-project-diagram"
+        SectionKey="relationships"
+        SectionName="Relationships"
+        Icon="fa-solid fa-link"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -44,47 +44,10 @@
             [FormContext]="formContext"
             LinkType="Record"
         ></mj-form-field>
-
-    </mj-collapsible-panel>
-
-    <!-- Execution and Actions Section -->
-    <mj-collapsible-panel
-        SectionKey="executionAndActions"
-        SectionName="Execution and Actions"
-        Icon="fa-solid fa-tasks"
-        [Form]="this"
-        [FormContext]="formContext">
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
             FieldName="RunAsUserID"
-            Type="textbox"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-            LinkType="Record"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="ActionID"
-            Type="textbox"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-            LinkType="Record"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="NotifyUserID"
-            Type="textbox"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-            LinkType="Record"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="NotifyRoleID"
             Type="textbox"
             [EditMode]="EditMode"
             [FormContext]="formContext"
@@ -97,7 +60,7 @@
     <mj-collapsible-panel
         SectionKey="triggerDetails"
         SectionName="Trigger Details"
-        Icon="fa-solid fa-bell"
+        Icon="fa-solid fa-circle-info"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -119,22 +82,6 @@
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
-            FieldName="Severity"
-            Type="select"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="CooldownMinutes"
-            Type="number"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
             FieldName="IsActive"
             Type="checkbox"
             [EditMode]="EditMode"
@@ -143,11 +90,11 @@
 
     </mj-collapsible-panel>
 
-    <!-- Threshold Configuration Section -->
+    <!-- Threshold & Evaluation Section -->
     <mj-collapsible-panel
-        SectionKey="thresholdConfiguration"
-        SectionName="Threshold Configuration"
-        Icon="fa-solid fa-chart-line"
+        SectionKey="thresholdEvaluation"
+        SectionName="Threshold & Evaluation"
+        Icon="fa-solid fa-tachometer-alt"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -185,10 +132,63 @@
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
+            FieldName="Severity"
+            Type="select"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="CooldownMinutes"
+            Type="number"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
             FieldName="QueryParameters"
             Type="textarea"
             [EditMode]="EditMode"
             [FormContext]="formContext"
+        ></mj-form-field>
+
+    </mj-collapsible-panel>
+
+    <!-- Actions & Notifications Section -->
+    <mj-collapsible-panel
+        SectionKey="actionsNotifications"
+        SectionName="Actions & Notifications"
+        Icon="fa-solid fa-bell"
+        [Form]="this"
+        [FormContext]="formContext">
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="ActionID"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+            LinkType="Record"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="NotifyUserID"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+            LinkType="Record"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="NotifyRoleID"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+            LinkType="Record"
         ></mj-form-field>
 
     </mj-collapsible-panel>
@@ -229,7 +229,7 @@
     <mj-collapsible-panel
         SectionKey="mJGraphMetricTriggerEvents"
         SectionName="Graph Metric Trigger Events"
-        Icon="fa-solid fa-exclamation-triangle"
+        Icon="fa-solid fa-bell"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"

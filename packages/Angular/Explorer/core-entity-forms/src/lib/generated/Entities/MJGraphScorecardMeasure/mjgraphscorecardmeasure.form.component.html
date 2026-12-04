@@ -10,32 +10,22 @@
     <!-- ========================================
          FIELD PANELS
          ======================================== -->
-    <!-- Scorecard Context Section -->
+    <!-- Measure Configuration Section -->
     <mj-collapsible-panel
-        SectionKey="scorecardContext"
-        SectionName="Scorecard Context"
-        Icon="fa-solid fa-link"
+        SectionKey="measureConfiguration"
+        SectionName="Measure Configuration"
+        Icon="fa-solid fa-sliders"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
             [Record]="record"
-            [ShowLabel]="false"
+            [ShowLabel]="true"
             FieldName="ScorecardRunID"
             Type="textbox"
             [EditMode]="EditMode"
             [FormContext]="formContext"
             LinkType="Record"
         ></mj-form-field>
-
-    </mj-collapsible-panel>
-
-    <!-- Measure Definition Section -->
-    <mj-collapsible-panel
-        SectionKey="measureDefinition"
-        SectionName="Measure Definition"
-        Icon="fa-solid fa-tag"
-        [Form]="this"
-        [FormContext]="formContext">
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
@@ -60,14 +50,22 @@
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="SampleSize"
+            Type="number"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
 
     </mj-collapsible-panel>
 
-    <!-- Measurement Results Section -->
+    <!-- Evaluation Results Section -->
     <mj-collapsible-panel
-        SectionKey="measurementResults"
-        SectionName="Measurement Results"
-        Icon="fa-solid fa-chart-line"
+        SectionKey="evaluationResults"
+        SectionName="Evaluation Results"
+        Icon="fa-solid fa-tachometer-alt"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -75,6 +73,22 @@
             [ShowLabel]="true"
             FieldName="MeasuredValue"
             Type="number"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="TargetValue"
+            Type="number"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="TargetOperator"
+            Type="select"
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
@@ -97,42 +111,8 @@
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
-            FieldName="SampleSize"
-            Type="number"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
             FieldName="Details"
             Type="textarea"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-
-    </mj-collapsible-panel>
-
-    <!-- Target Configuration Section -->
-    <mj-collapsible-panel
-        SectionKey="targetConfiguration"
-        SectionName="Target Configuration"
-        Icon="fa-solid fa-bullseye"
-        [Form]="this"
-        [FormContext]="formContext">
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="TargetValue"
-            Type="number"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="TargetOperator"
-            Type="select"
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>

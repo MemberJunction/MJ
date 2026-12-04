@@ -73433,7 +73433,7 @@ export class MJGraphExtractionEvaluationRun_ {
     @Field(() => Boolean, {nullable: true, description: "Whether this run counts toward Canon quality scorecards; always 0 for Replay tier runs (D59)."}) 
     CountsTowardQuality?: boolean;
         
-    @Field({nullable: true, description: "Optional semantic graph targeted by this evaluation run; NULL only for corpus-level runs tied to no graph (restricted to graph administrators under A56). Set to NULL if the linked graph is deleted."}) 
+    @Field({nullable: true, description: "Optional semantic graph targeted by this evaluation run; NULL only for corpus-level runs tied to no graph (restricted to graph administrators under A56). Cascades on graph delete (A59) so graph-scoped runs never turn into corpus runs."}) 
     @MaxLength(36)
     GraphID?: string;
         
@@ -73847,7 +73847,7 @@ export class MJGraphLinkResolver extends ResolverBase {
 //****************************************************************************
 // ENTITY CLASS for MJ: Graph Metric Trigger Events
 //****************************************************************************
-@ObjectType({ description: "Event log recording when a Canon GraphMetricTrigger crosses its threshold (Breached), returns to normal (Recovered), or encounters an evaluation Error (Slice 8.2 / A56 / S10), with acknowledgement and resolution tracking and a filtered unique index enforcing at most one open breach per trigger." })
+@ObjectType({ description: "Event log recording when a Canon GraphMetricTrigger crosses its threshold (Breached), returns to normal (Recovered), or encounters an evaluation Error (Slice 8.2 / A56 / S10 / A60), with a filtered unique index enforcing at most one unresolved (Open or Acknowledged) breach per trigger. Events stay closed to API update; acknowledgement transitions Status, AcknowledgedByUserID, and AcknowledgedAt strictly via a Slice 8.2 Remote Operation (A60)." })
 export class MJGraphMetricTriggerEvent_ {
     @Field({description: "Primary key of the metric trigger event."}) 
     @MaxLength(36)
@@ -73857,7 +73857,7 @@ export class MJGraphMetricTriggerEvent_ {
     @MaxLength(36)
     MetricTriggerID?: string;
         
-    @Field({nullable: true, description: "Semantic graph owning this trigger event for graph-scoped visibility filtering (A56)."}) 
+    @Field({nullable: true, description: "Semantic graph owning this trigger event for graph-scoped visibility filtering (A56). Slice 8.2 ships a server Save guard that derives GraphID from MetricTriggerID and never accepts it from the client (A61)."}) 
     @MaxLength(36)
     GraphID?: string;
         
@@ -73890,7 +73890,7 @@ export class MJGraphMetricTriggerEvent_ {
     @MaxLength(20)
     Severity?: string;
         
-    @Field({nullable: true, description: "Triage lifecycle status of this event: Open, Acknowledged, or Resolved."}) 
+    @Field({nullable: true, description: "Triage lifecycle status of this event: Open, Acknowledged, or Resolved; non-Breached events (Recovered, Error) must be Resolved (S13)."}) 
     @MaxLength(20)
     Status?: string;
         
@@ -74005,7 +74005,7 @@ export class MJGraphMetricTrigger_ {
     @MaxLength(36)
     ID: string;
         
-    @Field({nullable: true, description: "Semantic graph owning this trigger (A56); deleting the graph cascades its triggers."}) 
+    @Field({nullable: true, description: "Semantic graph owning this trigger (A56); deleting the graph cascades its triggers. Slice 8.2 ships a server Save guard that derives GraphID from GraphConceptID, never accepts it from the client, and refuses cross-graph concept references (A61)."}) 
     @MaxLength(36)
     GraphID?: string;
         
@@ -74561,10 +74561,6 @@ export class MJGraphScorecardMeasure_ {
     @Field() 
     _mj__UpdatedAt: Date;
         
-    @Field({nullable: true}) 
-    @MaxLength(20)
-    ScorecardRun?: string;
-        
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
         
@@ -74645,7 +74641,7 @@ export class MJGraphScorecardRun_ {
     @MaxLength(36)
     ScheduledJobRunID?: string;
         
-    @Field({nullable: true, description: "Latest extraction evaluation run linked into this scorecard report for run-over-run comparison; set to NULL if that run is deleted."}) 
+    @Field({nullable: true, description: "Latest extraction evaluation run linked into this scorecard report for run-over-run comparison (no-action FK under A59 so Graph deletion keeps a single cascade path)."}) 
     @MaxLength(36)
     ExtractionEvaluationRunID?: string;
         

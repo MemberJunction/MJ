@@ -10,11 +10,11 @@
     <!-- ========================================
          FIELD PANELS
          ======================================== -->
-    <!-- Evaluation Details Section -->
+    <!-- Context and Traceability Section -->
     <mj-collapsible-panel
-        SectionKey="evaluationDetails"
-        SectionName="Evaluation Details"
-        Icon="fa-solid fa-tasks"
+        SectionKey="contextAndTraceability"
+        SectionName="Context and Traceability"
+        Icon="fa-solid fa-link"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -26,6 +26,41 @@
             [FormContext]="formContext"
             LinkType="Record"
         ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="DocumentKey"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="Domain"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="PromptRunID"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+            LinkType="Record"
+        ></mj-form-field>
+
+    </mj-collapsible-panel>
+
+    <!-- Evaluation Item Details Section -->
+    <mj-collapsible-panel
+        SectionKey="evaluationItemDetails"
+        SectionName="Evaluation Item Details"
+        Icon="fa-solid fa-tag"
+        [Form]="this"
+        [FormContext]="formContext">
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
@@ -61,36 +96,10 @@
 
     </mj-collapsible-panel>
 
-    <!-- Document Context Section -->
+    <!-- Evaluation Outcome and Analysis Section -->
     <mj-collapsible-panel
-        SectionKey="documentContext"
-        SectionName="Document Context"
-        Icon="fa-solid fa-file-alt"
-        [Form]="this"
-        [FormContext]="formContext">
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="DocumentKey"
-            Type="textbox"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="Domain"
-            Type="textbox"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-
-    </mj-collapsible-panel>
-
-    <!-- Evaluation Results Section -->
-    <mj-collapsible-panel
-        SectionKey="evaluationResults"
-        SectionName="Evaluation Results"
+        SectionKey="evaluationOutcomeAndAnalysis"
+        SectionName="Evaluation Outcome and Analysis"
         Icon="fa-solid fa-check-circle"
         [Form]="this"
         [FormContext]="formContext">
@@ -126,19 +135,9 @@
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
-
-    </mj-collapsible-panel>
-
-    <!-- Diagnostics and Rationale Section -->
-    <mj-collapsible-panel
-        SectionKey="diagnosticsAndRationale"
-        SectionName="Diagnostics and Rationale"
-        Icon="fa-solid fa-code"
-        [Form]="this"
-        [FormContext]="formContext">
         <mj-form-field 
             [Record]="record"
-            [ShowLabel]="false"
+            [ShowLabel]="true"
             FieldName="Details"
             Type="textarea"
             [EditMode]="EditMode"
@@ -154,15 +153,6 @@
         Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="PromptRunID"
-            Type="textbox"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-            LinkType="Record"
-        ></mj-form-field>
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"

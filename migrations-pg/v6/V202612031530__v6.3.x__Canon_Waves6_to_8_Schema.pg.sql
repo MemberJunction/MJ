@@ -156,7 +156,7 @@ CREATE TABLE __mj."GraphExtractionEvaluationRun" (
   CONSTRAINT "PK_GraphExtractionEvaluationRun" PRIMARY KEY ("ID"),
   CONSTRAINT "FK_GraphExtEvalRun_Graph" FOREIGN KEY ("GraphID") REFERENCES __mj."Graph" (
     "ID"
-  ) ON DELETE SET NULL,
+  ) ON DELETE CASCADE,
   CONSTRAINT "FK_GraphExtEvalRun_AIModel" FOREIGN KEY ("AIModelID") REFERENCES __mj."AIModel" (
     "ID"
   ),
@@ -238,7 +238,7 @@ COMMENT ON COLUMN __mj."GraphExtractionEvaluationRun"."Tier" IS 'Extraction eval
 
 COMMENT ON COLUMN __mj."GraphExtractionEvaluationRun"."CountsTowardQuality" IS 'Whether this run counts toward Canon quality scorecards; always 0 for Replay tier runs (D59).';
 
-COMMENT ON COLUMN __mj."GraphExtractionEvaluationRun"."GraphID" IS 'Optional semantic graph targeted by this evaluation run; NULL only for corpus-level runs tied to no graph (restricted to graph administrators under A56). Set to NULL if the linked graph is deleted.';
+COMMENT ON COLUMN __mj."GraphExtractionEvaluationRun"."GraphID" IS 'Optional semantic graph targeted by this evaluation run; NULL only for corpus-level runs tied to no graph (restricted to graph administrators under A56). Cascades on graph delete (A59) so graph-scoped runs never turn into corpus runs.';
 
 COMMENT ON COLUMN __mj."GraphExtractionEvaluationRun"."AIModelID" IS 'Primary AI model executed by the extractor during this run.';
 
@@ -465,7 +465,7 @@ CREATE TABLE __mj."GraphScorecardRun" (
   ),
   CONSTRAINT "FK_GraphScorecardRun_ExtEvalRun" FOREIGN KEY ("ExtractionEvaluationRunID") REFERENCES __mj."GraphExtractionEvaluationRun" (
     "ID"
-  ) ON DELETE SET NULL,
+  ),
   CONSTRAINT "CK_GraphScorecardRun_Status" CHECK ("Status" IN ('Running', 'Completed', 'Failed', 'Cancelled', 'Timeout')),
   CONSTRAINT "CK_GraphScorecardRun_Health" CHECK ("OverallHealth" IS NULL OR "OverallHealth" IN ('Green', 'Yellow', 'Red')),
   CONSTRAINT "CK_GraphScorecardRun_Counts" CHECK ("WindowDays" >= 1
@@ -488,7 +488,7 @@ COMMENT ON COLUMN __mj."GraphScorecardRun"."GraphID" IS 'Required target graph e
 
 COMMENT ON COLUMN __mj."GraphScorecardRun"."ScheduledJobRunID" IS 'Optional scheduled job run that executed this scorecard.';
 
-COMMENT ON COLUMN __mj."GraphScorecardRun"."ExtractionEvaluationRunID" IS 'Latest extraction evaluation run linked into this scorecard report for run-over-run comparison; set to NULL if that run is deleted.';
+COMMENT ON COLUMN __mj."GraphScorecardRun"."ExtractionEvaluationRunID" IS 'Latest extraction evaluation run linked into this scorecard report for run-over-run comparison (no-action FK under A59 so Graph deletion keeps a single cascade path).';
 
 COMMENT ON COLUMN __mj."GraphScorecardRun"."Status" IS 'Run lifecycle status: Running, Completed, Failed, Cancelled, or Timeout.';
 
@@ -559,8 +559,6 @@ CREATE TABLE __mj."GraphScorecardMeasure" (
   )),
   CONSTRAINT "CK_GraphScorecardMeasure_SampleSize" CHECK ("SampleSize" IS NULL OR "SampleSize" >= 0)
 );
-
-CREATE INDEX "IX_GraphScorecardMeasure_Run_HoldsMerge" ON __mj."GraphScorecardMeasure"("ScorecardRunID", "HoldsMerge", "TargetMet");
 
 COMMENT ON TABLE __mj."GraphScorecardMeasure" IS 'Typed per-measure rows for a GraphScorecardRun (Decision A57 / D47 / D50 / D51): stores every scorecard measure (extraction recall, judged precision, per-group D51 answer accuracy, D47 synonym comparisons, citation share, reviewer minutes by impact, AI-person agreement, visibility leaks, latency) with its target, met status, and merge-hold flag.';
 
@@ -673,7 +671,7 @@ COMMENT ON TABLE __mj."GraphMetricTrigger" IS 'Threshold trigger definitions att
 
 COMMENT ON COLUMN __mj."GraphMetricTrigger"."ID" IS 'Primary key of the metric trigger definition.';
 
-COMMENT ON COLUMN __mj."GraphMetricTrigger"."GraphID" IS 'Semantic graph owning this trigger (A56); deleting the graph cascades its triggers.';
+COMMENT ON COLUMN __mj."GraphMetricTrigger"."GraphID" IS 'Semantic graph owning this trigger (A56); deleting the graph cascades its triggers. Slice 8.2 ships a server Save guard that derives GraphID from GraphConceptID, never accepts it from the client, and refuses cross-graph concept references (A61).';
 
 COMMENT ON COLUMN __mj."GraphMetricTrigger"."GraphConceptID" IS 'Metric GraphConcept monitored by this trigger; deleting the concept cascades its triggers so evidence retraction never blocks on trigger FKs.';
 
@@ -761,7 +759,8 @@ CREATE TABLE __mj."GraphMetricTriggerEvent" (
     'Inside Range'
   )),
   CONSTRAINT "CK_GraphMetricTrigEvt_Severity" CHECK ("Severity" IN ('Info', 'Warning', 'Critical')),
-  CONSTRAINT "CK_GraphMetricTrigEvt_Status" CHECK ("Status" IN ('Open', 'Acknowledged', 'Resolved'))
+  CONSTRAINT "CK_GraphMetricTrigEvt_Status" CHECK ("Status" IN ('Open', 'Acknowledged', 'Resolved')),
+  CONSTRAINT "CK_GraphMetricTrigEvt_EventStatus" CHECK ("EventType" = 'Breached' OR "Status" = 'Resolved')
 );
 
 CREATE INDEX "IX_GraphMetricTrigEvt_Trigger_Time" ON __mj."GraphMetricTriggerEvent"("MetricTriggerID", "TriggeredAt" DESC NULLS LAST);
@@ -771,16 +770,16 @@ CREATE INDEX "IX_GraphMetricTrigEvt_Graph_Status" ON __mj."GraphMetricTriggerEve
 CREATE UNIQUE INDEX "UX_GraphMetricTrigEvt_OpenBreach" ON __mj."GraphMetricTriggerEvent"("MetricTriggerID") NULLS NOT DISTINCT
 WHERE
   (
-    "EventType" = 'Breached' AND "Status" = 'Open'
+    "EventType" = 'Breached' AND "Status" IN ('Open', 'Acknowledged')
   );
 
-COMMENT ON TABLE __mj."GraphMetricTriggerEvent" IS 'Event log recording when a Canon GraphMetricTrigger crosses its threshold (Breached), returns to normal (Recovered), or encounters an evaluation Error (Slice 8.2 / A56 / S10), with acknowledgement and resolution tracking and a filtered unique index enforcing at most one open breach per trigger.';
+COMMENT ON TABLE __mj."GraphMetricTriggerEvent" IS 'Event log recording when a Canon GraphMetricTrigger crosses its threshold (Breached), returns to normal (Recovered), or encounters an evaluation Error (Slice 8.2 / A56 / S10 / A60), with a filtered unique index enforcing at most one unresolved (Open or Acknowledged) breach per trigger. Events stay closed to API update; acknowledgement transitions Status, AcknowledgedByUserID, and AcknowledgedAt strictly via a Slice 8.2 Remote Operation (A60).';
 
 COMMENT ON COLUMN __mj."GraphMetricTriggerEvent"."ID" IS 'Primary key of the metric trigger event.';
 
 COMMENT ON COLUMN __mj."GraphMetricTriggerEvent"."MetricTriggerID" IS 'Parent GraphMetricTrigger definition that raised this event (derives the monitored GraphConceptID); cascades on trigger delete.';
 
-COMMENT ON COLUMN __mj."GraphMetricTriggerEvent"."GraphID" IS 'Semantic graph owning this trigger event for graph-scoped visibility filtering (A56).';
+COMMENT ON COLUMN __mj."GraphMetricTriggerEvent"."GraphID" IS 'Semantic graph owning this trigger event for graph-scoped visibility filtering (A56). Slice 8.2 ships a server Save guard that derives GraphID from MetricTriggerID and never accepts it from the client (A61).';
 
 COMMENT ON COLUMN __mj."GraphMetricTriggerEvent"."QueryID" IS 'Approved measuring Query executed for this evaluation.';
 
@@ -798,7 +797,7 @@ COMMENT ON COLUMN __mj."GraphMetricTriggerEvent"."ComparisonOperator" IS 'Snapsh
 
 COMMENT ON COLUMN __mj."GraphMetricTriggerEvent"."Severity" IS 'Severity level of this event: Info, Warning, or Critical.';
 
-COMMENT ON COLUMN __mj."GraphMetricTriggerEvent"."Status" IS 'Triage lifecycle status of this event: Open, Acknowledged, or Resolved.';
+COMMENT ON COLUMN __mj."GraphMetricTriggerEvent"."Status" IS 'Triage lifecycle status of this event: Open, Acknowledged, or Resolved; non-Breached events (Recovered, Error) must be Resolved (S13).';
 
 COMMENT ON COLUMN __mj."GraphMetricTriggerEvent"."AcknowledgedByUserID" IS 'User who acknowledged or resolved this event.';
 
@@ -809,14 +808,14 @@ COMMENT ON COLUMN __mj."GraphMetricTriggerEvent"."Details" IS 'Structured JSON d
 COMMENT ON COLUMN __mj."GraphMetricTriggerEvent"."TriggeredAt" IS 'UTC timestamp when the threshold crossing or error event was raised.';
 
 /* ============================================================================= */
-/* 7. GraphEdge Source/Target Lookup Indexes Matching Active GraphEngine Readers (S5) */
+/* 7. GraphEdge Source/Target Lookup Indexes Matching Active GraphEngine Readers (S5 / S18) */
 /*    Accelerates filtered lookups by (GraphID, Status, Source/Target) in */
-/*    GraphEngine.ts (lines 2368 and 2412); Description and Attributes remain */
-/*    key-lookup columns rather than included payload. */
+/*    GraphEngine.ts without wide INCLUDE payload columns (Slice 7.3 may add */
+/*    covered columns back only with a benchmark measurement). */
 /* ============================================================================= */
-CREATE INDEX "IX_GraphEdge_Graph_Status_Source" ON __mj."GraphEdge"("GraphID", "Status", "SourceEntityID", "SourceRecordID") INCLUDE ("EdgeTypeID", "TargetEntityID", "TargetRecordID", "Weight", "Origin", "Confidence", "AuthorityTierID");
+CREATE INDEX "IX_GraphEdge_Graph_Status_Source" ON __mj."GraphEdge"("GraphID", "Status", "SourceEntityID", "SourceRecordID");
 
-CREATE INDEX "IX_GraphEdge_Graph_Status_Target" ON __mj."GraphEdge"("GraphID", "Status", "TargetEntityID", "TargetRecordID") INCLUDE ("EdgeTypeID", "SourceEntityID", "SourceRecordID", "Weight", "Origin", "Confidence", "AuthorityTierID");
+CREATE INDEX "IX_GraphEdge_Graph_Status_Target" ON __mj."GraphEdge"("GraphID", "Status", "TargetEntityID", "TargetRecordID");
 
 /* SQL generated to create new entity MJ: Graph Metric Trigger Events */
 INSERT INTO __mj."Entity" (
@@ -844,10 +843,10 @@ INSERT INTO __mj."Entity" (
 )
 VALUES
   (
-    '5291692d-106b-45da-829e-2c844b8c974c',
+    'cb292a25-675f-41df-83bf-4c1dd6c4a00a',
     'MJ: Graph Metric Trigger Events',
     'Graph Metric Trigger Events',
-    'Event log recording when a Canon GraphMetricTrigger crosses its threshold (Breached), returns to normal (Recovered), or encounters an evaluation Error (Slice 8.2 / A56 / S10), with acknowledgement and resolution tracking and a filtered unique index enforcing at most one open breach per trigger.',
+    'Event log recording when a Canon GraphMetricTrigger crosses its threshold (Breached), returns to normal (Recovered), or encounters an evaluation Error (Slice 8.2 / A56 / S10 / A60), with a filtered unique index enforcing at most one unresolved (Open or Acknowledged) breach per trigger. Events stay closed to API update; acknowledgement transitions Status, AcknowledgedByUserID, and AcknowledgedAt strictly via a Slice 8.2 Remote Operation (A60).',
     NULL,
     'GraphMetricTriggerEvent',
     'vwGraphMetricTriggerEvents',
@@ -878,7 +877,7 @@ INSERT INTO __mj."ApplicationEntity" (
 VALUES
   (
     'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E',
-    '5291692d-106b-45da-829e-2c844b8c974c',
+    'cb292a25-675f-41df-83bf-4c1dd6c4a00a',
     (
       SELECT
         COALESCE(MAX("Sequence"), 0) + 1
@@ -903,7 +902,7 @@ INSERT INTO __mj."EntityPermission" (
   "__mj_UpdatedAt"
 )
 SELECT
-  CAST('5291692d-106b-45da-829e-2c844b8c974c' AS UUID),
+  CAST('cb292a25-675f-41df-83bf-4c1dd6c4a00a' AS UUID),
   CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID),
   'Allow',
   TRUE,
@@ -918,7 +917,7 @@ WHERE
       1
     FROM __mj."EntityPermission"
     WHERE
-      "EntityID" = CAST('5291692d-106b-45da-829e-2c844b8c974c' AS UUID)
+      "EntityID" = CAST('cb292a25-675f-41df-83bf-4c1dd6c4a00a' AS UUID)
       AND "RoleID" = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID)
       AND "Type" = 'Allow'
   );
@@ -936,7 +935,7 @@ INSERT INTO __mj."EntityPermission" (
   "__mj_UpdatedAt"
 )
 SELECT
-  CAST('5291692d-106b-45da-829e-2c844b8c974c' AS UUID),
+  CAST('cb292a25-675f-41df-83bf-4c1dd6c4a00a' AS UUID),
   CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID),
   'Allow',
   TRUE,
@@ -951,7 +950,7 @@ WHERE
       1
     FROM __mj."EntityPermission"
     WHERE
-      "EntityID" = CAST('5291692d-106b-45da-829e-2c844b8c974c' AS UUID)
+      "EntityID" = CAST('cb292a25-675f-41df-83bf-4c1dd6c4a00a' AS UUID)
       AND "RoleID" = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID)
       AND "Type" = 'Allow'
   );
@@ -969,7 +968,7 @@ INSERT INTO __mj."EntityPermission" (
   "__mj_UpdatedAt"
 )
 SELECT
-  CAST('5291692d-106b-45da-829e-2c844b8c974c' AS UUID),
+  CAST('cb292a25-675f-41df-83bf-4c1dd6c4a00a' AS UUID),
   CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID),
   'Allow',
   TRUE,
@@ -984,7 +983,7 @@ WHERE
       1
     FROM __mj."EntityPermission"
     WHERE
-      "EntityID" = CAST('5291692d-106b-45da-829e-2c844b8c974c' AS UUID)
+      "EntityID" = CAST('cb292a25-675f-41df-83bf-4c1dd6c4a00a' AS UUID)
       AND "RoleID" = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID)
       AND "Type" = 'Allow'
   );
@@ -1015,7 +1014,7 @@ INSERT INTO __mj."Entity" (
 )
 VALUES
   (
-    '1cfe3152-0862-4d30-afa8-33239b22af39',
+    '5f35d66a-90bf-4111-abfe-ba52c4a15b9f',
     'MJ: Graph Extraction Evaluation Runs',
     'Graph Extraction Evaluation Runs',
     'Persisted Canon graph extraction evaluation runs (Slice 7.1 / D49 / D59 / D69 / D73): records the model, AI configuration, prompt hash, cost, D59 CountsTowardQuality flag, strict concept/edge recall and precision, D73 name-matched-type-differs count, and D49/D69 judged precision plus human audit metrics.',
@@ -1049,7 +1048,7 @@ INSERT INTO __mj."ApplicationEntity" (
 VALUES
   (
     'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E',
-    '1cfe3152-0862-4d30-afa8-33239b22af39',
+    '5f35d66a-90bf-4111-abfe-ba52c4a15b9f',
     (
       SELECT
         COALESCE(MAX("Sequence"), 0) + 1
@@ -1074,7 +1073,7 @@ INSERT INTO __mj."EntityPermission" (
   "__mj_UpdatedAt"
 )
 SELECT
-  CAST('1cfe3152-0862-4d30-afa8-33239b22af39' AS UUID),
+  CAST('5f35d66a-90bf-4111-abfe-ba52c4a15b9f' AS UUID),
   CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID),
   'Allow',
   TRUE,
@@ -1089,7 +1088,7 @@ WHERE
       1
     FROM __mj."EntityPermission"
     WHERE
-      "EntityID" = CAST('1cfe3152-0862-4d30-afa8-33239b22af39' AS UUID)
+      "EntityID" = CAST('5f35d66a-90bf-4111-abfe-ba52c4a15b9f' AS UUID)
       AND "RoleID" = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID)
       AND "Type" = 'Allow'
   );
@@ -1107,7 +1106,7 @@ INSERT INTO __mj."EntityPermission" (
   "__mj_UpdatedAt"
 )
 SELECT
-  CAST('1cfe3152-0862-4d30-afa8-33239b22af39' AS UUID),
+  CAST('5f35d66a-90bf-4111-abfe-ba52c4a15b9f' AS UUID),
   CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID),
   'Allow',
   TRUE,
@@ -1122,7 +1121,7 @@ WHERE
       1
     FROM __mj."EntityPermission"
     WHERE
-      "EntityID" = CAST('1cfe3152-0862-4d30-afa8-33239b22af39' AS UUID)
+      "EntityID" = CAST('5f35d66a-90bf-4111-abfe-ba52c4a15b9f' AS UUID)
       AND "RoleID" = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID)
       AND "Type" = 'Allow'
   );
@@ -1140,7 +1139,7 @@ INSERT INTO __mj."EntityPermission" (
   "__mj_UpdatedAt"
 )
 SELECT
-  CAST('1cfe3152-0862-4d30-afa8-33239b22af39' AS UUID),
+  CAST('5f35d66a-90bf-4111-abfe-ba52c4a15b9f' AS UUID),
   CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID),
   'Allow',
   TRUE,
@@ -1155,7 +1154,7 @@ WHERE
       1
     FROM __mj."EntityPermission"
     WHERE
-      "EntityID" = CAST('1cfe3152-0862-4d30-afa8-33239b22af39' AS UUID)
+      "EntityID" = CAST('5f35d66a-90bf-4111-abfe-ba52c4a15b9f' AS UUID)
       AND "RoleID" = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID)
       AND "Type" = 'Allow'
   );
@@ -1186,7 +1185,7 @@ INSERT INTO __mj."Entity" (
 )
 VALUES
   (
-    '43250e35-ece6-4858-8d36-df82ae953964',
+    'e45840b7-e80c-4b27-a5ee-f577e8eb6c90',
     'MJ: Graph Extraction Evaluation Items',
     'Graph Extraction Evaluation Items',
     'Per-item outcome rows for a GraphExtractionEvaluationRun (Slice 7.1 / D49 / D69): records both gold-set recall items (Found, Missed, Name Matched Type Differs) and D49 predicted judged-sample items (Judged Supported, Judged Unsupported) with optional D69 human reviewer verdicts.',
@@ -1220,7 +1219,7 @@ INSERT INTO __mj."ApplicationEntity" (
 VALUES
   (
     'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E',
-    '43250e35-ece6-4858-8d36-df82ae953964',
+    'e45840b7-e80c-4b27-a5ee-f577e8eb6c90',
     (
       SELECT
         COALESCE(MAX("Sequence"), 0) + 1
@@ -1245,7 +1244,7 @@ INSERT INTO __mj."EntityPermission" (
   "__mj_UpdatedAt"
 )
 SELECT
-  CAST('43250e35-ece6-4858-8d36-df82ae953964' AS UUID),
+  CAST('e45840b7-e80c-4b27-a5ee-f577e8eb6c90' AS UUID),
   CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID),
   'Allow',
   TRUE,
@@ -1260,7 +1259,7 @@ WHERE
       1
     FROM __mj."EntityPermission"
     WHERE
-      "EntityID" = CAST('43250e35-ece6-4858-8d36-df82ae953964' AS UUID)
+      "EntityID" = CAST('e45840b7-e80c-4b27-a5ee-f577e8eb6c90' AS UUID)
       AND "RoleID" = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID)
       AND "Type" = 'Allow'
   );
@@ -1278,7 +1277,7 @@ INSERT INTO __mj."EntityPermission" (
   "__mj_UpdatedAt"
 )
 SELECT
-  CAST('43250e35-ece6-4858-8d36-df82ae953964' AS UUID),
+  CAST('e45840b7-e80c-4b27-a5ee-f577e8eb6c90' AS UUID),
   CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID),
   'Allow',
   TRUE,
@@ -1293,7 +1292,7 @@ WHERE
       1
     FROM __mj."EntityPermission"
     WHERE
-      "EntityID" = CAST('43250e35-ece6-4858-8d36-df82ae953964' AS UUID)
+      "EntityID" = CAST('e45840b7-e80c-4b27-a5ee-f577e8eb6c90' AS UUID)
       AND "RoleID" = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID)
       AND "Type" = 'Allow'
   );
@@ -1311,7 +1310,7 @@ INSERT INTO __mj."EntityPermission" (
   "__mj_UpdatedAt"
 )
 SELECT
-  CAST('43250e35-ece6-4858-8d36-df82ae953964' AS UUID),
+  CAST('e45840b7-e80c-4b27-a5ee-f577e8eb6c90' AS UUID),
   CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID),
   'Allow',
   TRUE,
@@ -1326,7 +1325,7 @@ WHERE
       1
     FROM __mj."EntityPermission"
     WHERE
-      "EntityID" = CAST('43250e35-ece6-4858-8d36-df82ae953964' AS UUID)
+      "EntityID" = CAST('e45840b7-e80c-4b27-a5ee-f577e8eb6c90' AS UUID)
       AND "RoleID" = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID)
       AND "Type" = 'Allow'
   );
@@ -1357,7 +1356,7 @@ INSERT INTO __mj."Entity" (
 )
 VALUES
   (
-    '0cb3e057-97d1-41c8-bff8-52605a8fa2cd',
+    '3cbfd508-5e5b-41be-8cad-f32e6c8a7757',
     'MJ: Graph Scorecard Runs',
     'Graph Scorecard Runs',
     'Persisted per-graph Canon Health Scorecard runs (Slice 7.1 / U6 / A56 / A57): captures operational governance counts, triage health, and narrative summaries for a single graph; typed D50/D51/D47 measures live in child GraphScorecardMeasure rows and fleet views aggregate readable graphs at read time.',
@@ -1391,7 +1390,7 @@ INSERT INTO __mj."ApplicationEntity" (
 VALUES
   (
     'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E',
-    '0cb3e057-97d1-41c8-bff8-52605a8fa2cd',
+    '3cbfd508-5e5b-41be-8cad-f32e6c8a7757',
     (
       SELECT
         COALESCE(MAX("Sequence"), 0) + 1
@@ -1416,7 +1415,7 @@ INSERT INTO __mj."EntityPermission" (
   "__mj_UpdatedAt"
 )
 SELECT
-  CAST('0cb3e057-97d1-41c8-bff8-52605a8fa2cd' AS UUID),
+  CAST('3cbfd508-5e5b-41be-8cad-f32e6c8a7757' AS UUID),
   CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID),
   'Allow',
   TRUE,
@@ -1431,7 +1430,7 @@ WHERE
       1
     FROM __mj."EntityPermission"
     WHERE
-      "EntityID" = CAST('0cb3e057-97d1-41c8-bff8-52605a8fa2cd' AS UUID)
+      "EntityID" = CAST('3cbfd508-5e5b-41be-8cad-f32e6c8a7757' AS UUID)
       AND "RoleID" = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID)
       AND "Type" = 'Allow'
   );
@@ -1449,7 +1448,7 @@ INSERT INTO __mj."EntityPermission" (
   "__mj_UpdatedAt"
 )
 SELECT
-  CAST('0cb3e057-97d1-41c8-bff8-52605a8fa2cd' AS UUID),
+  CAST('3cbfd508-5e5b-41be-8cad-f32e6c8a7757' AS UUID),
   CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID),
   'Allow',
   TRUE,
@@ -1464,7 +1463,7 @@ WHERE
       1
     FROM __mj."EntityPermission"
     WHERE
-      "EntityID" = CAST('0cb3e057-97d1-41c8-bff8-52605a8fa2cd' AS UUID)
+      "EntityID" = CAST('3cbfd508-5e5b-41be-8cad-f32e6c8a7757' AS UUID)
       AND "RoleID" = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID)
       AND "Type" = 'Allow'
   );
@@ -1482,7 +1481,7 @@ INSERT INTO __mj."EntityPermission" (
   "__mj_UpdatedAt"
 )
 SELECT
-  CAST('0cb3e057-97d1-41c8-bff8-52605a8fa2cd' AS UUID),
+  CAST('3cbfd508-5e5b-41be-8cad-f32e6c8a7757' AS UUID),
   CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID),
   'Allow',
   TRUE,
@@ -1497,7 +1496,7 @@ WHERE
       1
     FROM __mj."EntityPermission"
     WHERE
-      "EntityID" = CAST('0cb3e057-97d1-41c8-bff8-52605a8fa2cd' AS UUID)
+      "EntityID" = CAST('3cbfd508-5e5b-41be-8cad-f32e6c8a7757' AS UUID)
       AND "RoleID" = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID)
       AND "Type" = 'Allow'
   );
@@ -1528,7 +1527,7 @@ INSERT INTO __mj."Entity" (
 )
 VALUES
   (
-    '959b1a71-0c03-41bc-a145-39bf2947a46f',
+    'b63c33a1-692e-4320-8d0c-8f51ae3cadd0',
     'MJ: Graph Scorecard Measures',
     'Graph Scorecard Measures',
     'Typed per-measure rows for a GraphScorecardRun (Decision A57 / D47 / D50 / D51): stores every scorecard measure (extraction recall, judged precision, per-group D51 answer accuracy, D47 synonym comparisons, citation share, reviewer minutes by impact, AI-person agreement, visibility leaks, latency) with its target, met status, and merge-hold flag.',
@@ -1562,7 +1561,7 @@ INSERT INTO __mj."ApplicationEntity" (
 VALUES
   (
     'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E',
-    '959b1a71-0c03-41bc-a145-39bf2947a46f',
+    'b63c33a1-692e-4320-8d0c-8f51ae3cadd0',
     (
       SELECT
         COALESCE(MAX("Sequence"), 0) + 1
@@ -1587,7 +1586,7 @@ INSERT INTO __mj."EntityPermission" (
   "__mj_UpdatedAt"
 )
 SELECT
-  CAST('959b1a71-0c03-41bc-a145-39bf2947a46f' AS UUID),
+  CAST('b63c33a1-692e-4320-8d0c-8f51ae3cadd0' AS UUID),
   CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID),
   'Allow',
   TRUE,
@@ -1602,7 +1601,7 @@ WHERE
       1
     FROM __mj."EntityPermission"
     WHERE
-      "EntityID" = CAST('959b1a71-0c03-41bc-a145-39bf2947a46f' AS UUID)
+      "EntityID" = CAST('b63c33a1-692e-4320-8d0c-8f51ae3cadd0' AS UUID)
       AND "RoleID" = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID)
       AND "Type" = 'Allow'
   );
@@ -1620,7 +1619,7 @@ INSERT INTO __mj."EntityPermission" (
   "__mj_UpdatedAt"
 )
 SELECT
-  CAST('959b1a71-0c03-41bc-a145-39bf2947a46f' AS UUID),
+  CAST('b63c33a1-692e-4320-8d0c-8f51ae3cadd0' AS UUID),
   CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID),
   'Allow',
   TRUE,
@@ -1635,7 +1634,7 @@ WHERE
       1
     FROM __mj."EntityPermission"
     WHERE
-      "EntityID" = CAST('959b1a71-0c03-41bc-a145-39bf2947a46f' AS UUID)
+      "EntityID" = CAST('b63c33a1-692e-4320-8d0c-8f51ae3cadd0' AS UUID)
       AND "RoleID" = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID)
       AND "Type" = 'Allow'
   );
@@ -1653,7 +1652,7 @@ INSERT INTO __mj."EntityPermission" (
   "__mj_UpdatedAt"
 )
 SELECT
-  CAST('959b1a71-0c03-41bc-a145-39bf2947a46f' AS UUID),
+  CAST('b63c33a1-692e-4320-8d0c-8f51ae3cadd0' AS UUID),
   CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID),
   'Allow',
   TRUE,
@@ -1668,7 +1667,7 @@ WHERE
       1
     FROM __mj."EntityPermission"
     WHERE
-      "EntityID" = CAST('959b1a71-0c03-41bc-a145-39bf2947a46f' AS UUID)
+      "EntityID" = CAST('b63c33a1-692e-4320-8d0c-8f51ae3cadd0' AS UUID)
       AND "RoleID" = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID)
       AND "Type" = 'Allow'
   );
@@ -1699,7 +1698,7 @@ INSERT INTO __mj."Entity" (
 )
 VALUES
   (
-    'df5bd994-0306-49a0-8d83-0b4dbc146160',
+    'fca7911c-8946-4c48-ac2f-326a9337d39b',
     'MJ: Graph Metric Triggers',
     'Graph Metric Triggers',
     'Threshold trigger definitions attached to Canon Metric concepts (Slice 8.2 / A56 / S10): executes the measuring query under RunAsUserID on a schedule and records transitions in GraphMetricTriggerEvent. Current trigger state is read from the latest GraphMetricTriggerEvent rather than mutated on this config table.',
@@ -1733,7 +1732,7 @@ INSERT INTO __mj."ApplicationEntity" (
 VALUES
   (
     'EBA5CCEC-6A37-EF11-86D4-000D3A4E707E',
-    'df5bd994-0306-49a0-8d83-0b4dbc146160',
+    'fca7911c-8946-4c48-ac2f-326a9337d39b',
     (
       SELECT
         COALESCE(MAX("Sequence"), 0) + 1
@@ -1758,7 +1757,7 @@ INSERT INTO __mj."EntityPermission" (
   "__mj_UpdatedAt"
 )
 SELECT
-  CAST('df5bd994-0306-49a0-8d83-0b4dbc146160' AS UUID),
+  CAST('fca7911c-8946-4c48-ac2f-326a9337d39b' AS UUID),
   CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID),
   'Allow',
   TRUE,
@@ -1773,7 +1772,7 @@ WHERE
       1
     FROM __mj."EntityPermission"
     WHERE
-      "EntityID" = CAST('df5bd994-0306-49a0-8d83-0b4dbc146160' AS UUID)
+      "EntityID" = CAST('fca7911c-8946-4c48-ac2f-326a9337d39b' AS UUID)
       AND "RoleID" = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID)
       AND "Type" = 'Allow'
   );
@@ -1791,7 +1790,7 @@ INSERT INTO __mj."EntityPermission" (
   "__mj_UpdatedAt"
 )
 SELECT
-  CAST('df5bd994-0306-49a0-8d83-0b4dbc146160' AS UUID),
+  CAST('fca7911c-8946-4c48-ac2f-326a9337d39b' AS UUID),
   CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID),
   'Allow',
   TRUE,
@@ -1806,7 +1805,7 @@ WHERE
       1
     FROM __mj."EntityPermission"
     WHERE
-      "EntityID" = CAST('df5bd994-0306-49a0-8d83-0b4dbc146160' AS UUID)
+      "EntityID" = CAST('fca7911c-8946-4c48-ac2f-326a9337d39b' AS UUID)
       AND "RoleID" = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID)
       AND "Type" = 'Allow'
   );
@@ -1824,7 +1823,7 @@ INSERT INTO __mj."EntityPermission" (
   "__mj_UpdatedAt"
 )
 SELECT
-  CAST('df5bd994-0306-49a0-8d83-0b4dbc146160' AS UUID),
+  CAST('fca7911c-8946-4c48-ac2f-326a9337d39b' AS UUID),
   CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID),
   'Allow',
   TRUE,
@@ -1839,7 +1838,7 @@ WHERE
       1
     FROM __mj."EntityPermission"
     WHERE
-      "EntityID" = CAST('df5bd994-0306-49a0-8d83-0b4dbc146160' AS UUID)
+      "EntityID" = CAST('fca7911c-8946-4c48-ac2f-326a9337d39b' AS UUID)
       AND "RoleID" = CAST('DFAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID)
       AND "Type" = 'Allow'
   );
@@ -1956,62 +1955,6 @@ ALTER TABLE __mj."GraphMetricTriggerEvent" ALTER COLUMN "__mj_UpdatedAt" TYPE TI
 
 ALTER TABLE __mj."GraphMetricTriggerEvent" ALTER COLUMN "__mj_UpdatedAt" SET DEFAULT NOW();
 
-ALTER TABLE __mj."GraphExtractionEvaluationRun"
-ADD COLUMN "__mj_CreatedAt" TIMESTAMPTZ NULL /* SQL text to add special date field __mj_CreatedAt to entity __mj.GraphExtractionEvaluationRun */;
-
-/* SQL text to add special date field __mj_CreatedAt to entity __mj.GraphExtractionEvaluationRun */
-UPDATE __mj."GraphExtractionEvaluationRun" SET "__mj_CreatedAt" = NOW()
-WHERE
-  "__mj_CreatedAt" IS NULL;
-
-DO $$
-DECLARE r RECORD;
-BEGIN
-  FOR r IN
-    SELECT DISTINCT ns.nspname AS sch, dv.relname AS vw
-    FROM pg_depend d
-    JOIN pg_rewrite rw ON rw.oid = d.objid
-    JOIN pg_class dv ON dv.oid = rw.ev_class AND dv.relkind = 'v'
-    JOIN pg_namespace ns ON ns.oid = dv.relnamespace
-    JOIN pg_class tc ON tc.oid = d.refobjid
-    JOIN pg_attribute a ON a.attrelid = tc.oid AND a.attnum = d.refobjsubid
-    WHERE tc.relname = 'GraphExtractionEvaluationRun' AND a.attname = '__mj_CreatedAt'
-  LOOP
-    EXECUTE format('DROP VIEW IF EXISTS %I.%I CASCADE', r.sch, r.vw);
-  END LOOP;
-END $$;
-ALTER TABLE __mj."GraphExtractionEvaluationRun" ALTER COLUMN "__mj_CreatedAt" TYPE TIMESTAMPTZ, ALTER COLUMN "__mj_CreatedAt" SET NOT NULL;
-
-ALTER TABLE __mj."GraphExtractionEvaluationRun" ALTER COLUMN "__mj_CreatedAt" SET DEFAULT NOW();
-
-ALTER TABLE __mj."GraphExtractionEvaluationRun"
-ADD COLUMN "__mj_UpdatedAt" TIMESTAMPTZ NULL /* SQL text to add special date field __mj_UpdatedAt to entity __mj.GraphExtractionEvaluationRun */;
-
-/* SQL text to add special date field __mj_UpdatedAt to entity __mj.GraphExtractionEvaluationRun */
-UPDATE __mj."GraphExtractionEvaluationRun" SET "__mj_UpdatedAt" = NOW()
-WHERE
-  "__mj_UpdatedAt" IS NULL;
-
-DO $$
-DECLARE r RECORD;
-BEGIN
-  FOR r IN
-    SELECT DISTINCT ns.nspname AS sch, dv.relname AS vw
-    FROM pg_depend d
-    JOIN pg_rewrite rw ON rw.oid = d.objid
-    JOIN pg_class dv ON dv.oid = rw.ev_class AND dv.relkind = 'v'
-    JOIN pg_namespace ns ON ns.oid = dv.relnamespace
-    JOIN pg_class tc ON tc.oid = d.refobjid
-    JOIN pg_attribute a ON a.attrelid = tc.oid AND a.attnum = d.refobjsubid
-    WHERE tc.relname = 'GraphExtractionEvaluationRun' AND a.attname = '__mj_UpdatedAt'
-  LOOP
-    EXECUTE format('DROP VIEW IF EXISTS %I.%I CASCADE', r.sch, r.vw);
-  END LOOP;
-END $$;
-ALTER TABLE __mj."GraphExtractionEvaluationRun" ALTER COLUMN "__mj_UpdatedAt" TYPE TIMESTAMPTZ, ALTER COLUMN "__mj_UpdatedAt" SET NOT NULL;
-
-ALTER TABLE __mj."GraphExtractionEvaluationRun" ALTER COLUMN "__mj_UpdatedAt" SET DEFAULT NOW();
-
 ALTER TABLE __mj."GraphScorecardMeasure"
 ADD COLUMN "__mj_CreatedAt" TIMESTAMPTZ NULL /* SQL text to add special date field __mj_CreatedAt to entity __mj.GraphScorecardMeasure */;
 
@@ -2067,6 +2010,62 @@ END $$;
 ALTER TABLE __mj."GraphScorecardMeasure" ALTER COLUMN "__mj_UpdatedAt" TYPE TIMESTAMPTZ, ALTER COLUMN "__mj_UpdatedAt" SET NOT NULL;
 
 ALTER TABLE __mj."GraphScorecardMeasure" ALTER COLUMN "__mj_UpdatedAt" SET DEFAULT NOW();
+
+ALTER TABLE __mj."GraphExtractionEvaluationRun"
+ADD COLUMN "__mj_CreatedAt" TIMESTAMPTZ NULL /* SQL text to add special date field __mj_CreatedAt to entity __mj.GraphExtractionEvaluationRun */;
+
+/* SQL text to add special date field __mj_CreatedAt to entity __mj.GraphExtractionEvaluationRun */
+UPDATE __mj."GraphExtractionEvaluationRun" SET "__mj_CreatedAt" = NOW()
+WHERE
+  "__mj_CreatedAt" IS NULL;
+
+DO $$
+DECLARE r RECORD;
+BEGIN
+  FOR r IN
+    SELECT DISTINCT ns.nspname AS sch, dv.relname AS vw
+    FROM pg_depend d
+    JOIN pg_rewrite rw ON rw.oid = d.objid
+    JOIN pg_class dv ON dv.oid = rw.ev_class AND dv.relkind = 'v'
+    JOIN pg_namespace ns ON ns.oid = dv.relnamespace
+    JOIN pg_class tc ON tc.oid = d.refobjid
+    JOIN pg_attribute a ON a.attrelid = tc.oid AND a.attnum = d.refobjsubid
+    WHERE tc.relname = 'GraphExtractionEvaluationRun' AND a.attname = '__mj_CreatedAt'
+  LOOP
+    EXECUTE format('DROP VIEW IF EXISTS %I.%I CASCADE', r.sch, r.vw);
+  END LOOP;
+END $$;
+ALTER TABLE __mj."GraphExtractionEvaluationRun" ALTER COLUMN "__mj_CreatedAt" TYPE TIMESTAMPTZ, ALTER COLUMN "__mj_CreatedAt" SET NOT NULL;
+
+ALTER TABLE __mj."GraphExtractionEvaluationRun" ALTER COLUMN "__mj_CreatedAt" SET DEFAULT NOW();
+
+ALTER TABLE __mj."GraphExtractionEvaluationRun"
+ADD COLUMN "__mj_UpdatedAt" TIMESTAMPTZ NULL /* SQL text to add special date field __mj_UpdatedAt to entity __mj.GraphExtractionEvaluationRun */;
+
+/* SQL text to add special date field __mj_UpdatedAt to entity __mj.GraphExtractionEvaluationRun */
+UPDATE __mj."GraphExtractionEvaluationRun" SET "__mj_UpdatedAt" = NOW()
+WHERE
+  "__mj_UpdatedAt" IS NULL;
+
+DO $$
+DECLARE r RECORD;
+BEGIN
+  FOR r IN
+    SELECT DISTINCT ns.nspname AS sch, dv.relname AS vw
+    FROM pg_depend d
+    JOIN pg_rewrite rw ON rw.oid = d.objid
+    JOIN pg_class dv ON dv.oid = rw.ev_class AND dv.relkind = 'v'
+    JOIN pg_namespace ns ON ns.oid = dv.relnamespace
+    JOIN pg_class tc ON tc.oid = d.refobjid
+    JOIN pg_attribute a ON a.attrelid = tc.oid AND a.attnum = d.refobjsubid
+    WHERE tc.relname = 'GraphExtractionEvaluationRun' AND a.attname = '__mj_UpdatedAt'
+  LOOP
+    EXECUTE format('DROP VIEW IF EXISTS %I.%I CASCADE', r.sch, r.vw);
+  END LOOP;
+END $$;
+ALTER TABLE __mj."GraphExtractionEvaluationRun" ALTER COLUMN "__mj_UpdatedAt" TYPE TIMESTAMPTZ, ALTER COLUMN "__mj_UpdatedAt" SET NOT NULL;
+
+ALTER TABLE __mj."GraphExtractionEvaluationRun" ALTER COLUMN "__mj_UpdatedAt" SET DEFAULT NOW();
 
 ALTER TABLE __mj."GraphScorecardRun"
 ADD COLUMN "__mj_CreatedAt" TIMESTAMPTZ NULL /* SQL text to add special date field __mj_CreatedAt to entity __mj.GraphScorecardRun */;
@@ -2182,936 +2181,936 @@ ALTER TABLE __mj."GraphExtractionEvaluationItem" ALTER COLUMN "__mj_UpdatedAt" S
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '4155a71b-adc5-4684-80c2-2245fea4ad27' OR ("EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND "Name" = 'ID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('4155a71b-adc5-4684-80c2-2245fea4ad27', 'DF5BD994-0306-49A0-8D83-0B4DBC146160' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'), 'ID', 'ID', 'Primary key of the metric trigger definition.', 'uniqueidentifier', 16, 0, 0, FALSE, 'newsequentialid()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, TRUE, TRUE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '84ee6da1-d567-41c6-96fc-82a27978484f' OR ("EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B' AND "Name" = 'ID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('84ee6da1-d567-41c6-96fc-82a27978484f', 'FCA7911C-8946-4C48-AC2F-326A9337D39B' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B'), 'ID', 'ID', 'Primary key of the metric trigger definition.', 'uniqueidentifier', 16, 0, 0, FALSE, 'newsequentialid()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, TRUE, TRUE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'c4668983-b4fe-4805-8ec5-cb9dc1482cfa' OR ("EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND "Name" = 'GraphID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('c4668983-b4fe-4805-8ec5-cb9dc1482cfa', 'DF5BD994-0306-49A0-8D83-0B4DBC146160' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'), 'GraphID', 'Graph ID', 'Semantic graph owning this trigger (A56); deleting the graph cascades its triggers.', 'uniqueidentifier', 16, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, '1A487757-9198-4346-85CE-8A5374E82FE9', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '79ddccb8-f788-4982-bd3a-f400cce02c90' OR ("EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B' AND "Name" = 'GraphID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('79ddccb8-f788-4982-bd3a-f400cce02c90', 'FCA7911C-8946-4C48-AC2F-326A9337D39B' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B'), 'GraphID', 'Graph ID', 'Semantic graph owning this trigger (A56); deleting the graph cascades its triggers. Slice 8.2 ships a server Save guard that derives GraphID from GraphConceptID, never accepts it from the client, and refuses cross-graph concept references (A61).', 'uniqueidentifier', 16, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, '1A487757-9198-4346-85CE-8A5374E82FE9', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '285a5ef7-be4f-4cce-9c2e-88e5546a4cda' OR ("EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND "Name" = 'GraphConceptID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('285a5ef7-be4f-4cce-9c2e-88e5546a4cda', 'DF5BD994-0306-49A0-8D83-0B4DBC146160' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'), 'GraphConceptID', 'Graph Concept ID', 'Metric GraphConcept monitored by this trigger; deleting the concept cascades its triggers so evidence retraction never blocks on trigger FKs.', 'uniqueidentifier', 16, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, '2CC24F2C-6C7C-4EC8-BDA7-3FDBBEC4535D', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'b405b3b7-fb07-4631-a1ca-7ec086598a89' OR ("EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B' AND "Name" = 'GraphConceptID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('b405b3b7-fb07-4631-a1ca-7ec086598a89', 'FCA7911C-8946-4C48-AC2F-326A9337D39B' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B'), 'GraphConceptID', 'Graph Concept ID', 'Metric GraphConcept monitored by this trigger; deleting the concept cascades its triggers so evidence retraction never blocks on trigger FKs.', 'uniqueidentifier', 16, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, '2CC24F2C-6C7C-4EC8-BDA7-3FDBBEC4535D', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '593e7bc3-eac3-492a-84a9-82902c8f8faf' OR ("EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND "Name" = 'QueryID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('593e7bc3-eac3-492a-84a9-82902c8f8faf', 'DF5BD994-0306-49A0-8D83-0B4DBC146160' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'), 'QueryID', 'Query ID', 'Optional explicit measuring Query; when NULL (including after a linked Query is deleted), the sweep resolves the concept''s approved Measures edge query (or records an Error event if none exists).', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, '1B248F34-2837-EF11-86D4-6045BDEE16E6', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '6e5080cb-4546-4258-a3e5-439ad5b8f11b' OR ("EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B' AND "Name" = 'QueryID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('6e5080cb-4546-4258-a3e5-439ad5b8f11b', 'FCA7911C-8946-4C48-AC2F-326A9337D39B' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B'), 'QueryID', 'Query ID', 'Optional explicit measuring Query; when NULL (including after a linked Query is deleted), the sweep resolves the concept''s approved Measures edge query (or records an Error event if none exists).', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, '1B248F34-2837-EF11-86D4-6045BDEE16E6', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '51ebd7c0-00f1-4c2d-9a92-776d34e458d6' OR ("EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND "Name" = 'RunAsUserID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('51ebd7c0-00f1-4c2d-9a92-776d34e458d6', 'DF5BD994-0306-49A0-8D83-0B4DBC146160' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'), 'RunAsUserID', 'Run As User ID', 'Required user whose permissions govern executing the measuring query during scheduled sweeps (S10).', 'uniqueidentifier', 16, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, 'E1238F34-2837-EF11-86D4-6045BDEE16E6', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'b8b600f3-c3b6-4be2-b7d3-29ab7ec07f29' OR ("EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B' AND "Name" = 'RunAsUserID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('b8b600f3-c3b6-4be2-b7d3-29ab7ec07f29', 'FCA7911C-8946-4C48-AC2F-326A9337D39B' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B'), 'RunAsUserID', 'Run As User ID', 'Required user whose permissions govern executing the measuring query during scheduled sweeps (S10).', 'uniqueidentifier', 16, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, 'E1238F34-2837-EF11-86D4-6045BDEE16E6', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'eb5c2ef9-15ad-4f8a-b8c4-950c84eb8528' OR ("EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND "Name" = 'Name')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('eb5c2ef9-15ad-4f8a-b8c4-950c84eb8528', 'DF5BD994-0306-49A0-8D83-0B4DBC146160' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'), 'Name', 'Name', 'Unique display name of this trigger within the monitored metric concept.', 'nvarchar', 510, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, TRUE, TRUE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '945703fa-28b9-4a56-9786-63dddd4f9d3c' OR ("EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B' AND "Name" = 'Name')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('945703fa-28b9-4a56-9786-63dddd4f9d3c', 'FCA7911C-8946-4C48-AC2F-326A9337D39B' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B'), 'Name', 'Name', 'Unique display name of this trigger within the monitored metric concept.', 'nvarchar', 510, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, TRUE, TRUE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '3a982bcd-567a-48aa-a5da-5547db052c1a' OR ("EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND "Name" = 'Description')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('3a982bcd-567a-48aa-a5da-5547db052c1a', 'DF5BD994-0306-49A0-8D83-0B4DBC146160' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'), 'Description', 'Description', 'Human-readable description of the business condition this trigger watches.', 'nvarchar', -1, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '76cb06e8-e592-46b6-9802-026a3a7db538' OR ("EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B' AND "Name" = 'Description')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('76cb06e8-e592-46b6-9802-026a3a7db538', 'FCA7911C-8946-4C48-AC2F-326A9337D39B' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B'), 'Description', 'Description', 'Human-readable description of the business condition this trigger watches.', 'nvarchar', -1, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '82496af8-90f4-48b4-b8d0-8607a14c598e' OR ("EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND "Name" = 'ValueFieldName')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('82496af8-90f4-48b4-b8d0-8607a14c598e', 'DF5BD994-0306-49A0-8D83-0B4DBC146160' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'), 'ValueFieldName', 'Value Field Name', 'Name of the numeric result column returned by the measuring query to compare against the threshold.', 'nvarchar', 510, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '4fbc80a1-e4ca-4b0b-bf18-20e36c6b9bfb' OR ("EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B' AND "Name" = 'ValueFieldName')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('4fbc80a1-e4ca-4b0b-bf18-20e36c6b9bfb', 'FCA7911C-8946-4C48-AC2F-326A9337D39B' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B'), 'ValueFieldName', 'Value Field Name', 'Name of the numeric result column returned by the measuring query to compare against the threshold.', 'nvarchar', 510, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '644d511f-4fc8-4bd9-ac4c-573bed2bfc38' OR ("EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND "Name" = 'ComparisonOperator')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('644d511f-4fc8-4bd9-ac4c-573bed2bfc38', 'DF5BD994-0306-49A0-8D83-0B4DBC146160' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'), 'ComparisonOperator', 'Comparison Operator', 'Comparison operator applied between the measured value and threshold bounds.', 'nvarchar', 60, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '0ca5dd59-0797-4725-9ebe-be17d369c394' OR ("EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B' AND "Name" = 'ComparisonOperator')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('0ca5dd59-0797-4725-9ebe-be17d369c394', 'FCA7911C-8946-4C48-AC2F-326A9337D39B' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B'), 'ComparisonOperator', 'Comparison Operator', 'Comparison operator applied between the measured value and threshold bounds.', 'nvarchar', 60, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '643b1776-c715-468c-9eae-dbbcb10ff491' OR ("EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND "Name" = 'ThresholdValue')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('643b1776-c715-468c-9eae-dbbcb10ff491', 'DF5BD994-0306-49A0-8D83-0B4DBC146160' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'), 'ThresholdValue', 'Threshold Value', 'Primary (or lower-bound, for range operators) numeric threshold value (DECIMAL(28,6)).', 'decimal', 13, 28, 6, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'afa63210-077a-4086-aafd-1aebbeebc91f' OR ("EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B' AND "Name" = 'ThresholdValue')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('afa63210-077a-4086-aafd-1aebbeebc91f', 'FCA7911C-8946-4C48-AC2F-326A9337D39B' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B'), 'ThresholdValue', 'Threshold Value', 'Primary (or lower-bound, for range operators) numeric threshold value (DECIMAL(28,6)).', 'decimal', 13, 28, 6, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '87287886-838c-4c97-8933-3439229d336b' OR ("EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND "Name" = 'UpperThresholdValue')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('87287886-838c-4c97-8933-3439229d336b', 'DF5BD994-0306-49A0-8D83-0B4DBC146160' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'), 'UpperThresholdValue', 'Upper Threshold Value', 'Upper-bound numeric threshold (DECIMAL(28,6)) required for Outside Range and Inside Range operators; NULL otherwise.', 'decimal', 13, 28, 6, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '49e5e60a-d81f-42db-aa1e-5e9daaf44806' OR ("EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B' AND "Name" = 'UpperThresholdValue')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('49e5e60a-d81f-42db-aa1e-5e9daaf44806', 'FCA7911C-8946-4C48-AC2F-326A9337D39B' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B'), 'UpperThresholdValue', 'Upper Threshold Value', 'Upper-bound numeric threshold (DECIMAL(28,6)) required for Outside Range and Inside Range operators; NULL otherwise.', 'decimal', 13, 28, 6, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'bd5177b8-8dd6-4a4b-9bfb-754a92b909ac' OR ("EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND "Name" = 'Severity')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('bd5177b8-8dd6-4a4b-9bfb-754a92b909ac', 'DF5BD994-0306-49A0-8D83-0B4DBC146160' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'), 'Severity', 'Severity', 'Severity level stamped on raised events: Info, Warning, or Critical.', 'nvarchar', 40, 0, 0, FALSE, 'Warning', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '6a228a10-8362-4c01-b09d-fe1f1f56e890' OR ("EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B' AND "Name" = 'Severity')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('6a228a10-8362-4c01-b09d-fe1f1f56e890', 'FCA7911C-8946-4C48-AC2F-326A9337D39B' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B'), 'Severity', 'Severity', 'Severity level stamped on raised events: Info, Warning, or Critical.', 'nvarchar', 40, 0, 0, FALSE, 'Warning', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '4dc967da-df76-4240-b102-3942ea0771c2' OR ("EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND "Name" = 'CooldownMinutes')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('4dc967da-df76-4240-b102-3942ea0771c2', 'DF5BD994-0306-49A0-8D83-0B4DBC146160' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'), 'CooldownMinutes', 'Cooldown Minutes', 'Minimum minutes between consecutive breach events for this trigger (0 disables cooldown throttling).', 'int', 4, 10, 0, FALSE, '(60)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '5c0e8e38-9a4f-4320-8287-f43d4250528e' OR ("EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B' AND "Name" = 'CooldownMinutes')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('5c0e8e38-9a4f-4320-8287-f43d4250528e', 'FCA7911C-8946-4C48-AC2F-326A9337D39B' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B'), 'CooldownMinutes', 'Cooldown Minutes', 'Minimum minutes between consecutive breach events for this trigger (0 disables cooldown throttling).', 'int', 4, 10, 0, FALSE, '(60)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '118aa9c0-08db-46be-bea2-551d93c55ca1' OR ("EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND "Name" = 'IsActive')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('118aa9c0-08db-46be-bea2-551d93c55ca1', 'DF5BD994-0306-49A0-8D83-0B4DBC146160' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'), 'IsActive', 'Is Active', 'Whether this trigger is evaluated on scheduled sweeps.', 'bit', 1, 1, 0, FALSE, '(1)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'e8a546a7-b7cf-4f36-9dde-8e449a58de47' OR ("EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B' AND "Name" = 'IsActive')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('e8a546a7-b7cf-4f36-9dde-8e449a58de47', 'FCA7911C-8946-4C48-AC2F-326A9337D39B' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B'), 'IsActive', 'Is Active', 'Whether this trigger is evaluated on scheduled sweeps.', 'bit', 1, 1, 0, FALSE, '(1)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '4b58a8f7-238b-4563-bf55-558500f4d221' OR ("EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND "Name" = 'ActionID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('4b58a8f7-238b-4563-bf55-558500f4d221', 'DF5BD994-0306-49A0-8D83-0B4DBC146160' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'), 'ActionID', 'Action ID', 'Optional MJ Action invoked when a breach event fires.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, '38248F34-2837-EF11-86D4-6045BDEE16E6', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '35832220-99f6-4222-a247-e7f1cffc95fb' OR ("EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B' AND "Name" = 'ActionID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('35832220-99f6-4222-a247-e7f1cffc95fb', 'FCA7911C-8946-4C48-AC2F-326A9337D39B' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B'), 'ActionID', 'Action ID', 'Optional MJ Action invoked when a breach event fires.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, '38248F34-2837-EF11-86D4-6045BDEE16E6', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '7752dc79-9c09-4c06-bb22-a79d6c394100' OR ("EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND "Name" = 'NotifyUserID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('7752dc79-9c09-4c06-bb22-a79d6c394100', 'DF5BD994-0306-49A0-8D83-0B4DBC146160' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'), 'NotifyUserID', 'Notify User ID', 'Optional user notified when a breach event fires.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, 'E1238F34-2837-EF11-86D4-6045BDEE16E6', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'd79e1b18-8ee4-4a98-ac20-c9d9f5e1f7ec' OR ("EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B' AND "Name" = 'NotifyUserID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('d79e1b18-8ee4-4a98-ac20-c9d9f5e1f7ec', 'FCA7911C-8946-4C48-AC2F-326A9337D39B' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B'), 'NotifyUserID', 'Notify User ID', 'Optional user notified when a breach event fires.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, 'E1238F34-2837-EF11-86D4-6045BDEE16E6', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '4d100290-1a5d-48eb-8492-7633c5451017' OR ("EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND "Name" = 'NotifyRoleID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('4d100290-1a5d-48eb-8492-7633c5451017', 'DF5BD994-0306-49A0-8D83-0B4DBC146160' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'), 'NotifyRoleID', 'Notify Role ID', 'Optional role notified when a breach event fires.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, 'DA238F34-2837-EF11-86D4-6045BDEE16E6', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '4ce84b2d-5da8-406c-b638-483098915acd' OR ("EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B' AND "Name" = 'NotifyRoleID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('4ce84b2d-5da8-406c-b638-483098915acd', 'FCA7911C-8946-4C48-AC2F-326A9337D39B' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B'), 'NotifyRoleID', 'Notify Role ID', 'Optional role notified when a breach event fires.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, 'DA238F34-2837-EF11-86D4-6045BDEE16E6', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '7b680d8f-5ce9-4bc2-b604-eaa576baf17c' OR ("EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND "Name" = 'QueryParameters')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('7b680d8f-5ce9-4bc2-b604-eaa576baf17c', 'DF5BD994-0306-49A0-8D83-0B4DBC146160' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'), 'QueryParameters', 'Query Parameters', 'Optional JSON object of named parameters passed to the measuring query.', 'nvarchar', -1, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'd1c7b079-f985-419b-b732-489a6200e7e0' OR ("EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B' AND "Name" = 'QueryParameters')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('d1c7b079-f985-419b-b732-489a6200e7e0', 'FCA7911C-8946-4C48-AC2F-326A9337D39B' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B'), 'QueryParameters', 'Query Parameters', 'Optional JSON object of named parameters passed to the measuring query.', 'nvarchar', -1, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '6b313b76-db8f-4710-88ff-660c0da10d9b' OR ("EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND "Name" = '__mj_CreatedAt')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('6b313b76-db8f-4710-88ff-660c0da10d9b', 'DF5BD994-0306-49A0-8D83-0B4DBC146160' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'), '__mj_CreatedAt', 'Created At', NULL, 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '8628b2ee-8273-4eec-a30c-861d437696aa' OR ("EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B' AND "Name" = '__mj_CreatedAt')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('8628b2ee-8273-4eec-a30c-861d437696aa', 'FCA7911C-8946-4C48-AC2F-326A9337D39B' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B'), '__mj_CreatedAt', 'Created At', NULL, 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '8ec93f37-7331-4ed6-b5da-dade3577109b' OR ("EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND "Name" = '__mj_UpdatedAt')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('8ec93f37-7331-4ed6-b5da-dade3577109b', 'DF5BD994-0306-49A0-8D83-0B4DBC146160' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'), '__mj_UpdatedAt', 'Updated At', NULL, 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '66f5e5db-ae76-4360-bdba-96013a6c079e' OR ("EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B' AND "Name" = '__mj_UpdatedAt')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('66f5e5db-ae76-4360-bdba-96013a6c079e', 'FCA7911C-8946-4C48-AC2F-326A9337D39B' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B'), '__mj_UpdatedAt', 'Updated At', NULL, 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '83e3f9e3-8f90-4688-9aca-f90dc2622646' OR ("EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C' AND "Name" = 'ID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('83e3f9e3-8f90-4688-9aca-f90dc2622646', '5291692D-106B-45DA-829E-2C844B8C974C' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C'), 'ID', 'ID', 'Primary key of the metric trigger event.', 'uniqueidentifier', 16, 0, 0, FALSE, 'newsequentialid()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, TRUE, TRUE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'd3b5aa97-9e48-4320-8e30-40c8fdec77ea' OR ("EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' AND "Name" = 'ID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('d3b5aa97-9e48-4320-8e30-40c8fdec77ea', 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A'), 'ID', 'ID', 'Primary key of the metric trigger event.', 'uniqueidentifier', 16, 0, 0, FALSE, 'newsequentialid()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, TRUE, TRUE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '8a9649ea-4970-4ffa-89f8-42351e604609' OR ("EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C' AND "Name" = 'MetricTriggerID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('8a9649ea-4970-4ffa-89f8-42351e604609', '5291692D-106B-45DA-829E-2C844B8C974C' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C'), 'MetricTriggerID', 'Metric Trigger ID', 'Parent GraphMetricTrigger definition that raised this event (derives the monitored GraphConceptID); cascades on trigger delete.', 'uniqueidentifier', 16, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, 'DF5BD994-0306-49A0-8D83-0B4DBC146160', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'bfcd7fbb-9a61-4418-a11d-3b6c29a9a782' OR ("EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' AND "Name" = 'MetricTriggerID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('bfcd7fbb-9a61-4418-a11d-3b6c29a9a782', 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A'), 'MetricTriggerID', 'Metric Trigger ID', 'Parent GraphMetricTrigger definition that raised this event (derives the monitored GraphConceptID); cascades on trigger delete.', 'uniqueidentifier', 16, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, 'FCA7911C-8946-4C48-AC2F-326A9337D39B', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'b9aefbf8-4646-47e2-88ea-3246afa76909' OR ("EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C' AND "Name" = 'GraphID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('b9aefbf8-4646-47e2-88ea-3246afa76909', '5291692D-106B-45DA-829E-2C844B8C974C' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C'), 'GraphID', 'Graph ID', 'Semantic graph owning this trigger event for graph-scoped visibility filtering (A56).', 'uniqueidentifier', 16, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, '1A487757-9198-4346-85CE-8A5374E82FE9', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '025f1334-17a7-4c43-b4c7-cfc49642b11c' OR ("EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' AND "Name" = 'GraphID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('025f1334-17a7-4c43-b4c7-cfc49642b11c', 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A'), 'GraphID', 'Graph ID', 'Semantic graph owning this trigger event for graph-scoped visibility filtering (A56). Slice 8.2 ships a server Save guard that derives GraphID from MetricTriggerID and never accepts it from the client (A61).', 'uniqueidentifier', 16, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, '1A487757-9198-4346-85CE-8A5374E82FE9', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '30df1b0b-8bb0-42af-8849-58e1affdf968' OR ("EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C' AND "Name" = 'QueryID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('30df1b0b-8bb0-42af-8849-58e1affdf968', '5291692D-106B-45DA-829E-2C844B8C974C' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C'), 'QueryID', 'Query ID', 'Approved measuring Query executed for this evaluation.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, '1B248F34-2837-EF11-86D4-6045BDEE16E6', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'cf1a7581-fc8e-46e4-84b4-9498167b4a36' OR ("EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' AND "Name" = 'QueryID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('cf1a7581-fc8e-46e4-84b4-9498167b4a36', 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A'), 'QueryID', 'Query ID', 'Approved measuring Query executed for this evaluation.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, '1B248F34-2837-EF11-86D4-6045BDEE16E6', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'd80b79be-f036-41ff-b197-58a48eca76ad' OR ("EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C' AND "Name" = 'ScheduledJobRunID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('d80b79be-f036-41ff-b197-58a48eca76ad', '5291692D-106B-45DA-829E-2C844B8C974C' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C'), 'ScheduledJobRunID', 'Scheduled Job Run ID', 'Optional scheduled job run during which this event was raised.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, '05853432-5E13-4F2A-8618-77857ADF17FA', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '5431734f-7824-4ef0-bdbc-c93c11d0f84e' OR ("EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' AND "Name" = 'ScheduledJobRunID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('5431734f-7824-4ef0-bdbc-c93c11d0f84e', 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A'), 'ScheduledJobRunID', 'Scheduled Job Run ID', 'Optional scheduled job run during which this event was raised.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, '05853432-5E13-4F2A-8618-77857ADF17FA', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'f03d7df3-b275-41fa-b1ae-0bb4817cfae2' OR ("EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C' AND "Name" = 'EventType')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('f03d7df3-b275-41fa-b1ae-0bb4817cfae2', '5291692D-106B-45DA-829E-2C844B8C974C' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C'), 'EventType', 'Event Type', 'Kind of trigger transition recorded: Breached, Recovered, or Error.', 'nvarchar', 40, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '496ac0d1-dee0-4504-aa3d-8d9f3f5c22f9' OR ("EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' AND "Name" = 'EventType')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('496ac0d1-dee0-4504-aa3d-8d9f3f5c22f9', 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A'), 'EventType', 'Event Type', 'Kind of trigger transition recorded: Breached, Recovered, or Error.', 'nvarchar', 40, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '9b72662c-9cb3-4bf7-9afe-df0d5a78ed50' OR ("EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C' AND "Name" = 'MeasuredValue')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('9b72662c-9cb3-4bf7-9afe-df0d5a78ed50', '5291692D-106B-45DA-829E-2C844B8C974C' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C'), 'MeasuredValue', 'Measured Value', 'Numeric value (DECIMAL(28,6)) returned by the measuring query when this event occurred; NULL on Error.', 'decimal', 13, 28, 6, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '630d5c6a-624e-46cf-b213-61a3f15bf2ce' OR ("EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' AND "Name" = 'MeasuredValue')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('630d5c6a-624e-46cf-b213-61a3f15bf2ce', 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A'), 'MeasuredValue', 'Measured Value', 'Numeric value (DECIMAL(28,6)) returned by the measuring query when this event occurred; NULL on Error.', 'decimal', 13, 28, 6, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '0011e531-a813-4f84-8362-d504913b8d14' OR ("EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C' AND "Name" = 'ThresholdValue')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('0011e531-a813-4f84-8362-d504913b8d14', '5291692D-106B-45DA-829E-2C844B8C974C' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C'), 'ThresholdValue', 'Threshold Value', 'Snapshot of the trigger''s primary (or lower) threshold (DECIMAL(28,6)) at event time.', 'decimal', 13, 28, 6, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '84c8aea0-6061-4a20-93ad-2b99e49532a6' OR ("EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' AND "Name" = 'ThresholdValue')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('84c8aea0-6061-4a20-93ad-2b99e49532a6', 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A'), 'ThresholdValue', 'Threshold Value', 'Snapshot of the trigger''s primary (or lower) threshold (DECIMAL(28,6)) at event time.', 'decimal', 13, 28, 6, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '75198e9f-9208-49d9-8675-011ca19f7fbe' OR ("EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C' AND "Name" = 'UpperThresholdValue')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('75198e9f-9208-49d9-8675-011ca19f7fbe', '5291692D-106B-45DA-829E-2C844B8C974C' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C'), 'UpperThresholdValue', 'Upper Threshold Value', 'Snapshot of the trigger''s upper threshold (DECIMAL(28,6)) at event time for range operators.', 'decimal', 13, 28, 6, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '65063b8d-2d47-4a0a-a2db-224bb3c1909b' OR ("EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' AND "Name" = 'UpperThresholdValue')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('65063b8d-2d47-4a0a-a2db-224bb3c1909b', 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A'), 'UpperThresholdValue', 'Upper Threshold Value', 'Snapshot of the trigger''s upper threshold (DECIMAL(28,6)) at event time for range operators.', 'decimal', 13, 28, 6, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '0e408acb-e202-4ba2-8001-073f146d30b9' OR ("EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C' AND "Name" = 'ComparisonOperator')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('0e408acb-e202-4ba2-8001-073f146d30b9', '5291692D-106B-45DA-829E-2C844B8C974C' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C'), 'ComparisonOperator', 'Comparison Operator', 'Snapshot of the comparison operator evaluated when this event fired.', 'nvarchar', 60, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'd2222b23-b344-4c44-8b3f-9365db43302d' OR ("EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' AND "Name" = 'ComparisonOperator')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('d2222b23-b344-4c44-8b3f-9365db43302d', 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A'), 'ComparisonOperator', 'Comparison Operator', 'Snapshot of the comparison operator evaluated when this event fired.', 'nvarchar', 60, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'bc35a8bb-743c-4f68-8dfc-af0d00e9eef3' OR ("EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C' AND "Name" = 'Severity')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('bc35a8bb-743c-4f68-8dfc-af0d00e9eef3', '5291692D-106B-45DA-829E-2C844B8C974C' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C'), 'Severity', 'Severity', 'Severity level of this event: Info, Warning, or Critical.', 'nvarchar', 40, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'f7fc138a-05ec-4aa1-885c-135ce706d18d' OR ("EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' AND "Name" = 'Severity')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('f7fc138a-05ec-4aa1-885c-135ce706d18d', 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A'), 'Severity', 'Severity', 'Severity level of this event: Info, Warning, or Critical.', 'nvarchar', 40, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '4510511c-b053-45c4-9215-7730e20497ef' OR ("EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C' AND "Name" = 'Status')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('4510511c-b053-45c4-9215-7730e20497ef', '5291692D-106B-45DA-829E-2C844B8C974C' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C'), 'Status', 'Status', 'Triage lifecycle status of this event: Open, Acknowledged, or Resolved.', 'nvarchar', 40, 0, 0, FALSE, 'Open', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'cee09b73-21cf-4aff-9209-85857d741202' OR ("EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' AND "Name" = 'Status')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('cee09b73-21cf-4aff-9209-85857d741202', 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A'), 'Status', 'Status', 'Triage lifecycle status of this event: Open, Acknowledged, or Resolved; non-Breached events (Recovered, Error) must be Resolved (S13).', 'nvarchar', 40, 0, 0, FALSE, 'Open', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '4eea9a4c-8f9a-450f-b7e5-913ee9e48b71' OR ("EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C' AND "Name" = 'AcknowledgedByUserID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('4eea9a4c-8f9a-450f-b7e5-913ee9e48b71', '5291692D-106B-45DA-829E-2C844B8C974C' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C'), 'AcknowledgedByUserID', 'Acknowledged By User ID', 'User who acknowledged or resolved this event.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, 'E1238F34-2837-EF11-86D4-6045BDEE16E6', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '4d4d9d53-289f-46b7-9678-c092c37ac8c9' OR ("EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' AND "Name" = 'AcknowledgedByUserID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('4d4d9d53-289f-46b7-9678-c092c37ac8c9', 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A'), 'AcknowledgedByUserID', 'Acknowledged By User ID', 'User who acknowledged or resolved this event.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, 'E1238F34-2837-EF11-86D4-6045BDEE16E6', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '795a9345-5c60-4478-ae45-3fe6811fa9d7' OR ("EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C' AND "Name" = 'AcknowledgedAt')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('795a9345-5c60-4478-ae45-3fe6811fa9d7', '5291692D-106B-45DA-829E-2C844B8C974C' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C'), 'AcknowledgedAt', 'Acknowledged At', 'UTC timestamp when this event was acknowledged.', 'datetimeoffset', 10, 34, 7, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '6a631fef-2593-47b9-8ab7-1ffeafb33590' OR ("EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' AND "Name" = 'AcknowledgedAt')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('6a631fef-2593-47b9-8ab7-1ffeafb33590', 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A'), 'AcknowledgedAt', 'Acknowledged At', 'UTC timestamp when this event was acknowledged.', 'datetimeoffset', 10, 34, 7, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '2610969a-6d55-4580-aa3f-0b2f0f6bac97' OR ("EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C' AND "Name" = 'Details')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('2610969a-6d55-4580-aa3f-0b2f0f6bac97', '5291692D-106B-45DA-829E-2C844B8C974C' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C'), 'Details', 'Details', 'Structured JSON details including query execution metadata, action invocation result, or error message.', 'nvarchar', -1, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'd33db0db-2910-4eca-8985-3588d1107ab8' OR ("EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' AND "Name" = 'Details')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('d33db0db-2910-4eca-8985-3588d1107ab8', 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A'), 'Details', 'Details', 'Structured JSON details including query execution metadata, action invocation result, or error message.', 'nvarchar', -1, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'a9615e2e-9127-4a80-aad9-f58150215bae' OR ("EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C' AND "Name" = 'TriggeredAt')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('a9615e2e-9127-4a80-aad9-f58150215bae', '5291692D-106B-45DA-829E-2C844B8C974C' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C'), 'TriggeredAt', 'Triggered At', 'UTC timestamp when the threshold crossing or error event was raised.', 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '9c29c12e-7323-4c26-b431-84dfb9db6f9b' OR ("EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' AND "Name" = 'TriggeredAt')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('9c29c12e-7323-4c26-b431-84dfb9db6f9b', 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A'), 'TriggeredAt', 'Triggered At', 'UTC timestamp when the threshold crossing or error event was raised.', 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'f0770e70-9050-4124-9c7c-97ea7a614486' OR ("EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C' AND "Name" = '__mj_CreatedAt')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('f0770e70-9050-4124-9c7c-97ea7a614486', '5291692D-106B-45DA-829E-2C844B8C974C' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C'), '__mj_CreatedAt', 'Created At', NULL, 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'b1927cbe-f636-41bf-82e2-473184fbf38f' OR ("EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' AND "Name" = '__mj_CreatedAt')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('b1927cbe-f636-41bf-82e2-473184fbf38f', 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A'), '__mj_CreatedAt', 'Created At', NULL, 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'a413f518-9c30-4212-ab34-c8b015d40dbf' OR ("EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C' AND "Name" = '__mj_UpdatedAt')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('a413f518-9c30-4212-ab34-c8b015d40dbf', '5291692D-106B-45DA-829E-2C844B8C974C' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C'), '__mj_UpdatedAt', 'Updated At', NULL, 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '7bbb5e85-b7e3-4619-9a3d-60461d1e2797' OR ("EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' AND "Name" = '__mj_UpdatedAt')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('7bbb5e85-b7e3-4619-9a3d-60461d1e2797', 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A'), '__mj_UpdatedAt', 'Updated At', NULL, 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '3c6901eb-7022-43bf-922d-077f05e68160' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'ID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('3c6901eb-7022-43bf-922d-077f05e68160', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'ID', 'ID', 'Primary key of the extraction evaluation run.', 'uniqueidentifier', 16, 0, 0, FALSE, 'newsequentialid()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, TRUE, TRUE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'd31dcb5e-d089-4932-8425-f536e5dc2e01' OR ("EntityID" = 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0' AND "Name" = 'ID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('d31dcb5e-d089-4932-8425-f536e5dc2e01', 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0' /* Entity: MJ: Graph Scorecard Measures */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0'), 'ID', 'ID', 'Primary key of the scorecard measure row.', 'uniqueidentifier', 16, 0, 0, FALSE, 'newsequentialid()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, TRUE, TRUE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'de3603d3-7975-4c56-ba90-7bc86c0e9508' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'CorpusName')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('de3603d3-7975-4c56-ba90-7bc86c0e9508', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'CorpusName', 'Corpus Name', 'Name of the gold-set evaluation corpus scored in this run.', 'nvarchar', 510, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '18b5fbc5-94ad-4057-9c07-41c2216f3416' OR ("EntityID" = 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0' AND "Name" = 'ScorecardRunID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('18b5fbc5-94ad-4057-9c07-41c2216f3416', 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0' /* Entity: MJ: Graph Scorecard Measures */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0'), 'ScorecardRunID', 'Scorecard Run ID', 'Parent GraphScorecardRun record; cascades on run delete.', 'uniqueidentifier', 16, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '740340fd-357b-48d9-9dac-0304fbc88e8d' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'CorpusVersion')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('740340fd-357b-48d9-9dac-0304fbc88e8d', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'CorpusVersion', 'Corpus Version', 'Version identifier of the gold-set corpus.', 'nvarchar', 100, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'fc19555d-75be-4981-96d5-0cf6f1a768f6' OR ("EntityID" = 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0' AND "Name" = 'MeasureName')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('fc19555d-75be-4981-96d5-0cf6f1a768f6', 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0' /* Entity: MJ: Graph Scorecard Measures */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0'), 'MeasureName', 'Measure Name', 'Canonical name of the D50, D51, or D47 measure recorded in this row.', 'nvarchar', 300, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'ae966325-1a26-40de-8ac2-0d50a4ff59c0' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'ScorerVersion')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('ae966325-1a26-40de-8ac2-0d50a4ff59c0', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'ScorerVersion', 'Scorer Version', 'Version of the gold-set scorer (e.g., 1.4.1 under D73) used to compute these scores.', 'nvarchar', 100, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '1495f95a-1ef6-451f-9b0f-b65ed78a76f8' OR ("EntityID" = 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0' AND "Name" = 'MeasureGroup')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('1495f95a-1ef6-451f-9b0f-b65ed78a76f8', 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0' /* Entity: MJ: Graph Scorecard Measures */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0'), 'MeasureGroup', 'Measure Group', 'Slice or group label for this measure (for example a D51 question group or impact tier; defaults to Overall).', 'nvarchar', 200, 0, 0, FALSE, 'Overall', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'd212e476-df54-43e9-9a44-bdea34aca2e4' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'ExtractorName')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('d212e476-df54-43e9-9a44-bdea34aca2e4', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'ExtractorName', 'Extractor Name', 'Identifier of the extractor pipeline or configuration evaluated.', 'nvarchar', 510, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'f9ca3645-1db9-4d9a-9215-2be82ce8eee9' OR ("EntityID" = 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0' AND "Name" = 'Unit')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('f9ca3645-1db9-4d9a-9215-2be82ce8eee9', 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0' /* Entity: MJ: Graph Scorecard Measures */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0'), 'Unit', 'Unit', 'Optional display unit for MeasuredValue and TargetValue (for example Ratio, Count, Minutes, Milliseconds, Tokens, or USD).', 'nvarchar', 100, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '4da3da9a-cab6-4440-8bf0-e82eab3c81c4' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'Tier')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('4da3da9a-cab6-4440-8bf0-e82eab3c81c4', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'Tier', 'Tier', 'Extraction evaluation tier (D57/D59): Strong, Draft, or Replay.', 'nvarchar', 60, 0, 0, FALSE, 'Strong', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '93bf6d3e-83af-480a-9aad-5e192df4c320' OR ("EntityID" = 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0' AND "Name" = 'MeasuredValue')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('93bf6d3e-83af-480a-9aad-5e192df4c320', 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0' /* Entity: MJ: Graph Scorecard Measures */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0'), 'MeasuredValue', 'Measured Value', 'Observed numeric value for this measure; NULL if not measurable on this run.', 'decimal', 13, 28, 6, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '63b10afb-b862-49f9-9d49-ffe18cfc9ec2' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'CountsTowardQuality')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('63b10afb-b862-49f9-9d49-ffe18cfc9ec2', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'CountsTowardQuality', 'Counts Toward Quality', 'Whether this run counts toward Canon quality scorecards; always 0 for Replay tier runs (D59).', 'bit', 1, 1, 0, FALSE, '(1)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '462eac4e-bc87-4e26-951d-e400a9e288ea' OR ("EntityID" = 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0' AND "Name" = 'TargetValue')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('462eac4e-bc87-4e26-951d-e400a9e288ea', 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0' /* Entity: MJ: Graph Scorecard Measures */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0'), 'TargetValue', 'Target Value', 'Optional target threshold value defined for this measure (D50).', 'decimal', 13, 28, 6, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '71b11d7e-83da-4488-af0e-2d093f918714' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'GraphID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('71b11d7e-83da-4488-af0e-2d093f918714', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'GraphID', 'Graph ID', 'Optional semantic graph targeted by this evaluation run; NULL only for corpus-level runs tied to no graph (restricted to graph administrators under A56). Set to NULL if the linked graph is deleted.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, '1A487757-9198-4346-85CE-8A5374E82FE9', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '97918888-39f4-42b8-a261-a6877da32713' OR ("EntityID" = 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0' AND "Name" = 'TargetOperator')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('97918888-39f4-42b8-a261-a6877da32713', 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0' /* Entity: MJ: Graph Scorecard Measures */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0'), 'TargetOperator', 'Target Operator', 'Comparison operator used to evaluate MeasuredValue against TargetValue.', 'nvarchar', 60, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '45ed4cc3-8fbc-42f8-9fc5-d22f7d124e84' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'AIModelID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('45ed4cc3-8fbc-42f8-9fc5-d22f7d124e84', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'AIModelID', 'AI Model ID', 'Primary AI model executed by the extractor during this run.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, 'FD238F34-2837-EF11-86D4-6045BDEE16E6', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'b75b62c9-6d5c-48e2-856c-5fc9ddf1bfaa' OR ("EntityID" = 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0' AND "Name" = 'TargetMet')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('b75b62c9-6d5c-48e2-856c-5fc9ddf1bfaa', 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0' /* Entity: MJ: Graph Scorecard Measures */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0'), 'TargetMet', 'Target Met', 'Whether MeasuredValue satisfied TargetValue under TargetOperator; NULL when no target or measurement exists.', 'bit', 1, 1, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '9f7b3cd5-9344-408c-a7b8-5be360ed0d83' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'AIConfigurationID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('9f7b3cd5-9344-408c-a7b8-5be360ed0d83', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'AIConfigurationID', 'AI Configuration ID', 'AI Configuration (strong/draft tier) resolved for this extraction run.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, '6AE1BBF0-2085-4D2F-B724-219DC4212026', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'eae8a509-1605-4305-b04e-a45067a53d0e' OR ("EntityID" = 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0' AND "Name" = 'HoldsMerge')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('eae8a509-1605-4305-b04e-a45067a53d0e', 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0' /* Entity: MJ: Graph Scorecard Measures */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0'), 'HoldsMerge', 'Holds Merge', 'True when failing this measure blocks the D50 merge gate.', 'bit', 1, 1, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '002cf211-e99f-4d3c-a2bb-fed15875fc6f' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'PromptID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('002cf211-e99f-4d3c-a2bb-fed15875fc6f', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'PromptID', 'Prompt ID', 'AI Prompt executed for concept and edge extraction.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, '73AD0238-8B56-EF11-991A-6045BDEBA539', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'fdd1a70c-4af2-4e18-b2ab-04b302f51d7a' OR ("EntityID" = 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0' AND "Name" = 'SampleSize')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('fdd1a70c-4af2-4e18-b2ab-04b302f51d7a', 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0' /* Entity: MJ: Graph Scorecard Measures */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0'), 'SampleSize', 'Sample Size', 'Optional sample count underlying MeasuredValue (for example number of questions or decisions evaluated).', 'int', 4, 10, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '2b5b65af-ca3f-4234-ab1b-687281ebe764' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'PromptHash')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('2b5b65af-ca3f-4234-ab1b-687281ebe764', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'PromptHash', 'Prompt Hash', 'SHA-256 hex digest of the extraction prompt template text at run time.', 'nvarchar', 128, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '95a9bf8a-6b32-4b9f-9342-313087b422db' OR ("EntityID" = 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0' AND "Name" = 'Details')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('95a9bf8a-6b32-4b9f-9342-313087b422db', 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0' /* Entity: MJ: Graph Scorecard Measures */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0'), 'Details', 'Details', 'Optional JSON breakdown or diagnostic notes for this measure.', 'nvarchar', -1, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '10cdf576-973d-43f5-ad05-deca4f94dbfb' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'EffortLevel')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('10cdf576-973d-43f5-ad05-deca4f94dbfb', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'EffortLevel', 'Effort Level', 'Optional model reasoning effort level configured for this run.', 'int', 4, 10, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '31dcfe4f-06b7-4940-bbad-e06286ee2e86' OR ("EntityID" = 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0' AND "Name" = '__mj_CreatedAt')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('31dcfe4f-06b7-4940-bbad-e06286ee2e86', 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0' /* Entity: MJ: Graph Scorecard Measures */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0'), '__mj_CreatedAt', 'Created At', NULL, 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '36e1e09a-1c41-4c72-b696-cc3d9b1bbdb8' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'ScheduledJobRunID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('36e1e09a-1c41-4c72-b696-cc3d9b1bbdb8', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'ScheduledJobRunID', 'Scheduled Job Run ID', 'Optional scheduled job run that triggered this evaluation.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, '05853432-5E13-4F2A-8618-77857ADF17FA', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '20bebfe3-9d97-42a6-bbf4-bf3f51d848cb' OR ("EntityID" = 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0' AND "Name" = '__mj_UpdatedAt')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('20bebfe3-9d97-42a6-bbf4-bf3f51d848cb', 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0' /* Entity: MJ: Graph Scorecard Measures */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0'), '__mj_UpdatedAt', 'Updated At', NULL, 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '6c55b25f-edd8-4241-8201-1ecee4acf77f' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'AuditRequestID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('6c55b25f-edd8-4241-8201-1ecee4acf77f', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'AuditRequestID', 'Audit Request ID', 'Optional D69 MJ: AI Agent Requests record raised for human verification of the judged precision sample.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, 'F3C49FE2-B5D9-40D4-8562-6596261772A0', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '432ef13a-ce5b-456b-9ea9-f65878dd9913' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'ID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('432ef13a-ce5b-456b-9ea9-f65878dd9913', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'ID', 'ID', 'Primary key of the extraction evaluation run.', 'uniqueidentifier', 16, 0, 0, FALSE, 'newsequentialid()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, TRUE, TRUE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '4145764c-0762-4d7e-a02e-29add736dd08' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'Status')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('4145764c-0762-4d7e-a02e-29add736dd08', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'Status', 'Status', 'Execution status of the evaluation run: Running, Completed, Failed, Cancelled, or Timeout.', 'nvarchar', 40, 0, 0, FALSE, 'Running', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '1b3500ef-4d3b-403b-8db0-952c9e5b9d7e' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'CorpusName')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('1b3500ef-4d3b-403b-8db0-952c9e5b9d7e', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'CorpusName', 'Corpus Name', 'Name of the gold-set evaluation corpus scored in this run.', 'nvarchar', 510, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '4d6fb3cb-1758-46b3-b295-9f68905e800b' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'StartedAt')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('4d6fb3cb-1758-46b3-b295-9f68905e800b', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'StartedAt', 'Started At', 'UTC timestamp when the evaluation run started.', 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '934c9240-ed56-45ab-9106-f67cd4a8f0b6' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'CorpusVersion')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('934c9240-ed56-45ab-9106-f67cd4a8f0b6', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'CorpusVersion', 'Corpus Version', 'Version identifier of the gold-set corpus.', 'nvarchar', 100, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'd7fca6db-b211-4db2-a724-aabadc7a7b97' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'CompletedAt')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('d7fca6db-b211-4db2-a724-aabadc7a7b97', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'CompletedAt', 'Completed At', 'UTC timestamp when the evaluation run completed; NULL while running.', 'datetimeoffset', 10, 34, 7, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '8fe06984-b875-4a12-aaf2-ea26d479aa38' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'ScorerVersion')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('8fe06984-b875-4a12-aaf2-ea26d479aa38', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'ScorerVersion', 'Scorer Version', 'Version of the gold-set scorer (e.g., 1.4.1 under D73) used to compute these scores.', 'nvarchar', 100, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'c6abab0e-053e-46af-8faf-7e11e15c5853' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'DocumentCount')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('c6abab0e-053e-46af-8faf-7e11e15c5853', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'DocumentCount', 'Document Count', 'Number of corpus documents evaluated.', 'int', 4, 10, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'a0bc726d-0e20-46b0-aef9-d8b039107c9e' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'ExtractorName')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('a0bc726d-0e20-46b0-aef9-d8b039107c9e', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'ExtractorName', 'Extractor Name', 'Identifier of the extractor pipeline or configuration evaluated.', 'nvarchar', 510, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '0ca9a937-1336-4b1f-9757-8940b7e8f152' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'ModelCallCount')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('0ca9a937-1336-4b1f-9757-8940b7e8f152', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'ModelCallCount', 'Model Call Count', 'Total LLM calls executed across all documents in this run.', 'int', 4, 10, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '867f4f4e-8aaf-467e-bb6c-b0ab0b2c8c17' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'Tier')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('867f4f4e-8aaf-467e-bb6c-b0ab0b2c8c17', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'Tier', 'Tier', 'Extraction evaluation tier (D57/D59): Strong, Draft, or Replay.', 'nvarchar', 60, 0, 0, FALSE, 'Strong', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'e15b82f0-dab0-4d4a-acdc-1d1a0b7f4850' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'TotalCostUSD')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('e15b82f0-dab0-4d4a-acdc-1d1a0b7f4850', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'TotalCostUSD', 'Total Cost USD', 'Total recorded USD spend across extraction calls in this run (DECIMAL(19,8) matching MJ cost precision).', 'decimal', 9, 19, 8, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'bfdc7fbe-5e2a-4964-aacb-daa5ad8371c9' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'CountsTowardQuality')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('bfdc7fbe-5e2a-4964-aacb-daa5ad8371c9', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'CountsTowardQuality', 'Counts Toward Quality', 'Whether this run counts toward Canon quality scorecards; always 0 for Replay tier runs (D59).', 'bit', 1, 1, 0, FALSE, '(1)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '85ca540d-4807-4aa0-b3fb-e08d8c926af3' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'CostUnknown')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('85ca540d-4807-4aa0-b3fb-e08d8c926af3', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'CostUnknown', 'Cost Unknown', 'True when one or more model calls lacked finite USD cost reporting (A2).', 'bit', 1, 1, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '6fdf40ec-90b2-4afd-b22a-85d9b8a712ac' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'GraphID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('6fdf40ec-90b2-4afd-b22a-85d9b8a712ac', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'GraphID', 'Graph ID', 'Optional semantic graph targeted by this evaluation run; NULL only for corpus-level runs tied to no graph (restricted to graph administrators under A56). Cascades on graph delete (A59) so graph-scoped runs never turn into corpus runs.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, '1A487757-9198-4346-85CE-8A5374E82FE9', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '72ebd417-ad43-44d3-a5d5-30673eab28d5' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'GoldConceptCount')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('72ebd417-ad43-44d3-a5d5-30673eab28d5', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'GoldConceptCount', 'Gold Concept Count', 'Total gold-labeled concepts across the evaluated corpus.', 'int', 4, 10, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'aae8eeb2-4968-4a1d-916c-15a3a779955f' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'AIModelID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('aae8eeb2-4968-4a1d-916c-15a3a779955f', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'AIModelID', 'AI Model ID', 'Primary AI model executed by the extractor during this run.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, 'FD238F34-2837-EF11-86D4-6045BDEE16E6', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '384cd289-f507-4aae-8550-d01ab2d54a64' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'PredictedConceptCount')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('384cd289-f507-4aae-8550-d01ab2d54a64', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'PredictedConceptCount', 'Predicted Concept Count', 'Total concepts predicted by the extractor across the corpus.', 'int', 4, 10, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '0fdf25bd-8211-4473-abaa-2fa9d6116fcc' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'AIConfigurationID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('0fdf25bd-8211-4473-abaa-2fa9d6116fcc', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'AIConfigurationID', 'AI Configuration ID', 'AI Configuration (strong/draft tier) resolved for this extraction run.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, '6AE1BBF0-2085-4D2F-B724-219DC4212026', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '0ff27dcd-b7ee-412b-a066-79edd6adcb2d' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'MatchedConceptCount')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('0ff27dcd-b7ee-412b-a066-79edd6adcb2d', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'MatchedConceptCount', 'Matched Concept Count', 'Number of gold concepts strictly matched by both canonical name and concept type.', 'int', 4, 10, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'bb48af38-e3b6-4e8f-91c5-9c543509eefa' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'PromptID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('bb48af38-e3b6-4e8f-91c5-9c543509eefa', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'PromptID', 'Prompt ID', 'AI Prompt executed for concept and edge extraction.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, '73AD0238-8B56-EF11-991A-6045BDEBA539', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'c8d53cca-097e-460f-9fe1-ed88ffedafe6' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'ConceptPrecision')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('c8d53cca-097e-460f-9fe1-ed88ffedafe6', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'ConceptPrecision', 'Concept Precision', 'Micro-averaged strict concept precision in [0, 1].', 'decimal', 5, 5, 4, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '2a5098ab-8342-426b-9302-8a1b652f2c63' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'PromptHash')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('2a5098ab-8342-426b-9302-8a1b652f2c63', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'PromptHash', 'Prompt Hash', 'SHA-256 hex digest of the extraction prompt template text at run time.', 'nvarchar', 128, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '2c6a9dfb-600d-4f40-b6fb-603549e21062' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'ConceptRecall')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('2c6a9dfb-600d-4f40-b6fb-603549e21062', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'ConceptRecall', 'Concept Recall', 'Micro-averaged strict concept recall in [0, 1] (headline D50 recall metric).', 'decimal', 5, 5, 4, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '1f06faff-bc11-4cfa-a7a5-c095443cc933' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'EffortLevel')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('1f06faff-bc11-4cfa-a7a5-c095443cc933', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'EffortLevel', 'Effort Level', 'Optional model reasoning effort level configured for this run.', 'int', 4, 10, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '240c556a-d7a4-4bba-a9fa-dfeeb62a2323' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'ConceptF1')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('240c556a-d7a4-4bba-a9fa-dfeeb62a2323', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'ConceptF1', 'Concept F1', 'Micro-averaged strict concept F1 score in [0, 1].', 'decimal', 5, 5, 4, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'bcfdf597-5c15-4822-b380-cf4262dbc126' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'ScheduledJobRunID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('bcfdf597-5c15-4822-b380-cf4262dbc126', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'ScheduledJobRunID', 'Scheduled Job Run ID', 'Optional scheduled job run that triggered this evaluation.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, '05853432-5E13-4F2A-8618-77857ADF17FA', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '1272de43-9ee2-4c82-92c3-b0f058fcd995' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'GoldEdgeCount')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('1272de43-9ee2-4c82-92c3-b0f058fcd995', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'GoldEdgeCount', 'Gold Edge Count', 'Total gold-labeled semantic edges across the evaluated corpus.', 'int', 4, 10, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '30f03aef-b40f-42df-9283-3116bcf119aa' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'AuditRequestID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('30f03aef-b40f-42df-9283-3116bcf119aa', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'AuditRequestID', 'Audit Request ID', 'Optional D69 MJ: AI Agent Requests record raised for human verification of the judged precision sample.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, 'F3C49FE2-B5D9-40D4-8562-6596261772A0', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '451a0b81-6438-425d-96b6-26d192e31cb1' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'PredictedEdgeCount')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('451a0b81-6438-425d-96b6-26d192e31cb1', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'PredictedEdgeCount', 'Predicted Edge Count', 'Total semantic edges predicted by the extractor across the corpus.', 'int', 4, 10, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '72a56013-b2d7-4424-8d8d-b88af6295a6e' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'Status')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('72a56013-b2d7-4424-8d8d-b88af6295a6e', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'Status', 'Status', 'Execution status of the evaluation run: Running, Completed, Failed, Cancelled, or Timeout.', 'nvarchar', 40, 0, 0, FALSE, 'Running', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'd2e2972a-4cfe-482c-a53a-d0910fc68f96' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'MatchedEdgeCount')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('d2e2972a-4cfe-482c-a53a-d0910fc68f96', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'MatchedEdgeCount', 'Matched Edge Count', 'Number of gold edges strictly matched in source, edge type, and target.', 'int', 4, 10, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '6c685be9-a500-4786-b9b1-e258739c3cd5' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'StartedAt')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('6c685be9-a500-4786-b9b1-e258739c3cd5', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'StartedAt', 'Started At', 'UTC timestamp when the evaluation run started.', 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '4b0a01a1-802a-412a-afa1-667c811a6eeb' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'EdgePrecision')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('4b0a01a1-802a-412a-afa1-667c811a6eeb', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'EdgePrecision', 'Edge Precision', 'Micro-averaged strict edge precision in [0, 1].', 'decimal', 5, 5, 4, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '8f8b6861-9874-4116-ab54-86eed14ee03c' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'CompletedAt')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('8f8b6861-9874-4116-ab54-86eed14ee03c', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'CompletedAt', 'Completed At', 'UTC timestamp when the evaluation run completed; NULL while running.', 'datetimeoffset', 10, 34, 7, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'e24328e3-165b-490b-803f-a0245eb56e7f' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'EdgeRecall')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('e24328e3-165b-490b-803f-a0245eb56e7f', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'EdgeRecall', 'Edge Recall', 'Micro-averaged strict edge recall in [0, 1] (headline D50 edge recall metric).', 'decimal', 5, 5, 4, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '923bc5f3-b835-45a5-80bf-8cd0c6075ceb' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'DocumentCount')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('923bc5f3-b835-45a5-80bf-8cd0c6075ceb', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'DocumentCount', 'Document Count', 'Number of corpus documents evaluated.', 'int', 4, 10, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '35cecd72-f12c-4995-8686-ff9d7e14a038' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'EdgeF1')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('35cecd72-f12c-4995-8686-ff9d7e14a038', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'EdgeF1', 'Edge F1', 'Micro-averaged strict edge F1 score in [0, 1].', 'decimal', 5, 5, 4, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '6678fb75-f21d-47b1-aa3c-0e4c93525933' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'ModelCallCount')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('6678fb75-f21d-47b1-aa3c-0e4c93525933', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'ModelCallCount', 'Model Call Count', 'Total LLM calls executed across all documents in this run.', 'int', 4, 10, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '237ced6c-7dfd-4e28-a066-1becad5101c1' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'NameMatchedTypeDiffersCount')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('237ced6c-7dfd-4e28-a066-1becad5101c1', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'NameMatchedTypeDiffersCount', 'Name Matched Type Differs Count', 'Non-gating D73 count of unmatched gold concepts whose normalized name matched a predicted concept with a different ConceptType.', 'int', 4, 10, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '1199830d-463e-4de4-b9e9-60aad991a60a' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'TotalCostUSD')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('1199830d-463e-4de4-b9e9-60aad991a60a', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'TotalCostUSD', 'Total Cost USD', 'Total recorded USD spend across extraction calls in this run (DECIMAL(19,8) matching MJ cost precision).', 'decimal', 9, 19, 8, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'bf8fbce3-a806-43f8-a4fb-27be688cae4f' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'JudgedSampleSize')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('bf8fbce3-a806-43f8-a4fb-27be688cae4f', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'JudgedSampleSize', 'Judged Sample Size', 'Number of predicted concepts and edges sampled for cross-vendor judged precision (D49).', 'int', 4, 10, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '11135912-12e1-4441-b48c-5b7a482e53a6' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'CostUnknown')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('11135912-12e1-4441-b48c-5b7a482e53a6', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'CostUnknown', 'Cost Unknown', 'True when one or more model calls lacked finite USD cost reporting (A2).', 'bit', 1, 1, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '5f588672-52a9-4420-a266-0bb6f4dbf916' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'JudgedPrecision')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('5f588672-52a9-4420-a266-0bb6f4dbf916', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'JudgedPrecision', 'Judged Precision', 'Cross-vendor LLM judged precision score in [0, 1] computed over the D49 sample.', 'decimal', 5, 5, 4, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '28757501-dcea-4a09-b6fa-43cd9b217ace' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'GoldConceptCount')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('28757501-dcea-4a09-b6fa-43cd9b217ace', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'GoldConceptCount', 'Gold Concept Count', 'Total gold-labeled concepts across the evaluated corpus.', 'int', 4, 10, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '72da5dfd-1f74-426c-925c-8cce8dabd6d0' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'HumanJudgedPrecision')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('72da5dfd-1f74-426c-925c-8cce8dabd6d0', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'HumanJudgedPrecision', 'Human Judged Precision', 'Human-verified judged precision score in [0, 1] computed from D69 reviewer verdicts over the sampled predicted items.', 'decimal', 5, 5, 4, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '16d5c80e-5091-43e1-a618-7db205cedb4b' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'PredictedConceptCount')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('16d5c80e-5091-43e1-a618-7db205cedb4b', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'PredictedConceptCount', 'Predicted Concept Count', 'Total concepts predicted by the extractor across the corpus.', 'int', 4, 10, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '904736a4-3554-4884-9e67-10c4ad6d542f' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'HumanJudgeAgreement')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('904736a4-3554-4884-9e67-10c4ad6d542f', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'HumanJudgeAgreement', 'Human Judge Agreement', 'Fraction in [0, 1] of sampled predicted items where the human D69 reviewer verdict agreed with the cross-vendor LLM judge.', 'decimal', 5, 5, 4, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '1b9ec701-c317-4750-885b-aaf906eb51f9' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'MatchedConceptCount')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('1b9ec701-c317-4750-885b-aaf906eb51f9', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'MatchedConceptCount', 'Matched Concept Count', 'Number of gold concepts strictly matched by both canonical name and concept type.', 'int', 4, 10, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'db704d25-3d71-4f2c-ba99-e04a7d8bde49' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'JudgedHumanVerified')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('db704d25-3d71-4f2c-ba99-e04a7d8bde49', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'JudgedHumanVerified', 'Judged Human Verified', 'True once a human reviewer has answered the D69 audit request for the judged precision sample.', 'bit', 1, 1, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '2255d628-b0b5-4fb1-8da4-128521075a6b' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'ConceptPrecision')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('2255d628-b0b5-4fb1-8da4-128521075a6b', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'ConceptPrecision', 'Concept Precision', 'Micro-averaged strict concept precision in [0, 1].', 'decimal', 5, 5, 4, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '83d2c6c6-c535-4a53-b126-153afdb1f7f9' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'Details')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('83d2c6c6-c535-4a53-b126-153afdb1f7f9', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'Details', 'Details', 'Structured JSON details including domain breakdown, macro metrics, scorer options, and run provenance.', 'nvarchar', -1, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'c907bdde-2aa5-4622-a317-b19bc3a79117' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'ConceptRecall')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('c907bdde-2aa5-4622-a317-b19bc3a79117', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'ConceptRecall', 'Concept Recall', 'Micro-averaged strict concept recall in [0, 1] (headline D50 recall metric).', 'decimal', 5, 5, 4, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '819575be-ea52-469b-b565-565dc9390e22' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'ErrorMessage')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('819575be-ea52-469b-b565-565dc9390e22', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'ErrorMessage', 'Error Message', 'Error diagnostic message if Status is Failed, Cancelled, or Timeout.', 'nvarchar', -1, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '022b0426-29bb-47b1-a094-6853ad8fc5c8' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'ConceptF1')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('022b0426-29bb-47b1-a094-6853ad8fc5c8', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'ConceptF1', 'Concept F1', 'Micro-averaged strict concept F1 score in [0, 1].', 'decimal', 5, 5, 4, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '8d275dd1-5d8f-4d70-9849-3cd801bcfa38' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = '__mj_CreatedAt')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('8d275dd1-5d8f-4d70-9849-3cd801bcfa38', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), '__mj_CreatedAt', 'Created At', NULL, 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'ac7b14c1-290b-460c-96d5-59061dd73982' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'GoldEdgeCount')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('ac7b14c1-290b-460c-96d5-59061dd73982', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'GoldEdgeCount', 'Gold Edge Count', 'Total gold-labeled semantic edges across the evaluated corpus.', 'int', 4, 10, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '49365d26-b142-4f84-8e35-b2adfababdb8' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = '__mj_UpdatedAt')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('49365d26-b142-4f84-8e35-b2adfababdb8', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), '__mj_UpdatedAt', 'Updated At', NULL, 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'd1f27a5b-5be2-4392-ad38-35f8c292bb0e' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'PredictedEdgeCount')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('d1f27a5b-5be2-4392-ad38-35f8c292bb0e', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'PredictedEdgeCount', 'Predicted Edge Count', 'Total semantic edges predicted by the extractor across the corpus.', 'int', 4, 10, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '4e1d03ab-a4b8-4901-a5d4-ba016aa1b98f' OR ("EntityID" = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND "Name" = 'ID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('4e1d03ab-a4b8-4901-a5d4-ba016aa1b98f', '959B1A71-0C03-41BC-A145-39BF2947A46F' /* Entity: MJ: Graph Scorecard Measures */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '959B1A71-0C03-41BC-A145-39BF2947A46F'), 'ID', 'ID', 'Primary key of the scorecard measure row.', 'uniqueidentifier', 16, 0, 0, FALSE, 'newsequentialid()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, TRUE, TRUE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'ecd90c3f-db5b-4059-8444-c3135a2a89cd' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'MatchedEdgeCount')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('ecd90c3f-db5b-4059-8444-c3135a2a89cd', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'MatchedEdgeCount', 'Matched Edge Count', 'Number of gold edges strictly matched in source, edge type, and target.', 'int', 4, 10, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '9d5a5123-1369-48d2-8d79-074d9e2bef68' OR ("EntityID" = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND "Name" = 'ScorecardRunID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('9d5a5123-1369-48d2-8d79-074d9e2bef68', '959B1A71-0C03-41BC-A145-39BF2947A46F' /* Entity: MJ: Graph Scorecard Measures */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '959B1A71-0C03-41BC-A145-39BF2947A46F'), 'ScorecardRunID', 'Scorecard Run ID', 'Parent GraphScorecardRun record; cascades on run delete.', 'uniqueidentifier', 16, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '358afaa9-2091-4a44-90bc-8d46805ff4b7' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'EdgePrecision')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('358afaa9-2091-4a44-90bc-8d46805ff4b7', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'EdgePrecision', 'Edge Precision', 'Micro-averaged strict edge precision in [0, 1].', 'decimal', 5, 5, 4, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'ff7232db-e112-4334-a3ed-d7ca519b4ba8' OR ("EntityID" = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND "Name" = 'MeasureName')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('ff7232db-e112-4334-a3ed-d7ca519b4ba8', '959B1A71-0C03-41BC-A145-39BF2947A46F' /* Entity: MJ: Graph Scorecard Measures */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '959B1A71-0C03-41BC-A145-39BF2947A46F'), 'MeasureName', 'Measure Name', 'Canonical name of the D50, D51, or D47 measure recorded in this row.', 'nvarchar', 300, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '2d261cbe-9713-4e43-b90b-e7ef183a9200' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'EdgeRecall')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('2d261cbe-9713-4e43-b90b-e7ef183a9200', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'EdgeRecall', 'Edge Recall', 'Micro-averaged strict edge recall in [0, 1] (headline D50 edge recall metric).', 'decimal', 5, 5, 4, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '7759dfbc-cc49-4b19-bd69-b004464a27f3' OR ("EntityID" = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND "Name" = 'MeasureGroup')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('7759dfbc-cc49-4b19-bd69-b004464a27f3', '959B1A71-0C03-41BC-A145-39BF2947A46F' /* Entity: MJ: Graph Scorecard Measures */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '959B1A71-0C03-41BC-A145-39BF2947A46F'), 'MeasureGroup', 'Measure Group', 'Slice or group label for this measure (for example a D51 question group or impact tier; defaults to Overall).', 'nvarchar', 200, 0, 0, FALSE, 'Overall', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '58a58d17-686e-4870-ac9e-c12262ff8941' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'EdgeF1')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('58a58d17-686e-4870-ac9e-c12262ff8941', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'EdgeF1', 'Edge F1', 'Micro-averaged strict edge F1 score in [0, 1].', 'decimal', 5, 5, 4, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '630e6fa2-5172-490e-9a38-3ce319f59906' OR ("EntityID" = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND "Name" = 'Unit')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('630e6fa2-5172-490e-9a38-3ce319f59906', '959B1A71-0C03-41BC-A145-39BF2947A46F' /* Entity: MJ: Graph Scorecard Measures */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '959B1A71-0C03-41BC-A145-39BF2947A46F'), 'Unit', 'Unit', 'Optional display unit for MeasuredValue and TargetValue (for example Ratio, Count, Minutes, Milliseconds, Tokens, or USD).', 'nvarchar', 100, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'eca9fb94-0471-421a-a150-09a53a1c2cc6' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'NameMatchedTypeDiffersCount')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('eca9fb94-0471-421a-a150-09a53a1c2cc6', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'NameMatchedTypeDiffersCount', 'Name Matched Type Differs Count', 'Non-gating D73 count of unmatched gold concepts whose normalized name matched a predicted concept with a different ConceptType.', 'int', 4, 10, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '00100b2d-8c8c-4d8f-8f27-d37753e30264' OR ("EntityID" = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND "Name" = 'MeasuredValue')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('00100b2d-8c8c-4d8f-8f27-d37753e30264', '959B1A71-0C03-41BC-A145-39BF2947A46F' /* Entity: MJ: Graph Scorecard Measures */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '959B1A71-0C03-41BC-A145-39BF2947A46F'), 'MeasuredValue', 'Measured Value', 'Observed numeric value for this measure; NULL if not measurable on this run.', 'decimal', 13, 28, 6, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'd28be47f-f7bd-41fd-97b9-db1d78e30822' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'JudgedSampleSize')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('d28be47f-f7bd-41fd-97b9-db1d78e30822', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'JudgedSampleSize', 'Judged Sample Size', 'Number of predicted concepts and edges sampled for cross-vendor judged precision (D49).', 'int', 4, 10, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'ea76dc09-ab55-4a1a-af6a-7ba137778a55' OR ("EntityID" = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND "Name" = 'TargetValue')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('ea76dc09-ab55-4a1a-af6a-7ba137778a55', '959B1A71-0C03-41BC-A145-39BF2947A46F' /* Entity: MJ: Graph Scorecard Measures */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '959B1A71-0C03-41BC-A145-39BF2947A46F'), 'TargetValue', 'Target Value', 'Optional target threshold value defined for this measure (D50).', 'decimal', 13, 28, 6, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'a6218427-f376-426f-8d71-376240f10fd2' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'JudgedPrecision')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('a6218427-f376-426f-8d71-376240f10fd2', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'JudgedPrecision', 'Judged Precision', 'Cross-vendor LLM judged precision score in [0, 1] computed over the D49 sample.', 'decimal', 5, 5, 4, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'e35ef9b2-75d6-4108-8499-3da0c1c2769d' OR ("EntityID" = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND "Name" = 'TargetOperator')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('e35ef9b2-75d6-4108-8499-3da0c1c2769d', '959B1A71-0C03-41BC-A145-39BF2947A46F' /* Entity: MJ: Graph Scorecard Measures */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '959B1A71-0C03-41BC-A145-39BF2947A46F'), 'TargetOperator', 'Target Operator', 'Comparison operator used to evaluate MeasuredValue against TargetValue.', 'nvarchar', 60, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '0e3b8f10-a069-44ff-8356-91af4de2843f' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'HumanJudgedPrecision')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('0e3b8f10-a069-44ff-8356-91af4de2843f', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'HumanJudgedPrecision', 'Human Judged Precision', 'Human-verified judged precision score in [0, 1] computed from D69 reviewer verdicts over the sampled predicted items.', 'decimal', 5, 5, 4, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'b61cff4b-6a13-45e7-bab5-fea67f9fe07b' OR ("EntityID" = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND "Name" = 'TargetMet')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('b61cff4b-6a13-45e7-bab5-fea67f9fe07b', '959B1A71-0C03-41BC-A145-39BF2947A46F' /* Entity: MJ: Graph Scorecard Measures */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '959B1A71-0C03-41BC-A145-39BF2947A46F'), 'TargetMet', 'Target Met', 'Whether MeasuredValue satisfied TargetValue under TargetOperator; NULL when no target or measurement exists.', 'bit', 1, 1, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '7d51479c-405c-4158-ad19-83e75d299c33' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'HumanJudgeAgreement')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('7d51479c-405c-4158-ad19-83e75d299c33', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'HumanJudgeAgreement', 'Human Judge Agreement', 'Fraction in [0, 1] of sampled predicted items where the human D69 reviewer verdict agreed with the cross-vendor LLM judge.', 'decimal', 5, 5, 4, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'cbc0ab58-f6da-4aa8-8c1d-54f69f45c7a2' OR ("EntityID" = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND "Name" = 'HoldsMerge')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('cbc0ab58-f6da-4aa8-8c1d-54f69f45c7a2', '959B1A71-0C03-41BC-A145-39BF2947A46F' /* Entity: MJ: Graph Scorecard Measures */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '959B1A71-0C03-41BC-A145-39BF2947A46F'), 'HoldsMerge', 'Holds Merge', 'True when failing this measure blocks the D50 merge gate.', 'bit', 1, 1, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'a92a2aae-cd38-4f4c-a7b2-9fbf8cc44fba' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'JudgedHumanVerified')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('a92a2aae-cd38-4f4c-a7b2-9fbf8cc44fba', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'JudgedHumanVerified', 'Judged Human Verified', 'True once a human reviewer has answered the D69 audit request for the judged precision sample.', 'bit', 1, 1, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'e832d99e-663f-433a-8b6e-3737ee3c7a3c' OR ("EntityID" = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND "Name" = 'SampleSize')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('e832d99e-663f-433a-8b6e-3737ee3c7a3c', '959B1A71-0C03-41BC-A145-39BF2947A46F' /* Entity: MJ: Graph Scorecard Measures */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '959B1A71-0C03-41BC-A145-39BF2947A46F'), 'SampleSize', 'Sample Size', 'Optional sample count underlying MeasuredValue (for example number of questions or decisions evaluated).', 'int', 4, 10, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'e22cce71-b859-4ad2-9522-a3f7ef6c1d5b' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'Details')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('e22cce71-b859-4ad2-9522-a3f7ef6c1d5b', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'Details', 'Details', 'Structured JSON details including domain breakdown, macro metrics, scorer options, and run provenance.', 'nvarchar', -1, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'be5e89c4-fb10-4a20-bfc6-d41d39a87842' OR ("EntityID" = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND "Name" = 'Details')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('be5e89c4-fb10-4a20-bfc6-d41d39a87842', '959B1A71-0C03-41BC-A145-39BF2947A46F' /* Entity: MJ: Graph Scorecard Measures */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '959B1A71-0C03-41BC-A145-39BF2947A46F'), 'Details', 'Details', 'Optional JSON breakdown or diagnostic notes for this measure.', 'nvarchar', -1, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'b709b9ba-d027-45ef-9eae-4c7a4e0cf8a4' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'ErrorMessage')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('b709b9ba-d027-45ef-9eae-4c7a4e0cf8a4', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'ErrorMessage', 'Error Message', 'Error diagnostic message if Status is Failed, Cancelled, or Timeout.', 'nvarchar', -1, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '608fe32d-310a-4cad-8209-693ed0256daf' OR ("EntityID" = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND "Name" = '__mj_CreatedAt')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('608fe32d-310a-4cad-8209-693ed0256daf', '959B1A71-0C03-41BC-A145-39BF2947A46F' /* Entity: MJ: Graph Scorecard Measures */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '959B1A71-0C03-41BC-A145-39BF2947A46F'), '__mj_CreatedAt', 'Created At', NULL, 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '3db7fd2b-5140-4d05-a2ff-2e66840a3aee' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = '__mj_CreatedAt')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('3db7fd2b-5140-4d05-a2ff-2e66840a3aee', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), '__mj_CreatedAt', 'Created At', NULL, 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '05ad020a-c4d1-447a-b854-89ad78ed9e70' OR ("EntityID" = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND "Name" = '__mj_UpdatedAt')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('05ad020a-c4d1-447a-b854-89ad78ed9e70', '959B1A71-0C03-41BC-A145-39BF2947A46F' /* Entity: MJ: Graph Scorecard Measures */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '959B1A71-0C03-41BC-A145-39BF2947A46F'), '__mj_UpdatedAt', 'Updated At', NULL, 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'b1301082-759d-4a1f-9b99-a5f961e02fda' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = '__mj_UpdatedAt')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('b1301082-759d-4a1f-9b99-a5f961e02fda', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), '__mj_UpdatedAt', 'Updated At', NULL, 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '65af9973-2208-43fb-937d-60ad26392e75' OR ("EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND "Name" = 'ID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('65af9973-2208-43fb-937d-60ad26392e75', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'), 'ID', 'ID', 'Primary key of the Canon health scorecard run.', 'uniqueidentifier', 16, 0, 0, FALSE, 'newsequentialid()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, TRUE, TRUE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '2566afbb-04cb-4900-86b2-af6bf8617c88' OR ("EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' AND "Name" = 'ID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('2566afbb-04cb-4900-86b2-af6bf8617c88', '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757'), 'ID', 'ID', 'Primary key of the Canon health scorecard run.', 'uniqueidentifier', 16, 0, 0, FALSE, 'newsequentialid()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, TRUE, TRUE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '84bfa863-5821-4c8a-aa98-33f71a4c7fff' OR ("EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND "Name" = 'GraphID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('84bfa863-5821-4c8a-aa98-33f71a4c7fff', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'), 'GraphID', 'Graph ID', 'Required target graph evaluated by this scorecard run (A56); deleting the graph cascades its scorecard snapshots.', 'uniqueidentifier', 16, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, '1A487757-9198-4346-85CE-8A5374E82FE9', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '8240783d-1dda-4544-89d5-65ac18a2684e' OR ("EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' AND "Name" = 'GraphID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('8240783d-1dda-4544-89d5-65ac18a2684e', '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757'), 'GraphID', 'Graph ID', 'Required target graph evaluated by this scorecard run (A56); deleting the graph cascades its scorecard snapshots.', 'uniqueidentifier', 16, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, '1A487757-9198-4346-85CE-8A5374E82FE9', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'b2ae12e9-0125-40b6-b114-8aa8838b08c1' OR ("EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND "Name" = 'ScheduledJobRunID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('b2ae12e9-0125-40b6-b114-8aa8838b08c1', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'), 'ScheduledJobRunID', 'Scheduled Job Run ID', 'Optional scheduled job run that executed this scorecard.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, '05853432-5E13-4F2A-8618-77857ADF17FA', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '75e79971-0691-4bc4-a8c5-008c6c741ba8' OR ("EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' AND "Name" = 'ScheduledJobRunID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('75e79971-0691-4bc4-a8c5-008c6c741ba8', '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757'), 'ScheduledJobRunID', 'Scheduled Job Run ID', 'Optional scheduled job run that executed this scorecard.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, '05853432-5E13-4F2A-8618-77857ADF17FA', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '116f9d32-4fc2-4bad-a8d5-a1250ca4b531' OR ("EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND "Name" = 'ExtractionEvaluationRunID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('116f9d32-4fc2-4bad-a8d5-a1250ca4b531', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'), 'ExtractionEvaluationRunID', 'Extraction Evaluation Run ID', 'Latest extraction evaluation run linked into this scorecard report for run-over-run comparison; set to NULL if that run is deleted.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, '1CFE3152-0862-4D30-AFA8-33239B22AF39', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '59d937b9-131a-4778-a256-1fefce6db2d9' OR ("EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' AND "Name" = 'ExtractionEvaluationRunID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('59d937b9-131a-4778-a256-1fefce6db2d9', '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757'), 'ExtractionEvaluationRunID', 'Extraction Evaluation Run ID', 'Latest extraction evaluation run linked into this scorecard report for run-over-run comparison (no-action FK under A59 so Graph deletion keeps a single cascade path).', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'bc971884-f92f-4c0e-8eed-3e2250eea532' OR ("EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND "Name" = 'Status')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('bc971884-f92f-4c0e-8eed-3e2250eea532', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'), 'Status', 'Status', 'Run lifecycle status: Running, Completed, Failed, Cancelled, or Timeout.', 'nvarchar', 40, 0, 0, FALSE, 'Running', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'c372d36b-d99c-43b8-ad38-2a9697df0dcb' OR ("EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' AND "Name" = 'Status')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('c372d36b-d99c-43b8-ad38-2a9697df0dcb', '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757'), 'Status', 'Status', 'Run lifecycle status: Running, Completed, Failed, Cancelled, or Timeout.', 'nvarchar', 40, 0, 0, FALSE, 'Running', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'a24f2783-d3a3-4381-bb3b-80990ef9504c' OR ("EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND "Name" = 'OverallHealth')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('a24f2783-d3a3-4381-bb3b-80990ef9504c', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'), 'OverallHealth', 'Overall Health', 'Overall triage verdict for this scorecard: Green, Yellow, or Red.', 'nvarchar', 40, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '201966e0-512c-4ec3-ae70-7981e66b3c12' OR ("EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' AND "Name" = 'OverallHealth')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('201966e0-512c-4ec3-ae70-7981e66b3c12', '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757'), 'OverallHealth', 'Overall Health', 'Overall triage verdict for this scorecard: Green, Yellow, or Red.', 'nvarchar', 40, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '1bf94031-c6a4-495d-a21c-10b902756870' OR ("EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND "Name" = 'WindowDays')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('1bf94031-c6a4-495d-a21c-10b902756870', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'), 'WindowDays', 'Window Days', 'Trailing window in days evaluated for usage, rejections, and gap alerts.', 'int', 4, 10, 0, FALSE, '(30)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'ccf429da-e7fd-41f3-828c-ddd167d9c9f2' OR ("EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' AND "Name" = 'WindowDays')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('ccf429da-e7fd-41f3-828c-ddd167d9c9f2', '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757'), 'WindowDays', 'Window Days', 'Trailing window in days evaluated for usage, rejections, and gap alerts.', 'int', 4, 10, 0, FALSE, '(30)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'e862ad5f-066b-4df7-8c43-340661134afe' OR ("EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND "Name" = 'StartedAt')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('e862ad5f-066b-4df7-8c43-340661134afe', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'), 'StartedAt', 'Started At', 'UTC timestamp when scorecard generation started.', 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '5ab86c40-7da2-4f68-bc08-2e887d075fbe' OR ("EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' AND "Name" = 'StartedAt')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('5ab86c40-7da2-4f68-bc08-2e887d075fbe', '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757'), 'StartedAt', 'Started At', 'UTC timestamp when scorecard generation started.', 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'a5539280-8f95-4830-8094-a78599345622' OR ("EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND "Name" = 'CompletedAt')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('a5539280-8f95-4830-8094-a78599345622', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'), 'CompletedAt', 'Completed At', 'UTC timestamp when scorecard generation completed.', 'datetimeoffset', 10, 34, 7, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '7e3af90e-2bbf-41cc-8533-96fc059269f7' OR ("EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' AND "Name" = 'CompletedAt')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('7e3af90e-2bbf-41cc-8533-96fc059269f7', '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757'), 'CompletedAt', 'Completed At', 'UTC timestamp when scorecard generation completed.', 'datetimeoffset', 10, 34, 7, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'a2ffb546-0755-44a4-9ba6-91a0eec27d8b' OR ("EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND "Name" = 'StaleApprovalCount')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('a2ffb546-0755-44a4-9ba6-91a0eec27d8b', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'), 'StaleApprovalCount', 'Stale Approval Count', 'Count of Canon members whose approval fingerprint is currently Stale.', 'int', 4, 10, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '2f9c83e4-8fd5-4c54-b53f-01d6087844c4' OR ("EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' AND "Name" = 'StaleApprovalCount')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('2f9c83e4-8fd5-4c54-b53f-01d6087844c4', '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757'), 'StaleApprovalCount', 'Stale Approval Count', 'Count of Canon members whose approval fingerprint is currently Stale.', 'int', 4, 10, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '00a08627-817f-4a65-84a2-749ac5249181' OR ("EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND "Name" = 'UnusedMemberCount')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('00a08627-817f-4a65-84a2-749ac5249181', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'), 'UnusedMemberCount', 'Unused Member Count', 'Count of approved Canon members with zero recorded usage in the trailing window.', 'int', 4, 10, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '825024d0-3f72-49b5-a2a4-e7f94e062c97' OR ("EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' AND "Name" = 'UnusedMemberCount')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('825024d0-3f72-49b5-a2a4-e7f94e062c97', '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757'), 'UnusedMemberCount', 'Unused Member Count', 'Count of approved Canon members with zero recorded usage in the trailing window.', 'int', 4, 10, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '7076030b-9076-4e09-befa-50707a1837c2' OR ("EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND "Name" = 'RejectedProposalCount')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('7076030b-9076-4e09-befa-50707a1837c2', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'), 'RejectedProposalCount', 'Rejected Proposal Count', 'Count of proposals rejected for contract or review failure in the trailing window.', 'int', 4, 10, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '70187317-6ac5-4019-875a-da7fb639584c' OR ("EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' AND "Name" = 'RejectedProposalCount')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('70187317-6ac5-4019-875a-da7fb639584c', '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757'), 'RejectedProposalCount', 'Rejected Proposal Count', 'Count of proposals rejected for contract or review failure in the trailing window.', 'int', 4, 10, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'ccad04a1-1d77-4f11-ae2d-1ce514f8ee84' OR ("EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND "Name" = 'OpenContradictionCount')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('ccad04a1-1d77-4f11-ae2d-1ce514f8ee84', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'), 'OpenContradictionCount', 'Open Contradiction Count', 'Count of open Contradicts edges awaiting human steward resolution.', 'int', 4, 10, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'ff3bfc8d-5f15-4d73-84b4-9f1c2bc354be' OR ("EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' AND "Name" = 'OpenContradictionCount')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('ff3bfc8d-5f15-4d73-84b4-9f1c2bc354be', '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757'), 'OpenContradictionCount', 'Open Contradiction Count', 'Count of open Contradicts edges awaiting human steward resolution.', 'int', 4, 10, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '192f08f7-81c4-45c7-9018-5e26702143e0' OR ("EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND "Name" = 'GapAlertCount')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('192f08f7-81c4-45c7-9018-5e26702143e0', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'), 'GapAlertCount', 'Gap Alert Count', 'Count of NO_MATCH and AMBIGUOUS_CONCEPT gap alerts recorded in the trailing window.', 'int', 4, 10, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '82eadbd0-352d-4695-95d4-a671cf158832' OR ("EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' AND "Name" = 'GapAlertCount')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('82eadbd0-352d-4695-95d4-a671cf158832', '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757'), 'GapAlertCount', 'Gap Alert Count', 'Count of NO_MATCH and AMBIGUOUS_CONCEPT gap alerts recorded in the trailing window.', 'int', 4, 10, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '0120eba2-86a3-4efe-a1cb-07443ef3864d' OR ("EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND "Name" = 'NearDuplicateGroupCount')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('0120eba2-86a3-4efe-a1cb-07443ef3864d', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'), 'NearDuplicateGroupCount', 'Near Duplicate Group Count', 'Count of candidate near-duplicate concept clusters surfaced by MJ clustering (D67).', 'int', 4, 10, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '55c33fde-d917-45a2-b7ce-873630f98f0a' OR ("EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' AND "Name" = 'NearDuplicateGroupCount')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('55c33fde-d917-45a2-b7ce-873630f98f0a', '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757'), 'NearDuplicateGroupCount', 'Near Duplicate Group Count', 'Count of candidate near-duplicate concept clusters surfaced by MJ clustering (D67).', 'int', 4, 10, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '9812dc05-ab60-4b8c-8789-522a1b8f9cfb' OR ("EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND "Name" = 'PolicyReversalCount')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('9812dc05-ab60-4b8c-8789-522a1b8f9cfb', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'), 'PolicyReversalCount', 'Policy Reversal Count', 'Count of policy-approved proposals later reversed by human review (D50 target: 0).', 'int', 4, 10, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'cbed0248-22b8-4384-87c3-7bb6fae7c7dc' OR ("EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' AND "Name" = 'PolicyReversalCount')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('cbed0248-22b8-4384-87c3-7bb6fae7c7dc', '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757'), 'PolicyReversalCount', 'Policy Reversal Count', 'Count of policy-approved proposals later reversed by human review (D50 target: 0).', 'int', 4, 10, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '21609b62-1cf8-4e15-a358-56e83a106a7b' OR ("EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND "Name" = 'ReportJSON')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('21609b62-1cf8-4e15-a358-56e83a106a7b', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'), 'ReportJSON', 'Report JSON', 'Narrative JSON findings for the scorecard report (triage notes, near-duplicate cluster details, per-proposer summaries); typed D50/D51/D47 numeric measures are stored in GraphScorecardMeasure.', 'nvarchar', -1, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'fd819802-d6cc-4972-8faa-1f079eeda7f2' OR ("EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' AND "Name" = 'ReportJSON')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('fd819802-d6cc-4972-8faa-1f079eeda7f2', '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757'), 'ReportJSON', 'Report JSON', 'Narrative JSON findings for the scorecard report (triage notes, near-duplicate cluster details, per-proposer summaries); typed D50/D51/D47 numeric measures are stored in GraphScorecardMeasure.', 'nvarchar', -1, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '9b07b80b-86c0-43d6-b58d-a4feac29b7c0' OR ("EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND "Name" = 'SummaryMarkdown')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('9b07b80b-86c0-43d6-b58d-a4feac29b7c0', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'), 'SummaryMarkdown', 'Summary Markdown', 'Human-readable markdown summary of the Canon health scorecard report.', 'nvarchar', -1, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '10e45bd7-f8b6-4cae-abab-a44bcb4eedb3' OR ("EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' AND "Name" = 'SummaryMarkdown')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('10e45bd7-f8b6-4cae-abab-a44bcb4eedb3', '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757'), 'SummaryMarkdown', 'Summary Markdown', 'Human-readable markdown summary of the Canon health scorecard report.', 'nvarchar', -1, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'ba3f08ea-2e3c-42a3-8e9e-a71620c5fe33' OR ("EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND "Name" = 'ErrorMessage')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('ba3f08ea-2e3c-42a3-8e9e-a71620c5fe33', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'), 'ErrorMessage', 'Error Message', 'Error diagnostic message if Status is Failed, Cancelled, or Timeout.', 'nvarchar', -1, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'e7fc889b-e3f2-4b2b-9f5c-66f48e2c898b' OR ("EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' AND "Name" = 'ErrorMessage')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('e7fc889b-e3f2-4b2b-9f5c-66f48e2c898b', '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757'), 'ErrorMessage', 'Error Message', 'Error diagnostic message if Status is Failed, Cancelled, or Timeout.', 'nvarchar', -1, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'b86ca517-f8d5-40c1-85d3-d895f504a4a9' OR ("EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND "Name" = '__mj_CreatedAt')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('b86ca517-f8d5-40c1-85d3-d895f504a4a9', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'), '__mj_CreatedAt', 'Created At', NULL, 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'feabcb47-9744-47b8-89c6-607eac56ebd4' OR ("EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' AND "Name" = '__mj_CreatedAt')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('feabcb47-9744-47b8-89c6-607eac56ebd4', '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757'), '__mj_CreatedAt', 'Created At', NULL, 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'b7e6a4a5-ae74-4904-9fe2-230ca2d5b702' OR ("EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND "Name" = '__mj_UpdatedAt')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('b7e6a4a5-ae74-4904-9fe2-230ca2d5b702', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'), '__mj_UpdatedAt', 'Updated At', NULL, 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '21eb6403-763f-458c-abba-9d658e6365bf' OR ("EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' AND "Name" = '__mj_UpdatedAt')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('21eb6403-763f-458c-abba-9d658e6365bf', '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757'), '__mj_UpdatedAt', 'Updated At', NULL, 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '7afc0796-23d9-4381-88ff-f6d02039cb4c' OR ("EntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964' AND "Name" = 'ID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('7afc0796-23d9-4381-88ff-f6d02039cb4c', '43250E35-ECE6-4858-8D36-DF82AE953964' /* Entity: MJ: Graph Extraction Evaluation Items */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964'), 'ID', 'ID', 'Primary key of the evaluation item outcome row.', 'uniqueidentifier', 16, 0, 0, FALSE, 'newsequentialid()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, TRUE, TRUE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '5b800a55-99e2-48dc-b3f0-cdea8347852f' OR ("EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' AND "Name" = 'ID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('5b800a55-99e2-48dc-b3f0-cdea8347852f', 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' /* Entity: MJ: Graph Extraction Evaluation Items */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90'), 'ID', 'ID', 'Primary key of the evaluation item outcome row.', 'uniqueidentifier', 16, 0, 0, FALSE, 'newsequentialid()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, TRUE, TRUE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'eef916d8-fefa-42a2-91db-2a9338a6fcbd' OR ("EntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964' AND "Name" = 'EvaluationRunID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('eef916d8-fefa-42a2-91db-2a9338a6fcbd', '43250E35-ECE6-4858-8D36-DF82AE953964' /* Entity: MJ: Graph Extraction Evaluation Items */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964'), 'EvaluationRunID', 'Evaluation Run ID', 'Parent GraphExtractionEvaluationRun record.', 'uniqueidentifier', 16, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, '1CFE3152-0862-4D30-AFA8-33239B22AF39', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'ffcefea7-81cc-48ba-a965-b85bbb2d1ac4' OR ("EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' AND "Name" = 'EvaluationRunID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('ffcefea7-81cc-48ba-a965-b85bbb2d1ac4', 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' /* Entity: MJ: Graph Extraction Evaluation Items */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90'), 'EvaluationRunID', 'Evaluation Run ID', 'Parent GraphExtractionEvaluationRun record.', 'uniqueidentifier', 16, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '4b3e793e-856a-400c-95f3-07542b988bd2' OR ("EntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964' AND "Name" = 'DocumentKey')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('4b3e793e-856a-400c-95f3-07542b988bd2', '43250E35-ECE6-4858-8D36-DF82AE953964' /* Entity: MJ: Graph Extraction Evaluation Items */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964'), 'DocumentKey', 'Document Key', 'Path or corpus document key identifying the document containing this evaluated item.', 'nvarchar', 400, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '6322243b-1d72-40be-9f7a-37808d39f117' OR ("EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' AND "Name" = 'DocumentKey')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('6322243b-1d72-40be-9f7a-37808d39f117', 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' /* Entity: MJ: Graph Extraction Evaluation Items */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90'), 'DocumentKey', 'Document Key', 'Path or corpus document key identifying the document containing this evaluated item.', 'nvarchar', 400, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'ddf0b8b4-40df-45bf-951c-bff8907b57ed' OR ("EntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964' AND "Name" = 'Domain')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('ddf0b8b4-40df-45bf-951c-bff8907b57ed', '43250E35-ECE6-4858-8D36-DF82AE953964' /* Entity: MJ: Graph Extraction Evaluation Items */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964'), 'Domain', 'Domain', 'Business domain label of the corpus document.', 'nvarchar', 200, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'a069a41b-bd77-4db2-aabf-04fdfb3fac41' OR ("EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' AND "Name" = 'Domain')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('a069a41b-bd77-4db2-aabf-04fdfb3fac41', 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' /* Entity: MJ: Graph Extraction Evaluation Items */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90'), 'Domain', 'Domain', 'Business domain label of the corpus document.', 'nvarchar', 200, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '422aaad7-be82-4601-8ef5-4b1cd27fbc01' OR ("EntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964' AND "Name" = 'ItemKind')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('422aaad7-be82-4601-8ef5-4b1cd27fbc01', '43250E35-ECE6-4858-8D36-DF82AE953964' /* Entity: MJ: Graph Extraction Evaluation Items */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964'), 'ItemKind', 'Item Kind', 'Kind of item evaluated: Gold Concept, Gold Edge, Predicted Concept, or Predicted Edge.', 'nvarchar', 60, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '9dea71ca-6bb1-4a59-867c-54cbe82b9213' OR ("EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' AND "Name" = 'ItemKind')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('9dea71ca-6bb1-4a59-867c-54cbe82b9213', 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' /* Entity: MJ: Graph Extraction Evaluation Items */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90'), 'ItemKind', 'Item Kind', 'Kind of item evaluated: Gold Concept, Gold Edge, Predicted Concept, or Predicted Edge.', 'nvarchar', 60, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '22892f6c-81bf-4549-9fbd-217b6dfd21fb' OR ("EntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964' AND "Name" = 'ItemName')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('22892f6c-81bf-4549-9fbd-217b6dfd21fb', '43250E35-ECE6-4858-8D36-DF82AE953964' /* Entity: MJ: Graph Extraction Evaluation Items */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964'), 'ItemName', 'Item Name', 'Canonical name of the concept or source endpoint of the edge being evaluated.', 'nvarchar', 1000, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'd275094d-d82b-414c-9b91-ea9de3fa3505' OR ("EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' AND "Name" = 'ItemName')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('d275094d-d82b-414c-9b91-ea9de3fa3505', 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' /* Entity: MJ: Graph Extraction Evaluation Items */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90'), 'ItemName', 'Item Name', 'Canonical name of the concept or source endpoint of the edge being evaluated.', 'nvarchar', 1000, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'de68d0ea-93f2-4074-9a8b-f5f5722dc35b' OR ("EntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964' AND "Name" = 'ItemType')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('de68d0ea-93f2-4074-9a8b-f5f5722dc35b', '43250E35-ECE6-4858-8D36-DF82AE953964' /* Entity: MJ: Graph Extraction Evaluation Items */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964'), 'ItemType', 'Item Type', 'ConceptType name (for Concept items) or EdgeType name (for Edge items).', 'nvarchar', 200, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'b9646209-c9eb-4f3b-b674-c92121d744df' OR ("EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' AND "Name" = 'ItemType')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('b9646209-c9eb-4f3b-b674-c92121d744df', 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' /* Entity: MJ: Graph Extraction Evaluation Items */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90'), 'ItemType', 'Item Type', 'ConceptType name (for Concept items) or EdgeType name (for Edge items).', 'nvarchar', 200, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'ce6c8cf4-261e-4d7c-8e67-7d682053b2d4' OR ("EntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964' AND "Name" = 'TargetItemName')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('ce6c8cf4-261e-4d7c-8e67-7d682053b2d4', '43250E35-ECE6-4858-8D36-DF82AE953964' /* Entity: MJ: Graph Extraction Evaluation Items */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964'), 'TargetItemName', 'Target Item Name', 'Target endpoint canonical name when ItemKind is Gold Edge or Predicted Edge; NULL for Concept items.', 'nvarchar', 1000, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '5dd993df-38d3-4258-b1ea-298b9f00741d' OR ("EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' AND "Name" = 'TargetItemName')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('5dd993df-38d3-4258-b1ea-298b9f00741d', 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' /* Entity: MJ: Graph Extraction Evaluation Items */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90'), 'TargetItemName', 'Target Item Name', 'Target endpoint canonical name when ItemKind is Gold Edge or Predicted Edge; NULL for Concept items.', 'nvarchar', 1000, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '26771b8b-b395-4c45-a0e6-5cc865d20c0e' OR ("EntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964' AND "Name" = 'Outcome')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('26771b8b-b395-4c45-a0e6-5cc865d20c0e', '43250E35-ECE6-4858-8D36-DF82AE953964' /* Entity: MJ: Graph Extraction Evaluation Items */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964'), 'Outcome', 'Outcome', 'Evaluation outcome: Found, Missed, or Name Matched Type Differs for gold items; Judged Supported or Judged Unsupported for D49 predicted items.', 'nvarchar', 80, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '9e73c318-1b91-414c-bc87-edfe634a8be3' OR ("EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' AND "Name" = 'Outcome')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('9e73c318-1b91-414c-bc87-edfe634a8be3', 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' /* Entity: MJ: Graph Extraction Evaluation Items */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90'), 'Outcome', 'Outcome', 'Evaluation outcome: Found, Missed, or Name Matched Type Differs for gold items; Judged Supported or Judged Unsupported for D49 predicted items.', 'nvarchar', 80, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '2dfb6dba-6c78-4d36-9e52-cdadae86f841' OR ("EntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964' AND "Name" = 'MatchedName')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('2dfb6dba-6c78-4d36-9e52-cdadae86f841', '43250E35-ECE6-4858-8D36-DF82AE953964' /* Entity: MJ: Graph Extraction Evaluation Items */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964'), 'MatchedName', 'Matched Name', 'Predicted surface name that matched this gold item when Found or Name Matched Type Differs.', 'nvarchar', 1000, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'b70c3c85-ebdf-4874-a764-209a49e592af' OR ("EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' AND "Name" = 'MatchedName')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('b70c3c85-ebdf-4874-a764-209a49e592af', 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' /* Entity: MJ: Graph Extraction Evaluation Items */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90'), 'MatchedName', 'Matched Name', 'Predicted surface name that matched this gold item when Found or Name Matched Type Differs.', 'nvarchar', 1000, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'f72c07e2-29ac-4fda-b719-1c97f89d8f37' OR ("EntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964' AND "Name" = 'MatchedType')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('f72c07e2-29ac-4fda-b719-1c97f89d8f37', '43250E35-ECE6-4858-8D36-DF82AE953964' /* Entity: MJ: Graph Extraction Evaluation Items */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964'), 'MatchedType', 'Matched Type', 'Predicted concept type or edge type when Found or Name Matched Type Differs.', 'nvarchar', 200, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'be924793-2bbf-4950-b5ea-ebc53a189a8f' OR ("EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' AND "Name" = 'MatchedType')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('be924793-2bbf-4950-b5ea-ebc53a189a8f', 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' /* Entity: MJ: Graph Extraction Evaluation Items */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90'), 'MatchedType', 'Matched Type', 'Predicted concept type or edge type when Found or Name Matched Type Differs.', 'nvarchar', 200, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '8fb1b0f9-47b0-4b84-8249-071541e7f286' OR ("EntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964' AND "Name" = 'HumanVerdict')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('8fb1b0f9-47b0-4b84-8249-071541e7f286', '43250E35-ECE6-4858-8D36-DF82AE953964' /* Entity: MJ: Graph Extraction Evaluation Items */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964'), 'HumanVerdict', 'Human Verdict', 'Optional D69 human reviewer verdict (Supported, Unsupported, or Uncertain) for sampled predicted items.', 'nvarchar', 60, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'd57e8e59-79c1-42ea-896e-6ab09506aba5' OR ("EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' AND "Name" = 'HumanVerdict')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('d57e8e59-79c1-42ea-896e-6ab09506aba5', 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' /* Entity: MJ: Graph Extraction Evaluation Items */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90'), 'HumanVerdict', 'Human Verdict', 'Optional D69 human reviewer verdict (Supported, Unsupported, or Uncertain) for sampled predicted items.', 'nvarchar', 60, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'bfc01798-f0cb-4c1a-9f5a-f91f1a595db9' OR ("EntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964' AND "Name" = 'PromptRunID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('bfc01798-f0cb-4c1a-9f5a-f91f1a595db9', '43250E35-ECE6-4858-8D36-DF82AE953964' /* Entity: MJ: Graph Extraction Evaluation Items */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964'), 'PromptRunID', 'Prompt Run ID', 'Optional link to the MJ: AI Prompt Runs record that extracted this document section.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, '7C1C98D0-3978-4CE8-8E3F-C90301E59767', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '56cee961-57b0-4dd3-a56f-363a43da1717' OR ("EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' AND "Name" = 'PromptRunID')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('56cee961-57b0-4dd3-a56f-363a43da1717', 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' /* Entity: MJ: Graph Extraction Evaluation Items */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90'), 'PromptRunID', 'Prompt Run ID', 'Optional link to the MJ: AI Prompt Runs record that extracted this document section.', 'uniqueidentifier', 16, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, '7C1C98D0-3978-4CE8-8E3F-C90301E59767', 'ID', FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '458bcc81-a8d8-4739-86bc-569afeb540b5' OR ("EntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964' AND "Name" = 'Details')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('458bcc81-a8d8-4739-86bc-569afeb540b5', '43250E35-ECE6-4858-8D36-DF82AE953964' /* Entity: MJ: Graph Extraction Evaluation Items */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964'), 'Details', 'Details', 'Optional JSON diagnostic payload for equivalence resolution, judge rationale, and mismatch details.', 'nvarchar', -1, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '93fe2f7c-81b8-47af-932a-1c5d68c5e124' OR ("EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' AND "Name" = 'Details')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('93fe2f7c-81b8-47af-932a-1c5d68c5e124', 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' /* Entity: MJ: Graph Extraction Evaluation Items */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90'), 'Details', 'Details', 'Optional JSON diagnostic payload for equivalence resolution, judge rationale, and mismatch details.', 'nvarchar', -1, 0, 0, TRUE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'f0df2bbe-ece6-41c3-b4ef-ee0491b57b38' OR ("EntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964' AND "Name" = '__mj_CreatedAt')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('f0df2bbe-ece6-41c3-b4ef-ee0491b57b38', '43250E35-ECE6-4858-8D36-DF82AE953964' /* Entity: MJ: Graph Extraction Evaluation Items */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964'), '__mj_CreatedAt', 'Created At', NULL, 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '8a75f1f7-0668-48d0-9ecb-c6f77c963193' OR ("EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' AND "Name" = '__mj_CreatedAt')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('8a75f1f7-0668-48d0-9ecb-c6f77c963193', 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' /* Entity: MJ: Graph Extraction Evaluation Items */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90'), '__mj_CreatedAt', 'Created At', NULL, 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'f42534c9-b0a1-45f8-b021-c29a5a4781d0' OR ("EntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964' AND "Name" = '__mj_UpdatedAt')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('f42534c9-b0a1-45f8-b021-c29a5a4781d0', '43250E35-ECE6-4858-8D36-DF82AE953964' /* Entity: MJ: Graph Extraction Evaluation Items */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964'), '__mj_UpdatedAt', 'Updated At', NULL, 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'fd10f0ea-eb65-4ed7-bedf-900a27d896a1' OR ("EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' AND "Name" = '__mj_UpdatedAt')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('fd10f0ea-eb65-4ed7-bedf-900a27d896a1', 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' /* Entity: MJ: Graph Extraction Evaluation Items */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90'), '__mj_UpdatedAt', 'Updated At', NULL, 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
-/* SQL text to sync 8 entity field value row(s) for entity field ID 644D511F-4FC8-4BD9-AC4C-573BED2BFC38 */
+/* SQL text to sync 8 entity field value row(s) for entity field ID 0CA5DD59-0797-4725-9EBE-BE17D369C394 */
 INSERT INTO __mj."EntityFieldValue" (
   "ID",
   "EntityFieldID",
@@ -3124,8 +3123,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    'f2772fc0-92b3-4c0a-8a6c-65a64f6b7e3f',
-    '644D511F-4FC8-4BD9-AC4C-573BED2BFC38',
+    '6d6b14a8-5abe-490b-b099-92717164369d',
+    '0CA5DD59-0797-4725-9EBE-BE17D369C394',
     1,
     'Equal',
     'Equal',
@@ -3145,8 +3144,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    'c257c7ce-0e41-488a-9be1-8549481bd71d',
-    '644D511F-4FC8-4BD9-AC4C-573BED2BFC38',
+    'd256961a-20ee-48d2-afb1-fb27a0e2ce37',
+    '0CA5DD59-0797-4725-9EBE-BE17D369C394',
     2,
     'Greater Than',
     'Greater Than',
@@ -3166,8 +3165,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '4d9c9ae9-4ec9-4d75-9218-aea8a8a1175d',
-    '644D511F-4FC8-4BD9-AC4C-573BED2BFC38',
+    '9afb2377-2bd8-4f95-b8bc-56b00450a2d3',
+    '0CA5DD59-0797-4725-9EBE-BE17D369C394',
     3,
     'Greater Than Or Equal',
     'Greater Than Or Equal',
@@ -3187,8 +3186,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '05247040-a2b9-4b7d-9633-f961a71c3613',
-    '644D511F-4FC8-4BD9-AC4C-573BED2BFC38',
+    '7c514a8e-fc9d-4a1a-9e4f-8a16a6ad34b2',
+    '0CA5DD59-0797-4725-9EBE-BE17D369C394',
     4,
     'Inside Range',
     'Inside Range',
@@ -3208,8 +3207,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '249e06b9-d981-4fe9-a25b-8195646ee4ab',
-    '644D511F-4FC8-4BD9-AC4C-573BED2BFC38',
+    '24d3373e-f4ad-4bc8-98ce-cc2c588947e6',
+    '0CA5DD59-0797-4725-9EBE-BE17D369C394',
     5,
     'Less Than',
     'Less Than',
@@ -3229,8 +3228,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '7ad40eb4-44db-42b1-8c7b-496b49a38e7c',
-    '644D511F-4FC8-4BD9-AC4C-573BED2BFC38',
+    '7d365b19-77d6-4eb7-b4bd-4acdba8abd0c',
+    '0CA5DD59-0797-4725-9EBE-BE17D369C394',
     6,
     'Less Than Or Equal',
     'Less Than Or Equal',
@@ -3250,8 +3249,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '9c738951-c978-49ef-a0db-56db1f2aaf66',
-    '644D511F-4FC8-4BD9-AC4C-573BED2BFC38',
+    '77d0a78a-30d1-4ad9-9135-39c33e52f0cf',
+    '0CA5DD59-0797-4725-9EBE-BE17D369C394',
     7,
     'Not Equal',
     'Not Equal',
@@ -3271,8 +3270,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '0a244a30-831e-4a15-8c47-d5ff21d26e43',
-    '644D511F-4FC8-4BD9-AC4C-573BED2BFC38',
+    '759c9aeb-288d-4290-97e8-27dbdd948baf',
+    '0CA5DD59-0797-4725-9EBE-BE17D369C394',
     8,
     'Outside Range',
     'Outside Range',
@@ -3281,12 +3280,12 @@ VALUES
     NOW()
   );
 
-/* SQL text to update ValueListType for entity field ID 644D511F-4FC8-4BD9-AC4C-573BED2BFC38 */
+/* SQL text to update ValueListType for entity field ID 0CA5DD59-0797-4725-9EBE-BE17D369C394 */
 UPDATE __mj."EntityField" SET "ValueListType" = 'List'
 WHERE
-  "ID" = '644D511F-4FC8-4BD9-AC4C-573BED2BFC38';
+  "ID" = '0CA5DD59-0797-4725-9EBE-BE17D369C394';
 
-/* SQL text to sync 3 entity field value row(s) for entity field ID BD5177B8-8DD6-4A4B-9BFB-754A92B909AC */
+/* SQL text to sync 3 entity field value row(s) for entity field ID 6A228A10-8362-4C01-B09D-FE1F1F56E890 */
 INSERT INTO __mj."EntityFieldValue" (
   "ID",
   "EntityFieldID",
@@ -3299,8 +3298,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '731e0408-ae24-4d8c-993e-85ec07aa74e5',
-    'BD5177B8-8DD6-4A4B-9BFB-754A92B909AC',
+    '0fc5493c-e8b2-491e-b85f-3a268e7c241d',
+    '6A228A10-8362-4C01-B09D-FE1F1F56E890',
     1,
     'Critical',
     'Critical',
@@ -3320,8 +3319,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    'ae39dd3c-c1f4-42f7-b301-63602e71b152',
-    'BD5177B8-8DD6-4A4B-9BFB-754A92B909AC',
+    '4dee46b8-83c4-40f4-8ae4-e2e3ce0c27a4',
+    '6A228A10-8362-4C01-B09D-FE1F1F56E890',
     2,
     'Info',
     'Info',
@@ -3341,8 +3340,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '92c608c4-eaa7-42be-9acd-49650cbc0542',
-    'BD5177B8-8DD6-4A4B-9BFB-754A92B909AC',
+    '06ad9dae-d49f-49ae-83b8-74a37f83744b',
+    '6A228A10-8362-4C01-B09D-FE1F1F56E890',
     3,
     'Warning',
     'Warning',
@@ -3351,12 +3350,12 @@ VALUES
     NOW()
   );
 
-/* SQL text to update ValueListType for entity field ID BD5177B8-8DD6-4A4B-9BFB-754A92B909AC */
+/* SQL text to update ValueListType for entity field ID 6A228A10-8362-4C01-B09D-FE1F1F56E890 */
 UPDATE __mj."EntityField" SET "ValueListType" = 'List'
 WHERE
-  "ID" = 'BD5177B8-8DD6-4A4B-9BFB-754A92B909AC';
+  "ID" = '6A228A10-8362-4C01-B09D-FE1F1F56E890';
 
-/* SQL text to sync 3 entity field value row(s) for entity field ID F03D7DF3-B275-41FA-B1AE-0BB4817CFAE2 */
+/* SQL text to sync 3 entity field value row(s) for entity field ID 496AC0D1-DEE0-4504-AA3D-8D9F3F5C22F9 */
 INSERT INTO __mj."EntityFieldValue" (
   "ID",
   "EntityFieldID",
@@ -3369,8 +3368,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '51a2112e-0506-4889-b346-dc17551be45c',
-    'F03D7DF3-B275-41FA-B1AE-0BB4817CFAE2',
+    '9a524728-255b-4878-9cff-8130691da9a8',
+    '496AC0D1-DEE0-4504-AA3D-8D9F3F5C22F9',
     1,
     'Breached',
     'Breached',
@@ -3390,8 +3389,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    'd0312d52-f1d1-4c35-b3f0-fa682e75dc71',
-    'F03D7DF3-B275-41FA-B1AE-0BB4817CFAE2',
+    'c78872c1-5a8f-4721-8ed2-8f5cc9e38469',
+    '496AC0D1-DEE0-4504-AA3D-8D9F3F5C22F9',
     2,
     'Error',
     'Error',
@@ -3411,8 +3410,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '70a9edef-f595-4e79-9150-1f11411b60fe',
-    'F03D7DF3-B275-41FA-B1AE-0BB4817CFAE2',
+    '2f9b7668-938e-42ed-b7c5-71ea4ca65f4e',
+    '496AC0D1-DEE0-4504-AA3D-8D9F3F5C22F9',
     3,
     'Recovered',
     'Recovered',
@@ -3421,12 +3420,12 @@ VALUES
     NOW()
   );
 
-/* SQL text to update ValueListType for entity field ID F03D7DF3-B275-41FA-B1AE-0BB4817CFAE2 */
+/* SQL text to update ValueListType for entity field ID 496AC0D1-DEE0-4504-AA3D-8D9F3F5C22F9 */
 UPDATE __mj."EntityField" SET "ValueListType" = 'List'
 WHERE
-  "ID" = 'F03D7DF3-B275-41FA-B1AE-0BB4817CFAE2';
+  "ID" = '496AC0D1-DEE0-4504-AA3D-8D9F3F5C22F9';
 
-/* SQL text to sync 8 entity field value row(s) for entity field ID 0E408ACB-E202-4BA2-8001-073F146D30B9 */
+/* SQL text to sync 8 entity field value row(s) for entity field ID D2222B23-B344-4C44-8B3F-9365DB43302D */
 INSERT INTO __mj."EntityFieldValue" (
   "ID",
   "EntityFieldID",
@@ -3439,8 +3438,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    'b903d8ec-00ce-4690-99c8-fb49c8f3ac5a',
-    '0E408ACB-E202-4BA2-8001-073F146D30B9',
+    'd9e16762-9893-4076-b06f-a380e7d48d0b',
+    'D2222B23-B344-4C44-8B3F-9365DB43302D',
     1,
     'Equal',
     'Equal',
@@ -3460,8 +3459,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '2d2fde82-116c-457c-865f-4239c5dd7894',
-    '0E408ACB-E202-4BA2-8001-073F146D30B9',
+    '80b5964f-e892-464a-9587-373976e9f1a6',
+    'D2222B23-B344-4C44-8B3F-9365DB43302D',
     2,
     'Greater Than',
     'Greater Than',
@@ -3481,8 +3480,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    'b8ff9088-0622-45d5-bfc5-ead8d6a036c7',
-    '0E408ACB-E202-4BA2-8001-073F146D30B9',
+    'ba4ed0c0-2526-43b9-8572-2abc0bc5479b',
+    'D2222B23-B344-4C44-8B3F-9365DB43302D',
     3,
     'Greater Than Or Equal',
     'Greater Than Or Equal',
@@ -3502,8 +3501,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    'cdf818b9-0ddf-4b5c-927f-268f3c6f6f76',
-    '0E408ACB-E202-4BA2-8001-073F146D30B9',
+    '0f7a7b7f-8788-4855-9381-920e40cfdeac',
+    'D2222B23-B344-4C44-8B3F-9365DB43302D',
     4,
     'Inside Range',
     'Inside Range',
@@ -3523,8 +3522,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    'f3da3432-636f-4266-a158-5b00d72ff902',
-    '0E408ACB-E202-4BA2-8001-073F146D30B9',
+    '0445c1f3-b63e-4188-971f-b7ca92c5f700',
+    'D2222B23-B344-4C44-8B3F-9365DB43302D',
     5,
     'Less Than',
     'Less Than',
@@ -3544,8 +3543,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    'db75ad3c-1c14-4b6f-94f1-d36ee98b2b64',
-    '0E408ACB-E202-4BA2-8001-073F146D30B9',
+    'd6ae70fd-7a50-4795-9b84-529e9c858d05',
+    'D2222B23-B344-4C44-8B3F-9365DB43302D',
     6,
     'Less Than Or Equal',
     'Less Than Or Equal',
@@ -3565,8 +3564,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '3473d559-2799-48f8-9efc-b26117ee9fbf',
-    '0E408ACB-E202-4BA2-8001-073F146D30B9',
+    'bf752a72-3cf4-47ff-9e10-c50c044b892f',
+    'D2222B23-B344-4C44-8B3F-9365DB43302D',
     7,
     'Not Equal',
     'Not Equal',
@@ -3586,8 +3585,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '4a4813bf-b148-4399-999c-4d2207cf6b58',
-    '0E408ACB-E202-4BA2-8001-073F146D30B9',
+    'e7b94233-bb6d-430c-b3b5-d63b8c8176a0',
+    'D2222B23-B344-4C44-8B3F-9365DB43302D',
     8,
     'Outside Range',
     'Outside Range',
@@ -3596,12 +3595,12 @@ VALUES
     NOW()
   );
 
-/* SQL text to update ValueListType for entity field ID 0E408ACB-E202-4BA2-8001-073F146D30B9 */
+/* SQL text to update ValueListType for entity field ID D2222B23-B344-4C44-8B3F-9365DB43302D */
 UPDATE __mj."EntityField" SET "ValueListType" = 'List'
 WHERE
-  "ID" = '0E408ACB-E202-4BA2-8001-073F146D30B9';
+  "ID" = 'D2222B23-B344-4C44-8B3F-9365DB43302D';
 
-/* SQL text to sync 3 entity field value row(s) for entity field ID BC35A8BB-743C-4F68-8DFC-AF0D00E9EEF3 */
+/* SQL text to sync 3 entity field value row(s) for entity field ID F7FC138A-05EC-4AA1-885C-135CE706D18D */
 INSERT INTO __mj."EntityFieldValue" (
   "ID",
   "EntityFieldID",
@@ -3614,8 +3613,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '4f748aa5-e1f0-447f-8dbe-09d074174ff9',
-    'BC35A8BB-743C-4F68-8DFC-AF0D00E9EEF3',
+    '83f49d91-7f24-49bb-ad8a-59acc2b3b97c',
+    'F7FC138A-05EC-4AA1-885C-135CE706D18D',
     1,
     'Critical',
     'Critical',
@@ -3635,8 +3634,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '94009283-ed23-4ed4-9ffe-015061cca74f',
-    'BC35A8BB-743C-4F68-8DFC-AF0D00E9EEF3',
+    '5c7b2fcf-0145-4ec6-8d21-20dd1de6c870',
+    'F7FC138A-05EC-4AA1-885C-135CE706D18D',
     2,
     'Info',
     'Info',
@@ -3656,8 +3655,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '31639ead-e2aa-41f7-8da7-4bf76ef7be6c',
-    'BC35A8BB-743C-4F68-8DFC-AF0D00E9EEF3',
+    '2e69f9a6-6202-4335-bec6-73da08ef112d',
+    'F7FC138A-05EC-4AA1-885C-135CE706D18D',
     3,
     'Warning',
     'Warning',
@@ -3666,12 +3665,12 @@ VALUES
     NOW()
   );
 
-/* SQL text to update ValueListType for entity field ID BC35A8BB-743C-4F68-8DFC-AF0D00E9EEF3 */
+/* SQL text to update ValueListType for entity field ID F7FC138A-05EC-4AA1-885C-135CE706D18D */
 UPDATE __mj."EntityField" SET "ValueListType" = 'List'
 WHERE
-  "ID" = 'BC35A8BB-743C-4F68-8DFC-AF0D00E9EEF3';
+  "ID" = 'F7FC138A-05EC-4AA1-885C-135CE706D18D';
 
-/* SQL text to sync 3 entity field value row(s) for entity field ID 4510511C-B053-45C4-9215-7730E20497EF */
+/* SQL text to sync 3 entity field value row(s) for entity field ID CEE09B73-21CF-4AFF-9209-85857D741202 */
 INSERT INTO __mj."EntityFieldValue" (
   "ID",
   "EntityFieldID",
@@ -3684,8 +3683,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    'a975d396-97c0-4eea-bbda-22fe8af92992',
-    '4510511C-B053-45C4-9215-7730E20497EF',
+    'b5b7dbb2-e6e8-414e-9726-5080c4dda587',
+    'CEE09B73-21CF-4AFF-9209-85857D741202',
     1,
     'Acknowledged',
     'Acknowledged',
@@ -3705,8 +3704,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '6f442031-4dff-4851-b87e-5bb965cb5776',
-    '4510511C-B053-45C4-9215-7730E20497EF',
+    '15ec6636-a041-425f-8c5e-7b193b647bcf',
+    'CEE09B73-21CF-4AFF-9209-85857D741202',
     2,
     'Open',
     'Open',
@@ -3726,8 +3725,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '97347aa1-31e6-403c-8fa3-a40778e1e489',
-    '4510511C-B053-45C4-9215-7730E20497EF',
+    '427bb174-a168-4873-bc52-ec983a715dea',
+    'CEE09B73-21CF-4AFF-9209-85857D741202',
     3,
     'Resolved',
     'Resolved',
@@ -3736,12 +3735,12 @@ VALUES
     NOW()
   );
 
-/* SQL text to update ValueListType for entity field ID 4510511C-B053-45C4-9215-7730E20497EF */
+/* SQL text to update ValueListType for entity field ID CEE09B73-21CF-4AFF-9209-85857D741202 */
 UPDATE __mj."EntityField" SET "ValueListType" = 'List'
 WHERE
-  "ID" = '4510511C-B053-45C4-9215-7730E20497EF';
+  "ID" = 'CEE09B73-21CF-4AFF-9209-85857D741202';
 
-/* SQL text to sync 3 entity field value row(s) for entity field ID 4DA3DA9A-CAB6-4440-8BF0-E82EAB3C81C4 */
+/* SQL text to sync 3 entity field value row(s) for entity field ID 867F4F4E-8AAF-467E-BB6C-B0AB0B2C8C17 */
 INSERT INTO __mj."EntityFieldValue" (
   "ID",
   "EntityFieldID",
@@ -3754,8 +3753,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    'f9e6f7f7-2ee9-4829-a606-42a5cf424591',
-    '4DA3DA9A-CAB6-4440-8BF0-E82EAB3C81C4',
+    '36d3dcb3-9a9e-412d-857c-db082b170600',
+    '867F4F4E-8AAF-467E-BB6C-B0AB0B2C8C17',
     1,
     'Draft',
     'Draft',
@@ -3775,8 +3774,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    'd154760e-acd5-4862-938c-2ac7ea60d6a6',
-    '4DA3DA9A-CAB6-4440-8BF0-E82EAB3C81C4',
+    'df110d3e-58b0-48a1-960e-f2a6575629b2',
+    '867F4F4E-8AAF-467E-BB6C-B0AB0B2C8C17',
     2,
     'Replay',
     'Replay',
@@ -3796,8 +3795,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '510315cf-5d3b-4347-9ae1-213e5e0016a9',
-    '4DA3DA9A-CAB6-4440-8BF0-E82EAB3C81C4',
+    '2d8cff19-387e-4be7-996a-fec1b57ee2f7',
+    '867F4F4E-8AAF-467E-BB6C-B0AB0B2C8C17',
     3,
     'Strong',
     'Strong',
@@ -3806,12 +3805,12 @@ VALUES
     NOW()
   );
 
-/* SQL text to update ValueListType for entity field ID 4DA3DA9A-CAB6-4440-8BF0-E82EAB3C81C4 */
+/* SQL text to update ValueListType for entity field ID 867F4F4E-8AAF-467E-BB6C-B0AB0B2C8C17 */
 UPDATE __mj."EntityField" SET "ValueListType" = 'List'
 WHERE
-  "ID" = '4DA3DA9A-CAB6-4440-8BF0-E82EAB3C81C4';
+  "ID" = '867F4F4E-8AAF-467E-BB6C-B0AB0B2C8C17';
 
-/* SQL text to sync 5 entity field value row(s) for entity field ID 4145764C-0762-4D7E-A02E-29ADD736DD08 */
+/* SQL text to sync 5 entity field value row(s) for entity field ID 72A56013-B2D7-4424-8D8D-B88AF6295A6E */
 INSERT INTO __mj."EntityFieldValue" (
   "ID",
   "EntityFieldID",
@@ -3824,8 +3823,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    'c7f5a483-3fbb-47e0-b014-aad2f5283c44',
-    '4145764C-0762-4D7E-A02E-29ADD736DD08',
+    'b7a6d32b-c5b4-446f-bbf1-6ec8e6da2f55',
+    '72A56013-B2D7-4424-8D8D-B88AF6295A6E',
     1,
     'Cancelled',
     'Cancelled',
@@ -3845,8 +3844,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    'dba53bb9-5c57-4b4a-96b6-fbdfc5821059',
-    '4145764C-0762-4D7E-A02E-29ADD736DD08',
+    '95746f22-a6cd-4c53-91d1-6d34bbe8f5dd',
+    '72A56013-B2D7-4424-8D8D-B88AF6295A6E',
     2,
     'Completed',
     'Completed',
@@ -3866,8 +3865,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    'd4f5ea55-6fef-4d9e-b78e-f45ad7fcfbec',
-    '4145764C-0762-4D7E-A02E-29ADD736DD08',
+    'ced1cc18-6d2a-49d5-98c5-4764624ece2a',
+    '72A56013-B2D7-4424-8D8D-B88AF6295A6E',
     3,
     'Failed',
     'Failed',
@@ -3887,8 +3886,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '762fe9f5-17e1-46a7-a86b-38d39b994f54',
-    '4145764C-0762-4D7E-A02E-29ADD736DD08',
+    '51fe22dc-96e6-4e83-9451-45d9ba8bfcac',
+    '72A56013-B2D7-4424-8D8D-B88AF6295A6E',
     4,
     'Running',
     'Running',
@@ -3908,8 +3907,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '5a98cac2-2a26-4f7b-b47c-2c9fbc393e42',
-    '4145764C-0762-4D7E-A02E-29ADD736DD08',
+    '42c8e8ab-c803-4a9d-90be-8378d8783b18',
+    '72A56013-B2D7-4424-8D8D-B88AF6295A6E',
     5,
     'Timeout',
     'Timeout',
@@ -3918,12 +3917,12 @@ VALUES
     NOW()
   );
 
-/* SQL text to update ValueListType for entity field ID 4145764C-0762-4D7E-A02E-29ADD736DD08 */
+/* SQL text to update ValueListType for entity field ID 72A56013-B2D7-4424-8D8D-B88AF6295A6E */
 UPDATE __mj."EntityField" SET "ValueListType" = 'List'
 WHERE
-  "ID" = '4145764C-0762-4D7E-A02E-29ADD736DD08';
+  "ID" = '72A56013-B2D7-4424-8D8D-B88AF6295A6E';
 
-/* SQL text to sync 4 entity field value row(s) for entity field ID 422AAAD7-BE82-4601-8EF5-4B1CD27FBC01 */
+/* SQL text to sync 4 entity field value row(s) for entity field ID 9DEA71CA-6BB1-4A59-867C-54CBE82B9213 */
 INSERT INTO __mj."EntityFieldValue" (
   "ID",
   "EntityFieldID",
@@ -3936,8 +3935,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '4ef3d94d-7b8a-4d2c-ac7a-539b349955bf',
-    '422AAAD7-BE82-4601-8EF5-4B1CD27FBC01',
+    '30151b7e-759f-4338-bda2-b403a806520d',
+    '9DEA71CA-6BB1-4A59-867C-54CBE82B9213',
     1,
     'Gold Concept',
     'Gold Concept',
@@ -3957,8 +3956,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    'f1f0db84-1da8-4c70-ba27-6eac610c6fe6',
-    '422AAAD7-BE82-4601-8EF5-4B1CD27FBC01',
+    'd8df1314-c153-4fef-8d8f-016471e1cc22',
+    '9DEA71CA-6BB1-4A59-867C-54CBE82B9213',
     2,
     'Gold Edge',
     'Gold Edge',
@@ -3978,8 +3977,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '25bdf128-190a-4fe8-ad95-6f99676bc546',
-    '422AAAD7-BE82-4601-8EF5-4B1CD27FBC01',
+    '2ee0e567-b238-472e-9fa7-c7a2fe4abdfc',
+    '9DEA71CA-6BB1-4A59-867C-54CBE82B9213',
     3,
     'Predicted Concept',
     'Predicted Concept',
@@ -3999,8 +3998,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    'd1edd2c5-081a-421a-90e2-82193d4389be',
-    '422AAAD7-BE82-4601-8EF5-4B1CD27FBC01',
+    '9d1620af-ff8d-41cd-ad99-5213b50d56d5',
+    '9DEA71CA-6BB1-4A59-867C-54CBE82B9213',
     4,
     'Predicted Edge',
     'Predicted Edge',
@@ -4009,12 +4008,12 @@ VALUES
     NOW()
   );
 
-/* SQL text to update ValueListType for entity field ID 422AAAD7-BE82-4601-8EF5-4B1CD27FBC01 */
+/* SQL text to update ValueListType for entity field ID 9DEA71CA-6BB1-4A59-867C-54CBE82B9213 */
 UPDATE __mj."EntityField" SET "ValueListType" = 'List'
 WHERE
-  "ID" = '422AAAD7-BE82-4601-8EF5-4B1CD27FBC01';
+  "ID" = '9DEA71CA-6BB1-4A59-867C-54CBE82B9213';
 
-/* SQL text to sync 5 entity field value row(s) for entity field ID 26771B8B-B395-4C45-A0E6-5CC865D20C0E */
+/* SQL text to sync 5 entity field value row(s) for entity field ID 9E73C318-1B91-414C-BC87-EDFE634A8BE3 */
 INSERT INTO __mj."EntityFieldValue" (
   "ID",
   "EntityFieldID",
@@ -4027,8 +4026,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    'f4394fef-5c59-44c8-9390-f33350d5f402',
-    '26771B8B-B395-4C45-A0E6-5CC865D20C0E',
+    '802145ed-efc0-4f88-af2f-cdcbcb14ba5c',
+    '9E73C318-1B91-414C-BC87-EDFE634A8BE3',
     1,
     'Found',
     'Found',
@@ -4048,8 +4047,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '7bbf0980-19c4-46ed-96c8-0a47563eae6c',
-    '26771B8B-B395-4C45-A0E6-5CC865D20C0E',
+    '91a4db92-86f8-42d4-bb81-f930ae04ccad',
+    '9E73C318-1B91-414C-BC87-EDFE634A8BE3',
     2,
     'Judged Supported',
     'Judged Supported',
@@ -4069,8 +4068,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '07253cb8-4181-4745-83d7-4f33d6e532f1',
-    '26771B8B-B395-4C45-A0E6-5CC865D20C0E',
+    'cc666648-7858-4e9a-a11e-d932a89eaa28',
+    '9E73C318-1B91-414C-BC87-EDFE634A8BE3',
     3,
     'Judged Unsupported',
     'Judged Unsupported',
@@ -4090,8 +4089,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '80016a17-529f-42b7-aec0-f2672fb0bb8e',
-    '26771B8B-B395-4C45-A0E6-5CC865D20C0E',
+    '3a265318-7cf7-481e-8cb6-06387538d44a',
+    '9E73C318-1B91-414C-BC87-EDFE634A8BE3',
     4,
     'Missed',
     'Missed',
@@ -4111,8 +4110,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '47fcd4ad-c36c-4b52-a15f-6689dd29edcb',
-    '26771B8B-B395-4C45-A0E6-5CC865D20C0E',
+    '8cf35b3f-04d5-4cdd-ba37-ab387ec957fd',
+    '9E73C318-1B91-414C-BC87-EDFE634A8BE3',
     5,
     'Name Matched Type Differs',
     'Name Matched Type Differs',
@@ -4121,12 +4120,12 @@ VALUES
     NOW()
   );
 
-/* SQL text to update ValueListType for entity field ID 26771B8B-B395-4C45-A0E6-5CC865D20C0E */
+/* SQL text to update ValueListType for entity field ID 9E73C318-1B91-414C-BC87-EDFE634A8BE3 */
 UPDATE __mj."EntityField" SET "ValueListType" = 'List'
 WHERE
-  "ID" = '26771B8B-B395-4C45-A0E6-5CC865D20C0E';
+  "ID" = '9E73C318-1B91-414C-BC87-EDFE634A8BE3';
 
-/* SQL text to sync 3 entity field value row(s) for entity field ID 8FB1B0F9-47B0-4B84-8249-071541E7F286 */
+/* SQL text to sync 3 entity field value row(s) for entity field ID D57E8E59-79C1-42EA-896E-6AB09506ABA5 */
 INSERT INTO __mj."EntityFieldValue" (
   "ID",
   "EntityFieldID",
@@ -4139,8 +4138,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    'd82e2695-bb21-4d07-b64d-17dd109a84d8',
-    '8FB1B0F9-47B0-4B84-8249-071541E7F286',
+    '8f40e05b-f213-43b0-b169-b782f26d1328',
+    'D57E8E59-79C1-42EA-896E-6AB09506ABA5',
     1,
     'Supported',
     'Supported',
@@ -4160,8 +4159,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    'cf34e99d-5607-4e95-af07-3ff2d2da7274',
-    '8FB1B0F9-47B0-4B84-8249-071541E7F286',
+    '5fc1ca24-04a5-4b76-9433-23fb8e66a545',
+    'D57E8E59-79C1-42EA-896E-6AB09506ABA5',
     2,
     'Uncertain',
     'Uncertain',
@@ -4181,8 +4180,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '02385917-a2a7-4bb3-9ced-a314b7059a91',
-    '8FB1B0F9-47B0-4B84-8249-071541E7F286',
+    '8d23e17e-c2a7-4be1-ab56-2cde8f85335d',
+    'D57E8E59-79C1-42EA-896E-6AB09506ABA5',
     3,
     'Unsupported',
     'Unsupported',
@@ -4191,12 +4190,12 @@ VALUES
     NOW()
   );
 
-/* SQL text to update ValueListType for entity field ID 8FB1B0F9-47B0-4B84-8249-071541E7F286 */
+/* SQL text to update ValueListType for entity field ID D57E8E59-79C1-42EA-896E-6AB09506ABA5 */
 UPDATE __mj."EntityField" SET "ValueListType" = 'List'
 WHERE
-  "ID" = '8FB1B0F9-47B0-4B84-8249-071541E7F286';
+  "ID" = 'D57E8E59-79C1-42EA-896E-6AB09506ABA5';
 
-/* SQL text to sync 5 entity field value row(s) for entity field ID BC971884-F92F-4C0E-8EED-3E2250EEA532 */
+/* SQL text to sync 5 entity field value row(s) for entity field ID C372D36B-D99C-43B8-AD38-2A9697DF0DCB */
 INSERT INTO __mj."EntityFieldValue" (
   "ID",
   "EntityFieldID",
@@ -4209,8 +4208,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '10051b47-b255-4bef-b158-3db2c43a928b',
-    'BC971884-F92F-4C0E-8EED-3E2250EEA532',
+    'e5c2ab1c-a64d-4447-92f5-75d52d5eb001',
+    'C372D36B-D99C-43B8-AD38-2A9697DF0DCB',
     1,
     'Cancelled',
     'Cancelled',
@@ -4230,8 +4229,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '77d863f4-077d-4854-a668-90872637b55c',
-    'BC971884-F92F-4C0E-8EED-3E2250EEA532',
+    '6cf8062d-23a7-4f2a-86d9-d8db68c07e18',
+    'C372D36B-D99C-43B8-AD38-2A9697DF0DCB',
     2,
     'Completed',
     'Completed',
@@ -4251,8 +4250,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '92cae2a7-9373-4bfc-aab5-04f2cedf17c0',
-    'BC971884-F92F-4C0E-8EED-3E2250EEA532',
+    'fdfe8e48-d963-4e9d-a6d3-93d333346b51',
+    'C372D36B-D99C-43B8-AD38-2A9697DF0DCB',
     3,
     'Failed',
     'Failed',
@@ -4272,8 +4271,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    'df4d2d51-2656-483e-8c3d-c847cbd4ecea',
-    'BC971884-F92F-4C0E-8EED-3E2250EEA532',
+    'e6b24c06-6ae2-4f4d-950f-913974e7d26a',
+    'C372D36B-D99C-43B8-AD38-2A9697DF0DCB',
     4,
     'Running',
     'Running',
@@ -4293,8 +4292,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    'd7eb740d-5bc9-43a6-8324-56b59c57efc3',
-    'BC971884-F92F-4C0E-8EED-3E2250EEA532',
+    '97fdf51e-0f22-45e3-88fe-aac6595d9489',
+    'C372D36B-D99C-43B8-AD38-2A9697DF0DCB',
     5,
     'Timeout',
     'Timeout',
@@ -4303,12 +4302,12 @@ VALUES
     NOW()
   );
 
-/* SQL text to update ValueListType for entity field ID BC971884-F92F-4C0E-8EED-3E2250EEA532 */
+/* SQL text to update ValueListType for entity field ID C372D36B-D99C-43B8-AD38-2A9697DF0DCB */
 UPDATE __mj."EntityField" SET "ValueListType" = 'List'
 WHERE
-  "ID" = 'BC971884-F92F-4C0E-8EED-3E2250EEA532';
+  "ID" = 'C372D36B-D99C-43B8-AD38-2A9697DF0DCB';
 
-/* SQL text to sync 3 entity field value row(s) for entity field ID A24F2783-D3A3-4381-BB3B-80990EF9504C */
+/* SQL text to sync 3 entity field value row(s) for entity field ID 201966E0-512C-4EC3-AE70-7981E66B3C12 */
 INSERT INTO __mj."EntityFieldValue" (
   "ID",
   "EntityFieldID",
@@ -4321,8 +4320,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '1cca8637-ae98-4ca7-a7a6-e5b55e47020b',
-    'A24F2783-D3A3-4381-BB3B-80990EF9504C',
+    '47a2e568-2e8f-4d47-badc-7e8def88a63f',
+    '201966E0-512C-4EC3-AE70-7981E66B3C12',
     1,
     'Green',
     'Green',
@@ -4342,8 +4341,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    'c6a43432-0b98-4356-9fac-576ad291dade',
-    'A24F2783-D3A3-4381-BB3B-80990EF9504C',
+    '69e2b6b0-4c8b-4131-ad9c-7263d4774c02',
+    '201966E0-512C-4EC3-AE70-7981E66B3C12',
     2,
     'Red',
     'Red',
@@ -4363,8 +4362,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    'c0726245-81c0-485a-9f1e-0748ea6e59d6',
-    'A24F2783-D3A3-4381-BB3B-80990EF9504C',
+    '82daf90a-2a2e-4229-a8e8-be0e33b47ddf',
+    '201966E0-512C-4EC3-AE70-7981E66B3C12',
     3,
     'Yellow',
     'Yellow',
@@ -4373,12 +4372,12 @@ VALUES
     NOW()
   );
 
-/* SQL text to update ValueListType for entity field ID A24F2783-D3A3-4381-BB3B-80990EF9504C */
+/* SQL text to update ValueListType for entity field ID 201966E0-512C-4EC3-AE70-7981E66B3C12 */
 UPDATE __mj."EntityField" SET "ValueListType" = 'List'
 WHERE
-  "ID" = 'A24F2783-D3A3-4381-BB3B-80990EF9504C';
+  "ID" = '201966E0-512C-4EC3-AE70-7981E66B3C12';
 
-/* SQL text to sync 5 entity field value row(s) for entity field ID E35EF9B2-75D6-4108-8499-3DA0C1C2769D */
+/* SQL text to sync 5 entity field value row(s) for entity field ID 97918888-39F4-42B8-A261-A6877DA32713 */
 INSERT INTO __mj."EntityFieldValue" (
   "ID",
   "EntityFieldID",
@@ -4391,8 +4390,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '6aa98c09-16b8-4b40-87e9-205ccde65621',
-    'E35EF9B2-75D6-4108-8499-3DA0C1C2769D',
+    '0e0332e3-9c86-46d4-b16f-b6862a5777c2',
+    '97918888-39F4-42B8-A261-A6877DA32713',
     1,
     'Equal',
     'Equal',
@@ -4412,8 +4411,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '25db80b0-c589-4056-89f4-f4c31e4432bd',
-    'E35EF9B2-75D6-4108-8499-3DA0C1C2769D',
+    '54ad58d9-96ad-43ed-b47a-8094742dfb0d',
+    '97918888-39F4-42B8-A261-A6877DA32713',
     2,
     'Greater Than',
     'Greater Than',
@@ -4433,8 +4432,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    '224c7c06-d7e7-4eda-8879-211507a6c8ac',
-    'E35EF9B2-75D6-4108-8499-3DA0C1C2769D',
+    '3af3531d-d79d-4a04-99e3-9deebf809347',
+    '97918888-39F4-42B8-A261-A6877DA32713',
     3,
     'Greater Than Or Equal',
     'Greater Than Or Equal',
@@ -4454,8 +4453,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    'fc1d89a1-e689-4c13-b4f6-2817dc531b2d',
-    'E35EF9B2-75D6-4108-8499-3DA0C1C2769D',
+    '482cbf77-ab95-45fb-ad74-26e78eeec408',
+    '97918888-39F4-42B8-A261-A6877DA32713',
     4,
     'Less Than',
     'Less Than',
@@ -4475,8 +4474,8 @@ INSERT INTO __mj."EntityFieldValue" (
 )
 VALUES
   (
-    'af60d296-bc54-4b99-abcd-8536eda68ef4',
-    'E35EF9B2-75D6-4108-8499-3DA0C1C2769D',
+    'e577be0f-f6ad-4742-96a3-4be30755c97d',
+    '97918888-39F4-42B8-A261-A6877DA32713',
     5,
     'Less Than Or Equal',
     'Less Than Or Equal',
@@ -4485,10 +4484,10 @@ VALUES
     NOW()
   );
 
-/* SQL text to update ValueListType for entity field ID E35EF9B2-75D6-4108-8499-3DA0C1C2769D */
+/* SQL text to update ValueListType for entity field ID 97918888-39F4-42B8-A261-A6877DA32713 */
 UPDATE __mj."EntityField" SET "ValueListType" = 'List'
 WHERE
-  "ID" = 'E35EF9B2-75D6-4108-8499-3DA0C1C2769D';
+  "ID" = '97918888-39F4-42B8-A261-A6877DA32713';
 
 /* Deterministic search-flag hygiene — clear AllowUserSearchAPI */
 UPDATE __mj."Entity" SET "AllowUserSearchAPI" = FALSE
@@ -4514,169 +4513,169 @@ WHERE
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '8935a93e-62f2-4811-8d75-fcc069d8823b' OR ("EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND "RelatedEntityID" = '5291692D-106B-45DA-829E-2C844B8C974C' AND "RelatedEntityJoinField" = 'MetricTriggerID')) THEN
-    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('8935a93e-62f2-4811-8d75-fcc069d8823b', 'DF5BD994-0306-49A0-8D83-0B4DBC146160', '5291692D-106B-45DA-829E-2C844B8C974C', 'MetricTriggerID', 'One To Many', TRUE, TRUE, 1, NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '5064edcc-a00e-431a-9da9-995b0cd47109' OR ("EntityID" = '6AE1BBF0-2085-4D2F-B724-219DC4212026' AND "RelatedEntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "RelatedEntityJoinField" = 'AIConfigurationID')) THEN
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('5064edcc-a00e-431a-9da9-995b0cd47109', '6AE1BBF0-2085-4D2F-B724-219DC4212026', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F', 'AIConfigurationID', 'One To Many', TRUE, TRUE, 12, NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '9cfdd7ef-15a4-4719-94bf-6758c2de0aa9' OR ("EntityID" = '6AE1BBF0-2085-4D2F-B724-219DC4212026' AND "RelatedEntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "RelatedEntityJoinField" = 'AIConfigurationID')) THEN
-    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('9cfdd7ef-15a4-4719-94bf-6758c2de0aa9', '6AE1BBF0-2085-4D2F-B724-219DC4212026', '1CFE3152-0862-4D30-AFA8-33239B22AF39', 'AIConfigurationID', 'One To Many', TRUE, TRUE, 12, NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '9c77b6e1-a2fe-439d-8096-e99bbc14890e' OR ("EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B' AND "RelatedEntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' AND "RelatedEntityJoinField" = 'MetricTriggerID')) THEN
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('9c77b6e1-a2fe-439d-8096-e99bbc14890e', 'FCA7911C-8946-4C48-AC2F-326A9337D39B', 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A', 'MetricTriggerID', 'One To Many', TRUE, TRUE, 1, NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '0bd97cb4-dcaf-464d-9805-1f03dd41842e' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "RelatedEntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND "RelatedEntityJoinField" = 'ExtractionEvaluationRunID')) THEN
-    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('0bd97cb4-dcaf-464d-9805-1f03dd41842e', '1CFE3152-0862-4D30-AFA8-33239B22AF39', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', 'ExtractionEvaluationRunID', 'One To Many', TRUE, TRUE, 1, NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = 'd3e5cfa4-1d12-4bde-8bf3-d8896220cd89' OR ("EntityID" = '2CC24F2C-6C7C-4EC8-BDA7-3FDBBEC4535D' AND "RelatedEntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B' AND "RelatedEntityJoinField" = 'GraphConceptID')) THEN
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('d3e5cfa4-1d12-4bde-8bf3-d8896220cd89', '2CC24F2C-6C7C-4EC8-BDA7-3FDBBEC4535D', 'FCA7911C-8946-4C48-AC2F-326A9337D39B', 'GraphConceptID', 'One To Many', TRUE, TRUE, 5, NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = 'aa35405b-bcac-4467-924e-b0a6c0ecc5a8' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "RelatedEntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964' AND "RelatedEntityJoinField" = 'EvaluationRunID')) THEN
-    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('aa35405b-bcac-4467-924e-b0a6c0ecc5a8', '1CFE3152-0862-4D30-AFA8-33239B22AF39', '43250E35-ECE6-4858-8D36-DF82AE953964', 'EvaluationRunID', 'One To Many', TRUE, TRUE, 2, NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '96e6ef7e-8569-436f-ac0e-2eb444c06b6b' OR ("EntityID" = '73AD0238-8B56-EF11-991A-6045BDEBA539' AND "RelatedEntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "RelatedEntityJoinField" = 'PromptID')) THEN
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('96e6ef7e-8569-436f-ac0e-2eb444c06b6b', '73AD0238-8B56-EF11-991A-6045BDEBA539', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F', 'PromptID', 'One To Many', TRUE, TRUE, 26, NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '521a4a25-46b4-412a-baea-357896e1a4a1' OR ("EntityID" = '2CC24F2C-6C7C-4EC8-BDA7-3FDBBEC4535D' AND "RelatedEntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND "RelatedEntityJoinField" = 'GraphConceptID')) THEN
-    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('521a4a25-46b4-412a-baea-357896e1a4a1', '2CC24F2C-6C7C-4EC8-BDA7-3FDBBEC4535D', 'DF5BD994-0306-49A0-8D83-0B4DBC146160', 'GraphConceptID', 'One To Many', TRUE, TRUE, 5, NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = 'afdb04df-cfa5-4966-b624-6f3ea20dbd42' OR ("EntityID" = 'DA238F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B' AND "RelatedEntityJoinField" = 'NotifyRoleID')) THEN
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('afdb04df-cfa5-4966-b624-6f3ea20dbd42', 'DA238F34-2837-EF11-86D4-6045BDEE16E6', 'FCA7911C-8946-4C48-AC2F-326A9337D39B', 'NotifyRoleID', 'One To Many', TRUE, TRUE, 21, NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '90e9f54f-99f5-4428-8402-604438b73b51' OR ("EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND "RelatedEntityID" = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND "RelatedEntityJoinField" = 'ScorecardRunID')) THEN
-    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('90e9f54f-99f5-4428-8402-604438b73b51', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', '959B1A71-0C03-41BC-A145-39BF2947A46F', 'ScorecardRunID', 'One To Many', TRUE, TRUE, 1, NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '8026595f-1bf8-4560-9c54-02d482e93481' OR ("EntityID" = 'E1238F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B' AND "RelatedEntityJoinField" = 'RunAsUserID')) THEN
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('8026595f-1bf8-4560-9c54-02d482e93481', 'E1238F34-2837-EF11-86D4-6045BDEE16E6', 'FCA7911C-8946-4C48-AC2F-326A9337D39B', 'RunAsUserID', 'One To Many', TRUE, TRUE, 150, NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = 'bc82c203-dc7a-496f-b502-c68012a18c1d' OR ("EntityID" = '73AD0238-8B56-EF11-991A-6045BDEBA539' AND "RelatedEntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "RelatedEntityJoinField" = 'PromptID')) THEN
-    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('bc82c203-dc7a-496f-b502-c68012a18c1d', '73AD0238-8B56-EF11-991A-6045BDEBA539', '1CFE3152-0862-4D30-AFA8-33239B22AF39', 'PromptID', 'One To Many', TRUE, TRUE, 26, NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = 'b90823ef-d79e-4899-a181-5dffb5d86352' OR ("EntityID" = 'E1238F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B' AND "RelatedEntityJoinField" = 'NotifyUserID')) THEN
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('b90823ef-d79e-4899-a181-5dffb5d86352', 'E1238F34-2837-EF11-86D4-6045BDEE16E6', 'FCA7911C-8946-4C48-AC2F-326A9337D39B', 'NotifyUserID', 'One To Many', TRUE, TRUE, 151, NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '78fd855f-1e2f-416e-9c65-427bf0c4b289' OR ("EntityID" = 'DA238F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND "RelatedEntityJoinField" = 'NotifyRoleID')) THEN
-    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('78fd855f-1e2f-416e-9c65-427bf0c4b289', 'DA238F34-2837-EF11-86D4-6045BDEE16E6', 'DF5BD994-0306-49A0-8D83-0B4DBC146160', 'NotifyRoleID', 'One To Many', TRUE, TRUE, 21, NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '36ecd988-ddab-4c32-be91-58effae6e769' OR ("EntityID" = 'E1238F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' AND "RelatedEntityJoinField" = 'AcknowledgedByUserID')) THEN
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('36ecd988-ddab-4c32-be91-58effae6e769', 'E1238F34-2837-EF11-86D4-6045BDEE16E6', 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A', 'AcknowledgedByUserID', 'One To Many', TRUE, TRUE, 152, NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = 'b8ff2553-91c4-48bc-a5c0-935de01e15e7' OR ("EntityID" = 'E1238F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND "RelatedEntityJoinField" = 'RunAsUserID')) THEN
-    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('b8ff2553-91c4-48bc-a5c0-935de01e15e7', 'E1238F34-2837-EF11-86D4-6045BDEE16E6', 'DF5BD994-0306-49A0-8D83-0B4DBC146160', 'RunAsUserID', 'One To Many', TRUE, TRUE, 150, NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = 'eb454cfc-6324-4bee-af40-d406a374fd70' OR ("EntityID" = 'FD238F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "RelatedEntityJoinField" = 'AIModelID')) THEN
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('eb454cfc-6324-4bee-af40-d406a374fd70', 'FD238F34-2837-EF11-86D4-6045BDEE16E6', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F', 'AIModelID', 'One To Many', TRUE, TRUE, 34, NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '959ac75f-7252-4fc9-a896-c71c16ce41c8' OR ("EntityID" = 'E1238F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND "RelatedEntityJoinField" = 'NotifyUserID')) THEN
-    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('959ac75f-7252-4fc9-a896-c71c16ce41c8', 'E1238F34-2837-EF11-86D4-6045BDEE16E6', 'DF5BD994-0306-49A0-8D83-0B4DBC146160', 'NotifyUserID', 'One To Many', TRUE, TRUE, 151, NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = 'cfa55750-a65e-4681-829e-c560656d9c61' OR ("EntityID" = '1B248F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B' AND "RelatedEntityJoinField" = 'QueryID')) THEN
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('cfa55750-a65e-4681-829e-c560656d9c61', '1B248F34-2837-EF11-86D4-6045BDEE16E6', 'FCA7911C-8946-4C48-AC2F-326A9337D39B', 'QueryID', 'One To Many', TRUE, TRUE, 11, NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '8231c473-97fc-49cc-bd55-358342562f87' OR ("EntityID" = 'E1238F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = '5291692D-106B-45DA-829E-2C844B8C974C' AND "RelatedEntityJoinField" = 'AcknowledgedByUserID')) THEN
-    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('8231c473-97fc-49cc-bd55-358342562f87', 'E1238F34-2837-EF11-86D4-6045BDEE16E6', '5291692D-106B-45DA-829E-2C844B8C974C', 'AcknowledgedByUserID', 'One To Many', TRUE, TRUE, 152, NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '87fe48bb-06ad-4a55-a885-dcedef8f9d3a' OR ("EntityID" = '1B248F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' AND "RelatedEntityJoinField" = 'QueryID')) THEN
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('87fe48bb-06ad-4a55-a885-dcedef8f9d3a', '1B248F34-2837-EF11-86D4-6045BDEE16E6', 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A', 'QueryID', 'One To Many', TRUE, TRUE, 12, NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '0a361920-ace3-4612-bb95-1d82bac91e7d' OR ("EntityID" = 'FD238F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "RelatedEntityJoinField" = 'AIModelID')) THEN
-    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('0a361920-ace3-4612-bb95-1d82bac91e7d', 'FD238F34-2837-EF11-86D4-6045BDEE16E6', '1CFE3152-0862-4D30-AFA8-33239B22AF39', 'AIModelID', 'One To Many', TRUE, TRUE, 34, NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = 'ec5ddbb5-f028-411c-87db-d8bd4ea4a73d' OR ("EntityID" = '38248F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B' AND "RelatedEntityJoinField" = 'ActionID')) THEN
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('ec5ddbb5-f028-411c-87db-d8bd4ea4a73d', '38248F34-2837-EF11-86D4-6045BDEE16E6', 'FCA7911C-8946-4C48-AC2F-326A9337D39B', 'ActionID', 'One To Many', TRUE, TRUE, 16, NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '14bf315c-b53f-453e-b90e-b4e7b4b3c4a7' OR ("EntityID" = '1B248F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND "RelatedEntityJoinField" = 'QueryID')) THEN
-    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('14bf315c-b53f-453e-b90e-b4e7b4b3c4a7', '1B248F34-2837-EF11-86D4-6045BDEE16E6', 'DF5BD994-0306-49A0-8D83-0B4DBC146160', 'QueryID', 'One To Many', TRUE, TRUE, 11, NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = 'c4d26644-29d6-4bba-bc96-8b8d82fc49f1' OR ("EntityID" = 'F3C49FE2-B5D9-40D4-8562-6596261772A0' AND "RelatedEntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "RelatedEntityJoinField" = 'AuditRequestID')) THEN
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('c4d26644-29d6-4bba-bc96-8b8d82fc49f1', 'F3C49FE2-B5D9-40D4-8562-6596261772A0', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F', 'AuditRequestID', 'One To Many', TRUE, TRUE, 2, NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = 'a5631452-98ea-4b23-bd4e-00e0bb1e85cd' OR ("EntityID" = '1B248F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = '5291692D-106B-45DA-829E-2C844B8C974C' AND "RelatedEntityJoinField" = 'QueryID')) THEN
-    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('a5631452-98ea-4b23-bd4e-00e0bb1e85cd', '1B248F34-2837-EF11-86D4-6045BDEE16E6', '5291692D-106B-45DA-829E-2C844B8C974C', 'QueryID', 'One To Many', TRUE, TRUE, 12, NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '065c415f-de01-4b13-a366-4030d7eb5798' OR ("EntityID" = '05853432-5E13-4F2A-8618-77857ADF17FA' AND "RelatedEntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' AND "RelatedEntityJoinField" = 'ScheduledJobRunID')) THEN
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('065c415f-de01-4b13-a366-4030d7eb5798', '05853432-5E13-4F2A-8618-77857ADF17FA', 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A', 'ScheduledJobRunID', 'One To Many', TRUE, TRUE, 6, NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '215dc989-095a-4195-ab02-c753d953da3a' OR ("EntityID" = '38248F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND "RelatedEntityJoinField" = 'ActionID')) THEN
-    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('215dc989-095a-4195-ab02-c753d953da3a', '38248F34-2837-EF11-86D4-6045BDEE16E6', 'DF5BD994-0306-49A0-8D83-0B4DBC146160', 'ActionID', 'One To Many', TRUE, TRUE, 16, NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '4fa0b1cc-5fdd-4f0a-8d00-00ef8f713dbd' OR ("EntityID" = '05853432-5E13-4F2A-8618-77857ADF17FA' AND "RelatedEntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "RelatedEntityJoinField" = 'ScheduledJobRunID')) THEN
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('4fa0b1cc-5fdd-4f0a-8d00-00ef8f713dbd', '05853432-5E13-4F2A-8618-77857ADF17FA', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F', 'ScheduledJobRunID', 'One To Many', TRUE, TRUE, 7, NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = 'f3a2d72f-29a6-4e37-89ca-486b06c0114f' OR ("EntityID" = 'F3C49FE2-B5D9-40D4-8562-6596261772A0' AND "RelatedEntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "RelatedEntityJoinField" = 'AuditRequestID')) THEN
-    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('f3a2d72f-29a6-4e37-89ca-486b06c0114f', 'F3C49FE2-B5D9-40D4-8562-6596261772A0', '1CFE3152-0862-4D30-AFA8-33239B22AF39', 'AuditRequestID', 'One To Many', TRUE, TRUE, 2, NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '9852bc34-e49c-44f1-a966-ec32c88b2c3f' OR ("EntityID" = '05853432-5E13-4F2A-8618-77857ADF17FA' AND "RelatedEntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' AND "RelatedEntityJoinField" = 'ScheduledJobRunID')) THEN
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('9852bc34-e49c-44f1-a966-ec32c88b2c3f', '05853432-5E13-4F2A-8618-77857ADF17FA', '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757', 'ScheduledJobRunID', 'One To Many', TRUE, TRUE, 8, NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '26a5944e-c813-47f6-8615-b7ff9d971f78' OR ("EntityID" = '05853432-5E13-4F2A-8618-77857ADF17FA' AND "RelatedEntityID" = '5291692D-106B-45DA-829E-2C844B8C974C' AND "RelatedEntityJoinField" = 'ScheduledJobRunID')) THEN
-    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('26a5944e-c813-47f6-8615-b7ff9d971f78', '05853432-5E13-4F2A-8618-77857ADF17FA', '5291692D-106B-45DA-829E-2C844B8C974C', 'ScheduledJobRunID', 'One To Many', TRUE, TRUE, 6, NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '6cfdd1bc-61dc-4e48-a45b-bea9f2367464' OR ("EntityID" = '1A487757-9198-4346-85CE-8A5374E82FE9' AND "RelatedEntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B' AND "RelatedEntityJoinField" = 'GraphID')) THEN
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('6cfdd1bc-61dc-4e48-a45b-bea9f2367464', '1A487757-9198-4346-85CE-8A5374E82FE9', 'FCA7911C-8946-4C48-AC2F-326A9337D39B', 'GraphID', 'One To Many', TRUE, TRUE, 10, NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = 'ceec0d40-106c-4c8f-8491-bb261d0913ea' OR ("EntityID" = '05853432-5E13-4F2A-8618-77857ADF17FA' AND "RelatedEntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "RelatedEntityJoinField" = 'ScheduledJobRunID')) THEN
-    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('ceec0d40-106c-4c8f-8491-bb261d0913ea', '05853432-5E13-4F2A-8618-77857ADF17FA', '1CFE3152-0862-4D30-AFA8-33239B22AF39', 'ScheduledJobRunID', 'One To Many', TRUE, TRUE, 7, NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = 'f5894bdd-9c2e-40b5-8755-778baf57bf6a' OR ("EntityID" = '1A487757-9198-4346-85CE-8A5374E82FE9' AND "RelatedEntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' AND "RelatedEntityJoinField" = 'GraphID')) THEN
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('f5894bdd-9c2e-40b5-8755-778baf57bf6a', '1A487757-9198-4346-85CE-8A5374E82FE9', 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A', 'GraphID', 'One To Many', TRUE, TRUE, 11, NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = 'ccc64441-3dec-4723-99a9-22500c85f974' OR ("EntityID" = '05853432-5E13-4F2A-8618-77857ADF17FA' AND "RelatedEntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND "RelatedEntityJoinField" = 'ScheduledJobRunID')) THEN
-    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('ccc64441-3dec-4723-99a9-22500c85f974', '05853432-5E13-4F2A-8618-77857ADF17FA', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', 'ScheduledJobRunID', 'One To Many', TRUE, TRUE, 8, NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = 'cebbb6b6-bf01-4e5c-acd1-2fde390ec59d' OR ("EntityID" = '1A487757-9198-4346-85CE-8A5374E82FE9' AND "RelatedEntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "RelatedEntityJoinField" = 'GraphID')) THEN
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('cebbb6b6-bf01-4e5c-acd1-2fde390ec59d', '1A487757-9198-4346-85CE-8A5374E82FE9', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F', 'GraphID', 'One To Many', TRUE, TRUE, 12, NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = 'e3c825cb-2081-4035-aae7-12586b9fdf4a' OR ("EntityID" = '1A487757-9198-4346-85CE-8A5374E82FE9' AND "RelatedEntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND "RelatedEntityJoinField" = 'GraphID')) THEN
-    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('e3c825cb-2081-4035-aae7-12586b9fdf4a', '1A487757-9198-4346-85CE-8A5374E82FE9', 'DF5BD994-0306-49A0-8D83-0B4DBC146160', 'GraphID', 'One To Many', TRUE, TRUE, 10, NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '36ca827c-b5bd-4ea9-8251-69a682663bfc' OR ("EntityID" = '1A487757-9198-4346-85CE-8A5374E82FE9' AND "RelatedEntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' AND "RelatedEntityJoinField" = 'GraphID')) THEN
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('36ca827c-b5bd-4ea9-8251-69a682663bfc', '1A487757-9198-4346-85CE-8A5374E82FE9', '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757', 'GraphID', 'One To Many', TRUE, TRUE, 13, NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '96815c1b-1540-4df5-8b11-a8833e7da0ae' OR ("EntityID" = '1A487757-9198-4346-85CE-8A5374E82FE9' AND "RelatedEntityID" = '5291692D-106B-45DA-829E-2C844B8C974C' AND "RelatedEntityJoinField" = 'GraphID')) THEN
-    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('96815c1b-1540-4df5-8b11-a8833e7da0ae', '1A487757-9198-4346-85CE-8A5374E82FE9', '5291692D-106B-45DA-829E-2C844B8C974C', 'GraphID', 'One To Many', TRUE, TRUE, 11, NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = 'df61d867-b6cf-422c-b806-51e536f52b64' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "RelatedEntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' AND "RelatedEntityJoinField" = 'ExtractionEvaluationRunID')) THEN
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('df61d867-b6cf-422c-b806-51e536f52b64', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F', '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757', 'ExtractionEvaluationRunID', 'One To Many', TRUE, TRUE, 1, NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '0f6c8914-6fd8-4b7d-9f26-30c18fc9b073' OR ("EntityID" = '1A487757-9198-4346-85CE-8A5374E82FE9' AND "RelatedEntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "RelatedEntityJoinField" = 'GraphID')) THEN
-    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('0f6c8914-6fd8-4b7d-9f26-30c18fc9b073', '1A487757-9198-4346-85CE-8A5374E82FE9', '1CFE3152-0862-4D30-AFA8-33239B22AF39', 'GraphID', 'One To Many', TRUE, TRUE, 12, NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '22f73814-1440-4256-adbd-59393dc3d09a' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "RelatedEntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' AND "RelatedEntityJoinField" = 'EvaluationRunID')) THEN
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('22f73814-1440-4256-adbd-59393dc3d09a', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F', 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90', 'EvaluationRunID', 'One To Many', TRUE, TRUE, 2, NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = 'cebe1364-5cbd-43cb-bd1a-a2fb7b41760a' OR ("EntityID" = '1A487757-9198-4346-85CE-8A5374E82FE9' AND "RelatedEntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND "RelatedEntityJoinField" = 'GraphID')) THEN
-    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('cebe1364-5cbd-43cb-bd1a-a2fb7b41760a', '1A487757-9198-4346-85CE-8A5374E82FE9', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', 'GraphID', 'One To Many', TRUE, TRUE, 13, NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '2530a6e9-304b-403f-be31-19281b670d2d' OR ("EntityID" = '7C1C98D0-3978-4CE8-8E3F-C90301E59767' AND "RelatedEntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' AND "RelatedEntityJoinField" = 'PromptRunID')) THEN
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('2530a6e9-304b-403f-be31-19281b670d2d', '7C1C98D0-3978-4CE8-8E3F-C90301E59767', 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90', 'PromptRunID', 'One To Many', TRUE, TRUE, 12, NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = 'b0dd91c0-ef08-4fc3-b8b8-96230e2b3d81' OR ("EntityID" = '7C1C98D0-3978-4CE8-8E3F-C90301E59767' AND "RelatedEntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964' AND "RelatedEntityJoinField" = 'PromptRunID')) THEN
-    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('b0dd91c0-ef08-4fc3-b8b8-96230e2b3d81', '7C1C98D0-3978-4CE8-8E3F-C90301E59767', '43250E35-ECE6-4858-8D36-DF82AE953964', 'PromptRunID', 'One To Many', TRUE, TRUE, 12, NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '1bbf0d52-3261-4d3b-a426-34a0566d59a0' OR ("EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' AND "RelatedEntityID" = 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0' AND "RelatedEntityJoinField" = 'ScorecardRunID')) THEN
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('1bbf0d52-3261-4d3b-a426-34a0566d59a0', '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757', 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0', 'ScorecardRunID', 'One To Many', TRUE, TRUE, 1, NOW(), NOW());
   END IF;
 END $$;
 
@@ -4692,499 +4691,407 @@ WHERE
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '9d724c3d-318c-467f-b0b4-06b7667b4c87' OR ("EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND "Name" = 'Graph')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('9d724c3d-318c-467f-b0b4-06b7667b4c87', 'DF5BD994-0306-49A0-8D83-0B4DBC146160' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'), 'Graph', 'Graph', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'b6ddf3a1-a788-429b-b64a-f11731b04aae' OR ("EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B' AND "Name" = 'Graph')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('b6ddf3a1-a788-429b-b64a-f11731b04aae', 'FCA7911C-8946-4C48-AC2F-326A9337D39B' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B'), 'Graph', 'Graph', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '2c8a559f-e687-461f-a2cf-ee7a3c50b325' OR ("EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND "Name" = 'GraphConcept')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('2c8a559f-e687-461f-a2cf-ee7a3c50b325', 'DF5BD994-0306-49A0-8D83-0B4DBC146160' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'), 'GraphConcept', 'Graph Concept', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '7e43fe61-879b-4b2d-88b3-820aad14e536' OR ("EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B' AND "Name" = 'GraphConcept')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('7e43fe61-879b-4b2d-88b3-820aad14e536', 'FCA7911C-8946-4C48-AC2F-326A9337D39B' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B'), 'GraphConcept', 'Graph Concept', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '97880cdd-924b-47dc-9a73-8641dfa3f784' OR ("EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND "Name" = 'Query')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('97880cdd-924b-47dc-9a73-8641dfa3f784', 'DF5BD994-0306-49A0-8D83-0B4DBC146160' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'), 'Query', 'Query', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'c5ec58f3-2cc0-4df2-b675-896b3db4947e' OR ("EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B' AND "Name" = 'Query')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('c5ec58f3-2cc0-4df2-b675-896b3db4947e', 'FCA7911C-8946-4C48-AC2F-326A9337D39B' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B'), 'Query', 'Query', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '76746696-79f5-4f8a-8fb2-b1b9234597eb' OR ("EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND "Name" = 'RunAsUser')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('76746696-79f5-4f8a-8fb2-b1b9234597eb', 'DF5BD994-0306-49A0-8D83-0B4DBC146160' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'), 'RunAsUser', 'Run As User', NULL, 'nvarchar', 200, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '800bfa7d-0ac5-4c3d-a711-32b39a3f845c' OR ("EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B' AND "Name" = 'RunAsUser')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('800bfa7d-0ac5-4c3d-a711-32b39a3f845c', 'FCA7911C-8946-4C48-AC2F-326A9337D39B' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B'), 'RunAsUser', 'Run As User', NULL, 'nvarchar', 200, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '1709c3b3-f7cd-4c64-b6fd-fafff3a9fdc2' OR ("EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND "Name" = 'Action')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('1709c3b3-f7cd-4c64-b6fd-fafff3a9fdc2', 'DF5BD994-0306-49A0-8D83-0B4DBC146160' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'), 'Action', 'Action', NULL, 'nvarchar', 850, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '14809441-40b7-45d5-8008-bf380d7ee0b3' OR ("EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B' AND "Name" = 'Action')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('14809441-40b7-45d5-8008-bf380d7ee0b3', 'FCA7911C-8946-4C48-AC2F-326A9337D39B' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B'), 'Action', 'Action', NULL, 'nvarchar', 850, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '8120c317-6f9f-4e32-8169-09d3ca564456' OR ("EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND "Name" = 'NotifyUser')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('8120c317-6f9f-4e32-8169-09d3ca564456', 'DF5BD994-0306-49A0-8D83-0B4DBC146160' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'), 'NotifyUser', 'Notify User', NULL, 'nvarchar', 200, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'dcd0516e-1622-4f70-b489-feec4d746618' OR ("EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B' AND "Name" = 'NotifyUser')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('dcd0516e-1622-4f70-b489-feec4d746618', 'FCA7911C-8946-4C48-AC2F-326A9337D39B' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B'), 'NotifyUser', 'Notify User', NULL, 'nvarchar', 200, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '3e9b3b75-d993-4d35-95c3-a2a612f6f643' OR ("EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND "Name" = 'NotifyRole')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('3e9b3b75-d993-4d35-95c3-a2a612f6f643', 'DF5BD994-0306-49A0-8D83-0B4DBC146160' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'), 'NotifyRole', 'Notify Role', NULL, 'nvarchar', 100, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '0aa9df68-b7f4-4806-9899-57a4bc5223be' OR ("EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B' AND "Name" = 'NotifyRole')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('0aa9df68-b7f4-4806-9899-57a4bc5223be', 'FCA7911C-8946-4C48-AC2F-326A9337D39B' /* Entity: MJ: Graph Metric Triggers */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B'), 'NotifyRole', 'Notify Role', NULL, 'nvarchar', 100, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'fa5479ff-4710-46f1-92a3-b47c01c11917' OR ("EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C' AND "Name" = 'MetricTrigger')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('fa5479ff-4710-46f1-92a3-b47c01c11917', '5291692D-106B-45DA-829E-2C844B8C974C' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C'), 'MetricTrigger', 'Metric Trigger', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'f094a6a6-dcfb-4f00-82c1-9810d5d989da' OR ("EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' AND "Name" = 'MetricTrigger')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('f094a6a6-dcfb-4f00-82c1-9810d5d989da', 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A'), 'MetricTrigger', 'Metric Trigger', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'b48b332b-79a3-4c32-b7ca-1166771d4f28' OR ("EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C' AND "Name" = 'Graph')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('b48b332b-79a3-4c32-b7ca-1166771d4f28', '5291692D-106B-45DA-829E-2C844B8C974C' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C'), 'Graph', 'Graph', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '4c41d16f-ec95-40cc-907a-2be29d976336' OR ("EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' AND "Name" = 'Graph')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('4c41d16f-ec95-40cc-907a-2be29d976336', 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A'), 'Graph', 'Graph', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '6d6271bf-f65d-45b0-9b40-eb08ad2e66a6' OR ("EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C' AND "Name" = 'Query')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('6d6271bf-f65d-45b0-9b40-eb08ad2e66a6', '5291692D-106B-45DA-829E-2C844B8C974C' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C'), 'Query', 'Query', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '77984f11-9657-4888-86c6-614b8e81926e' OR ("EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' AND "Name" = 'Query')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('77984f11-9657-4888-86c6-614b8e81926e', 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A'), 'Query', 'Query', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'b9935394-fd11-493c-b12b-ecd424116d0d' OR ("EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C' AND "Name" = 'ScheduledJobRun')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('b9935394-fd11-493c-b12b-ecd424116d0d', '5291692D-106B-45DA-829E-2C844B8C974C' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C'), 'ScheduledJobRun', 'Scheduled Job Run', NULL, 'nvarchar', 400, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'b80787f0-dc11-40b8-878d-102aed18033b' OR ("EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' AND "Name" = 'ScheduledJobRun')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('b80787f0-dc11-40b8-878d-102aed18033b', 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A'), 'ScheduledJobRun', 'Scheduled Job Run', NULL, 'nvarchar', 400, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '5da4241a-f108-4829-9d7f-68b36e5a4d2c' OR ("EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C' AND "Name" = 'AcknowledgedByUser')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('5da4241a-f108-4829-9d7f-68b36e5a4d2c', '5291692D-106B-45DA-829E-2C844B8C974C' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C'), 'AcknowledgedByUser', 'Acknowledged By User', NULL, 'nvarchar', 200, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '3706a222-15aa-43d1-93f6-c23db09cb5f6' OR ("EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' AND "Name" = 'AcknowledgedByUser')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('3706a222-15aa-43d1-93f6-c23db09cb5f6', 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' /* Entity: MJ: Graph Metric Trigger Events */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A'), 'AcknowledgedByUser', 'Acknowledged By User', NULL, 'nvarchar', 200, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '4c278f3e-14b9-49ca-b218-a59b7657d39f' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'Graph')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('4c278f3e-14b9-49ca-b218-a59b7657d39f', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'Graph', 'Graph', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '2635244a-4740-4959-af64-5020dbff1136' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'Graph')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('2635244a-4740-4959-af64-5020dbff1136', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'Graph', 'Graph', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '4bc065ef-cbd1-41d9-8086-65c2f8a516de' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'AIModel')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('4bc065ef-cbd1-41d9-8086-65c2f8a516de', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'AIModel', 'AI Model', NULL, 'nvarchar', 100, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '87b0b82f-e31c-43ed-baab-564a5b7004da' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'AIModel')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('87b0b82f-e31c-43ed-baab-564a5b7004da', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'AIModel', 'AI Model', NULL, 'nvarchar', 100, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '5b870bf4-674e-4936-8973-87d828b4df67' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'AIConfiguration')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('5b870bf4-674e-4936-8973-87d828b4df67', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'AIConfiguration', 'AI Configuration', NULL, 'nvarchar', 200, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '9ca6c87a-ac05-4879-9cbd-a6277848c0eb' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'AIConfiguration')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('9ca6c87a-ac05-4879-9cbd-a6277848c0eb', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'AIConfiguration', 'AI Configuration', NULL, 'nvarchar', 200, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '8a9c83b7-c9cc-4b64-8c49-86e62ccd1ba6' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'Prompt')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('8a9c83b7-c9cc-4b64-8c49-86e62ccd1ba6', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'Prompt', 'Prompt', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '20732da1-3232-4ae7-880e-fb0fed1a0b01' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'Prompt')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('20732da1-3232-4ae7-880e-fb0fed1a0b01', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'Prompt', 'Prompt', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '0d25d971-dcb5-478a-bac7-14e1171ec812' OR ("EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'ScheduledJobRun')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('0d25d971-dcb5-478a-bac7-14e1171ec812', '1CFE3152-0862-4D30-AFA8-33239B22AF39' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39'), 'ScheduledJobRun', 'Scheduled Job Run', NULL, 'nvarchar', 400, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '83c08e6f-7f17-43f7-a142-2bfd86ce7b12' OR ("EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'ScheduledJobRun')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('83c08e6f-7f17-43f7-a142-2bfd86ce7b12', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' /* Entity: MJ: Graph Extraction Evaluation Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F'), 'ScheduledJobRun', 'Scheduled Job Run', NULL, 'nvarchar', 400, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '482f0fdf-063a-4cba-8760-41231cbb6a14' OR ("EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND "Name" = 'Graph')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('482f0fdf-063a-4cba-8760-41231cbb6a14', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'), 'Graph', 'Graph', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '94a2a2f3-edb8-4de8-a236-c2382afdc078' OR ("EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' AND "Name" = 'Graph')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('94a2a2f3-edb8-4de8-a236-c2382afdc078', '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757'), 'Graph', 'Graph', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '250a400b-6cce-4291-af64-c4eed36fb0bf' OR ("EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND "Name" = 'ScheduledJobRun')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('250a400b-6cce-4291-af64-c4eed36fb0bf', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD'), 'ScheduledJobRun', 'Scheduled Job Run', NULL, 'nvarchar', 400, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '5182396b-f445-4192-8235-8f89902591af' OR ("EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' AND "Name" = 'ScheduledJobRun')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('5182396b-f445-4192-8235-8f89902591af', '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757'), 'ScheduledJobRun', 'Scheduled Job Run', NULL, 'nvarchar', 400, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '308ceeb6-e508-4d99-b660-bb0a724f2aab' OR ("EntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964' AND "Name" = 'PromptRun')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('308ceeb6-e508-4d99-b660-bb0a724f2aab', '43250E35-ECE6-4858-8D36-DF82AE953964' /* Entity: MJ: Graph Extraction Evaluation Items */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964'), 'PromptRun', 'Prompt Run', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '7ac4276a-b88b-4285-ae79-c2ff928e0e5c' OR ("EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' AND "Name" = 'PromptRun')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('7ac4276a-b88b-4285-ae79-c2ff928e0e5c', 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' /* Entity: MJ: Graph Extraction Evaluation Items */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90'), 'PromptRun', 'Prompt Run', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
 /* Set field properties for entity */
-UPDATE __mj."EntityField" SET "IsNameField" = TRUE
-WHERE
-  "ID" = '22892F6C-81BF-4549-9FBD-217B6DFD21FB' AND "AutoUpdateIsNameField" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = '22892F6C-81BF-4549-9FBD-217B6DFD21FB'
+  "ID" = '0CA5DD59-0797-4725-9EBE-BE17D369C394'
   AND "AutoUpdateDefaultInView" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = 'DE68D0EA-93F2-4074-9A8B-F5F5722DC35B'
+  "ID" = 'AFA63210-077A-4086-AAFD-1AEBBEEBC91F'
   AND "AutoUpdateDefaultInView" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = '26771B8B-B395-4C45-A0E6-5CC865D20C0E'
+  "ID" = '6A228A10-8362-4C01-B09D-FE1F1F56E890'
   AND "AutoUpdateDefaultInView" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = '2DFB6DBA-6C78-4D36-9E52-CDADAE86F841'
+  "ID" = 'E8A546A7-B7CF-4F36-9DDE-8E449A58DE47'
   AND "AutoUpdateDefaultInView" = TRUE;
-UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
+UPDATE __mj."EntityField" SET "UserSearchPredicateAPI" = 'BeginsWith'
 WHERE
-  "ID" = '8FB1B0F9-47B0-4B84-8249-071541E7F286'
-  AND "AutoUpdateDefaultInView" = TRUE;
+  "ID" = '945703FA-28B9-4A56-9786-63DDDD4F9D3C'
+  AND "AutoUpdateUserSearchPredicate" = TRUE;
 
 /* Set field properties for entity */
-UPDATE __mj."EntityField" SET "IsNameField" = TRUE
-WHERE
-  "ID" = 'BC971884-F92F-4C0E-8EED-3E2250EEA532' AND "AutoUpdateIsNameField" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = 'A24F2783-D3A3-4381-BB3B-80990EF9504C'
+  "ID" = '2566AFBB-04CB-4900-86B2-AF6BF8617C88'
   AND "AutoUpdateDefaultInView" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = 'E862AD5F-066B-4DF7-8C43-340661134AFE'
+  "ID" = '201966E0-512C-4EC3-AE70-7981E66B3C12'
   AND "AutoUpdateDefaultInView" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = 'A5539280-8F95-4830-8094-A78599345622'
+  "ID" = '5AB86C40-7DA2-4F68-BC08-2E887D075FBE'
   AND "AutoUpdateDefaultInView" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = 'A2FFB546-0755-44A4-9BA6-91A0EEC27D8B'
-  AND "AutoUpdateDefaultInView" = TRUE;
-UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
-WHERE
-  "ID" = 'CCAD04A1-1D77-4F11-AE2D-1CE514F8EE84'
+  "ID" = '94A2A2F3-EDB8-4DE8-A236-C2382AFDC078'
   AND "AutoUpdateDefaultInView" = TRUE;
 
 /* Set field properties for entity */
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = 'F03D7DF3-B275-41FA-B1AE-0BB4817CFAE2'
+  "ID" = '496AC0D1-DEE0-4504-AA3D-8D9F3F5C22F9'
   AND "AutoUpdateDefaultInView" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = '9B72662C-9CB3-4BF7-9AFE-DF0D5A78ED50'
+  "ID" = 'F7FC138A-05EC-4AA1-885C-135CE706D18D'
   AND "AutoUpdateDefaultInView" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = '0011E531-A813-4F84-8362-D504913B8D14'
+  "ID" = 'CEE09B73-21CF-4AFF-9209-85857D741202'
   AND "AutoUpdateDefaultInView" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = 'BC35A8BB-743C-4F68-8DFC-AF0D00E9EEF3'
+  "ID" = '9C29C12E-7323-4C26-B431-84DFB9DB6F9B'
   AND "AutoUpdateDefaultInView" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = '4510511C-B053-45C4-9215-7730E20497EF'
-  AND "AutoUpdateDefaultInView" = TRUE;
-UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
-WHERE
-  "ID" = 'A9615E2E-9127-4A80-AAD9-F58150215BAE'
+  "ID" = 'F094A6A6-DCFB-4F00-82C1-9810D5D989DA'
   AND "AutoUpdateDefaultInView" = TRUE;
 
 /* Set field properties for entity */
 UPDATE __mj."EntityField" SET "IsNameField" = TRUE
 WHERE
-  "ID" = 'D212E476-DF54-43E9-9A44-BDEA34ACA2E4' AND "AutoUpdateIsNameField" = TRUE;
+  "ID" = '1B3500EF-4D3B-403B-8DB0-952C9E5B9D7E' AND "AutoUpdateIsNameField" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = '4DA3DA9A-CAB6-4440-8BF0-E82EAB3C81C4'
+  "ID" = '867F4F4E-8AAF-467E-BB6C-B0AB0B2C8C17'
   AND "AutoUpdateDefaultInView" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = '4145764C-0762-4D7E-A02E-29ADD736DD08'
+  "ID" = '72A56013-B2D7-4424-8D8D-B88AF6295A6E'
   AND "AutoUpdateDefaultInView" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = '4D6FB3CB-1758-46B3-B295-9F68905E800B'
+  "ID" = '6C685BE9-A500-4786-B9B1-E258739C3CD5'
   AND "AutoUpdateDefaultInView" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = 'E15B82F0-DAB0-4D4A-ACDC-1D1A0B7F4850'
+  "ID" = '022B0426-29BB-47B1-A094-6853AD8FC5C8'
   AND "AutoUpdateDefaultInView" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = '2C6A9DFB-600D-4F40-B6FB-603549E21062'
+  "ID" = '58A58D17-686E-4870-AC9E-C12262FF8941'
   AND "AutoUpdateDefaultInView" = TRUE;
-UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
-WHERE
-  "ID" = 'E24328E3-165B-490B-803F-A0245EB56E7F'
-  AND "AutoUpdateDefaultInView" = TRUE;
-
-/* Set categories for 17 fields */
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.ID */
-UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '7AFC0796-23D9-4381-88FF-F6D02039CB4C';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.EvaluationRunID */
-UPDATE __mj."EntityField" SET "Category" = 'Evaluation Details', "GeneratedFormSection" = 'Category', "DisplayName" = 'Evaluation Run'
-WHERE
-  "ID" = 'EEF916D8-FEFA-42A2-91DB-2A9338A6FCBD';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.DocumentKey */
-UPDATE __mj."EntityField" SET "Category" = 'Document Context', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '4B3E793E-856A-400C-95F3-07542B988BD2';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.Domain */
-UPDATE __mj."EntityField" SET "Category" = 'Document Context', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = 'DDF0B8B4-40DF-45BF-951C-BFF8907B57ED';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.ItemKind */
-UPDATE __mj."EntityField" SET "Category" = 'Evaluation Details', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '422AAAD7-BE82-4601-8EF5-4B1CD27FBC01';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.ItemName */
-UPDATE __mj."EntityField" SET "Category" = 'Evaluation Details', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '22892F6C-81BF-4549-9FBD-217B6DFD21FB';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.ItemType */
-UPDATE __mj."EntityField" SET "Category" = 'Evaluation Details', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = 'DE68D0EA-93F2-4074-9A8B-F5F5722DC35B';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.TargetItemName */
-UPDATE __mj."EntityField" SET "Category" = 'Evaluation Details', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = 'CE6C8CF4-261E-4D7C-8E67-7D682053B2D4';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.Outcome */
-UPDATE __mj."EntityField" SET "Category" = 'Evaluation Results', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '26771B8B-B395-4C45-A0E6-5CC865D20C0E';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.MatchedName */
-UPDATE __mj."EntityField" SET "Category" = 'Evaluation Results', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '2DFB6DBA-6C78-4D36-9E52-CDADAE86F841';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.MatchedType */
-UPDATE __mj."EntityField" SET "Category" = 'Evaluation Results', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = 'F72C07E2-29AC-4FDA-B719-1C97F89D8F37';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.HumanVerdict */
-UPDATE __mj."EntityField" SET "Category" = 'Evaluation Results', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '8FB1B0F9-47B0-4B84-8249-071541E7F286';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.PromptRunID */
-UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = 'BFC01798-F0CB-4C1A-9F5A-F91F1A595DB9';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.Details */
-UPDATE __mj."EntityField" SET "Category" = 'Diagnostics and Rationale', "GeneratedFormSection" = 'Category', "ExtendedType" = 'JSON'
-WHERE
-  "ID" = '458BCC81-A8D8-4739-86BC-569AFEB540B5';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.__mj_CreatedAt */
-UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = 'F0DF2BBE-ECE6-41C3-B4EF-EE0491B57B38';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.__mj_UpdatedAt */
-UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = 'F42534C9-B0A1-45F8-B021-C29A5A4781D0';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.PromptRun */
-UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '308CEEB6-E508-4D99-B660-BB0A724F2AAB';
-
-/* Set entity icon to fa fa-project-diagram */
-UPDATE __mj."Entity" SET "Icon" = 'fa fa-project-diagram', "__mj_UpdatedAt" = NOW()
-WHERE
-  "ID" = '43250E35-ECE6-4858-8D36-DF82AE953964';
-
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntitySetting" WHERE "EntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964' AND "Name" = 'FieldCategoryInfo') THEN
-    INSERT INTO __mj."EntitySetting" ("ID", "EntityID", "Name", "Value", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('3b8818f6-eed2-5ac6-a6b9-0de826362ea5', '43250E35-ECE6-4858-8D36-DF82AE953964', 'FieldCategoryInfo', '{
-  "Diagnostics and Rationale": {
-    "description": "JSON diagnostic payloads, equivalence resolutions, and mismatch details",
-    "icon": "fa fa-code"
-  },
-  "Document Context": {
-    "description": "Information identifying the source document and domain context",
-    "icon": "fa fa-file-alt"
-  },
-  "Evaluation Details": {
-    "description": "Core attributes defining the evaluated graph extraction item, kind, and names",
-    "icon": "fa fa-tasks"
-  },
-  "Evaluation Results": {
-    "description": "Outcomes, matches, and human reviewer verdicts for the evaluation item",
-    "icon": "fa fa-check-circle"
-  },
-  "System Metadata": {
-    "description": "System-managed audit and tracking fields",
-    "icon": "fa fa-cog"
-  }
-}', NOW(), NOW());
-  END IF;
-END $$;
-
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntitySetting" WHERE "EntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964' AND "Name" = 'FieldCategoryIcons') THEN
-    INSERT INTO __mj."EntitySetting" ("ID", "EntityID", "Name", "Value", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('60a735ee-10ca-5519-971a-4b7dd800bf66', '43250E35-ECE6-4858-8D36-DF82AE953964', 'FieldCategoryIcons', '{
-  "Diagnostics and Rationale": "fa fa-code",
-  "Document Context": "fa fa-file-alt",
-  "Evaluation Details": "fa fa-tasks",
-  "Evaluation Results": "fa fa-check-circle",
-  "System Metadata": "fa fa-cog"
-}', NOW(), NOW());
-  END IF;
-END $$;
-
-/* Set DefaultForNewUser=false for NEW entity (category: supporting, confidence: high) */
-UPDATE __mj."ApplicationEntity" SET "DefaultForNewUser" = FALSE, "__mj_UpdatedAt" = NOW()
-WHERE
-  "EntityID" = '43250E35-ECE6-4858-8D36-DF82AE953964';
 
 /* Set field properties for entity */
 UPDATE __mj."EntityField" SET "IsNameField" = TRUE
 WHERE
-  "ID" = 'FF7232DB-E112-4334-A3ED-D7CA519B4BA8' AND "AutoUpdateIsNameField" = TRUE;
+  "ID" = 'FC19555D-75BE-4981-96D5-0CF6F1A768F6' AND "AutoUpdateIsNameField" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = '00100B2D-8C8C-4D8F-8F27-D37753E30264'
+  "ID" = '93BF6D3E-83AF-480A-9AAD-5E192DF4C320'
   AND "AutoUpdateDefaultInView" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = 'EA76DC09-AB55-4A1A-AF6A-7BA137778A55'
+  "ID" = '462EAC4E-BC87-4E26-951D-E400A9E288EA'
   AND "AutoUpdateDefaultInView" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = 'B61CFF4B-6A13-45E7-BAB5-FEA67F9FE07B'
+  "ID" = 'B75B62C9-6D5C-48E2-856C-5FC9DDF1BFAA'
+  AND "AutoUpdateDefaultInView" = TRUE;
+UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
+WHERE
+  "ID" = 'EAE8A509-1605-4305-B04E-A45067A53D0E'
   AND "AutoUpdateDefaultInView" = TRUE;
 
 /* Set field properties for entity */
+UPDATE __mj."EntityField" SET "IsNameField" = TRUE
+WHERE
+  "ID" = 'D275094D-D82B-414C-9B91-EA9DE3FA3505' AND "AutoUpdateIsNameField" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = '644D511F-4FC8-4BD9-AC4C-573BED2BFC38'
+  "ID" = 'D275094D-D82B-414C-9B91-EA9DE3FA3505'
   AND "AutoUpdateDefaultInView" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = '643B1776-C715-468C-9EAE-DBBCB10FF491'
+  "ID" = 'B9646209-C9EB-4F3B-B674-C92121D744DF'
   AND "AutoUpdateDefaultInView" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = 'BD5177B8-8DD6-4A4B-9BFB-754A92B909AC'
+  "ID" = '9E73C318-1B91-414C-BC87-EDFE634A8BE3'
   AND "AutoUpdateDefaultInView" = TRUE;
-UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
-WHERE
-  "ID" = '118AA9C0-08DB-46BE-BEA2-551D93C55CA1'
-  AND "AutoUpdateDefaultInView" = TRUE;
-UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
-WHERE
-  "ID" = '2C8A559F-E687-461F-A2CF-EE7A3C50B325'
-  AND "AutoUpdateDefaultInView" = TRUE;
-UPDATE __mj."Entity" SET "AllowUserSearchAPI" = FALSE
-WHERE
-  "ID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160'
-  AND "AutoUpdateAllowUserSearchAPI" = TRUE;
 
-/* Set categories for 14 fields */
-/* UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.ID */
+/* Set categories for 27 fields */
+/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.ID */
 UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = '4E1D03AB-A4B8-4901-A5D4-BA016AA1B98F';
-/* UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.ScorecardRunID */
-UPDATE __mj."EntityField" SET "Category" = 'Scorecard Context', "GeneratedFormSection" = 'Category', "DisplayName" = 'Scorecard Run'
+  "ID" = '84EE6DA1-D567-41C6-96FC-82A27978484F';
+/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.GraphID */
+UPDATE __mj."EntityField" SET "Category" = 'Relationships', "GeneratedFormSection" = 'Category', "DisplayName" = 'Graph'
 WHERE
-  "ID" = '9D5A5123-1369-48D2-8D79-074D9E2BEF68';
-/* UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.MeasureName */
-UPDATE __mj."EntityField" SET "Category" = 'Measure Definition', "GeneratedFormSection" = 'Category'
+  "ID" = '79DDCCB8-F788-4982-BD3A-F400CCE02C90';
+/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.GraphConceptID */
+UPDATE __mj."EntityField" SET "Category" = 'Relationships', "GeneratedFormSection" = 'Category', "DisplayName" = 'Graph Concept'
 WHERE
-  "ID" = 'FF7232DB-E112-4334-A3ED-D7CA519B4BA8';
-/* UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.MeasureGroup */
-UPDATE __mj."EntityField" SET "Category" = 'Measure Definition', "GeneratedFormSection" = 'Category'
+  "ID" = 'B405B3B7-FB07-4631-A1CA-7EC086598A89';
+/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.QueryID */
+UPDATE __mj."EntityField" SET "Category" = 'Relationships', "GeneratedFormSection" = 'Category', "DisplayName" = 'Query'
 WHERE
-  "ID" = '7759DFBC-CC49-4B19-BD69-B004464A27F3';
-/* UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.Unit */
-UPDATE __mj."EntityField" SET "Category" = 'Measure Definition', "GeneratedFormSection" = 'Category'
+  "ID" = '6E5080CB-4546-4258-A3E5-439AD5B8F11B';
+/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.RunAsUserID */
+UPDATE __mj."EntityField" SET "Category" = 'Relationships', "GeneratedFormSection" = 'Category', "DisplayName" = 'Run As User'
 WHERE
-  "ID" = '630E6FA2-5172-490E-9A38-3CE319F59906';
-/* UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.MeasuredValue */
-UPDATE __mj."EntityField" SET "Category" = 'Measurement Results', "GeneratedFormSection" = 'Category'
+  "ID" = 'B8B600F3-C3B6-4BE2-B7D3-29AB7EC07F29';
+/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.Name */
+UPDATE __mj."EntityField" SET "Category" = 'Trigger Details', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = '00100B2D-8C8C-4D8F-8F27-D37753E30264';
-/* UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.TargetValue */
-UPDATE __mj."EntityField" SET "Category" = 'Target Configuration', "GeneratedFormSection" = 'Category'
+  "ID" = '945703FA-28B9-4A56-9786-63DDDD4F9D3C';
+/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.Description */
+UPDATE __mj."EntityField" SET "Category" = 'Trigger Details', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = 'EA76DC09-AB55-4A1A-AF6A-7BA137778A55';
-/* UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.TargetOperator */
-UPDATE __mj."EntityField" SET "Category" = 'Target Configuration', "GeneratedFormSection" = 'Category'
+  "ID" = '76CB06E8-E592-46B6-9802-026A3A7DB538';
+/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.IsActive */
+UPDATE __mj."EntityField" SET "Category" = 'Trigger Details', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = 'E35EF9B2-75D6-4108-8499-3DA0C1C2769D';
-/* UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.TargetMet */
-UPDATE __mj."EntityField" SET "Category" = 'Measurement Results', "GeneratedFormSection" = 'Category'
+  "ID" = 'E8A546A7-B7CF-4F36-9DDE-8E449A58DE47';
+/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.ValueFieldName */
+UPDATE __mj."EntityField" SET "Category" = 'Threshold & Evaluation', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = 'B61CFF4B-6A13-45E7-BAB5-FEA67F9FE07B';
-/* UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.HoldsMerge */
-UPDATE __mj."EntityField" SET "Category" = 'Measurement Results', "GeneratedFormSection" = 'Category'
+  "ID" = '4FBC80A1-E4CA-4B0B-BF18-20E36C6B9BFB';
+/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.ComparisonOperator */
+UPDATE __mj."EntityField" SET "Category" = 'Threshold & Evaluation', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = 'CBC0AB58-F6DA-4AA8-8C1D-54F69F45C7A2';
-/* UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.SampleSize */
-UPDATE __mj."EntityField" SET "Category" = 'Measurement Results', "GeneratedFormSection" = 'Category'
+  "ID" = '0CA5DD59-0797-4725-9EBE-BE17D369C394';
+/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.ThresholdValue */
+UPDATE __mj."EntityField" SET "Category" = 'Threshold & Evaluation', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = 'E832D99E-663F-433A-8B6E-3737EE3C7A3C';
-/* UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.Details */
-UPDATE __mj."EntityField" SET "Category" = 'Measurement Results', "GeneratedFormSection" = 'Category', "ExtendedType" = 'JSON'
+  "ID" = 'AFA63210-077A-4086-AAFD-1AEBBEEBC91F';
+/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.UpperThresholdValue */
+UPDATE __mj."EntityField" SET "Category" = 'Threshold & Evaluation', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = 'BE5E89C4-FB10-4A20-BFC6-D41D39A87842';
-/* UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.__mj_CreatedAt */
+  "ID" = '49E5E60A-D81F-42DB-AA1E-5E9DAAF44806';
+/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.Severity */
+UPDATE __mj."EntityField" SET "Category" = 'Threshold & Evaluation', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '6A228A10-8362-4C01-B09D-FE1F1F56E890';
+/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.CooldownMinutes */
+UPDATE __mj."EntityField" SET "Category" = 'Threshold & Evaluation', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '5C0E8E38-9A4F-4320-8287-F43D4250528E';
+/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.QueryParameters */
+UPDATE __mj."EntityField" SET "Category" = 'Threshold & Evaluation', "GeneratedFormSection" = 'Category', "ExtendedType" = 'JSON'
+WHERE
+  "ID" = 'D1C7B079-F985-419B-B732-489A6200E7E0';
+/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.ActionID */
+UPDATE __mj."EntityField" SET "Category" = 'Actions & Notifications', "GeneratedFormSection" = 'Category', "DisplayName" = 'Action'
+WHERE
+  "ID" = '35832220-99F6-4222-A247-E7F1CFFC95FB';
+/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.NotifyUserID */
+UPDATE __mj."EntityField" SET "Category" = 'Actions & Notifications', "GeneratedFormSection" = 'Category', "DisplayName" = 'Notify User'
+WHERE
+  "ID" = 'D79E1B18-8EE4-4A98-AC20-C9D9F5E1F7EC';
+/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.NotifyRoleID */
+UPDATE __mj."EntityField" SET "Category" = 'Actions & Notifications', "GeneratedFormSection" = 'Category', "DisplayName" = 'Notify Role'
+WHERE
+  "ID" = '4CE84B2D-5DA8-406C-B638-483098915ACD';
+/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.__mj_CreatedAt */
 UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = '608FE32D-310A-4CAD-8209-693ED0256DAF';
-/* UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.__mj_UpdatedAt */
+  "ID" = '8628B2EE-8273-4EEC-A30C-861D437696AA';
+/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.__mj_UpdatedAt */
 UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = '05AD020A-C4D1-447A-B854-89AD78ED9E70';
+  "ID" = '66F5E5DB-AE76-4360-BDBA-96013A6C079E';
+/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.Graph */
+UPDATE __mj."EntityField" SET "Category" = 'Relationships', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'B6DDF3A1-A788-429B-B64A-F11731B04AAE';
+/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.GraphConcept */
+UPDATE __mj."EntityField" SET "Category" = 'Relationships', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '7E43FE61-879B-4B2D-88B3-820AAD14E536';
+/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.Query */
+UPDATE __mj."EntityField" SET "Category" = 'Relationships', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'C5EC58F3-2CC0-4DF2-B675-896B3DB4947E';
+/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.RunAsUser */
+UPDATE __mj."EntityField" SET "Category" = 'Relationships', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '800BFA7D-0AC5-4C3D-A711-32B39A3F845C';
+/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.Action */
+UPDATE __mj."EntityField" SET "Category" = 'Actions & Notifications', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '14809441-40B7-45D5-8008-BF380D7EE0B3';
+/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.NotifyUser */
+UPDATE __mj."EntityField" SET "Category" = 'Actions & Notifications', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'DCD0516E-1622-4F70-B489-FEEC4D746618';
+/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.NotifyRole */
+UPDATE __mj."EntityField" SET "Category" = 'Actions & Notifications', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '0AA9DF68-B7F4-4806-9899-57A4BC5223BE';
 
-/* Set entity icon to fa fa-chart-bar */
-UPDATE __mj."Entity" SET "Icon" = 'fa fa-chart-bar', "__mj_UpdatedAt" = NOW()
+/* Set entity icon to fa fa-bell */
+UPDATE __mj."Entity" SET "Icon" = 'fa fa-bell', "__mj_UpdatedAt" = NOW()
 WHERE
-  "ID" = '959B1A71-0C03-41BC-A145-39BF2947A46F';
+  "ID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B';
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntitySetting" WHERE "EntityID" = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND "Name" = 'FieldCategoryInfo') THEN
-    INSERT INTO __mj."EntitySetting" ("ID", "EntityID", "Name", "Value", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('75a92e8b-0323-5c95-9289-f30a6ec67aa2', '959B1A71-0C03-41BC-A145-39BF2947A46F', 'FieldCategoryInfo', '{
-  "Measure Definition": {
-    "description": "Naming, grouping, and unit definitions for the scorecard measure",
-    "icon": "fa fa-tag"
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntitySetting" WHERE "EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B' AND "Name" = 'FieldCategoryInfo') THEN
+    INSERT INTO __mj."EntitySetting" ("ID", "EntityID", "Name", "Value", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('6cf1a9c8-147c-50b4-b458-c3b204b3b7a0', 'FCA7911C-8946-4C48-AC2F-326A9337D39B', 'FieldCategoryInfo', '{
+  "Actions & Notifications": {
+    "description": "Triggered actions and user or role notifications upon threshold breach",
+    "icon": "fa fa-bell"
   },
-  "Measurement Results": {
-    "description": "Observed values, targets met status, sample sizes, and diagnostic details",
-    "icon": "fa fa-chart-line"
-  },
-  "Scorecard Context": {
-    "description": "Association to the parent scorecard run",
+  "Relationships": {
+    "description": "Associated graphs, concepts, queries, and user execution contexts",
     "icon": "fa fa-link"
   },
   "System Metadata": {
     "description": "System-managed audit and tracking fields",
     "icon": "fa fa-cog"
   },
-  "Target Configuration": {
-    "description": "Target values and evaluation operators",
-    "icon": "fa fa-bullseye"
+  "Threshold & Evaluation": {
+    "description": "Metric values, comparison operators, and threshold configuration rules",
+    "icon": "fa fa-tachometer-alt"
+  },
+  "Trigger Details": {
+    "description": "Core identifying information and status of the metric trigger",
+    "icon": "fa fa-info-circle"
   }
 }', NOW(), NOW());
   END IF;
@@ -5192,13 +5099,13 @@ END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntitySetting" WHERE "EntityID" = '959B1A71-0C03-41BC-A145-39BF2947A46F' AND "Name" = 'FieldCategoryIcons') THEN
-    INSERT INTO __mj."EntitySetting" ("ID", "EntityID", "Name", "Value", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('00801eed-6d65-5b99-a31b-374503ecdb22', '959B1A71-0C03-41BC-A145-39BF2947A46F', 'FieldCategoryIcons', '{
-  "Measure Definition": "fa fa-tag",
-  "Measurement Results": "fa fa-chart-line",
-  "Scorecard Context": "fa fa-link",
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntitySetting" WHERE "EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B' AND "Name" = 'FieldCategoryIcons') THEN
+    INSERT INTO __mj."EntitySetting" ("ID", "EntityID", "Name", "Value", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('3cf679d7-0608-56fb-bc9a-b1c19fb57da6', 'FCA7911C-8946-4C48-AC2F-326A9337D39B', 'FieldCategoryIcons', '{
+  "Actions & Notifications": "fa fa-bell",
+  "Relationships": "fa fa-link",
   "System Metadata": "fa fa-cog",
-  "Target Configuration": "fa fa-bullseye"
+  "Threshold & Evaluation": "fa fa-tachometer-alt",
+  "Trigger Details": "fa fa-info-circle"
 }', NOW(), NOW());
   END IF;
 END $$;
@@ -5206,262 +5113,122 @@ END $$;
 /* Set DefaultForNewUser=true for NEW entity (category: supporting, confidence: high) */
 UPDATE __mj."ApplicationEntity" SET "DefaultForNewUser" = TRUE, "__mj_UpdatedAt" = NOW()
 WHERE
-  "EntityID" = '959B1A71-0C03-41BC-A145-39BF2947A46F';
-
-/* Set categories for 23 fields */
-/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.ID */
-UPDATE __mj."EntityField" SET "Category" = 'Execution & Status', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '65AF9973-2208-43FB-937D-60AD26392E75';
-/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.GraphID */
-UPDATE __mj."EntityField" SET "Category" = 'Execution & Status', "GeneratedFormSection" = 'Category', "DisplayName" = 'Graph'
-WHERE
-  "ID" = '84BFA863-5821-4C8A-AA98-33F71A4C7FFF';
-/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.ScheduledJobRunID */
-UPDATE __mj."EntityField" SET "Category" = 'Execution & Status', "GeneratedFormSection" = 'Category', "DisplayName" = 'Scheduled Job Run'
-WHERE
-  "ID" = 'B2AE12E9-0125-40B6-B114-8AA8838B08C1';
-/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.ExtractionEvaluationRunID */
-UPDATE __mj."EntityField" SET "Category" = 'Execution & Status', "GeneratedFormSection" = 'Category', "DisplayName" = 'Extraction Evaluation Run'
-WHERE
-  "ID" = '116F9D32-4FC2-4BAD-A8D5-A1250CA4B531';
-/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.Status */
-UPDATE __mj."EntityField" SET "Category" = 'Execution & Status', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = 'BC971884-F92F-4C0E-8EED-3E2250EEA532';
-/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.OverallHealth */
-UPDATE __mj."EntityField" SET "Category" = 'Execution & Status', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = 'A24F2783-D3A3-4381-BB3B-80990EF9504C';
-/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.WindowDays */
-UPDATE __mj."EntityField" SET "Category" = 'Execution & Status', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '1BF94031-C6A4-495D-A21C-10B902756870';
-/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.StartedAt */
-UPDATE __mj."EntityField" SET "Category" = 'Execution & Status', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = 'E862AD5F-066B-4DF7-8C43-340661134AFE';
-/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.CompletedAt */
-UPDATE __mj."EntityField" SET "Category" = 'Execution & Status', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = 'A5539280-8F95-4830-8094-A78599345622';
-/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.ErrorMessage */
-UPDATE __mj."EntityField" SET "Category" = 'Execution & Status', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = 'BA3F08EA-2E3C-42A3-8E9E-A71620C5FE33';
-/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.Graph */
-UPDATE __mj."EntityField" SET "Category" = 'Execution & Status', "GeneratedFormSection" = 'Category', "DisplayName" = 'Graph Name'
-WHERE
-  "ID" = '482F0FDF-063A-4CBA-8760-41231CBB6A14';
-/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.ScheduledJobRun */
-UPDATE __mj."EntityField" SET "Category" = 'Execution & Status', "GeneratedFormSection" = 'Category', "DisplayName" = 'Scheduled Job Run Name'
-WHERE
-  "ID" = '250A400B-6CCE-4291-AF64-C4EED36FB0BF';
-/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.StaleApprovalCount */
-UPDATE __mj."EntityField" SET "Category" = 'Governance Metrics', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = 'A2FFB546-0755-44A4-9BA6-91A0EEC27D8B';
-/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.UnusedMemberCount */
-UPDATE __mj."EntityField" SET "Category" = 'Governance Metrics', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '00A08627-817F-4A65-84A2-749AC5249181';
-/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.RejectedProposalCount */
-UPDATE __mj."EntityField" SET "Category" = 'Governance Metrics', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '7076030B-9076-4E09-BEFA-50707A1837C2';
-/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.OpenContradictionCount */
-UPDATE __mj."EntityField" SET "Category" = 'Governance Metrics', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = 'CCAD04A1-1D77-4F11-AE2D-1CE514F8EE84';
-/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.GapAlertCount */
-UPDATE __mj."EntityField" SET "Category" = 'Governance Metrics', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '192F08F7-81C4-45C7-9018-5E26702143E0';
-/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.NearDuplicateGroupCount */
-UPDATE __mj."EntityField" SET "Category" = 'Governance Metrics', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '0120EBA2-86A3-4EFE-A1CB-07443EF3864D';
-/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.PolicyReversalCount */
-UPDATE __mj."EntityField" SET "Category" = 'Governance Metrics', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '9812DC05-AB60-4B8C-8789-522A1B8F9CFB';
-/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.ReportJSON */
-UPDATE __mj."EntityField" SET "Category" = 'Narrative Reports', "GeneratedFormSection" = 'Category', "ExtendedType" = 'JSON'
-WHERE
-  "ID" = '21609B62-1CF8-4E15-A358-56E83A106A7B';
-/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.SummaryMarkdown */
-UPDATE __mj."EntityField" SET "Category" = 'Narrative Reports', "GeneratedFormSection" = 'Category', "ExtendedType" = 'Markdown'
-WHERE
-  "ID" = '9B07B80B-86C0-43D6-B58D-A4FEAC29B7C0';
-/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.__mj_CreatedAt */
-UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = 'B86CA517-F8D5-40C1-85D3-D895F504A4A9';
-/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.__mj_UpdatedAt */
-UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = 'B7E6A4A5-AE74-4904-9FE2-230CA2D5B702';
-
-/* Set entity icon to fa fa-chart-line */
-UPDATE __mj."Entity" SET "Icon" = 'fa fa-chart-line', "__mj_UpdatedAt" = NOW()
-WHERE
-  "ID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD';
-
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntitySetting" WHERE "EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND "Name" = 'FieldCategoryInfo') THEN
-    INSERT INTO __mj."EntitySetting" ("ID", "EntityID", "Name", "Value", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('5c136ea4-2a27-5e31-b7c5-d555d3ad73f6', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', 'FieldCategoryInfo', '{
-  "Execution & Status": {
-    "description": "Run execution metadata, timing, lifecycle status, and diagnostics",
-    "icon": "fa fa-tasks"
-  },
-  "Governance Metrics": {
-    "description": "Operational governance counts and triage health metrics",
-    "icon": "fa fa-chart-bar"
-  },
-  "Narrative Reports": {
-    "description": "JSON findings and human-readable markdown summaries",
-    "icon": "fa fa-file-alt"
-  },
-  "System Metadata": {
-    "description": "System-managed audit and tracking fields",
-    "icon": "fa fa-cog"
-  }
-}', NOW(), NOW());
-  END IF;
-END $$;
-
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntitySetting" WHERE "EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND "Name" = 'FieldCategoryIcons') THEN
-    INSERT INTO __mj."EntitySetting" ("ID", "EntityID", "Name", "Value", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('26a08db5-a1ea-555e-b57d-f42a478c0d8d', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD', 'FieldCategoryIcons', '{
-  "Execution & Status": "fa fa-tasks",
-  "Governance Metrics": "fa fa-chart-bar",
-  "Narrative Reports": "fa fa-file-alt",
-  "System Metadata": "fa fa-cog"
-}', NOW(), NOW());
-  END IF;
-END $$;
-
-/* Set DefaultForNewUser=false for NEW entity (category: supporting, confidence: high) */
-UPDATE __mj."ApplicationEntity" SET "DefaultForNewUser" = FALSE, "__mj_UpdatedAt" = NOW()
-WHERE
-  "EntityID" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD';
+  "EntityID" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B';
 
 /* Set categories for 23 fields */
 /* UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.ID */
 UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = '83E3F9E3-8F90-4688-9ACA-F90DC2622646';
+  "ID" = 'D3B5AA97-9E48-4320-8E30-40C8FDEC77EA';
 /* UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.MetricTriggerID */
-UPDATE __mj."EntityField" SET "Category" = 'Relationships and Context', "GeneratedFormSection" = 'Category', "DisplayName" = 'Metric Trigger'
+UPDATE __mj."EntityField" SET "Category" = 'Context and Relationships', "GeneratedFormSection" = 'Category', "DisplayName" = 'Metric Trigger'
 WHERE
-  "ID" = '8A9649EA-4970-4FFA-89F8-42351E604609';
+  "ID" = 'BFCD7FBB-9A61-4418-A11D-3B6C29A9A782';
 /* UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.GraphID */
-UPDATE __mj."EntityField" SET "Category" = 'Relationships and Context', "GeneratedFormSection" = 'Category', "DisplayName" = 'Graph'
+UPDATE __mj."EntityField" SET "Category" = 'Context and Relationships', "GeneratedFormSection" = 'Category', "DisplayName" = 'Graph'
 WHERE
-  "ID" = 'B9AEFBF8-4646-47E2-88EA-3246AFA76909';
+  "ID" = '025F1334-17A7-4C43-B4C7-CFC49642B11C';
 /* UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.QueryID */
-UPDATE __mj."EntityField" SET "Category" = 'Relationships and Context', "GeneratedFormSection" = 'Category', "DisplayName" = 'Query'
+UPDATE __mj."EntityField" SET "Category" = 'Context and Relationships', "GeneratedFormSection" = 'Category', "DisplayName" = 'Query'
 WHERE
-  "ID" = '30DF1B0B-8BB0-42AF-8849-58E1AFFDF968';
+  "ID" = 'CF1A7581-FC8E-46E4-84B4-9498167B4A36';
 /* UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.ScheduledJobRunID */
-UPDATE __mj."EntityField" SET "Category" = 'Relationships and Context', "GeneratedFormSection" = 'Category', "DisplayName" = 'Scheduled Job Run'
+UPDATE __mj."EntityField" SET "Category" = 'Context and Relationships', "GeneratedFormSection" = 'Category', "DisplayName" = 'Scheduled Job Run'
 WHERE
-  "ID" = 'D80B79BE-F036-41FF-B197-58A48ECA76AD';
+  "ID" = '5431734F-7824-4EF0-BDBC-C93C11D0F84E';
 /* UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.EventType */
 UPDATE __mj."EntityField" SET "Category" = 'Event Information', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = 'F03D7DF3-B275-41FA-B1AE-0BB4817CFAE2';
+  "ID" = '496AC0D1-DEE0-4504-AA3D-8D9F3F5C22F9';
 /* UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.MeasuredValue */
-UPDATE __mj."EntityField" SET "Category" = 'Event Information', "GeneratedFormSection" = 'Category'
+UPDATE __mj."EntityField" SET "Category" = 'Metric and Threshold Details', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = '9B72662C-9CB3-4BF7-9AFE-DF0D5A78ED50';
+  "ID" = '630D5C6A-624E-46CF-B213-61A3F15BF2CE';
 /* UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.ThresholdValue */
-UPDATE __mj."EntityField" SET "Category" = 'Event Information', "GeneratedFormSection" = 'Category'
+UPDATE __mj."EntityField" SET "Category" = 'Metric and Threshold Details', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = '0011E531-A813-4F84-8362-D504913B8D14';
+  "ID" = '84C8AEA0-6061-4A20-93AD-2B99E49532A6';
 /* UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.UpperThresholdValue */
-UPDATE __mj."EntityField" SET "Category" = 'Event Information', "GeneratedFormSection" = 'Category'
+UPDATE __mj."EntityField" SET "Category" = 'Metric and Threshold Details', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = '75198E9F-9208-49D9-8675-011CA19F7FBE';
+  "ID" = '65063B8D-2D47-4A0A-A2DB-224BB3C1909B';
 /* UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.ComparisonOperator */
-UPDATE __mj."EntityField" SET "Category" = 'Event Information', "GeneratedFormSection" = 'Category'
+UPDATE __mj."EntityField" SET "Category" = 'Metric and Threshold Details', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = '0E408ACB-E202-4BA2-8001-073F146D30B9';
+  "ID" = 'D2222B23-B344-4C44-8B3F-9365DB43302D';
 /* UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.Severity */
 UPDATE __mj."EntityField" SET "Category" = 'Event Information', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = 'BC35A8BB-743C-4F68-8DFC-AF0D00E9EEF3';
+  "ID" = 'F7FC138A-05EC-4AA1-885C-135CE706D18D';
 /* UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.Status */
 UPDATE __mj."EntityField" SET "Category" = 'Event Information', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = '4510511C-B053-45C4-9215-7730E20497EF';
+  "ID" = 'CEE09B73-21CF-4AFF-9209-85857D741202';
 /* UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.AcknowledgedByUserID */
-UPDATE __mj."EntityField" SET "Category" = 'Acknowledgement and Resolution', "GeneratedFormSection" = 'Category', "DisplayName" = 'Acknowledged By User'
+UPDATE __mj."EntityField" SET "Category" = 'Event Information', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = '4EEA9A4C-8F9A-450F-B7E5-913EE9E48B71';
+  "ID" = '4D4D9D53-289F-46B7-9678-C092C37AC8C9';
 /* UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.AcknowledgedAt */
-UPDATE __mj."EntityField" SET "Category" = 'Acknowledgement and Resolution', "GeneratedFormSection" = 'Category'
+UPDATE __mj."EntityField" SET "Category" = 'Event Information', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = '795A9345-5C60-4478-AE45-3FE6811FA9D7';
+  "ID" = '6A631FEF-2593-47B9-8AB7-1FFEAFB33590';
 /* UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.Details */
 UPDATE __mj."EntityField" SET "Category" = 'Event Information', "GeneratedFormSection" = 'Category', "ExtendedType" = 'JSON'
 WHERE
-  "ID" = '2610969A-6D55-4580-AA3F-0B2F0F6BAC97';
+  "ID" = 'D33DB0DB-2910-4ECA-8985-3588D1107AB8';
 /* UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.TriggeredAt */
-UPDATE __mj."EntityField" SET "Category" = 'Acknowledgement and Resolution', "GeneratedFormSection" = 'Category'
+UPDATE __mj."EntityField" SET "Category" = 'Event Information', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = 'A9615E2E-9127-4A80-AAD9-F58150215BAE';
+  "ID" = '9C29C12E-7323-4C26-B431-84DFB9DB6F9B';
 /* UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.__mj_CreatedAt */
 UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = 'F0770E70-9050-4124-9C7C-97EA7A614486';
+  "ID" = 'B1927CBE-F636-41BF-82E2-473184FBF38F';
 /* UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.__mj_UpdatedAt */
 UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = 'A413F518-9C30-4212-AB34-C8B015D40DBF';
+  "ID" = '7BBB5E85-B7E3-4619-9A3D-60461D1E2797';
 /* UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.MetricTrigger */
-UPDATE __mj."EntityField" SET "Category" = 'Relationships and Context', "GeneratedFormSection" = 'Category', "DisplayName" = 'Metric Trigger Name'
+UPDATE __mj."EntityField" SET "Category" = 'Context and Relationships', "GeneratedFormSection" = 'Category', "DisplayName" = 'Metric Trigger Name'
 WHERE
-  "ID" = 'FA5479FF-4710-46F1-92A3-B47C01C11917';
+  "ID" = 'F094A6A6-DCFB-4F00-82C1-9810D5D989DA';
 /* UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.Graph */
-UPDATE __mj."EntityField" SET "Category" = 'Relationships and Context', "GeneratedFormSection" = 'Category', "DisplayName" = 'Graph Name'
+UPDATE __mj."EntityField" SET "Category" = 'Context and Relationships', "GeneratedFormSection" = 'Category', "DisplayName" = 'Graph Name'
 WHERE
-  "ID" = 'B48B332B-79A3-4C32-B7CA-1166771D4F28';
+  "ID" = '4C41D16F-EC95-40CC-907A-2BE29D976336';
 /* UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.Query */
-UPDATE __mj."EntityField" SET "Category" = 'Relationships and Context', "GeneratedFormSection" = 'Category', "DisplayName" = 'Query Name'
+UPDATE __mj."EntityField" SET "Category" = 'Context and Relationships', "GeneratedFormSection" = 'Category', "DisplayName" = 'Query Name'
 WHERE
-  "ID" = '6D6271BF-F65D-45B0-9B40-EB08AD2E66A6';
+  "ID" = '77984F11-9657-4888-86C6-614B8E81926E';
 /* UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.ScheduledJobRun */
-UPDATE __mj."EntityField" SET "Category" = 'Relationships and Context', "GeneratedFormSection" = 'Category', "DisplayName" = 'Scheduled Job Run Name'
+UPDATE __mj."EntityField" SET "Category" = 'Context and Relationships', "GeneratedFormSection" = 'Category', "DisplayName" = 'Scheduled Job Run Details'
 WHERE
-  "ID" = 'B9935394-FD11-493C-B12B-ECD424116D0D';
+  "ID" = 'B80787F0-DC11-40B8-878D-102AED18033B';
 /* UPDATE Entity Field Category Info MJ: Graph Metric Trigger Events.AcknowledgedByUser */
-UPDATE __mj."EntityField" SET "Category" = 'Acknowledgement and Resolution', "GeneratedFormSection" = 'Category', "DisplayName" = 'Acknowledged By User Name'
+UPDATE __mj."EntityField" SET "Category" = 'Event Information', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = '5DA4241A-F108-4829-9D7F-68B36E5A4D2C';
+  "ID" = '3706A222-15AA-43D1-93F6-C23DB09CB5F6';
 
-/* Set entity icon to fa fa-exclamation-triangle */
-UPDATE __mj."Entity" SET "Icon" = 'fa fa-exclamation-triangle', "__mj_UpdatedAt" = NOW()
+/* Set entity icon to fa fa-bell */
+UPDATE __mj."Entity" SET "Icon" = 'fa fa-bell', "__mj_UpdatedAt" = NOW()
 WHERE
-  "ID" = '5291692D-106B-45DA-829E-2C844B8C974C';
+  "ID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A';
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntitySetting" WHERE "EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C' AND "Name" = 'FieldCategoryInfo') THEN
-    INSERT INTO __mj."EntitySetting" ("ID", "EntityID", "Name", "Value", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('7c3e94c1-6b10-59da-8faa-6bb2c40543ad', '5291692D-106B-45DA-829E-2C844B8C974C', 'FieldCategoryInfo', '{
-  "Acknowledgement and Resolution": {
-    "description": "Lifecycle timestamps and user tracking for acknowledgement and resolution",
-    "icon": "fa fa-check-circle"
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntitySetting" WHERE "EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' AND "Name" = 'FieldCategoryInfo') THEN
+    INSERT INTO __mj."EntitySetting" ("ID", "EntityID", "Name", "Value", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('cd0e82d8-5e53-54f1-a1a7-7c302a475b4f', 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A', 'FieldCategoryInfo', '{
+  "Context and Relationships": {
+    "description": "Associated entities and references providing context for the trigger event",
+    "icon": "fa fa-link"
   },
   "Event Information": {
-    "description": "Core metric trigger event data including measured values, thresholds, status, and details",
+    "description": "Core event details including type, severity, status, timestamps, and metadata",
     "icon": "fa fa-info-circle"
   },
-  "Relationships and Context": {
-    "description": "Foreign key associations and related context entities for the metric trigger event",
-    "icon": "fa fa-link"
+  "Metric and Threshold Details": {
+    "description": "Values, thresholds, and comparison rules captured at the time of evaluation",
+    "icon": "fa fa-chart-line"
   },
   "System Metadata": {
     "description": "System-managed audit and tracking fields",
@@ -5473,11 +5240,11 @@ END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntitySetting" WHERE "EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C' AND "Name" = 'FieldCategoryIcons') THEN
-    INSERT INTO __mj."EntitySetting" ("ID", "EntityID", "Name", "Value", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('1df95b45-810a-5ac2-b743-a251969bcebf', '5291692D-106B-45DA-829E-2C844B8C974C', 'FieldCategoryIcons', '{
-  "Acknowledgement and Resolution": "fa fa-check-circle",
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntitySetting" WHERE "EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' AND "Name" = 'FieldCategoryIcons') THEN
+    INSERT INTO __mj."EntitySetting" ("ID", "EntityID", "Name", "Value", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('d3ec36c7-61f5-5342-a892-3581f1caba76', 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A', 'FieldCategoryIcons', '{
+  "Context and Relationships": "fa fa-link",
   "Event Information": "fa fa-info-circle",
-  "Relationships and Context": "fa fa-link",
+  "Metric and Threshold Details": "fa fa-chart-line",
   "System Metadata": "fa fa-cog"
 }', NOW(), NOW());
   END IF;
@@ -5486,344 +5253,126 @@ END $$;
 /* Set DefaultForNewUser=false for NEW entity (category: supporting, confidence: high) */
 UPDATE __mj."ApplicationEntity" SET "DefaultForNewUser" = FALSE, "__mj_UpdatedAt" = NOW()
 WHERE
-  "EntityID" = '5291692D-106B-45DA-829E-2C844B8C974C';
+  "EntityID" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A';
 
-/* Set categories for 49 fields */
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.ID */
+/* Set categories for 23 fields */
+/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.ID */
 UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = '3C6901EB-7022-43BF-922D-077F05E68160';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.CorpusName */
-UPDATE __mj."EntityField" SET "Category" = 'Run Configuration', "GeneratedFormSection" = 'Category'
+  "ID" = '2566AFBB-04CB-4900-86B2-AF6BF8617C88';
+/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.GraphID */
+UPDATE __mj."EntityField" SET "Category" = 'Run Details', "GeneratedFormSection" = 'Category', "DisplayName" = 'Graph'
 WHERE
-  "ID" = 'DE3603D3-7975-4C56-BA90-7BC86C0E9508';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.CorpusVersion */
-UPDATE __mj."EntityField" SET "Category" = 'Run Configuration', "GeneratedFormSection" = 'Category'
+  "ID" = '8240783D-1DDA-4544-89D5-65AC18A2684E';
+/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.ScheduledJobRunID */
+UPDATE __mj."EntityField" SET "Category" = 'Run Details', "GeneratedFormSection" = 'Category', "DisplayName" = 'Scheduled Job Run'
 WHERE
-  "ID" = '740340FD-357B-48D9-9DAC-0304FBC88E8D';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.ScorerVersion */
-UPDATE __mj."EntityField" SET "Category" = 'Run Configuration', "GeneratedFormSection" = 'Category'
+  "ID" = '75E79971-0691-4BC4-A8C5-008C6C741BA8';
+/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.ExtractionEvaluationRunID */
+UPDATE __mj."EntityField" SET "Category" = 'Run Details', "GeneratedFormSection" = 'Category', "DisplayName" = 'Extraction Evaluation Run'
 WHERE
-  "ID" = 'AE966325-1A26-40DE-8AC2-0D50A4FF59C0';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.ExtractorName */
-UPDATE __mj."EntityField" SET "Category" = 'Run Configuration', "GeneratedFormSection" = 'Category'
+  "ID" = '59D937B9-131A-4778-A256-1FEFCE6DB2D9';
+/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.Status */
+UPDATE __mj."EntityField" SET "Category" = 'Run Details', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = 'D212E476-DF54-43E9-9A44-BDEA34ACA2E4';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.Tier */
-UPDATE __mj."EntityField" SET "Category" = 'Run Configuration', "GeneratedFormSection" = 'Category'
+  "ID" = 'C372D36B-D99C-43B8-AD38-2A9697DF0DCB';
+/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.OverallHealth */
+UPDATE __mj."EntityField" SET "Category" = 'Run Details', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = '4DA3DA9A-CAB6-4440-8BF0-E82EAB3C81C4';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.CountsTowardQuality */
-UPDATE __mj."EntityField" SET "Category" = 'Run Configuration', "GeneratedFormSection" = 'Category'
+  "ID" = '201966E0-512C-4EC3-AE70-7981E66B3C12';
+/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.WindowDays */
+UPDATE __mj."EntityField" SET "Category" = 'Run Details', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = '63B10AFB-B862-49F9-9D49-FFE18CFC9EC2';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.GraphID */
-UPDATE __mj."EntityField" SET "Category" = 'AI Configuration and Provenance', "GeneratedFormSection" = 'Category'
+  "ID" = 'CCF429DA-E7FD-41F3-828C-DDD167D9C9F2';
+/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.StartedAt */
+UPDATE __mj."EntityField" SET "Category" = 'Run Details', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = '71B11D7E-83DA-4488-AF0E-2D093F918714';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.AIModelID */
-UPDATE __mj."EntityField" SET "Category" = 'AI Configuration and Provenance', "GeneratedFormSection" = 'Category'
+  "ID" = '5AB86C40-7DA2-4F68-BC08-2E887D075FBE';
+/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.CompletedAt */
+UPDATE __mj."EntityField" SET "Category" = 'Run Details', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = '45ED4CC3-8FBC-42F8-9FC5-D22F7D124E84';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.AIConfigurationID */
-UPDATE __mj."EntityField" SET "Category" = 'AI Configuration and Provenance', "GeneratedFormSection" = 'Category'
+  "ID" = '7E3AF90E-2BBF-41CC-8533-96FC059269F7';
+/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.StaleApprovalCount */
+UPDATE __mj."EntityField" SET "Category" = 'Governance Metrics', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = '9F7B3CD5-9344-408C-A7B8-5BE360ED0D83';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.PromptID */
-UPDATE __mj."EntityField" SET "Category" = 'AI Configuration and Provenance', "GeneratedFormSection" = 'Category'
+  "ID" = '2F9C83E4-8FD5-4C54-B53F-01D6087844C4';
+/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.UnusedMemberCount */
+UPDATE __mj."EntityField" SET "Category" = 'Governance Metrics', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = '002CF211-E99F-4D3C-A2BB-FED15875FC6F';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.PromptHash */
-UPDATE __mj."EntityField" SET "Category" = 'AI Configuration and Provenance', "GeneratedFormSection" = 'Category'
+  "ID" = '825024D0-3F72-49B5-A2A4-E7F94E062C97';
+/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.RejectedProposalCount */
+UPDATE __mj."EntityField" SET "Category" = 'Governance Metrics', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = '2B5B65AF-CA3F-4234-AB1B-687281EBE764';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.EffortLevel */
-UPDATE __mj."EntityField" SET "Category" = 'AI Configuration and Provenance', "GeneratedFormSection" = 'Category'
+  "ID" = '70187317-6AC5-4019-875A-DA7FB639584C';
+/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.OpenContradictionCount */
+UPDATE __mj."EntityField" SET "Category" = 'Governance Metrics', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = '10CDF576-973D-43F5-AD05-DECA4F94DBFB';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.ScheduledJobRunID */
-UPDATE __mj."EntityField" SET "Category" = 'Run Configuration', "GeneratedFormSection" = 'Category'
+  "ID" = 'FF3BFC8D-5F15-4D73-84B4-9F1C2BC354BE';
+/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.GapAlertCount */
+UPDATE __mj."EntityField" SET "Category" = 'Governance Metrics', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = '36E1E09A-1C41-4C72-B696-CC3D9B1BBDB8';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.AuditRequestID */
-UPDATE __mj."EntityField" SET "Category" = 'Audit and Verification', "GeneratedFormSection" = 'Category'
+  "ID" = '82EADBD0-352D-4695-95D4-A671CF158832';
+/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.NearDuplicateGroupCount */
+UPDATE __mj."EntityField" SET "Category" = 'Governance Metrics', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = '6C55B25F-EDD8-4241-8201-1ECEE4ACF77F';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.Status */
-UPDATE __mj."EntityField" SET "Category" = 'Run Configuration', "GeneratedFormSection" = 'Category'
+  "ID" = '55C33FDE-D917-45A2-B7CE-873630F98F0A';
+/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.PolicyReversalCount */
+UPDATE __mj."EntityField" SET "Category" = 'Governance Metrics', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = '4145764C-0762-4D7E-A02E-29ADD736DD08';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.StartedAt */
-UPDATE __mj."EntityField" SET "Category" = 'Run Configuration', "GeneratedFormSection" = 'Category'
+  "ID" = 'CBED0248-22B8-4384-87C3-7BB6FAE7C7DC';
+/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.ReportJSON */
+UPDATE __mj."EntityField" SET "Category" = 'Reports and Summaries', "GeneratedFormSection" = 'Category', "ExtendedType" = 'JSON'
 WHERE
-  "ID" = '4D6FB3CB-1758-46B3-B295-9F68905E800B';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.CompletedAt */
-UPDATE __mj."EntityField" SET "Category" = 'Run Configuration', "GeneratedFormSection" = 'Category'
+  "ID" = 'FD819802-D6CC-4972-8FAA-1F079EEDA7F2';
+/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.SummaryMarkdown */
+UPDATE __mj."EntityField" SET "Category" = 'Reports and Summaries', "GeneratedFormSection" = 'Category', "ExtendedType" = 'Markdown'
 WHERE
-  "ID" = 'D7FCA6DB-B211-4DB2-A724-AABADC7A7B97';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.DocumentCount */
-UPDATE __mj."EntityField" SET "Category" = 'Extraction and Performance Metrics', "GeneratedFormSection" = 'Category'
+  "ID" = '10E45BD7-F8B6-4CAE-ABAB-A44BCB4EEDB3';
+/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.ErrorMessage */
+UPDATE __mj."EntityField" SET "Category" = 'Run Details', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = 'C6ABAB0E-053E-46AF-8FAF-7E11E15C5853';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.ModelCallCount */
-UPDATE __mj."EntityField" SET "Category" = 'Extraction and Performance Metrics', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '0CA9A937-1336-4B1F-9757-8940B7E8F152';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.TotalCostUSD */
-UPDATE __mj."EntityField" SET "Category" = 'Extraction and Performance Metrics', "GeneratedFormSection" = 'Category', "DisplayName" = 'Total Cost (USD)'
-WHERE
-  "ID" = 'E15B82F0-DAB0-4D4A-ACDC-1D1A0B7F4850';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.CostUnknown */
-UPDATE __mj."EntityField" SET "Category" = 'Extraction and Performance Metrics', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '85CA540D-4807-4AA0-B3FB-E08D8C926AF3';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.GoldConceptCount */
-UPDATE __mj."EntityField" SET "Category" = 'Extraction and Performance Metrics', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '72EBD417-AD43-44D3-A5D5-30673EAB28D5';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.PredictedConceptCount */
-UPDATE __mj."EntityField" SET "Category" = 'Extraction and Performance Metrics', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '384CD289-F507-4AAE-8550-D01AB2D54A64';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.MatchedConceptCount */
-UPDATE __mj."EntityField" SET "Category" = 'Extraction and Performance Metrics', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '0FF27DCD-B7EE-412B-A066-79EDD6ADCB2D';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.ConceptPrecision */
-UPDATE __mj."EntityField" SET "Category" = 'Extraction and Performance Metrics', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = 'C8D53CCA-097E-460F-9FE1-ED88FFEDAFE6';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.ConceptRecall */
-UPDATE __mj."EntityField" SET "Category" = 'Extraction and Performance Metrics', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '2C6A9DFB-600D-4F40-B6FB-603549E21062';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.ConceptF1 */
-UPDATE __mj."EntityField" SET "Category" = 'Extraction and Performance Metrics', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '240C556A-D7A4-4BBA-A9FA-DFEEB62A2323';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.GoldEdgeCount */
-UPDATE __mj."EntityField" SET "Category" = 'Extraction and Performance Metrics', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '1272DE43-9EE2-4C82-92C3-B0F058FCD995';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.PredictedEdgeCount */
-UPDATE __mj."EntityField" SET "Category" = 'Extraction and Performance Metrics', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '451A0B81-6438-425D-96B6-26D192E31CB1';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.MatchedEdgeCount */
-UPDATE __mj."EntityField" SET "Category" = 'Extraction and Performance Metrics', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = 'D2E2972A-4CFE-482C-A53A-D0910FC68F96';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.EdgePrecision */
-UPDATE __mj."EntityField" SET "Category" = 'Extraction and Performance Metrics', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '4B0A01A1-802A-412A-AFA1-667C811A6EEB';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.EdgeRecall */
-UPDATE __mj."EntityField" SET "Category" = 'Extraction and Performance Metrics', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = 'E24328E3-165B-490B-803F-A0245EB56E7F';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.EdgeF1 */
-UPDATE __mj."EntityField" SET "Category" = 'Extraction and Performance Metrics', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '35CECD72-F12C-4995-8686-FF9D7E14A038';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.NameMatchedTypeDiffersCount */
-UPDATE __mj."EntityField" SET "Category" = 'Extraction and Performance Metrics', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '237CED6C-7DFD-4E28-A066-1BECAD5101C1';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.JudgedSampleSize */
-UPDATE __mj."EntityField" SET "Category" = 'Audit and Verification', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = 'BF8FBCE3-A806-43F8-A4FB-27BE688CAE4F';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.JudgedPrecision */
-UPDATE __mj."EntityField" SET "Category" = 'Audit and Verification', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '5F588672-52A9-4420-A266-0BB6F4DBF916';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.HumanJudgedPrecision */
-UPDATE __mj."EntityField" SET "Category" = 'Audit and Verification', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '72DA5DFD-1F74-426C-925C-8CCE8DABD6D0';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.HumanJudgeAgreement */
-UPDATE __mj."EntityField" SET "Category" = 'Audit and Verification', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '904736A4-3554-4884-9E67-10C4AD6D542F';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.JudgedHumanVerified */
-UPDATE __mj."EntityField" SET "Category" = 'Audit and Verification', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = 'DB704D25-3D71-4F2C-BA99-E04A7D8BDE49';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.Details */
-UPDATE __mj."EntityField" SET "Category" = 'Extraction and Performance Metrics', "GeneratedFormSection" = 'Category', "ExtendedType" = 'JSON'
-WHERE
-  "ID" = '83D2C6C6-C535-4A53-B126-153AFDB1F7F9';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.ErrorMessage */
-UPDATE __mj."EntityField" SET "Category" = 'Extraction and Performance Metrics', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '819575BE-EA52-469B-B565-565DC9390E22';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.__mj_CreatedAt */
+  "ID" = 'E7FC889B-E3F2-4B2B-9F5C-66F48E2C898B';
+/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.__mj_CreatedAt */
 UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = '8D275DD1-5D8F-4D70-9849-3CD801BCFA38';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.__mj_UpdatedAt */
+  "ID" = 'FEABCB47-9744-47B8-89C6-607EAC56EBD4';
+/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.__mj_UpdatedAt */
 UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
 WHERE
-  "ID" = '49365D26-B142-4F84-8E35-B2ADFABABDB8';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.Graph */
-UPDATE __mj."EntityField" SET "Category" = 'AI Configuration and Provenance', "GeneratedFormSection" = 'Category'
+  "ID" = '21EB6403-763F-458C-ABBA-9D658E6365BF';
+/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.Graph */
+UPDATE __mj."EntityField" SET "Category" = 'Run Details', "GeneratedFormSection" = 'Category', "DisplayName" = 'Graph Name'
 WHERE
-  "ID" = '4C278F3E-14B9-49CA-B218-A59B7657D39F';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.AIModel */
-UPDATE __mj."EntityField" SET "Category" = 'AI Configuration and Provenance', "GeneratedFormSection" = 'Category'
+  "ID" = '94A2A2F3-EDB8-4DE8-A236-C2382AFDC078';
+/* UPDATE Entity Field Category Info MJ: Graph Scorecard Runs.ScheduledJobRun */
+UPDATE __mj."EntityField" SET "Category" = 'Run Details', "GeneratedFormSection" = 'Category', "DisplayName" = 'Scheduled Job Run Name'
 WHERE
-  "ID" = '4BC065EF-CBD1-41D9-8086-65C2F8A516DE';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.AIConfiguration */
-UPDATE __mj."EntityField" SET "Category" = 'AI Configuration and Provenance', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '5B870BF4-674E-4936-8973-87D828B4DF67';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.Prompt */
-UPDATE __mj."EntityField" SET "Category" = 'AI Configuration and Provenance', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '8A9C83B7-C9CC-4B64-8C49-86E62CCD1BA6';
-/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.ScheduledJobRun */
-UPDATE __mj."EntityField" SET "Category" = 'Run Configuration', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '0D25D971-DCB5-478A-BAC7-14E1171EC812';
+  "ID" = '5182396B-F445-4192-8235-8F89902591AF';
 
-/* Set categories for 27 fields */
-/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.ID */
-UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
+/* Set entity icon to fa fa-chart-line */
+UPDATE __mj."Entity" SET "Icon" = 'fa fa-chart-line', "__mj_UpdatedAt" = NOW()
 WHERE
-  "ID" = '4155A71B-ADC5-4684-80C2-2245FEA4AD27';
-/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.GraphID */
-UPDATE __mj."EntityField" SET "Category" = 'Graph Relationships', "GeneratedFormSection" = 'Category', "DisplayName" = 'Graph'
-WHERE
-  "ID" = 'C4668983-B4FE-4805-8EC5-CB9DC1482CFA';
-/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.GraphConceptID */
-UPDATE __mj."EntityField" SET "Category" = 'Graph Relationships', "GeneratedFormSection" = 'Category', "DisplayName" = 'Graph Concept'
-WHERE
-  "ID" = '285A5EF7-BE4F-4CCE-9C2E-88E5546A4CDA';
-/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.QueryID */
-UPDATE __mj."EntityField" SET "Category" = 'Graph Relationships', "GeneratedFormSection" = 'Category', "DisplayName" = 'Query'
-WHERE
-  "ID" = '593E7BC3-EAC3-492A-84A9-82902C8F8FAF';
-/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.RunAsUserID */
-UPDATE __mj."EntityField" SET "Category" = 'Execution and Actions', "GeneratedFormSection" = 'Category', "DisplayName" = 'Run As User'
-WHERE
-  "ID" = '51EBD7C0-00F1-4C2D-9A92-776D34E458D6';
-/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.Name */
-UPDATE __mj."EntityField" SET "Category" = 'Trigger Details', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = 'EB5C2EF9-15AD-4F8A-B8C4-950C84EB8528';
-/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.Description */
-UPDATE __mj."EntityField" SET "Category" = 'Trigger Details', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '3A982BCD-567A-48AA-A5DA-5547DB052C1A';
-/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.ValueFieldName */
-UPDATE __mj."EntityField" SET "Category" = 'Threshold Configuration', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '82496AF8-90F4-48B4-B8D0-8607A14C598E';
-/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.ComparisonOperator */
-UPDATE __mj."EntityField" SET "Category" = 'Threshold Configuration', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '644D511F-4FC8-4BD9-AC4C-573BED2BFC38';
-/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.ThresholdValue */
-UPDATE __mj."EntityField" SET "Category" = 'Threshold Configuration', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '643B1776-C715-468C-9EAE-DBBCB10FF491';
-/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.UpperThresholdValue */
-UPDATE __mj."EntityField" SET "Category" = 'Threshold Configuration', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '87287886-838C-4C97-8933-3439229D336B';
-/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.Severity */
-UPDATE __mj."EntityField" SET "Category" = 'Trigger Details', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = 'BD5177B8-8DD6-4A4B-9BFB-754A92B909AC';
-/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.CooldownMinutes */
-UPDATE __mj."EntityField" SET "Category" = 'Trigger Details', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '4DC967DA-DF76-4240-B102-3942EA0771C2';
-/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.IsActive */
-UPDATE __mj."EntityField" SET "Category" = 'Trigger Details', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '118AA9C0-08DB-46BE-BEA2-551D93C55CA1';
-/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.ActionID */
-UPDATE __mj."EntityField" SET "Category" = 'Execution and Actions', "GeneratedFormSection" = 'Category', "DisplayName" = 'Action'
-WHERE
-  "ID" = '4B58A8F7-238B-4563-BF55-558500F4D221';
-/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.NotifyUserID */
-UPDATE __mj."EntityField" SET "Category" = 'Execution and Actions', "GeneratedFormSection" = 'Category', "DisplayName" = 'Notify User'
-WHERE
-  "ID" = '7752DC79-9C09-4C06-BB22-A79D6C394100';
-/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.NotifyRoleID */
-UPDATE __mj."EntityField" SET "Category" = 'Execution and Actions', "GeneratedFormSection" = 'Category', "DisplayName" = 'Notify Role'
-WHERE
-  "ID" = '4D100290-1A5D-48EB-8492-7633C5451017';
-/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.QueryParameters */
-UPDATE __mj."EntityField" SET "Category" = 'Threshold Configuration', "GeneratedFormSection" = 'Category', "ExtendedType" = 'JSON'
-WHERE
-  "ID" = '7B680D8F-5CE9-4BC2-B604-EAA576BAF17C';
-/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.__mj_CreatedAt */
-UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '6B313B76-DB8F-4710-88FF-660C0DA10D9B';
-/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.__mj_UpdatedAt */
-UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '8EC93F37-7331-4ED6-B5DA-DADE3577109B';
-/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.Graph */
-UPDATE __mj."EntityField" SET "Category" = 'Graph Relationships', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '9D724C3D-318C-467F-B0B4-06B7667B4C87';
-/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.GraphConcept */
-UPDATE __mj."EntityField" SET "Category" = 'Graph Relationships', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '2C8A559F-E687-461F-A2CF-EE7A3C50B325';
-/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.Query */
-UPDATE __mj."EntityField" SET "Category" = 'Graph Relationships', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '97880CDD-924B-47DC-9A73-8641DFA3F784';
-/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.RunAsUser */
-UPDATE __mj."EntityField" SET "Category" = 'Execution and Actions', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '76746696-79F5-4F8A-8FB2-B1B9234597EB';
-/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.Action */
-UPDATE __mj."EntityField" SET "Category" = 'Execution and Actions', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '1709C3B3-F7CD-4C64-B6FD-FAFFF3A9FDC2';
-/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.NotifyUser */
-UPDATE __mj."EntityField" SET "Category" = 'Execution and Actions', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '8120C317-6F9F-4E32-8169-09D3CA564456';
-/* UPDATE Entity Field Category Info MJ: Graph Metric Triggers.NotifyRole */
-UPDATE __mj."EntityField" SET "Category" = 'Execution and Actions', "GeneratedFormSection" = 'Category'
-WHERE
-  "ID" = '3E9B3B75-D993-4D35-95C3-A2A612F6F643';
-
-/* Set entity icon to fa fa-sliders-h */
-UPDATE __mj."Entity" SET "Icon" = 'fa fa-sliders-h', "__mj_UpdatedAt" = NOW()
-WHERE
-  "ID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160';
+  "ID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757';
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntitySetting" WHERE "EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND "Name" = 'FieldCategoryInfo') THEN
-    INSERT INTO __mj."EntitySetting" ("ID", "EntityID", "Name", "Value", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('a1fe75b6-3a4d-5b84-b0b9-fa99061e1c25', 'DF5BD994-0306-49A0-8D83-0B4DBC146160', 'FieldCategoryInfo', '{
-  "Execution and Actions": {
-    "description": "Execution permissions, notifications, and associated actions",
-    "icon": "fa fa-tasks"
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntitySetting" WHERE "EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' AND "Name" = 'FieldCategoryInfo') THEN
+    INSERT INTO __mj."EntitySetting" ("ID", "EntityID", "Name", "Value", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('f1185f0a-30b0-5e44-a043-117d0d72250d', '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757', 'FieldCategoryInfo', '{
+  "Governance Metrics": {
+    "description": "Operational governance counts and triage health metrics",
+    "icon": "fa fa-shield-alt"
   },
-  "Graph Relationships": {
-    "description": "Links and references to semantic graphs, concepts, and queries",
-    "icon": "fa fa-project-diagram"
+  "Reports and Summaries": {
+    "description": "Narrative JSON findings and markdown summaries of the scorecard",
+    "icon": "fa fa-file-alt"
+  },
+  "Run Details": {
+    "description": "Execution status, timeline, and relational links for the scorecard run",
+    "icon": "fa fa-tachometer-alt"
   },
   "System Metadata": {
     "description": "System-managed audit and tracking fields",
     "icon": "fa fa-cog"
-  },
-  "Threshold Configuration": {
-    "description": "Measuring query parameters and comparison threshold rules",
-    "icon": "fa fa-chart-line"
-  },
-  "Trigger Details": {
-    "description": "Core trigger identification, status, and severity settings",
-    "icon": "fa fa-bell"
   }
 }', NOW(), NOW());
   END IF;
@@ -5831,45 +5380,453 @@ END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntitySetting" WHERE "EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND "Name" = 'FieldCategoryIcons') THEN
-    INSERT INTO __mj."EntitySetting" ("ID", "EntityID", "Name", "Value", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('9e155810-195d-5706-8c9b-2332b00911b6', 'DF5BD994-0306-49A0-8D83-0B4DBC146160', 'FieldCategoryIcons', '{
-  "Execution and Actions": "fa fa-tasks",
-  "Graph Relationships": "fa fa-project-diagram",
-  "System Metadata": "fa fa-cog",
-  "Threshold Configuration": "fa fa-chart-line",
-  "Trigger Details": "fa fa-bell"
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntitySetting" WHERE "EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' AND "Name" = 'FieldCategoryIcons') THEN
+    INSERT INTO __mj."EntitySetting" ("ID", "EntityID", "Name", "Value", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('e7589d86-2a13-5d8e-922b-96dfaeca76f1', '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757', 'FieldCategoryIcons', '{
+  "Governance Metrics": "fa fa-shield-alt",
+  "Reports and Summaries": "fa fa-file-alt",
+  "Run Details": "fa fa-tachometer-alt",
+  "System Metadata": "fa fa-cog"
 }', NOW(), NOW());
   END IF;
 END $$;
 
-/* Set DefaultForNewUser=false for NEW entity (category: system, confidence: high) */
-UPDATE __mj."ApplicationEntity" SET "DefaultForNewUser" = FALSE, "__mj_UpdatedAt" = NOW()
+/* Set DefaultForNewUser=true for NEW entity (category: supporting, confidence: high) */
+UPDATE __mj."ApplicationEntity" SET "DefaultForNewUser" = TRUE, "__mj_UpdatedAt" = NOW()
 WHERE
-  "EntityID" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160';
+  "EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757';
+
+/* Set categories for 17 fields */
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.ID */
+UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '5B800A55-99E2-48DC-B3F0-CDEA8347852F';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.EvaluationRunID */
+UPDATE __mj."EntityField" SET "Category" = 'Context and Traceability', "GeneratedFormSection" = 'Category', "DisplayName" = 'Evaluation Run'
+WHERE
+  "ID" = 'FFCEFEA7-81CC-48BA-A965-B85BBB2D1AC4';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.DocumentKey */
+UPDATE __mj."EntityField" SET "Category" = 'Context and Traceability', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '6322243B-1D72-40BE-9F7A-37808D39F117';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.Domain */
+UPDATE __mj."EntityField" SET "Category" = 'Context and Traceability', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'A069A41B-BD77-4DB2-AABF-04FDFB3FAC41';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.ItemKind */
+UPDATE __mj."EntityField" SET "Category" = 'Evaluation Item Details', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '9DEA71CA-6BB1-4A59-867C-54CBE82B9213';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.ItemName */
+UPDATE __mj."EntityField" SET "Category" = 'Evaluation Item Details', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'D275094D-D82B-414C-9B91-EA9DE3FA3505';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.ItemType */
+UPDATE __mj."EntityField" SET "Category" = 'Evaluation Item Details', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'B9646209-C9EB-4F3B-B674-C92121D744DF';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.TargetItemName */
+UPDATE __mj."EntityField" SET "Category" = 'Evaluation Item Details', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '5DD993DF-38D3-4258-B1EA-298B9F00741D';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.Outcome */
+UPDATE __mj."EntityField" SET "Category" = 'Evaluation Outcome and Analysis', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '9E73C318-1B91-414C-BC87-EDFE634A8BE3';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.MatchedName */
+UPDATE __mj."EntityField" SET "Category" = 'Evaluation Outcome and Analysis', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'B70C3C85-EBDF-4874-A764-209A49E592AF';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.MatchedType */
+UPDATE __mj."EntityField" SET "Category" = 'Evaluation Outcome and Analysis', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'BE924793-2BBF-4950-B5EA-EBC53A189A8F';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.HumanVerdict */
+UPDATE __mj."EntityField" SET "Category" = 'Evaluation Outcome and Analysis', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'D57E8E59-79C1-42EA-896E-6AB09506ABA5';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.PromptRunID */
+UPDATE __mj."EntityField" SET "Category" = 'Context and Traceability', "GeneratedFormSection" = 'Category', "DisplayName" = 'Prompt Run'
+WHERE
+  "ID" = '56CEE961-57B0-4DD3-A56F-363A43DA1717';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.Details */
+UPDATE __mj."EntityField" SET "Category" = 'Evaluation Outcome and Analysis', "GeneratedFormSection" = 'Category', "ExtendedType" = 'JSON'
+WHERE
+  "ID" = '93FE2F7C-81B8-47AF-932A-1C5D68C5E124';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.__mj_CreatedAt */
+UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '8A75F1F7-0668-48D0-9ECB-C6F77C963193';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.__mj_UpdatedAt */
+UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'FD10F0EA-EB65-4ED7-BEDF-900A27D896A1';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Items.PromptRun */
+UPDATE __mj."EntityField" SET "Category" = 'Context and Traceability', "GeneratedFormSection" = 'Category', "DisplayName" = 'Prompt Run Text'
+WHERE
+  "ID" = '7AC4276A-B88B-4285-AE79-C2FF928E0E5C';
+
+/* Set categories for 14 fields */
+/* UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.ID */
+UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'D31DCB5E-D089-4932-8425-F536E5DC2E01';
+/* UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.ScorecardRunID */
+UPDATE __mj."EntityField" SET "Category" = 'Measure Configuration', "GeneratedFormSection" = 'Category', "DisplayName" = 'Scorecard Run'
+WHERE
+  "ID" = '18B5FBC5-94AD-4057-9C07-41C2216F3416';
+/* UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.MeasureName */
+UPDATE __mj."EntityField" SET "Category" = 'Measure Configuration', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'FC19555D-75BE-4981-96D5-0CF6F1A768F6';
+/* UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.MeasureGroup */
+UPDATE __mj."EntityField" SET "Category" = 'Measure Configuration', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '1495F95A-1EF6-451F-9B0F-B65ED78A76F8';
+/* UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.Unit */
+UPDATE __mj."EntityField" SET "Category" = 'Measure Configuration', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'F9CA3645-1DB9-4D9A-9215-2BE82CE8EEE9';
+/* UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.MeasuredValue */
+UPDATE __mj."EntityField" SET "Category" = 'Evaluation Results', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '93BF6D3E-83AF-480A-9AAD-5E192DF4C320';
+/* UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.TargetValue */
+UPDATE __mj."EntityField" SET "Category" = 'Evaluation Results', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '462EAC4E-BC87-4E26-951D-E400A9E288EA';
+/* UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.TargetOperator */
+UPDATE __mj."EntityField" SET "Category" = 'Evaluation Results', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '97918888-39F4-42B8-A261-A6877DA32713';
+/* UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.TargetMet */
+UPDATE __mj."EntityField" SET "Category" = 'Evaluation Results', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'B75B62C9-6D5C-48E2-856C-5FC9DDF1BFAA';
+/* UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.HoldsMerge */
+UPDATE __mj."EntityField" SET "Category" = 'Evaluation Results', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'EAE8A509-1605-4305-B04E-A45067A53D0E';
+/* UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.SampleSize */
+UPDATE __mj."EntityField" SET "Category" = 'Measure Configuration', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'FDD1A70C-4AF2-4E18-B2AB-04B302F51D7A';
+/* UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.Details */
+UPDATE __mj."EntityField" SET "Category" = 'Evaluation Results', "GeneratedFormSection" = 'Category', "ExtendedType" = 'JSON'
+WHERE
+  "ID" = '95A9BF8A-6B32-4B9F-9342-313087B422DB';
+/* UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.__mj_CreatedAt */
+UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '31DCFE4F-06B7-4940-BBAD-E06286EE2E86';
+/* UPDATE Entity Field Category Info MJ: Graph Scorecard Measures.__mj_UpdatedAt */
+UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '20BEBFE3-9D97-42A6-BBF4-BF3F51D848CB';
+
+/* Set entity icon to fa fa-chart-bar */
+UPDATE __mj."Entity" SET "Icon" = 'fa fa-chart-bar', "__mj_UpdatedAt" = NOW()
+WHERE
+  "ID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90';
 
 /* Set entity icon to fa fa-chart-line */
 UPDATE __mj."Entity" SET "Icon" = 'fa fa-chart-line', "__mj_UpdatedAt" = NOW()
 WHERE
-  "ID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39';
+  "ID" = 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0';
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntitySetting" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'FieldCategoryInfo') THEN
-    INSERT INTO __mj."EntitySetting" ("ID", "EntityID", "Name", "Value", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('4c01ade4-8386-51d7-b8e8-3d68d70e0f42', '1CFE3152-0862-4D30-AFA8-33239B22AF39', 'FieldCategoryInfo', '{
-  "AI Configuration and Provenance": {
-    "description": "AI models, prompts, configurations, and target semantic graphs used in the run",
-    "icon": "fa fa-brain"
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntitySetting" WHERE "EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' AND "Name" = 'FieldCategoryInfo') THEN
+    INSERT INTO __mj."EntitySetting" ("ID", "EntityID", "Name", "Value", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('e3d69c84-b8f7-5518-88bd-270242bff8aa', 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90', 'FieldCategoryInfo', '{
+  "Context and Traceability": {
+    "description": "Links to evaluation runs, documents, domains, and prompt executions",
+    "icon": "fa fa-link"
   },
-  "Audit and Verification": {
-    "description": "Sample sizes, judged precision, and human audit verification metrics",
-    "icon": "fa fa-shield-alt"
+  "Evaluation Item Details": {
+    "description": "Core specifications of the evaluated graph concept or edge item",
+    "icon": "fa fa-tag"
   },
-  "Extraction and Performance Metrics": {
-    "description": "Concept/edge counts, precision, recall, F1 scores, costs, and run performance details",
+  "Evaluation Outcome and Analysis": {
+    "description": "Evaluation match results, human verdicts, and diagnostic details",
+    "icon": "fa fa-check-circle"
+  },
+  "System Metadata": {
+    "description": "System-managed audit and tracking fields",
+    "icon": "fa fa-cog"
+  }
+}', NOW(), NOW());
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntitySetting" WHERE "EntityID" = 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0' AND "Name" = 'FieldCategoryInfo') THEN
+    INSERT INTO __mj."EntitySetting" ("ID", "EntityID", "Name", "Value", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('2e801ad9-386d-58ed-b5cc-725221150aad', 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0', 'FieldCategoryInfo', '{
+  "Evaluation Results": {
+    "description": "Observed values, targets, operators, and evaluation outcomes",
+    "icon": "fa fa-tachometer-alt"
+  },
+  "Measure Configuration": {
+    "description": "Definition, grouping, and scope of the scorecard measure",
+    "icon": "fa fa-sliders-h"
+  },
+  "System Metadata": {
+    "description": "System-managed audit and tracking fields",
+    "icon": "fa fa-cog"
+  }
+}', NOW(), NOW());
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntitySetting" WHERE "EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' AND "Name" = 'FieldCategoryIcons') THEN
+    INSERT INTO __mj."EntitySetting" ("ID", "EntityID", "Name", "Value", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('c6aee8f4-1698-5a10-bbbb-9fe49b5f8404', 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90', 'FieldCategoryIcons', '{
+  "Context and Traceability": "fa fa-link",
+  "Evaluation Item Details": "fa fa-tag",
+  "Evaluation Outcome and Analysis": "fa fa-check-circle",
+  "System Metadata": "fa fa-cog"
+}', NOW(), NOW());
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntitySetting" WHERE "EntityID" = 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0' AND "Name" = 'FieldCategoryIcons') THEN
+    INSERT INTO __mj."EntitySetting" ("ID", "EntityID", "Name", "Value", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('b62b72d5-6539-5caf-b1eb-e369474eaba9', 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0', 'FieldCategoryIcons', '{
+  "Evaluation Results": "fa fa-tachometer-alt",
+  "Measure Configuration": "fa fa-sliders-h",
+  "System Metadata": "fa fa-cog"
+}', NOW(), NOW());
+  END IF;
+END $$;
+
+/* Set DefaultForNewUser=false for NEW entity (category: supporting, confidence: high) */
+UPDATE __mj."ApplicationEntity" SET "DefaultForNewUser" = FALSE, "__mj_UpdatedAt" = NOW()
+WHERE
+  "EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90';
+
+/* Set DefaultForNewUser=false for NEW entity (category: supporting, confidence: high) */
+UPDATE __mj."ApplicationEntity" SET "DefaultForNewUser" = FALSE, "__mj_UpdatedAt" = NOW()
+WHERE
+  "EntityID" = 'B63C33A1-692E-4320-8D0C-8F51AE3CADD0';
+
+/* Set categories for 49 fields */
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.ID */
+UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '432EF13A-CE5B-456B-9EA9-F65878DD9913';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.CorpusName */
+UPDATE __mj."EntityField" SET "Category" = 'Run Configuration and Provenance', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '1B3500EF-4D3B-403B-8DB0-952C9E5B9D7E';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.CorpusVersion */
+UPDATE __mj."EntityField" SET "Category" = 'Run Configuration and Provenance', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '934C9240-ED56-45AB-9106-F67CD4A8F0B6';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.ScorerVersion */
+UPDATE __mj."EntityField" SET "Category" = 'Run Configuration and Provenance', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '8FE06984-B875-4A12-AAF2-EA26D479AA38';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.ExtractorName */
+UPDATE __mj."EntityField" SET "Category" = 'Run Configuration and Provenance', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'A0BC726D-0E20-46B0-AEF9-D8B039107C9E';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.Tier */
+UPDATE __mj."EntityField" SET "Category" = 'Run Configuration and Provenance', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '867F4F4E-8AAF-467E-BB6C-B0AB0B2C8C17';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.CountsTowardQuality */
+UPDATE __mj."EntityField" SET "Category" = 'Run Configuration and Provenance', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'BFDC7FBE-5E2A-4964-AACB-DAA5AD8371C9';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.GraphID */
+UPDATE __mj."EntityField" SET "Category" = 'Run Configuration and Provenance', "GeneratedFormSection" = 'Category', "DisplayName" = 'Graph'
+WHERE
+  "ID" = '6FDF40EC-90B2-4AFD-B22A-85D9B8A712AC';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.AIModelID */
+UPDATE __mj."EntityField" SET "Category" = 'Run Configuration and Provenance', "GeneratedFormSection" = 'Category', "DisplayName" = 'AI Model'
+WHERE
+  "ID" = 'AAE8EEB2-4968-4A1D-916C-15A3A779955F';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.AIConfigurationID */
+UPDATE __mj."EntityField" SET "Category" = 'Run Configuration and Provenance', "GeneratedFormSection" = 'Category', "DisplayName" = 'AI Configuration'
+WHERE
+  "ID" = '0FDF25BD-8211-4473-ABAA-2FA9D6116FCC';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.PromptID */
+UPDATE __mj."EntityField" SET "Category" = 'Run Configuration and Provenance', "GeneratedFormSection" = 'Category', "DisplayName" = 'Prompt'
+WHERE
+  "ID" = 'BB48AF38-E3B6-4E8F-91C5-9C543509EEFA';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.PromptHash */
+UPDATE __mj."EntityField" SET "Category" = 'Run Configuration and Provenance', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '2A5098AB-8342-426B-9302-8A1B652F2C63';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.EffortLevel */
+UPDATE __mj."EntityField" SET "Category" = 'Run Configuration and Provenance', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '1F06FAFF-BC11-4CFA-A7A5-C095443CC933';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.ScheduledJobRunID */
+UPDATE __mj."EntityField" SET "Category" = 'Run Configuration and Provenance', "GeneratedFormSection" = 'Category', "DisplayName" = 'Scheduled Job Run'
+WHERE
+  "ID" = 'BCFDF597-5C15-4822-B380-CF4262DBC126';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.AuditRequestID */
+UPDATE __mj."EntityField" SET "Category" = 'Run Configuration and Provenance', "GeneratedFormSection" = 'Category', "DisplayName" = 'Audit Request'
+WHERE
+  "ID" = '30F03AEF-B40F-42DF-9283-3116BCF119AA';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.Status */
+UPDATE __mj."EntityField" SET "Category" = 'Execution Status and Costs', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '72A56013-B2D7-4424-8D8D-B88AF6295A6E';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.StartedAt */
+UPDATE __mj."EntityField" SET "Category" = 'Execution Status and Costs', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '6C685BE9-A500-4786-B9B1-E258739C3CD5';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.CompletedAt */
+UPDATE __mj."EntityField" SET "Category" = 'Execution Status and Costs', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '8F8B6861-9874-4116-AB54-86EED14EE03C';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.DocumentCount */
+UPDATE __mj."EntityField" SET "Category" = 'Execution Status and Costs', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '923BC5F3-B835-45A5-80BF-8CD0C6075CEB';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.ModelCallCount */
+UPDATE __mj."EntityField" SET "Category" = 'Execution Status and Costs', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '6678FB75-F21D-47B1-AA3C-0E4C93525933';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.TotalCostUSD */
+UPDATE __mj."EntityField" SET "Category" = 'Execution Status and Costs', "GeneratedFormSection" = 'Category', "DisplayName" = 'Total Cost (USD)'
+WHERE
+  "ID" = '1199830D-463E-4DE4-B9E9-60AAD991A60A';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.CostUnknown */
+UPDATE __mj."EntityField" SET "Category" = 'Execution Status and Costs', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '11135912-12E1-4441-B48C-5B7A482E53A6';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.ErrorMessage */
+UPDATE __mj."EntityField" SET "Category" = 'Execution Status and Costs', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'B709B9BA-D027-45EF-9EAE-4C7A4E0CF8A4';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.GoldConceptCount */
+UPDATE __mj."EntityField" SET "Category" = 'Evaluation Metrics', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '28757501-DCEA-4A09-B6FA-43CD9B217ACE';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.PredictedConceptCount */
+UPDATE __mj."EntityField" SET "Category" = 'Evaluation Metrics', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '16D5C80E-5091-43E1-A618-7DB205CEDB4B';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.MatchedConceptCount */
+UPDATE __mj."EntityField" SET "Category" = 'Evaluation Metrics', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '1B9EC701-C317-4750-885B-AAF906EB51F9';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.ConceptPrecision */
+UPDATE __mj."EntityField" SET "Category" = 'Evaluation Metrics', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '2255D628-B0B5-4FB1-8DA4-128521075A6B';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.ConceptRecall */
+UPDATE __mj."EntityField" SET "Category" = 'Evaluation Metrics', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'C907BDDE-2AA5-4622-A317-B19BC3A79117';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.ConceptF1 */
+UPDATE __mj."EntityField" SET "Category" = 'Evaluation Metrics', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '022B0426-29BB-47B1-A094-6853AD8FC5C8';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.GoldEdgeCount */
+UPDATE __mj."EntityField" SET "Category" = 'Evaluation Metrics', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'AC7B14C1-290B-460C-96D5-59061DD73982';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.PredictedEdgeCount */
+UPDATE __mj."EntityField" SET "Category" = 'Evaluation Metrics', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'D1F27A5B-5BE2-4392-AD38-35F8C292BB0E';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.MatchedEdgeCount */
+UPDATE __mj."EntityField" SET "Category" = 'Evaluation Metrics', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'ECD90C3F-DB5B-4059-8444-C3135A2A89CD';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.EdgePrecision */
+UPDATE __mj."EntityField" SET "Category" = 'Evaluation Metrics', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '358AFAA9-2091-4A44-90BC-8D46805FF4B7';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.EdgeRecall */
+UPDATE __mj."EntityField" SET "Category" = 'Evaluation Metrics', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '2D261CBE-9713-4E43-B90B-E7EF183A9200';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.EdgeF1 */
+UPDATE __mj."EntityField" SET "Category" = 'Evaluation Metrics', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '58A58D17-686E-4870-AC9E-C12262FF8941';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.NameMatchedTypeDiffersCount */
+UPDATE __mj."EntityField" SET "Category" = 'Evaluation Metrics', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'ECA9FB94-0471-421A-A150-09A53A1C2CC6';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.JudgedSampleSize */
+UPDATE __mj."EntityField" SET "Category" = 'Evaluation Metrics', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'D28BE47F-F7BD-41FD-97B9-DB1D78E30822';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.JudgedPrecision */
+UPDATE __mj."EntityField" SET "Category" = 'Evaluation Metrics', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'A6218427-F376-426F-8D71-376240F10FD2';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.HumanJudgedPrecision */
+UPDATE __mj."EntityField" SET "Category" = 'Evaluation Metrics', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '0E3B8F10-A069-44FF-8356-91AF4DE2843F';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.HumanJudgeAgreement */
+UPDATE __mj."EntityField" SET "Category" = 'Evaluation Metrics', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '7D51479C-405C-4158-AD19-83E75D299C33';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.JudgedHumanVerified */
+UPDATE __mj."EntityField" SET "Category" = 'Evaluation Metrics', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'A92A2AAE-CD38-4F4C-A7B2-9FBF8CC44FBA';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.Details */
+UPDATE __mj."EntityField" SET "Category" = 'Evaluation Metrics', "GeneratedFormSection" = 'Category', "ExtendedType" = 'JSON'
+WHERE
+  "ID" = 'E22CCE71-B859-4AD2-9522-A3F7EF6C1D5B';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.__mj_CreatedAt */
+UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '3DB7FD2B-5140-4D05-A2FF-2E66840A3AEE';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.__mj_UpdatedAt */
+UPDATE __mj."EntityField" SET "Category" = 'System Metadata', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'B1301082-759D-4A1F-9B99-A5F961E02FDA';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.Graph */
+UPDATE __mj."EntityField" SET "Category" = 'Run Configuration and Provenance', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '2635244A-4740-4959-AF64-5020DBFF1136';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.AIModel */
+UPDATE __mj."EntityField" SET "Category" = 'Run Configuration and Provenance', "GeneratedFormSection" = 'Category', "DisplayName" = 'AI Model Name'
+WHERE
+  "ID" = '87B0B82F-E31C-43ED-BAAB-564A5B7004DA';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.AIConfiguration */
+UPDATE __mj."EntityField" SET "Category" = 'Run Configuration and Provenance', "GeneratedFormSection" = 'Category', "DisplayName" = 'AI Configuration Name'
+WHERE
+  "ID" = '9CA6C87A-AC05-4879-9CBD-A6277848C0EB';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.Prompt */
+UPDATE __mj."EntityField" SET "Category" = 'Run Configuration and Provenance', "GeneratedFormSection" = 'Category', "DisplayName" = 'Prompt Text'
+WHERE
+  "ID" = '20732DA1-3232-4AE7-880E-FB0FED1A0B01';
+/* UPDATE Entity Field Category Info MJ: Graph Extraction Evaluation Runs.ScheduledJobRun */
+UPDATE __mj."EntityField" SET "Category" = 'Run Configuration and Provenance', "GeneratedFormSection" = 'Category', "DisplayName" = 'Scheduled Job Run Name'
+WHERE
+  "ID" = '83C08E6F-7F17-43F7-A142-2BFD86CE7B12';
+
+/* Set entity icon to fa fa-chart-line */
+UPDATE __mj."Entity" SET "Icon" = 'fa fa-chart-line', "__mj_UpdatedAt" = NOW()
+WHERE
+  "ID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F';
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntitySetting" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'FieldCategoryInfo') THEN
+    INSERT INTO __mj."EntitySetting" ("ID", "EntityID", "Name", "Value", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('fb965b87-bb4d-5304-a811-11323106823f', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F', 'FieldCategoryInfo', '{
+  "Evaluation Metrics": {
+    "description": "Concept and edge extraction precision, recall, F1, and audit scores",
     "icon": "fa fa-chart-line"
   },
-  "Run Configuration": {
-    "description": "General parameters, corpus details, tier, and execution status of the evaluation run",
+  "Execution Status and Costs": {
+    "description": "Run execution status, timestamps, usage counts, and costs",
+    "icon": "fa fa-clock"
+  },
+  "Run Configuration and Provenance": {
+    "description": "Model configuration, prompt parameters, and execution provenance",
     "icon": "fa fa-sliders-h"
   }
 }', NOW(), NOW());
@@ -5878,87 +5835,99 @@ END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntitySetting" WHERE "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'FieldCategoryIcons') THEN
-    INSERT INTO __mj."EntitySetting" ("ID", "EntityID", "Name", "Value", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('e22a138e-3cb6-5207-af77-9c0dc9bf61a8', '1CFE3152-0862-4D30-AFA8-33239B22AF39', 'FieldCategoryIcons', '{
-  "AI Configuration and Provenance": "fa fa-brain",
-  "Audit and Verification": "fa fa-shield-alt",
-  "Extraction and Performance Metrics": "fa fa-chart-line",
-  "Run Configuration": "fa fa-sliders-h"
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntitySetting" WHERE "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'FieldCategoryIcons') THEN
+    INSERT INTO __mj."EntitySetting" ("ID", "EntityID", "Name", "Value", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('e54d0d86-3a0b-576c-8e3d-c11a89fad510', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F', 'FieldCategoryIcons', '{
+  "Evaluation Metrics": "fa fa-chart-line",
+  "Execution Status and Costs": "fa fa-clock",
+  "Run Configuration and Provenance": "fa fa-sliders-h"
 }', NOW(), NOW());
   END IF;
 END $$;
 
-/* Set DefaultForNewUser=false for NEW entity (category: supporting, confidence: high) */
+/* Set DefaultForNewUser=false for NEW entity (category: system, confidence: high) */
 UPDATE __mj."ApplicationEntity" SET "DefaultForNewUser" = FALSE, "__mj_UpdatedAt" = NOW()
 WHERE
-  "EntityID" = '1CFE3152-0862-4D30-AFA8-33239B22AF39';
+  "EntityID" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F';
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."GeneratedCode" WHERE "CategoryID" = (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators') AND "LinkedEntityID" = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND "LinkedRecordPrimaryKey" = '43250E35-ECE6-4858-8D36-DF82AE953964' AND "Name" = 'ValidateOutcomeComparedToItemKind') THEN
-    INSERT INTO __mj."GeneratedCode" ("ID", "CategoryID", "GeneratedByModelID", "GeneratedAt", "Language", "Status", "Source", "Code", "Description", "Name", "LinkedEntityID", "LinkedRecordPrimaryKey") VALUES ('4990f0fd-7deb-41e7-935f-e6a854dc8c48', (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', NOW(), 'TypeScript', 'Approved', '(([ItemKind]=N''Gold Edge'' OR [ItemKind]=N''Gold Concept'') AND ([Outcome]=N''Name Matched Type Differs'' OR [Outcome]=N''Missed'' OR [Outcome]=N''Found'') OR ([ItemKind]=N''Predicted Edge'' OR [ItemKind]=N''Predicted Concept'') AND ([Outcome]=N''Judged Unsupported'' OR [Outcome]=N''Judged Supported''))', 'public ValidateOutcomeComparedToItemKind(result: ValidationResult) {
-	const goldOutcomes = [''Name Matched Type Differs'', ''Missed'', ''Found''];
-	const predictedOutcomes = [''Judged Unsupported'', ''Judged Supported''];
+  IF NOT EXISTS (SELECT 1 FROM __mj."GeneratedCode" WHERE "CategoryID" = (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators') AND "LinkedEntityID" = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND "LinkedRecordPrimaryKey" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' AND "Name" = 'ValidateOutcomeForItemKind') THEN
+    INSERT INTO __mj."GeneratedCode" ("ID", "CategoryID", "GeneratedByModelID", "GeneratedAt", "Language", "Status", "Source", "Code", "Description", "Name", "LinkedEntityID", "LinkedRecordPrimaryKey") VALUES ('0272ac87-18d1-4809-a2f9-a29e409e583b', (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', NOW(), 'TypeScript', 'Approved', '(([ItemKind]=N''Gold Edge'' OR [ItemKind]=N''Gold Concept'') AND ([Outcome]=N''Name Matched Type Differs'' OR [Outcome]=N''Missed'' OR [Outcome]=N''Found'') OR ([ItemKind]=N''Predicted Edge'' OR [ItemKind]=N''Predicted Concept'') AND ([Outcome]=N''Judged Unsupported'' OR [Outcome]=N''Judged Supported''))', 'public ValidateOutcomeForItemKind(result: ValidationResult) {
+	const goldKinds = ["Gold Edge", "Gold Concept"];
+	const goldOutcomes = ["Name Matched Type Differs", "Missed", "Found"];
+	const predictedKinds = ["Predicted Edge", "Predicted Concept"];
+	const predictedOutcomes = ["Judged Unsupported", "Judged Supported"];
 
-	if (this.ItemKind === ''Gold Edge'' || this.ItemKind === ''Gold Concept'') {
-		if (!goldOutcomes.includes(this.Outcome)) {
+	const isGold = goldKinds.indexOf(this.ItemKind) !== -1;
+	const isPredicted = predictedKinds.indexOf(this.ItemKind) !== -1;
+
+	if (isGold) {
+		if (goldOutcomes.indexOf(this.Outcome) === -1) {
 			result.Errors.push(new ValidationErrorInfo(
-				''Outcome'',
-				''For Gold Edge or Gold Concept items, Outcome must be one of: '' + goldOutcomes.join('', '') + ''.'',
+				"Outcome",
+				"For Gold items, Outcome must be one of: " + goldOutcomes.join(", ") + ".",
 				this.Outcome,
 				ValidationErrorType.Failure
 			));
 		}
-	} else if (this.ItemKind === ''Predicted Edge'' || this.ItemKind === ''Predicted Concept'') {
-		if (!predictedOutcomes.includes(this.Outcome)) {
+	} else if (isPredicted) {
+		if (predictedOutcomes.indexOf(this.Outcome) === -1) {
 			result.Errors.push(new ValidationErrorInfo(
-				''Outcome'',
-				''For Predicted Edge or Predicted Concept items, Outcome must be one of: '' + predictedOutcomes.join('', '') + ''.'',
+				"Outcome",
+				"For Predicted items, Outcome must be one of: " + predictedOutcomes.join(", ") + ".",
 				this.Outcome,
 				ValidationErrorType.Failure
 			));
 		}
 	} else {
+		const allKinds = goldKinds.concat(predictedKinds);
 		result.Errors.push(new ValidationErrorInfo(
-			''ItemKind'',
-			''ItemKind must be Gold Edge, Gold Concept, Predicted Edge, or Predicted Concept.'',
+			"ItemKind",
+			"ItemKind must be one of: " + allKinds.join(", ") + ".",
 			this.ItemKind,
 			ValidationErrorType.Failure
 		));
 	}
-}', 'Gold items (Gold Edge or Gold Concept) must have an outcome of Found, Missed, or Name Matched Type Differs, while Predicted items (Predicted Edge or Predicted Concept) must have an outcome of Judged Supported or Judged Unsupported.', 'ValidateOutcomeComparedToItemKind', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '43250E35-ECE6-4858-8D36-DF82AE953964');
+}', 'Gold items (Gold Edge or Gold Concept) must have an outcome of Found, Missed, or Name Matched Type Differs, while Predicted items (Predicted Edge or Predicted Concept) must have an outcome of Judged Supported or Judged Unsupported.', 'ValidateOutcomeForItemKind', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90');
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."GeneratedCode" WHERE "CategoryID" = (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators') AND "LinkedEntityID" = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND "LinkedRecordPrimaryKey" = '43250E35-ECE6-4858-8D36-DF82AE953964' AND "Name" = 'ValidateTargetItemNameByItemKind') THEN
-    INSERT INTO __mj."GeneratedCode" ("ID", "CategoryID", "GeneratedByModelID", "GeneratedAt", "Language", "Status", "Source", "Code", "Description", "Name", "LinkedEntityID", "LinkedRecordPrimaryKey") VALUES ('3b0a41e2-f48d-4133-9813-9cc650ecf5ba', (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', NOW(), 'TypeScript', 'Approved', '(([ItemKind]=N''Predicted Concept'' OR [ItemKind]=N''Gold Concept'') AND [TargetItemName] IS NULL OR ([ItemKind]=N''Predicted Edge'' OR [ItemKind]=N''Gold Edge'') AND [TargetItemName] IS NOT NULL)', 'public ValidateTargetItemNameByItemKind(result: ValidationResult) {
+  IF NOT EXISTS (SELECT 1 FROM __mj."GeneratedCode" WHERE "CategoryID" = (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators') AND "LinkedEntityID" = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND "LinkedRecordPrimaryKey" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' AND "Name" = 'ValidateTargetItemNameByItemKind') THEN
+    INSERT INTO __mj."GeneratedCode" ("ID", "CategoryID", "GeneratedByModelID", "GeneratedAt", "Language", "Status", "Source", "Code", "Description", "Name", "LinkedEntityID", "LinkedRecordPrimaryKey") VALUES ('4d72c477-88fa-4193-9c5c-0898bbacedd9', (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', NOW(), 'TypeScript', 'Approved', '(([ItemKind]=N''Predicted Concept'' OR [ItemKind]=N''Gold Concept'') AND [TargetItemName] IS NULL OR ([ItemKind]=N''Predicted Edge'' OR [ItemKind]=N''Gold Edge'') AND [TargetItemName] IS NOT NULL)', 'public ValidateTargetItemNameByItemKind(result: ValidationResult) {
 	const isConcept = this.ItemKind === ''Predicted Concept'' || this.ItemKind === ''Gold Concept'';
 	const isEdge = this.ItemKind === ''Predicted Edge'' || this.ItemKind === ''Gold Edge'';
 	if (isConcept && this.TargetItemName != null) {
 		result.Errors.push(new ValidationErrorInfo(
 			"TargetItemName",
-			"Target item name must be empty for Predicted Concept or Gold Concept items.",
+			"Target item name must be empty when item kind is Predicted Concept or Gold Concept.",
 			this.TargetItemName,
 			ValidationErrorType.Failure
 		));
 	} else if (isEdge && this.TargetItemName == null) {
 		result.Errors.push(new ValidationErrorInfo(
 			"TargetItemName",
-			"Target item name is required for Predicted Edge or Gold Edge items.",
+			"Target item name is required when item kind is Predicted Edge or Gold Edge.",
 			this.TargetItemName,
 			ValidationErrorType.Failure
 		));
+	} else if (!isConcept && !isEdge) {
+		result.Errors.push(new ValidationErrorInfo(
+			"ItemKind",
+			"Item kind must be Predicted Concept, Gold Concept, Predicted Edge, or Gold Edge.",
+			this.ItemKind,
+			ValidationErrorType.Failure
+		));
 	}
-}', 'Concept items (Predicted Concept or Gold Concept) cannot have a target item name, while edge items (Predicted Edge or Gold Edge) must have a target item name specified.', 'ValidateTargetItemNameByItemKind', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '43250E35-ECE6-4858-8D36-DF82AE953964');
+}', 'Concept items (Predicted Concept or Gold Concept) must not have a target item name, while edge items (Predicted Edge or Gold Edge) must have a target item name.', 'ValidateTargetItemNameByItemKind', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90');
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."GeneratedCode" WHERE "CategoryID" = (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators') AND "LinkedEntityID" = 'DF238F34-2837-EF11-86D4-6045BDEE16E6' AND "LinkedRecordPrimaryKey" = 'E15B82F0-DAB0-4D4A-ACDC-1D1A0B7F4850') THEN
-    INSERT INTO __mj."GeneratedCode" ("ID", "CategoryID", "GeneratedByModelID", "GeneratedAt", "Language", "Status", "Source", "Code", "Description", "Name", "LinkedEntityID", "LinkedRecordPrimaryKey") VALUES ('c4c4f36d-af16-4dc7-9213-dfc7d9067c20', (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', NOW(), 'TypeScript', 'Approved', '([TotalCostUSD] IS NULL OR [TotalCostUSD]>=(0))', 'public ValidateTotalCostUSDNonNegative(result: ValidationResult) {
+  IF NOT EXISTS (SELECT 1 FROM __mj."GeneratedCode" WHERE "CategoryID" = (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators') AND "LinkedEntityID" = 'DF238F34-2837-EF11-86D4-6045BDEE16E6' AND "LinkedRecordPrimaryKey" = '1199830D-463E-4DE4-B9E9-60AAD991A60A') THEN
+    INSERT INTO __mj."GeneratedCode" ("ID", "CategoryID", "GeneratedByModelID", "GeneratedAt", "Language", "Status", "Source", "Code", "Description", "Name", "LinkedEntityID", "LinkedRecordPrimaryKey") VALUES ('34f558b8-3187-4b08-8e6b-facf4914536c', (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', NOW(), 'TypeScript', 'Approved', '([TotalCostUSD] IS NULL OR [TotalCostUSD]>=(0))', 'public ValidateTotalCostUSDNonNegative(result: ValidationResult) {
 	if (this.TotalCostUSD != null && this.TotalCostUSD < 0) {
 		result.Errors.push(new ValidationErrorInfo(
 			"TotalCostUSD",
@@ -5967,14 +5936,14 @@ BEGIN
 			ValidationErrorType.Failure
 		));
 	}
-}', 'Total cost in USD, when provided, must be zero or greater to prevent negative cost values.', 'ValidateTotalCostUSDNonNegative', 'DF238F34-2837-EF11-86D4-6045BDEE16E6', 'E15B82F0-DAB0-4D4A-ACDC-1D1A0B7F4850');
+}', 'Total cost in USD must be zero or greater when provided', 'ValidateTotalCostUSDNonNegative', 'DF238F34-2837-EF11-86D4-6045BDEE16E6', '1199830D-463E-4DE4-B9E9-60AAD991A60A');
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."GeneratedCode" WHERE "CategoryID" = (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators') AND "LinkedEntityID" = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND "LinkedRecordPrimaryKey" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'ValidateConceptMetricsRange') THEN
-    INSERT INTO __mj."GeneratedCode" ("ID", "CategoryID", "GeneratedByModelID", "GeneratedAt", "Language", "Status", "Source", "Code", "Description", "Name", "LinkedEntityID", "LinkedRecordPrimaryKey") VALUES ('0f9a9a3a-7969-45cc-80c9-ab87419cfe60', (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', NOW(), 'TypeScript', 'Approved', '([ConceptPrecision]>=(0) AND [ConceptPrecision]<=(1) AND [ConceptRecall]>=(0) AND [ConceptRecall]<=(1) AND [ConceptF1]>=(0) AND [ConceptF1]<=(1))', 'public ValidateConceptMetricsRange(result: ValidationResult) {
+  IF NOT EXISTS (SELECT 1 FROM __mj."GeneratedCode" WHERE "CategoryID" = (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators') AND "LinkedEntityID" = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND "LinkedRecordPrimaryKey" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'ValidateConceptMetricsRange') THEN
+    INSERT INTO __mj."GeneratedCode" ("ID", "CategoryID", "GeneratedByModelID", "GeneratedAt", "Language", "Status", "Source", "Code", "Description", "Name", "LinkedEntityID", "LinkedRecordPrimaryKey") VALUES ('9ccddfd9-8619-44c5-8554-5e8fa6726478', (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', NOW(), 'TypeScript', 'Approved', '([ConceptPrecision]>=(0) AND [ConceptPrecision]<=(1) AND [ConceptRecall]>=(0) AND [ConceptRecall]<=(1) AND [ConceptF1]>=(0) AND [ConceptF1]<=(1))', 'public ValidateConceptMetricsRange(result: ValidationResult) {
 	if (this.ConceptPrecision < 0 || this.ConceptPrecision > 1) {
 		result.Errors.push(new ValidationErrorInfo(
 			"ConceptPrecision",
@@ -5999,14 +5968,14 @@ BEGIN
 			ValidationErrorType.Failure
 		));
 	}
-}', 'Concept precision, recall, and F1 score must each be between 0 and 1', 'ValidateConceptMetricsRange', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '1CFE3152-0862-4D30-AFA8-33239B22AF39');
+}', 'Concept precision, recall, and F1 scores must each be between 0 and 1', 'ValidateConceptMetricsRange', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F');
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."GeneratedCode" WHERE "CategoryID" = (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators') AND "LinkedEntityID" = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND "LinkedRecordPrimaryKey" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'ValidateCountsNonNegative') THEN
-    INSERT INTO __mj."GeneratedCode" ("ID", "CategoryID", "GeneratedByModelID", "GeneratedAt", "Language", "Status", "Source", "Code", "Description", "Name", "LinkedEntityID", "LinkedRecordPrimaryKey") VALUES ('02f1da00-8b6e-480b-9b27-94bf22bb24f4', (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', NOW(), 'TypeScript', 'Approved', '([DocumentCount]>=(0) AND [ModelCallCount]>=(0) AND [GoldConceptCount]>=(0) AND [PredictedConceptCount]>=(0) AND [MatchedConceptCount]>=(0) AND [GoldEdgeCount]>=(0) AND [PredictedEdgeCount]>=(0) AND [MatchedEdgeCount]>=(0) AND [NameMatchedTypeDiffersCount]>=(0) AND ([JudgedSampleSize] IS NULL OR [JudgedSampleSize]>=(0)))', 'public ValidateCountsNonNegative(result: ValidationResult) {
+  IF NOT EXISTS (SELECT 1 FROM __mj."GeneratedCode" WHERE "CategoryID" = (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators') AND "LinkedEntityID" = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND "LinkedRecordPrimaryKey" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'ValidateCountsNonNegative') THEN
+    INSERT INTO __mj."GeneratedCode" ("ID", "CategoryID", "GeneratedByModelID", "GeneratedAt", "Language", "Status", "Source", "Code", "Description", "Name", "LinkedEntityID", "LinkedRecordPrimaryKey") VALUES ('47f0bda7-d03f-47f7-b6d3-77c80e616c37', (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', NOW(), 'TypeScript', 'Approved', '([DocumentCount]>=(0) AND [ModelCallCount]>=(0) AND [GoldConceptCount]>=(0) AND [PredictedConceptCount]>=(0) AND [MatchedConceptCount]>=(0) AND [GoldEdgeCount]>=(0) AND [PredictedEdgeCount]>=(0) AND [MatchedEdgeCount]>=(0) AND [NameMatchedTypeDiffersCount]>=(0) AND ([JudgedSampleSize] IS NULL OR [JudgedSampleSize]>=(0)))', 'public ValidateCountsNonNegative(result: ValidationResult) {
 	if (this.DocumentCount < 0) {
 		result.Errors.push(new ValidationErrorInfo(
 			"DocumentCount",
@@ -6087,30 +6056,14 @@ BEGIN
 			ValidationErrorType.Failure
 		));
 	}
-}', 'All count and sample size metrics must be zero or greater to ensure accurate evaluation reporting', 'ValidateCountsNonNegative', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '1CFE3152-0862-4D30-AFA8-33239B22AF39');
+}', 'All count and sample size metrics must be zero or greater to ensure valid evaluation results', 'ValidateCountsNonNegative', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F');
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."GeneratedCode" WHERE "CategoryID" = (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators') AND "LinkedEntityID" = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND "LinkedRecordPrimaryKey" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'ValidateCountsTowardQualityForReplayTier') THEN
-    INSERT INTO __mj."GeneratedCode" ("ID", "CategoryID", "GeneratedByModelID", "GeneratedAt", "Language", "Status", "Source", "Code", "Description", "Name", "LinkedEntityID", "LinkedRecordPrimaryKey") VALUES ('edee7b11-8b03-4942-a8d1-09006e911278', (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', NOW(), 'TypeScript', 'Approved', '([Tier]<>N''Replay'' OR [CountsTowardQuality]=(0))', 'public ValidateCountsTowardQualityForReplayTier(result: ValidationResult) {
-	if (this.Tier === "Replay" && this.CountsTowardQuality) {
-		result.Errors.push(new ValidationErrorInfo(
-			"CountsTowardQuality",
-			"Replay tier runs cannot count toward quality.",
-			this.CountsTowardQuality,
-			ValidationErrorType.Failure
-		));
-	}
-}', 'Replay tier runs cannot count toward quality metrics', 'ValidateCountsTowardQualityForReplayTier', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '1CFE3152-0862-4D30-AFA8-33239B22AF39');
-  END IF;
-END $$;
-
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."GeneratedCode" WHERE "CategoryID" = (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators') AND "LinkedEntityID" = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND "LinkedRecordPrimaryKey" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'ValidateEdgeMetricsRange') THEN
-    INSERT INTO __mj."GeneratedCode" ("ID", "CategoryID", "GeneratedByModelID", "GeneratedAt", "Language", "Status", "Source", "Code", "Description", "Name", "LinkedEntityID", "LinkedRecordPrimaryKey") VALUES ('fdc69829-7588-491f-9ff4-b5308e1de67a', (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', NOW(), 'TypeScript', 'Approved', '([EdgePrecision]>=(0) AND [EdgePrecision]<=(1) AND [EdgeRecall]>=(0) AND [EdgeRecall]<=(1) AND [EdgeF1]>=(0) AND [EdgeF1]<=(1))', 'public ValidateEdgeMetricsRange(result: ValidationResult) {
+  IF NOT EXISTS (SELECT 1 FROM __mj."GeneratedCode" WHERE "CategoryID" = (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators') AND "LinkedEntityID" = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND "LinkedRecordPrimaryKey" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'ValidateEdgeMetricsRange') THEN
+    INSERT INTO __mj."GeneratedCode" ("ID", "CategoryID", "GeneratedByModelID", "GeneratedAt", "Language", "Status", "Source", "Code", "Description", "Name", "LinkedEntityID", "LinkedRecordPrimaryKey") VALUES ('4c891715-1580-4623-8919-86ffae6124d1', (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', NOW(), 'TypeScript', 'Approved', '([EdgePrecision]>=(0) AND [EdgePrecision]<=(1) AND [EdgeRecall]>=(0) AND [EdgeRecall]<=(1) AND [EdgeF1]>=(0) AND [EdgeF1]<=(1))', 'public ValidateEdgeMetricsRange(result: ValidationResult) {
 	if (this.EdgePrecision < 0 || this.EdgePrecision > 1) {
 		result.Errors.push(new ValidationErrorInfo(
 			"EdgePrecision",
@@ -6135,14 +6088,14 @@ BEGIN
 			ValidationErrorType.Failure
 		));
 	}
-}', 'Edge precision, edge recall, and edge F1 score must each be between 0 and 1 inclusive to ensure valid quality metric values.', 'ValidateEdgeMetricsRange', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '1CFE3152-0862-4D30-AFA8-33239B22AF39');
+}', 'Edge precision, edge recall, and edge F1 score must each be between 0 and 1 to ensure valid quality metric values', 'ValidateEdgeMetricsRange', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F');
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."GeneratedCode" WHERE "CategoryID" = (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators') AND "LinkedEntityID" = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND "LinkedRecordPrimaryKey" = '1CFE3152-0862-4D30-AFA8-33239B22AF39' AND "Name" = 'ValidateJudgedPrecisionAndAgreementRanges') THEN
-    INSERT INTO __mj."GeneratedCode" ("ID", "CategoryID", "GeneratedByModelID", "GeneratedAt", "Language", "Status", "Source", "Code", "Description", "Name", "LinkedEntityID", "LinkedRecordPrimaryKey") VALUES ('45bddbe7-7a30-4fc9-96a4-7103867d4185', (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', NOW(), 'TypeScript', 'Approved', '(([JudgedPrecision] IS NULL OR [JudgedPrecision]>=(0) AND [JudgedPrecision]<=(1)) AND ([HumanJudgedPrecision] IS NULL OR [HumanJudgedPrecision]>=(0) AND [HumanJudgedPrecision]<=(1)) AND ([HumanJudgeAgreement] IS NULL OR [HumanJudgeAgreement]>=(0) AND [HumanJudgeAgreement]<=(1)))', 'public ValidateJudgedPrecisionAndAgreementRanges(result: ValidationResult) {
+  IF NOT EXISTS (SELECT 1 FROM __mj."GeneratedCode" WHERE "CategoryID" = (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators') AND "LinkedEntityID" = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND "LinkedRecordPrimaryKey" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'ValidateJudgedPrecisionMetricsRange') THEN
+    INSERT INTO __mj."GeneratedCode" ("ID", "CategoryID", "GeneratedByModelID", "GeneratedAt", "Language", "Status", "Source", "Code", "Description", "Name", "LinkedEntityID", "LinkedRecordPrimaryKey") VALUES ('1a72011e-4d12-4644-959b-51e712f72fbe', (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', NOW(), 'TypeScript', 'Approved', '(([JudgedPrecision] IS NULL OR [JudgedPrecision]>=(0) AND [JudgedPrecision]<=(1)) AND ([HumanJudgedPrecision] IS NULL OR [HumanJudgedPrecision]>=(0) AND [HumanJudgedPrecision]<=(1)) AND ([HumanJudgeAgreement] IS NULL OR [HumanJudgeAgreement]>=(0) AND [HumanJudgeAgreement]<=(1)))', 'public ValidateJudgedPrecisionMetricsRange(result: ValidationResult) {
 	if (this.JudgedPrecision != null && (this.JudgedPrecision < 0 || this.JudgedPrecision > 1)) {
 		result.Errors.push(new ValidationErrorInfo(
 			"JudgedPrecision",
@@ -6167,14 +6120,46 @@ BEGIN
 			ValidationErrorType.Failure
 		));
 	}
-}', 'Judged precision, human-judged precision, and human judge agreement must each be between 0 and 1 when provided.', 'ValidateJudgedPrecisionAndAgreementRanges', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '1CFE3152-0862-4D30-AFA8-33239B22AF39');
+}', 'Judged precision, human-judged precision, and human judge agreement scores, when provided, must each be between 0 and 1 inclusive to represent valid probability or agreement rates', 'ValidateJudgedPrecisionMetricsRange', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F');
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."GeneratedCode" WHERE "CategoryID" = (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators') AND "LinkedEntityID" = 'DF238F34-2837-EF11-86D4-6045BDEE16E6' AND "LinkedRecordPrimaryKey" = '4DC967DA-DF76-4240-B102-3942EA0771C2') THEN
-    INSERT INTO __mj."GeneratedCode" ("ID", "CategoryID", "GeneratedByModelID", "GeneratedAt", "Language", "Status", "Source", "Code", "Description", "Name", "LinkedEntityID", "LinkedRecordPrimaryKey") VALUES ('822e509b-c38e-4f60-9af9-875e6236582d', (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', NOW(), 'TypeScript', 'Approved', '([CooldownMinutes]>=(0))', 'public ValidateCooldownMinutesNonNegative(result: ValidationResult) {
+  IF NOT EXISTS (SELECT 1 FROM __mj."GeneratedCode" WHERE "CategoryID" = (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators') AND "LinkedEntityID" = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND "LinkedRecordPrimaryKey" = '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F' AND "Name" = 'ValidateReplayTierCountsTowardQuality') THEN
+    INSERT INTO __mj."GeneratedCode" ("ID", "CategoryID", "GeneratedByModelID", "GeneratedAt", "Language", "Status", "Source", "Code", "Description", "Name", "LinkedEntityID", "LinkedRecordPrimaryKey") VALUES ('7d34a596-2132-464b-aea1-03e290a1a102', (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', NOW(), 'TypeScript', 'Approved', '([Tier]<>N''Replay'' OR [CountsTowardQuality]=(0))', 'public ValidateReplayTierCountsTowardQuality(result: ValidationResult) {
+	if (this.Tier === ''Replay'' && this.CountsTowardQuality) {
+		result.Errors.push(new ValidationErrorInfo(
+			"CountsTowardQuality",
+			"Runs in the Replay tier cannot count toward quality metrics.",
+			this.CountsTowardQuality,
+			ValidationErrorType.Failure
+		));
+	}
+}', 'Runs in the Replay tier cannot count toward quality metrics', 'ValidateReplayTierCountsTowardQuality', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '5F35D66A-90BF-4111-ABFE-BA52C4A15B9F');
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM __mj."GeneratedCode" WHERE "CategoryID" = (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators') AND "LinkedEntityID" = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND "LinkedRecordPrimaryKey" = 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A' AND "Name" = 'ValidateEventTypeOrStatus') THEN
+    INSERT INTO __mj."GeneratedCode" ("ID", "CategoryID", "GeneratedByModelID", "GeneratedAt", "Language", "Status", "Source", "Code", "Description", "Name", "LinkedEntityID", "LinkedRecordPrimaryKey") VALUES ('e257af08-46bb-4703-9723-a997043bcd25', (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', NOW(), 'TypeScript', 'Approved', '([EventType]=N''Breached'' OR [Status]=N''Resolved'')', 'public ValidateEventTypeOrStatus(result: ValidationResult) {
+	if (this.EventType !== "Breached" && this.Status !== "Resolved") {
+		result.Errors.push(new ValidationErrorInfo(
+			"EventType",
+			"Event Type must be Breached or Status must be Resolved.",
+			this.EventType,
+			ValidationErrorType.Failure
+		));
+	}
+}', 'An event must either have an event type of Breached or a status of Resolved.', 'ValidateEventTypeOrStatus', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', 'CB292A25-675F-41DF-83BF-4C1DD6C4A00A');
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM __mj."GeneratedCode" WHERE "CategoryID" = (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators') AND "LinkedEntityID" = 'DF238F34-2837-EF11-86D4-6045BDEE16E6' AND "LinkedRecordPrimaryKey" = '5C0E8E38-9A4F-4320-8287-F43D4250528E') THEN
+    INSERT INTO __mj."GeneratedCode" ("ID", "CategoryID", "GeneratedByModelID", "GeneratedAt", "Language", "Status", "Source", "Code", "Description", "Name", "LinkedEntityID", "LinkedRecordPrimaryKey") VALUES ('6e5329c4-9b98-4f07-a36f-84cfc2d24d43', (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', NOW(), 'TypeScript', 'Approved', '([CooldownMinutes]>=(0))', 'public ValidateCooldownMinutesNonNegative(result: ValidationResult) {
 	if (this.CooldownMinutes < 0) {
 		result.Errors.push(new ValidationErrorInfo(
 			"CooldownMinutes",
@@ -6183,14 +6168,14 @@ BEGIN
 			ValidationErrorType.Failure
 		));
 	}
-}', 'Cooldown minutes must be 0 or greater to prevent negative cooldown periods', 'ValidateCooldownMinutesNonNegative', 'DF238F34-2837-EF11-86D4-6045BDEE16E6', '4DC967DA-DF76-4240-B102-3942EA0771C2');
+}', 'Cooldown minutes must be 0 or greater to prevent invalid negative cooldown periods.', 'ValidateCooldownMinutesNonNegative', 'DF238F34-2837-EF11-86D4-6045BDEE16E6', '5C0E8E38-9A4F-4320-8287-F43D4250528E');
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."GeneratedCode" WHERE "CategoryID" = (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators') AND "LinkedEntityID" = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND "LinkedRecordPrimaryKey" = 'DF5BD994-0306-49A0-8D83-0B4DBC146160' AND "Name" = 'ValidateUpperThresholdValueByComparisonOperator') THEN
-    INSERT INTO __mj."GeneratedCode" ("ID", "CategoryID", "GeneratedByModelID", "GeneratedAt", "Language", "Status", "Source", "Code", "Description", "Name", "LinkedEntityID", "LinkedRecordPrimaryKey") VALUES ('71cecc68-8c13-4c04-a882-496ea6b82108', (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', NOW(), 'TypeScript', 'Approved', '(([ComparisonOperator]=N''Inside Range'' OR [ComparisonOperator]=N''Outside Range'') AND [UpperThresholdValue] IS NOT NULL AND [UpperThresholdValue]>=[ThresholdValue] OR NOT ([ComparisonOperator]=N''Inside Range'' OR [ComparisonOperator]=N''Outside Range'') AND [UpperThresholdValue] IS NULL)', 'public ValidateUpperThresholdValueByComparisonOperator(result: ValidationResult) {
+  IF NOT EXISTS (SELECT 1 FROM __mj."GeneratedCode" WHERE "CategoryID" = (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators') AND "LinkedEntityID" = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND "LinkedRecordPrimaryKey" = 'FCA7911C-8946-4C48-AC2F-326A9337D39B' AND "Name" = 'ValidateUpperThresholdValueComparedToComparisonOperator') THEN
+    INSERT INTO __mj."GeneratedCode" ("ID", "CategoryID", "GeneratedByModelID", "GeneratedAt", "Language", "Status", "Source", "Code", "Description", "Name", "LinkedEntityID", "LinkedRecordPrimaryKey") VALUES ('7d71c4e1-cb5b-420f-a026-6b00599ddca3', (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', NOW(), 'TypeScript', 'Approved', '(([ComparisonOperator]=N''Inside Range'' OR [ComparisonOperator]=N''Outside Range'') AND [UpperThresholdValue] IS NOT NULL AND [UpperThresholdValue]>=[ThresholdValue] OR NOT ([ComparisonOperator]=N''Inside Range'' OR [ComparisonOperator]=N''Outside Range'') AND [UpperThresholdValue] IS NULL)', 'public ValidateUpperThresholdValueComparedToComparisonOperator(result: ValidationResult) {
 	const isRangeOperator = this.ComparisonOperator === "Inside Range" || this.ComparisonOperator === "Outside Range";
 	if (isRangeOperator) {
 		if (this.UpperThresholdValue == null) {
@@ -6218,34 +6203,34 @@ BEGIN
 			));
 		}
 	}
-}', 'Upper threshold value is required and must be greater than or equal to the threshold value when the comparison operator is Inside Range or Outside Range, and must be left empty for all other comparison operators', 'ValidateUpperThresholdValueByComparisonOperator', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', 'DF5BD994-0306-49A0-8D83-0B4DBC146160');
+}', 'When the comparison operator is Inside Range or Outside Range, an upper threshold value is required and must be greater than or equal to the threshold value. For all other comparison operators, the upper threshold value must not be set.', 'ValidateUpperThresholdValueComparedToComparisonOperator', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', 'FCA7911C-8946-4C48-AC2F-326A9337D39B');
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."GeneratedCode" WHERE "CategoryID" = (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators') AND "LinkedEntityID" = 'DF238F34-2837-EF11-86D4-6045BDEE16E6' AND "LinkedRecordPrimaryKey" = 'E832D99E-663F-433A-8B6E-3737EE3C7A3C') THEN
-    INSERT INTO __mj."GeneratedCode" ("ID", "CategoryID", "GeneratedByModelID", "GeneratedAt", "Language", "Status", "Source", "Code", "Description", "Name", "LinkedEntityID", "LinkedRecordPrimaryKey") VALUES ('95ad75dd-dd03-436b-a706-68b624e7dc12', (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', NOW(), 'TypeScript', 'Approved', '([SampleSize] IS NULL OR [SampleSize]>=(0))', 'public ValidateSampleSizeNonNegative(result: ValidationResult) {
+  IF NOT EXISTS (SELECT 1 FROM __mj."GeneratedCode" WHERE "CategoryID" = (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators') AND "LinkedEntityID" = 'DF238F34-2837-EF11-86D4-6045BDEE16E6' AND "LinkedRecordPrimaryKey" = 'FDD1A70C-4AF2-4E18-B2AB-04B302F51D7A') THEN
+    INSERT INTO __mj."GeneratedCode" ("ID", "CategoryID", "GeneratedByModelID", "GeneratedAt", "Language", "Status", "Source", "Code", "Description", "Name", "LinkedEntityID", "LinkedRecordPrimaryKey") VALUES ('f15a6b92-5122-4b11-88da-3fbb0e804aff', (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', NOW(), 'TypeScript', 'Approved', '([SampleSize] IS NULL OR [SampleSize]>=(0))', 'public ValidateSampleSizeNonNegative(result: ValidationResult) {
 	if (this.SampleSize != null && this.SampleSize < 0) {
 		result.Errors.push(new ValidationErrorInfo(
 			"SampleSize",
-			"Sample size must be zero or a positive number.",
+			"Sample size must be zero or greater.",
 			this.SampleSize,
 			ValidationErrorType.Failure
 		));
 	}
-}', 'Sample size, when provided, must be zero or a positive number', 'ValidateSampleSizeNonNegative', 'DF238F34-2837-EF11-86D4-6045BDEE16E6', 'E832D99E-663F-433A-8B6E-3737EE3C7A3C');
+}', 'Sample size must be zero or greater when provided', 'ValidateSampleSizeNonNegative', 'DF238F34-2837-EF11-86D4-6045BDEE16E6', 'FDD1A70C-4AF2-4E18-B2AB-04B302F51D7A');
   END IF;
 END $$;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."GeneratedCode" WHERE "CategoryID" = (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators') AND "LinkedEntityID" = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND "LinkedRecordPrimaryKey" = '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD' AND "Name" = 'ValidateWindowDaysAndMetricCounts') THEN
-    INSERT INTO __mj."GeneratedCode" ("ID", "CategoryID", "GeneratedByModelID", "GeneratedAt", "Language", "Status", "Source", "Code", "Description", "Name", "LinkedEntityID", "LinkedRecordPrimaryKey") VALUES ('6e2b30ad-bef8-4c10-ba75-c18cada30d93', (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', NOW(), 'TypeScript', 'Approved', '([WindowDays]>=(1) AND [StaleApprovalCount]>=(0) AND [UnusedMemberCount]>=(0) AND [RejectedProposalCount]>=(0) AND [OpenContradictionCount]>=(0) AND [GapAlertCount]>=(0) AND [NearDuplicateGroupCount]>=(0) AND [PolicyReversalCount]>=(0))', 'public ValidateWindowDaysAndMetricCounts(result: ValidationResult) {
+  IF NOT EXISTS (SELECT 1 FROM __mj."GeneratedCode" WHERE "CategoryID" = (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators') AND "LinkedEntityID" = 'E0238F34-2837-EF11-86D4-6045BDEE16E6' AND "LinkedRecordPrimaryKey" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' AND "Name" = 'ValidateWindowDaysAndCountsNonNegative') THEN
+    INSERT INTO __mj."GeneratedCode" ("ID", "CategoryID", "GeneratedByModelID", "GeneratedAt", "Language", "Status", "Source", "Code", "Description", "Name", "LinkedEntityID", "LinkedRecordPrimaryKey") VALUES ('b4d23a4d-cdf5-4102-bc7d-1525a85a9e03', (SELECT "ID" FROM __mj."vwGeneratedCodeCategories" WHERE "Name" = 'CodeGen: Validators'), '18A12ED9-DABD-4432-85DC-08FEFD58B917', NOW(), 'TypeScript', 'Approved', '([WindowDays]>=(1) AND [StaleApprovalCount]>=(0) AND [UnusedMemberCount]>=(0) AND [RejectedProposalCount]>=(0) AND [OpenContradictionCount]>=(0) AND [GapAlertCount]>=(0) AND [NearDuplicateGroupCount]>=(0) AND [PolicyReversalCount]>=(0))', 'public ValidateWindowDaysAndCountsNonNegative(result: ValidationResult) {
 	if (this.WindowDays < 1) {
 		result.Errors.push(new ValidationErrorInfo(
 			"WindowDays",
-			"WindowDays must be at least 1.",
+			"Window days must be at least 1.",
 			this.WindowDays,
 			ValidationErrorType.Failure
 		));
@@ -6253,7 +6238,7 @@ BEGIN
 	if (this.StaleApprovalCount < 0) {
 		result.Errors.push(new ValidationErrorInfo(
 			"StaleApprovalCount",
-			"StaleApprovalCount cannot be negative.",
+			"Stale approval count cannot be negative.",
 			this.StaleApprovalCount,
 			ValidationErrorType.Failure
 		));
@@ -6261,7 +6246,7 @@ BEGIN
 	if (this.UnusedMemberCount < 0) {
 		result.Errors.push(new ValidationErrorInfo(
 			"UnusedMemberCount",
-			"UnusedMemberCount cannot be negative.",
+			"Unused member count cannot be negative.",
 			this.UnusedMemberCount,
 			ValidationErrorType.Failure
 		));
@@ -6269,7 +6254,7 @@ BEGIN
 	if (this.RejectedProposalCount < 0) {
 		result.Errors.push(new ValidationErrorInfo(
 			"RejectedProposalCount",
-			"RejectedProposalCount cannot be negative.",
+			"Rejected proposal count cannot be negative.",
 			this.RejectedProposalCount,
 			ValidationErrorType.Failure
 		));
@@ -6277,7 +6262,7 @@ BEGIN
 	if (this.OpenContradictionCount < 0) {
 		result.Errors.push(new ValidationErrorInfo(
 			"OpenContradictionCount",
-			"OpenContradictionCount cannot be negative.",
+			"Open contradiction count cannot be negative.",
 			this.OpenContradictionCount,
 			ValidationErrorType.Failure
 		));
@@ -6285,7 +6270,7 @@ BEGIN
 	if (this.GapAlertCount < 0) {
 		result.Errors.push(new ValidationErrorInfo(
 			"GapAlertCount",
-			"GapAlertCount cannot be negative.",
+			"Gap alert count cannot be negative.",
 			this.GapAlertCount,
 			ValidationErrorType.Failure
 		));
@@ -6293,7 +6278,7 @@ BEGIN
 	if (this.NearDuplicateGroupCount < 0) {
 		result.Errors.push(new ValidationErrorInfo(
 			"NearDuplicateGroupCount",
-			"NearDuplicateGroupCount cannot be negative.",
+			"Near-duplicate group count cannot be negative.",
 			this.NearDuplicateGroupCount,
 			ValidationErrorType.Failure
 		));
@@ -6301,12 +6286,36 @@ BEGIN
 	if (this.PolicyReversalCount < 0) {
 		result.Errors.push(new ValidationErrorInfo(
 			"PolicyReversalCount",
-			"PolicyReversalCount cannot be negative.",
+			"Policy reversal count cannot be negative.",
 			this.PolicyReversalCount,
 			ValidationErrorType.Failure
 		));
 	}
-}', 'The analysis window must be at least 1 day, and all health metric counts (stale approvals, unused members, rejected proposals, open contradictions, gap alerts, near-duplicate groups, and policy reversals) must be zero or greater.', 'ValidateWindowDaysAndMetricCounts', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '0CB3E057-97D1-41C8-BFF8-52605A8FA2CD');
+}', 'The window duration must be at least 1 day, and all health check counts (stale approvals, unused members, rejected proposals, open contradictions, gap alerts, near-duplicate groups, and policy reversals) must be zero or greater.', 'ValidateWindowDaysAndCountsNonNegative', 'E0238F34-2837-EF11-86D4-6045BDEE16E6', '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757');
+  END IF;
+END $$;
+
+/* Update attributes on "MJ: Conversations" from additionalSchemaInfo */
+UPDATE __mj."Entity" SET "__mj_UpdatedAt" = NOW(), "SubtypeSelector" = '{"Path": "TypeID.ExtensionEntity", "UseForLoadedRecords": true, "AutoEnsureOnSave": true, "Driver": {"Path": "TypeID.DriverClass", "BaseClass": "ConversationTypeDriver"}}'
+WHERE
+  "ID" = '13248F34-2837-EF11-86D4-6045BDEE16E6';
+
+/* Update attributes on "MJ: Comments" from additionalSchemaInfo */
+UPDATE __mj."Entity" SET "__mj_UpdatedAt" = NOW(), "SubtypeSelector" = '{"Path": "CommentTypeID.ExtensionEntity", "UseForLoadedRecords": true, "AutoEnsureOnSave": true, "Driver": {"Path": "CommentTypeID.DriverClass", "BaseClass": "CommentTypeDriver"}, "UIDriver": {"Path": "CommentTypeID.UIDriverClass"}}'
+WHERE
+  "ID" = 'B46E1990-487D-45D6-B91E-A77D58ED0229';
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '6420eda6-b7b7-44f8-a423-99fa38223e18' OR ("EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' AND "Name" = 'ExtractionEvaluationRun')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('6420eda6-b7b7-44f8-a423-99fa38223e18', '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757' /* Entity: MJ: Graph Scorecard Runs */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '3CBFD508-5E5B-41BE-8CAD-F32E6C8A7757'), 'ExtractionEvaluationRun', 'Extraction Evaluation Run', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'cdfe3d49-b591-484d-8ffd-58680a4fe3c3' OR ("EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' AND "Name" = 'EvaluationRun')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('cdfe3d49-b591-484d-8ffd-58680a4fe3c3', 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90' /* Entity: MJ: Graph Extraction Evaluation Items */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'E45840B7-E80C-4B27-A5EE-F577E8EB6C90'), 'EvaluationRun', 'Evaluation Run', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
@@ -6373,7 +6382,7 @@ DECLARE
 AS
 SELECT
     g.*,
-    MJGraphExtractionEvaluationRun_EvaluationRunID."ExtractorName" AS "EvaluationRun",
+    MJGraphExtractionEvaluationRun_EvaluationRunID."CorpusName" AS "EvaluationRun",
     MJAIPromptRun_PromptRunID."RunName" AS "PromptRun"
 FROM
     "__mj"."GraphExtractionEvaluationItem" AS g
@@ -8905,14 +8914,9 @@ DECLARE
   vsql CONSTANT TEXT := $vsql$CREATE OR REPLACE VIEW "__mj"."vwGraphScorecardMeasures"
 AS
 SELECT
-    g.*,
-    MJGraphScorecardRun_ScorecardRunID."Status" AS "ScorecardRun"
+    g.*
 FROM
     "__mj"."GraphScorecardMeasure" AS g
-LEFT OUTER JOIN
-    "__mj"."GraphScorecardRun" AS MJGraphScorecardRun_ScorecardRunID
-  ON
-    "g"."ScorecardRunID" = MJGraphScorecardRun_ScorecardRunID."ID"
 $vsql$;
   rec RECORD;
 BEGIN
@@ -9431,7 +9435,7 @@ SELECT
     g.*,
     MJGraph_GraphID."Name" AS "Graph",
     MJScheduledJobRun_ScheduledJobRunID."ScheduledJob" AS "ScheduledJobRun",
-    MJGraphExtractionEvaluationRun_ExtractionEvaluationRunID."ExtractorName" AS "ExtractionEvaluationRun"
+    MJGraphExtractionEvaluationRun_ExtractionEvaluationRunID."CorpusName" AS "ExtractionEvaluationRun"
 FROM
     "__mj"."GraphScorecardRun" AS g
 LEFT OUTER JOIN

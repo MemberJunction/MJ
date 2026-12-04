@@ -16,9 +16,9 @@ export class MJGraphScorecardRunFormComponent extends BaseFormComponent {
     override async ngOnInit() {
         await super.ngOnInit();
         this.initSections([
-            { sectionKey: 'executionStatus', sectionName: 'Execution & Status', isExpanded: true },
+            { sectionKey: 'runDetails', sectionName: 'Run Details', isExpanded: true },
             { sectionKey: 'governanceMetrics', sectionName: 'Governance Metrics', isExpanded: true },
-            { sectionKey: 'narrativeReports', sectionName: 'Narrative Reports', isExpanded: true },
+            { sectionKey: 'reportsAndSummaries', sectionName: 'Reports and Summaries', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false },
             { sectionKey: 'mJGraphScorecardMeasures', sectionName: 'Graph Scorecard Measures', isExpanded: false }
         ]);
