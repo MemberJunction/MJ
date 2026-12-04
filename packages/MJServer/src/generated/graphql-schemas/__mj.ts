@@ -18,7 +18,7 @@ import { mj_core_schema } from '../../config.js';
 
 
 
-import { MJAIActionEntity, MJAIAgentActionEntity, MJAIAgentArtifactTypeEntity, MJAIAgentCategoryEntity, MJAIAgentChannelEntity, MJAIAgentClientToolEntity, MJAIAgentCoAgentEntity, MJAIAgentConfigurationEntity, MJAIAgentContextItemEntity, MJAIAgentCredentialEntity, MJAIAgentDataSourceEntity, MJAIAgentExampleEntity, MJAIAgentHarnessEntity, MJAIAgentLearningCycleProposalSourceEntity, MJAIAgentLearningCycleProposalEntity, MJAIAgentLearningCycleEntity, MJAIAgentModalityEntity, MJAIAgentModelEntity, MJAIAgentNoteSourceEntity, MJAIAgentNoteTypeEntity, MJAIAgentNoteEntity, MJAIAgentPermissionEntity, MJAIAgentPersonaEntity, MJAIAgentPromptEntity, MJAIAgentRelationshipEntity, MJAIAgentRequestTypeEntity, MJAIAgentRequestEntity, MJAIAgentRhythmTemplateEntity, MJAIAgentRubricEntity, MJAIAgentRunMediaEntity, MJAIAgentRunStepEntity, MJAIAgentRunEntity, MJAIAgentSearchScopeEntity, MJAIAgentSessionBridgeParticipantEntity, MJAIAgentSessionBridgeEntity, MJAIAgentSessionChannelEntity, MJAIAgentSessionRecordingShardEntity, MJAIAgentSessionEntity, MJAIAgentSkillEntity, MJAIAgentStepPathEntity, MJAIAgentStepTypeEntity, MJAIAgentStepEntity, MJAIAgentSuggestionEntity, MJAIAgentTypeEntity, MJAIAgentUserPolicyEntity, MJAIAgentUserPolicyCommunicationChannelEntity, MJAIAgentEntity, MJAIArchitectureEntity, MJAIBridgeAgentIdentityEntity, MJAIBridgeProviderChannelEntity, MJAIBridgeProviderEntity, MJAIClientToolDefinitionEntity, MJAIConfigurationParamEntity, MJAIConfigurationEntity, MJAICredentialBindingEntity, MJAIModalityEntity, MJAIModelActionEntity, MJAIModelArchitectureEntity, MJAIModelCostEntity, MJAIModelModalityEntity, MJAIModelPersonaEntity, MJAIModelPriceTypeEntity, MJAIModelPriceUnitTypeEntity, MJAIModelTypeEntity, MJAIModelVendorEntity, MJAIModelEntity, MJAIPersonaVendorEntity, MJAIPersonaEntity, MJAIPromptCategoryEntity, MJAIPromptModelEntity, MJAIPromptRunMediaEntity, MJAIPromptRunEntity, MJAIPromptTypeEntity, MJAIPromptEntity, MJAIRemoteBrowserProviderEntity, MJAIResultCacheEntity, MJAISkillActionEntity, MJAISkillPermissionEntity, MJAISkillSearchScopeEntity, MJAISkillSubAgentEntity, MJAISkillEntity, MJAIUsageTypeEntity, MJAIVendorTypeDefinitionEntity, MJAIVendorTypeEntity, MJAIVendorEntity, MJAPIApplicationScopeEntity, MJAPIApplicationEntity, MJAPIKeyApplicationEntity, MJAPIKeyScopeEntity, MJAPIKeyUsageLogEntity, MJAPIKeyEntity, MJAPIScopeEntity, MJAccessControlRuleEntity, MJActionAuthorizationEntity, MJActionCategoryEntity, MJActionContextTypeEntity, MJActionContextEntity, MJActionExecutionLogEntity, MJActionFilterEntity, MJActionLibraryEntity, MJActionParamEntity, MJActionResultCodeEntity, MJActionEntity, MJAgentChannelParticipantEntity, MJAgentChannelEntity, MJApplicationEntityEntity, MJApplicationRoleEntity, MJApplicationSettingEntity, MJApplicationEntity, MJArchiveConfigurationEntityEntity, MJArchiveConfigurationEntity, MJArchiveRunDetailEntity, MJArchiveRunEntity, MJArtifactGuestShareLinkEntity, MJArtifactPermissionEntity, MJArtifactTypeEntity, MJArtifactUseEntity, MJArtifactVersionAttributeEntity, MJArtifactVersionEntity, MJArtifactWorkingStateEntity, MJArtifactEntity, MJAuditLogTypeEntity, MJAuditLogEntity, MJAuthenticationProviderEntity, MJAuthorizationRoleEntity, MJAuthorizationEntity, MJBrandKitAssetEntity, MJBrandKitEntity, MJCalendarEventLinkEntity, MJCalendarSyncStateEntity, MJClusterAnalysisEntity, MJClusterAnalysisClusterEntity, MJCollectionArtifactEntity, MJCollectionPermissionEntity, MJCollectionEntity, MJCommentTypeEntity, MJCommentEntity, MJCommunicationActivityEntity, MJCommunicationBaseMessageTypeEntity, MJCommunicationComplianceRegimeJurisdictionEntity, MJCommunicationComplianceRegimeRuleEntity, MJCommunicationComplianceRegimeEntity, MJCommunicationComplianceRuleTypeEntity, MJCommunicationConsentAuditLogEntity, MJCommunicationEndpointPrincipalEntity, MJCommunicationEndpointEntity, MJCommunicationLogEntity, MJCommunicationPreferenceEntity, MJCommunicationPrincipalPreferenceEntity, MJCommunicationPrincipalEntity, MJCommunicationProviderEventEntity, MJCommunicationProviderMessageTypeEntity, MJCommunicationProviderEntity, MJCommunicationRunChunkEntity, MJCommunicationRunEntity, MJCommunicationSenderPermissionEntity, MJCommunicationSenderTypeEntity, MJCommunicationSenderEntity, MJCommunicationSendingDomainEntity, MJCommunicationSubscriptionEntity, MJCommunicationSuppressionPolicyEntity, MJCommunicationSuppressionEntity, MJCompanyEntity, MJCompanyIntegrationEntityMapEntity, MJCompanyIntegrationFieldMapEntity, MJCompanyIntegrationObjectFieldEntity, MJCompanyIntegrationObjectEntity, MJCompanyIntegrationRecordMapEntity, MJCompanyIntegrationRunAPILogEntity, MJCompanyIntegrationRunDetailEntity, MJCompanyIntegrationRunEntity, MJCompanyIntegrationSyncWatermarkEntity, MJCompanyIntegrationEntity, MJComponentDependencyEntity, MJComponentLibraryEntity, MJComponentLibraryLinkEntity, MJComponentRegistryEntity, MJComponentEntity, MJContentFileTypeEntity, MJContentItemAttributeEntity, MJContentItemChunkEntity, MJContentItemDuplicateEntity, MJContentItemTagEntity, MJContentItemEntity, MJContentProcessRunDetailEntity, MJContentProcessRunPromptRunEntity, MJContentProcessRunEntity, MJContentSourceParamEntity, MJContentSourceTypeParamEntity, MJContentSourceTypeEntity, MJContentSourceEntity, MJContentTypeAttributeEntity, MJContentTypeEntity, MJConversationArtifactPermissionEntity, MJConversationArtifactVersionEntity, MJConversationArtifactEntity, MJConversationBranchEntity, MJConversationCompactionRunEntity, MJConversationDetailArtifactEntity, MJConversationDetailAttachmentEntity, MJConversationDetailRatingEntity, MJConversationDetailSourceTypeEntity, MJConversationDetailEntity, MJConversationSkillEntity, MJConversationTypeEntity, MJConversationWidgetInstanceEntity, MJConversationEntity, MJCountryEntity, MJCredentialCategoryEntity, MJCredentialTypeEntity, MJCredentialEntity, MJDashboardCategoryEntity, MJDashboardCategoryLinkEntity, MJDashboardCategoryPermissionEntity, MJDashboardPartTypeEntity, MJDashboardPermissionEntity, MJDashboardUserPreferenceEntity, MJDashboardUserStateEntity, MJDashboardEntity, MJDataContextItemEntity, MJDataContextEntity, MJDatasetItemEntity, MJDatasetEntity, MJDiagnosticBundleEntity, MJDiagnosticSenderRegistrationEntity, MJDiagnosticSessionChunkEntity, MJDiagnosticSessionEntity, MJDocumentSequenceCounterEntity, MJDuplicateRunDetailMatchEntity, MJDuplicateRunDetailEntity, MJDuplicateRunEntity, MJEmployeeCompanyIntegrationEntity, MJEmployeeRoleEntity, MJEmployeeSkillEntity, MJEmployeeEntity, MJEncryptionAlgorithmEntity, MJEncryptionKeySourceEntity, MJEncryptionKeyEntity, MJEntityEntity, MJEntityAIActionEntity, MJEntityActionFilterEntity, MJEntityActionInvocationTypeEntity, MJEntityActionInvocationEntity, MJEntityActionParamEntity, MJEntityActionEntity, MJEntityAlternateBaseViewEntity, MJEntityCommunicationFieldEntity, MJEntityCommunicationMessageTypeEntity, MJEntityDocumentRunEntity, MJEntityDocumentSettingEntity, MJEntityDocumentTypeEntity, MJEntityDocumentEntity, MJEntityFieldPermissionEntity, MJEntityFieldValueEntity, MJEntityFieldEntity, MJEntityFormContributionEntity, MJEntityFormOverrideEntity, MJEntityIndexFieldEntity, MJEntityIndexEntity, MJEntityOrganicKeyRelatedEntityEntity, MJEntityOrganicKeyEntity, MJEntityPermissionEntity, MJEntityRecordDocumentEntity, MJEntityRelationshipDisplayComponentEntity, MJEntityRelationshipEntity, MJEntitySettingEntity, MJEntityUniqueKeyEntity, MJEnvironmentEntity, MJErrorLogEntity, MJExperimentSessionIterationEntity, MJExperimentSessionEntity, MJExperimentEntity, MJExplorerNavigationItemEntity, MJExternalDataSourceTypeEntity, MJExternalDataSourceEntity, MJFeaturePipelineTypeEntity, MJFeaturePipelineVersionEntity, MJFeatureValueCacheEntity, MJFeatureValueEntity, MJFieldSuggestionEntity, MJFileCategoryEntity, MJFileEntityRecordLinkEntity, MJFileStorageAccountPermissionEntity, MJFileStorageAccountEntity, MJFileStorageProviderEntity, MJFileEntity, MJFormChromeRuleEntity, MJGeneratedCodeCategoryEntity, MJGeneratedCodeEntity, MJGraphAuthorityTierEntity, MJGraphConceptTypeEntity, MJGraphConceptEntity, MJGraphDecisionClassEntity, MJGraphEdgeProviderEntity, MJGraphEdgeTypeEndpointEntity, MJGraphEdgeTypeEntity, MJGraphEdgeEntity, MJGraphLinkEntity, MJGraphPermissionEntity, MJGraphTypeEntity, MJGraphEntity, MJIdentityClaimTypeEntity, MJIdentityClaimEntity, MJInstanceConfigurationEntity, MJIntegrationObjectFieldEntity, MJIntegrationObjectEntity, MJIntegrationSourceTypeEntity, MJIntegrationURLFormatEntity, MJIntegrationEntity, MJInteractionEventEntity, MJInteractionLinkEntity, MJInteractionOfferEntity, MJInteractionEntity, MJJurisdictionMemberEntity, MJJurisdictionEntity, MJKnowledgeHubSavedSearchEntity, MJvwLatestFeatureValuesEntity, MJLibraryEntity, MJLibraryItemEntity, MJListCategoryEntity, MJListDetailEntity, MJListInvitationEntity, MJListShareEntity, MJListEntity, MJMCPServerConnectionPermissionEntity, MJMCPServerConnectionToolEntity, MJMCPServerConnectionEntity, MJMCPServerToolEntity, MJMCPServerEntity, MJMCPToolExecutionLogEntity, MJMCPToolFavoriteEntity, MJMLAlgorithmUseCaseRankingEntity, MJMLAlgorithmUseCaseEntity, MJMLAlgorithmEntity, MJMLEvaluationProtocolEntity, MJMLModelPublishRecordEntity, MJMLModelScoringBindingEntity, MJMLModelEntity, MJMLMonitoringResultEntity, MJMLOutputBindingEntity, MJMLPredictionUnitEntity, MJMLScoringRunEntity, MJMLTrainingPipelineEntity, MJMLTrainingRunEntity, MJMLTrainingSnapshotEntity, MJMagicLinkInviteAllowedDomainEntity, MJMagicLinkInviteAllowedPathEntity, MJMagicLinkInviteApplicationEntity, MJMagicLinkInviteRoleEntity, MJMagicLinkInviteEntity, MJMagicLinkRedemptionEntity, MJMaterializedResultQueryEntity, MJMaterializedResultEntity, MJMeetingParticipantEntity, MJMeetingEntity, MJNumberPoolEntity, MJOAuthAuthServerMetadataCacheEntity, MJOAuthAuthorizationStateEntity, MJOAuthClientRegistrationEntity, MJOAuthTokenEntity, MJOpenAppDependencyEntity, MJOpenAppInstallHistoryEntity, MJOpenAppEntity, MJOutputDeliveryTypeEntity, MJOutputFormatTypeEntity, MJPermissionDomainEntity, MJPhoneNumberEntity, MJProcessRunDetailEntity, MJProcessRunEntity, MJProjectEntity, MJPublicLinkEntity, MJQueryEntity, MJQueryCategoryEntity, MJQueryDependencyEntity, MJQueryEntityEntity, MJQueryFieldEntity, MJQueryParameterEntity, MJQueryPermissionEntity, MJQuerySQLEntity, MJQueueTaskEntity, MJQueueTypeEntity, MJQueueEntity, MJRSUPendingWorkEntity, MJRecommendationItemEntity, MJRecommendationProviderEntity, MJRecommendationRunEntity, MJRecommendationEntity, MJRecordArtifactEntity, MJRecordChangeReplayRunEntity, MJRecordChangeEntity, MJRecordCloneLogItemEntity, MJRecordCloneLogEntity, MJRecordGeoCodeEntity, MJRecordLinkEntity, MJRecordMergeDeletionLogEntity, MJRecordMergeLogEntity, MJRecordProcessCategoryEntity, MJRecordProcessWatermarkEntity, MJRecordProcessEntity, MJRemoteOperationCategoryEntity, MJRemoteOperationEntity, MJResourceLinkEntity, MJResourcePermissionEntity, MJResourceTypeEntity, MJRoleEntity, MJRowLevelSecurityFilterEntity, MJRubricBandEntity, MJRubricCategoryEntity, MJRubricCriterionEntity, MJRubricCriterionLevelEntity, MJRubricEvaluationScoreEntity, MJRubricEvaluationEntity, MJRubricScaleLevelEntity, MJRubricScaleEntity, MJRubricVersionEntity, MJRubricEntity, MJSQLDialectEntity, MJScheduledJobRunEntity, MJScheduledJobTypeEntity, MJScheduledJobEntity, MJSchemaInfoEntity, MJScopedNotificationConfigEntity, MJScopedPromptConfigEntity, MJScopedPromptPartEntity, MJSearchExecutionLogEntity, MJSearchProviderEntity, MJSearchScopeEntityEntity, MJSearchScopeExternalIndexEntity, MJSearchScopeGraphEntity, MJSearchScopePermissionEntity, MJSearchScopeProviderEntity, MJSearchScopeStorageAccountEntity, MJSearchScopeTestQueryEntity, MJSearchScopeEntity, MJSignatureAccountEntity, MJSignatureProviderEntity, MJSignatureRequestDocumentEntity, MJSignatureRequestLogEntity, MJSignatureRequestRecipientEntity, MJSignatureRequestEntity, MJSkillEntity, MJStateProvinceEntity, MJTagAuditLogEntity, MJTagCoOccurrenceEntity, MJTagScopeEntity, MJTagSuggestionEntity, MJTagSynonymEntity, MJTaggedItemEntity, MJTagEntity, MJTaskDependencyEntity, MJTaskTypeEntity, MJTaskEntity, MJTemplateCategoryEntity, MJTemplateContentTypeEntity, MJTemplateContentEntity, MJTemplateParamEntity, MJTemplateEntity, MJTestRubricEntity, MJTestRunFeedbackEntity, MJTestRunOutputTypeEntity, MJTestRunOutputEntity, MJTestRunEntity, MJTestSuiteRunEntity, MJTestSuiteTestEntity, MJTestSuiteEntity, MJTestTypeEntity, MJTestEntity, MJThemeEntity, MJUserApplicationEntityEntity, MJUserApplicationEntity, MJUserFavoriteEntity, MJUserNotificationPreferenceEntity, MJUserNotificationTypeEntity, MJUserNotificationEntity, MJUserRecordLogEntity, MJUserRoleEntity, MJUserRoutineRecipientEntity, MJUserRoutineRunEntity, MJUserRoutineEntity, MJUserSettingEntity, MJUserViewCategoryEntity, MJUserViewRunDetailEntity, MJUserViewRunEntity, MJUserViewEntity, MJUserEntity, MJVectorDatabaseEntity, MJVectorIndexEntity, MJVersionInstallationEntity, MJVersionLabelItemEntity, MJVersionLabelRestoreEntity, MJVersionLabelEntity, MJVideoArchetypeEntity, MJViewTypeEntity, MJWebSearchProviderEntity, MJWorkQueueDeduplicationEntity, MJWorkQueueDeliveryEntity, MJWorkQueueMessageEntity, MJWorkQueueSubscriptionEntity, MJWorkQueueTopicEntity, MJWorkQueueTransportEntity, MJWorkspaceItemEntity, MJWorkspaceEntity } from '@memberjunction/core-entities';
+import { MJAIActionEntity, MJAIAgentActionEntity, MJAIAgentArtifactTypeEntity, MJAIAgentCategoryEntity, MJAIAgentChannelEntity, MJAIAgentClientToolEntity, MJAIAgentCoAgentEntity, MJAIAgentConfigurationEntity, MJAIAgentContextItemEntity, MJAIAgentCredentialEntity, MJAIAgentDataSourceEntity, MJAIAgentExampleEntity, MJAIAgentHarnessEntity, MJAIAgentLearningCycleProposalSourceEntity, MJAIAgentLearningCycleProposalEntity, MJAIAgentLearningCycleEntity, MJAIAgentModalityEntity, MJAIAgentModelEntity, MJAIAgentNoteSourceEntity, MJAIAgentNoteTypeEntity, MJAIAgentNoteEntity, MJAIAgentPermissionEntity, MJAIAgentPersonaEntity, MJAIAgentPromptEntity, MJAIAgentRelationshipEntity, MJAIAgentRequestTypeEntity, MJAIAgentRequestEntity, MJAIAgentRhythmTemplateEntity, MJAIAgentRubricEntity, MJAIAgentRunMediaEntity, MJAIAgentRunStepEntity, MJAIAgentRunEntity, MJAIAgentSearchScopeEntity, MJAIAgentSessionBridgeParticipantEntity, MJAIAgentSessionBridgeEntity, MJAIAgentSessionChannelEntity, MJAIAgentSessionRecordingShardEntity, MJAIAgentSessionEntity, MJAIAgentSkillEntity, MJAIAgentStepPathEntity, MJAIAgentStepTypeEntity, MJAIAgentStepEntity, MJAIAgentSuggestionEntity, MJAIAgentTypeEntity, MJAIAgentUserPolicyEntity, MJAIAgentEntity, MJAIArchitectureEntity, MJAIBridgeAgentIdentityEntity, MJAIBridgeProviderChannelEntity, MJAIBridgeProviderEntity, MJAIClientToolDefinitionEntity, MJAIConfigurationParamEntity, MJAIConfigurationEntity, MJAICredentialBindingEntity, MJAIModalityEntity, MJAIModelActionEntity, MJAIModelArchitectureEntity, MJAIModelCostEntity, MJAIModelModalityEntity, MJAIModelPersonaEntity, MJAIModelPriceTypeEntity, MJAIModelPriceUnitTypeEntity, MJAIModelTypeEntity, MJAIModelVendorEntity, MJAIModelEntity, MJAIPersonaVendorEntity, MJAIPersonaEntity, MJAIPromptCategoryEntity, MJAIPromptModelEntity, MJAIPromptRunMediaEntity, MJAIPromptRunEntity, MJAIPromptTypeEntity, MJAIPromptEntity, MJAIRemoteBrowserProviderEntity, MJAIResultCacheEntity, MJAISkillActionEntity, MJAISkillPermissionEntity, MJAISkillSearchScopeEntity, MJAISkillSubAgentEntity, MJAISkillEntity, MJAIUsageTypeEntity, MJAIVendorTypeDefinitionEntity, MJAIVendorTypeEntity, MJAIVendorEntity, MJAPIApplicationScopeEntity, MJAPIApplicationEntity, MJAPIKeyApplicationEntity, MJAPIKeyScopeEntity, MJAPIKeyUsageLogEntity, MJAPIKeyEntity, MJAPIScopeEntity, MJAccessControlRuleEntity, MJActionAuthorizationEntity, MJActionCategoryEntity, MJActionContextTypeEntity, MJActionContextEntity, MJActionExecutionLogEntity, MJActionFilterEntity, MJActionLibraryEntity, MJActionParamEntity, MJActionResultCodeEntity, MJActionEntity, MJAgentChannelParticipantEntity, MJAgentChannelEntity, MJAgentDecisionLogEntity, MJApplicationEntityEntity, MJApplicationRoleEntity, MJApplicationSettingEntity, MJApplicationEntity, MJArchiveConfigurationEntityEntity, MJArchiveConfigurationEntity, MJArchiveRunDetailEntity, MJArchiveRunEntity, MJArtifactGuestShareLinkEntity, MJArtifactPermissionEntity, MJArtifactTypeEntity, MJArtifactUseEntity, MJArtifactVersionAttributeEntity, MJArtifactVersionEntity, MJArtifactWorkingStateEntity, MJArtifactEntity, MJAuditLogTypeEntity, MJAuditLogEntity, MJAuthenticationProviderEntity, MJAuthorizationRoleEntity, MJAuthorizationEntity, MJBrandKitAssetEntity, MJBrandKitEntity, MJCalendarEventLinkEntity, MJCalendarSyncStateEntity, MJClusterAnalysisEntity, MJClusterAnalysisClusterEntity, MJCollectionArtifactEntity, MJCollectionPermissionEntity, MJCollectionEntity, MJCommentTypeEntity, MJCommentEntity, MJCommunicationActivityEntity, MJCommunicationBaseMessageTypeEntity, MJCommunicationComplianceRegimeJurisdictionEntity, MJCommunicationComplianceRegimeRuleEntity, MJCommunicationComplianceRegimeEntity, MJCommunicationComplianceRuleTypeEntity, MJCommunicationConsentAuditLogEntity, MJCommunicationEndpointPrincipalEntity, MJCommunicationEndpointEntity, MJCommunicationLogEntity, MJCommunicationPreferenceEntity, MJCommunicationPrincipalPreferenceEntity, MJCommunicationPrincipalEntity, MJCommunicationProviderEventEntity, MJCommunicationProviderMessageTypeEntity, MJCommunicationProviderEntity, MJCommunicationRunChunkEntity, MJCommunicationRunEntity, MJCommunicationSenderPermissionEntity, MJCommunicationSenderTypeEntity, MJCommunicationSenderEntity, MJCommunicationSendingDomainEntity, MJCommunicationSuppressionPolicyEntity, MJCommunicationSuppressionEntity, MJCompanyEntity, MJCompanyIntegrationEntityMapEntity, MJCompanyIntegrationFieldMapEntity, MJCompanyIntegrationObjectFieldEntity, MJCompanyIntegrationObjectEntity, MJCompanyIntegrationRecordMapEntity, MJCompanyIntegrationRunAPILogEntity, MJCompanyIntegrationRunDetailEntity, MJCompanyIntegrationRunEntity, MJCompanyIntegrationSyncWatermarkEntity, MJCompanyIntegrationEntity, MJComponentDependencyEntity, MJComponentLibraryEntity, MJComponentLibraryLinkEntity, MJComponentRegistryEntity, MJComponentEntity, MJContentFileTypeEntity, MJContentItemAttributeEntity, MJContentItemChunkEntity, MJContentItemDuplicateEntity, MJContentItemTagEntity, MJContentItemEntity, MJContentProcessRunDetailEntity, MJContentProcessRunPromptRunEntity, MJContentProcessRunEntity, MJContentSourceParamEntity, MJContentSourceTypeParamEntity, MJContentSourceTypeEntity, MJContentSourceEntity, MJContentTypeAttributeEntity, MJContentTypeEntity, MJConversationArtifactPermissionEntity, MJConversationArtifactVersionEntity, MJConversationArtifactEntity, MJConversationBranchEntity, MJConversationCompactionRunEntity, MJConversationDetailArtifactEntity, MJConversationDetailAttachmentEntity, MJConversationDetailRatingEntity, MJConversationDetailEntity, MJConversationSkillEntity, MJConversationTypeEntity, MJConversationWidgetInstanceEntity, MJConversationEntity, MJCountryEntity, MJCredentialCategoryEntity, MJCredentialTypeEntity, MJCredentialEntity, MJDashboardCategoryEntity, MJDashboardCategoryLinkEntity, MJDashboardCategoryPermissionEntity, MJDashboardPartTypeEntity, MJDashboardPermissionEntity, MJDashboardUserPreferenceEntity, MJDashboardUserStateEntity, MJDashboardEntity, MJDataContextItemEntity, MJDataContextEntity, MJDatasetItemEntity, MJDatasetEntity, MJDiagnosticBundleEntity, MJDiagnosticSenderRegistrationEntity, MJDiagnosticSessionChunkEntity, MJDiagnosticSessionEntity, MJDocumentSequenceCounterEntity, MJDuplicateRunDetailMatchEntity, MJDuplicateRunDetailEntity, MJDuplicateRunEntity, MJEmployeeCompanyIntegrationEntity, MJEmployeeRoleEntity, MJEmployeeSkillEntity, MJEmployeeEntity, MJEncryptionAlgorithmEntity, MJEncryptionKeySourceEntity, MJEncryptionKeyEntity, MJEntityEntity, MJEntityAIActionEntity, MJEntityActionFilterEntity, MJEntityActionInvocationTypeEntity, MJEntityActionInvocationEntity, MJEntityActionParamEntity, MJEntityActionEntity, MJEntityAlternateBaseViewEntity, MJEntityCommunicationFieldEntity, MJEntityCommunicationMessageTypeEntity, MJEntityDocumentRunEntity, MJEntityDocumentSettingEntity, MJEntityDocumentTypeEntity, MJEntityDocumentEntity, MJEntityFieldPermissionEntity, MJEntityFieldValueEntity, MJEntityFieldEntity, MJEntityFormContributionEntity, MJEntityFormOverrideEntity, MJEntityIndexFieldEntity, MJEntityIndexEntity, MJEntityOrganicKeyRelatedEntityEntity, MJEntityOrganicKeyEntity, MJEntityPermissionEntity, MJEntityRecordDocumentEntity, MJEntityRelationshipDisplayComponentEntity, MJEntityRelationshipEntity, MJEntitySettingEntity, MJEntityUniqueKeyEntity, MJEnvironmentEntity, MJErrorLogEntity, MJExperimentSessionIterationEntity, MJExperimentSessionEntity, MJExperimentEntity, MJExplorerNavigationItemEntity, MJExternalDataSourceTypeEntity, MJExternalDataSourceEntity, MJFeaturePipelineRederivationLeaseEntity, MJFeaturePipelineTypeEntity, MJFeaturePipelineVersionEntity, MJFeatureValueCacheEntity, MJFeatureValueEntity, MJFieldSuggestionEntity, MJFileCategoryEntity, MJFileEntityRecordLinkEntity, MJFileStorageAccountPermissionEntity, MJFileStorageAccountEntity, MJFileStorageProviderEntity, MJFileEntity, MJFormChromeRuleEntity, MJGeneratedCodeCategoryEntity, MJGeneratedCodeEntity, MJGraphAuthorityTierEntity, MJGraphConceptTypeEntity, MJGraphConceptEntity, MJGraphDecisionClassEntity, MJGraphEdgeProviderEntity, MJGraphEdgeTypeEndpointEntity, MJGraphEdgeTypeEntity, MJGraphEdgeEntity, MJGraphLinkEntity, MJGraphPermissionEntity, MJGraphTypeEntity, MJGraphEntity, MJIdentityClaimTypeEntity, MJIdentityClaimEntity, MJInstanceConfigurationEntity, MJIntegrationObjectFieldEntity, MJIntegrationObjectEntity, MJIntegrationSourceTypeEntity, MJIntegrationURLFormatEntity, MJIntegrationEntity, MJInteractionEventEntity, MJInteractionLinkEntity, MJInteractionOfferEntity, MJInteractionEntity, MJJurisdictionMemberEntity, MJJurisdictionEntity, MJKnowledgeHubSavedSearchEntity, MJvwLatestFeatureValuesEntity, MJLibraryEntity, MJLibraryItemEntity, MJListCategoryEntity, MJListDetailEntity, MJListInvitationEntity, MJListShareEntity, MJListEntity, MJMCPServerConnectionPermissionEntity, MJMCPServerConnectionToolEntity, MJMCPServerConnectionEntity, MJMCPServerToolEntity, MJMCPServerEntity, MJMCPToolExecutionLogEntity, MJMCPToolFavoriteEntity, MJMLAlgorithmUseCaseRankingEntity, MJMLAlgorithmUseCaseEntity, MJMLAlgorithmEntity, MJMLBuildApprovalClaimEntity, MJMLEvaluationProtocolEntity, MJMLModelPublishRecordEntity, MJMLModelScoringBindingEntity, MJMLModelEntity, MJMLMonitoringResultEntity, MJMLOutputBindingEntity, MJMLPredictionUnitEntity, MJMLScoringRunEntity, MJMLSearchStrategyComparisonEntity, MJMLTrainingPipelineEntity, MJMLTrainingRunEntity, MJMLTrainingSnapshotEntity, MJMagicLinkInviteAllowedDomainEntity, MJMagicLinkInviteAllowedPathEntity, MJMagicLinkInviteApplicationEntity, MJMagicLinkInviteRoleEntity, MJMagicLinkInviteEntity, MJMagicLinkRedemptionEntity, MJMaterializedResultQueryEntity, MJMaterializedResultEntity, MJMeetingParticipantEntity, MJMeetingEntity, MJNumberPoolEntity, MJOAuthAuthServerMetadataCacheEntity, MJOAuthAuthorizationStateEntity, MJOAuthClientRegistrationEntity, MJOAuthTokenEntity, MJOpenAppDependencyEntity, MJOpenAppInstallHistoryEntity, MJOpenAppEntity, MJOutputDeliveryTypeEntity, MJOutputFormatTypeEntity, MJPermissionDomainEntity, MJPhoneNumberEntity, MJProcessRunDetailEntity, MJProcessRunEntity, MJProjectEntity, MJPublicLinkEntity, MJQueryEntity, MJQueryCategoryEntity, MJQueryDependencyEntity, MJQueryEntityEntity, MJQueryFieldEntity, MJQueryParameterEntity, MJQueryPermissionEntity, MJQuerySQLEntity, MJQueueTaskEntity, MJQueueTypeEntity, MJQueueEntity, MJRSUPendingWorkEntity, MJRecommendationItemEntity, MJRecommendationProviderEntity, MJRecommendationRunEntity, MJRecommendationEntity, MJRecordArtifactEntity, MJRecordChangeReplayRunEntity, MJRecordChangeEntity, MJRecordCloneLogItemEntity, MJRecordCloneLogEntity, MJRecordGeoCodeEntity, MJRecordLinkEntity, MJRecordMergeDeletionLogEntity, MJRecordMergeLogEntity, MJRecordProcessCategoryEntity, MJRecordProcessWatermarkEntity, MJRecordProcessEntity, MJRemoteOperationCategoryEntity, MJRemoteOperationEntity, MJResourceLinkEntity, MJResourcePermissionEntity, MJResourceTypeEntity, MJRoleEntity, MJRowLevelSecurityFilterEntity, MJRubricBandEntity, MJRubricCategoryEntity, MJRubricCriterionEntity, MJRubricCriterionLevelEntity, MJRubricEvaluationScoreEntity, MJRubricEvaluationEntity, MJRubricScaleLevelEntity, MJRubricScaleEntity, MJRubricVersionEntity, MJRubricEntity, MJSQLDialectEntity, MJScheduledJobRunEntity, MJScheduledJobTypeEntity, MJScheduledJobEntity, MJSchemaInfoEntity, MJScopedNotificationConfigEntity, MJScopedPromptConfigEntity, MJScopedPromptPartEntity, MJSearchExecutionLogEntity, MJSearchProviderEntity, MJSearchScopeEntityEntity, MJSearchScopeExternalIndexEntity, MJSearchScopeGraphEntity, MJSearchScopePermissionEntity, MJSearchScopeProviderEntity, MJSearchScopeStorageAccountEntity, MJSearchScopeTestQueryEntity, MJSearchScopeEntity, MJSignatureAccountEntity, MJSignatureProviderEntity, MJSignatureRequestDocumentEntity, MJSignatureRequestLogEntity, MJSignatureRequestRecipientEntity, MJSignatureRequestEntity, MJSkillEntity, MJStateProvinceEntity, MJTagAuditLogEntity, MJTagCoOccurrenceEntity, MJTagScopeEntity, MJTagSuggestionEntity, MJTagSynonymEntity, MJTaggedItemEntity, MJTagEntity, MJTaskDependencyEntity, MJTaskTypeEntity, MJTaskEntity, MJTemplateCategoryEntity, MJTemplateContentTypeEntity, MJTemplateContentEntity, MJTemplateParamEntity, MJTemplateEntity, MJTestRubricEntity, MJTestRunFeedbackEntity, MJTestRunOutputTypeEntity, MJTestRunOutputEntity, MJTestRunEntity, MJTestSuiteRunEntity, MJTestSuiteTestEntity, MJTestSuiteEntity, MJTestTypeEntity, MJTestEntity, MJThemeEntity, MJUserApplicationEntityEntity, MJUserApplicationEntity, MJUserFavoriteEntity, MJUserNotificationPreferenceEntity, MJUserNotificationTypeEntity, MJUserNotificationEntity, MJUserRecordLogEntity, MJUserRoleEntity, MJUserRoutineRecipientEntity, MJUserRoutineRunEntity, MJUserRoutineEntity, MJUserSettingEntity, MJUserViewCategoryEntity, MJUserViewRunDetailEntity, MJUserViewRunEntity, MJUserViewEntity, MJUserEntity, MJVectorDatabaseEntity, MJVectorIndexEntity, MJVersionInstallationEntity, MJVersionLabelItemEntity, MJVersionLabelRestoreEntity, MJVersionLabelEntity, MJVideoArchetypeEntity, MJViewTypeEntity, MJWebSearchProviderEntity, MJWorkQueueDeduplicationEntity, MJWorkQueueDeliveryEntity, MJWorkQueueMessageEntity, MJWorkQueueSubscriptionEntity, MJWorkQueueTopicEntity, MJWorkQueueTransportEntity, MJWorkspaceItemEntity, MJWorkspaceEntity } from '@memberjunction/core-entities';
     
 
 //****************************************************************************
@@ -12070,19 +12070,19 @@ export class MJAIAgentUserPolicy_ {
     @MaxLength(20)
     DefaultDataAccessMode?: string;
         
-    @Field({nullable: true, description: "DEPRECATED (slated for removal in v7.0) — superseded by MJ: AI Agent User Policy Communication Channels bound to CommunicationBaseMessageType (Email). Retained as a read-fallback during v6.x."}) 
+    @Field({nullable: true, description: "Email channel permission level: Disabled, ReadOnly, DraftOnly, SendAsAgent, or SendAsUser."}) 
     @MaxLength(20)
     EmailChannelMode?: string;
         
-    @Field({nullable: true, description: "DEPRECATED (slated for removal in v7.0) — superseded by MJ: AI Agent User Policy Communication Channels bound to CommunicationBaseMessageType (Phone). Retained as a read-fallback during v6.x."}) 
+    @Field({nullable: true, description: "Telephony channel permission level: Disabled, InboundOnly, OutboundWithApproval, or OutboundAutonomous."}) 
     @MaxLength(20)
     PhoneChannelMode?: string;
         
-    @Field({nullable: true, description: "DEPRECATED (slated for removal in v7.0) — superseded by MJ: AI Agent User Policy Communication Channels bound to CommunicationBaseMessageType (Messaging). Retained as a read-fallback during v6.x."}) 
+    @Field({nullable: true, description: "Messaging channel permission level (Slack/Teams/In-App): Disabled or Enabled."}) 
     @MaxLength(20)
     MessagingChannelMode?: string;
         
-    @Field({nullable: true, description: "DEPRECATED (slated for removal in v7.0) — superseded by MJ: AI Agent User Policy Communication Channels bound to CommunicationBaseMessageType (Calendar). Retained as a read-fallback during v6.x."}) 
+    @Field({nullable: true, description: "Calendar channel permission level: Disabled, ReadOnly (check events & free/busy only), ProposeWithApproval (create/modify events or send invites only with explicit user approval), or Autonomous."}) 
     @MaxLength(30)
     CalendarChannelMode?: string;
         
@@ -12116,25 +12116,6 @@ export class MJAIAgentUserPolicy_ {
     @Field() 
     _mj__UpdatedAt: Date;
         
-    @Field({nullable: true, description: "Pointer to the user's designated home conversation with this agent where chats, routines, wakes, and inbound messages land."}) 
-    @MaxLength(36)
-    HomeConversationID?: string;
-        
-    @Field(() => Boolean, {nullable: true, description: "When enabled (1), allows the agent to automatically apply high-confidence field suggestions to the user's own tasks; defaults to 0 (ask first)."}) 
-    AutoApplyOwnTaskSuggestions?: boolean;
-        
-    @Field(() => Float, {nullable: true, description: "Minimum confidence score (0.0000 to 1.0000) required before a field suggestion may be auto-applied under AutoApplyOwnTaskSuggestions."}) 
-    AutoApplyConfidenceThreshold?: number;
-        
-    @Field({nullable: true, description: "JSON array of IAgentUserAutoApplyChangeType entries eligible for automatic application on the user's own tasks."}) 
-    AutoApplyAllowedChangeTypes?: string;
-        
-    @Field(() => Boolean, {nullable: true, description: "When enabled (1), permits the agent to monitor the user's own connected mailbox for task suggestions and wakes; defaults to 0 (off)."}) 
-    MonitorOwnMailbox?: boolean;
-        
-    @Field(() => Boolean, {nullable: true, description: "When enabled (1), permits the agent to monitor its dedicated Chief of Staff mailbox for inbound wakes and task suggestions; defaults to 0 (off)."}) 
-    MonitorAgentMailbox?: boolean;
-        
     @Field({nullable: true}) 
     @MaxLength(255)
     Agent?: string;
@@ -12146,10 +12127,6 @@ export class MJAIAgentUserPolicy_ {
     @Field({nullable: true}) 
     @MaxLength(100)
     PreferredPersona?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(255)
-    HomeConversation?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -12227,24 +12204,6 @@ export class CreateMJAIAgentUserPolicyInput {
     @Field({ nullable: true })
     InstructionsOverride: string | null;
 
-    @Field({ nullable: true })
-    HomeConversationID: string | null;
-
-    @Field(() => Boolean, { nullable: true })
-    AutoApplyOwnTaskSuggestions?: boolean;
-
-    @Field(() => Float, { nullable: true })
-    AutoApplyConfidenceThreshold: number | null;
-
-    @Field({ nullable: true })
-    AutoApplyAllowedChangeTypes: string | null;
-
-    @Field(() => Boolean, { nullable: true })
-    MonitorOwnMailbox?: boolean;
-
-    @Field(() => Boolean, { nullable: true })
-    MonitorAgentMailbox?: boolean;
-
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -12320,24 +12279,6 @@ export class UpdateMJAIAgentUserPolicyInput {
 
     @Field({ nullable: true })
     InstructionsOverride?: string | null;
-
-    @Field({ nullable: true })
-    HomeConversationID?: string | null;
-
-    @Field(() => Boolean, { nullable: true })
-    AutoApplyOwnTaskSuggestions?: boolean;
-
-    @Field(() => Float, { nullable: true })
-    AutoApplyConfidenceThreshold?: number | null;
-
-    @Field({ nullable: true })
-    AutoApplyAllowedChangeTypes?: string | null;
-
-    @Field(() => Boolean, { nullable: true })
-    MonitorOwnMailbox?: boolean;
-
-    @Field(() => Boolean, { nullable: true })
-    MonitorAgentMailbox?: boolean;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -12428,197 +12369,6 @@ export class MJAIAgentUserPolicyResolver extends ResolverBase {
         const provider = GetReadWriteProvider(providers);
         const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
         return this.DeleteRecord('MJ: AI Agent User Policies', key, options, provider, userPayload, pubSub);
-    }
-    
-}
-
-//****************************************************************************
-// ENTITY CLASS for MJ: AI Agent User Policy Communication Channels
-//****************************************************************************
-@ObjectType({ description: "Per-channel (and optional per-provider) inbound/outbound communication mode configuration for an AI Agent User Policy, bound directly to MJ Comms CommunicationBaseMessageType." })
-export class MJAIAgentUserPolicyCommunicationChannel_ {
-    @Field() 
-    @MaxLength(36)
-    ID: string;
-        
-    @Field({nullable: true, description: "Parent AI Agent User Policy that owns this channel configuration."}) 
-    @MaxLength(36)
-    AgentUserPolicyID?: string;
-        
-    @Field({nullable: true, description: "MJ Comms base message type (e.g. Email, SMS, Phone, Messaging, Calendar) governed by this row."}) 
-    @MaxLength(36)
-    CommunicationBaseMessageTypeID?: string;
-        
-    @Field({nullable: true, description: "Optional specific CommunicationProvider override; NULL applies as the default mode for the base message type."}) 
-    @MaxLength(36)
-    CommunicationProviderID?: string;
-        
-    @Field({nullable: true, description: "Execution mode for this channel: Disabled (default), Receive Only, Draft Only, Reply With Approval, or Reply Autonomous."}) 
-    @MaxLength(30)
-    Mode?: string;
-        
-    @Field({nullable: true, description: "Optional channel-specific JSON settings conforming to IAgentUserPolicyCommunicationChannelSettings."}) 
-    SettingsJSON?: string;
-        
-    @Field() 
-    _mj__CreatedAt: Date;
-        
-    @Field() 
-    _mj__UpdatedAt: Date;
-        
-    @Field({nullable: true}) 
-    @MaxLength(100)
-    CommunicationBaseMessageType?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(255)
-    CommunicationProvider?: string;
-        
-    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
-    ReadableFields___?: string[];
-        
-}
-
-//****************************************************************************
-// INPUT TYPE for MJ: AI Agent User Policy Communication Channels
-//****************************************************************************
-@InputType()
-export class CreateMJAIAgentUserPolicyCommunicationChannelInput {
-    @Field({ nullable: true })
-    ID?: string;
-
-    @Field({ nullable: true })
-    AgentUserPolicyID?: string;
-
-    @Field({ nullable: true })
-    CommunicationBaseMessageTypeID?: string;
-
-    @Field({ nullable: true })
-    CommunicationProviderID: string | null;
-
-    @Field({ nullable: true })
-    Mode?: string;
-
-    @Field({ nullable: true })
-    SettingsJSON: string | null;
-
-    @Field(() => RestoreContextInput, { nullable: true })
-    RestoreContext___?: RestoreContextInput;
-}
-    
-
-//****************************************************************************
-// INPUT TYPE for MJ: AI Agent User Policy Communication Channels
-//****************************************************************************
-@InputType()
-export class UpdateMJAIAgentUserPolicyCommunicationChannelInput {
-    @Field()
-    ID: string;
-
-    @Field({ nullable: true })
-    AgentUserPolicyID?: string;
-
-    @Field({ nullable: true })
-    CommunicationBaseMessageTypeID?: string;
-
-    @Field({ nullable: true })
-    CommunicationProviderID?: string | null;
-
-    @Field({ nullable: true })
-    Mode?: string;
-
-    @Field({ nullable: true })
-    SettingsJSON?: string | null;
-
-    @Field(() => [KeyValuePairInput], { nullable: true })
-    OldValues___?: KeyValuePairInput[];
-
-    @Field(() => RestoreContextInput, { nullable: true })
-    RestoreContext___?: RestoreContextInput;
-}
-    
-//****************************************************************************
-// RESOLVER for MJ: AI Agent User Policy Communication Channels
-//****************************************************************************
-@ObjectType()
-export class RunMJAIAgentUserPolicyCommunicationChannelViewResult {
-    @Field(() => [MJAIAgentUserPolicyCommunicationChannel_])
-    Results: MJAIAgentUserPolicyCommunicationChannel_[];
-
-    @Field(() => String, {nullable: true})
-    UserViewRunID?: string;
-
-    @Field(() => Int, {nullable: true})
-    RowCount: number;
-
-    @Field(() => Int, {nullable: true})
-    TotalRowCount: number;
-
-    @Field(() => Int, {nullable: true})
-    ExecutionTime: number;
-
-    @Field({nullable: true})
-    ErrorMessage?: string;
-
-    @Field(() => Boolean, {nullable: false})
-    Success: boolean;
-}
-
-@Resolver(MJAIAgentUserPolicyCommunicationChannel_)
-export class MJAIAgentUserPolicyCommunicationChannelResolver extends ResolverBase {
-    @Query(() => RunMJAIAgentUserPolicyCommunicationChannelViewResult)
-    async RunMJAIAgentUserPolicyCommunicationChannelViewByID(@Arg('input', () => RunViewByIDInput) input: RunViewByIDInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
-        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
-        return super.RunViewByIDGeneric(input, provider, userPayload, pubSub);
-    }
-
-    @Query(() => RunMJAIAgentUserPolicyCommunicationChannelViewResult)
-    async RunMJAIAgentUserPolicyCommunicationChannelViewByName(@Arg('input', () => RunViewByNameInput) input: RunViewByNameInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
-        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
-        return super.RunViewByNameGeneric(input, provider, userPayload, pubSub);
-    }
-
-    @Query(() => RunMJAIAgentUserPolicyCommunicationChannelViewResult)
-    async RunMJAIAgentUserPolicyCommunicationChannelDynamicView(@Arg('input', () => RunDynamicViewInput) input: RunDynamicViewInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
-        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
-        input.EntityName = 'MJ: AI Agent User Policy Communication Channels';
-        return super.RunDynamicViewGeneric(input, provider, userPayload, pubSub);
-    }
-    @Query(() => MJAIAgentUserPolicyCommunicationChannel_, { nullable: true })
-    async MJAIAgentUserPolicyCommunicationChannel(@Arg('ID', () => String) ID: string, @Ctx() { userPayload, providers }: AppContext, @PubSub() pubSub: PubSubEngine): Promise<MJAIAgentUserPolicyCommunicationChannel_ | null> {
-        this.CheckUserReadPermissions('MJ: AI Agent User Policy Communication Channels', userPayload);
-        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
-        const sSQL = `SELECT * FROM ${provider.QuoteSchemaAndView(Metadata.Provider.ConfigData.MJCoreSchemaName, 'vwAIAgentUserPolicyCommunicationChannels')} WHERE ${provider.QuoteIdentifier('ID')}=${provider.BuildParameterPlaceholder(0)} ` + this.getRowLevelSecurityWhereClause(provider, 'MJ: AI Agent User Policy Communication Channels', userPayload, EntityPermissionType.Read, 'AND');
-        const rows = await provider.ExecuteSQL(sSQL, [ID], undefined, this.GetUserFromPayload(userPayload));
-        const result = await this.MapFieldNamesToCodeNames('MJ: AI Agent User Policy Communication Channels', rows && rows.length > 0 ? rows[0] : null, this.GetUserFromPayload(userPayload));
-        return result;
-    }
-    
-    @Mutation(() => MJAIAgentUserPolicyCommunicationChannel_)
-    async CreateMJAIAgentUserPolicyCommunicationChannel(
-        @Arg('input', () => CreateMJAIAgentUserPolicyCommunicationChannelInput) input: CreateMJAIAgentUserPolicyCommunicationChannelInput,
-        @Ctx() { providers, userPayload }: AppContext,
-        @PubSub() pubSub: PubSubEngine
-    ) {
-        const provider = GetReadWriteProvider(providers);
-        return this.CreateRecord('MJ: AI Agent User Policy Communication Channels', input, provider, userPayload, pubSub)
-    }
-        
-    @Mutation(() => MJAIAgentUserPolicyCommunicationChannel_)
-    async UpdateMJAIAgentUserPolicyCommunicationChannel(
-        @Arg('input', () => UpdateMJAIAgentUserPolicyCommunicationChannelInput) input: UpdateMJAIAgentUserPolicyCommunicationChannelInput,
-        @Ctx() { providers, userPayload }: AppContext,
-        @PubSub() pubSub: PubSubEngine
-    ) {
-        const provider = GetReadWriteProvider(providers);
-        return this.UpdateRecord('MJ: AI Agent User Policy Communication Channels', input, provider, userPayload, pubSub);
-    }
-    
-    @Mutation(() => MJAIAgentUserPolicyCommunicationChannel_)
-    async DeleteMJAIAgentUserPolicyCommunicationChannel(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
-        const provider = GetReadWriteProvider(providers);
-        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
-        return this.DeleteRecord('MJ: AI Agent User Policy Communication Channels', key, options, provider, userPayload, pubSub);
     }
     
 }
@@ -27708,6 +27458,272 @@ export class MJAgentChannelResolver extends ResolverBase {
 }
 
 //****************************************************************************
+// ENTITY CLASS for MJ: Agent Decision Logs
+//****************************************************************************
+@ObjectType({ description: "One append-only row per control-path transition of a Model Development Agent session, appended before the transition's effect by AgentDecisionLog.Append and never changed afterwards; AgentSessionReplay.Replay re-executes a session from these rows and its recorded prompt results." })
+export class MJAgentDecisionLog_ {
+    @Field() 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true, description: "The session: the run that wrote its first decision row. A run continues its LastRunID run's session while that session's newest row is not terminal (report, decline-*)."}) 
+    @MaxLength(36)
+    SessionRunID?: string;
+        
+    @Field({nullable: true, description: "The run that took the decision."}) 
+    @MaxLength(36)
+    AgentRunID?: string;
+        
+    @Field({nullable: true, description: "The run step the decision was taken in, when the run had stored one."}) 
+    @MaxLength(36)
+    AgentRunStepID?: string;
+        
+    @Field(() => Int, {nullable: true, description: "1-based order of the decision in its session, across every run of the session; unique with SessionRunID."}) 
+    Step?: number;
+        
+    @Field({nullable: true, description: "The transition: profile, draft-unit, draft-protocol, present-plan, request-build, report, decline-no-signal, decline-small-data or decline-unresolved-reference."}) 
+    @MaxLength(40)
+    Decision?: string;
+        
+    @Field({nullable: true, description: "The prompt run whose recorded output changed the plan since the previous row; NULL when no prompt changed it (a code-decided step on the previous row's plan)."}) 
+    @MaxLength(36)
+    PromptRunID?: string;
+        
+    @Field({nullable: true, description: "JSON array of the decision's tool calls: {action, paramsHash, result}, with the recorded results replay re-applies."}) 
+    ToolCalls?: string;
+        
+    @Field({nullable: true, description: "SHA-256 (hex) of the canonical plan before the decision: the previous row's ResultingPayloadHash (compare-and-append)."}) 
+    @MaxLength(64)
+    PayloadHash?: string;
+        
+    @Field({nullable: true, description: "SHA-256 (hex) of the canonical plan after the decision (AgentControlPath.PlanHash); on present-plan, the presented plan's hash."}) 
+    @MaxLength(64)
+    ResultingPayloadHash?: string;
+        
+    @Field({nullable: true, description: "The code rule's message or the LLM's reasoning for the decision."}) 
+    Rationale?: string;
+        
+    @Field({nullable: true, description: "JSON {promptId, promptVersionHash, parameters}: the prompt and the vendor call parameters of the decision's prompt run (empty for a code step)."}) 
+    Replay?: string;
+        
+    @Field({nullable: true, description: "The approved request a request-build decision claimed."}) 
+    @MaxLength(36)
+    BuildApprovalRequestID?: string;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    SessionRun?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    AgentRun?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    AgentRunStep?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    PromptRun?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Agent Decision Logs
+//****************************************************************************
+@InputType()
+export class CreateMJAgentDecisionLogInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    SessionRunID?: string;
+
+    @Field({ nullable: true })
+    AgentRunID?: string;
+
+    @Field({ nullable: true })
+    AgentRunStepID: string | null;
+
+    @Field(() => Int, { nullable: true })
+    Step?: number;
+
+    @Field({ nullable: true })
+    Decision?: string;
+
+    @Field({ nullable: true })
+    PromptRunID: string | null;
+
+    @Field({ nullable: true })
+    ToolCalls?: string;
+
+    @Field({ nullable: true })
+    PayloadHash?: string;
+
+    @Field({ nullable: true })
+    ResultingPayloadHash?: string;
+
+    @Field({ nullable: true })
+    Rationale?: string;
+
+    @Field({ nullable: true })
+    Replay?: string;
+
+    @Field({ nullable: true })
+    BuildApprovalRequestID: string | null;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Agent Decision Logs
+//****************************************************************************
+@InputType()
+export class UpdateMJAgentDecisionLogInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    SessionRunID?: string;
+
+    @Field({ nullable: true })
+    AgentRunID?: string;
+
+    @Field({ nullable: true })
+    AgentRunStepID?: string | null;
+
+    @Field(() => Int, { nullable: true })
+    Step?: number;
+
+    @Field({ nullable: true })
+    Decision?: string;
+
+    @Field({ nullable: true })
+    PromptRunID?: string | null;
+
+    @Field({ nullable: true })
+    ToolCalls?: string;
+
+    @Field({ nullable: true })
+    PayloadHash?: string;
+
+    @Field({ nullable: true })
+    ResultingPayloadHash?: string;
+
+    @Field({ nullable: true })
+    Rationale?: string;
+
+    @Field({ nullable: true })
+    Replay?: string;
+
+    @Field({ nullable: true })
+    BuildApprovalRequestID?: string | null;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Agent Decision Logs
+//****************************************************************************
+@ObjectType()
+export class RunMJAgentDecisionLogViewResult {
+    @Field(() => [MJAgentDecisionLog_])
+    Results: MJAgentDecisionLog_[];
+
+    @Field(() => String, {nullable: true})
+    UserViewRunID?: string;
+
+    @Field(() => Int, {nullable: true})
+    RowCount: number;
+
+    @Field(() => Int, {nullable: true})
+    TotalRowCount: number;
+
+    @Field(() => Int, {nullable: true})
+    ExecutionTime: number;
+
+    @Field({nullable: true})
+    ErrorMessage?: string;
+
+    @Field(() => Boolean, {nullable: false})
+    Success: boolean;
+}
+
+@Resolver(MJAgentDecisionLog_)
+export class MJAgentDecisionLogResolver extends ResolverBase {
+    @Query(() => RunMJAgentDecisionLogViewResult)
+    async RunMJAgentDecisionLogViewByID(@Arg('input', () => RunViewByIDInput) input: RunViewByIDInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        return super.RunViewByIDGeneric(input, provider, userPayload, pubSub);
+    }
+
+    @Query(() => RunMJAgentDecisionLogViewResult)
+    async RunMJAgentDecisionLogViewByName(@Arg('input', () => RunViewByNameInput) input: RunViewByNameInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        return super.RunViewByNameGeneric(input, provider, userPayload, pubSub);
+    }
+
+    @Query(() => RunMJAgentDecisionLogViewResult)
+    async RunMJAgentDecisionLogDynamicView(@Arg('input', () => RunDynamicViewInput) input: RunDynamicViewInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        input.EntityName = 'MJ: Agent Decision Logs';
+        return super.RunDynamicViewGeneric(input, provider, userPayload, pubSub);
+    }
+    @Query(() => MJAgentDecisionLog_, { nullable: true })
+    async MJAgentDecisionLog(@Arg('ID', () => String) ID: string, @Ctx() { userPayload, providers }: AppContext, @PubSub() pubSub: PubSubEngine): Promise<MJAgentDecisionLog_ | null> {
+        this.CheckUserReadPermissions('MJ: Agent Decision Logs', userPayload);
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        const sSQL = `SELECT * FROM ${provider.QuoteSchemaAndView(Metadata.Provider.ConfigData.MJCoreSchemaName, 'vwAgentDecisionLogs')} WHERE ${provider.QuoteIdentifier('ID')}=${provider.BuildParameterPlaceholder(0)} ` + this.getRowLevelSecurityWhereClause(provider, 'MJ: Agent Decision Logs', userPayload, EntityPermissionType.Read, 'AND');
+        const rows = await provider.ExecuteSQL(sSQL, [ID], undefined, this.GetUserFromPayload(userPayload));
+        const result = await this.MapFieldNamesToCodeNames('MJ: Agent Decision Logs', rows && rows.length > 0 ? rows[0] : null, this.GetUserFromPayload(userPayload));
+        return result;
+    }
+    
+    @Mutation(() => MJAgentDecisionLog_)
+    async CreateMJAgentDecisionLog(
+        @Arg('input', () => CreateMJAgentDecisionLogInput) input: CreateMJAgentDecisionLogInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Agent Decision Logs', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJAgentDecisionLog_)
+    async UpdateMJAgentDecisionLog(
+        @Arg('input', () => UpdateMJAgentDecisionLogInput) input: UpdateMJAgentDecisionLogInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Agent Decision Logs', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJAgentDecisionLog_)
+    async DeleteMJAgentDecisionLog(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Agent Decision Logs', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
 // ENTITY CLASS for MJ: Application Entities
 //****************************************************************************
 @ObjectType({ description: "List of entities within each application. An application can have any number of entities and an entity can be part of any number of applications." })
@@ -36385,23 +36401,6 @@ export class MJCommunicationEndpointPrincipal_ {
     @Field() 
     _mj__UpdatedAt: Date;
         
-    @Field(() => Boolean, {nullable: true, description: "When 1, confirms that the principal has verified ownership of this communication endpoint (e.g. via SMS or email verification code) so inbound messages may be trusted."}) 
-    IsVerified?: boolean;
-        
-    @Field({nullable: true, description: "UTC timestamp when ownership of this endpoint was verified."}) 
-    VerifiedAt?: Date;
-        
-    @Field({nullable: true, description: "Encrypted server-only SHA-256 hash of an active one-time verification code; excluded from API responses and generated forms."}) 
-    @MaxLength(128)
-    VerificationCodeHash?: string;
-        
-    @Field({nullable: true, description: "UTC expiration timestamp for the active VerificationCodeHash."}) 
-    VerificationCodeExpiresAt?: Date;
-        
-    @Field({nullable: true, description: "Method used to verify ownership of this endpoint (SMS Code, Email Code, SSO, or Admin)."}) 
-    @MaxLength(30)
-    VerificationMethod?: string;
-        
     @Field({nullable: true}) 
     @MaxLength(255)
     Entity?: string;
@@ -36434,21 +36433,6 @@ export class CreateMJCommunicationEndpointPrincipalInput {
     @Field({ nullable: true })
     LastSeenAt?: Date;
 
-    @Field(() => Boolean, { nullable: true })
-    IsVerified?: boolean;
-
-    @Field({ nullable: true })
-    VerifiedAt: Date | null;
-
-    @Field({ nullable: true })
-    VerificationCodeHash: string | null;
-
-    @Field({ nullable: true })
-    VerificationCodeExpiresAt: Date | null;
-
-    @Field({ nullable: true })
-    VerificationMethod: string | null;
-
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -36476,21 +36460,6 @@ export class UpdateMJCommunicationEndpointPrincipalInput {
 
     @Field({ nullable: true })
     LastSeenAt?: Date;
-
-    @Field(() => Boolean, { nullable: true })
-    IsVerified?: boolean;
-
-    @Field({ nullable: true })
-    VerifiedAt?: Date | null;
-
-    @Field({ nullable: true })
-    VerificationCodeHash?: string | null;
-
-    @Field({ nullable: true })
-    VerificationCodeExpiresAt?: Date | null;
-
-    @Field({ nullable: true })
-    VerificationMethod?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -36917,14 +36886,6 @@ export class MJCommunicationLog_ {
     @Field({nullable: true, description: "JSON of the rendered message (subject and bodies) for a send deferred to a later time. Written when the log is created Pending, read by the scheduled sweep, and cleared once the message is dispatched so the body is not kept."}) 
     DeferredPayload?: string;
         
-    @Field({nullable: true, description: "Normalized sender address or phone number for inbound (Direction = Receiving) communication log entries."}) 
-    @MaxLength(500)
-    SenderAddress?: string;
-        
-    @Field({nullable: true, description: "Provider-level thread or conversation correlation key (e.g. email References/In-Reply-To thread ID or messaging thread key) for reply continuity."}) 
-    @MaxLength(500)
-    ExternalThreadKey?: string;
-        
     @Field({nullable: true}) 
     @MaxLength(255)
     CommunicationProvider?: string;
@@ -37031,12 +36992,6 @@ export class CreateMJCommunicationLogInput {
     @Field({ nullable: true })
     DeferredPayload: string | null;
 
-    @Field({ nullable: true })
-    SenderAddress: string | null;
-
-    @Field({ nullable: true })
-    ExternalThreadKey: string | null;
-
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -37118,12 +37073,6 @@ export class UpdateMJCommunicationLogInput {
 
     @Field({ nullable: true })
     DeferredPayload?: string | null;
-
-    @Field({ nullable: true })
-    SenderAddress?: string | null;
-
-    @Field({ nullable: true })
-    ExternalThreadKey?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -40019,277 +39968,6 @@ export class MJCommunicationSendingDomainResolver extends ResolverBase {
         const provider = GetReadWriteProvider(providers);
         const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
         return this.DeleteRecord('MJ: Communication Sending Domains', key, options, provider, userPayload, pubSub);
-    }
-    
-}
-
-//****************************************************************************
-// ENTITY CLASS for MJ: Communication Subscriptions
-//****************************************************************************
-@ObjectType({ description: "Tracks MJ Comms inbound provider webhook/watch subscriptions (e.g. Twilio SMS, Microsoft Graph mail, Gmail watch, SendGrid Inbound Parse) and their renewal lifecycle." })
-export class MJCommunicationSubscription_ {
-    @Field() 
-    @MaxLength(36)
-    ID: string;
-        
-    @Field({nullable: true, description: "CommunicationProvider handling inbound delivery and subscription renewal."}) 
-    @MaxLength(36)
-    CommunicationProviderID?: string;
-        
-    @Field({nullable: true, description: "Optional Credential used to authenticate subscription creation, renewal, and webhook verification."}) 
-    @MaxLength(36)
-    CredentialID?: string;
-        
-    @Field({nullable: true, description: "Base message type (e.g. Email, SMS) covered by this inbound subscription."}) 
-    @MaxLength(36)
-    BaseMessageTypeID?: string;
-        
-    @Field({nullable: true, description: "Inbound email address, mailbox identifier, or E.164 phone number monitored by this subscription."}) 
-    @MaxLength(500)
-    AddressOrMailbox?: string;
-        
-    @Field({nullable: true, description: "External subscription or watch identifier returned by the communication provider."}) 
-    @MaxLength(500)
-    ProviderSubscriptionID?: string;
-        
-    @Field({nullable: true, description: "Public ingress route URL registered with the provider (/comms/inbound/:providerKey/:credentialId); carries no embedded secrets or tokens (authentication uses provider signatures or ClientStateHash)."}) 
-    @MaxLength(1000)
-    WebhookCallbackURL?: string;
-        
-    @Field({nullable: true, description: "Encrypted server-only SHA-256 hash of the webhook clientState / shared verification secret; excluded from API responses and generated forms."}) 
-    @MaxLength(128)
-    ClientStateHash?: string;
-        
-    @Field({nullable: true, description: "UTC timestamp when the external provider subscription expires and must be renewed."}) 
-    ExpiresAt?: Date;
-        
-    @Field({nullable: true, description: "UTC timestamp of the most recent successful subscription renewal."}) 
-    LastRenewedAt?: Date;
-        
-    @Field({nullable: true, description: "UTC timestamp of the most recent authenticated inbound notification received for this subscription."}) 
-    LastNotificationAt?: Date;
-        
-    @Field({nullable: true, description: "Lifecycle status of the inbound subscription: Pending, Active, Expiring, Expired, Error, or Disabled."}) 
-    @MaxLength(30)
-    Status?: string;
-        
-    @Field({nullable: true, description: "Most recent error encountered when creating, renewing, or processing notifications for this subscription."}) 
-    LastError?: string;
-        
-    @Field({nullable: true, description: "Provider-specific non-secret subscription configuration JSON conforming to ICommunicationSubscriptionConfiguration."}) 
-    Configuration?: string;
-        
-    @Field() 
-    _mj__CreatedAt: Date;
-        
-    @Field() 
-    _mj__UpdatedAt: Date;
-        
-    @Field({nullable: true}) 
-    @MaxLength(255)
-    CommunicationProvider?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(200)
-    Credential?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(100)
-    BaseMessageType?: string;
-        
-    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
-    ReadableFields___?: string[];
-        
-}
-
-//****************************************************************************
-// INPUT TYPE for MJ: Communication Subscriptions
-//****************************************************************************
-@InputType()
-export class CreateMJCommunicationSubscriptionInput {
-    @Field({ nullable: true })
-    ID?: string;
-
-    @Field({ nullable: true })
-    CommunicationProviderID?: string;
-
-    @Field({ nullable: true })
-    CredentialID: string | null;
-
-    @Field({ nullable: true })
-    BaseMessageTypeID?: string;
-
-    @Field({ nullable: true })
-    AddressOrMailbox?: string;
-
-    @Field({ nullable: true })
-    ProviderSubscriptionID: string | null;
-
-    @Field({ nullable: true })
-    WebhookCallbackURL: string | null;
-
-    @Field({ nullable: true })
-    ClientStateHash: string | null;
-
-    @Field({ nullable: true })
-    ExpiresAt: Date | null;
-
-    @Field({ nullable: true })
-    LastRenewedAt: Date | null;
-
-    @Field({ nullable: true })
-    LastNotificationAt: Date | null;
-
-    @Field({ nullable: true })
-    Status?: string;
-
-    @Field({ nullable: true })
-    LastError: string | null;
-
-    @Field({ nullable: true })
-    Configuration: string | null;
-
-    @Field(() => RestoreContextInput, { nullable: true })
-    RestoreContext___?: RestoreContextInput;
-}
-    
-
-//****************************************************************************
-// INPUT TYPE for MJ: Communication Subscriptions
-//****************************************************************************
-@InputType()
-export class UpdateMJCommunicationSubscriptionInput {
-    @Field()
-    ID: string;
-
-    @Field({ nullable: true })
-    CommunicationProviderID?: string;
-
-    @Field({ nullable: true })
-    CredentialID?: string | null;
-
-    @Field({ nullable: true })
-    BaseMessageTypeID?: string;
-
-    @Field({ nullable: true })
-    AddressOrMailbox?: string;
-
-    @Field({ nullable: true })
-    ProviderSubscriptionID?: string | null;
-
-    @Field({ nullable: true })
-    WebhookCallbackURL?: string | null;
-
-    @Field({ nullable: true })
-    ClientStateHash?: string | null;
-
-    @Field({ nullable: true })
-    ExpiresAt?: Date | null;
-
-    @Field({ nullable: true })
-    LastRenewedAt?: Date | null;
-
-    @Field({ nullable: true })
-    LastNotificationAt?: Date | null;
-
-    @Field({ nullable: true })
-    Status?: string;
-
-    @Field({ nullable: true })
-    LastError?: string | null;
-
-    @Field({ nullable: true })
-    Configuration?: string | null;
-
-    @Field(() => [KeyValuePairInput], { nullable: true })
-    OldValues___?: KeyValuePairInput[];
-
-    @Field(() => RestoreContextInput, { nullable: true })
-    RestoreContext___?: RestoreContextInput;
-}
-    
-//****************************************************************************
-// RESOLVER for MJ: Communication Subscriptions
-//****************************************************************************
-@ObjectType()
-export class RunMJCommunicationSubscriptionViewResult {
-    @Field(() => [MJCommunicationSubscription_])
-    Results: MJCommunicationSubscription_[];
-
-    @Field(() => String, {nullable: true})
-    UserViewRunID?: string;
-
-    @Field(() => Int, {nullable: true})
-    RowCount: number;
-
-    @Field(() => Int, {nullable: true})
-    TotalRowCount: number;
-
-    @Field(() => Int, {nullable: true})
-    ExecutionTime: number;
-
-    @Field({nullable: true})
-    ErrorMessage?: string;
-
-    @Field(() => Boolean, {nullable: false})
-    Success: boolean;
-}
-
-@Resolver(MJCommunicationSubscription_)
-export class MJCommunicationSubscriptionResolver extends ResolverBase {
-    @Query(() => RunMJCommunicationSubscriptionViewResult)
-    async RunMJCommunicationSubscriptionViewByID(@Arg('input', () => RunViewByIDInput) input: RunViewByIDInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
-        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
-        return super.RunViewByIDGeneric(input, provider, userPayload, pubSub);
-    }
-
-    @Query(() => RunMJCommunicationSubscriptionViewResult)
-    async RunMJCommunicationSubscriptionViewByName(@Arg('input', () => RunViewByNameInput) input: RunViewByNameInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
-        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
-        return super.RunViewByNameGeneric(input, provider, userPayload, pubSub);
-    }
-
-    @Query(() => RunMJCommunicationSubscriptionViewResult)
-    async RunMJCommunicationSubscriptionDynamicView(@Arg('input', () => RunDynamicViewInput) input: RunDynamicViewInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
-        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
-        input.EntityName = 'MJ: Communication Subscriptions';
-        return super.RunDynamicViewGeneric(input, provider, userPayload, pubSub);
-    }
-    @Query(() => MJCommunicationSubscription_, { nullable: true })
-    async MJCommunicationSubscription(@Arg('ID', () => String) ID: string, @Ctx() { userPayload, providers }: AppContext, @PubSub() pubSub: PubSubEngine): Promise<MJCommunicationSubscription_ | null> {
-        this.CheckUserReadPermissions('MJ: Communication Subscriptions', userPayload);
-        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
-        const sSQL = `SELECT * FROM ${provider.QuoteSchemaAndView(Metadata.Provider.ConfigData.MJCoreSchemaName, 'vwCommunicationSubscriptions')} WHERE ${provider.QuoteIdentifier('ID')}=${provider.BuildParameterPlaceholder(0)} ` + this.getRowLevelSecurityWhereClause(provider, 'MJ: Communication Subscriptions', userPayload, EntityPermissionType.Read, 'AND');
-        const rows = await provider.ExecuteSQL(sSQL, [ID], undefined, this.GetUserFromPayload(userPayload));
-        const result = await this.MapFieldNamesToCodeNames('MJ: Communication Subscriptions', rows && rows.length > 0 ? rows[0] : null, this.GetUserFromPayload(userPayload));
-        return result;
-    }
-    
-    @Mutation(() => MJCommunicationSubscription_)
-    async CreateMJCommunicationSubscription(
-        @Arg('input', () => CreateMJCommunicationSubscriptionInput) input: CreateMJCommunicationSubscriptionInput,
-        @Ctx() { providers, userPayload }: AppContext,
-        @PubSub() pubSub: PubSubEngine
-    ) {
-        const provider = GetReadWriteProvider(providers);
-        return this.CreateRecord('MJ: Communication Subscriptions', input, provider, userPayload, pubSub)
-    }
-        
-    @Mutation(() => MJCommunicationSubscription_)
-    async UpdateMJCommunicationSubscription(
-        @Arg('input', () => UpdateMJCommunicationSubscriptionInput) input: UpdateMJCommunicationSubscriptionInput,
-        @Ctx() { providers, userPayload }: AppContext,
-        @PubSub() pubSub: PubSubEngine
-    ) {
-        const provider = GetReadWriteProvider(providers);
-        return this.UpdateRecord('MJ: Communication Subscriptions', input, provider, userPayload, pubSub);
-    }
-    
-    @Mutation(() => MJCommunicationSubscription_)
-    async DeleteMJCommunicationSubscription(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
-        const provider = GetReadWriteProvider(providers);
-        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
-        return this.DeleteRecord('MJ: Communication Subscriptions', key, options, provider, userPayload, pubSub);
     }
     
 }
@@ -50584,184 +50262,6 @@ export class MJConversationDetailRatingResolver extends ResolverBase {
 }
 
 //****************************************************************************
-// ENTITY CLASS for MJ: Conversation Detail Source Types
-//****************************************************************************
-@ObjectType({ description: "Metadata-seeded lookup table identifying the originating channel or trigger type of a ConversationDetail turn." })
-export class MJConversationDetailSourceType_ {
-    @Field() 
-    @MaxLength(36)
-    ID: string;
-        
-    @Field({nullable: true, description: "Unique human-readable name for the conversation detail source type (e.g. Chat, Routine, Wake, Email, SMS)."}) 
-    @MaxLength(100)
-    Name?: string;
-        
-    @Field({nullable: true, description: "Description of when this source type is stamped on a conversation turn."}) 
-    @MaxLength(500)
-    Description?: string;
-        
-    @Field({nullable: true, description: "Optional Font Awesome icon class rendered beside turns of this source type in the conversation UI."}) 
-    @MaxLength(100)
-    IconClass?: string;
-        
-    @Field({nullable: true, description: "Optional link to MJ Comms CommunicationBaseMessageType when this source originates from a communications channel."}) 
-    @MaxLength(36)
-    CommunicationBaseMessageTypeID?: string;
-        
-    @Field() 
-    _mj__CreatedAt: Date;
-        
-    @Field() 
-    _mj__UpdatedAt: Date;
-        
-    @Field({nullable: true}) 
-    @MaxLength(100)
-    CommunicationBaseMessageType?: string;
-        
-    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
-    ReadableFields___?: string[];
-        
-}
-
-//****************************************************************************
-// INPUT TYPE for MJ: Conversation Detail Source Types
-//****************************************************************************
-@InputType()
-export class CreateMJConversationDetailSourceTypeInput {
-    @Field({ nullable: true })
-    ID?: string;
-
-    @Field({ nullable: true })
-    Name?: string;
-
-    @Field({ nullable: true })
-    Description: string | null;
-
-    @Field({ nullable: true })
-    IconClass: string | null;
-
-    @Field({ nullable: true })
-    CommunicationBaseMessageTypeID: string | null;
-
-    @Field(() => RestoreContextInput, { nullable: true })
-    RestoreContext___?: RestoreContextInput;
-}
-    
-
-//****************************************************************************
-// INPUT TYPE for MJ: Conversation Detail Source Types
-//****************************************************************************
-@InputType()
-export class UpdateMJConversationDetailSourceTypeInput {
-    @Field()
-    ID: string;
-
-    @Field({ nullable: true })
-    Name?: string;
-
-    @Field({ nullable: true })
-    Description?: string | null;
-
-    @Field({ nullable: true })
-    IconClass?: string | null;
-
-    @Field({ nullable: true })
-    CommunicationBaseMessageTypeID?: string | null;
-
-    @Field(() => [KeyValuePairInput], { nullable: true })
-    OldValues___?: KeyValuePairInput[];
-
-    @Field(() => RestoreContextInput, { nullable: true })
-    RestoreContext___?: RestoreContextInput;
-}
-    
-//****************************************************************************
-// RESOLVER for MJ: Conversation Detail Source Types
-//****************************************************************************
-@ObjectType()
-export class RunMJConversationDetailSourceTypeViewResult {
-    @Field(() => [MJConversationDetailSourceType_])
-    Results: MJConversationDetailSourceType_[];
-
-    @Field(() => String, {nullable: true})
-    UserViewRunID?: string;
-
-    @Field(() => Int, {nullable: true})
-    RowCount: number;
-
-    @Field(() => Int, {nullable: true})
-    TotalRowCount: number;
-
-    @Field(() => Int, {nullable: true})
-    ExecutionTime: number;
-
-    @Field({nullable: true})
-    ErrorMessage?: string;
-
-    @Field(() => Boolean, {nullable: false})
-    Success: boolean;
-}
-
-@Resolver(MJConversationDetailSourceType_)
-export class MJConversationDetailSourceTypeResolver extends ResolverBase {
-    @Query(() => RunMJConversationDetailSourceTypeViewResult)
-    async RunMJConversationDetailSourceTypeViewByID(@Arg('input', () => RunViewByIDInput) input: RunViewByIDInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
-        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
-        return super.RunViewByIDGeneric(input, provider, userPayload, pubSub);
-    }
-
-    @Query(() => RunMJConversationDetailSourceTypeViewResult)
-    async RunMJConversationDetailSourceTypeViewByName(@Arg('input', () => RunViewByNameInput) input: RunViewByNameInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
-        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
-        return super.RunViewByNameGeneric(input, provider, userPayload, pubSub);
-    }
-
-    @Query(() => RunMJConversationDetailSourceTypeViewResult)
-    async RunMJConversationDetailSourceTypeDynamicView(@Arg('input', () => RunDynamicViewInput) input: RunDynamicViewInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
-        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
-        input.EntityName = 'MJ: Conversation Detail Source Types';
-        return super.RunDynamicViewGeneric(input, provider, userPayload, pubSub);
-    }
-    @Query(() => MJConversationDetailSourceType_, { nullable: true })
-    async MJConversationDetailSourceType(@Arg('ID', () => String) ID: string, @Ctx() { userPayload, providers }: AppContext, @PubSub() pubSub: PubSubEngine): Promise<MJConversationDetailSourceType_ | null> {
-        this.CheckUserReadPermissions('MJ: Conversation Detail Source Types', userPayload);
-        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
-        const sSQL = `SELECT * FROM ${provider.QuoteSchemaAndView(Metadata.Provider.ConfigData.MJCoreSchemaName, 'vwConversationDetailSourceTypes')} WHERE ${provider.QuoteIdentifier('ID')}=${provider.BuildParameterPlaceholder(0)} ` + this.getRowLevelSecurityWhereClause(provider, 'MJ: Conversation Detail Source Types', userPayload, EntityPermissionType.Read, 'AND');
-        const rows = await provider.ExecuteSQL(sSQL, [ID], undefined, this.GetUserFromPayload(userPayload));
-        const result = await this.MapFieldNamesToCodeNames('MJ: Conversation Detail Source Types', rows && rows.length > 0 ? rows[0] : null, this.GetUserFromPayload(userPayload));
-        return result;
-    }
-    
-    @Mutation(() => MJConversationDetailSourceType_)
-    async CreateMJConversationDetailSourceType(
-        @Arg('input', () => CreateMJConversationDetailSourceTypeInput) input: CreateMJConversationDetailSourceTypeInput,
-        @Ctx() { providers, userPayload }: AppContext,
-        @PubSub() pubSub: PubSubEngine
-    ) {
-        const provider = GetReadWriteProvider(providers);
-        return this.CreateRecord('MJ: Conversation Detail Source Types', input, provider, userPayload, pubSub)
-    }
-        
-    @Mutation(() => MJConversationDetailSourceType_)
-    async UpdateMJConversationDetailSourceType(
-        @Arg('input', () => UpdateMJConversationDetailSourceTypeInput) input: UpdateMJConversationDetailSourceTypeInput,
-        @Ctx() { providers, userPayload }: AppContext,
-        @PubSub() pubSub: PubSubEngine
-    ) {
-        const provider = GetReadWriteProvider(providers);
-        return this.UpdateRecord('MJ: Conversation Detail Source Types', input, provider, userPayload, pubSub);
-    }
-    
-    @Mutation(() => MJConversationDetailSourceType_)
-    async DeleteMJConversationDetailSourceType(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
-        const provider = GetReadWriteProvider(providers);
-        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
-        return this.DeleteRecord('MJ: Conversation Detail Source Types', key, options, provider, userPayload, pubSub);
-    }
-    
-}
-
-//****************************************************************************
 // ENTITY CLASS for MJ: Conversation Details
 //****************************************************************************
 @ObjectType({ description: "Stores individual messages, responses, and interactions within a conversation, maintaining the complete dialogue history with timestamps." })
@@ -50885,18 +50385,6 @@ export class MJConversationDetail_ {
     @Field({nullable: true, description: "When a rerun of this message's turn replaced it (Regenerate or Save and resend while forking is off). A replaced row is kept for audit, is hidden from the user and is never sent to an agent. NULL means the row is live."}) 
     ReplacedAt?: Date;
         
-    @Field({nullable: true, description: "Server-set foreign key to ConversationDetailSourceType identifying the originating channel or trigger for this turn; NULL represents an ordinary interactive chat turn. Non-system client writes are rejected."}) 
-    @MaxLength(36)
-    SourceTypeID?: string;
-        
-    @Field({nullable: true, description: "Server-set optional foreign key to Entity identifying the record type referenced by SourceRecordID."}) 
-    @MaxLength(36)
-    SourceEntityID?: string;
-        
-    @Field({nullable: true, description: "Server-set identifier of the originating record (e.g. CommunicationLog ID, ScheduledJobRun ID, or AIAgentRun ID) that produced this turn."}) 
-    @MaxLength(450)
-    SourceRecordID?: string;
-        
     @Field({nullable: true}) 
     @MaxLength(255)
     Conversation?: string;
@@ -50928,14 +50416,6 @@ export class MJConversationDetail_ {
     @Field({nullable: true}) 
     @MaxLength(255)
     Branch?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(100)
-    SourceType?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(255)
-    SourceEntity?: string;
         
     @Field({nullable: true}) 
     @MaxLength(36)
@@ -51059,15 +50539,6 @@ export class CreateMJConversationDetailInput {
     @Field({ nullable: true })
     ReplacedAt: Date | null;
 
-    @Field({ nullable: true })
-    SourceTypeID: string | null;
-
-    @Field({ nullable: true })
-    SourceEntityID: string | null;
-
-    @Field({ nullable: true })
-    SourceRecordID: string | null;
-
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -51173,15 +50644,6 @@ export class UpdateMJConversationDetailInput {
 
     @Field({ nullable: true })
     ReplacedAt?: Date | null;
-
-    @Field({ nullable: true })
-    SourceTypeID?: string | null;
-
-    @Field({ nullable: true })
-    SourceEntityID?: string | null;
-
-    @Field({ nullable: true })
-    SourceRecordID?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -68693,6 +68155,187 @@ export class MJExternalDataSourceResolver extends ResolverBase {
 }
 
 //****************************************************************************
+// ENTITY CLASS for MJ: Feature Pipeline Rederivation Leases
+//****************************************************************************
+@ObjectType({ description: "The single-flight lease of a Feature Pipeline's budgeted re-derivation slice: one row per Record Process, held by the Process Run that re-derives stale Feature Values after a version change. Taken under the Predictive Studio: Lock Rederivation Lease Query, renewed every 60 s and before each batch, released at the end of the run; a lease not renewed for 15 minutes (database clock) may be taken by the next run. A run without the lease re-derives no stale value (Yielded)." })
+export class MJFeaturePipelineRederivationLease_ {
+    @Field() 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true, description: "The Feature Pipeline (MJ: Record Processes) whose re-derivation slice this lease holds; unique."}) 
+    @MaxLength(36)
+    RecordProcessID?: string;
+        
+    @Field({nullable: true, description: "The Process Run that holds (or last held) the lease."}) 
+    @MaxLength(36)
+    ProcessRunID?: string;
+        
+    @Field({nullable: true, description: "When the holding run took the lease (database clock, DbNow of the lock Query)."}) 
+    AcquiredAt?: Date;
+        
+    @Field({nullable: true, description: "When the holding run last renewed the lease (database clock); 15 minutes after it the lease has expired."}) 
+    RenewedAt?: Date;
+        
+    @Field({nullable: true, description: "When the holding run released the lease at its end (database clock); null while it is held."}) 
+    ReleasedAt?: Date;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Feature Pipeline Rederivation Leases
+//****************************************************************************
+@InputType()
+export class CreateMJFeaturePipelineRederivationLeaseInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    RecordProcessID?: string;
+
+    @Field({ nullable: true })
+    ProcessRunID?: string;
+
+    @Field({ nullable: true })
+    AcquiredAt?: Date;
+
+    @Field({ nullable: true })
+    RenewedAt?: Date;
+
+    @Field({ nullable: true })
+    ReleasedAt: Date | null;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Feature Pipeline Rederivation Leases
+//****************************************************************************
+@InputType()
+export class UpdateMJFeaturePipelineRederivationLeaseInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    RecordProcessID?: string;
+
+    @Field({ nullable: true })
+    ProcessRunID?: string;
+
+    @Field({ nullable: true })
+    AcquiredAt?: Date;
+
+    @Field({ nullable: true })
+    RenewedAt?: Date;
+
+    @Field({ nullable: true })
+    ReleasedAt?: Date | null;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Feature Pipeline Rederivation Leases
+//****************************************************************************
+@ObjectType()
+export class RunMJFeaturePipelineRederivationLeaseViewResult {
+    @Field(() => [MJFeaturePipelineRederivationLease_])
+    Results: MJFeaturePipelineRederivationLease_[];
+
+    @Field(() => String, {nullable: true})
+    UserViewRunID?: string;
+
+    @Field(() => Int, {nullable: true})
+    RowCount: number;
+
+    @Field(() => Int, {nullable: true})
+    TotalRowCount: number;
+
+    @Field(() => Int, {nullable: true})
+    ExecutionTime: number;
+
+    @Field({nullable: true})
+    ErrorMessage?: string;
+
+    @Field(() => Boolean, {nullable: false})
+    Success: boolean;
+}
+
+@Resolver(MJFeaturePipelineRederivationLease_)
+export class MJFeaturePipelineRederivationLeaseResolver extends ResolverBase {
+    @Query(() => RunMJFeaturePipelineRederivationLeaseViewResult)
+    async RunMJFeaturePipelineRederivationLeaseViewByID(@Arg('input', () => RunViewByIDInput) input: RunViewByIDInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        return super.RunViewByIDGeneric(input, provider, userPayload, pubSub);
+    }
+
+    @Query(() => RunMJFeaturePipelineRederivationLeaseViewResult)
+    async RunMJFeaturePipelineRederivationLeaseViewByName(@Arg('input', () => RunViewByNameInput) input: RunViewByNameInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        return super.RunViewByNameGeneric(input, provider, userPayload, pubSub);
+    }
+
+    @Query(() => RunMJFeaturePipelineRederivationLeaseViewResult)
+    async RunMJFeaturePipelineRederivationLeaseDynamicView(@Arg('input', () => RunDynamicViewInput) input: RunDynamicViewInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        input.EntityName = 'MJ: Feature Pipeline Rederivation Leases';
+        return super.RunDynamicViewGeneric(input, provider, userPayload, pubSub);
+    }
+    @Query(() => MJFeaturePipelineRederivationLease_, { nullable: true })
+    async MJFeaturePipelineRederivationLease(@Arg('ID', () => String) ID: string, @Ctx() { userPayload, providers }: AppContext, @PubSub() pubSub: PubSubEngine): Promise<MJFeaturePipelineRederivationLease_ | null> {
+        this.CheckUserReadPermissions('MJ: Feature Pipeline Rederivation Leases', userPayload);
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        const sSQL = `SELECT * FROM ${provider.QuoteSchemaAndView(Metadata.Provider.ConfigData.MJCoreSchemaName, 'vwFeaturePipelineRederivationLeases')} WHERE ${provider.QuoteIdentifier('ID')}=${provider.BuildParameterPlaceholder(0)} ` + this.getRowLevelSecurityWhereClause(provider, 'MJ: Feature Pipeline Rederivation Leases', userPayload, EntityPermissionType.Read, 'AND');
+        const rows = await provider.ExecuteSQL(sSQL, [ID], undefined, this.GetUserFromPayload(userPayload));
+        const result = await this.MapFieldNamesToCodeNames('MJ: Feature Pipeline Rederivation Leases', rows && rows.length > 0 ? rows[0] : null, this.GetUserFromPayload(userPayload));
+        return result;
+    }
+    
+    @Mutation(() => MJFeaturePipelineRederivationLease_)
+    async CreateMJFeaturePipelineRederivationLease(
+        @Arg('input', () => CreateMJFeaturePipelineRederivationLeaseInput) input: CreateMJFeaturePipelineRederivationLeaseInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Feature Pipeline Rederivation Leases', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJFeaturePipelineRederivationLease_)
+    async UpdateMJFeaturePipelineRederivationLease(
+        @Arg('input', () => UpdateMJFeaturePipelineRederivationLeaseInput) input: UpdateMJFeaturePipelineRederivationLeaseInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Feature Pipeline Rederivation Leases', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJFeaturePipelineRederivationLease_)
+    async DeleteMJFeaturePipelineRederivationLease(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Feature Pipeline Rederivation Leases', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
 // ENTITY CLASS for MJ: Feature Pipeline Types
 //****************************************************************************
 @ObjectType({ description: "The catalog of Feature Pipeline types. Each type names the driver that turns one record's context into its output values: LLM runs a prompt, and further types (such as Decision) run other kinds of model. A pipeline names its type in DataFeatureSpec.PipelineType, and a spec without one is an LLM pipeline." })
@@ -69672,6 +69315,13 @@ export class MJFeatureValue_ {
     @Field(() => Boolean, {nullable: true, description: "Model rows: true when the record was in the model's training snapshot, so its score is optimistic."}) 
     InTraining?: boolean;
         
+    @Field({nullable: true, description: "End of the instant range in which this value is the record's value of the feature (exclusive); NULL while it is the open (current) value. Set by the Feature Pipelines write path when a later value of the same identity is recorded, or when a Human value is retired. Maintained for Pipeline and Human rows only; Model rows are keyed by their scoring as-of instant and never closed."}) 
+    EffectiveTo?: Date;
+        
+    @Field({nullable: true, description: "Human rows: the user who entered the value (the user of the record's newest Record Change when the entity tracks record changes); NULL when unknown and on every other row."}) 
+    @MaxLength(36)
+    SourceUserID?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(255)
     RecordProcess?: string;
@@ -69699,6 +69349,10 @@ export class MJFeatureValue_ {
     @Field({nullable: true}) 
     @MaxLength(255)
     MLModelScoringBinding?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    SourceUser?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -69809,6 +69463,12 @@ export class CreateMJFeatureValueInput {
     @Field(() => Boolean, { nullable: true })
     InTraining: boolean | null;
 
+    @Field({ nullable: true })
+    EffectiveTo: Date | null;
+
+    @Field({ nullable: true })
+    SourceUserID: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -69917,6 +69577,12 @@ export class UpdateMJFeatureValueInput {
 
     @Field(() => Boolean, { nullable: true })
     InTraining?: boolean | null;
+
+    @Field({ nullable: true })
+    EffectiveTo?: Date | null;
+
+    @Field({ nullable: true })
+    SourceUserID?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -70044,39 +69710,6 @@ export class MJFieldSuggestion_ {
     @Field() 
     _mj__UpdatedAt: Date;
         
-    @Field({nullable: true, description: "Server-stamped immutable UUID grouping multiple field suggestions targeting the same record so they can be accepted or rejected atomically."}) 
-    @MaxLength(36)
-    SuggestionGroupID?: string;
-        
-    @Field({nullable: true, description: "Polymorphic foreign key to Entity identifying the source record (e.g. TranscriptSegment, CommunicationLog, ConversationDetail) referenced as supporting evidence."}) 
-    @MaxLength(36)
-    EvidenceEntityID?: string;
-        
-    @Field({nullable: true, description: "Primary key of the evidence record in EvidenceEntityID; checked server-side against the viewer's read permissions before rendering any supporting passage."}) 
-    @MaxLength(450)
-    EvidenceRecordID?: string;
-        
-    @Field({nullable: true, description: "Opaque positional locator only (e.g. segment ID, character offsets, or millisecond range) pointing into the evidence record; MUST NEVER store copied source text."}) 
-    @MaxLength(500)
-    EvidencePassageRef?: string;
-        
-    @Field({nullable: true, description: "Serialized value of the target field captured immediately prior to applying this suggestion so applied changes can be undone cleanly; gated by the target field's Field-Level Security on read."}) 
-    PreviousValue?: string;
-        
-    @Field({nullable: true, description: "UTC timestamp when this suggestion was applied (either accepted manually or auto-applied)."}) 
-    AppliedAt?: Date;
-        
-    @Field({nullable: true, description: "User who accepted or whose auto-apply policy authorized applying this suggestion."}) 
-    @MaxLength(36)
-    AppliedByUserID?: string;
-        
-    @Field({nullable: true, description: "UTC timestamp when a previously applied suggestion was undone and the previous field value restored."}) 
-    UndoneAt?: Date;
-        
-    @Field({nullable: true, description: "User who initiated undoing this previously applied suggestion."}) 
-    @MaxLength(36)
-    UndoneByUserID?: string;
-        
     @Field({nullable: true}) 
     @MaxLength(36)
     CommentTypeID?: string;
@@ -70194,18 +69827,6 @@ export class MJFieldSuggestion_ {
     @MaxLength(255)
     AIPromptRun?: string;
         
-    @Field({nullable: true}) 
-    @MaxLength(255)
-    EvidenceEntity?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(100)
-    AppliedByUser?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(100)
-    UndoneByUser?: string;
-        
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
         
@@ -70233,33 +69854,6 @@ export class CreateMJFieldSuggestionInput {
 
     @Field({ nullable: true })
     AIPromptRunID: string | null;
-
-    @Field({ nullable: true })
-    SuggestionGroupID: string | null;
-
-    @Field({ nullable: true })
-    EvidenceEntityID: string | null;
-
-    @Field({ nullable: true })
-    EvidenceRecordID: string | null;
-
-    @Field({ nullable: true })
-    EvidencePassageRef: string | null;
-
-    @Field({ nullable: true })
-    PreviousValue: string | null;
-
-    @Field({ nullable: true })
-    AppliedAt: Date | null;
-
-    @Field({ nullable: true })
-    AppliedByUserID: string | null;
-
-    @Field({ nullable: true })
-    UndoneAt: Date | null;
-
-    @Field({ nullable: true })
-    UndoneByUserID: string | null;
 
     @Field({ nullable: true })
     CommentTypeID?: string;
@@ -70378,33 +69972,6 @@ export class UpdateMJFieldSuggestionInput {
 
     @Field({ nullable: true })
     AIPromptRunID?: string | null;
-
-    @Field({ nullable: true })
-    SuggestionGroupID?: string | null;
-
-    @Field({ nullable: true })
-    EvidenceEntityID?: string | null;
-
-    @Field({ nullable: true })
-    EvidenceRecordID?: string | null;
-
-    @Field({ nullable: true })
-    EvidencePassageRef?: string | null;
-
-    @Field({ nullable: true })
-    PreviousValue?: string | null;
-
-    @Field({ nullable: true })
-    AppliedAt?: Date | null;
-
-    @Field({ nullable: true })
-    AppliedByUserID?: string | null;
-
-    @Field({ nullable: true })
-    UndoneAt?: Date | null;
-
-    @Field({ nullable: true })
-    UndoneByUserID?: string | null;
 
     @Field({ nullable: true })
     CommentTypeID?: string;
@@ -82501,6 +82068,203 @@ export class MJMLAlgorithmResolver extends ResolverBase {
 }
 
 //****************************************************************************
+// ENTITY CLASS for MJ: ML Build Approval Claims
+//****************************************************************************
+@ObjectType({ description: "The atomic claim a Model Development Agent run takes on an approved build request (MJ: AI Agent Requests) before it dispatches the Pipeline Builder: one row per request (unique), created only by BuildApprovalClaims.Claim and changed only by BuildApprovalClaims.Settle. The row is kept whatever the build does, a failure or a crash included, so one approval starts at most one build and another build needs a new approval." })
+export class MJMLBuildApprovalClaim_ {
+    @Field() 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true, description: "The approved build request this claim consumes; unique, so a request is claimed once."}) 
+    @MaxLength(36)
+    AgentRequestID?: string;
+        
+    @Field({nullable: true, description: "The Model Development Agent run that took the claim and alone dispatches the build."}) 
+    @MaxLength(36)
+    ClaimingAgentRunID?: string;
+        
+    @Field({nullable: true, description: "SHA-256 (hex) of the canonical plan payload the approval was for (AgentControlPath.PlanHash)."}) 
+    @MaxLength(64)
+    PlanHash?: string;
+        
+    @Field({nullable: true, description: "When the claim was taken (database clock)."}) 
+    ClaimedAt?: Date;
+        
+    @Field({nullable: true, description: "claimed (the build was dispatched or is about to be; still claimed after a crash), built (the build ran) or failed (the build failed)."}) 
+    @MaxLength(20)
+    Outcome?: string;
+        
+    @Field({nullable: true, description: "The ID of the training pipeline the build created, when it created one: a provenance record with no foreign key, kept when that pipeline is later deleted (the claim and its consumed approval outlive the build)."}) 
+    @MaxLength(36)
+    MLTrainingPipelineID?: string;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    ClaimingAgentRun?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: ML Build Approval Claims
+//****************************************************************************
+@InputType()
+export class CreateMJMLBuildApprovalClaimInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    AgentRequestID?: string;
+
+    @Field({ nullable: true })
+    ClaimingAgentRunID?: string;
+
+    @Field({ nullable: true })
+    PlanHash?: string;
+
+    @Field({ nullable: true })
+    ClaimedAt?: Date;
+
+    @Field({ nullable: true })
+    Outcome?: string;
+
+    @Field({ nullable: true })
+    MLTrainingPipelineID: string | null;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: ML Build Approval Claims
+//****************************************************************************
+@InputType()
+export class UpdateMJMLBuildApprovalClaimInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    AgentRequestID?: string;
+
+    @Field({ nullable: true })
+    ClaimingAgentRunID?: string;
+
+    @Field({ nullable: true })
+    PlanHash?: string;
+
+    @Field({ nullable: true })
+    ClaimedAt?: Date;
+
+    @Field({ nullable: true })
+    Outcome?: string;
+
+    @Field({ nullable: true })
+    MLTrainingPipelineID?: string | null;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: ML Build Approval Claims
+//****************************************************************************
+@ObjectType()
+export class RunMJMLBuildApprovalClaimViewResult {
+    @Field(() => [MJMLBuildApprovalClaim_])
+    Results: MJMLBuildApprovalClaim_[];
+
+    @Field(() => String, {nullable: true})
+    UserViewRunID?: string;
+
+    @Field(() => Int, {nullable: true})
+    RowCount: number;
+
+    @Field(() => Int, {nullable: true})
+    TotalRowCount: number;
+
+    @Field(() => Int, {nullable: true})
+    ExecutionTime: number;
+
+    @Field({nullable: true})
+    ErrorMessage?: string;
+
+    @Field(() => Boolean, {nullable: false})
+    Success: boolean;
+}
+
+@Resolver(MJMLBuildApprovalClaim_)
+export class MJMLBuildApprovalClaimResolver extends ResolverBase {
+    @Query(() => RunMJMLBuildApprovalClaimViewResult)
+    async RunMJMLBuildApprovalClaimViewByID(@Arg('input', () => RunViewByIDInput) input: RunViewByIDInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        return super.RunViewByIDGeneric(input, provider, userPayload, pubSub);
+    }
+
+    @Query(() => RunMJMLBuildApprovalClaimViewResult)
+    async RunMJMLBuildApprovalClaimViewByName(@Arg('input', () => RunViewByNameInput) input: RunViewByNameInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        return super.RunViewByNameGeneric(input, provider, userPayload, pubSub);
+    }
+
+    @Query(() => RunMJMLBuildApprovalClaimViewResult)
+    async RunMJMLBuildApprovalClaimDynamicView(@Arg('input', () => RunDynamicViewInput) input: RunDynamicViewInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        input.EntityName = 'MJ: ML Build Approval Claims';
+        return super.RunDynamicViewGeneric(input, provider, userPayload, pubSub);
+    }
+    @Query(() => MJMLBuildApprovalClaim_, { nullable: true })
+    async MJMLBuildApprovalClaim(@Arg('ID', () => String) ID: string, @Ctx() { userPayload, providers }: AppContext, @PubSub() pubSub: PubSubEngine): Promise<MJMLBuildApprovalClaim_ | null> {
+        this.CheckUserReadPermissions('MJ: ML Build Approval Claims', userPayload);
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        const sSQL = `SELECT * FROM ${provider.QuoteSchemaAndView(Metadata.Provider.ConfigData.MJCoreSchemaName, 'vwMLBuildApprovalClaims')} WHERE ${provider.QuoteIdentifier('ID')}=${provider.BuildParameterPlaceholder(0)} ` + this.getRowLevelSecurityWhereClause(provider, 'MJ: ML Build Approval Claims', userPayload, EntityPermissionType.Read, 'AND');
+        const rows = await provider.ExecuteSQL(sSQL, [ID], undefined, this.GetUserFromPayload(userPayload));
+        const result = await this.MapFieldNamesToCodeNames('MJ: ML Build Approval Claims', rows && rows.length > 0 ? rows[0] : null, this.GetUserFromPayload(userPayload));
+        return result;
+    }
+    
+    @Mutation(() => MJMLBuildApprovalClaim_)
+    async CreateMJMLBuildApprovalClaim(
+        @Arg('input', () => CreateMJMLBuildApprovalClaimInput) input: CreateMJMLBuildApprovalClaimInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: ML Build Approval Claims', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJMLBuildApprovalClaim_)
+    async UpdateMJMLBuildApprovalClaim(
+        @Arg('input', () => UpdateMJMLBuildApprovalClaimInput) input: UpdateMJMLBuildApprovalClaimInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: ML Build Approval Claims', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJMLBuildApprovalClaim_)
+    async DeleteMJMLBuildApprovalClaim(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: ML Build Approval Claims', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
 // ENTITY CLASS for MJ: ML Evaluation Protocols
 //****************************************************************************
 @ObjectType({ description: "An Evaluation Protocol: the grading rules of a pipeline, saved before any candidate trains — the locked holdout, inner validation, primary proper score, fixed baselines, calibration, intervals, promotion rule and the three allowed outcomes (model, keep-simple-baseline, no-signal), the leakage audit, slices and budgets. Every training run references the exact version it was graded under. Versions are immutable rows; editing inserts the next version. Replaces the ValidationStrategy and LeakageGuard JSON of ML Training Pipelines." })
@@ -85113,6 +84877,218 @@ export class MJMLScoringRunResolver extends ResolverBase {
         const provider = GetReadWriteProvider(providers);
         const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
         return this.DeleteRecord('MJ: ML Scoring Runs', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: ML Search Strategy Comparisons
+//****************************************************************************
+@ObjectType({ description: "Equal-cost paired comparison ledger between a guided search strategy (bayesian or successive-halving) and seeded random search across W1-signal and scenario C1. A guided protocol is accepted only when referencing a row with Passed = 1." })
+export class MJMLSearchStrategyComparison_ {
+    @Field({description: "Primary key of the search-strategy comparison record."}) 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true, description: "Guided search method compared against seeded random search: bayesian or successive-halving."}) 
+    @MaxLength(40)
+    Method?: string;
+        
+    @Field(() => Float, {nullable: true, description: "Equal-cost compute budget (seconds per arm) allocated to both the guided method and the seeded random baseline."}) 
+    ComputeBudgetSecondsPerArm?: number;
+        
+    @Field({nullable: true, description: "JSON array of {Dataset, Seeds} entries documenting the datasets and random seeds evaluated (must include W1-signal and C1)."}) 
+    Datasets?: string;
+        
+    @Field({nullable: true, description: "JSON map from dataset name to PairedComparison ({value, ci, beats}) comparing the guided method against seeded random search."}) 
+    PairedDifference?: string;
+        
+    @Field(() => Float, {nullable: true, description: "Minimum of the paired lower bounds (ci[0]) across W1-signal and C1; never an average."}) 
+    LowerBoundMin?: number;
+        
+    @Field(() => Boolean, {nullable: true, description: "Computed server-side as LowerBoundMin > 0; client writes supplying a different value are refused."}) 
+    Passed?: boolean;
+        
+    @Field({nullable: true, description: "Timestamp when the paired comparison was recorded."}) 
+    ComparedAt?: Date;
+        
+    @Field({nullable: true, description: "User who recorded or initiated the search-strategy comparison."}) 
+    @MaxLength(36)
+    ComparedByUserID?: string;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    ComparedByUser?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: ML Search Strategy Comparisons
+//****************************************************************************
+@InputType()
+export class CreateMJMLSearchStrategyComparisonInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    Method?: string;
+
+    @Field(() => Float, { nullable: true })
+    ComputeBudgetSecondsPerArm?: number;
+
+    @Field({ nullable: true })
+    Datasets?: string;
+
+    @Field({ nullable: true })
+    PairedDifference?: string;
+
+    @Field(() => Float, { nullable: true })
+    LowerBoundMin?: number;
+
+    @Field(() => Boolean, { nullable: true })
+    Passed?: boolean;
+
+    @Field({ nullable: true })
+    ComparedAt?: Date;
+
+    @Field({ nullable: true })
+    ComparedByUserID?: string;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: ML Search Strategy Comparisons
+//****************************************************************************
+@InputType()
+export class UpdateMJMLSearchStrategyComparisonInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    Method?: string;
+
+    @Field(() => Float, { nullable: true })
+    ComputeBudgetSecondsPerArm?: number;
+
+    @Field({ nullable: true })
+    Datasets?: string;
+
+    @Field({ nullable: true })
+    PairedDifference?: string;
+
+    @Field(() => Float, { nullable: true })
+    LowerBoundMin?: number;
+
+    @Field(() => Boolean, { nullable: true })
+    Passed?: boolean;
+
+    @Field({ nullable: true })
+    ComparedAt?: Date;
+
+    @Field({ nullable: true })
+    ComparedByUserID?: string;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: ML Search Strategy Comparisons
+//****************************************************************************
+@ObjectType()
+export class RunMJMLSearchStrategyComparisonViewResult {
+    @Field(() => [MJMLSearchStrategyComparison_])
+    Results: MJMLSearchStrategyComparison_[];
+
+    @Field(() => String, {nullable: true})
+    UserViewRunID?: string;
+
+    @Field(() => Int, {nullable: true})
+    RowCount: number;
+
+    @Field(() => Int, {nullable: true})
+    TotalRowCount: number;
+
+    @Field(() => Int, {nullable: true})
+    ExecutionTime: number;
+
+    @Field({nullable: true})
+    ErrorMessage?: string;
+
+    @Field(() => Boolean, {nullable: false})
+    Success: boolean;
+}
+
+@Resolver(MJMLSearchStrategyComparison_)
+export class MJMLSearchStrategyComparisonResolver extends ResolverBase {
+    @Query(() => RunMJMLSearchStrategyComparisonViewResult)
+    async RunMJMLSearchStrategyComparisonViewByID(@Arg('input', () => RunViewByIDInput) input: RunViewByIDInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        return super.RunViewByIDGeneric(input, provider, userPayload, pubSub);
+    }
+
+    @Query(() => RunMJMLSearchStrategyComparisonViewResult)
+    async RunMJMLSearchStrategyComparisonViewByName(@Arg('input', () => RunViewByNameInput) input: RunViewByNameInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        return super.RunViewByNameGeneric(input, provider, userPayload, pubSub);
+    }
+
+    @Query(() => RunMJMLSearchStrategyComparisonViewResult)
+    async RunMJMLSearchStrategyComparisonDynamicView(@Arg('input', () => RunDynamicViewInput) input: RunDynamicViewInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        input.EntityName = 'MJ: ML Search Strategy Comparisons';
+        return super.RunDynamicViewGeneric(input, provider, userPayload, pubSub);
+    }
+    @Query(() => MJMLSearchStrategyComparison_, { nullable: true })
+    async MJMLSearchStrategyComparison(@Arg('ID', () => String) ID: string, @Ctx() { userPayload, providers }: AppContext, @PubSub() pubSub: PubSubEngine): Promise<MJMLSearchStrategyComparison_ | null> {
+        this.CheckUserReadPermissions('MJ: ML Search Strategy Comparisons', userPayload);
+        const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+        const sSQL = `SELECT * FROM ${provider.QuoteSchemaAndView(Metadata.Provider.ConfigData.MJCoreSchemaName, 'vwMLSearchStrategyComparisons')} WHERE ${provider.QuoteIdentifier('ID')}=${provider.BuildParameterPlaceholder(0)} ` + this.getRowLevelSecurityWhereClause(provider, 'MJ: ML Search Strategy Comparisons', userPayload, EntityPermissionType.Read, 'AND');
+        const rows = await provider.ExecuteSQL(sSQL, [ID], undefined, this.GetUserFromPayload(userPayload));
+        const result = await this.MapFieldNamesToCodeNames('MJ: ML Search Strategy Comparisons', rows && rows.length > 0 ? rows[0] : null, this.GetUserFromPayload(userPayload));
+        return result;
+    }
+    
+    @Mutation(() => MJMLSearchStrategyComparison_)
+    async CreateMJMLSearchStrategyComparison(
+        @Arg('input', () => CreateMJMLSearchStrategyComparisonInput) input: CreateMJMLSearchStrategyComparisonInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: ML Search Strategy Comparisons', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJMLSearchStrategyComparison_)
+    async UpdateMJMLSearchStrategyComparison(
+        @Arg('input', () => UpdateMJMLSearchStrategyComparisonInput) input: UpdateMJMLSearchStrategyComparisonInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: ML Search Strategy Comparisons', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJMLSearchStrategyComparison_)
+    async DeleteMJMLSearchStrategyComparison(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: ML Search Strategy Comparisons', key, options, provider, userPayload, pubSub);
     }
     
 }
