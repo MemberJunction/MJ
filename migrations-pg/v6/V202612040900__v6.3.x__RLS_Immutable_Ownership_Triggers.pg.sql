@@ -526,13 +526,20 @@ FOR EACH ROW
 EXECUTE FUNCTION __mj."trgNotetakerNote_ImmutableOwnership_func"();
 
 -- Revoke PUBLIC EXECUTE on any pre-existing RLS SECURITY DEFINER helpers immediately on upgrade
--- (pairs with RLS_RULE_HASH_FORMAT_VERSION = 'v4-helper-acl' in ReconcileRLSEnforcement).
+-- AND immediately re-grant EXECUTE to mj_rls_bypass, cdp_* roles, and roles holding table DML
+-- privileges on the policy's protected table (mirroring PostgreSQLRLSEnforcementDriver), so
+-- existing v3 deployments never suffer a permission-denied outage before `mj rls reconcile` runs.
 DO $mj_rls_revoke$
 DECLARE
     fn_rec RECORD;
+    v_grantee RECORD;
+    v_has_policy_dep BOOLEAN;
 BEGIN
     FOR fn_rec IN
-        SELECT n.nspname, p.proname, pg_catalog.pg_get_function_identity_arguments(p.oid) AS args
+        SELECT p.oid AS fn_oid,
+               n.nspname,
+               p.proname,
+               pg_catalog.pg_get_function_identity_arguments(p.oid) AS args
         FROM pg_catalog.pg_proc p
         JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
         WHERE n.nspname = '__mj'
@@ -544,6 +551,74 @@ BEGIN
             fn_rec.proname,
             fn_rec.args
         );
+
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') THEN
+            EXECUTE format(
+                'GRANT EXECUTE ON FUNCTION %I.%I(%s) TO %I',
+                fn_rec.nspname,
+                fn_rec.proname,
+                fn_rec.args,
+                'mj_rls_bypass'
+            );
+        END IF;
+
+        SELECT EXISTS (
+            SELECT 1
+            FROM pg_catalog.pg_depend dep
+            WHERE dep.classid = 'pg_catalog.pg_policy'::regclass
+              AND dep.refclassid = 'pg_catalog.pg_proc'::regclass
+              AND dep.refobjid = fn_rec.fn_oid
+        ) INTO v_has_policy_dep;
+
+        FOR v_grantee IN
+            SELECT DISTINCT r.rolname
+            FROM pg_catalog.pg_roles r
+            WHERE r.rolname NOT LIKE 'pg_%'
+              AND (
+                  r.rolname IN ('cdp_UI', 'cdp_Developer', 'cdp_Integration')
+                  OR (
+                      v_has_policy_dep
+                      AND EXISTS (
+                          SELECT 1
+                          FROM pg_catalog.pg_policy pol
+                          JOIN pg_catalog.pg_depend dep
+                            ON dep.classid = 'pg_catalog.pg_policy'::regclass
+                           AND dep.objid = pol.oid
+                           AND dep.refclassid = 'pg_catalog.pg_proc'::regclass
+                           AND dep.refobjid = fn_rec.fn_oid
+                          WHERE has_table_privilege(r.oid, pol.polrelid, 'SELECT')
+                             OR has_table_privilege(r.oid, pol.polrelid, 'INSERT')
+                             OR has_table_privilege(r.oid, pol.polrelid, 'UPDATE')
+                             OR has_table_privilege(r.oid, pol.polrelid, 'DELETE')
+                      )
+                  )
+                  OR (
+                      NOT v_has_policy_dep
+                      AND EXISTS (
+                          SELECT 1
+                          FROM pg_catalog.pg_policy pol
+                          JOIN pg_catalog.pg_class c ON c.oid = pol.polrelid
+                          JOIN pg_catalog.pg_namespace ns ON ns.oid = c.relnamespace
+                          WHERE ns.nspname = '__mj'
+                            AND pol.polname LIKE 'pol_rls_%'
+                            AND (
+                                has_table_privilege(r.oid, pol.polrelid, 'SELECT')
+                                OR has_table_privilege(r.oid, pol.polrelid, 'INSERT')
+                                OR has_table_privilege(r.oid, pol.polrelid, 'UPDATE')
+                                OR has_table_privilege(r.oid, pol.polrelid, 'DELETE')
+                            )
+                      )
+                  )
+              )
+        LOOP
+            EXECUTE format(
+                'GRANT EXECUTE ON FUNCTION %I.%I(%s) TO %I',
+                fn_rec.nspname,
+                fn_rec.proname,
+                fn_rec.args,
+                v_grantee.rolname
+            );
+        END LOOP;
     END LOOP;
 END;
 $mj_rls_revoke$;

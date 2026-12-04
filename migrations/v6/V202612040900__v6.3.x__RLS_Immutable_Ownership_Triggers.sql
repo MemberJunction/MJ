@@ -44,7 +44,7 @@ BEGIN
 
     -- On field-anchored conversations, non-owners may only update resolution/status columns.
     DECLARE @callerUserId NVARCHAR(4000) = LOWER(COALESCE(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.user_id')), N''));
-    DECLARE @rlsPolicyCount INT = (SELECT COUNT(*) FROM sys.security_policies WHERE name = N'sp_rls_conversation' AND is_enabled = 1);
+    DECLARE @rlsPolicyCount INT = (SELECT COUNT(*) FROM sys.security_policies WHERE LOWER(name) = N'sp_rls_conversation' AND is_enabled = 1);
     IF EXISTS (
         SELECT 1
         FROM inserted i
