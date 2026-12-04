@@ -113,6 +113,27 @@ describe('GetAgentIcons', () => {
         await GetAgentIcons({ ...agent, LogoURL: 'https://cdn.example.org/b.png' }, { FetchFn: fetchFn });
         expect(fetchFn).toHaveBeenCalledTimes(2);
     });
+
+    it('makes the icons again after 5 minutes when the logo download failed', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        const warn = vi.spyOn(core, 'LogWarning').mockImplementation(() => undefined);
+        try {
+            const png = (await mjIcons()).Color;
+            const fetchFn = vi.fn(async () => new Response(png, { headers: { 'content-type': 'image/png' } }));
+            fetchFn.mockResolvedValueOnce(new Response('down', { status: 503 }));
+            const agent = request({ AgentID: 'AAAAAAAA-0000-0000-0000-0000000000BB', LogoURL: 'https://cdn.example.org/flaky.png', IconClass: 'fa-solid fa-hammer' });
+            expect((await GetAgentIcons(agent, { FetchFn: fetchFn })).Source).toBe('FontAwesome');
+            expect((await GetAgentIcons(agent, { FetchFn: fetchFn })).Source).toBe('FontAwesome');
+            expect(fetchFn).toHaveBeenCalledTimes(1);
+            vi.setSystemTime(Date.now() + 5 * 60 * 1000 + 1);
+            expect((await GetAgentIcons(agent, { FetchFn: fetchFn })).Source).toBe('Logo');
+            expect(fetchFn).toHaveBeenCalledTimes(2);
+            expect(warn).toHaveBeenCalled();
+        } finally {
+            warn.mockRestore();
+            vi.useRealTimers();
+        }
+    });
 });
 
 describe('DefaultAgentIcons', () => {

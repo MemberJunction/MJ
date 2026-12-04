@@ -43,6 +43,12 @@ const COLOR_GLYPH_SIZE = 112;
 /** The outline glyph keeps a 2 px margin in the 32 px outline icon, so Teams does not cut its edges. */
 const OUTLINE_MARGIN = 2;
 
+/** A degraded icon is kept 5 minutes: a dead logo host is not asked on every icon request, and a wrong icon does not live long. */
+const DEGRADED_ICON_TTL_MS = 5 * 60 * 1000;
+
+/** The source order of the icon rule, best first. */
+const SOURCE_RANK: Readonly<Record<AgentIconSource, number>> = { Logo: 0, FontAwesome: 1, MJ: 2 };
+
 interface Glyph {
     ViewBox: string;
     Body: string;
@@ -64,7 +70,10 @@ export async function MakeAgentIcons(request: AgentIconRequest, options: LogoRea
     }
 }
 
-/** The icons of an agent, made again only when {@link AgentIconCacheKey} changes. */
+/**
+ * The icons of an agent, made again when {@link AgentIconCacheKey} changes. Icons from a lower source
+ * than the request asks for (for example, the logo download failed) are made again after 5 minutes.
+ */
 export function GetAgentIcons(request: AgentIconRequest, options: LogoReadOptions = {}): Promise<AgentIcons> {
     return AgentIconCache.Instance.Get(request, () => MakeAgentIcons(request, options));
 }
@@ -103,18 +112,42 @@ class AgentIconCache extends BaseSingleton<AgentIconCache> {
         return super.getInstance<AgentIconCache>();
     }
 
-    private readonly entries = new UUIDMap<{ Key: string; Icons: Promise<AgentIcons> }>();
+    private readonly entries = new UUIDMap<IconCacheEntry>();
 
     public Get(request: AgentIconRequest, make: () => Promise<AgentIcons>): Promise<AgentIcons> {
         const key = AgentIconCacheKey(request);
         const entry = this.entries.Get(request.AgentID);
-        if (entry?.Key === key) {
+        if (entry?.Key === key && !this.isExpired(entry)) {
             return entry.Icons;
         }
-        const icons = make();
-        this.entries.Set(request.AgentID, { Key: key, Icons: icons });
-        return icons;
+        const newEntry: IconCacheEntry = { Key: key, Icons: make(), MadeAt: Date.now(), Degraded: false };
+        void newEntry.Icons.then(
+            (icons) => { newEntry.Degraded = SOURCE_RANK[icons.Source] > SOURCE_RANK[bestSource(request)]; },
+            () => { newEntry.Degraded = true; },
+        );
+        this.entries.Set(request.AgentID, newEntry);
+        return newEntry.Icons;
     }
+
+    private isExpired(entry: IconCacheEntry): boolean {
+        return entry.Degraded && Date.now() - entry.MadeAt >= DEGRADED_ICON_TTL_MS;
+    }
+}
+
+/** A cached icon Promise, when it was made, and whether its result came from a lower source than asked for. */
+interface IconCacheEntry {
+    Key: string;
+    Icons: Promise<AgentIcons>;
+    MadeAt: number;
+    Degraded: boolean;
+}
+
+/** The best source the request can give: the logo, else the icon class, else the MJ icons. */
+function bestSource(request: AgentIconRequest): AgentIconSource {
+    if (request.LogoURL?.trim()) {
+        return 'Logo';
+    }
+    return request.IconClass?.trim() ? 'FontAwesome' : 'MJ';
 }
 
 async function iconsFromLogo(request: AgentIconRequest, options: LogoReadOptions): Promise<AgentIcons | null> {
