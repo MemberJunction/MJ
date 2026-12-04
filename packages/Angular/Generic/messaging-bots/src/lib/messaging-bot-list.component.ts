@@ -30,7 +30,15 @@ import { AgentIconViewFor, type AgentIconView } from './agent-icon-view';
 import { DownloadBotPackage, SetBotStatus } from './bot-actions';
 import { EndpointPath } from './bot-panel-view';
 import { BuildBotRows, SetupCounts, type BotMenuAction, type BotRowView } from './bot-row-view';
-import { BotRowSubtitle, ReadyAgentsShown, SetupSummaryText, ShortURL, READY_AGENTS_PREVIEW_COUNT } from './chat-apps-view';
+import {
+    BotRowSubtitle,
+    ChatAppsEmptyStatesFor,
+    ReadyAgentsShown,
+    SetupSummaryText,
+    ShortURL,
+    READY_AGENTS_PREVIEW_COUNT,
+    type ChatAppsEmptyStates,
+} from './chat-apps-view';
 import { MessagingBotEditPanelComponent } from './messaging-bot-edit-panel.component';
 import { DeleteResultMessage } from './messaging-bot-form';
 import { MessagingBotIconComponent } from './messaging-bot-icon.component';
@@ -208,7 +216,7 @@ const MENU_ICONS: Record<BotMenuAction, string> = {
                           @for (action of row.MenuActions; track action) {
                             @if (action === 'Delete' && !$first) { <mj-menu-divider></mj-menu-divider> }
                             <mj-menu-item [Icon]="MenuIcon(action)" [class.ca-danger]="action === 'Delete'"
-                              [Disabled]="action === 'Download' && PublisherMissing" (Triggered)="RunMenuAction(row, action)">
+                              [Disabled]="action === 'Download' && !EmptyStates.CanDownload" (Triggered)="RunMenuAction(row, action)">
                               {{ MenuLabel(row, action) }}
                             </mj-menu-item>
                           }
@@ -227,7 +235,7 @@ const MENU_ICONS: Record<BotMenuAction, string> = {
                   </li>
                 }
               </ul>
-            } @else {
+            } @else if (EmptyStates.ShowNoBots) {
               <mj-empty-state Icon="fa-brands fa-microsoft" Title="No bots yet"
                 Message="Publish an agent, or the main bot that reaches all agents, to Teams."
                 [ActionText]="CanCreate ? 'Publish a bot' : ''" (Action)="OpenPublish(null)"></mj-empty-state>
@@ -251,7 +259,7 @@ const MENU_ICONS: Record<BotMenuAction, string> = {
                   <dt>Icon color</dt>
                   <dd class="ca-color"><span class="ca-swatch" [style.background]="AccentColor" aria-hidden="true"></span>{{ AccentColor }}@if (!details.AccentColor) { (default) }</dd>
                 </dl>
-              } @else {
+              } @else if (EmptyStates.ShowNoPublisher) {
                 <p class="ca-muted ca-small">No publisher details are saved.</p>
               }
             </section>
@@ -423,6 +431,10 @@ export class MessagingBotListComponent extends BaseAngularComponent implements O
     private readonly subscriptions: Subscription[] = [];
     private setupCounter = 0;
     private destroyed = false;
+    private botsLoaded = false;
+    private setupLoaded = false;
+    /** The error text of the last failed setup load, cleared by a later good load. */
+    private setupError: string | null = null;
 
     public async ngOnInit(): Promise<void> {
         this.readPermissions();
@@ -434,6 +446,7 @@ export class MessagingBotListComponent extends BaseAngularComponent implements O
             if (this.destroyed) {
                 return;
             }
+            this.botsLoaded = true;
             this.subscribeToEngines();
             await this.loadSetupInfo();
         } catch (error) {
@@ -456,6 +469,16 @@ export class MessagingBotListComponent extends BaseAngularComponent implements O
 
     public get PublisherMissing(): boolean {
         return (this.SetupInfo?.MissingPublisherFields.length ?? 0) > 0;
+    }
+
+    public get EmptyStates(): ChatAppsEmptyStates {
+        return ChatAppsEmptyStatesFor({
+            BotsLoaded: this.botsLoaded,
+            SetupLoaded: this.setupLoaded,
+            BotCount: this.Rows.length,
+            HasPublisher: !!this.Publisher,
+            MissingPublisherFieldCount: this.SetupInfo?.MissingPublisherFields.length ?? 0,
+        });
     }
 
     public get AccentColor(): string {
@@ -601,13 +624,14 @@ export class MessagingBotListComponent extends BaseAngularComponent implements O
             }
             if (result.Success && result.Output) {
                 this.SetupInfo = result.Output;
+                this.onSetupLoaded();
             } else {
-                this.Message = result.ErrorMessage ?? 'Could not read the Teams setup.';
+                this.onSetupFailed(result.ErrorMessage ?? 'Could not read the Teams setup.');
             }
         } catch (error) {
             LogError('The Teams setup could not be loaded.', null, error);
             if (load === this.setupCounter) {
-                this.Message = 'Could not read the Teams setup.';
+                this.onSetupFailed('Could not read the Teams setup.');
             }
         } finally {
             if (load === this.setupCounter) {
@@ -617,12 +641,30 @@ export class MessagingBotListComponent extends BaseAngularComponent implements O
         }
     }
 
+    /** Marks the setup as loaded and removes the error of an earlier failed setup load. */
+    private onSetupLoaded(): void {
+        this.setupLoaded = true;
+        if (this.setupError !== null && this.Message === this.setupError) {
+            this.Message = null;
+        }
+        this.setupError = null;
+    }
+
+    /** Marks the setup as not loaded and shows the error. */
+    private onSetupFailed(message: string): void {
+        this.setupLoaded = false;
+        this.setupError = message;
+        this.Message = message;
+    }
+
     /** Loads the bots and the setup again. */
     private async reloadAll(): Promise<void> {
         try {
             await this.botEngine.Config(true, undefined, this.ProviderToUse);
+            this.botsLoaded = true;
         } catch (error) {
             LogError('The Teams bots could not be loaded again.', null, error);
+            this.botsLoaded = false;
             this.Message = 'The bots could not be loaded again.';
         }
         await this.loadSetupInfo();

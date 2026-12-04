@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BotRowSubtitle, ReadyAgentsShown, READY_AGENTS_PREVIEW_COUNT, SetupSummaryText, ShortURL } from './chat-apps-view';
+import { BotRowSubtitle, ChatAppsEmptyStatesFor, ReadyAgentsShown, READY_AGENTS_PREVIEW_COUNT, SetupSummaryText, ShortURL, type ChatAppsLoadState } from './chat-apps-view';
 
 describe('SetupSummaryText', () => {
     it('names the running bots and the bots that need attention', () => {
@@ -49,5 +49,31 @@ describe('BotRowSubtitle', () => {
 
     it('names the agent of an agent bot', () => {
         expect(BotRowSubtitle({ IsMain: false, AgentLabel: 'Sage' })).toBe('Agent: Sage');
+    });
+});
+
+describe('ChatAppsEmptyStatesFor', () => {
+    function state(overrides: Partial<ChatAppsLoadState> = {}): ChatAppsLoadState {
+        return { BotsLoaded: true, SetupLoaded: true, BotCount: 0, HasPublisher: false, MissingPublisherFieldCount: 4, ...overrides };
+    }
+
+    it('shows the empty states after a good load with no bots and no publisher', () => {
+        expect(ChatAppsEmptyStatesFor(state())).toEqual({ ShowNoBots: true, ShowNoPublisher: true, CanDownload: false });
+    });
+
+    it('allows the download when the publisher details are complete', () => {
+        expect(ChatAppsEmptyStatesFor(state({ BotCount: 1, HasPublisher: true, MissingPublisherFieldCount: 0 })))
+            .toEqual({ ShowNoBots: false, ShowNoPublisher: false, CanDownload: true });
+    });
+
+    it('shows no bots empty state after the bots failed to load', () => {
+        expect(ChatAppsEmptyStatesFor(state({ BotsLoaded: false, HasPublisher: true, MissingPublisherFieldCount: 0 })))
+            .toEqual({ ShowNoBots: false, ShowNoPublisher: false, CanDownload: true });
+        expect(ChatAppsEmptyStatesFor(state({ BotsLoaded: false })).ShowNoBots).toBe(false);
+    });
+
+    it('shows no empty state and blocks the download after the setup failed to load', () => {
+        expect(ChatAppsEmptyStatesFor(state({ SetupLoaded: false, MissingPublisherFieldCount: 0 })))
+            .toEqual({ ShowNoBots: false, ShowNoPublisher: false, CanDownload: false });
     });
 });

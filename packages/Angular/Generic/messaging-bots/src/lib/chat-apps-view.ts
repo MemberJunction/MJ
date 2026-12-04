@@ -27,3 +27,34 @@ export function ReadyAgentsShown<T>(agents: readonly T[], showAll: boolean): T[]
 export function BotRowSubtitle(row: Pick<BotRowView, 'IsMain' | 'AgentLabel'>): string {
     return row.IsMain ? 'Reaches all agents' : `Agent: ${row.AgentLabel}`;
 }
+
+/** What the Chat Apps page has loaded. */
+export interface ChatAppsLoadState {
+    /** The last bot load succeeded. */
+    BotsLoaded: boolean;
+    /** The last setup load succeeded. */
+    SetupLoaded: boolean;
+    BotCount: number;
+    HasPublisher: boolean;
+    MissingPublisherFieldCount: number;
+}
+
+/** The empty states and the download state of the Chat Apps page. */
+export interface ChatAppsEmptyStates {
+    /** Show "No bots yet". */
+    ShowNoBots: boolean;
+    /** Show "No publisher details are saved." */
+    ShowNoPublisher: boolean;
+    /** "Download app package" is on: the publisher details are known and complete. */
+    CanDownload: boolean;
+}
+
+/** The empty states show only after a good load. The download stays off while the publisher state is unknown. */
+export function ChatAppsEmptyStatesFor(state: ChatAppsLoadState): ChatAppsEmptyStates {
+    const loaded = state.BotsLoaded && state.SetupLoaded;
+    return {
+        ShowNoBots: loaded && state.BotCount === 0,
+        ShowNoPublisher: state.SetupLoaded && !state.HasPublisher,
+        CanDownload: state.SetupLoaded && state.MissingPublisherFieldCount === 0,
+    };
+}

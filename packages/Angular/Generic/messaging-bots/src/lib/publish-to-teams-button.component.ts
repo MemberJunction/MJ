@@ -110,14 +110,21 @@ export class PublishToTeamsButtonComponent extends BaseAngularComponent implemen
         try {
             if (this.CanCreate || this.CanUpdate) {
                 await this.botEngine.Config(false, undefined, provider);
-                this.subscription ??= this.botEngine.Bots$.subscribe(() => this.findBot());
+                this.subscription ??= this.botEngine.Bots$.subscribe(() => this.onBotsUpdated());
             }
+            this.Message = null;
             this.findBot();
         } catch (error) {
             LogError('The Teams bots could not be loaded.', null, error);
             this.Message = 'The Teams bots could not be loaded.';
         }
         this.cdr.markForCheck();
+    }
+
+    /** A good bot list update removes the error of an earlier failed load. */
+    private onBotsUpdated(): void {
+        this.Message = null;
+        this.findBot();
     }
 
     private findBot(): void {

@@ -263,7 +263,8 @@ export class TeamsPublisherDialogComponent extends BaseAngularComponent implemen
             } else {
                 this.SaveFailed = true;
             }
-        } catch {
+        } catch (error) {
+            LogError('The Teams publisher details could not be saved.', null, error);
             this.SaveFailed = true;
         } finally {
             this.Saving = false;
