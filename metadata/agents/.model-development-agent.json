@@ -23,7 +23,7 @@
       "MaxCostPerRun": 0.4442,
       "MaxTokensPerRun": 893480,
       "MaxIterationsPerRun": 80,
-      "MaxTimePerRun": 510,
+      "MaxTimePerRun": 900,
       "AllowMemoryWrite": false
     },
     "relatedEntities": {
@@ -256,8 +256,8 @@
             "ID": "A0D87D05-4F80-44CB-A4DC-7E73E0C70EDA"
           },
           "sync": {
-            "lastModified": "2026-07-01T17:33:47.515Z",
-            "checksum": "8716ddf503f164c6c6f737e3f6f9e46b63dc6588426978c2185cd401ea52c111"
+            "lastModified": "2026-12-04T20:19:25.504Z",
+            "checksum": "41283ce36d455913e2b46c453d6d8e4ebcde3d85263284337730c2c3e3fab079"
           }
         },
         {
@@ -353,8 +353,8 @@
                   "ID": "E4626B9C-17FA-485D-A752-764C52B75EB4"
                 },
                 "sync": {
-                  "lastModified": "2026-07-01T17:33:47.660Z",
-                  "checksum": "213cb6ccb60ecb5130a3051d2a45af5efbb9635d897b081298d0347f6cd1ee1f"
+                  "lastModified": "2026-12-04T20:19:25.999Z",
+                  "checksum": "9fbdaf3ff87d4b3c6efe6969029f3fb33131e72c546ed5a1b8d5a001542e7f47"
                 }
               },
               {
@@ -446,8 +446,8 @@
             "ID": "A053D1CB-B7DE-4094-ADE1-ABC3A13CCD7B"
           },
           "sync": {
-            "lastModified": "2026-07-01T17:33:47.540Z",
-            "checksum": "37851701a2817810557a8560cd437e9060ef914bad87c6200e4c4efe26acd911"
+            "lastModified": "2026-12-04T20:19:25.510Z",
+            "checksum": "e389864972a667356dc92c62a0764918eea2514bfcd47763f487798d679a2eb9"
           }
         },
         {
@@ -503,8 +503,8 @@
             "ID": "58A39329-BA57-4F1B-A93A-65596E552C1C"
           },
           "sync": {
-            "lastModified": "2026-07-01T17:33:47.560Z",
-            "checksum": "5ff947d921704866d0a4cdc44cfd962916a64a24655d8236dde54b8808a28f3d"
+            "lastModified": "2026-12-04T20:19:25.515Z",
+            "checksum": "a4169aa93cd4e7280da821e53f108ff78400342e4259d38c995233d6564590d8"
           }
         },
         {
@@ -551,8 +551,8 @@
             "ID": "3EF80176-DEEF-492B-97BF-B889DD404B64"
           },
           "sync": {
-            "lastModified": "2026-11-10T23:41:45.217Z",
-            "checksum": "81a47618733b412be15f5f36a348e4676954aa8c9c18bc2326517aa25775a8f9"
+            "lastModified": "2026-12-04T20:19:25.528Z",
+            "checksum": "cd9c4b8edc6b269b4c0745789330558786ce0ba21ce55b94fde6b2811dc5811c"
           }
         }
       ]
@@ -561,8 +561,8 @@
       "ID": "12F06453-2DAE-402A-91EE-ED851C4739D6"
     },
     "sync": {
-      "lastModified": "2026-10-28T00:36:02.605Z",
-      "checksum": "0217d3c2dd1ca46adc86c721344b5f92dc4a1ca45e161eef666db8186a992d19"
+      "lastModified": "2026-12-04T20:19:25.260Z",
+      "checksum": "3b51f8b33114e67b094628310cc8b5312f739bea831c9defc9c654e3c291cee2"
     }
   }
 ]
