@@ -103632,6 +103632,38 @@ export class MJNotetakerNoteEntity extends BaseEntity<MJNotetakerNoteEntityType>
     }
 
     /**
+    * Validate() method override for MJ: Notetaker Notes entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * VersionNumber: Version number must be at least 1 to ensure valid version tracking
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateVersionNumberMinimum(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Version number must be at least 1 to ensure valid version tracking
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateVersionNumberMinimum(result: ValidationResult) {
+    	if (this.VersionNumber < 1) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"VersionNumber",
+    			"Version number must be at least 1.",
+    			this.VersionNumber,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
@@ -103646,7 +103678,7 @@ export class MJNotetakerNoteEntity extends BaseEntity<MJNotetakerNoteEntityType>
 
     /**
     * * Field Name: NotetakerSessionID
-    * * Display Name: Notetaker Session ID
+    * * Display Name: Notetaker Session
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Notetaker Sessions (vwNotetakerSessions.ID)
     * * Description: Parent NotetakerSession. Written by the system or owning user.
@@ -103660,7 +103692,7 @@ export class MJNotetakerNoteEntity extends BaseEntity<MJNotetakerNoteEntityType>
 
     /**
     * * Field Name: TemplateID
-    * * Display Name: Template ID
+    * * Display Name: Template
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Notetaker Templates (vwNotetakerTemplates.ID)
     * * Description: NotetakerTemplate used to structure this note. Written by the system or owning user.
@@ -103750,7 +103782,7 @@ export class MJNotetakerNoteEntity extends BaseEntity<MJNotetakerNoteEntityType>
 
     /**
     * * Field Name: AIPromptRunID
-    * * Display Name: AI Prompt Run ID
+    * * Display Name: AI Prompt Run
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: AI Prompt Runs (vwAIPromptRuns.ID)
     * * Description: Optional foreign key to MJ: AI Prompt Runs that generated this note; authoritative source for executed model, latency, tokens, and cost. Written by the system.
@@ -103764,7 +103796,7 @@ export class MJNotetakerNoteEntity extends BaseEntity<MJNotetakerNoteEntityType>
 
     /**
     * * Field Name: ArtifactID
-    * * Display Name: Artifact ID
+    * * Display Name: Artifact
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Artifacts (vwArtifacts.ID)
     * * Description: Optional published MJ Doc Artifact ID protected by IArtifactPermissionDelegate. Written by the system when publishing notes.
@@ -103825,8 +103857,17 @@ export class MJNotetakerNoteEntity extends BaseEntity<MJNotetakerNoteEntityType>
     }
 
     /**
+    * * Field Name: NotetakerSession
+    * * Display Name: Notetaker Session
+    * * SQL Data Type: nvarchar(255)
+    */
+    get NotetakerSession(): string | null {
+        return this.Get('NotetakerSession');
+    }
+
+    /**
     * * Field Name: Template
-    * * Display Name: Template
+    * * Display Name: Template Details
     * * SQL Data Type: nvarchar(200)
     */
     get Template(): string | null {
@@ -103835,7 +103876,7 @@ export class MJNotetakerNoteEntity extends BaseEntity<MJNotetakerNoteEntityType>
 
     /**
     * * Field Name: AIPromptRun
-    * * Display Name: AI Prompt Run
+    * * Display Name: AI Prompt Run Details
     * * SQL Data Type: nvarchar(255)
     */
     get AIPromptRun(): string | null {
@@ -103844,7 +103885,7 @@ export class MJNotetakerNoteEntity extends BaseEntity<MJNotetakerNoteEntityType>
 
     /**
     * * Field Name: Artifact
-    * * Display Name: Artifact
+    * * Display Name: Artifact Details
     * * SQL Data Type: nvarchar(255)
     */
     get Artifact(): string | null {
@@ -103884,6 +103925,92 @@ export class MJNotetakerRecordingShardEntity extends BaseEntity<MJNotetakerRecor
     }
 
     /**
+    * Validate() method override for MJ: Notetaker Recording Shards entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * Bytes: Audio shard size in bytes must be greater than 0 and no more than 2,097,152 bytes (2 MB) to ensure valid, bounded audio chunks.
+    * * Table-Level: Shard index, start sample, and sample count must all be zero or greater to ensure valid audio sample indexing.
+    * * Table-Level: The recorded byte count must match the actual length of the audio data to ensure data integrity.
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateBytesRange(result);
+        this.ValidateAudioSampleNonNegative(result);
+        this.ValidateDataLengthMatchesBytes(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Audio shard size in bytes must be greater than 0 and no more than 2,097,152 bytes (2 MB) to ensure valid, bounded audio chunks.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateBytesRange(result: ValidationResult) {
+    	if (this.Bytes != null && (this.Bytes <= 0 || this.Bytes > 2097152)) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"Bytes",
+    			"Bytes must be greater than 0 and less than or equal to 2,097,152.",
+    			this.Bytes,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Shard index, start sample, and sample count must all be zero or greater to ensure valid audio sample indexing.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateAudioSampleNonNegative(result: ValidationResult) {
+    	if (this.ShardIndex < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"ShardIndex",
+    			"Shard index must be zero or greater.",
+    			this.ShardIndex,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.StartSample < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"StartSample",
+    			"Start sample must be zero or greater.",
+    			this.StartSample,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.SampleCount < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"SampleCount",
+    			"Sample count must be zero or greater.",
+    			this.SampleCount,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * The recorded byte count must match the actual length of the audio data to ensure data integrity.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateDataLengthMatchesBytes(result: ValidationResult) {
+    	if (this.Data != null && this.Bytes != null && this.Data.length !== this.Bytes) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"Bytes",
+    			"The byte count must match the actual length of the audio data.",
+    			this.Bytes,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
@@ -103898,7 +104025,7 @@ export class MJNotetakerRecordingShardEntity extends BaseEntity<MJNotetakerRecor
 
     /**
     * * Field Name: NotetakerSessionID
-    * * Display Name: Notetaker Session ID
+    * * Display Name: Notetaker Session
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Notetaker Sessions (vwNotetakerSessions.ID)
     * * Description: Parent NotetakerSession (must be disclosed and past Preparing status before shards are accepted by MJNotetakerRecordingShardEntityServer). Written by the system capture ingestion endpoint.
@@ -103983,7 +104110,7 @@ export class MJNotetakerRecordingShardEntity extends BaseEntity<MJNotetakerRecor
 
     /**
     * * Field Name: Sha256
-    * * Display Name: Sha 256
+    * * Display Name: SHA-256
     * * SQL Data Type: nvarchar(64)
     * * Description: Lowercase hex SHA-256 digest of Data for idempotent retry vs conflict detection. Computed and written by the system ingestion endpoint.
     */
@@ -104054,6 +104181,15 @@ export class MJNotetakerRecordingShardEntity extends BaseEntity<MJNotetakerRecor
     get __mj_UpdatedAt(): Date {
         return this.Get('__mj_UpdatedAt');
     }
+
+    /**
+    * * Field Name: NotetakerSession
+    * * Display Name: Notetaker Session
+    * * SQL Data Type: nvarchar(255)
+    */
+    get NotetakerSession(): string | null {
+        return this.Get('NotetakerSession');
+    }
 }
 
 
@@ -104088,6 +104224,40 @@ export class MJNotetakerSessionParticipantEntity extends BaseEntity<MJNotetakerS
     }
 
     /**
+    * Validate() method override for MJ: Notetaker Session Participants entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * Table-Level: Participant entity ID and participant record ID must either both be provided or both be left blank
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateParticipantEntityAndRecordPair(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Participant entity ID and participant record ID must either both be provided or both be left blank
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateParticipantEntityAndRecordPair(result: ValidationResult) {
+    	const hasEntity = this.ParticipantEntityID != null;
+    	const hasRecord = this.ParticipantRecordID != null;
+    	if (hasEntity !== hasRecord) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"ParticipantEntityID",
+    			"Participant entity ID and participant record ID must either both be provided or both be left blank.",
+    			this.ParticipantEntityID,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
@@ -104102,7 +104272,7 @@ export class MJNotetakerSessionParticipantEntity extends BaseEntity<MJNotetakerS
 
     /**
     * * Field Name: NotetakerSessionID
-    * * Display Name: Notetaker Session ID
+    * * Display Name: Notetaker Session
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Notetaker Sessions (vwNotetakerSessions.ID)
     * * Description: Parent NotetakerSession. Written by the system or owning user.
@@ -104249,6 +104419,15 @@ export class MJNotetakerSessionParticipantEntity extends BaseEntity<MJNotetakerS
     }
 
     /**
+    * * Field Name: NotetakerSession
+    * * Display Name: Notetaker Session
+    * * SQL Data Type: nvarchar(255)
+    */
+    get NotetakerSession(): string | null {
+        return this.Get('NotetakerSession');
+    }
+
+    /**
     * * Field Name: User
     * * Display Name: User
     * * SQL Data Type: nvarchar(100)
@@ -104348,6 +104527,80 @@ export class MJNotetakerSessionEntity extends BaseEntity<MJNotetakerSessionEntit
         const compositeKey: CompositeKey = new CompositeKey();
         compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
         return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * Validate() method override for MJ: Notetaker Sessions entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * DurationMs: Duration in milliseconds must be zero or greater when specified.
+    * * Table-Level: Sessions that are not in Cancelled or Preparing status must have both a disclosure posted timestamp and a disclosure method.
+    * * Table-Level: Host Entity ID and Host Record ID must either both be provided or both be left empty, ensuring a host record is always paired with its corresponding entity
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateDurationMsNonNegative(result);
+        this.ValidateDisclosurePostedAtAndMethodByStatus(result);
+        this.ValidateHostEntityIDAndHostRecordID(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Duration in milliseconds must be zero or greater when specified.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateDurationMsNonNegative(result: ValidationResult) {
+    	if (this.DurationMs != null && this.DurationMs < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"DurationMs",
+    			"Duration in milliseconds must be zero or greater.",
+    			this.DurationMs,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Sessions that are not in Cancelled or Preparing status must have both a disclosure posted timestamp and a disclosure method.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateDisclosurePostedAtAndMethodByStatus(result: ValidationResult) {
+    	if (this.Status !== 'Cancelled' && this.Status !== 'Preparing') {
+    		if (this.DisclosurePostedAt == null || this.DisclosureMethod == null) {
+    			result.Errors.push(new ValidationErrorInfo(
+    				"DisclosurePostedAt",
+    				"Disclosure posted timestamp and disclosure method are required unless status is Cancelled or Preparing.",
+    				this.DisclosurePostedAt,
+    				ValidationErrorType.Failure
+    			));
+    		}
+    	}
+    }
+
+    /**
+    * Host Entity ID and Host Record ID must either both be provided or both be left empty, ensuring a host record is always paired with its corresponding entity
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateHostEntityIDAndHostRecordID(result: ValidationResult) {
+    	const hasHostEntity = this.HostEntityID != null;
+    	const hasHostRecord = this.HostRecordID != null;
+    	if (hasHostEntity !== hasHostRecord) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"HostEntityID",
+    			"Host Entity ID and Host Record ID must either both be provided or both be empty.",
+    			this.HostEntityID,
+    			ValidationErrorType.Failure
+    		));
+    	}
     }
 
     /**
@@ -104533,7 +104786,7 @@ export class MJNotetakerSessionEntity extends BaseEntity<MJNotetakerSessionEntit
 
     /**
     * * Field Name: ScratchpadAnchorsJSON
-    * * Display Name: Scratchpad Anchors JSON
+    * * Display Name: Scratchpad Anchors
     * * SQL Data Type: nvarchar(MAX)
     * * JSON Type: Array<MJNotetakerSessionEntity_INotetakerScratchpadAnchor>
     * * Description: JSON array of INotetakerScratchpadAnchor timestamp anchors binding scratchpad lines to recording offsets. Written by the client scratchpad UI and enriched with transcriptSegmentId by the system.
@@ -104725,7 +104978,7 @@ export class MJNotetakerSessionEntity extends BaseEntity<MJNotetakerSessionEntit
 
     /**
     * * Field Name: DurationMs
-    * * Display Name: Duration Ms
+    * * Display Name: Duration (ms)
     * * SQL Data Type: int
     * * Description: Total captured recording duration in milliseconds. Computed by the system from StartedAt/EndedAt or assembled shard sample counts; never set by hand.
     */
@@ -104738,7 +104991,7 @@ export class MJNotetakerSessionEntity extends BaseEntity<MJNotetakerSessionEntit
 
     /**
     * * Field Name: ConfigurationJSON
-    * * Display Name: Configuration JSON
+    * * Display Name: Configuration
     * * SQL Data Type: nvarchar(MAX)
     * * JSON Type: MJNotetakerSessionEntity_INotetakerConfiguration
     * * Description: Per-session non-secret configuration overrides conforming to INotetakerConfiguration. Written by the owning user or system.
@@ -104835,6 +105088,15 @@ export class MJNotetakerSessionEntity extends BaseEntity<MJNotetakerSessionEntit
     }
 
     /**
+    * * Field Name: Transcript
+    * * Display Name: Transcript
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Transcript(): string | null {
+        return this.Get('Transcript');
+    }
+
+    /**
     * * Field Name: AudioFile
     * * Display Name: Audio File
     * * SQL Data Type: nvarchar(500)
@@ -104896,6 +105158,38 @@ export class MJNotetakerTemplateEntity extends BaseEntity<MJNotetakerTemplateEnt
     }
 
     /**
+    * Validate() method override for MJ: Notetaker Templates entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * Table-Level: Personal scope records must have an owner user assigned
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateOwnerUserIDForPersonalScope(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Personal scope records must have an owner user assigned
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateOwnerUserIDForPersonalScope(result: ValidationResult) {
+    	if (this.Scope === 'Personal' && this.OwnerUserID == null) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"OwnerUserID",
+    			"An owner user is required when the scope is set to Personal.",
+    			this.OwnerUserID,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
@@ -104944,7 +105238,7 @@ export class MJNotetakerTemplateEntity extends BaseEntity<MJNotetakerTemplateEnt
     *   * Organization
     *   * Personal
     *   * System
-    * * Description: Ownership scope: System, Organization, or Personal (Personal requires OwnerUserID). Written by metadata seed, administrator, or owning user.
+    * * Description: Ownership scope: System, Organization, or Personal (Personal requires OwnerUserID). System and Organization templates are readable by all UI users and may only be created, modified, or deleted by System / authorized administrators; UI role writes are restricted by RLS to Personal templates owned by the caller.
     */
     get Scope(): 'Organization' | 'Personal' | 'System' {
         return this.Get('Scope');
@@ -133577,6 +133871,105 @@ export class MJTranscriptSegmentEntity extends BaseEntity<MJTranscriptSegmentEnt
     }
 
     /**
+    * Validate() method override for MJ: Transcript Segments entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * Confidence: Confidence score, when provided, must be between 0 and 1.
+    * * Sequence: Sequence must be 0 or greater to ensure transcript segments are ordered starting from a valid non-negative position.
+    * * Table-Level: SpeakerEntityID and SpeakerRecordID must either both be provided or both be left empty, ensuring a speaker reference always includes both the entity type and record identifier.
+    * * Table-Level: Start time in milliseconds must be zero or greater, and end time must be greater than or equal to start time.
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateConfidenceRange(result);
+        this.ValidateSequenceNonNegative(result);
+        this.ValidateSpeakerEntityAndRecordIDPair(result);
+        this.ValidateStartMsAndEndMs(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Confidence score, when provided, must be between 0 and 1.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateConfidenceRange(result: ValidationResult) {
+    	if (this.Confidence != null && (this.Confidence < 0 || this.Confidence > 1)) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"Confidence",
+    			"Confidence must be between 0 and 1.",
+    			this.Confidence,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Sequence must be 0 or greater to ensure transcript segments are ordered starting from a valid non-negative position.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateSequenceNonNegative(result: ValidationResult) {
+    	if (this.Sequence < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"Sequence",
+    			"Sequence must be 0 or greater.",
+    			this.Sequence,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * SpeakerEntityID and SpeakerRecordID must either both be provided or both be left empty, ensuring a speaker reference always includes both the entity type and record identifier.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateSpeakerEntityAndRecordIDPair(result: ValidationResult) {
+    	const hasEntityID = this.SpeakerEntityID != null;
+    	const hasRecordID = this.SpeakerRecordID != null;
+    	if (hasEntityID !== hasRecordID) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"SpeakerEntityID",
+    			"SpeakerEntityID and SpeakerRecordID must either both be provided or both be empty.",
+    			this.SpeakerEntityID,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Start time in milliseconds must be zero or greater, and end time must be greater than or equal to start time.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateStartMsAndEndMs(result: ValidationResult) {
+    	if (this.StartMs < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"StartMs",
+    			"Start time must be 0 or greater.",
+    			this.StartMs,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.EndMs < this.StartMs) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"EndMs",
+    			"End time must be greater than or equal to start time.",
+    			this.EndMs,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
@@ -133591,7 +133984,7 @@ export class MJTranscriptSegmentEntity extends BaseEntity<MJTranscriptSegmentEnt
 
     /**
     * * Field Name: TranscriptID
-    * * Display Name: Transcript ID
+    * * Display Name: Transcript
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Transcripts (vwTranscripts.ID)
     * * Description: Denormalized parent Transcript ID for indexed parent-following RLS seeks. Written by the system (must match TranscriptionRun.TranscriptID).
@@ -133605,7 +133998,7 @@ export class MJTranscriptSegmentEntity extends BaseEntity<MJTranscriptSegmentEnt
 
     /**
     * * Field Name: TranscriptionRunID
-    * * Display Name: Transcription Run ID
+    * * Display Name: Transcription Run
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Transcription Runs (vwTranscriptionRuns.ID)
     * * Description: Specific TranscriptionRun that produced this utterance. Written by the system.
@@ -133632,7 +134025,7 @@ export class MJTranscriptSegmentEntity extends BaseEntity<MJTranscriptSegmentEnt
 
     /**
     * * Field Name: StartMs
-    * * Display Name: Start Ms
+    * * Display Name: Start (ms)
     * * SQL Data Type: int
     * * Description: Start offset in milliseconds from the beginning of the recording. Written by the system STT/diarization engine.
     */
@@ -133645,7 +134038,7 @@ export class MJTranscriptSegmentEntity extends BaseEntity<MJTranscriptSegmentEnt
 
     /**
     * * Field Name: EndMs
-    * * Display Name: End Ms
+    * * Display Name: End (ms)
     * * SQL Data Type: int
     * * Description: End offset in milliseconds from the beginning of the recording (enforced >= StartMs). Written by the system STT/diarization engine.
     */
@@ -133833,6 +134226,15 @@ export class MJTranscriptSegmentEntity extends BaseEntity<MJTranscriptSegmentEnt
     }
 
     /**
+    * * Field Name: Transcript
+    * * Display Name: Transcript
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Transcript(): string | null {
+        return this.Get('Transcript');
+    }
+
+    /**
     * * Field Name: SpeakerUser
     * * Display Name: Speaker User
     * * SQL Data Type: nvarchar(100)
@@ -133903,6 +134305,57 @@ export class MJTranscriptionRunEntity extends BaseEntity<MJTranscriptionRunEntit
     }
 
     /**
+    * Validate() method override for MJ: Transcription Runs entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * RunNumber: Run number must be at least 1
+    * * SegmentCount: Segment count must be zero or greater to ensure a valid non-negative number of segments.
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateRunNumberMinimum(result);
+        this.ValidateSegmentCountNonNegative(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Run number must be at least 1
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateRunNumberMinimum(result: ValidationResult) {
+    	if (this.RunNumber < 1) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"RunNumber",
+    			"Run number must be at least 1.",
+    			this.RunNumber,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Segment count must be zero or greater to ensure a valid non-negative number of segments.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    	public ValidateSegmentCountNonNegative(result: ValidationResult) {
+    		if (this.SegmentCount < 0) {
+    			result.Errors.push(new ValidationErrorInfo(
+    				"SegmentCount",
+    				"Segment count must be zero or greater.",
+    				this.SegmentCount,
+    				ValidationErrorType.Failure
+    			));
+    		}
+    	}
+
+    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
@@ -133917,7 +134370,7 @@ export class MJTranscriptionRunEntity extends BaseEntity<MJTranscriptionRunEntit
 
     /**
     * * Field Name: TranscriptID
-    * * Display Name: Transcript ID
+    * * Display Name: Transcript
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Transcripts (vwTranscripts.ID)
     * * Description: Parent Transcript to which this run belongs. Written by the system when creating the run.
@@ -134169,6 +134622,15 @@ export class MJTranscriptionRunEntity extends BaseEntity<MJTranscriptionRunEntit
     }
 
     /**
+    * * Field Name: Transcript
+    * * Display Name: Transcript
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Transcript(): string | null {
+        return this.Get('Transcript');
+    }
+
+    /**
     * * Field Name: AIModel
     * * Display Name: AI Model
     * * SQL Data Type: nvarchar(50)
@@ -134233,6 +134695,86 @@ export class MJTranscriptEntity extends BaseEntity<MJTranscriptEntityType> {
         const compositeKey: CompositeKey = new CompositeKey();
         compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
         return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * Validate() method override for MJ: Transcripts entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
+    * * DurationMs: Duration in milliseconds, when provided, must be zero or greater to ensure valid non-negative durations.
+    * * Table-Level: Host Entity ID and Host Record ID must either both be provided or both be empty so that a host record reference is always complete.
+    * * Table-Level: Segment count and word count must each be zero or greater to ensure valid counts.
+    * @public
+    * @method
+    * @override
+    */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        this.ValidateDurationMsNonNegative(result);
+        this.ValidateHostEntityAndRecordIDConsistency(result);
+        this.ValidateSegmentCountAndWordCountNonNegative(result);
+        result.Success = result.Success && (result.Errors.length === 0);
+
+        return result;
+    }
+
+    /**
+    * Duration in milliseconds, when provided, must be zero or greater to ensure valid non-negative durations.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateDurationMsNonNegative(result: ValidationResult) {
+    	if (this.DurationMs != null && this.DurationMs < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"DurationMs",
+    			"Duration in milliseconds must be zero or greater.",
+    			this.DurationMs,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Host Entity ID and Host Record ID must either both be provided or both be empty so that a host record reference is always complete.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateHostEntityAndRecordIDConsistency(result: ValidationResult) {
+    	const hasHostEntity = this.HostEntityID != null;
+    	const hasHostRecord = this.HostRecordID != null;
+    	if (hasHostEntity !== hasHostRecord) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"HostEntityID",
+    			"Host Entity ID and Host Record ID must either both be provided or both be empty.",
+    			this.HostEntityID,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    }
+
+    /**
+    * Segment count and word count must each be zero or greater to ensure valid counts.
+    * @param result - the ValidationResult object to add any errors or warnings to
+    * @public
+    * @method
+    */
+    public ValidateSegmentCountAndWordCountNonNegative(result: ValidationResult) {
+    	if (this.SegmentCount < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"SegmentCount",
+    			"Segment count must be zero or greater.",
+    			this.SegmentCount,
+    			ValidationErrorType.Failure
+    		));
+    	}
+    	if (this.WordCount < 0) {
+    		result.Errors.push(new ValidationErrorInfo(
+    			"WordCount",
+    			"Word count must be zero or greater.",
+    			this.WordCount,
+    			ValidationErrorType.Failure
+    		));
+    	}
     }
 
     /**
@@ -134359,7 +134901,7 @@ export class MJTranscriptEntity extends BaseEntity<MJTranscriptEntityType> {
 
     /**
     * * Field Name: DurationMs
-    * * Display Name: Duration Ms
+    * * Display Name: Duration (ms)
     * * SQL Data Type: int
     * * Description: Total audio duration in milliseconds. Computed by the system from assembled recording duration or max EndMs across active TranscriptSegment rows; never set by hand.
     */

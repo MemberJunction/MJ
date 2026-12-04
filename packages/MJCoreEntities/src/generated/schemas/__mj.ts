@@ -35970,10 +35970,11 @@ export const MJNotetakerNoteSchema = z.object({
         * * Display Name: Markdown Body
         * * SQL Data Type: nvarchar(MAX)
         * * Description: Structured Markdown body of the note. Written by the system enhancement pass and editable by the owning user.`),
-    CitationsJSON: z.string().nullable().describe(`
+    CitationsJSON: z.any().nullable().describe(`
         * * Field Name: CitationsJSON
         * * Display Name: Citations JSON
         * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: Array<MJNotetakerNoteEntity_INotetakerNoteCitation>
         * * Description: JSON array of INotetakerNoteCitation positional references (TranscriptSegment IDs and offsets only; never duplicates transcript text). Written by the system enhancement pass.`),
     AIPromptRunID: z.string().nullable().describe(`
         * * Field Name: AIPromptRunID
@@ -36294,10 +36295,11 @@ export const MJNotetakerSessionSchema = z.object({
         * * Display Name: Scratchpad Markdown
         * * SQL Data Type: nvarchar(MAX)
         * * Description: Human-authored live scratchpad Markdown. Written strictly by the owning user; immutable to AI enhancement passes.`),
-    ScratchpadAnchorsJSON: z.string().nullable().describe(`
+    ScratchpadAnchorsJSON: z.any().nullable().describe(`
         * * Field Name: ScratchpadAnchorsJSON
         * * Display Name: Scratchpad Anchors
         * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: Array<MJNotetakerSessionEntity_INotetakerScratchpadAnchor>
         * * Description: JSON array of INotetakerScratchpadAnchor timestamp anchors binding scratchpad lines to recording offsets. Written by the client scratchpad UI and enriched with transcriptSegmentId by the system.`),
     DisclosureMethod: z.union([z.literal('Automated Call Announcement'), z.literal('Calendar Invite Notice'), z.literal('In-Person Written Notice'), z.literal('Posted To Meeting'), z.literal('Spoken Notice Confirmed By Owner')]).nullable().describe(`
         * * Field Name: DisclosureMethod
@@ -36379,10 +36381,11 @@ export const MJNotetakerSessionSchema = z.object({
         * * Display Name: Duration (ms)
         * * SQL Data Type: int
         * * Description: Total captured recording duration in milliseconds. Computed by the system from StartedAt/EndedAt or assembled shard sample counts; never set by hand.`),
-    ConfigurationJSON: z.string().nullable().describe(`
+    ConfigurationJSON: z.any().nullable().describe(`
         * * Field Name: ConfigurationJSON
         * * Display Name: Configuration
         * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJNotetakerSessionEntity_INotetakerConfiguration
         * * Description: Per-session non-secret configuration overrides conforming to INotetakerConfiguration. Written by the owning user or system.`),
     ErrorMessage: z.string().nullable().describe(`
         * * Field Name: ErrorMessage
@@ -36469,10 +36472,11 @@ export const MJNotetakerTemplateSchema = z.object({
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Notetaker Types (vwNotetakerTypes.ID)
         * * Description: Optional NotetakerType this template is specialized for; NULL applies across all types. Written by metadata seed, administrator, or owning user.`),
-    SectionsJSON: z.string().nullable().describe(`
+    SectionsJSON: z.any().nullable().describe(`
         * * Field Name: SectionsJSON
         * * Display Name: Sections JSON
         * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: Array<MJNotetakerTemplateEntity_INotetakerTemplateSection>
         * * Description: JSON array of INotetakerTemplateSection blueprints defining note headings and enhancement instructions. Written by metadata seed, administrator, or owning user.`),
     ScratchpadPlaceholderMarkdown: z.string().nullable().describe(`
         * * Field Name: ScratchpadPlaceholderMarkdown
@@ -36570,10 +36574,11 @@ export const MJNotetakerTypeSchema = z.object({
         * * Display Name: Config Schema
         * * SQL Data Type: nvarchar(MAX)
         * * Description: Optional JSON Schema describing valid domainOptions keys for this notetaker type. Written by metadata seed or administrator.`),
-    DefaultConfiguration: z.string().nullable().describe(`
+    DefaultConfiguration: z.any().nullable().describe(`
         * * Field Name: DefaultConfiguration
         * * Display Name: Default Configuration
         * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJNotetakerTypeEntity_INotetakerConfiguration
         * * Description: Default non-secret configuration JSON conforming to INotetakerConfiguration (including optional allowedDisclosureMethods org policy). Written by metadata seed or administrator.`),
     IsActive: z.boolean().describe(`
         * * Field Name: IsActive
@@ -46927,10 +46932,11 @@ export const MJTranscriptSegmentSchema = z.object({
         * * Display Name: Confidence
         * * SQL Data Type: decimal(5, 4)
         * * Description: Optional STT confidence score between 0.0000 and 1.0000. Written by the system STT engine.`),
-    WordsJSON: z.string().nullable().describe(`
+    WordsJSON: z.any().nullable().describe(`
         * * Field Name: WordsJSON
         * * Display Name: Words JSON
         * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: Array<MJTranscriptSegmentEntity_ITranscriptSegmentWord>
         * * Description: Optional JSON array of word-level timestamps conforming to ITranscriptSegmentWord. Written by the system STT engine.`),
     IsFinal: z.boolean().describe(`
         * * Field Name: IsFinal
@@ -47073,10 +47079,11 @@ export const MJTranscriptionRunSchema = z.object({
         * * Display Name: Error Message
         * * SQL Data Type: nvarchar(MAX)
         * * Description: Diagnostic error summary if this pass failed. Written by the system.`),
-    ConfigurationJSON: z.string().nullable().describe(`
+    ConfigurationJSON: z.any().nullable().describe(`
         * * Field Name: ConfigurationJSON
         * * Display Name: Configuration JSON
         * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJTranscriptionRunEntity_ITranscriptionRunConfiguration
         * * Description: Requested non-secret run configuration conforming to ITranscriptionRunConfiguration (diarize flag, speakerCountHint, languageHint). Written by the system when starting the run.`),
     __mj_CreatedAt: z.date().describe(`
         * * Field Name: __mj_CreatedAt
@@ -47203,10 +47210,11 @@ export const MJTranscriptSchema = z.object({
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Transcription Runs (vwTranscriptionRuns.ID)
         * * Description: Foreign key to the currently active TranscriptionRun. Written by the system upon run completion or re-transcription; prior runs and their TranscriptSegment rows remain intact non-destructively.`),
-    MetadataJSON: z.string().nullable().describe(`
+    MetadataJSON: z.any().nullable().describe(`
         * * Field Name: MetadataJSON
         * * Display Name: Metadata JSON
         * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJTranscriptEntity_ITranscriptMetadata
         * * Description: Non-secret source provider metadata conforming to ITranscriptMetadata (external recording ID, detected languages). Written by the system ingestion/transcription driver.`),
     __mj_CreatedAt: z.date().describe(`
         * * Field Name: __mj_CreatedAt

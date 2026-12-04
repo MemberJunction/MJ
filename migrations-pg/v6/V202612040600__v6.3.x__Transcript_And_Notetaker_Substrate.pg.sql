@@ -16981,3 +16981,65 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 GRANT EXECUTE ON FUNCTION "__mj"."spDeleteAIPrompt" TO "cdp_Developer";
+
+-- Polymorphic FK auto-indexes matching EntityField.EntityIDFieldName metadata (parity with SQL Server)
+CREATE INDEX IF NOT EXISTS "IDX_AUTO_MJ_FKEY_Transcript_HostRecordID" ON __mj."Transcript" ("HostRecordID");
+CREATE INDEX IF NOT EXISTS "IDX_AUTO_MJ_FKEY_TranscriptSegment_SpeakerRecordID" ON __mj."TranscriptSegment" ("SpeakerRecordID");
+CREATE INDEX IF NOT EXISTS "IDX_AUTO_MJ_FKEY_NotetakerSession_HostRecordID" ON __mj."NotetakerSession" ("HostRecordID");
+CREATE INDEX IF NOT EXISTS "IDX_AUTO_MJ_FKEY_NotetakerSessionParticipant_ParticipantRecordID" ON __mj."NotetakerSessionParticipant" ("ParticipantRecordID");
+
+INSERT INTO __mj."EntityIndex" ("ID", "EntityID", "Name", "IndexType", "NativeType", "IsUnique", "IsPrimaryKey", "IsClustered", "FilterDefinition", "HasExpressions", "Source", "Status", "Description")
+SELECT '2b9bfe6d-5956-420f-b3c4-066e137f7770', e."ID", 'IDX_AUTO_MJ_FKEY_Transcript_HostRecordID', 'BTree', 'btree', FALSE, FALSE, FALSE, NULL, FALSE, 'CodeGen', 'Active', NULL
+FROM __mj."Entity" e
+WHERE e."Name" = 'MJ: Transcripts'
+  AND NOT EXISTS (SELECT 1 FROM __mj."EntityIndex" existing WHERE existing."EntityID" = e."ID" AND existing."Name" = 'IDX_AUTO_MJ_FKEY_Transcript_HostRecordID');
+
+INSERT INTO __mj."EntityIndexField" ("ID", "EntityIndexID", "EntityFieldID", "Expression", "Sequence", "Role", "SortDirection")
+SELECT '041f4e2f-9136-4328-a704-532879a50b03', ei."ID", ef."ID", NULL, 1, 'Key', 'ASC'
+FROM __mj."EntityIndex" ei
+JOIN __mj."Entity" e ON e."ID" = ei."EntityID" AND e."Name" = 'MJ: Transcripts'
+JOIN __mj."EntityField" ef ON ef."EntityID" = e."ID" AND ef."Name" = 'HostRecordID'
+WHERE ei."Name" = 'IDX_AUTO_MJ_FKEY_Transcript_HostRecordID' AND ei."Status" = 'Active'
+  AND NOT EXISTS (SELECT 1 FROM __mj."EntityIndexField" existingField WHERE existingField."EntityIndexID" = ei."ID" AND existingField."Sequence" = 1);
+
+INSERT INTO __mj."EntityIndex" ("ID", "EntityID", "Name", "IndexType", "NativeType", "IsUnique", "IsPrimaryKey", "IsClustered", "FilterDefinition", "HasExpressions", "Source", "Status", "Description")
+SELECT '83af44b9-d660-4694-be04-98c57589dec5', e."ID", 'IDX_AUTO_MJ_FKEY_TranscriptSegment_SpeakerRecordID', 'BTree', 'btree', FALSE, FALSE, FALSE, NULL, FALSE, 'CodeGen', 'Active', NULL
+FROM __mj."Entity" e
+WHERE e."Name" = 'MJ: Transcript Segments'
+  AND NOT EXISTS (SELECT 1 FROM __mj."EntityIndex" existing WHERE existing."EntityID" = e."ID" AND existing."Name" = 'IDX_AUTO_MJ_FKEY_TranscriptSegment_SpeakerRecordID');
+
+INSERT INTO __mj."EntityIndexField" ("ID", "EntityIndexID", "EntityFieldID", "Expression", "Sequence", "Role", "SortDirection")
+SELECT '599a5b4e-7e03-4978-a8f0-fe4254cd4862', ei."ID", ef."ID", NULL, 1, 'Key', 'ASC'
+FROM __mj."EntityIndex" ei
+JOIN __mj."Entity" e ON e."ID" = ei."EntityID" AND e."Name" = 'MJ: Transcript Segments'
+JOIN __mj."EntityField" ef ON ef."EntityID" = e."ID" AND ef."Name" = 'SpeakerRecordID'
+WHERE ei."Name" = 'IDX_AUTO_MJ_FKEY_TranscriptSegment_SpeakerRecordID' AND ei."Status" = 'Active'
+  AND NOT EXISTS (SELECT 1 FROM __mj."EntityIndexField" existingField WHERE existingField."EntityIndexID" = ei."ID" AND existingField."Sequence" = 1);
+
+INSERT INTO __mj."EntityIndex" ("ID", "EntityID", "Name", "IndexType", "NativeType", "IsUnique", "IsPrimaryKey", "IsClustered", "FilterDefinition", "HasExpressions", "Source", "Status", "Description")
+SELECT '6e8059da-0819-4399-9344-3c4d6d776acf', e."ID", 'IDX_AUTO_MJ_FKEY_NotetakerSessionParticipant_ParticipantRecordID', 'BTree', 'btree', FALSE, FALSE, FALSE, NULL, FALSE, 'CodeGen', 'Active', NULL
+FROM __mj."Entity" e
+WHERE e."Name" = 'MJ: Notetaker Session Participants'
+  AND NOT EXISTS (SELECT 1 FROM __mj."EntityIndex" existing WHERE existing."EntityID" = e."ID" AND existing."Name" = 'IDX_AUTO_MJ_FKEY_NotetakerSessionParticipant_ParticipantRecordID');
+
+INSERT INTO __mj."EntityIndexField" ("ID", "EntityIndexID", "EntityFieldID", "Expression", "Sequence", "Role", "SortDirection")
+SELECT '73a268a6-50fd-43a9-8271-97f0c5042007', ei."ID", ef."ID", NULL, 1, 'Key', 'ASC'
+FROM __mj."EntityIndex" ei
+JOIN __mj."Entity" e ON e."ID" = ei."EntityID" AND e."Name" = 'MJ: Notetaker Session Participants'
+JOIN __mj."EntityField" ef ON ef."EntityID" = e."ID" AND ef."Name" = 'ParticipantRecordID'
+WHERE ei."Name" = 'IDX_AUTO_MJ_FKEY_NotetakerSessionParticipant_ParticipantRecordID' AND ei."Status" = 'Active'
+  AND NOT EXISTS (SELECT 1 FROM __mj."EntityIndexField" existingField WHERE existingField."EntityIndexID" = ei."ID" AND existingField."Sequence" = 1);
+
+INSERT INTO __mj."EntityIndex" ("ID", "EntityID", "Name", "IndexType", "NativeType", "IsUnique", "IsPrimaryKey", "IsClustered", "FilterDefinition", "HasExpressions", "Source", "Status", "Description")
+SELECT '5c7952dd-d9c9-43fd-8218-c97591a2b42e', e."ID", 'IDX_AUTO_MJ_FKEY_NotetakerSession_HostRecordID', 'BTree', 'btree', FALSE, FALSE, FALSE, NULL, FALSE, 'CodeGen', 'Active', NULL
+FROM __mj."Entity" e
+WHERE e."Name" = 'MJ: Notetaker Sessions'
+  AND NOT EXISTS (SELECT 1 FROM __mj."EntityIndex" existing WHERE existing."EntityID" = e."ID" AND existing."Name" = 'IDX_AUTO_MJ_FKEY_NotetakerSession_HostRecordID');
+
+INSERT INTO __mj."EntityIndexField" ("ID", "EntityIndexID", "EntityFieldID", "Expression", "Sequence", "Role", "SortDirection")
+SELECT 'f5f13c7b-076e-40e1-bf41-4b291dc3e544', ei."ID", ef."ID", NULL, 1, 'Key', 'ASC'
+FROM __mj."EntityIndex" ei
+JOIN __mj."Entity" e ON e."ID" = ei."EntityID" AND e."Name" = 'MJ: Notetaker Sessions'
+JOIN __mj."EntityField" ef ON ef."EntityID" = e."ID" AND ef."Name" = 'HostRecordID'
+WHERE ei."Name" = 'IDX_AUTO_MJ_FKEY_NotetakerSession_HostRecordID' AND ei."Status" = 'Active'
+  AND NOT EXISTS (SELECT 1 FROM __mj."EntityIndexField" existingField WHERE existingField."EntityIndexID" = ei."ID" AND existingField."Sequence" = 1);

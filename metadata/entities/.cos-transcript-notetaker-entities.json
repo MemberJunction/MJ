@@ -154,54 +154,6 @@
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Notetaker Sessions&Name=ConfigurationJSON"
           }
-        },
-        {
-          "fields": {
-            "AllowUpdateAPI": false
-          },
-          "primaryKey": {
-            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Notetaker Sessions&Name=DisclosureMethod"
-          }
-        },
-        {
-          "fields": {
-            "AllowUpdateAPI": false
-          },
-          "primaryKey": {
-            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Notetaker Sessions&Name=DisclosureNoticeText"
-          }
-        },
-        {
-          "fields": {
-            "AllowUpdateAPI": false
-          },
-          "primaryKey": {
-            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Notetaker Sessions&Name=DisclosurePostedAt"
-          }
-        },
-        {
-          "fields": {
-            "AllowUpdateAPI": false
-          },
-          "primaryKey": {
-            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Notetaker Sessions&Name=ShardsPurgedAt"
-          }
-        },
-        {
-          "fields": {
-            "AllowUpdateAPI": false
-          },
-          "primaryKey": {
-            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Notetaker Sessions&Name=FailedShardRetentionUntil"
-          }
-        },
-        {
-          "fields": {
-            "AllowUpdateAPI": false
-          },
-          "primaryKey": {
-            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Notetaker Sessions&Name=AudioDeleteAfterAt"
-          }
         }
       ]
     },
