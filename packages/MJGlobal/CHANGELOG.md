@@ -1,5 +1,11 @@
 # Change Log - @memberjunction/global
 
+## 6.1.10
+
+### Patch Changes
+
+- bbcd63a: Security fix for resolver and REST filter inputs, access token checks, field transform expressions, component registry auth defaults, and client media and script URLs (backport of #6034).
+
 ## 6.1.9
 
 ### Patch Changes

@@ -1,5 +1,65 @@
 # @memberjunction/integration-test-suite
 
+## 6.1.10
+
+### Patch Changes
+
+- 6e0a473: Security fix for field-level and row-level security: save and delete error messages, related rows loaded with a record, turning on field-level security, and saving entity permissions (backport of #6289).
+- Updated dependencies [bbcd63a]
+- Updated dependencies [6e0a473]
+- Updated dependencies [1a940d5]
+- Updated dependencies [a7d012e]
+- Updated dependencies [98d07ba]
+  - @memberjunction/global@6.1.10
+  - @memberjunction/metadata-sync@6.1.10
+  - @memberjunction/core@6.1.10
+  - @memberjunction/generic-database-provider@6.1.10
+  - @memberjunction/sqlserver-dataprovider@6.1.10
+  - @memberjunction/ai-agent-harness@6.1.10
+  - @memberjunction/ai-agents@6.1.10
+  - @memberjunction/ai-engine-base@6.1.10
+  - @memberjunction/ai@6.1.10
+  - @memberjunction/ai-core-plus@6.1.10
+  - @memberjunction/aiengine@6.1.10
+  - @memberjunction/predictive-studio@6.1.10
+  - @memberjunction/ai-prompts@6.1.10
+  - @memberjunction/ai-bridge-base@6.1.10
+  - @memberjunction/ai-bridge-server@6.1.10
+  - @memberjunction/api-keys@6.1.10
+  - @memberjunction/actions-base@6.1.10
+  - @memberjunction/actions@6.1.10
+  - @memberjunction/auth-providers@6.1.10
+  - @memberjunction/codegen-lib@6.1.10
+  - @memberjunction/communication-types@6.1.10
+  - @memberjunction/communication-engine@6.1.10
+  - @memberjunction/notifications@6.1.10
+  - @memberjunction/communication-ms-graph@6.1.10
+  - @memberjunction/communication-expo-push@6.1.10
+  - @memberjunction/communication-gmail@6.1.10
+  - @memberjunction/communication-sendgrid@6.1.10
+  - @memberjunction/communication-twilio@6.1.10
+  - @memberjunction/content-autotagging@6.1.10
+  - @memberjunction/conversations-runtime@6.1.10
+  - @memberjunction/graphql-dataprovider@6.1.10
+  - @memberjunction/core-entities@6.1.10
+  - @memberjunction/queue@6.1.10
+  - @memberjunction/storage@6.1.10
+  - @memberjunction/open-app-engine@6.1.10
+  - @memberjunction/query-processor@6.1.10
+  - @memberjunction/record-set-processor-base@6.1.10
+  - @memberjunction/record-set-processor@6.1.10
+  - @memberjunction/redis-provider@6.1.10
+  - @memberjunction/scheduling-engine@6.1.10
+  - @memberjunction/search-engine@6.1.10
+  - @memberjunction/server-bootstrap-lite@6.1.10
+  - @memberjunction/task-graph@6.1.10
+  - @memberjunction/templates-base-types@6.1.10
+  - @memberjunction/templates@6.1.10
+  - @memberjunction/testing-engine@6.1.10
+  - @memberjunction/testing-integration@6.1.10
+  - @memberjunction/unit-testing@6.1.10
+  - @memberjunction/predictive-studio-core@6.1.10
+
 ## 6.1.9
 
 ### Patch Changes

@@ -1,5 +1,37 @@
 # @memberjunction/postgresql-dataprovider
 
+## 6.1.10
+
+### Patch Changes
+
+- 1a940d5: fix: the metadata dataset is read on the pool regardless of the ambient transaction (backport of the #4514 half of MJ#4517)
+
+  `ExecuteSQLOptions` and `ExecuteSQLBatchOptions` gain `ignoreAmbientTransaction`, honored by both providers: the statement runs on the pool even while an ambient transaction is open. `GetDatasetByName` and `GetDatasetStatusByName` set it for `MJ_Metadata` only — that dataset is loaded by a timer-driven refresh that is not part of any caller's unit of work — while every other dataset keeps joining the ambient transaction so a caller that writes and then loads inside one transaction still sees its own rows. The commit-through-queue half of MJ#4517 (#4454) is not part of this backport.
+
+- 98d07ba: A transaction opened on a shared database provider no longer captures unrelated callers (#4786; backport of MJ#4798).
+
+  The transaction now belongs to the async scope that began it (tracked with `AsyncLocalStorage` in `GenericDatabaseProvider`): that scope and everything it starts run on the transaction; any other caller on the same provider instance — another request on the global `Metadata.Provider`, a background timer — runs on the pool. Previously every query issued through the instance while `_transaction` was set ran inside it, so an unrelated read ran on the transaction's connection and an unrelated write was rolled back with it.
+  - SQL Server (`ExecuteSQL`, `ExecuteSQLBatch`) and PostgreSQL (`ExecuteSQL`, `RunColocatedSQL`) route to the transaction only for callers in its scope; `ignoreAmbientTransaction` keeps working inside the scope.
+  - Savepoint SQL always reaches the handle, whichever scope settles a frame.
+  - `RunAfterCommit` / `CapturePostCommitToken` from a caller outside the transaction no longer tie that caller's work to a transaction it is not part of — that work runs now, detached, on the pool, outside every transaction on the instance. If such a task opens its own transaction while another is open on the instance, it joins that one as a savepoint (logged); use an independent instance for that. `PendingIdlePostCommitTaskCount` is deprecated and always 0.
+  - A caller outside the scope that _begins_ a transaction while one is open still joins it as a savepoint, now logged once per transaction; it stays in that transaction until the owner ends it.
+  - A begin that fails no longer leaves a pending claim behind that would make work forked from the same scope a member of that scope's next transaction.
+  - A begin that runs synchronously inside un-awaited work or an event listener makes the launcher part of the transaction.
+  - Work launched inside the scope that runs after it ends runs on the pool, as before, and never joins a later transaction.
+  - The debounced metadata refresh after a member-entity write waits for the open transaction to end (MJ#4486, backported alongside), then runs outside every transaction on the instance (lts/6.1 only), so its reads go to the pool even if a transaction begins in between.
+
+- Updated dependencies [bbcd63a]
+- Updated dependencies [6e0a473]
+- Updated dependencies [1a940d5]
+- Updated dependencies [a7d012e]
+- Updated dependencies [98d07ba]
+  - @memberjunction/global@6.1.10
+  - @memberjunction/core@6.1.10
+  - @memberjunction/generic-database-provider@6.1.10
+  - @memberjunction/ai-vectordb@6.1.10
+  - @memberjunction/query-processor@6.1.10
+  - @memberjunction/sql-dialect@6.1.10
+
 ## 6.1.9
 
 ### Patch Changes

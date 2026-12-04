@@ -1,5 +1,36 @@
 # Change Log - @memberjunction/cli
 
+## 6.1.10
+
+### Patch Changes
+
+- Updated dependencies [bbcd63a]
+- Updated dependencies [6e0a473]
+- Updated dependencies [1a940d5]
+- Updated dependencies [a7d012e]
+- Updated dependencies [98d07ba]
+  - @memberjunction/global@6.1.10
+  - @memberjunction/metadata-sync@6.1.10
+  - @memberjunction/core@6.1.10
+  - @memberjunction/generic-database-provider@6.1.10
+  - @memberjunction/sqlserver-dataprovider@6.1.10
+  - @memberjunction/aiengine@6.1.10
+  - @memberjunction/cli-core@6.1.10
+  - @memberjunction/codegen-lib@6.1.10
+  - @memberjunction/db-auto-doc@6.1.10
+  - @memberjunction/core-entities@6.1.10
+  - @memberjunction/open-app-engine@6.1.10
+  - @memberjunction/query-gen@6.1.10
+  - @memberjunction/server-bootstrap-lite@6.1.10
+  - @memberjunction/testing-cli@6.1.10
+  - @memberjunction/ai-cli@6.1.10
+  - @memberjunction/config@6.1.10
+  - @memberjunction/dynamic-packages@6.1.10
+  - @memberjunction/installer@6.1.10
+  - @memberjunction/sql-converter@6.1.10
+  - @memberjunction/sqlglot-ts@6.1.10
+  - @memberjunction/standards@6.1.10
+
 ## 6.1.9
 
 ### Patch Changes

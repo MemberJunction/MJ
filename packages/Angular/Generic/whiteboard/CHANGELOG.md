@@ -1,5 +1,15 @@
 # @memberjunction/ng-whiteboard
 
+## 6.1.10
+
+### Patch Changes
+
+- Updated dependencies [bbcd63a]
+  - @memberjunction/global@6.1.10
+  - @memberjunction/ng-code-editor@6.1.10
+  - @memberjunction/ng-markdown@6.1.10
+  - @memberjunction/ng-ui-components@6.1.10
+
 ## 6.1.9
 
 ### Patch Changes

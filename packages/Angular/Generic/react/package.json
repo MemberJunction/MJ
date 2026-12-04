@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/ng-react",
-  "version": "6.1.9",
+  "version": "6.1.10",
   "description": "Angular components for hosting React components in MemberJunction applications",
   "scripts": {
     "build": "ngc -p tsconfig.json",
@@ -42,21 +42,21 @@
     "styles"
   ],
   "dependencies": {
-    "@memberjunction/ai-vectors-memory": "6.1.9",
-    "@memberjunction/core": "6.1.9",
-    "@memberjunction/core-entities": "6.1.9",
-    "@memberjunction/global": "6.1.9",
-    "@memberjunction/graphql-dataprovider": "6.1.9",
-    "@memberjunction/interactive-component-types": "6.1.9",
-    "@memberjunction/ng-notifications": "6.1.9",
-    "@memberjunction/react-runtime": "6.1.9",
+    "@memberjunction/ai-vectors-memory": "6.1.10",
+    "@memberjunction/core": "6.1.10",
+    "@memberjunction/core-entities": "6.1.10",
+    "@memberjunction/global": "6.1.10",
+    "@memberjunction/graphql-dataprovider": "6.1.10",
+    "@memberjunction/interactive-component-types": "6.1.10",
+    "@memberjunction/ng-notifications": "6.1.10",
+    "@memberjunction/react-runtime": "6.1.10",
     "@babel/standalone": "^7.29.1",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
     "rxjs": "^7.8.2",
     "@types/react": "^19.2.13",
     "@types/react-dom": "^19.2.3",
-    "@memberjunction/ng-base-types": "6.1.9"
+    "@memberjunction/ng-base-types": "6.1.10"
   },
   "devDependencies": {
     "@angular/compiler": "21.2.22",

@@ -1,5 +1,13 @@
 # @memberjunction/esignature-docusign
 
+## 6.1.10
+
+### Patch Changes
+
+- Updated dependencies [bbcd63a]
+  - @memberjunction/global@6.1.10
+  - @memberjunction/esignature@6.1.10
+
 ## 6.1.9
 
 ### Patch Changes

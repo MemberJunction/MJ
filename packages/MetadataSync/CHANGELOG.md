@@ -1,5 +1,29 @@
 # @memberjunction/metadata-sync
 
+## 6.1.10
+
+### Patch Changes
+
+- bbcd63a: Security fix for resolver and REST filter inputs, access token checks, field transform expressions, component registry auth defaults, and client media and script URLs (backport of #6034).
+- Updated dependencies [bbcd63a]
+- Updated dependencies [6e0a473]
+- Updated dependencies [1a940d5]
+- Updated dependencies [a7d012e]
+- Updated dependencies [98d07ba]
+  - @memberjunction/global@6.1.10
+  - @memberjunction/core@6.1.10
+  - @memberjunction/generic-database-provider@6.1.10
+  - @memberjunction/core-entities-server@6.1.10
+  - @memberjunction/sqlserver-dataprovider@6.1.10
+  - @memberjunction/postgresql-dataprovider@6.1.10
+  - @memberjunction/cli-core@6.1.10
+  - @memberjunction/graphql-dataprovider@6.1.10
+  - @memberjunction/core-entities@6.1.10
+  - @memberjunction/server-bootstrap-lite@6.1.10
+  - @memberjunction/config@6.1.10
+  - @memberjunction/network-utils@6.1.10
+  - @memberjunction/sql-dialect@6.1.10
+
 ## 6.1.9
 
 ### Patch Changes

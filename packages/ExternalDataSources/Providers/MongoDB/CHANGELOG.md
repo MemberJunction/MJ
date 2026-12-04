@@ -1,5 +1,19 @@
 # @memberjunction/external-data-source-mongodb
 
+## 6.1.10
+
+### Patch Changes
+
+- Updated dependencies [bbcd63a]
+- Updated dependencies [6e0a473]
+- Updated dependencies [1a940d5]
+- Updated dependencies [a7d012e]
+- Updated dependencies [98d07ba]
+  - @memberjunction/global@6.1.10
+  - @memberjunction/core@6.1.10
+  - @memberjunction/external-data-sources@6.1.10
+  - @memberjunction/core-entities@6.1.10
+
 ## 6.1.9
 
 ### Patch Changes

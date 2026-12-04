@@ -1,5 +1,7 @@
 # @memberjunction/network-utils
 
+## 6.1.10
+
 ## 6.1.9
 
 ### Patch Changes
